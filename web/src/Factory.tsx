@@ -1,8 +1,8 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { useEffect, useRef, useState, type ReactNode } from "react";
-import { factoryOverview, stopRun, type FactoryOverview, type FactoryStatus, type FactoryWaiting, type FinishedRun, type HeldUp, type LiveRun, type SharedSettings } from "./api";
-import { factoryKey, githubRepo, issueUrl, parseRun, projectLine, tally, type Repo, type Tally } from "./factory";
+import { useState, type ReactNode } from "react";
+import { stopRun, type FactoryOverview, type FactoryStatus, type FactoryWaiting, type FinishedRun, type HeldUp, type LiveRun, type SharedSettings } from "./api";
+import { githubRepo, issueUrl, parseRun, projectLine, tally, useFactoryOverview, type Repo, type Tally } from "./factory";
 import { Intro, Line, LineNote, SettingsFold, STATIONS } from "./FactoryLine";
 import { ProjectFactoryControls } from "./FactorySettings";
 import { rows, type MachineView } from "./fleet";
@@ -286,15 +286,7 @@ function Overview({
  * listed here; they are an attention item.
  */
 export function Factory({ statuses, settings, machines }: { statuses: Record<string, FactoryStatus> | undefined; settings: SharedSettings; machines: MachineView[] }) {
-  const client = useQueryClient();
-  const { data: overview, error } = useQuery({ queryKey: factoryKey, queryFn: factoryOverview, retry: false });
-  const seen = useRef({ statuses, seq: settings.seq });
-  useEffect(() => {
-    // Not on mount: the first read is the query's own.
-    if (seen.current.statuses === statuses && seen.current.seq === settings.seq) return;
-    seen.current = { statuses, seq: settings.seq };
-    void client.invalidateQueries({ queryKey: factoryKey });
-  }, [client, statuses, settings.seq]);
+  const { data: overview, error } = useFactoryOverview(statuses, settings.seq);
 
   const name = (id: string) => machines.find((m) => m.id === id)?.name ?? settings.machines.find((m) => m.id === id)?.name ?? id;
 

@@ -1,9 +1,28 @@
-import { createContext, useContext } from "react";
-import type { FactoryOverview, FactorySettings, FactoryStatus, ProjectFactory } from "./api";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { createContext, useContext, useEffect, useRef } from "react";
+import { factoryOverview, type FactoryOverview, type FactorySettings, type FactoryStatus, type ProjectFactory } from "./api";
 import { plural } from "./labels";
 
 /** The react-query key of the Factory view's overview. */
 export const factoryKey = ["factory"] as const;
+
+/**
+ * The factory overview, read once and then again whenever `statuses` changes (a state message
+ * resets it, and each status after is a new one) or the settings' `seq` does, so its writer and
+ * settings follow the events socket and a failed read heals on the next one. Not read again on
+ * mount: the first read is the query's own. Gives the query.
+ */
+export function useFactoryOverview(statuses: Record<string, FactoryStatus> | undefined, seq: number) {
+  const client = useQueryClient();
+  const query = useQuery({ queryKey: factoryKey, queryFn: factoryOverview, retry: false });
+  const seen = useRef({ statuses, seq });
+  useEffect(() => {
+    if (seen.current.statuses === statuses && seen.current.seq === seq) return;
+    seen.current = { statuses, seq };
+    void client.invalidateQueries({ queryKey: factoryKey });
+  }, [client, statuses, seq]);
+  return query;
+}
 
 /** Each project's factory setting as the settings last sent it; `undefined` where nothing provides it. */
 export const FactoryContext = createContext<Record<string, ProjectFactory> | undefined>(undefined);
