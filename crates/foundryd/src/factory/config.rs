@@ -450,6 +450,7 @@ factory:
                 assert!(c.required_checks.is_empty());
                 assert_eq!(c.limits.checks_minutes, 30);
                 assert!(!c.owner_set);
+                assert!(!c.gate_in_ci);
             }
         }
 
@@ -539,6 +540,71 @@ factory:
                 for bad in ["\"soon\"", "0", "-1", "1.5", "[1]", "null", "true"] {
                     let errs = project_err(&edit(PROJECT, |t| set(t, CHECKS_MINUTES, bad)));
                     assert_one(&errs, CHECKS_MINUTES);
+                }
+            }
+        }
+
+        mod the_gate_in_ci {
+            use super::*;
+
+            const FLAG: &str = "factory.gate_in_ci";
+            const CHECKS: &str = "factory.required_checks";
+
+            #[test]
+            fn is_false_when_absent() {
+                assert!(!project(PROJECT).gate_in_ci);
+            }
+
+            #[test]
+            fn is_false_when_set_false() {
+                let c = project(&edit(PROJECT, |t| set(t, FLAG, "false")));
+                assert!(!c.gate_in_ci);
+            }
+
+            #[test]
+            fn is_true_with_required_checks_and_keeps_them() {
+                let c = project(&edit(PROJECT, |t| {
+                    set(t, FLAG, "true");
+                    set(t, CHECKS, "[gate]");
+                }));
+                assert!(c.gate_in_ci);
+                assert_eq!(c.required_checks, strs(&["gate"]));
+            }
+
+            #[test]
+            fn true_without_required_checks_does_not_load() {
+                let absent = project_err(&edit(PROJECT, |t| set(t, FLAG, "true")));
+                assert_one(&absent, FLAG);
+                let empty = project_err(&edit(PROJECT, |t| {
+                    set(t, FLAG, "true");
+                    set(t, CHECKS, "[]");
+                }));
+                assert_one(&empty, FLAG);
+            }
+
+            #[test]
+            fn must_be_a_boolean() {
+                for bad in ["\"true\"", "\"yes\"", "1", "null", "[true]"] {
+                    let errs = project_err(&edit(PROJECT, |t| {
+                        set(t, FLAG, bad);
+                        set(t, CHECKS, "[gate]");
+                    }));
+                    assert_one(&errs, FLAG);
+                }
+            }
+
+            #[test]
+            fn does_not_relax_the_gate() {
+                for gate in [None, Some("[]")] {
+                    let errs = project_err(&edit(PROJECT, |t| {
+                        set(t, FLAG, "true");
+                        set(t, CHECKS, "[gate]");
+                        match gate {
+                            Some(v) => set(t, "factory.gate", v),
+                            None => remove(t, "factory.gate"),
+                        }
+                    }));
+                    assert_one(&errs, "factory.gate");
                 }
             }
         }
