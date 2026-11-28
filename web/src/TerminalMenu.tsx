@@ -6,7 +6,7 @@ import { couldNot } from "./labels";
 import { ArchiveDialog, useArchive } from "./Archive";
 import { ended, endOf } from "./ends";
 import { matches, MD } from "./media";
-import { locate, type Located, type MachineView, type WorkspaceView } from "./fleet";
+import { locate, rows, tendedByFactory, type Located, type MachineView, type WorkspaceView } from "./fleet";
 import { button, dangerButton, Modal } from "./Modal";
 import { StateGlyph, StateLabel } from "./StateGlyph";
 
@@ -47,7 +47,7 @@ export interface Context extends Actions {
   clear: (ids: string[]) => void;
   /** Starts a shell in `workspace` and opens it. */
   shell: (workspace: string) => void;
-  /** Asks to archive `workspace`, showing what stays, what is lost and what stops. */
+  /** Archives `workspace` at once when nothing in it runs, else asks, showing what stays, what is lost and what stops. */
   archive: (workspace: string) => void;
 }
 
@@ -101,8 +101,13 @@ export function TerminalActions({ children, ...actions }: Actions & { children: 
     },
     clear: (ids) => clearing.mutate(ids),
     shell: (workspace) => shell.mutate(workspace),
+    // With nothing running, and no live factory run building in it, there is nothing to stop, so
+    // it archives at once; the daemon still holds up one with work to lose, which opens the dialog.
     archive: (workspace) => {
-      if (!archive.archiving(workspace)) ask({ workspace });
+      if (archive.archiving(workspace)) return;
+      const found = actions.machines.flatMap((m) => m.workspaces).find((w) => w.id === workspace);
+      if (found && !tendedByFactory(found.factory) && rows(found).every((r) => endOf(r.glyph) === "clear")) start(found, false);
+      else ask({ workspace });
     },
     renaming,
     rename: (id, place) => {
