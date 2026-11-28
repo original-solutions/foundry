@@ -8,10 +8,11 @@
 //!   change to a machine's held record. When a machine goes offline or comes back, or the
 //!   protocols change, the whole state is sent again, so its sessions and terminals show as
 //!   unreachable or as they are. A held record this build cannot read is left out, and the others
-//!   are sent; each read of the held records warns of the machines left out
-//!   ([`Store::helds`]). When a held record the UI was sent is gone or can no longer be read,
-//!   the whole state is sent again, so the UI drops it. The store is read every [`EVENTS_EVERY`], so a record written
-//!   several times between two reads is sent once, at its newest version. A record this build
+//!   are sent; the store warns of each machine left out once, and again when its row is
+//!   written at another version ([`Store::helds`]). When a held record the UI was sent is gone
+//!   or can no longer be read, the whole state is sent again, so the UI drops it. The store is
+//!   read every [`EVENTS_EVERY`], so a record written several times between two reads is sent
+//!   once, at its newest version. A record this build
 //!   cannot read, one a newer build wrote before a rollback, leaves out its owner's changes up
 //!   to it, with a warning, and the socket goes on.
 //!

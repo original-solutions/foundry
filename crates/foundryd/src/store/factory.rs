@@ -570,26 +570,31 @@ impl Store {
         Ok(turns)
     }
 
-    /// What every machine holds, each by the rule of [`held`](Self::held), in one query. A row
-    /// keyed by an id that is not a machine id in the spelling this build writes is a key no
-    /// `held(machine)` can name, so it is left out, not an error (as
+    /// What every machine holds, in one query. A readable row reads as [`held`](Self::held)
+    /// reads it. A row keyed by an id that is not a machine id in the spelling this build
+    /// writes is a key no `held(machine)` can name, so it is left out, not an error (as
     /// [`factory_versions`](Self::factory_versions) leaves out an owner spelt otherwise, and
-    /// warns of it once). A row whose record cannot be decoded, one a newer build wrote before
-    /// a rollback, is left out with a warning that names the machine and holds nothing of the
-    /// record, so that machine reads as one that has not said what it holds and the others are
-    /// read as usual. A row that holds another kind of record, or a query or a cell that fails,
-    /// is an error.
+    /// warns of it once). Unlike `held`, which fails on it, a row whose record cannot be
+    /// decoded, one a newer build wrote before a rollback, is left out, so that machine reads
+    /// as one that has not said what it holds and the others are read as usual. It is warned
+    /// of once per version of the row while the store is open, with a line that names the
+    /// machine and holds nothing of the record (`warn_unreadable_held`). A row that holds
+    /// another kind of record, or a query or a cell that fails, is an error.
     pub fn helds(&self) -> Result<BTreeMap<MachineId, MachineHeld>, StoreError> {
         queried::add();
-        let mut query = self
-            .conn
-            .prepare_cached("SELECT id, record FROM factory_records WHERE kind = 'machine_held'")?;
+        let mut query = self.conn.prepare_cached(
+            "SELECT id, version, record FROM factory_records WHERE kind = 'machine_held'",
+        )?;
         let rows = query.query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, String>(2)?,
+            ))
         })?;
         let mut helds = BTreeMap::new();
         for row in rows {
-            let (text, json) = row?;
+            let (text, version, json) = row?;
             let Ok(machine) = parse_machine(0, &text) else {
                 continue;
             };
@@ -598,9 +603,7 @@ impl Store {
                     helds.insert(machine, held);
                 }
                 Ok(other) => return Err(wrong_kind_of("machine_held", &text, &other)),
-                // The error names the machine, the fault and where it is, and nothing of the
-                // record.
-                Err(error) => tracing::warn!("what {machine} holds is left out: {error}"),
+                Err(error) => warn_unreadable_held(&self.conn, machine, version, &error),
             }
         }
         Ok(helds)
@@ -645,6 +648,31 @@ fn warn_unreadable_owner(conn: &Connection, owner: &[u8]) {
             "a factory row whose owner this build cannot read is left out of the factory \
              versions held"
         );
+    }
+}
+
+/// Warns that what `machine` holds is left out of [`Store::helds`], its row at `version` being
+/// one this build cannot decode: once per machine and version while `conn` is open, so a read
+/// every tick does not repeat it, and again when the row is written at another version. The
+/// versions warned of are kept in a table of the connection's own, one row per machine, which
+/// goes when it closes. Should that table fail, the warning goes anyway. `error` names the
+/// machine, the fault and where it is, and nothing of the record ([`decode_row`]).
+fn warn_unreadable_held(conn: &Connection, machine: MachineId, version: i64, error: &StoreError) {
+    let changed = conn
+        .execute_batch(
+            "CREATE TEMP TABLE IF NOT EXISTS factory_helds_warned \
+             (id TEXT PRIMARY KEY, version INTEGER NOT NULL)",
+        )
+        .and_then(|()| {
+            conn.prepare_cached(
+                "INSERT INTO temp.factory_helds_warned (id, version) VALUES (?1, ?2) \
+                 ON CONFLICT (id) DO UPDATE SET version = excluded.version \
+                 WHERE version <> excluded.version",
+            )?
+            .execute(params![machine.to_string(), version])
+        });
+    if !matches!(changed, Ok(0)) {
+        tracing::warn!("what {machine} holds is left out: {error}");
     }
 }
 
