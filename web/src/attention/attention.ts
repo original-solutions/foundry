@@ -105,6 +105,9 @@ export const aboutASession = (item: AttentionItem) => item.kind === "session_wai
 /** Only these clear when a person says so; every other item clears on its own. */
 export const dismissable = (item: AttentionItem) => item.kind === "setting_overwritten";
 
+/** A run stuck item can be retried: its issue moves from `factory:stuck` back to `factory:ready`, and the item clears when the factory claims it again. */
+export const retryable = (item: AttentionItem) => item.kind === "run_stuck";
+
 /**
  * A failed setup's terminal has already exited, so closing it from the item ends nothing that still runs.
  * It closes without asking, as Clear does for any ended terminal, and its final screen goes with it.
@@ -112,9 +115,10 @@ export const dismissable = (item: AttentionItem) => item.kind === "setting_overw
 export const closable = (item: AttentionItem): item is AttentionItem & { terminal: string } =>
   item.kind === "setup_failed" && item.terminal !== null;
 
-/** What the item's own button does: dismisses it, or closes its exited setup terminal so it clears. */
+/** What the item's own button does: retries its run, dismisses it, or closes its exited setup terminal so it clears. */
 export async function settle(item: AttentionItem): Promise<void> {
   if (closable(item)) return closeTerminal(item.terminal);
+  if (retryable(item)) return retryItem(item.id);
   return dismissItem(item.id);
 }
 
@@ -126,5 +130,10 @@ export async function attentionItems(): Promise<AttentionItem[]> {
 
 export async function dismissItem(id: string): Promise<void> {
   const { status, json } = await post(`/api/attention/${encodeURIComponent(id)}/dismiss`);
+  if (status !== 204) throw refused(status, json);
+}
+
+export async function retryItem(id: string): Promise<void> {
+  const { status, json } = await post(`/api/attention/${encodeURIComponent(id)}/retry`);
   if (status !== 204) throw refused(status, json);
 }
