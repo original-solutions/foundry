@@ -10,7 +10,7 @@ use crate::record::AnyRecord;
 use crate::settings::{Edit, EditId, Outcome, SharedSettings};
 
 /// The protocol number this build speaks.
-pub const PROTOCOL: u16 = 6;
+pub const PROTOCOL: u16 = 7;
 
 /// The first protocol whose links carry the shared settings and edits. A link in an older
 /// protocol carries neither: a machine on it has no coordinator, and refuses a message whose
@@ -37,6 +37,11 @@ pub const FACTORY_SINCE: u16 = 5;
 /// sends that call only on a link in it or later: an older peer has no such route and would
 /// answer it `400`.
 pub const UPDATES_SINCE: u16 = 6;
+
+/// The first protocol whose links carry a call to `POST /api/machines/{id}/secrets` or
+/// `POST /api/machines/{id}/github/default`. A machine sends those calls only on a link in it
+/// or later: an older peer has no such route and would answer `400`.
+pub const MACHINE_SETTINGS_SINCE: u16 = 7;
 
 /// A message between two machines' daemons, tagged by `type`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -98,8 +103,9 @@ pub enum PeerMessage {
     },
 }
 
-/// A `POST` to another machine's API, carried to it as it was made.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// A `POST` to another machine's API, carried to it as it was made. Its `Debug` leaves out the
+/// body, which may hold a secret.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct Call {
     /// The path, such as `/api/workspaces`.
     pub path: String,
@@ -107,6 +113,15 @@ pub struct Call {
     pub content_type: Option<String>,
     /// The request body's bytes, as hex.
     pub body: String,
+}
+
+impl std::fmt::Debug for Call {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Call")
+            .field("path", &self.path)
+            .field("content_type", &self.content_type)
+            .finish_non_exhaustive()
+    }
 }
 
 impl PeerMessage {
