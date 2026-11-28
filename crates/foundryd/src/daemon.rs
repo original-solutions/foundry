@@ -26,7 +26,7 @@ use tracing_subscriber::layer::SubscriberExt as _;
 use tracing_subscriber::util::SubscriberInitExt as _;
 
 use crate::api::{self, Api, BindError};
-use crate::attention::{Attention, Marks};
+use crate::attention::{Attention, Marks, Retrier};
 use crate::clock::{self, Clock};
 use crate::factory::status::Freshness;
 use crate::gateway;
@@ -323,6 +323,7 @@ async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
             sessions: sessions.clone(),
             workspaces: workspaces.clone(),
         }),
+        secrets.clone(),
     );
     let placing = api.clone();
     let attention_routes = attention
@@ -466,10 +467,12 @@ fn attention(
     clock: Arc<dyn Clock>,
     freshness: Arc<Freshness>,
     marks: Arc<dyn Marks>,
+    secrets: Arc<dyn secrets::Secrets>,
 ) -> Arc<Attention> {
     Arc::new(
         Attention::new(me, store.clone(), peers.clone(), coordinator)
-            .with_factory(clock, freshness, marks)
+            .with_factory(clock.clone(), freshness, marks)
+            .with_retrier(Arc::new(FactoryRetrier { secrets, clock }))
             .with_source(gateway)
             .with_source(placements.clone()),
     )
@@ -489,6 +492,24 @@ impl Marks for FactoryMarks {
 
     fn factory_workspace(&self, workspace: WorkspaceId) -> Option<ProjectId> {
         self.workspaces.factory_project(workspace)
+    }
+}
+
+/// What a retry of a stuck run uses on this machine: GitHub as a login through the secret
+/// store ([`crate::factory::gh_for`]), and the store's known secrets hidden.
+struct FactoryRetrier {
+    secrets: Arc<dyn secrets::Secrets>,
+    clock: Arc<dyn Clock>,
+}
+
+impl Retrier for FactoryRetrier {
+    fn tracker(&self, login: &str) -> Option<Arc<dyn crate::factory::github::Tracker>> {
+        let gh = crate::factory::gh_for(&*self.secrets, login, self.clock.clone())?;
+        Some(Arc::new(gh))
+    }
+
+    fn hide(&self, text: &str) -> String {
+        secrets::hide_known(text, &*self.secrets)
     }
 }
 
@@ -1692,6 +1713,7 @@ mod tests {
             clock,
             freshness,
             Arc::new(MarksNothing),
+            Arc::new(crate::secrets::MemorySecrets::default()),
         );
         placements.wait(
             Want {

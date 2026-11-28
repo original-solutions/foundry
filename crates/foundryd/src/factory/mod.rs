@@ -1024,6 +1024,23 @@ fn usable_token(
     Ok(Some(token.to_owned()))
 }
 
+/// GitHub as `login`, through the token `secrets` holds for it. `None` when it holds no usable
+/// one, or cannot be read, which is logged without the token.
+pub(crate) fn gh_for(
+    secrets: &dyn Secrets,
+    login: &str,
+    clock: Arc<dyn Clock>,
+) -> Option<github::Gh> {
+    let token = match usable_token(secrets, login) {
+        Ok(token) => token?,
+        Err(error) => {
+            tracing::warn!("factory: the token for {login} could not be read: {error}");
+            return None;
+        }
+    };
+    Some(github::Gh::new(login, token, clock))
+}
+
 /// A fingerprint of the token [`usable_token`] gives for `login`, never the token.
 fn token_mark_in(secrets: &dyn Secrets, login: &str) -> Result<Option<u64>, String> {
     use std::hash::{Hash, Hasher};
@@ -1059,14 +1076,7 @@ impl Host for Daemon {
     }
 
     fn tracker(&self, login: &str) -> Option<Arc<dyn Commenting>> {
-        let token = match usable_token(&*self.secrets, login) {
-            Ok(token) => token?,
-            Err(error) => {
-                tracing::warn!("factory: the token for {login} could not be read: {error}");
-                return None;
-            }
-        };
-        let gh = github::Gh::new(login, token, self.clock.clone());
+        let gh = gh_for(&*self.secrets, login, self.clock.clone())?;
         Some(Arc::new(github::Hiding::new(Arc::new(gh), self.hide())))
     }
 
@@ -1883,6 +1893,17 @@ mod tests {
         // The mark follows the token as git would take it: the trimmed text.
         secrets.set("github:other", "ghp_ok").unwrap();
         assert_eq!(mark("other"), mark("bot"));
+    }
+
+    #[test]
+    fn github_as_a_login_needs_a_usable_token_for_it() {
+        let secrets = crate::secrets::MemorySecrets::default();
+        secrets.set("github:bot", " ghp_ok ").unwrap();
+        secrets.set("github:blank", "  ").unwrap();
+        let clock: Arc<dyn Clock> = Arc::new(crate::clock::FakeClock::new());
+        assert!(gh_for(&secrets, "bot", clock.clone()).is_some());
+        assert!(gh_for(&secrets, "blank", clock.clone()).is_none());
+        assert!(gh_for(&secrets, "nobody", clock).is_none());
     }
 
     /// `usable_token` copies `GitAuth::for_login`'s rule, which this module may not call for the
