@@ -4,7 +4,6 @@ import { useState, type ReactNode } from "react";
 import { stopRun, type FactoryOverview, type FactoryStatus, type FactoryWaiting, type FinishedRun, type HeldUp, type LiveRun, type SharedSettings } from "./api";
 import { githubRepo, issueUrl, parseRun, projectLine, tally, useFactoryOverview, type Repo, type Tally } from "./factory";
 import { Intro, Line, LineNote, SettingsFold, STATIONS } from "./FactoryLine";
-import { ProjectFactoryControls } from "./FactorySettings";
 import { rows, type MachineView } from "./fleet";
 import { button, dangerButton } from "./Modal";
 
@@ -243,7 +242,15 @@ function Overview({
       <div className="mt-5">
         <SettingsFold settings={overview.settings} />
       </div>
-      {overview.projects.length === 0 && <p className="mt-6 text-neutral-500">No projects yet. Add one from the Projects dialog, then turn its factory on there.</p>}
+      {overview.projects.length === 0 && (
+          <p className="mt-6 text-neutral-500">
+            No projects yet. Add one in{" "}
+            <Link to="/settings/$category" params={{ category: "projects" }} className="text-sky-300 hover:underline">
+              Settings → Projects
+            </Link>
+            , then turn its factory on there.
+          </p>
+        )}
       {overview.projects.map((entry) => {
         const factory = entry.factory;
         const status = statusOf(entry);
@@ -258,13 +265,22 @@ function Overview({
               </h2>
               {factory.on && <Line small tally={tally([status])} label={`Line for ${entry.name}`} />}
             </div>
-            {project && <ProjectFactoryControls project={project} factory={factory} />}
-            {factory.on &&
-              projectLine(entry, status, name).map((line) => (
-                <p key={line} className="mt-2 text-sm text-neutral-300">
-                  {line}
-                </p>
-              ))}
+            {projectLine(entry, status, name).map((line) => (
+              <p key={line} className="mt-2 text-sm text-neutral-300">
+                {line}
+              </p>
+            ))}
+            <p className="mt-2 text-xs">
+              <Link
+                to="/settings/$category"
+                params={{ category: "projects" }}
+                hash={`project-${entry.id}`}
+                aria-label={`Settings for ${entry.name}`}
+                className="text-sky-300 hover:underline"
+              >
+                Factory settings
+              </Link>
+            </p>
             {factory.on && status && <Body status={status} repo={repo} machines={machines} name={name} />}
           </section>
         );
@@ -277,7 +293,7 @@ function Overview({
  * The Factory view, headed by the line: how many issues stand ready, building, held up and finished
  * across every project that is on (or, with none on, what the factory does and what it needs), and
  * the fleet's settings folded to one line that opens to their form. Then each project: its own
- * line, its switch, login and pause, what its lease holder says (or why it is idle), the ready
+ * line, a link to its switch, login and pause in Settings → Projects, what its lease holder says (or why it is idle), the ready
  * queue with each issue's reason, feedback rounds that wait, live runs each with a link to its
  * workspace and a Stop that asks first, runs held up, and the last 20 finished. The statuses the events socket sends win over what the
  * overview read. The overview is read again whenever `statuses` changes (a state message resets

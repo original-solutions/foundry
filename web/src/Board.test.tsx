@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createContext, useContext, type ComponentProps } from "react";
 import type { AnyRecord, Changes, SessionState, Shipping } from "./api";
 import { archiveOf } from "./Archive";
+import { resetComposerDrafts } from "./composerDraft";
 import { buttonShape, pressed } from "./Modal";
 import { Board, BOARD_BUSY_EVERY } from "./Board";
 import { fleet, withFactory, type MachineView } from "./fleet";
@@ -97,6 +98,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  resetComposerDrafts();
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });

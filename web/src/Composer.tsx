@@ -1,13 +1,14 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
 import { useState } from "react";
 import { listMachines, type Project } from "./api";
 import { safeBranch, sameBranch } from "./branch";
+import { clearComposerDraft, useComposerDraft } from "./composerDraft";
 import { promptOf, sendKey, SparkIcon } from "./FirstPrompt";
 import type { WorkspaceView } from "./fleet";
 import { jumpKey, SearchIcon } from "./JumpPalette";
 import { inlineField, primaryButton } from "./Modal";
 import { makeWorkspace, SessionNotStarted, type CreateInput } from "./launch";
-import { Projects } from "./Projects";
 import { BranchIcon, leftOver, PlannedList, SplitButton, useStartEach, type Planned } from "./SplitTasks";
 import { ITEM, listOf } from "./tasks";
 import { ProjectFace } from "./ProjectFace";
@@ -148,6 +149,11 @@ function planOf(items: string[], project: Project | undefined, workspaces: Works
  *
  * A task written as a list offers to split: each item then makes its own workspace and session
  * with the same project, base, model and machine, one after another, and none is landed in.
+ *
+ * What is written (task, name, base, model, project and machine) is a draft kept outside the box
+ * (`useComposerDraft`, by `id`), so it survives the box leaving the screen: the Projects chip and
+ * "Add a project" are links to Settings → Projects, and the box comes back as it was left. A task
+ * starting clears it. `onLeave` is told when either link is followed, so a dialog can close.
  */
 export function Composer({
   mode,
@@ -159,6 +165,7 @@ export function Composer({
   onJump,
   doneLabel,
   onDone,
+  onLeave,
   initialTask = "",
   initialMachine = "",
 }: {
@@ -177,21 +184,17 @@ export function Composer({
   doneLabel: string;
   /** What that button does; by default it clears the box for the next task. */
   onDone?: () => void;
+  /** Called when a link to Settings → Projects is followed, as the box is left. */
+  onLeave?: () => void;
   /** The task the box opens with. */
   initialTask?: string;
   /** The machine the box opens set to: empty for this machine, `"choose"`, or another machine's id. */
   initialMachine?: string;
 }) {
-  const [task, setTask] = useState(initialTask);
-  const [name, setName] = useState("");
-  const [base, setBase] = useState("main");
-  const [model, setModel] = useState("opus");
-  const [projectId, setProjectId] = useState(projects[0]?.id ?? "");
-  /** The machine picked: empty for this machine. */
-  const [machine, setMachine] = useState(initialMachine);
+  const [draft, change] = useComposerDraft(id, { task: initialTask, machine: initialMachine });
+  const { task, name, base, model, projectId, machine } = draft;
+  const setTask = (value: string) => change({ task: value });
   const [focused, setFocused] = useState(false);
-  /** Whether the Projects dialog is open. */
-  const [managing, setManaging] = useState(false);
   /** Whether a task written as a list makes a workspace per item. */
   const [split, setSplit] = useState(false);
   const each = useStartEach();
@@ -219,7 +222,7 @@ export function Composer({
     ? Boolean(project && base.trim() && model.trim()) && plan.every((p) => p.name) && !busy
     : Boolean(project && chosen && base.trim() && model.trim()) && !taken && !busy && !made;
   const bar = mode === "bar";
-  const open = !bar || focused || managing || task !== "" || name !== "" || busy || create.isError || each.run.isSuccess;
+  const open = !bar || focused || task !== "" || name !== "" || busy || create.isError || each.run.isSuccess;
   const ended = each.run.data;
   const trouble = ended && (ended.missed.length > 0 || ended.warned.length > 0) ? ended : undefined;
   // Read only once the box is open: the board's closed bar shows no machine.
@@ -233,7 +236,11 @@ export function Composer({
       const inputs = plan.map((p) => ({ project: project.id, base: base.trim(), name: p.name, then: p.then, machine: machine || undefined, model: model.trim(), prompt: p.prompt }));
       each.run.mutate(inputs, {
         // Each one shows up on the board as it starts, so nothing is landed in; what did not start stays in the box.
-        onSuccess: ({ missed, warned }) => (missed.length === 0 && warned.length === 0 ? (onDone ?? clear)() : setTask(leftOver(missed))),
+        onSuccess: ({ missed, warned }) => {
+          if (missed.length > 0 || warned.length > 0) return change({ task: leftOver(missed) });
+          clearComposerDraft(id);
+          (onDone ?? clear)();
+        },
       });
       return;
     }
@@ -249,15 +256,23 @@ export function Composer({
       },
       {
         // A request that waits is shown in the waiting list; the box is done with it.
-        onSuccess: ({ session, warning }) => (session ? onCreated(session, warning) : (onDone ?? clear)()),
+        onSuccess: ({ session, warning }) => {
+          clearComposerDraft(id);
+          if (session) onCreated(session, warning);
+          else (onDone ?? clear)();
+        },
       },
     );
+  };
+  /** The done button: the workspace was made, so what was written for it is spent. */
+  const done = () => {
+    clearComposerDraft(id);
+    (onDone ?? clear)();
   };
   const clear = () => {
     create.reset();
     each.run.reset();
-    setTask("");
-    setName("");
+    clearComposerDraft(id);
     setSplit(false);
   };
 
@@ -328,7 +343,7 @@ export function Composer({
                           on ? "border-neutral-300 bg-neutral-100 text-neutral-900" : "border-neutral-700 text-neutral-300 hover:border-neutral-500"
                         }`}
                       >
-                        <input type="radio" name="project" value={p.id} checked={on} onChange={() => setProjectId(p.id)} className="sr-only" />
+                        <input type="radio" name="project" value={p.id} checked={on} onChange={() => change({ projectId: p.id })} className="sr-only" />
                         <ProjectFace project={p.name} />
                         {p.name}
                       </label>
@@ -336,16 +351,17 @@ export function Composer({
                   })}
                 </div>
               )}
-              <button
-                type="button"
-                onClick={() => setManaging(true)}
+              <Link
+                to="/settings/$category"
+                params={{ category: "projects" }}
+                onClick={onLeave}
                 className="rounded-full border border-dashed border-neutral-700 px-2.5 py-1 text-neutral-400 hover:border-neutral-500 hover:text-neutral-200"
               >
                 Projects
-              </button>
+              </Link>
               <label className="flex items-center gap-1.5">
                 from
-                <input name="base" aria-label="Base" value={base} onChange={(e) => setBase(e.target.value)} style={{ width: `${Math.max(base.length, 4) + 2.5}ch` }} className={inlineField} />
+                <input name="base" aria-label="Base" value={base} onChange={(e) => change({ base: e.target.value })} style={{ width: `${Math.max(base.length, 4) + 2.5}ch` }} className={inlineField} />
               </label>
               <label className="flex items-center gap-1.5">
                 with
@@ -354,7 +370,7 @@ export function Composer({
                   aria-label="Model"
                   list={`${id}-models`}
                   value={model}
-                  onChange={(e) => setModel(e.target.value)}
+                  onChange={(e) => change({ model: e.target.value })}
                   style={{ width: `${Math.max(model.length, 4) + 4}ch` }}
                   className={`${inlineField} [&::-webkit-calendar-picker-indicator]:hidden`}
                 />
@@ -369,7 +385,7 @@ export function Composer({
               ) : (
                 <label className="flex items-center gap-1.5">
                   on
-                  <select name="machine" aria-label="Machine" value={machine} onChange={(e) => setMachine(e.target.value)} className={`${inlineField} font-sans`}>
+                  <select name="machine" aria-label="Machine" value={machine} onChange={(e) => change({ machine: e.target.value })} className={`${inlineField} font-sans`}>
                     <option value="">this machine</option>
                     <option value="choose">let Foundry choose</option>
                     {others.map((m) => (
@@ -409,7 +425,7 @@ export function Composer({
               autoComplete="off"
               spellCheck={false}
               value={name}
-              onChange={(e) => setName(e.target.value)}
+              onChange={(e) => change({ name: e.target.value })}
               placeholder={(name.trim() ? suggested : shown) || "named from the task"}
               className={`${inlineField} w-48 max-w-full font-sans`}
             />
@@ -433,9 +449,14 @@ export function Composer({
         {projects.length === 0 && (
           <p className="px-1 text-sm text-amber-300">
             No projects yet. A project is a repo and a name in the fleet's shared settings; once one is added, start its first task here.{" "}
-            <button type="button" onClick={() => setManaging(true)} className="font-medium text-amber-200 underline decoration-amber-400/50 underline-offset-4 hover:text-amber-100">
+            <Link
+              to="/settings/$category"
+              params={{ category: "projects" }}
+              onClick={onLeave}
+              className="font-medium text-amber-200 underline decoration-amber-400/50 underline-offset-4 hover:text-amber-100"
+            >
               Add a project
-            </button>
+            </Link>
           </p>
         )}
         <p aria-live="polite" className={`px-1 text-xs text-neutral-400 ${bar ? "empty:hidden" : "min-h-4"}`}>
@@ -459,7 +480,7 @@ export function Composer({
                 </p>
               ))}
             </div>
-            <button type="button" onClick={onDone ?? clear} className="text-neutral-300 underline decoration-neutral-600 underline-offset-4 hover:text-neutral-100">
+            <button type="button" onClick={done} className="text-neutral-300 underline decoration-neutral-600 underline-offset-4 hover:text-neutral-100">
               {doneLabel}
             </button>
           </div>
@@ -468,14 +489,13 @@ export function Composer({
           <div role={create.isError ? "alert" : "status"} className={`flex flex-wrap items-center gap-2 px-1 text-sm ${create.isError ? "text-red-400" : "text-amber-300"}`}>
             <span className="min-w-0 flex-1">{create.isError ? create.error?.message : warning}</span>
             {made && (
-              <button type="button" onClick={onDone ?? clear} className="text-neutral-300 underline decoration-neutral-600 underline-offset-4 hover:text-neutral-100">
+              <button type="button" onClick={done} className="text-neutral-300 underline decoration-neutral-600 underline-offset-4 hover:text-neutral-100">
                 {doneLabel}
               </button>
             )}
           </div>
         )}
       </form>
-      <Projects open={managing} onOpenChange={setManaging} projects={projects} onAdded={setProjectId} />
     </>
   );
 }
