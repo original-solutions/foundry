@@ -34,6 +34,8 @@ Below the box, the screen explains the three states every session shows: **Worki
 
 A new fleet has no projects, so the first-run screen starts one step earlier: **Two steps to Claude at work**.
 
+![The first-run screen with no project: step 1 asks for the repo, with a repo address typed and the name shop made from it; step 2 waits](images/getting-started-no-project.png)
+
 1. **Which repo should Claude work in?** Paste the repo's address, such as `git@github.com:you/shop.git`. Foundry names the project from it (`shop`) and shows the name in the **named** field; type over it to choose another. Press **Add** or `Enter`. If the daemon refuses, a red line says why and what you typed stays.
 2. **What should Claude work on?** Once the project arrives, step 1 gets a tick with the project's face and repo, and the task box opens here with your cursor in it and the new project picked. From here it works as described above.
 
@@ -67,7 +69,9 @@ The dialog opens over whatever you were looking at. **Start** closes it and take
 
 ## Start several tasks at once
 
-Write the tasks as a list, one item per line, each starting with `-`, `*` or a number. Indent a line to keep it with the item above it. The box then shows **Split into 3 tasks** (with your count) under it.
+Write the tasks as a list of two or more items, one per line, each starting with `-`, `*`, `•` or a number such as `1.`. Indent a line to keep it with the item above it. The box then shows **Split into 3 tasks** (with your count) under it.
+
+![The New task dialog with a list of three tasks, split: Split into 3 tasks pressed, Start 3, and the branch each item makes](images/getting-started-split.png)
 
 - Press it and the box lists the workspace and branch each item makes. **Start 3** makes them one after another, each with Claude at work on its item, in the project, base, model and machine you picked.
 - You stay where you are. The new workspaces show up on the board and in the sidebar as they start.
