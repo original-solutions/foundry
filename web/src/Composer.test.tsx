@@ -23,7 +23,7 @@ const api = { id: "p9", name: "api", repo: "git@github.com:o/api.git" };
  * The task box as a page holds it, with the projects the settings hold. "Settings arrive" stands in
  * for `/api/events` sending settings that hold `api` too.
  */
-function Harness({ initial, onLeave, onCreated = () => {} }: { initial: Project[]; onLeave?: () => void; onCreated?: (session: string) => void }) {
+function Harness({ initial, onLeave, onDone, onCreated = () => {} }: { initial: Project[]; onLeave?: () => void; onDone?: () => void; onCreated?: (session: string) => void }) {
   const launch = useCreateWorkspace();
   const [projects, setProjects] = useState(initial);
   return (
@@ -31,7 +31,7 @@ function Harness({ initial, onLeave, onCreated = () => {} }: { initial: Project[
       <button type="button" onClick={() => setProjects([...initial, api])}>
         Settings arrive
       </button>
-      <Composer mode="page" id="task" projects={projects} workspaces={[]} launch={launch} onCreated={onCreated} onLeave={onLeave} doneLabel="Close" />
+      <Composer mode="page" id="task" projects={projects} workspaces={[]} launch={launch} onCreated={onCreated} onLeave={onLeave} onDone={onDone} doneLabel="Close" />
     </>
   );
 }
@@ -159,6 +159,44 @@ describe("Composer draft", () => {
     await waitFor(() => expect(created).toHaveBeenCalledWith("s9", null));
     expect(screen.getByRole("status", { name: "Kept" }).textContent).toBe("");
     expect(taskBox().value).toBe("");
+  });
+
+  it("clears the whole draft when a task starts: project, base, model and machine go back with the task", async () => {
+    mockFetch(json(201, { id: "w9" }), json(201, { id: "s9" }));
+    const created = vi.fn();
+    await renderApp(<Harness initial={[demo, api]} onCreated={created} />);
+    fireEvent.change(taskBox(), { target: { value: "Fix it" } });
+    fireEvent.click(radio("api"));
+    fireEvent.change(screen.getByLabelText("Base"), { target: { value: "develop" } });
+    fireEvent.change(screen.getByLabelText("Model"), { target: { value: "sonnet" } });
+    fireEvent.keyDown(taskBox(), { key: "Enter", metaKey: true });
+
+    await waitFor(() => expect(created).toHaveBeenCalled());
+    expect(radio("demo").checked).toBe(true);
+    expect(radio("api").checked).toBe(false);
+    expect((screen.getByLabelText("Base") as HTMLInputElement).value).toBe("main");
+    expect((screen.getByLabelText("Model") as HTMLInputElement).value).toBe("opus");
+    expect(taskBox().value).toBe("");
+  });
+
+  it("clears the draft when a split task has started every item, even though the page handles done itself", async () => {
+    mockFetch(json(201, { id: "w1" }), json(201, { id: "s1" }), json(201, { id: "w2" }), json(201, { id: "s2" }));
+    const done = vi.fn();
+    function Probe() {
+      return <output aria-label="Kept">{useComposerDraft("task")[0].task}</output>;
+    }
+    await renderApp(
+      <>
+        <Probe />
+        <Harness initial={[demo]} onDone={done} />
+      </>,
+    );
+    fireEvent.change(taskBox(), { target: { value: "- Fix the footer\n- Tidy the readme" } });
+    fireEvent.click(screen.getByRole("button", { name: "Split into 2 tasks" }));
+    fireEvent.click(screen.getByRole("button", { name: "Start 2" }));
+
+    await waitFor(() => expect(done).toHaveBeenCalled());
+    expect(screen.getByRole("status", { name: "Kept" }).textContent).toBe("");
   });
 
   it("opens on a task it is given, over nothing kept, and keeps what is typed after", async () => {

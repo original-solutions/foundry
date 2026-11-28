@@ -1,7 +1,7 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { useState, type ComponentProps } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { resetComposerDrafts } from "./composerDraft";
+import { resetComposerDrafts, useComposerDraft } from "./composerDraft";
 import { fleet } from "./fleet";
 import { field, fieldLook, inlineField } from "./Modal";
 import { NewTask } from "./NewTask";
@@ -66,6 +66,75 @@ describe("NewTask", () => {
     fireEvent.click(within(dialog).getByRole("link", { name: "Projects" }));
 
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  describe("what it keeps", () => {
+    /** The dialog opened from two places: with a machine given, and with nothing. */
+    function TwoWays() {
+      const [shown, setShown] = useState(false);
+      const [machine, setMachine] = useState("");
+      return (
+        <>
+          <button type="button" onClick={() => (setMachine("m2"), setShown(true))}>
+            Open on m2
+          </button>
+          <button type="button" onClick={() => (setMachine(""), setShown(true))}>
+            Open plain
+          </button>
+          <output aria-label="Machine">{useComposerDraft("new-task")[0].machine}</output>
+          <NewTask projects={projects} workspaces={open} open={shown} onOpenChange={setShown} machine={machine} onCreated={() => {}} />
+        </>
+      );
+    }
+
+    it("opens on what it is given each time, not on the machine of the opening before", async () => {
+      mockFetch();
+      await renderApp(<TwoWays />);
+      fireEvent.click(screen.getByRole("button", { name: "Open on m2" }));
+      const dialog = await screen.findByRole("dialog", { name: "New task" });
+      expect(screen.getByRole("status", { name: "Machine" }).textContent).toBe("m2");
+      fireEvent.keyDown(dialog, { key: "Escape" });
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+      fireEvent.click(screen.getByRole("button", { name: "Open plain" }));
+      await screen.findByRole("dialog", { name: "New task" });
+      expect(screen.getByRole("status", { name: "Machine" }).textContent).toBe("");
+    });
+
+    it("opens empty after a task was typed and the dialog closed with Escape", async () => {
+      await renderApp(<Harness />);
+      let dialog = await show();
+      fireEvent.change(taskBox(dialog), { target: { value: "abandoned" } });
+      fireEvent.keyDown(dialog, { key: "Escape" });
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+      dialog = await show();
+      expect(taskBox(dialog).value).toBe("");
+    });
+
+    it("keeps the task through a trip to Settings by a Projects link", async () => {
+      await renderApp(<Harness />);
+      let dialog = await show();
+      fireEvent.change(taskBox(dialog), { target: { value: "half typed" } });
+      fireEvent.click(within(dialog).getByRole("link", { name: "Projects" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+      dialog = await show();
+      expect(taskBox(dialog).value).toBe("half typed");
+    });
+
+    it("opens empty after a split task started every item", async () => {
+      mockFetch(json(201, { id: "w1" }), json(201, { id: "s1" }), json(201, { id: "w2" }), json(201, { id: "s2" }));
+      await renderApp(<Harness />);
+      let dialog = await show();
+      fireEvent.change(taskBox(dialog), { target: { value: "- Fix the footer\n- Tidy the readme" } });
+      fireEvent.click(within(dialog).getByRole("button", { name: "Split into 2 tasks" }));
+      fireEvent.click(within(dialog).getByRole("button", { name: "Start 2" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+      dialog = await show();
+      expect(taskBox(dialog).value).toBe("");
+    });
   });
 
   it("opens on the task it is given, as typed in the jump palette", async () => {

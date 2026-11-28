@@ -1,7 +1,7 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { useEffect, useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { MachineHeld, ProjectFactory } from "./api";
+import { HIDDEN, type MachineHeld, type ProjectFactory } from "./api";
 import { resetComposerDrafts, useComposerDraft } from "./composerDraft";
 import { FactoryContext } from "./factory";
 import { emptyState, type MachineView } from "./fleet";
@@ -143,6 +143,77 @@ describe("SettingsProjects", () => {
       );
       act(() => setGiven({ factory: { p1: { on: false, login: "bot", paused: false }, p2: { on: true, login: "ops", paused: true } } }));
       await waitFor(() => expect(bar()).toBeNull());
+    });
+
+    it("shows what the daemon answered before the settings arrive, and builds the next save from it", async () => {
+      const calls = mockFetch(json(200, { factory: { on: true, login: "bot", paused: true } }), json(200, { factory: { on: true, login: "x", paused: true } }));
+      await show();
+      fireEvent.click(input("Pause claims for demo"));
+      fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
+      await waitFor(() => expect(bar()).toBeNull());
+      expect(input("Pause claims for demo").checked).toBe(true);
+
+      type("GitHub login for demo", "x");
+      fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
+      await waitFor(() => expect(posts(calls)).toHaveLength(2));
+      expect(calls[1].body).toEqual({ on: true, paused: true, login: "x" });
+    });
+
+    it("drops a kept answer once the settings move off what they held, so they can go back to it", async () => {
+      const calls = mockFetch(json(200, { factory: { on: false, login: "bot", paused: false } }), json(200, { factory: { on: true, login: "x", paused: false } }));
+      await show();
+      flip("demo");
+      fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
+      await waitFor(() => expect(bar()).toBeNull());
+      act(() => setGiven({ factory: { ...both, p1: { on: false, login: "bot", paused: false } } }));
+      // Another browser undoes it: the settings are what they were before the save.
+      act(() => setGiven({ factory: both }));
+      expect(within(block("demo")).getByRole("switch", { name: "Factory for demo" }).getAttribute("aria-checked")).toBe("true");
+
+      type("GitHub login for demo", "x");
+      fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
+      await waitFor(() => expect(posts(calls)).toHaveLength(2));
+      expect(calls[1].body).toEqual({ on: true, paused: false, login: "x" });
+    });
+
+    it("never shows or sends the daemon's placeholder for a login it could not read", async () => {
+      const calls = mockFetch(json(200, { factory: { on: true, login: HIDDEN, paused: false } }), json(200, { factory: { on: true, login: "bot", paused: true } }));
+      await show({ factory: { p1: { on: false, login: "bot", paused: false } } });
+      flip("demo");
+      fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
+      await waitFor(() => expect(bar()).toBeNull());
+      expect(input("GitHub login for demo").value).toBe("bot");
+      expect(document.body.textContent).not.toContain(HIDDEN);
+
+      fireEvent.click(input("Pause claims for demo"));
+      fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
+      await waitFor(() => expect(posts(calls)).toHaveLength(2));
+      expect(calls[1].body).toEqual({ on: true, paused: true, login: "bot" });
+    });
+
+    it("shows the login the coordinator picked after a blank login is saved", async () => {
+      const calls = mockFetch(json(200, { factory: { on: true, login: "fac-default", paused: false } }));
+      await show({ factory: { p1: { on: true, login: "bot", paused: false } } });
+      type("GitHub login for demo", "");
+      fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
+      await waitFor(() => expect(bar()).toBeNull());
+      expect(calls[0].body).toEqual({ on: true, paused: false, login: null });
+      expect(input("GitHub login for demo").value).toBe("fac-default");
+    });
+
+    it("keeps a login typed while a save is on its way, listed against what the save made the saved value", async () => {
+      let answer: (r: Response) => void = () => {};
+      const later = new Promise<Response>((resolve) => (answer = resolve));
+      const calls = mockFetch(later as unknown as Response);
+      await show();
+      type("GitHub login for demo", "robot");
+      fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
+      await waitFor(() => expect(posts(calls)).toHaveLength(1));
+      type("GitHub login for demo", "robot2");
+      await act(async () => answer(json(200, { factory: { on: true, login: "robot", paused: false } })));
+
+      await waitFor(() => expect(bar()?.textContent).toContain("robot → robot2"));
+      expect(input("GitHub login for demo").value).toBe("robot2");
     });
 
     it("sends a blank login as none", async () => {
