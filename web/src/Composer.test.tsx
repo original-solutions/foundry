@@ -179,6 +179,21 @@ describe("Composer draft", () => {
     expect(taskBox().value).toBe("");
   });
 
+  it("keeps its project and base when it resets in place after a split started every item, with only the task and name cleared", async () => {
+    mockFetch(json(201, { id: "w1" }), json(201, { id: "s1" }), json(201, { id: "w2" }), json(201, { id: "s2" }));
+    await renderApp(<Harness initial={[demo, api]} />);
+    fireEvent.change(taskBox(), { target: { value: "- Fix the footer\n- Tidy the readme" } });
+    fireEvent.click(radio("api"));
+    fireEvent.change(screen.getByLabelText("Base"), { target: { value: "develop" } });
+    fireEvent.click(screen.getByRole("button", { name: "Split into 2 tasks" }));
+    fireEvent.click(screen.getByRole("button", { name: "Start 2" }));
+
+    await waitFor(() => expect(taskBox().value).toBe(""));
+    expect(screen.queryByRole("button", { name: "Start 2" })).toBeNull();
+    expect(radio("api").checked).toBe(true);
+    expect((screen.getByLabelText("Base") as HTMLInputElement).value).toBe("develop");
+  });
+
   it("clears the draft when a split task has started every item, even though the page handles done itself", async () => {
     mockFetch(json(201, { id: "w1" }), json(201, { id: "s1" }), json(201, { id: "w2" }), json(201, { id: "s2" }));
     const done = vi.fn();

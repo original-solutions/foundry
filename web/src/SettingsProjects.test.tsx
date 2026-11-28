@@ -214,6 +214,10 @@ describe("SettingsProjects", () => {
 
       await waitFor(() => expect(bar()?.textContent).toContain("robot → robot2"));
       expect(input("GitHub login for demo").value).toBe("robot2");
+      // What was typed since is measured from what the save made the saved value: it is not stale.
+      expect(input("GitHub login for demo").closest("[data-row]")!.getAttribute("data-stale")).toBeNull();
+      expect(screen.getByRole("button", { name: "Save 1 change" })).toBeDefined();
+      expect(screen.queryByRole("button", { name: "Look again" })).toBeNull();
     });
 
     it("sends a blank login as none", async () => {
