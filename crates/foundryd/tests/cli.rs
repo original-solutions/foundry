@@ -97,7 +97,7 @@ fn secret_set_stores_the_gateway_keys_and_never_prints_them() {
         );
         assert!(!printed.contains("sk-abc"), "{name} printed: {printed}");
         let stdout = String::from_utf8_lossy(&out.stdout);
-        assert!(stdout.contains("restart foundryd"), "{name}: {stdout}");
+        assert!(stdout.contains("no restart is needed"), "{name}: {stdout}");
         assert_eq!(held(&home, name).as_deref(), Some("sk-abc"));
     }
 }
