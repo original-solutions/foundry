@@ -92,13 +92,14 @@ describe("NewTask", () => {
       await renderApp(<TwoWays />);
       fireEvent.click(screen.getByRole("button", { name: "Open on m2" }));
       const dialog = await screen.findByRole("dialog", { name: "New task" });
-      expect(screen.getByRole("status", { name: "Machine" }).textContent).toBe("m2");
       fireEvent.keyDown(dialog, { key: "Escape" });
       await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 
       fireEvent.click(screen.getByRole("button", { name: "Open plain" }));
-      await screen.findByRole("dialog", { name: "New task" });
-      expect(screen.getByRole("status", { name: "Machine" }).textContent).toBe("");
+      const plain = await screen.findByRole("dialog", { name: "New task" });
+      // A change tells the probe what the box holds.
+      fireEvent.change(taskBox(plain), { target: { value: "x" } });
+      expect(screen.getByRole("status", { name: "Machine", hidden: true }).textContent).toBe("");
     });
 
     it("opens empty after a task was typed and the dialog closed with Escape", async () => {

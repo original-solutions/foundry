@@ -138,6 +138,12 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
   const [confirming, setConfirming] = useState<string | null>(null);
   const remove = useMutation({ mutationFn: removeProject, onSettled: () => setConfirming(null) });
 
+  // An answer is kept only while the settings still hold what they held when it was made: once they
+  // move, to the answer or anywhere else, it is dropped, so it cannot come back if they go back.
+  if (context && Object.entries(answered).some(([pid, a]) => !sameFactory(a.at, context[pid] ?? FACTORY_OFF))) {
+    setAnswered((a) => Object.fromEntries(Object.entries(a).filter(([pid, kept]) => sameFactory(kept.at, context[pid] ?? FACTORY_OFF))));
+  }
+
   /** A project's saved factory setting: the settings', or the answer to a save they have not caught up with. */
   const savedOf = (projectId: string): ProjectFactory | undefined => {
     if (!context) return undefined;

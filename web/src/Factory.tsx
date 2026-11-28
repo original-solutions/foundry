@@ -243,14 +243,14 @@ function Overview({
         <SettingsFold settings={overview.settings} />
       </div>
       {overview.projects.length === 0 && (
-          <p className="mt-6 text-neutral-500">
-            No projects yet. Add one in{" "}
-            <Link to="/settings/$category" params={{ category: "projects" }} className="text-sky-300 hover:underline">
-              Settings → Projects
-            </Link>
-            , then turn its factory on there.
-          </p>
-        )}
+        <p className="mt-6 text-neutral-500">
+          No projects yet. Add one in{" "}
+          <Link to="/settings/$category" params={{ category: "projects" }} className="text-sky-300 hover:underline">
+            Settings → Projects
+          </Link>
+          , then turn its factory on there.
+        </p>
+      )}
       {overview.projects.map((entry) => {
         const factory = entry.factory;
         const status = statusOf(entry);

@@ -3,7 +3,7 @@ import { Link } from "@tanstack/react-router";
 import { useState } from "react";
 import { listMachines, type Project } from "./api";
 import { safeBranch, sameBranch } from "./branch";
-import { clearComposerDraft, useComposerDraft } from "./composerDraft";
+import { clearComposerDraft, leaveComposer, useComposerDraft } from "./composerDraft";
 import { promptOf, sendKey, SparkIcon } from "./FirstPrompt";
 import type { WorkspaceView } from "./fleet";
 import { jumpKey, SearchIcon } from "./JumpPalette";
@@ -153,7 +153,10 @@ function planOf(items: string[], project: Project | undefined, workspaces: Works
  * What is written (task, name, base, model, project and machine) is a draft kept outside the box
  * (`useComposerDraft`, by `id`), so it survives the box leaving the screen: the Projects chip and
  * "Add a project" are links to Settings → Projects, and the box comes back as it was left. A task
- * starting clears it. `onLeave` is told when either link is followed, so a dialog can close.
+ * starting clears the whole draft: task, name, project, base, model and machine. `keep` `"leave"`
+ * is for a box in a dialog: its draft is kept only across a trip to Settings, and any other
+ * opening starts from what it is given. `onLeave` is told when either link is followed, so a
+ * dialog can close.
  */
 export function Composer({
   mode,
@@ -166,6 +169,7 @@ export function Composer({
   doneLabel,
   onDone,
   onLeave,
+  keep = "always",
   initialTask = "",
   initialMachine = "",
 }: {
@@ -186,12 +190,14 @@ export function Composer({
   onDone?: () => void;
   /** Called when a link to Settings → Projects is followed, as the box is left. */
   onLeave?: () => void;
+  /** Whether the draft is kept whenever the box is gone, or only across a leave through a Projects link. */
+  keep?: "always" | "leave";
   /** The task the box opens with. */
   initialTask?: string;
   /** The machine the box opens set to: empty for this machine, `"choose"`, or another machine's id. */
   initialMachine?: string;
 }) {
-  const [draft, change] = useComposerDraft(id, { task: initialTask, machine: initialMachine });
+  const [draft, change] = useComposerDraft(id, { task: initialTask, machine: initialMachine }, keep);
   const { task, name, base, model, projectId, machine } = draft;
   const setTask = (value: string) => change({ task: value });
   const [focused, setFocused] = useState(false);
@@ -236,11 +242,7 @@ export function Composer({
       const inputs = plan.map((p) => ({ project: project.id, base: base.trim(), name: p.name, then: p.then, machine: machine || undefined, model: model.trim(), prompt: p.prompt }));
       each.run.mutate(inputs, {
         // Each one shows up on the board as it starts, so nothing is landed in; what did not start stays in the box.
-        onSuccess: ({ missed, warned }) => {
-          if (missed.length > 0 || warned.length > 0) return change({ task: leftOver(missed) });
-          clearComposerDraft(id);
-          (onDone ?? clear)();
-        },
+        onSuccess: ({ missed, warned }) => (missed.length > 0 || warned.length > 0 ? change({ task: leftOver(missed) }) : done()),
       });
       return;
     }
@@ -257,23 +259,28 @@ export function Composer({
       {
         // A request that waits is shown in the waiting list; the box is done with it.
         onSuccess: ({ session, warning }) => {
-          clearComposerDraft(id);
-          if (session) onCreated(session, warning);
-          else (onDone ?? clear)();
+          if (session) {
+            clearComposerDraft(id);
+            onCreated(session, warning);
+          } else done();
         },
       },
     );
   };
-  /** The done button: the workspace was made, so what was written for it is spent. */
+  /** A link to Settings → Projects is followed: the draft is to be kept, and the page told. */
+  const leaving = () => {
+    leaveComposer(id);
+    onLeave?.();
+  };
+  /** A task is through: what was written for it is spent, and the page's done, by default clearing the box, runs. */
   const done = () => {
     clearComposerDraft(id);
-    (onDone ?? clear)();
-  };
-  const clear = () => {
-    create.reset();
-    each.run.reset();
-    clearComposerDraft(id);
-    setSplit(false);
+    if (onDone) onDone();
+    else {
+      create.reset();
+      each.run.reset();
+      setSplit(false);
+    }
   };
 
   return (
@@ -354,7 +361,7 @@ export function Composer({
               <Link
                 to="/settings/$category"
                 params={{ category: "projects" }}
-                onClick={onLeave}
+                onClick={leaving}
                 className="rounded-full border border-dashed border-neutral-700 px-2.5 py-1 text-neutral-400 hover:border-neutral-500 hover:text-neutral-200"
               >
                 Projects
@@ -452,7 +459,7 @@ export function Composer({
             <Link
               to="/settings/$category"
               params={{ category: "projects" }}
-              onClick={onLeave}
+              onClick={leaving}
               className="font-medium text-amber-200 underline decoration-amber-400/50 underline-offset-4 hover:text-amber-100"
             >
               Add a project
