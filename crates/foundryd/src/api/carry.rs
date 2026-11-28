@@ -470,6 +470,23 @@ mod tests {
     }
 
     #[test]
+    fn a_stuck_runs_retry_is_taken_from_a_peer_and_carried_by_its_handler() {
+        let path = "/api/attention/run_stuck:rawphp__softfac__8__1/retry";
+        assert!(carries(path), "{path} is taken from a peer");
+        assert!(matches!(target(path), Some(Target::View)), "{path}");
+        assert!(worker(path).is_none(), "{path}");
+        for path in [
+            "/api/attention/run_stuck:not-a-run/retry",
+            "/api/attention/gateway_unhealthy:rawphp__softfac__8__1/retry",
+            "/api/attention/rawphp__softfac__8__1/retry",
+            "/api/attention/run_stuck:rawphp__softfac__8__1/dismiss",
+            "/api/attention/run_stuck:rawphp__softfac__8__1/retry/more",
+        ] {
+            assert!(!carries(path), "{path}");
+        }
+    }
+
+    #[test]
     fn a_runs_call_is_answered_by_the_owner_of_a_live_record_and_here_for_its_own_or_a_gone_one() {
         let (me, other) = (
             MachineId(uuid::Uuid::new_v4()),

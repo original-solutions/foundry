@@ -2896,6 +2896,14 @@ mod tests {
 
     impl Served {
         async fn new(settings: impl FnOnce(MachineId, &mut SharedSettings)) -> Self {
+            Self::retrying(None, settings).await
+        }
+
+        /// A served list whose retries go through `retrier`, when there is one.
+        async fn retrying(
+            retrier: Option<Arc<dyn Retrier>>,
+            settings: impl FnOnce(MachineId, &mut SharedSettings),
+        ) -> Self {
             let data = tempfile::tempdir().unwrap();
             let me = MachineId::random();
             let mut store = Store::open(data.path().join("foundry.db")).unwrap();
@@ -2908,10 +2916,12 @@ mod tests {
             let coordinator = Arc::new(Coordinator::new(me, store.clone(), peers.clone()));
             peers.coordinate(coordinator.clone());
             let source = Arc::new(Fixed::default());
-            let attention = Arc::new(
-                Attention::new(me, store.clone(), peers.clone(), coordinator)
-                    .with_source(source.clone()),
-            );
+            let mut attention = Attention::new(me, store.clone(), peers.clone(), coordinator)
+                .with_source(source.clone());
+            if let Some(retrier) = retrier {
+                attention = attention.with_retrier(retrier);
+            }
+            let attention = Arc::new(attention);
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
             let router = attention.clone().router();
@@ -2932,9 +2942,19 @@ mod tests {
 
         /// `(status, body)` of `method path`.
         async fn call(&self, method: &str, path: &str) -> (u16, String) {
+            self.send(method, path, "").await
+        }
+
+        /// `(status, body)` of `method path` marked as carried from another machine.
+        async fn call_carried(&self, method: &str, path: &str) -> (u16, String) {
+            let marked = format!("{}: 1\r\n", crate::sync::call::CARRIED);
+            self.send(method, path, &marked).await
+        }
+
+        async fn send(&self, method: &str, path: &str, headers: &str) -> (u16, String) {
             let mut stream = tokio::net::TcpStream::connect(self.addr).await.unwrap();
             let request = format!(
-                "{method} {path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+                "{method} {path} HTTP/1.1\r\nHost: {}\r\n{headers}Connection: close\r\nContent-Length: 0\r\n\r\n",
                 self.addr
             );
             stream.write_all(request.as_bytes()).await.unwrap();
@@ -3447,6 +3467,286 @@ mod tests {
                 .await;
             assert_eq!(status, 404, "{id}: {body}");
         }
+    }
+
+    /// GitHub as the login `octocat` through a fake tracker, and a hider that knows one
+    /// secret, `s3cret`.
+    struct FakeRetrier {
+        tracker: Option<Arc<crate::factory::github::FakeTracker>>,
+        asked: Mutex<Vec<String>>,
+    }
+
+    impl FakeRetrier {
+        fn new(tracker: Option<Arc<crate::factory::github::FakeTracker>>) -> Arc<Self> {
+            Arc::new(Self {
+                tracker,
+                asked: Mutex::default(),
+            })
+        }
+    }
+
+    impl Retrier for FakeRetrier {
+        fn tracker(&self, login: &str) -> Option<Arc<dyn crate::factory::github::Tracker>> {
+            self.asked.lock().unwrap().push(login.to_owned());
+            let tracker = self.tracker.clone()?;
+            Some(tracker)
+        }
+
+        fn hide(&self, text: &str) -> String {
+            text.replace("s3cret", "[hidden]")
+        }
+    }
+
+    fn labels(names: &[&str]) -> crate::factory::github::Answer {
+        let labels: Vec<String> = names
+            .iter()
+            .map(|name| format!("{{\"name\":\"{name}\"}}"))
+            .collect();
+        crate::factory::github::Answer::ok(format!("{{\"labels\":[{}]}}", labels.join(",")))
+    }
+
+    /// A served list whose project's factory is on with this machine acting, whose store holds
+    /// a status with a stuck run of issue 12, and the id of that run's item.
+    async fn served_with_a_stuck_run(retrier: Arc<FakeRetrier>) -> (Served, String) {
+        let project = Arc::new(Mutex::new(None));
+        let served = Served::retrying(Some(retrier), {
+            let project = project.clone();
+            move |me, settings| *project.lock().unwrap() = Some(with_factory_on(me, settings))
+        })
+        .await;
+        let project = project.lock().unwrap().unwrap();
+        let mut status = holding(project, 1, 1);
+        status.held_up.push(held_up(12, HeldUpKind::Stuck, "no"));
+        let record = FactoryRecord {
+            owner: served.me,
+            version: 1,
+            body: FactoryBody::Status(status),
+        };
+        served
+            .store
+            .lock()
+            .unwrap()
+            .apply_factory(&record, served.me)
+            .unwrap();
+        let id = format!("run_stuck:{}", run(12));
+        (served, id)
+    }
+
+    fn retry_path(id: &str) -> String {
+        format!("/api/attention/{id}/retry")
+    }
+
+    #[tokio::test]
+    async fn retrying_a_stuck_run_swaps_its_label_as_the_projects_login_and_answers_204() {
+        use crate::factory::github::Answer;
+        let tracker = Arc::new(crate::factory::github::FakeTracker::answering([
+            labels(&["factory:stuck"]),
+            Answer::ok(""),
+        ]));
+        let retrier = FakeRetrier::new(Some(tracker.clone()));
+        let (served, id) = served_with_a_stuck_run(retrier.clone()).await;
+        let (status, body) = served.call("POST", &retry_path(&id)).await;
+        assert_eq!(status, 204, "{body}");
+        assert_eq!(*retrier.asked.lock().unwrap(), ["octocat"]);
+        let calls = tracker.calls();
+        assert_eq!(calls.len(), 2, "{calls:?}");
+        assert_eq!(calls[0][..3], ["issue", "view", "12"]);
+        assert!(calls[0].contains(&"o/foundry".to_owned()), "{calls:?}");
+        assert_eq!(calls[1][..3], ["issue", "edit", "12"]);
+        assert_eq!(
+            calls[1][5..],
+            [
+                "--add-label",
+                "factory:ready",
+                "--remove-label",
+                "factory:stuck"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn retrying_a_run_whose_issue_is_no_longer_stuck_is_a_conflict_and_writes_nothing() {
+        let tracker = Arc::new(crate::factory::github::FakeTracker::answering([labels(&[
+            "factory:ready",
+        ])]));
+        let (served, id) = served_with_a_stuck_run(FakeRetrier::new(Some(tracker.clone()))).await;
+        let (status, body) = served.call("POST", &retry_path(&id)).await;
+        assert_eq!(status, 409, "{body}");
+        assert!(body.contains("factory:stuck"), "{body}");
+        assert_eq!(tracker.calls().len(), 1, "only the labels were read");
+    }
+
+    #[tokio::test]
+    async fn retrying_any_other_kind_of_item_is_a_conflict_and_never_reaches_github() {
+        let tracker = Arc::new(crate::factory::github::FakeTracker::new());
+        let retrier = FakeRetrier::new(Some(tracker.clone()));
+        let (served, _) = served_with_a_stuck_run(retrier.clone()).await;
+        let id = format!("gateway_unhealthy:{}", served.me);
+        let (status, body) = served.call("POST", &retry_path(&id)).await;
+        assert_eq!(status, 409, "{body}");
+        assert!(tracker.calls().is_empty());
+        assert!(retrier.asked.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn retrying_an_item_that_does_not_stand_is_not_found() {
+        let tracker = Arc::new(crate::factory::github::FakeTracker::new());
+        let (served, _) = served_with_a_stuck_run(FakeRetrier::new(Some(tracker.clone()))).await;
+        for id in [format!("run_stuck:{}", run(99)), "nonsense".to_owned()] {
+            let (status, body) = served.call("POST", &retry_path(&id)).await;
+            assert_eq!(status, 404, "{id}: {body}");
+        }
+        assert!(tracker.calls().is_empty());
+    }
+
+    #[tokio::test]
+    async fn retrying_without_a_token_for_the_login_is_503_naming_the_login() {
+        let (served, id) = served_with_a_stuck_run(FakeRetrier::new(None)).await;
+        let (status, body) = served.call("POST", &retry_path(&id)).await;
+        assert_eq!(status, 503, "{body}");
+        assert!(body.contains("octocat"), "{body}");
+        assert!(
+            body.contains("foundryd secret set github:octocat"),
+            "{body}"
+        );
+        assert!(!body.contains("s3cret"), "{body}");
+    }
+
+    #[tokio::test]
+    async fn retrying_without_a_retrier_is_503() {
+        let project = Arc::new(Mutex::new(None));
+        let served = Served::new({
+            let project = project.clone();
+            move |me, settings| *project.lock().unwrap() = Some(with_factory_on(me, settings))
+        })
+        .await;
+        let project = project.lock().unwrap().unwrap();
+        let mut status = holding(project, 1, 1);
+        status.held_up.push(held_up(12, HeldUpKind::Stuck, "no"));
+        let record = FactoryRecord {
+            owner: served.me,
+            version: 1,
+            body: FactoryBody::Status(status),
+        };
+        served
+            .store
+            .lock()
+            .unwrap()
+            .apply_factory(&record, served.me)
+            .unwrap();
+        let (status, body) = served
+            .call("POST", &retry_path(&format!("run_stuck:{}", run(12))))
+            .await;
+        assert_eq!(status, 503, "{body}");
+    }
+
+    #[tokio::test]
+    async fn a_github_failure_on_a_retry_is_502_and_hides_the_secrets_in_its_message() {
+        use crate::factory::github::Answer;
+        let tracker = Arc::new(crate::factory::github::FakeTracker::answering([
+            labels(&["factory:stuck"]),
+            Answer::fail(1, "HTTP 422 for token s3cret"),
+        ]));
+        let (served, id) = served_with_a_stuck_run(FakeRetrier::new(Some(tracker))).await;
+        let (status, body) = served.call("POST", &retry_path(&id)).await;
+        assert_eq!(status, 502, "{body}");
+        assert!(body.contains("[hidden]"), "{body}");
+        assert!(!body.contains("s3cret"), "{body}");
+    }
+
+    #[tokio::test]
+    async fn a_retry_gh_does_not_answer_in_time_is_504() {
+        use crate::factory::github::Answer;
+        for answer in [Answer::TimedOut, Answer::signal_killed()] {
+            let tracker = Arc::new(crate::factory::github::FakeTracker::answering([answer]));
+            let (served, id) = served_with_a_stuck_run(FakeRetrier::new(Some(tracker))).await;
+            let (status, body) = served.call("POST", &retry_path(&id)).await;
+            assert_eq!(status, 504, "{body}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_retry_for_an_acting_peer_whose_link_is_down_is_503_and_reaches_no_github() {
+        let peer = MachineId::random();
+        let tracker = Arc::new(crate::factory::github::FakeTracker::new());
+        let retrier = FakeRetrier::new(Some(tracker.clone()));
+        let project = Arc::new(Mutex::new(None));
+        let served = Served::retrying(Some(retrier), {
+            let project = project.clone();
+            move |me, settings| {
+                *project.lock().unwrap() = Some(with_factory_on(me, settings));
+                settings.machines = vec![Machine {
+                    id: peer,
+                    name: "trilogy-mac".into(),
+                    address: "100.64.0.2".into(),
+                    key: String::new(),
+                }];
+                settings.priority = vec![peer, me];
+            }
+        })
+        .await;
+        let project = project.lock().unwrap().unwrap();
+        let mut status = holding(project, 1, 1);
+        status.held_up.push(held_up(12, HeldUpKind::Stuck, "no"));
+        let record = FactoryRecord {
+            owner: served.me,
+            version: 1,
+            body: FactoryBody::Status(status),
+        };
+        served
+            .store
+            .lock()
+            .unwrap()
+            .apply_factory(&record, served.me)
+            .unwrap();
+        served.hear(peer).await;
+        let (status, body) = served
+            .call("POST", &retry_path(&format!("run_stuck:{}", run(12))))
+            .await;
+        assert_eq!(status, 503, "{body}");
+        assert!(body.contains(&peer.to_string()), "{body}");
+        assert!(tracker.calls().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_carried_retry_on_a_machine_that_no_longer_acts_is_503_and_not_carried_on() {
+        let peer = MachineId::random();
+        let tracker = Arc::new(crate::factory::github::FakeTracker::new());
+        let project = Arc::new(Mutex::new(None));
+        let served = Served::retrying(Some(FakeRetrier::new(Some(tracker.clone()))), {
+            let project = project.clone();
+            move |me, settings| {
+                *project.lock().unwrap() = Some(with_factory_on(me, settings));
+                settings.machines = vec![Machine {
+                    id: peer,
+                    name: "trilogy-mac".into(),
+                    address: "100.64.0.2".into(),
+                    key: String::new(),
+                }];
+                settings.priority = vec![peer, me];
+            }
+        })
+        .await;
+        let project = project.lock().unwrap().unwrap();
+        let mut status = holding(project, 1, 1);
+        status.held_up.push(held_up(12, HeldUpKind::Stuck, "no"));
+        let record = FactoryRecord {
+            owner: served.me,
+            version: 1,
+            body: FactoryBody::Status(status),
+        };
+        served
+            .store
+            .lock()
+            .unwrap()
+            .apply_factory(&record, served.me)
+            .unwrap();
+        served.hear(peer).await;
+        let id = format!("run_stuck:{}", run(12));
+        let (status, body) = served.call_carried("POST", &retry_path(&id)).await;
+        assert_eq!(status, 503, "{body}");
+        assert!(body.contains("no longer acts"), "{body}");
+        assert!(tracker.calls().is_empty());
     }
 
     #[test]
