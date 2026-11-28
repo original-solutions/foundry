@@ -24,7 +24,7 @@ If your browser loses its link to the daemon, a notice at the top says the numbe
 
 ## Settings → Machines and a machine's page
 
-Open Settings with the gear in the sidebar header, or `Cmd+,` (`Ctrl+,` on Windows and Linux), and pick **Machines**. The header's release badge opens it too. **Settings → Machines** shows:
+Open Settings with the sliders icon in the sidebar header, or `Cmd+,` (`Ctrl+,` on Windows and Linux), and pick **Machines**. The header's release badge opens it too. **Settings → Machines** shows:
 
 - **Coordinator order**: the machines in the order they take the coordinator role, each name a link to its page. See [Change the coordinator order](#change-the-coordinator-order).
 - **Add machine**. See [Add a machine](#add-a-machine).

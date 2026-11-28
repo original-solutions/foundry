@@ -11,7 +11,7 @@ import { categories } from "./settingsNav";
 import { settingsKey } from "./shortcut";
 import { PanelIcon } from "./Sidebar";
 import { StateGlyph } from "./StateGlyph";
-import { GearIcon } from "./ThemeButton";
+import { SettingsIcon } from "./ThemeButton";
 
 interface Options {
   /** What is on screen now, so its view says "Here": a terminal, the home (the board or the timeline), the machines, the factory or Settings. */
@@ -88,7 +88,7 @@ export function useCommands({ screen, next, onNext, onCreate, onKeys, sidebar }:
       also: "preferences options configure",
       hint: here("settings"),
       keys: settingsKey,
-      icon: <GearIcon className="size-3.5" />,
+      icon: <SettingsIcon className="size-3.5" />,
       run: () => void navigate({ to: "/settings" }),
     },
   ];
@@ -150,7 +150,7 @@ export function useCommands({ screen, next, onNext, onCreate, onKeys, sidebar }:
     group: "Do",
     about: `Open the ${label} page of Settings.`,
     also: "preferences options configure",
-    icon: <GearIcon className="size-3.5" />,
+    icon: <SettingsIcon className="size-3.5" />,
     run: () => void navigate({ to: "/settings/$category", params: { category } }),
   }));
   return [...views, ...actions, ...pages];
