@@ -245,7 +245,8 @@ pub struct OpenPullRequest {
 /// How one required check stands on a commit: `Passed` when every run completed as `success`
 /// or `neutral`, `Failed` when one completed as anything else, `Pending` when a run has not
 /// completed, and `Missing` when no run of that name has a result or a run was skipped and
-/// none failed or is pending.
+/// none failed or is pending. That is how [`checks`] reads a run; [`actions_checks`] passes a
+/// run on `success` alone, so a `neutral` run is `Failed` there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CheckState {
     Passed,
