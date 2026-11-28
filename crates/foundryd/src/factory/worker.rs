@@ -220,7 +220,10 @@ impl StoreView {
     /// that owner out. The factory acts on this view, and a view missing one machine's records
     /// would show its workspaces and sessions as never made, so a pass on it would be
     /// half-applied. Such a record is one a newer build wrote, and it stays until this machine
-    /// runs a build that reads it, so every pass fails until then. A failed read of one
+    /// runs a build that reads it, so every pass fails until then. A held record this build
+    /// cannot read is the exception: [`Store::helds`] leaves it out with a warning naming the
+    /// machine, which the view then holds as one that has not said what it holds, so a pass
+    /// places nothing there and the rest of the fleet is read as usual. A failed read of one
     /// owner's records, the turns or the holdings logs a warning with the store's error, which
     /// tells a record this build cannot parse from a database error and names the owner, the
     /// session or the machine of the row. The turns and the holdings are one query each, so a

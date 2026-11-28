@@ -574,8 +574,11 @@ impl Store {
     /// keyed by an id that is not a machine id in the spelling this build writes is a key no
     /// `held(machine)` can name, so it is left out, not an error (as
     /// [`factory_versions`](Self::factory_versions) leaves out an owner spelt otherwise, and
-    /// warns of it once). A row whose record cannot be read, or that holds another kind of
-    /// record, is an error that names the machine and holds nothing of the record.
+    /// warns of it once). A row whose record cannot be decoded, one a newer build wrote before
+    /// a rollback, is left out with a warning that names the machine and holds nothing of the
+    /// record, so that machine reads as one that has not said what it holds and the others are
+    /// read as usual. A row that holds another kind of record, or a query or a cell that fails,
+    /// is an error.
     pub fn helds(&self) -> Result<BTreeMap<MachineId, MachineHeld>, StoreError> {
         queried::add();
         let mut query = self
@@ -590,11 +593,14 @@ impl Store {
             let Ok(machine) = parse_machine(0, &text) else {
                 continue;
             };
-            match decode_row("machine_held", &text, &json)? {
-                FactoryBody::Held(held) => {
+            match decode_row("machine_held", &text, &json) {
+                Ok(FactoryBody::Held(held)) => {
                     helds.insert(machine, held);
                 }
-                other => return Err(wrong_kind_of("machine_held", &text, &other)),
+                Ok(other) => return Err(wrong_kind_of("machine_held", &text, &other)),
+                // The error names the machine, the fault and where it is, and nothing of the
+                // record.
+                Err(error) => tracing::warn!("what {machine} holds is left out: {error}"),
             }
         }
         Ok(helds)
