@@ -109,6 +109,8 @@ A removed machine has to be given a new identity before it can join again. That 
 
 ## Change a setting
 
+This section changes the service's own variables. The fleet's settings, such as a machine's name and limits or the factory's model, are changed in the UI: see [Settings](guide/settings.md).
+
 `install` writes the service from the current shell alone. To change a variable, export every one the service needs again first: `FOUNDRY_HOME` if you use it, `FOUNDRY_GATEWAY_URL`, and any of `PATH`, `FOUNDRY_PORT` and `CLAUDE_CONFIG_DIR` you set. Then run:
 
 ```sh
@@ -159,7 +161,7 @@ On any other machine, copy the folder to `~/.claude/skills/factory-build/`. If t
 
 ### Turn a project's factory on
 
-The project's repo URL must be `https://github.com/<owner>/<repo>`, because the factory reaches GitHub only over HTTPS. The repo's default branch must hold a `.dw/config.yml` whose `factory` block has `instructors`, `base`, `provision`, `gate`, `limits` with at least `gate_retries`, and `autonomy: pr`. This repo's own [`.dw/config.yml`](../.dw/config.yml) is one. A file that does not load leaves the project idle with an attention item.
+The project's repo URL must be `https://github.com/<owner>/<repo>`, because the factory reaches GitHub only over HTTPS. The repo's default branch must hold a `.dw/config.yml` whose `factory` block has `instructors`, `base`, `provision`, `gate`, `limits` with at least `gate_retries`, and `autonomy: pr`. This repo's own [`.dw/config.yml`](../.dw/config.yml) is one. `limits` may also set `minutes` (180 by default), `checks_minutes` (30) and `interruption_resumes` (2). `required_checks` lists GitHub checks that must pass on the pull request after the gate passes, waited for up to `checks_minutes`. Foundry ignores `owner`, since the lease decides which machine acts. A file that does not load leaves the project idle with a **Factory idle** attention item.
 
 In the UI, click **Projects** in the task box, then click the project's **Factory off** switch, which then reads **Factory on**. To name a GitHub login, type it in the box beside the switch and click **Save login**. Left blank, the project takes the acting coordinator's default login. **Pause claims** pauses the project's claims. The [Factory view](guide/factory.md) shows what the factory does after that. A refusal shows under the project, for example when the repo URL is not on `https://github.com/`, or when no login is named and the coordinator has no default.
 
