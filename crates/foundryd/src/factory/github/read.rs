@@ -938,6 +938,151 @@ pub fn checks<G: Tracker + ?Sized>(
         .collect())
 }
 
+/// The most files GitHub lists for a pull request; a list this long may be cut short.
+pub const MAX_LISTED_FILES: usize = 3000;
+
+/// One file a pull request changes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChangedFile {
+    pub filename: String,
+    /// The path before a rename.
+    pub previous_filename: Option<String>,
+}
+
+/// The files a pull request changes, and whether GitHub listed them all.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChangedFiles {
+    pub files: Vec<ChangedFile>,
+    /// False at `MAX_LISTED_FILES` entries or more.
+    pub complete: bool,
+}
+
+#[derive(serde::Deserialize)]
+struct RawChangedFile {
+    filename: String,
+    #[serde(default)]
+    previous_filename: Option<String>,
+}
+
+/// The files pull request `pr` changes. A blank path in the answer is an unreadable answer.
+pub fn pull_request_files<G: Tracker + ?Sized>(
+    gh: &G,
+    repo: &str,
+    pr: u64,
+) -> Result<ChangedFiles, TrackerError> {
+    let args = vec![
+        "api".to_string(),
+        format!("repos/{repo}/pulls/{pr}/files?per_page=100"),
+        "--paginate".into(),
+        "--jq".into(),
+        "[.[] | {filename, previous_filename}]".into(),
+    ];
+    let raw: Vec<RawChangedFile> = gh_pages(gh, &args, "JSON arrays of changed files")?;
+    if raw
+        .iter()
+        .any(|f| f.filename.is_empty() || f.previous_filename.as_deref() == Some(""))
+    {
+        return Err(parse_error(
+            &args,
+            "JSON arrays of changed files (one had a blank path)",
+        ));
+    }
+    let complete = raw.len() < MAX_LISTED_FILES;
+    let files = raw
+        .into_iter()
+        .map(|f| ChangedFile {
+            filename: f.filename,
+            previous_filename: f.previous_filename,
+        })
+        .collect();
+    Ok(ChangedFiles { files, complete })
+}
+
+/// The id of the GitHub Actions app, as `app.id` on any Actions check run shows.
+pub const ACTIONS_APP_ID: u64 = 15368;
+
+#[derive(serde::Deserialize)]
+struct RawActionsRun {
+    name: String,
+    status: String,
+    #[serde(default)]
+    conclusion: Option<String>,
+    #[serde(default)]
+    html_url: Option<String>,
+    #[serde(default)]
+    app_id: Option<u64>,
+}
+
+/// The state one Actions run decides: only `success` passes.
+fn actions_outcome(status: &str, conclusion: Option<&str>) -> (CheckState, String) {
+    if status != "completed" {
+        return (CheckState::Pending, status.to_string());
+    }
+    match conclusion {
+        Some("success") => (CheckState::Passed, "success".to_string()),
+        Some("skipped") => (CheckState::Missing, "skipped".to_string()),
+        other => (CheckState::Failed, other.unwrap_or("completed").to_string()),
+    }
+}
+
+/// How each check in `names` stands on the commit `sha`, by the GitHub Actions runs alone. A run
+/// passes only when it completed with `success`; a run another app made is not counted.
+pub fn actions_checks<G: Tracker + ?Sized>(
+    gh: &G,
+    repo: &str,
+    sha: &str,
+    names: &[String],
+) -> Result<Vec<CheckStatus>, TrackerError> {
+    if !is_commit_id(sha) {
+        return Err(invalid_argument(sha, "a full commit id"));
+    }
+    let args = vec![
+        "api".to_string(),
+        format!(
+            "repos/{repo}/commits/{sha}/check-runs?per_page=100&filter=latest&app_id={ACTIONS_APP_ID}"
+        ),
+        "--paginate".into(),
+        "--jq".into(),
+        "[.check_runs[] | {name, status, conclusion, html_url, app_id: .app.id}]".into(),
+    ];
+    let runs: Vec<RawActionsRun> = gh_pages(gh, &args, "JSON arrays of check runs")?;
+    Ok(names
+        .iter()
+        .map(|name| {
+            let mut found: Option<CheckStatus> = None;
+            let ours = runs
+                .iter()
+                .filter(|run| &run.name == name && run.app_id == Some(ACTIONS_APP_ID));
+            for run in ours {
+                let (state, conclusion) = actions_outcome(&run.status, run.conclusion.as_deref());
+                if found
+                    .as_ref()
+                    .is_none_or(|f| check_rank(state) > check_rank(f.state))
+                {
+                    // A link that does not point at GitHub is not passed on.
+                    let url = run
+                        .html_url
+                        .as_ref()
+                        .filter(|url| url.starts_with("https://github.com/"))
+                        .cloned();
+                    found = Some(CheckStatus {
+                        name: name.clone(),
+                        state,
+                        conclusion,
+                        url,
+                    });
+                }
+            }
+            found.unwrap_or_else(|| CheckStatus {
+                name: name.clone(),
+                state: CheckState::Missing,
+                conclusion: String::new(),
+                url: None,
+            })
+        })
+        .collect())
+}
+
 /// The repo's default branch.
 pub fn default_branch<G: Tracker + ?Sized>(gh: &G, repo: &str) -> Result<String, TrackerError> {
     let args = vec!["api".to_string(), format!("repos/{repo}")];

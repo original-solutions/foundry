@@ -29,9 +29,9 @@ use super::worker::Target;
 pub use fake::FakeTracker;
 pub use gh::{Answer, Gh};
 pub use read::{
-    Activity, Blocker, BodyEdit, CheckState, CheckStatus, Comment, DropReason, Dropped, Feedback,
-    FeedbackKind, InlineComment, IssueDetail, IssueLabels, IssueSummary, Listing, Mergeable,
-    OpenPullRequest, PullRequest,
+    Activity, Blocker, BodyEdit, ChangedFile, ChangedFiles, CheckState, CheckStatus, Comment,
+    DropReason, Dropped, Feedback, FeedbackKind, InlineComment, IssueDetail, IssueLabels,
+    IssueSummary, Listing, Mergeable, OpenPullRequest, PullRequest,
 };
 pub use write::{
     Claim, IssueComment, MARKER, STATUS_MARKER, claim_comment, claim_marker, newest_claim,
@@ -243,6 +243,21 @@ pub trait Tracker: Send + Sync {
         names: &[String],
     ) -> Result<Vec<CheckStatus>, TrackerError> {
         read::checks(self, repo, sha, names)
+    }
+
+    /// The files pull request `pr` changes, and whether GitHub listed them all.
+    fn pull_request_files(&self, repo: &str, pr: u64) -> Result<ChangedFiles, TrackerError> {
+        read::pull_request_files(self, repo, pr)
+    }
+
+    /// How each named check stands on the commit `sha`, by the GitHub Actions runs alone.
+    fn actions_checks(
+        &self,
+        repo: &str,
+        sha: &str,
+        names: &[String],
+    ) -> Result<Vec<CheckStatus>, TrackerError> {
+        read::actions_checks(self, repo, sha, names)
     }
 
     /// The repo's default branch.
