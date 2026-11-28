@@ -1,0 +1,29 @@
+import { post, refused } from "./api";
+
+/**
+ * Adds a project through the daemon, which sends it to the acting coordinator, under `id`; its
+ * id as the daemon answers it.
+ */
+export async function addProject({ name, repo, id }: { name: string; repo: string; id: string }): Promise<string> {
+  const { status, json } = await post("/api/projects", { name, repo, id });
+  if (status !== 201) throw refused(status, json);
+  return String(json.id);
+}
+
+/** Removes a project; the daemon refuses while a live workspace it knows of was made from it. */
+export async function removeProject(id: string): Promise<void> {
+  const { status, json } = await post(`/api/projects/${id}/remove`);
+  if (status !== 204) throw refused(status, json);
+}
+
+/**
+ * A new random v4 UUID. Made from `crypto.getRandomValues`, since `crypto.randomUUID` exists only
+ * in a secure context, and the UI opened over a machine's plain-http Tailscale address is not one.
+ */
+export function newId(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}

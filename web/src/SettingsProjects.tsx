@@ -1,19 +1,404 @@
-import type { FC } from "react";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { Page, type PageProps } from "./SettingsPage";
+import { Fragment, useId, useRef, useState, type FC, type FormEvent } from "react";
+import { HIDDEN, setProjectFactory, type Project, type ProjectFactory } from "./api";
+import { setComposerProject } from "./composerDraft";
+import { coverage } from "./coverage";
+import { factoryKey, useProjectFactory } from "./factory";
+import type { MachineView } from "./fleet";
+import { button, dangerButton, field, primaryButton } from "./Modal";
+import { addProject, newId, removeProject } from "./projectApi";
+import { diff, type Field, type Refusal } from "./reviewDiff";
+import { ReviewBar, useLeaveGuard } from "./ReviewBar";
+import { Page, Row, type PageProps } from "./SettingsPage";
+
+/** A project with no factory setting: off. */
+const FACTORY_OFF: ProjectFactory = { on: false, login: "", paused: false };
+
+/** What each project's rows hold, as `{id}:on`, `{id}:login` and `{id}:paused`, so edits and changes are keyed alike. */
+type Values = Record<string, boolean | string>;
+type Edits = Partial<Values>;
+
+const keyOn = (id: string) => `${id}:on`;
+const keyLogin = (id: string) => `${id}:login`;
+const keyPaused = (id: string) => `${id}:paused`;
+
+/** One project's setting as the flat values the bar compares; a login is compared trimmed. */
+function flat(id: string, f: ProjectFactory): Values {
+  return { [keyOn(id)]: f.on, [keyLogin(id)]: f.login, [keyPaused(id)]: f.paused };
+}
+
+/** The fields the bar lists for `projects`: each project's switch, login and pause. */
+function fieldsOf(projects: Project[]): Field<Values>[] {
+  const onOff = (v: boolean | string) => (v ? "on" : "off");
+  return projects.flatMap((p) => [
+    { key: keyOn(p.id), label: `${p.name} factory`, show: onOff },
+    { key: keyLogin(p.id), label: `${p.name} login`, show: (v: boolean | string) => (v === "" ? "(none)" : String(v)) },
+    { key: keyPaused(p.id), label: `${p.name} pause claims`, show: onOff },
+  ]);
+}
+
+const without = (from: Edits, keys: string[]): Edits => {
+  const out = { ...from };
+  for (const key of keys) delete out[key];
+  return out;
+};
+
+/** Whether two settings of a project are one. */
+const sameFactory = (a: ProjectFactory, b: ProjectFactory) => a.on === b.on && a.paused === b.paused && a.login === b.login;
+
+/** The part of a coverage line that names machines: each a link to its page. */
+function Machines({ ids, machines }: { ids: string[]; machines: MachineView[] }) {
+  return ids.map((id, i) => (
+    <Fragment key={id}>
+      {i > 0 && ", "}
+      <Link to="/settings/machines/$machine" params={{ machine: id }} className="text-sky-300 hover:underline">
+        {machines.find((m) => m.id === id)?.name ?? id}
+      </Link>
+    </Fragment>
+  ));
+}
+
+/** Which machines hold `login`, as a line under it; amber when no online machine does. */
+function CoverageLine({ login, state, machines }: { login: string; state: PageProps["state"]; machines: MachineView[] }) {
+  const found = coverage(login, state.held, machines);
+  if (!found) return null;
+  if (found.none) {
+    return (
+      <p data-testid="coverage" className="mt-1 text-xs text-amber-300">
+        No online machine reports holding this login.
+      </p>
+    );
+  }
+  const parts: [string, string[]][] = [
+    ["held on", found.holding],
+    ["not on", found.missing],
+    ["unknown on", found.unknown],
+  ];
+  return (
+    <p data-testid="coverage" className="mt-1 text-xs text-neutral-400">
+      {login.trim()}
+      {parts
+        .filter(([, ids]) => ids.length > 0)
+        .map(([label, ids]) => (
+          <Fragment key={label}>
+            {" · "}
+            {label} <Machines ids={ids} machines={machines} />
+          </Fragment>
+        ))}
+    </p>
+  );
+}
 
 /**
- * Settings → Projects. A stub for now: each project's controls still live in the Projects dialog,
- * opened from the board's task box, and on the Factory view.
+ * Settings → Projects: a block per project (`id="project-{id}"`, which the Factory view links
+ * to) with its repo as the settings show it and its factory switch, GitHub login and pause, then
+ * the form that adds a project. The three controls collect in the review bar, each as old → new,
+ * and one Save sends one request per changed project, the whole setting built from the newest
+ * value the settings hold for it plus its edits; a refused project stays, with the reason beside
+ * its field. Before the daemon's settings arrive the setting is unknown and no control is shown,
+ * since a change built from a guess would overwrite it. Under a login of a project whose factory
+ * is on, a line says which machines hold it (the saved login, until a changed one is saved).
+ * Remove, which asks once more, and Add send at once, outside the bar: Add keeps what was typed
+ * on a refusal and sends again under the same id until the typing changes, and a project added is
+ * picked in the task box.
  */
-export const SettingsProjects: FC<PageProps> = () => (
-  <Page title="Projects">
-    <p className="text-sm text-neutral-400">
-      Projects are added, removed and switched on for the factory from the Projects dialog, opened from the task box on{" "}
-      <Link to="/" className="text-sky-300 hover:underline">
-        The board
-      </Link>
-      .
-    </p>
-  </Page>
-);
+export const SettingsProjects: FC<PageProps> = ({ state, machines }) => {
+  const projects = state.settings.projects;
+  const context = useProjectFactory();
+  return (
+    <Page title="Projects">
+      <p className="text-sm text-neutral-400">A project is a repo and a name, shared by every machine. A machine clones it the first time it hosts a workspace for it.</p>
+      {projects.length === 0 && <p className="mt-4 text-neutral-500">No projects yet.</p>}
+      <Blocks projects={projects} context={context} state={state} machines={machines} />
+      <AddForm />
+    </Page>
+  );
+};
+
+function Blocks({ projects, context, state, machines }: { projects: Project[]; context: Record<string, ProjectFactory> | undefined; state: PageProps["state"]; machines: MachineView[] }) {
+  const client = useQueryClient();
+  const id = useId();
+  /**
+   * What was typed, by `{id}:field` (only the fields touched; the rest are the settings'), and what
+   * the settings held for each edited field when it was last edited or looked at, to tell that it
+   * moved since.
+   */
+  const [draft, setDraft] = useState<{ edits: Edits; from: Edits }>({ edits: {}, from: {} });
+  const { edits, from } = draft;
+  /** The reason a project's save was refused, by project id, and the field it is shown by. */
+  const [refused, setRefused] = useState<Record<string, { key: string; message: string }>>({});
+  /**
+   * What the daemon answered to a project's last accepted save, and what the settings held for it
+   * then: shown until the settings change from that, so the page does not fall back to the old
+   * value while the new one is on its way over the events socket.
+   */
+  const [answered, setAnswered] = useState<Record<string, { at: ProjectFactory; value: ProjectFactory }>>({});
+  /** The project whose Remove was clicked once and waits to be confirmed. */
+  const [confirming, setConfirming] = useState<string | null>(null);
+  const remove = useMutation({ mutationFn: removeProject, onSettled: () => setConfirming(null) });
+
+  /** A project's saved factory setting: the settings', or the answer to a save they have not caught up with. */
+  const savedOf = (projectId: string): ProjectFactory | undefined => {
+    if (!context) return undefined;
+    const held = context[projectId] ?? FACTORY_OFF;
+    const kept = answered[projectId];
+    return kept && sameFactory(kept.at, held) ? kept.value : held;
+  };
+
+  const fields = fieldsOf(projects);
+  const now: Values = {};
+  for (const p of projects) {
+    const saved = savedOf(p.id);
+    if (saved) Object.assign(now, flat(p.id, saved));
+  }
+  const values = { ...now, ...edits } as Values;
+  const trimmed = (v: Values): Values => Object.fromEntries(Object.entries(v).map(([k, x]) => [k, typeof x === "string" ? x.trim() : x]));
+  const changes = diff(trimmed(now), trimmed(values), fields);
+  const moved = new Set(diff({ ...now, ...from } as Values, now, fields).map((c) => c.key));
+  const stale = changes.map((c) => c.key).filter((key) => moved.has(key));
+  useLeaveGuard(changes.length > 0);
+
+  const set = (projectId: string, key: string, value: boolean | string) => {
+    setRefused((r) => Object.fromEntries(Object.entries(r).filter(([id]) => id !== projectId)));
+    const same = diff(trimmed(now), trimmed({ ...now, [key]: value }), fields).length === 0;
+    setDraft((d) => (same ? { edits: without(d.edits, [key]), from: without(d.from, [key]) } : { edits: { ...d.edits, [key]: value }, from: { ...d.from, [key]: now[key] } }));
+  };
+
+  const discard = () => {
+    setDraft({ edits: {}, from: {} });
+    setRefused({});
+  };
+
+  /** Takes what the settings hold now as seen for every stale field, so each is marked again only if it moves again. */
+  const look = () => setDraft((d) => ({ ...d, from: { ...d.from, ...Object.fromEntries(stale.map((key) => [key, now[key]])) } }));
+
+  const save = async (): Promise<Refusal[]> => {
+    const changed = projects.filter((p) => changes.some((c) => c.key.startsWith(`${p.id}:`)));
+    const sent = { ...edits };
+    const results = await Promise.allSettled(
+      changed.map((p) => {
+        const login = String(values[keyLogin(p.id)]).trim();
+        return setProjectFactory(p.id, { on: Boolean(values[keyOn(p.id)]), paused: Boolean(values[keyPaused(p.id)]), login: login === "" ? null : login });
+      }),
+    );
+    const refusals: Refusal[] = [];
+    const nextRefused: Record<string, { key: string; message: string }> = {};
+    const kept: Record<string, { at: ProjectFactory; value: ProjectFactory }> = {};
+    let gone: Edits = {};
+    results.forEach((result, i) => {
+      const p = changed[i];
+      const keys = [keyOn(p.id), keyLogin(p.id), keyPaused(p.id)];
+      if (result.status === "rejected") {
+        // The daemon names no field; the login is what a factory is most often refused for.
+        const edited = keys.filter((key) => key in sent);
+        const key = edited.includes(keyLogin(p.id)) ? keyLogin(p.id) : (edited[0] ?? keyOn(p.id));
+        const message = result.reason instanceof Error ? result.reason.message : "The factory setting was not saved.";
+        nextRefused[p.id] = { key, message };
+        refusals.push({ key, message });
+        return;
+      }
+      const answer = result.value;
+      // The daemon hides a login only when its secret store cannot be read: the login stays as it was sent.
+      const login = answer.login === HIDDEN ? String(values[keyLogin(p.id)]).trim() : answer.login;
+      kept[p.id] = { at: context?.[p.id] ?? FACTORY_OFF, value: { ...answer, login } };
+      gone = { ...gone, ...Object.fromEntries(keys.filter((key) => key in sent).map((key) => [key, sent[key]])) };
+    });
+    setAnswered((a) => ({ ...a, ...kept }));
+    setRefused((r) => ({ ...r, ...nextRefused }));
+    // A saved field leaves unless typing since the send changed it: that stays, measured from what was saved.
+    setDraft((d) => {
+      const nextEdits = { ...d.edits };
+      const nextFrom = { ...d.from };
+      for (const key of Object.keys(gone)) {
+        if (nextEdits[key] === gone[key]) {
+          delete nextEdits[key];
+          delete nextFrom[key];
+        } else {
+          const owner = key.slice(0, key.lastIndexOf(":"));
+          const value = kept[owner]?.value;
+          if (value) nextFrom[key] = flat(owner, value)[key];
+        }
+      }
+      return { edits: nextEdits, from: nextFrom };
+    });
+    if (Object.keys(kept).length > 0) void client.invalidateQueries({ queryKey: factoryKey });
+    return refusals;
+  };
+
+  return (
+    <>
+      {projects.map((p) => {
+        const saved = savedOf(p.id);
+        const note = refused[p.id];
+        const isChanged = (key: string) => changes.some((c) => c.key === key);
+        const isStale = (key: string) => stale.includes(key);
+        const noteFor = (key: string) => {
+          const refusal = note?.key === key ? note.message : undefined;
+          if (!refusal && !isStale(key)) return undefined;
+          return (
+            <p className={`mt-1 text-xs ${refusal ? "text-red-400" : "text-amber-300"}`}>
+              {refusal ?? `This changed elsewhere, to ${shown(key)}, since you edited it.`}
+            </p>
+          );
+        };
+        const shown = (key: string) => {
+          const v = now[key];
+          return typeof v === "boolean" ? (v ? "on" : "off") : v === "" ? "(none)" : String(v);
+        };
+        return (
+          <section key={p.id} id={`project-${p.id}`} aria-label={p.name} className="mt-5 rounded-lg border border-neutral-800 px-3 pt-3">
+            <div className="flex items-center gap-3">
+              <div className="min-w-0 flex-1">
+                <p className="truncate font-medium text-neutral-100">{p.name}</p>
+                <p className="truncate font-mono text-xs text-neutral-500" title={p.repo}>
+                  {p.repo}
+                </p>
+              </div>
+              {confirming === p.id ? (
+                <>
+                  <button type="button" onClick={() => setConfirming(null)} disabled={remove.isPending} className={button}>
+                    Cancel
+                  </button>
+                  <button type="button" onClick={() => remove.mutate(p.id)} disabled={remove.isPending} className={dangerButton}>
+                    Remove from every machine
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    remove.reset();
+                    setConfirming(p.id);
+                  }}
+                  disabled={remove.isPending}
+                  aria-label={`Remove ${p.name}`}
+                  className={button}
+                >
+                  Remove
+                </button>
+              )}
+            </div>
+            {remove.isError && remove.variables === p.id && (
+              <p role="alert" className="mt-1 text-xs text-red-400">
+                {remove.error.message}
+              </p>
+            )}
+            {saved ? (
+              <div className="mt-2">
+                <Row label="Factory" help="Build this project's labelled issues." htmlFor={`${id}-${p.id}-on`} changed={isChanged(keyOn(p.id))} stale={isStale(keyOn(p.id))} note={noteFor(keyOn(p.id))}>
+                  <button
+                    id={`${id}-${p.id}-on`}
+                    type="button"
+                    role="switch"
+                    aria-checked={Boolean(values[keyOn(p.id)])}
+                    aria-label={`Factory for ${p.name}`}
+                    onClick={() => set(p.id, keyOn(p.id), !values[keyOn(p.id)])}
+                    className={`${button} ${values[keyOn(p.id)] ? "border-emerald-400/50 text-emerald-200" : ""}`}
+                  >
+                    {values[keyOn(p.id)] ? "Factory on" : "Factory off"}
+                  </button>
+                </Row>
+                <Row
+                  label="GitHub login"
+                  help="The login its claims and pull requests act as. Blank takes the coordinator's default."
+                  htmlFor={`${id}-${p.id}-login`}
+                  changed={isChanged(keyLogin(p.id))}
+                  stale={isStale(keyLogin(p.id))}
+                  note={
+                    <>
+                      {noteFor(keyLogin(p.id))}
+                      {saved.on && <CoverageLine login={saved.login} state={state} machines={machines} />}
+                    </>
+                  }
+                >
+                  <input
+                    id={`${id}-${p.id}-login`}
+                    aria-label={`GitHub login for ${p.name}`}
+                    autoComplete="off"
+                    spellCheck={false}
+                    placeholder="the coordinator's default"
+                    value={String(values[keyLogin(p.id)])}
+                    onChange={(e) => set(p.id, keyLogin(p.id), e.target.value)}
+                    className={`${field} font-mono`}
+                  />
+                </Row>
+                <Row label="Pause claims" help="Stop this project from claiming new issues. Runs already going carry on." htmlFor={`${id}-${p.id}-paused`} changed={isChanged(keyPaused(p.id))} stale={isStale(keyPaused(p.id))} note={noteFor(keyPaused(p.id))}>
+                  <input
+                    id={`${id}-${p.id}-paused`}
+                    type="checkbox"
+                    aria-label={`Pause claims for ${p.name}`}
+                    checked={Boolean(values[keyPaused(p.id)])}
+                    onChange={(e) => set(p.id, keyPaused(p.id), e.target.checked)}
+                  />
+                </Row>
+              </div>
+            ) : (
+              // Before the settings arrive the factory setting is unknown: a change built from a guess would overwrite it.
+              <p className="mt-2 pb-3 text-xs text-neutral-500">The factory setting shows once the daemon&apos;s settings arrive.</p>
+            )}
+          </section>
+        );
+      })}
+      <ReviewBar changes={changes} onSave={save} onDiscard={discard} stale={stale} onLook={look} />
+    </>
+  );
+}
+
+/**
+ * The form that adds a project. A refused add keeps what was typed and says why under the form;
+ * an add sent again with nothing retyped goes under the same id, so an add whose answer came too
+ * late is not made twice. A project added is picked in the task box.
+ */
+function AddForm() {
+  const [name, setName] = useState("");
+  const [repo, setRepo] = useState("");
+  /** The id the typed project is added under, until it is added or the typing changes. */
+  const pendingId = useRef<string | null>(null);
+  const add = useMutation({
+    mutationFn: addProject,
+    onSuccess: (id) => {
+      setName("");
+      setRepo("");
+      pendingId.current = null;
+      setComposerProject(id);
+    },
+  });
+  const ready = name.trim() !== "" && repo.trim() !== "" && !add.isPending;
+
+  const typed = (set: (value: string) => void) => (value: string) => {
+    pendingId.current = null;
+    set(value);
+  };
+
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    if (!ready) return;
+    pendingId.current ??= newId();
+    add.mutate({ name: name.trim(), repo: repo.trim(), id: pendingId.current });
+  };
+
+  return (
+    <form onSubmit={submit} className="mt-6 space-y-3">
+      <h3 className="text-sm font-medium text-neutral-200">Add a project</h3>
+      <label className="block text-xs text-neutral-400">
+        Name
+        <input name="name" autoComplete="off" spellCheck={false} value={name} onChange={(e) => typed(setName)(e.target.value)} placeholder="foundry" className={field} />
+      </label>
+      <label className="block text-xs text-neutral-400">
+        Repo URL
+        <input name="repo" autoComplete="off" spellCheck={false} value={repo} onChange={(e) => typed(setRepo)(e.target.value)} placeholder="git@github.com:org/repo.git" className={`${field} font-mono`} />
+      </label>
+      {add.isError && (
+        <p role="alert" className="text-xs text-red-400">
+          {add.error.message}
+        </p>
+      )}
+      <div className="flex justify-end">
+        <button type="submit" disabled={!ready} className={primaryButton}>
+          Add
+        </button>
+      </div>
+    </form>
+  );
+}

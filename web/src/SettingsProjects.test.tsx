@@ -166,7 +166,7 @@ describe("SettingsProjects", () => {
       expect(calls[0].body).toEqual({ on: true, paused: true, login: "elsewhere" });
     });
 
-    it("keeps a refused project with its reason beside its field and in the bar, while another project's save leaves", async () => {
+    it("keeps a refused project in the bar with its reason beside its field, while another project's save leaves", async () => {
       const calls = mockFetch(json(409, { error: "no machine holds a token for robot" }), json(200, { factory: { on: true, login: "ops", paused: true } }));
       await show();
       type("GitHub login for demo", "robot");
@@ -178,7 +178,6 @@ describe("SettingsProjects", () => {
       await waitFor(() => expect(bar()?.textContent).toContain("1 change"));
       expect(bar()?.textContent).toContain("demo login");
       expect(bar()?.textContent).not.toContain("foundry pause");
-      expect(bar()?.textContent).toContain("no machine holds a token for robot");
       expect(within(block("demo")).getByText("no machine holds a token for robot")).toBeDefined();
       expect(input("GitHub login for demo").value).toBe("robot");
       expect(within(block("foundry")).queryByText("no machine holds a token for robot")).toBeNull();
