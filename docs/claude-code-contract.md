@@ -18,14 +18,19 @@ Each run marks its temporary folder as trusted in your `~/.claude.json` (or `$CL
 
 | Field | On | What it decides |
 |---|---|---|
-| `hook_event_name` | every hook | which hook it is (`Hook::from_name`) |
+| `hook_event_name` | every hook | which hook it is (`Hook::from_payload`) |
 | `reason` | `SessionEnd` | `clear` means `/clear` and `resume` means `/resume`: the session keeps running. Any other reason ends it |
+| `source` | `SessionStart` | `clear` or `resume` empties the session's brief: its title, its current step and what Claude said |
+| `prompt` | `UserPromptSubmit` | the brief's current step, and its title when it is the first prompt that is not a slash command |
+| `tool_name`, `tool_input`, `cwd` | `PreToolUse` | the brief's current step: the tool and what it acts on, from `tool_input`'s `command`, `pattern`, `url`, `query`, `description`, `file_path`, `notebook_path` or `path`, with a path shown from `cwd` |
+| `message` | `Notification` | the brief's current step. In a factory session that the notification makes wait, also `question.txt` in the session's folder |
+| `last_assistant_message` | `Stop` | what the brief says Claude said. In a factory session, also the turn file, `turns/<n>.txt` in the session's folder |
 
-The session comes from the URL the hook posts to, `/hooks/<session>`, not from the body. Nothing else in the body is read.
+The session comes from the URL the hook posts to, `/hooks/<session>`, not from the body. Nothing else in the body is read. Only `hook_event_name` and `reason` change the session's state. The brief (`sessions/brief.rs`) is kept in memory for the UI and never written to a record. The factory's files are written by `sessions/turns.rs`.
 
 ## The hooks as they arrived
 
-Every field each hook carried on 2.1.322. Only the two above are read; the rest is here so a change shows up in a diff of this page.
+Every field each hook carried on 2.1.322. Only the fields above are read; the rest is here so a change shows up in a diff of this page.
 
 | Hook | Fields |
 |---|---|
