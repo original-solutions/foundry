@@ -2673,6 +2673,72 @@ fn helds_leave_out_a_machine_keyed_by_an_id_spelt_otherwise() {
     }
 }
 
+/// A held row that cannot be decoded, one a newer build wrote before a rollback, is left out
+/// with one warning that names its machine and nothing of the record, and the other machines'
+/// rows are read as usual, in the one query.
+#[test]
+fn helds_leave_out_a_row_that_cannot_be_decoded_and_warn_of_its_machine() {
+    let spoilings: [fn(MachineId) -> String; 2] = [
+        // Not JSON.
+        |_| r#"{"owner": "someone-secret"#.to_owned(),
+        // JSON, with a value of the wrong type that serde's own text would quote.
+        |b| {
+            let mut record = serde_json::to_value(held(b, 1, &["y"])).unwrap();
+            record["body"]["logins"] = serde_json::json!("someone-secret");
+            record.to_string()
+        },
+    ];
+    for spoil in spoilings {
+        let (_dir, mut store) = open();
+        let a = MachineId::random();
+        let b = MachineId::random();
+        store.apply_factory(&held(a, 1, &["x"]), a).unwrap();
+        store.apply_factory(&held(b, 1, &["y"]), b).unwrap();
+        let changed = store
+            .conn
+            .execute(
+                "UPDATE factory_records SET record = ?2 WHERE kind = 'machine_held' AND id = ?1",
+                params![b.to_string(), spoil(b)],
+            )
+            .unwrap();
+        assert_eq!(changed, 1);
+
+        let logged = crate::test_log::Logged::default();
+        let _capture = logged.capture();
+        let before = Store::factory_queries();
+        let helds = store.helds().unwrap();
+        assert_eq!(Store::factory_queries() - before, 1);
+        drop(_capture);
+
+        assert_eq!(helds, BTreeMap::from([(a, held_body(&["x"]))]));
+        let warnings = logged.warnings();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains(&b.to_string()), "{warnings:?}");
+        assert!(!warnings[0].contains(&a.to_string()), "{warnings:?}");
+        assert!(!warnings[0].contains("someone-secret"), "{warnings:?}");
+    }
+}
+
+/// A held read that fails otherwise than on a record that cannot be decoded, here a record
+/// cell that is not text, still fails the whole read.
+#[test]
+fn helds_fail_on_a_row_whose_record_is_not_text() {
+    let (_dir, mut store) = open();
+    let a = MachineId::random();
+    let b = MachineId::random();
+    store.apply_factory(&held(a, 1, &["x"]), a).unwrap();
+    store.apply_factory(&held(b, 1, &["y"]), b).unwrap();
+    store
+        .conn
+        .execute(
+            "UPDATE factory_records SET record = X'00' WHERE kind = 'machine_held' AND id = ?1",
+            params![b.to_string()],
+        )
+        .unwrap();
+    let error = store.helds().unwrap_err();
+    assert!(matches!(error, StoreError::Sqlite(_)), "{error}");
+}
+
 #[test]
 fn helds_give_every_machines_holdings_and_match_the_per_key_read() {
     let (_dir, mut store) = open();
@@ -2691,8 +2757,10 @@ fn helds_give_every_machines_holdings_and_match_the_per_key_read() {
     }
 }
 
-/// A row neither bulk read can decode is an error that names the row's key, never a row left
-/// out, and never shows the record's contents.
+/// A turn row that cannot be decoded, and a row of either bulk read that holds another kind of
+/// record, is an error that names the row's key, never a row left out, and never shows the
+/// record's contents. A held row that cannot be decoded is left out: see
+/// [`helds_leave_out_a_row_that_cannot_be_decoded_and_warn_of_its_machine`].
 #[test]
 fn bulk_reads_fail_naming_the_key_on_an_unreadable_row_or_another_kind() {
     let (_dir, mut store) = open();
@@ -2734,48 +2802,6 @@ fn bulk_reads_fail_naming_the_key_on_an_unreadable_row_or_another_kind() {
     assert!(matches!(error, StoreError::Json(_)), "{error}");
     assert!(error.to_string().contains(&key), "{error}");
     assert!(!error.to_string().contains("someone-secret"), "{error}");
-
-    let typed = MachineId::random();
-    let mut body = serde_json::to_value(held_body(&["x"])).unwrap();
-    body["logins"] = serde_json::json!("someone-secret");
-    let json =
-        insert_unreadable_factory(&store, typed, 1, "machine_held", &typed.to_string(), body);
-    let raw = serde_json::from_str::<FactoryRecord>(&json)
-        .unwrap_err()
-        .to_string();
-    assert!(raw.contains("someone-secret"), "{raw}");
-    store
-        .conn
-        .execute(
-            "DELETE FROM factory_records WHERE kind = 'session_turn'",
-            [],
-        )
-        .unwrap();
-    let error = store.helds().unwrap_err();
-    assert!(matches!(error, StoreError::Json(_)), "{error}");
-    assert!(error.to_string().contains(&typed.to_string()), "{error}");
-    assert!(!error.to_string().contains("someone-secret"), "{error}");
-    store
-        .conn
-        .execute(
-            "DELETE FROM factory_records WHERE kind = 'machine_held'",
-            [],
-        )
-        .unwrap();
-
-    let machine = MachineId::random();
-    insert_unreadable_factory(
-        &store,
-        machine,
-        1,
-        "machine_held",
-        &machine.to_string(),
-        serde_json::json!({"secret-login": "hunter2"}),
-    );
-    let error = store.helds().unwrap_err();
-    assert!(matches!(error, StoreError::Json(_)), "{error}");
-    assert!(error.to_string().contains(&machine.to_string()), "{error}");
-    assert!(!error.to_string().contains("hunter2"), "{error}");
 
     let (_dir, mut store) = open();
     let machine = MachineId::random();
