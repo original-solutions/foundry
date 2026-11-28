@@ -19,7 +19,8 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio_tungstenite::tungstenite::{self, Message};
 
 use super::*;
-use crate::sessions::{self, Gateway, Sessions};
+use crate::secrets::{GATEWAY, Kept, MemorySecrets, Secrets};
+use crate::sessions::{self, Sessions};
 use crate::store::Store;
 use crate::sync::{Conn, Dialer, OFFLINE_AFTER, Peers};
 use crate::terminals::Terminals;
@@ -104,19 +105,19 @@ impl Daemon {
 
     /// A daemon whose terminals start the holder at `holder`.
     async fn start(script: &str, holder: PathBuf, names: &[&str]) -> Self {
-        Self::start_with(script, holder, names, None, None).await
+        Self::start_with(script, holder, names, false, None).await
     }
 
-    /// A daemon with no gateway, whose session starts here are refused with `said`.
-    async fn refusing_sessions(said: &str) -> Self {
-        Self::start_with(TURN, built("foundry-holder"), &[], Some(said), None).await
+    /// A daemon whose secret store holds no gateway key, so session starts here are refused.
+    async fn refusing_sessions() -> Self {
+        Self::start_with(TURN, built("foundry-holder"), &[], true, None).await
     }
 
     async fn start_with(
         script: &str,
         holder: PathBuf,
         names: &[&str],
-        refused: Option<&str>,
+        keyless: bool,
         gh: Option<&Path>,
     ) -> Self {
         // A Unix socket path is at most about 100 bytes, which the system's own temporary
@@ -148,18 +149,16 @@ impl Daemon {
             ],
             claude_json: home.path().join(".claude.json"),
             hook_port: hooks.local_addr().unwrap().port(),
-            gateway: Gateway {
-                base_url: "http://127.0.0.1:9/gateway".into(),
-                key: key.clone(),
-            },
+            gateway_url: Some("http://127.0.0.1:9/gateway".into()),
         };
-        let sessions = Arc::new(Sessions::new(
-            me,
-            store.clone(),
-            terminals.clone(),
-            data.path(),
-            config,
-        ));
+        let secrets = Arc::new(Kept::new(MemorySecrets::default()));
+        if !keyless {
+            secrets.set(GATEWAY, &key).unwrap();
+        }
+        let sessions = Arc::new(
+            Sessions::new(me, store.clone(), terminals.clone(), data.path(), config)
+                .with_secrets(secrets),
+        );
         let hook_router = sessions.router();
         let peers = Peers::new(me, store.clone(), Arc::new(NoDial));
         let mut api = Api::new(
@@ -170,7 +169,6 @@ impl Daemon {
             sessions,
             names.iter().map(|n| (*n).to_owned()).collect(),
         );
-        api.sessions_refused = refused.map(str::to_owned);
         let listener = bind("127.0.0.1:0".parse().unwrap()).await.unwrap();
         let addr = listener.local_addr().unwrap();
         let placing = api.clone();
@@ -3007,7 +3005,7 @@ async fn a_pull_request_read_hides_credentials_in_its_title_and_link() {
     let stub = gh.path().join("gh");
     std::fs::write(&stub, format!("#!/bin/sh\ncat '{}'\n", answer.display())).unwrap();
     std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let daemon = Daemon::start_with(TURN, built("foundry-holder"), &[], None, Some(&stub)).await;
+    let daemon = Daemon::start_with(TURN, built("foundry-holder"), &[], false, Some(&stub)).await;
     let project = daemon.project();
     let workspace = daemon.create_workspace(project, "mirrored").await;
     let worktree = daemon.workspaces.worktree(workspace).await.unwrap();
@@ -3053,7 +3051,7 @@ async fn a_post_to_pr_answers_what_the_get_answers_with_credentials_hidden() {
     let stub = gh.path().join("gh");
     std::fs::write(&stub, format!("#!/bin/sh\ncat '{}'\n", answer.display())).unwrap();
     std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let daemon = Daemon::start_with(TURN, built("foundry-holder"), &[], None, Some(&stub)).await;
+    let daemon = Daemon::start_with(TURN, built("foundry-holder"), &[], false, Some(&stub)).await;
     let project = daemon.project();
     let workspace = daemon.create_workspace(project, "twin").await;
     let worktree = daemon.workspaces.worktree(workspace).await.unwrap();
@@ -3465,7 +3463,7 @@ async fn a_pr_read_posted_for_an_offline_machines_workspace_is_carried_and_503()
 #[tokio::test]
 async fn a_session_start_with_no_gateway_is_refused_here_but_one_for_a_peers_workspace_is_carried()
 {
-    let daemon = Daemon::refusing_sessions("set FOUNDRY_GATEWAY_URL").await;
+    let daemon = Daemon::refusing_sessions().await;
     let project = daemon.project();
     let here = daemon.create_workspace(project, "here").await;
     let reply = daemon
@@ -3476,7 +3474,10 @@ async fn a_session_start_with_no_gateway_is_refused_here_but_one_for_a_peers_wor
         )
         .await;
     assert_eq!(reply.status, 503, "{}", reply.body);
-    assert_eq!(reply.json()["error"], "set FOUNDRY_GATEWAY_URL");
+    assert_eq!(
+        reply.json()["error"],
+        "sessions cannot start: the secret gateway is not set (run `foundryd secret set gateway`)"
+    );
     let shell = daemon
         .call("POST", &format!("/api/workspaces/{here}/shells"), None)
         .await;
@@ -4126,7 +4127,7 @@ async fn a_queued_create_the_machine_refuses_is_listed_as_failed_and_not_tried_a
 
 #[tokio::test]
 async fn a_queued_request_whose_session_cannot_start_is_listed_as_failed_with_its_workspace_made() {
-    let daemon = Daemon::refusing_sessions("set FOUNDRY_GATEWAY_URL").await;
+    let daemon = Daemon::refusing_sessions().await;
     let project = daemon.project();
     daemon.list_me("studio");
     daemon.limit(daemon.me, 1, 1.0);
@@ -4144,7 +4145,7 @@ async fn a_queued_request_whose_session_cannot_start_is_listed_as_failed_with_it
     let failed = listed_in(&daemon, "failed").await;
     let error = failed["error"].as_str().unwrap();
     assert!(error.contains("its session did not start"), "{error}");
-    assert!(error.contains("set FOUNDRY_GATEWAY_URL"), "{error}");
+    assert!(error.contains("secret gateway is not set"), "{error}");
     assert!(daemon.workspace_named("sessionless").is_some());
 }
 

@@ -1410,7 +1410,7 @@ mod factory_events {
     use crate::factory::ledger::Ledger;
     use crate::factory::ledger::events::{Cause, CauseStep, Event};
     use crate::secrets::Secrets;
-    use crate::sessions::{self, Gateway};
+    use crate::sessions;
     use crate::sync::{Conn, Dialer};
 
     const WAIT: Duration = Duration::from_secs(20);
@@ -1496,10 +1496,7 @@ mod factory_events {
                 claude: vec!["claude".into()],
                 claude_json: dir.path().join(".claude.json"),
                 hook_port: 9,
-                gateway: Gateway {
-                    base_url: "http://127.0.0.1:9/gateway".into(),
-                    key: "gw-key".into(),
-                },
+                gateway_url: Some("http://127.0.0.1:9/gateway".into()),
             },
         ));
         let peers = Peers::new(me, store.clone(), Arc::new(NoDial));

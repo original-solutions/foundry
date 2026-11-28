@@ -394,12 +394,13 @@ async fn a_factory_session_starts_unasked_and_keeps_its_whole_reply() {
         claude: claude_command,
         claude_json: config_dir.path().join(".claude.json"),
         hook_port: port,
-        gateway: Gateway { base_url, key },
+        gateway_url: Some(base_url),
     };
     let secrets = Arc::new(OneToken::new(
         LOGIN,
         &format!("ghp_{}", uuid::Uuid::new_v4().simple()),
     ));
+    secrets.set("gateway", &key).unwrap();
     let sessions = Sessions::new(me, store.clone(), terminals.clone(), data.path(), config)
         .with_secrets(secrets);
     let posted = Posted::default();

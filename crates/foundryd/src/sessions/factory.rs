@@ -1233,7 +1233,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::secrets::{MemorySecrets, Secrets};
+    use crate::secrets::{GATEWAY, Kept, MemorySecrets, Secrets};
     use crate::sessions::{Config, Gateway};
     use crate::store::Store;
     use crate::terminals::{Output, Terminals};
@@ -1290,7 +1290,9 @@ exec "$agent" "$@""#;
         store: Arc<Mutex<Store>>,
         terminals: Arc<Terminals>,
         config: Config,
-        secrets: Arc<MemorySecrets>,
+        secrets: Arc<Kept<MemorySecrets>>,
+        /// The gateway key `secrets` held at the start.
+        key: String,
         sessions: Sessions,
         /// The hook port's socket, held for the fixture's life so a restart serves the same
         /// port with no moment in which another test could bind it.
@@ -1353,12 +1355,11 @@ exec "$agent" "$@""#;
                 .to_vec(),
                 claude_json: home.path().join(".claude.json"),
                 hook_port: port,
-                gateway: Gateway {
-                    base_url: "http://127.0.0.1:9/gateway".into(),
-                    key: format!("gw-key-{}", uuid::Uuid::new_v4()),
-                },
+                gateway_url: Some("http://127.0.0.1:9/gateway".into()),
             };
-            let secrets = Arc::new(MemorySecrets::default());
+            let key = format!("gw-key-{}", uuid::Uuid::new_v4());
+            let secrets = Arc::new(Kept::new(MemorySecrets::default()));
+            secrets.set(GATEWAY, &key).unwrap();
             secrets.set(&format!("github:{LOGIN}"), TOKEN).unwrap();
             let git_home = tempfile::tempdir().unwrap();
             let sessions = Sessions::new(
@@ -1381,6 +1382,7 @@ exec "$agent" "$@""#;
                 terminals,
                 config,
                 secrets,
+                key,
                 sessions,
                 listener,
                 server,
@@ -2172,7 +2174,7 @@ exec "$agent" "$@""#;
         let token = crate::sessions::lock(&f.sessions.inner.live)[&other]
             .token
             .clone();
-        let message = format!("key {} and token {token} end", f.config.gateway.key);
+        let message = format!("key {} and token {token} end", f.key);
         std::fs::write(
             f.data.path().join("script.yaml"),
             format!("{IDLE}- stop: {{last_assistant_message: \"{message}\"}}\n- wait_input\n"),
@@ -2188,6 +2190,49 @@ exec "$agent" "$@""#;
             f.sessions.turn_text(id, 1).await.unwrap().message,
             "key *** and token *** end"
         );
+    }
+
+    #[tokio::test]
+    async fn after_a_restart_the_old_key_and_gh_token_stay_hidden_in_a_brief_and_a_turn_file() {
+        let mut f = Fx::new("- wait_input\n").await;
+        f.rescript(&format!(
+            "{IDLE}- wait_input\n- stop: {{last_assistant_message: \"key {} token {TOKEN} end\"}}\n\
+             - wait_input\n",
+            f.key
+        ));
+        let id = f
+            .start_factory(WorkspaceId::random(), ProjectId::random())
+            .await;
+        until("the session to be idle", || {
+            f.state(id) == Some(SessionState::Idle)
+        })
+        .await;
+        let given = f.sessions_dir().join(format!("{id}.given"));
+        assert_eq!(
+            std::fs::metadata(&given).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let held = std::fs::read_to_string(&given).unwrap();
+        assert!(held.contains(&f.key) && held.contains(TOKEN), "{held}");
+
+        // The key was replaced and the login's token too, and the daemon restarted: its store
+        // holds neither, and nothing but the given file remembers them.
+        let fresh = Arc::new(Kept::new(MemorySecrets::default()));
+        fresh.set(GATEWAY, "gw-key-the-newer-one").unwrap();
+        fresh.set(&format!("github:{LOGIN}"), "ghp_the_newer_one").unwrap();
+        f.restart_using(Some(fresh.clone() as Arc<dyn Secrets>)).await;
+        assert!(fresh.hidden().unwrap().contains(&f.key), "held again");
+        assert!(fresh.hidden().unwrap().contains(&TOKEN.to_owned()));
+
+        f.type_keys(id, b"\n".to_vec()).await;
+        until("the turn", || f.turn_of(id).is_some_and(|t| t.turn >= 1)).await;
+
+        assert_eq!(
+            f.sessions.turn_text(id, 1).await.unwrap().message,
+            "key *** token *** end"
+        );
+        let said = f.sessions.briefs()[&id].said.clone().unwrap();
+        assert!(!said.contains(&f.key) && !said.contains(TOKEN), "{said}");
     }
 
     #[tokio::test]
@@ -2964,7 +3009,7 @@ exec "$agent" "$@""#;
         let f = Fx::new("- wait_input\n").await;
         f.rescript(&format!(
             "- notify: \"key {} token {TOKEN} end\"\n- wait_input\n",
-            f.config.gateway.key
+            f.key
         ));
         let id = f
             .start_factory(WorkspaceId::random(), ProjectId::random())
@@ -2977,7 +3022,7 @@ exec "$agent" "$@""#;
         let file =
             std::fs::read_to_string(f.sessions_dir().join(id.to_string()).join("question.txt"))
                 .unwrap();
-        assert!(!file.contains(TOKEN) && !file.contains(&f.config.gateway.key));
+        assert!(!file.contains(TOKEN) && !file.contains(&f.key));
     }
 
     #[tokio::test]
@@ -2987,7 +3032,7 @@ exec "$agent" "$@""#;
              - wait_line: \"\"\n- wait_input\n"
         ))
         .await;
-        let body = format!("key {} token {TOKEN} end", f.config.gateway.key);
+        let body = format!("key {} token {TOKEN} end", f.key);
         let id = f
             .sessions
             .start_factory(

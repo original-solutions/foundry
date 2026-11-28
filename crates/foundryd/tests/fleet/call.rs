@@ -15,7 +15,7 @@ use foundry_proto::state::SessionState;
 use foundryd::api::{self, Api};
 use foundryd::join::KeyedDialer;
 use foundryd::secrets::{Edit, Secrets, SecretsError};
-use foundryd::sessions::{self, Gateway, Sessions};
+use foundryd::sessions::{self, Sessions};
 use foundryd::store::Store;
 use foundryd::sync::call::{CARRIED, CallError};
 use foundryd::sync::{Conn, Peers};
@@ -102,8 +102,8 @@ impl Drop for Served {
 struct Factory {
     script: &'static str,
     secrets: Arc<dyn Secrets>,
-    /// Why sessions cannot start here, as a daemon with no gateway says.
-    refused: Option<&'static str>,
+    /// Whether the secret store holds no gateway key, so sessions cannot start here.
+    keyless: bool,
     /// The terminal holder to start, when not the one built.
     holder: Option<PathBuf>,
 }
@@ -177,20 +177,15 @@ impl Served {
                 claude,
                 claude_json: home.path().join(".claude.json"),
                 hook_port: hooks.local_addr().unwrap().port(),
-                gateway: Gateway {
-                    base_url: "http://127.0.0.1:9/gateway".into(),
-                    key: "unused".into(),
-                },
+                gateway_url: Some("http://127.0.0.1:9/gateway".into()),
             },
         );
-        let refused = factory.as_ref().and_then(|f| f.refused);
         let sessions = Arc::new(match factory {
             Some(factory) => sessions.with_secrets(factory.secrets),
-            None => sessions,
+            None => sessions.with_secrets(Held::with_key()),
         });
         let hook_router = sessions.router();
         let mut api = Api::new(store, peers, terminals, workspaces, sessions, Vec::new());
-        api.sessions_refused = refused.map(str::to_owned);
         let kept = api.clone();
         let placing = api.clone();
         let listener = api::bind("127.0.0.1:0".parse().unwrap()).await.unwrap();
@@ -1146,6 +1141,21 @@ impl Held {
     fn with_token() -> Arc<dyn Secrets> {
         let held = Held::default();
         held.set(&format!("github:{LOGIN}"), TOKEN).unwrap();
+        held.set("gateway", "unused").unwrap();
+        Arc::new(held)
+    }
+
+    /// [`Held::with_token`] with no gateway key.
+    fn with_token_and_no_key() -> Arc<dyn Secrets> {
+        let held = Held::default();
+        held.set(&format!("github:{LOGIN}"), TOKEN).unwrap();
+        Arc::new(held)
+    }
+
+    /// Only the gateway key.
+    fn with_key() -> Arc<dyn Secrets> {
+        let held = Held::default();
+        held.set("gateway", "unused").unwrap();
         Arc::new(held)
     }
 }
@@ -1203,12 +1213,12 @@ struct Pair {
 
 impl Pair {
     async fn start() -> Pair {
-        Self::start_with(None, None).await
+        Self::start_with(false, None).await
     }
 
-    /// A pair whose B refuses sessions for `refused`, when it is given, and starts `holder` for
+    /// A pair whose B holds no gateway key when `keyless`, and starts `holder` for
     /// its terminals, when it is given.
-    async fn start_with(refused: Option<&'static str>, holder: Option<PathBuf>) -> Pair {
+    async fn start_with(keyless: bool, holder: Option<PathBuf>) -> Pair {
         let fleet = Fleet::start(2);
         let remotes = tempfile::tempdir().unwrap();
         let project = project(&fleet, remotes.path());
@@ -1216,8 +1226,12 @@ impl Pair {
         let on_a = Served::of(a).await;
         let factory = Factory {
             script: SESSION_SCRIPT,
-            secrets: Held::with_token(),
-            refused,
+            secrets: if keyless {
+                Held::with_token_and_no_key()
+            } else {
+                Held::with_token()
+            },
+            keyless,
             holder,
         };
         let on_b = Served::start_with(b.id, b.store.clone(), b.peers.clone(), Some(factory)).await;
@@ -1750,7 +1764,7 @@ fn a_start_on_a_machine_that_refuses_sessions_is_503_and_starts_nothing() {
     isolated(
         "a_start_on_a_machine_that_refuses_sessions_is_503_and_starts_nothing",
         || async {
-            let pair = Pair::start_with(Some("this machine has no gateway"), None).await;
+            let pair = Pair::start_with(true, None).await;
             let (status, text) = pair
                 .call(
                     "/api/factory/workspaces",
@@ -1767,7 +1781,7 @@ fn a_start_on_a_machine_that_refuses_sessions_is_503_and_starts_nothing() {
                 )
                 .await;
             assert_eq!(status, 503, "{text}");
-            assert!(text.contains("no gateway"), "{text}");
+            assert!(text.contains("secret gateway is not set"), "{text}");
             assert_eq!(pair.sessions_in(workspace), 0);
         },
     );
@@ -2002,7 +2016,7 @@ fn a_create_whose_setup_cannot_start_is_201_with_the_workspace_and_its_error_hid
         || async {
             // No holder at a path that reads as a URL with a password: the start's error may name it.
             let holder = PathBuf::from("/no/such/https://u:s3cret@example.com/foundry-holder");
-            let pair = Pair::start_with(None, Some(holder)).await;
+            let pair = Pair::start_with(false, Some(holder)).await;
             let setup = json!({"kind": "commands", "commands": ["echo ready"], "limit_secs": 60});
             let create = pair.create("fac/12-1", setup);
             let (status, text) = pair

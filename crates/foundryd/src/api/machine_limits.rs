@@ -227,10 +227,7 @@ mod tests {
                     claude: vec!["claude".into()],
                     claude_json: data.path().join(".claude.json"),
                     hook_port: 9,
-                    gateway: crate::sessions::Gateway {
-                        base_url: "http://127.0.0.1:9/gateway".into(),
-                        key: "gw-key".into(),
-                    },
+                    gateway_url: Some("http://127.0.0.1:9/gateway".into()),
                 };
                 let sessions = Arc::new(crate::sessions::Sessions::new(
                     me,

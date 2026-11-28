@@ -209,7 +209,7 @@ mod tests {
     use crate::factory::status::{Freshness, PassResults, build, not_holding};
     use crate::secrets::{MemorySecrets, Secrets};
     use crate::sessions::factory::FactoryStart;
-    use crate::sessions::{Config, Gateway, Sessions};
+    use crate::sessions::{Config, Sessions};
     use crate::store::Store;
     use crate::terminals::Terminals;
 
@@ -296,10 +296,7 @@ exec "$agent" "$@""#;
                 .to_vec(),
                 claude_json: home.path().join(".claude.json"),
                 hook_port: port,
-                gateway: Gateway {
-                    base_url: "http://127.0.0.1:9/gateway".into(),
-                    key: format!("gw-key-{}", uuid::Uuid::new_v4()),
-                },
+                gateway_url: Some("http://127.0.0.1:9/gateway".into()),
             };
             let secrets = Arc::new(MemorySecrets::default());
             secrets.set(&format!("github:{LOGIN}"), TOKEN).unwrap();

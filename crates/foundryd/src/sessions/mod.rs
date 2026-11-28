@@ -1390,13 +1390,10 @@ mod adopt_tests {
             claude: vec!["claude".into()],
             claude_json: data.path().join(".claude.json"),
             hook_port: 9,
-            gateway: Gateway {
-                base_url: String::new(),
-                key: String::new(),
-            },
+            gateway_url: None,
         };
         let sessions = Sessions::new(me, store, terminals, data.path(), config);
-        let (settings, curl) = sessions.inner.files(id);
+        let (settings, curl, _) = sessions.inner.files(id);
         claude::write_curl_config(&curl, "http://127.0.0.1:9/hooks/x", "t0ken").unwrap();
         claude::write_settings(&settings, &claude::settings_json(&curl)).unwrap();
         (data, sessions, id)
@@ -1419,8 +1416,8 @@ mod adopt_tests {
     }
 
     fn files_gone(sessions: &Sessions, id: SessionId) -> bool {
-        let (settings, curl) = sessions.inner.files(id);
-        !settings.exists() && !curl.exists()
+        let (settings, curl, given) = sessions.inner.files(id);
+        !settings.exists() && !curl.exists() && !given.exists()
     }
 
     #[tokio::test]
@@ -1456,7 +1453,7 @@ mod adopt_tests {
         sessions.adopt().await;
 
         assert_eq!(state(&sessions, id), Some(SessionState::Working));
-        let (settings, curl) = sessions.inner.files(id);
+        let (settings, curl, _) = sessions.inner.files(id);
         assert!(settings.exists() && curl.exists());
         assert!(!lock(&sessions.inner.live).contains_key(&id));
     }
@@ -1537,7 +1534,7 @@ mod adopt_tests {
         sessions.adopt().await;
 
         assert_eq!(record(&sessions, id), Some(before));
-        let (settings, curl) = sessions.inner.files(id);
+        let (settings, curl, _) = sessions.inner.files(id);
         assert!(settings.exists() && curl.exists());
         assert!(!lock(&sessions.inner.live).contains_key(&id));
     }
@@ -1581,7 +1578,7 @@ mod adopt_tests {
         sessions.adopt().await;
 
         assert!(lock(&sessions.inner.live).contains_key(&id));
-        let (_, curl) = sessions.inner.files(id);
+        let (_, curl, _) = sessions.inner.files(id);
         assert_eq!(claude::curl_token(&curl).as_deref(), Some("t0ken"));
         let config = std::fs::read_to_string(&curl).unwrap();
         let url = format!("url = \"http://127.0.0.1:9/hooks/{id}\"\n");
@@ -1646,7 +1643,7 @@ mod adopt_tests {
             ..WORKING
         };
         let (_data, sessions, id) = with_a_session_record(running, finished);
-        let (settings, curl) = sessions.inner.files(id);
+        let (settings, curl, _) = sessions.inner.files(id);
         std::fs::remove_file(settings).unwrap();
         std::fs::remove_file(curl).unwrap();
 
