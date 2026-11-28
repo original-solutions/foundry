@@ -27,7 +27,10 @@ use super::lifecycle::approval::{Approval, TextCheck};
 use super::worker::Target;
 
 pub use fake::FakeTracker;
-pub use gh::{Answer, Budget, Budgets, Gh, LoginBudget, Quota, budget_of, command_key};
+pub use gh::{
+    Answer, Budget, Budgets, Gh, LoginBudget, Quota, Spent, UNKNOWN_RESET_WAIT, budget_of,
+    command_key,
+};
 pub use read::{
     Activity, Blocker, BodyEdit, CheckState, CheckStatus, Comment, DropReason, Dropped, Feedback,
     FeedbackKind, InlineComment, IssueDetail, IssueLabels, IssueSummary, Listing, Mergeable,
@@ -87,6 +90,13 @@ pub enum TrackerError {
     /// GitHub is rate limiting the login: the primary limit, the secondary limit or an HTTP 429.
     #[error("`{command}` hit GitHub's rate limit: {}", stderr.trim())]
     RateLimited { command: String, stderr: String },
+    /// The login's budget for the command is spent: the call was refused before `gh` ran.
+    #[error("GitHub's {budget} limit for {login} is spent until {until}")]
+    Paused {
+        login: String,
+        budget: Budget,
+        until: String,
+    },
     /// GitHub said the thing asked for is not there: `gh` failed with an HTTP 404.
     #[error("`{command}` exited with status {status}: {}", stderr.trim_end())]
     NotFound {

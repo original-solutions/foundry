@@ -8,6 +8,11 @@
 //!
 //! Every call is counted per login in a [`LoginBudget`] the login's trackers share. The first
 //! call after an hour on the clock logs one line with the hour's counts and starts them again.
+//!
+//! A budget that GitHub says is spent is paused for the login: [`Gh`] refuses that budget's
+//! commands with [`TrackerError::Paused`], without starting `gh`, until GitHub's reset time when
+//! it is known and [`UNKNOWN_RESET_WAIT`] otherwise. The pause is logged once when it starts and
+//! once when the first call after it succeeds. The other budget, and other logins, go on.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -20,6 +25,7 @@ use std::time::Duration;
 
 use super::{OtherKind, Tracker, TrackerError};
 use crate::clock::Clock;
+use crate::factory::ledger::{WallClock, format_ts, parse_ts, system_ms};
 use crate::factory::process::{drain, kill_group};
 
 /// How long one `gh` call may run before it is killed.
@@ -27,6 +33,10 @@ pub const LIMIT: Duration = Duration::from_secs(30);
 
 /// The most `gh` may print on stdout. Output is never cut short: past this the call fails.
 pub const OUTPUT_LIMIT: usize = 8 * 1024 * 1024;
+
+/// How long a budget stays paused when the time GitHub resets it is not known: after a restart,
+/// for a REST limit, or when the last known reset has passed. One call then probes.
+pub const UNKNOWN_RESET_WAIT: Duration = Duration::from_secs(5 * 60);
 
 /// How often a running call is looked at.
 const POLL: Duration = Duration::from_millis(10);
@@ -311,6 +321,15 @@ pub enum Budget {
     Rest,
 }
 
+impl fmt::Display for Budget {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Budget::Graphql => "GraphQL",
+            Budget::Rest => "REST",
+        })
+    }
+}
+
 /// The first positional argument after `api`: the path, or `graphql`.
 fn api_path(args: &[String]) -> Option<&str> {
     if args.first().map(String::as_str) != Some("api") {
@@ -396,8 +415,18 @@ pub struct Quota {
     pub reset_at: String,
 }
 
+/// Until when a budget is paused.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Spent {
+    /// The factory clock's reading at which the pause ends, immune to steps of the wall clock.
+    pub until: Duration,
+    /// The same instant as RFC 3339 UTC, for the log, the refusal and the status.
+    pub until_text: String,
+}
+
 /// What the calls of one login have spent, shared by every [`Gh`] for the login. It is the
-/// per-login state at the seam, held as `Arc<Mutex<LoginBudget>>`.
+/// per-login state at the seam, held as `Arc<Mutex<LoginBudget>>`. It also holds each budget's
+/// pause: a budget in `spent_until` refuses its commands until the pause has passed.
 #[derive(Debug, Default)]
 pub struct LoginBudget {
     /// Calls since `since`, by budget and command key.
@@ -408,6 +437,9 @@ pub struct LoginBudget {
     pub quota: Option<Quota>,
     /// The clock reading when the current counts started.
     pub since: Option<Duration>,
+    /// The budgets GitHub said are spent, and until when. A record whose time has passed stays
+    /// until a call of its budget succeeds, which logs that the limit has reset.
+    pub spent_until: BTreeMap<Budget, Spent>,
 }
 
 impl LoginBudget {
@@ -435,13 +467,73 @@ impl LoginBudget {
         line
     }
 
+    /// The refusal for a call in `budget` at `now`, while that budget is paused.
+    pub fn refusal(&self, login: &str, now: Duration, budget: Budget) -> Option<TrackerError> {
+        let spent = self.spent_until.get(&budget)?;
+        (now < spent.until).then(|| TrackerError::Paused {
+            login: login.to_string(),
+            budget,
+            until: spent.until_text.clone(),
+        })
+    }
+
+    /// Reads how a call in `budget` ended, at `now` on the factory clock and `wall_now` on the
+    /// wall clock. `depleted` is that the call is spent, whether GitHub rate limited it or the
+    /// answer had no points left; `succeeded` is that the call answered. A spent budget with no
+    /// pause active starts one and logs it; a success after a pause has passed ends it and logs
+    /// that.
+    pub fn settle(
+        &mut self,
+        login: &str,
+        now: Duration,
+        wall_now: u64,
+        budget: Budget,
+        depleted: bool,
+        succeeded: bool,
+    ) {
+        let pause = self.spent_until.get(&budget).map(|spent| spent.until);
+        if depleted {
+            if pause.is_some_and(|until| now < until) {
+                return;
+            }
+            let known = match (&self.quota, budget) {
+                (Some(quota), Budget::Graphql) => parse_ts(&quota.reset_at),
+                _ => None,
+            };
+            let until_ms = known.filter(|reset| *reset > wall_now).unwrap_or_else(|| {
+                wall_now.saturating_add(
+                    u64::try_from(UNKNOWN_RESET_WAIT.as_millis()).unwrap_or(u64::MAX),
+                )
+            });
+            let until_text = format_ts(until_ms);
+            tracing::warn!(
+                "factory: GitHub's {budget} limit for {} is spent until {until_text}; no {budget} calls until then",
+                one_line(login)
+            );
+            self.spent_until.insert(
+                budget,
+                Spent {
+                    until: now.saturating_add(Duration::from_millis(until_ms - wall_now)),
+                    until_text,
+                },
+            );
+        } else if succeeded && pause.is_some_and(|until| now >= until) {
+            self.spent_until.remove(&budget);
+            tracing::info!(
+                "factory: GitHub's {budget} limit for {} has reset",
+                one_line(login)
+            );
+        }
+    }
+
     /// Adds the cost and keeps the quota of the `rateLimit` in a GraphQL answer, if it has one.
-    fn note_rate_limit(&mut self, stdout: &str) {
+    /// Answers whether this answer says no points are left.
+    fn note_rate_limit(&mut self, stdout: &str) -> bool {
         let Ok(value) = serde_json::from_str::<serde_json::Value>(stdout) else {
-            return;
+            return false;
         };
         let Some(limit) = value.pointer("/data/rateLimit") else {
-            return;
+            return false;
         };
         let number = |name: &str| limit.get(name).and_then(serde_json::Value::as_u64);
         if let Some(cost) = number("cost") {
@@ -458,6 +550,7 @@ impl LoginBudget {
                 reset_at: reset_at.to_string(),
             });
         }
+        number("remaining") == Some(0)
     }
 }
 
@@ -520,6 +613,7 @@ pub struct Gh {
     clock: Arc<dyn Clock>,
     budget: Arc<Mutex<LoginBudget>>,
     program: PathBuf,
+    wall: WallClock,
 }
 
 impl fmt::Debug for Gh {
@@ -546,6 +640,7 @@ impl Gh {
             clock,
             budget,
             program: PathBuf::from("gh"),
+            wall: Arc::new(system_ms),
         }
     }
 
@@ -557,6 +652,13 @@ impl Gh {
     /// The same tracker running `program` in place of `gh`, for tests.
     pub fn with_program(mut self, program: impl Into<PathBuf>) -> Self {
         self.program = program.into();
+        self
+    }
+
+    /// The same tracker reading the wall clock from `wall`, which GitHub's reset times are
+    /// compared with, for tests.
+    pub fn with_wall(mut self, wall: WallClock) -> Self {
+        self.wall = wall;
         self
     }
 
@@ -643,29 +745,42 @@ impl Gh {
 
 impl Tracker for Gh {
     fn gh(&self, args: &[String]) -> Result<String, TrackerError> {
-        let line = self
-            .budget
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .count(
-                &self.login,
-                self.clock.now(),
-                budget_of(args),
-                command_key(args),
-            );
+        let kind = budget_of(args);
+        let line = {
+            let mut budget = self.budget.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(refused) = budget.refusal(&self.login, self.clock.now(), kind) {
+                return Err(refused);
+            }
+            budget.count(&self.login, self.clock.now(), kind, command_key(args))
+        };
         if let Some(line) = line {
             tracing::info!("{line}");
         }
         let answer = self.run(args);
+        let mut no_points_left = false;
         if api_path(args) == Some("graphql")
             && let Answer::Exit { stdout, .. } = &answer
         {
-            self.budget
+            no_points_left = self
+                .budget
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .note_rate_limit(stdout);
         }
-        finish(args, answer)
+        let result = finish(args, answer);
+        let limited = matches!(result, Err(TrackerError::RateLimited { .. }));
+        self.budget
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .settle(
+                &self.login,
+                self.clock.now(),
+                (self.wall)(),
+                kind,
+                limited || no_points_left,
+                result.is_ok(),
+            );
+        result
     }
 }
 

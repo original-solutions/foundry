@@ -57,6 +57,8 @@ Each project has a section under the settings, with its name, its controls, and,
 - `Idle: this coordinator holds no token for docs-bot`: the machine that should run it has no token for the project's login. Add the token as [Set up the factory](../install.md#github-tokens-and-the-default-login) describes.
 - `No status yet`: the factory has not reported yet.
 
+When GitHub says a login's limit is spent, the factory stops calling GitHub on that limit for that login. GitHub has two limits, one for GraphQL and one for REST, and each pauses on its own. A pause starts when GitHub answers a call with a rate-limit error, or when a GraphQL answer says no points are left. It lasts until the time GitHub resets the limit when the factory knows it, and five minutes otherwise. Then one call checks, and the pause starts again if the limit is still spent. The log gets one line when it starts, `GitHub's GraphQL limit for docs-bot is spent until 2026-11-28T21:33:00.000Z; no GraphQL calls until then`, and one when the first call after it works, `GitHub's GraphQL limit for docs-bot has reset`. Other logins carry on. The project's passes fail while it lasts, and once three have failed in a row it shows `Idle: … GitHub's GraphQL limit for docs-bot is spent until 2026-11-28T21:33:00.000Z`.
+
 Under those lines, when there is something to show, come the line's four stations side by side, each saying `Nothing building` and so on when it is empty. On a narrow screen they stack.
 
 - **Ready**: issues waiting to be claimed, each with the reason it has not started. Under them, **Feedback waiting**: pull requests with new feedback whose round has not started yet, each with the reason it waits.

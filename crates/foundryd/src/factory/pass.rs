@@ -461,18 +461,44 @@ enum Ended {
     /// The lease was lost: nothing more is changed.
     Lost,
     /// GitHub, or the store, failed: the pass ends where it was.
-    Failed(String),
+    Failed(Failure),
+}
+
+/// Why a pass failed, and whether the log has already said so.
+struct Failure {
+    text: String,
+    /// A refusal at the `gh` seam: the log said it once, when the pause began, so the pass
+    /// writes no warning of its own.
+    logged: bool,
+}
+
+impl From<String> for Failure {
+    fn from(text: String) -> Self {
+        Failure {
+            text,
+            logged: false,
+        }
+    }
+}
+
+impl From<TrackerError> for Failure {
+    fn from(error: TrackerError) -> Self {
+        Failure {
+            logged: matches!(error, TrackerError::Paused { .. }),
+            text: error.to_string(),
+        }
+    }
 }
 
 impl From<StoreError> for Ended {
     fn from(error: StoreError) -> Self {
-        Ended::Failed(format!("the store could not be read: {error}"))
+        Ended::Failed(format!("the store could not be read: {error}").into())
     }
 }
 
 impl From<TrackerError> for Ended {
     fn from(error: TrackerError) -> Self {
-        Ended::Failed(error.to_string())
+        Ended::Failed(error.into())
     }
 }
 
@@ -512,7 +538,7 @@ pub fn run(world: &World<'_>, memo: &mut Memo) -> PassReport {
                 memo,
                 PassReport::default(),
                 pass,
-                "the pass panicked".into(),
+                "the pass panicked".to_string().into(),
             )
         }
     }
@@ -523,7 +549,7 @@ pub fn run(world: &World<'_>, memo: &mut Memo) -> PassReport {
 /// a pass that fails inside it. It changes nothing on GitHub and asks nothing of a worker.
 pub fn fail(world: &World<'_>, memo: &mut Memo, error: String) -> PassReport {
     let pass = next_pass(world, memo);
-    failed(world, memo, PassReport::default(), pass, error)
+    failed(world, memo, PassReport::default(), pass, error.into())
 }
 
 fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> PassReport {
@@ -708,10 +734,14 @@ fn failed(
     memo: &mut Memo,
     mut report: PassReport,
     pass: u64,
-    error: String,
+    failure: Failure,
 ) -> PassReport {
-    let error = world.tracker.hide(&error);
-    tracing::warn!(project = %world.project.id, "factory: the pass ended: {error}");
+    let error = world.tracker.hide(&failure.text);
+    if failure.logged {
+        tracing::debug!(project = %world.project.id, "factory: the pass ended: {error}");
+    } else {
+        tracing::warn!(project = %world.project.id, "factory: the pass ended: {error}");
+    }
     report.failed = Some(error.clone());
     let Ok(generation) = world.guard.check() else {
         // Only the passes that hold the lease count toward the idle reason.
@@ -790,13 +820,11 @@ fn write(world: &World<'_>, report: &mut PassReport, status: FactoryStatus) {
 fn read_config(
     world: &World<'_>,
     memo: &mut Memo,
-) -> Result<Result<ProjectConfig, String>, String> {
+) -> Result<Result<ProjectConfig, String>, Failure> {
     let repo = &world.project.repo;
     let tracker = world.tracker;
-    let branch = tracker.default_branch(repo).map_err(|e| e.to_string())?;
-    let head = tracker
-        .branch_tip(repo, &branch)
-        .map_err(|e| e.to_string())?;
+    let branch = tracker.default_branch(repo)?;
+    let head = tracker.branch_tip(repo, &branch)?;
     if let Some((at, config)) = &memo.config
         && *at == head
     {
@@ -808,7 +836,7 @@ fn read_config(
         Err(TrackerError::NotFound { .. }) => {
             Err(format!("the {} on {branch} is missing", config::PATH))
         }
-        Err(error) => return Err(error.to_string()),
+        Err(error) => return Err(error.into()),
     };
     memo.config = Some((head, config.clone()));
     Ok(config)
