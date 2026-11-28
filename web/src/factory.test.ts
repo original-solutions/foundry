@@ -1,6 +1,12 @@
-import { describe, expect, it } from "vitest";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { renderHook, waitFor } from "@testing-library/react";
+import { createElement, type ReactNode } from "react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FactoryStatus } from "./api";
-import { githubRepo, issueUrl, parseRun, settingsLine, tally } from "./factory";
+import { githubRepo, issueUrl, parseRun, settingsLine, tally, useFactoryOverview } from "./factory";
+import { json, mockFetch } from "./test-utils";
+
+afterEach(() => vi.unstubAllGlobals());
 
 describe("parseRun", () => {
   it.each([
@@ -69,5 +75,38 @@ describe("settingsLine", () => {
     expect(settingsLine({ paused: false, model: "opus", effort: "high", max_runs: 1, max_gates: 3, poll_seconds: 30, feedback_seconds: 300 })).toBe(
       "opus · high effort · 1 run at once · 3 gates at once · looks every 30s · feedback every 300s",
     );
+  });
+});
+
+describe("useFactoryOverview", () => {
+  const overview = { settings: { paused: false, model: "opus", effort: "high", max_runs: 1, max_gates: 1, poll_seconds: 30, feedback_seconds: 300 }, projects: [] };
+  const reads = (calls: { url: string; method: string }[]) => calls.filter((c) => c.url === "/api/factory" && c.method === "GET").length;
+
+  function start(statuses: Record<string, FactoryStatus> | undefined, seq: number) {
+    const calls = mockFetch(json(200, overview), json(200, overview), json(200, overview), json(200, overview));
+    const client = new QueryClient();
+    const wrapper = ({ children }: { children: ReactNode }) => createElement(QueryClientProvider, { client }, children);
+    const view = renderHook((props: { statuses: Record<string, FactoryStatus> | undefined; seq: number }) => useFactoryOverview(props.statuses, props.seq), { wrapper, initialProps: { statuses, seq } });
+    return { calls, view };
+  }
+
+  it("reads the overview once on mount, and gives the query", async () => {
+    const { calls, view } = start(undefined, 1);
+    await waitFor(() => expect(view.result.current.data).toEqual(overview));
+    expect(reads(calls)).toBe(1);
+  });
+
+  it("reads it again when the settings' seq changes, and when the statuses change, not otherwise", async () => {
+    const same = {};
+    const { calls, view } = start(same, 1);
+    await waitFor(() => expect(view.result.current.data).toBeDefined());
+    view.rerender({ statuses: same, seq: 1 });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(reads(calls)).toBe(1);
+
+    view.rerender({ statuses: same, seq: 2 });
+    await waitFor(() => expect(reads(calls)).toBe(2));
+    view.rerender({ statuses: {}, seq: 2 });
+    await waitFor(() => expect(reads(calls)).toBe(3));
   });
 });
