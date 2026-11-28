@@ -1707,6 +1707,60 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_machine_that_stops_acting_drops_its_snapshot_and_its_first_pass_on_acting_again_searches()
+     {
+        let (_dir, store) = open_store();
+        store
+            .lock()
+            .unwrap()
+            .apply_settings(settings_with(&[(1, LOGIN)]))
+            .unwrap();
+        let host = fake_host();
+        let hub = Hub::new();
+        host.trackers
+            .lock()
+            .unwrap()
+            .insert(LOGIN.into(), Arc::new(Hiding::new(hub.clone(), shown())));
+        let clock = Arc::new(FakeClock::new());
+        let freshness = Arc::new(Freshness::new(clock.clone()));
+        let service = Factory::new(store.clone(), me(), host.clone(), freshness, clock.clone());
+        let running = tokio::spawn(service.serve());
+        let searches = |hub: &Hub| {
+            hub.calls()
+                .iter()
+                .filter(|args| crate::factory::pass::testing::is_search(args))
+                .count()
+        };
+        let hub2 = hub.clone();
+        tokio::task::spawn_blocking(move || wait_for("a first search", || searches(&hub2) == 1))
+            .await
+            .unwrap();
+        host.acting.store(false, Ordering::SeqCst);
+        clock.advance(SCAN);
+        let host2 = host.clone();
+        tokio::task::spawn_blocking(move || {
+            wait_for("the lease is released", || {
+                host2.leases.lock().unwrap()[&project(1)]
+                    .released
+                    .load(Ordering::SeqCst)
+            });
+        })
+        .await
+        .unwrap();
+        // Well inside a minute of the first search: only a pass with no snapshot searches.
+        assert!(clock.now() < pass::SNAPSHOT_EVERY);
+        host.acting.store(true, Ordering::SeqCst);
+        clock.advance(SCAN);
+        let hub2 = hub.clone();
+        tokio::task::spawn_blocking(move || {
+            wait_for("a search on acting again", || searches(&hub2) == 2)
+        })
+        .await
+        .unwrap();
+        running.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_lease_tick_that_holds_counts_as_held_for_the_cut_off() {
         let (_dir, store) = open_store();
         store

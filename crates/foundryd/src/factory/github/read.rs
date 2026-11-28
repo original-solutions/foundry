@@ -9352,4 +9352,305 @@ mod tests {
         ]);
         assert!(is_parse(&feedback_error(&garbled)));
     }
+
+    // ----- the snapshot -----
+
+    /// One issue as the snapshot's search answers it.
+    fn search_node(number: u64, labels: &[&str]) -> Value {
+        json!({
+            "number": number,
+            "title": format!("Issue {number}"),
+            "body": format!("Body of {number}"),
+            "updatedAt": "2026-11-28T10:00:00Z",
+            "author": {"login": "tomkaczocha"},
+            "assignees": {"nodes": [{"login": "rawphp"}]},
+            "labels": {"nodes": labels.iter().map(|l| json!({"name": l})).collect::<Vec<_>>()},
+        })
+    }
+
+    /// One page of the snapshot's search, with `next` the cursor of a page after it.
+    fn search_page(nodes: Vec<Value>, next: Option<&str>) -> String {
+        json!({"data": {
+            "search": {
+                "pageInfo": {"hasNextPage": next.is_some(), "endCursor": next},
+                "nodes": nodes,
+            },
+            "rateLimit": {"cost": 2, "remaining": 4990, "limit": 5000, "resetAt": "2026-11-28T11:00:00Z"},
+        }})
+        .to_string()
+    }
+
+    fn at(seconds: u64) -> std::time::Duration {
+        std::time::Duration::from_secs(seconds)
+    }
+
+    #[test]
+    fn snapshot_sends_one_search_naming_every_factory_label_and_reads_each_issue() {
+        let fake = FakeTracker::answering([Answer::ok(search_page(
+            vec![search_node(5, &["factory:ready", "phase:1"])],
+            None,
+        ))]);
+        let read = snapshot(&fake, REPO, at(7)).unwrap();
+        let calls = fake.calls();
+        assert_eq!(calls.len(), 1, "{calls:?}");
+        assert_eq!(calls[0][..2], args(&["api", "graphql"])[..]);
+        let query = calls[0]
+            .iter()
+            .find_map(|arg| arg.strip_prefix("query="))
+            .unwrap();
+        for part in [
+            "search(type: ISSUE, first: 100, after: $after, query: $q)",
+            "pageInfo { hasNextPage endCursor }",
+            "number title body updatedAt author { login } assignees(first: 10) { nodes { login } } labels(first: 30) { nodes { name } }",
+            "rateLimit { cost remaining limit resetAt }",
+        ] {
+            assert!(query.contains(part), "{part}: {query}");
+        }
+        let q = format!(
+            "q=repo:{REPO} is:issue is:open label:factory:ready,factory:triage,factory:needs-info,factory:building,factory:pr-open,factory:stuck,factory:proposed"
+        );
+        assert!(calls[0].contains(&q), "{:?}", calls[0]);
+        assert!(
+            !calls[0].iter().any(|arg| arg.starts_with("after=")),
+            "the first page asks for no cursor: {:?}",
+            calls[0]
+        );
+        assert_eq!(read.read_at, at(7));
+        assert!(!read.cut);
+        assert_eq!(
+            read.issues,
+            vec![SnapshotIssue {
+                number: 5,
+                title: "Issue 5".into(),
+                body: "Body of 5".into(),
+                updated_at: "2026-11-28T10:00:00Z".into(),
+                author: Some("tomkaczocha".into()),
+                assignees: vec!["rawphp".into()],
+                labels: vec!["factory:ready".into(), "phase:1".into()],
+            }]
+        );
+        assert_eq!(read.issue(5), read.issues.first());
+        assert_eq!(read.issue(6), None);
+    }
+
+    #[test]
+    fn snapshot_names_every_factory_label_but_none_other() {
+        let names: Vec<&str> = SNAPSHOT_LABELS.to_vec();
+        let mut every: Vec<&str> = State::ALL.iter().map(|state| state.label()).collect();
+        every.sort_unstable();
+        let mut sorted = names.clone();
+        sorted.sort_unstable();
+        assert_eq!(sorted, every);
+    }
+
+    #[test]
+    fn snapshot_reads_every_page_by_its_cursor_as_one_read() {
+        let fake = FakeTracker::answering([
+            Answer::ok(search_page(
+                vec![search_node(5, &["factory:ready"])],
+                Some("c1"),
+            )),
+            Answer::ok(search_page(vec![search_node(6, &["factory:triage"])], None)),
+        ]);
+        let read = snapshot(&fake, REPO, at(0)).unwrap();
+        let calls = fake.calls();
+        assert_eq!(calls.len(), 2, "{calls:?}");
+        assert!(calls[1].contains(&"after=c1".to_string()), "{:?}", calls[1]);
+        assert_eq!(
+            read.issues.iter().map(|i| i.number).collect::<Vec<_>>(),
+            vec![5, 6]
+        );
+        assert!(!read.cut);
+    }
+
+    #[test]
+    fn snapshot_reads_at_most_ten_pages_and_more_left_cuts_every_state() {
+        let fake = FakeTracker::new();
+        for n in 0..11 {
+            fake.then(Answer::ok(search_page(
+                vec![search_node(n, &["factory:ready"])],
+                Some(&format!("c{n}")),
+            )));
+        }
+        let read = snapshot(&fake, REPO, at(0)).unwrap();
+        assert_eq!(fake.calls().len(), SNAPSHOT_PAGES);
+        assert_eq!(SNAPSHOT_PAGES, 10);
+        assert!(read.cut);
+        for state in State::ALL {
+            assert!(read.listing(state).cut, "{state:?}");
+        }
+    }
+
+    #[test]
+    fn snapshot_with_a_page_that_says_more_but_names_no_cursor_is_a_parse_error() {
+        let fake = FakeTracker::answering([Answer::ok(
+            json!({"data": {
+                "search": {"pageInfo": {"hasNextPage": true, "endCursor": null}, "nodes": []},
+                "rateLimit": null,
+            }})
+            .to_string(),
+        )]);
+        let error = snapshot(&fake, REPO, at(0)).unwrap_err();
+        assert!(is_parse(&error), "{error}");
+    }
+
+    #[test]
+    fn snapshot_keeps_an_issue_two_pages_both_name_once_and_skips_what_is_not_an_issue() {
+        let fake = FakeTracker::answering([
+            Answer::ok(search_page(
+                vec![search_node(5, &["factory:ready"]), json!({})],
+                Some("c1"),
+            )),
+            Answer::ok(search_page(vec![search_node(5, &["factory:ready"])], None)),
+        ]);
+        let read = snapshot(&fake, REPO, at(0)).unwrap();
+        assert_eq!(
+            read.issues.iter().map(|i| i.number).collect::<Vec<_>>(),
+            vec![5]
+        );
+    }
+
+    #[test]
+    fn snapshot_reads_an_issue_with_no_author_or_body() {
+        let mut node = search_node(5, &["factory:ready"]);
+        node["author"] = Value::Null;
+        node["body"] = json!("");
+        let fake = FakeTracker::answering([Answer::ok(search_page(vec![node], None))]);
+        let read = snapshot(&fake, REPO, at(0)).unwrap();
+        assert_eq!(read.issues[0].author, None);
+        assert_eq!(read.issues[0].body, "");
+    }
+
+    #[test]
+    fn snapshot_of_a_repo_not_written_as_owner_name_calls_nothing() {
+        for repo in [
+            "softfac",
+            "rawphp/softfac label:x",
+            "rawphp/soft fac",
+            "a/b/c",
+        ] {
+            let fake = FakeTracker::new();
+            let error = snapshot(&fake, repo, at(0)).unwrap_err();
+            assert!(
+                matches!(
+                    error,
+                    TrackerError::Other {
+                        kind: OtherKind::InvalidArgument,
+                        ..
+                    }
+                ),
+                "{repo}: {error}"
+            );
+            assert!(fake.calls().is_empty(), "{repo}");
+        }
+    }
+
+    #[test]
+    fn snapshot_that_is_not_a_search_answer_is_a_parse_error() {
+        let fake = FakeTracker::answering([Answer::ok("{\"data\": {}}")]);
+        let error = snapshot(&fake, REPO, at(0)).unwrap_err();
+        assert!(is_parse(&error), "{error}");
+    }
+
+    #[test]
+    fn snapshot_records_the_label_writes_the_tracker_counted_for_the_repo_before_the_search() {
+        let fake = FakeTracker::new();
+        let edit = args(&[
+            "issue",
+            "edit",
+            "5",
+            "--repo",
+            REPO,
+            "--add-label",
+            "factory:triage",
+        ]);
+        fake.on(edit.clone(), Answer::ok(""))
+            .on(edit.clone(), Answer::ok(""));
+        fake.gh(&edit).unwrap();
+        fake.gh(&edit).unwrap();
+        fake.then(Answer::ok(search_page(vec![], None)));
+        let read = snapshot(&fake, REPO, at(0)).unwrap();
+        assert_eq!(read.label_writes, 2);
+    }
+
+    #[test]
+    fn a_snapshot_lists_each_state_from_its_label_and_an_issue_with_two_in_both() {
+        let fake = FakeTracker::answering([Answer::ok(search_page(
+            vec![
+                search_node(5, &["factory:ready"]),
+                search_node(6, &["factory:triage"]),
+                search_node(7, &["factory:ready", "factory:triage", "postponed"]),
+            ],
+            None,
+        ))]);
+        let read = snapshot(&fake, REPO, at(0)).unwrap();
+        let numbers = |state: State| -> Vec<u64> {
+            read.listing(state).items.iter().map(|i| i.number).collect()
+        };
+        assert_eq!(numbers(State::Ready), vec![5, 7]);
+        assert_eq!(numbers(State::Triage), vec![6, 7]);
+        assert!(numbers(State::Building).is_empty());
+        assert_eq!(
+            read.listing(State::Ready).items[1],
+            IssueSummary {
+                number: 7,
+                title: "Issue 7".into(),
+                assignees: vec!["rawphp".into()],
+                labels: vec![
+                    "factory:ready".into(),
+                    "factory:triage".into(),
+                    "postponed".into()
+                ],
+            }
+        );
+        assert!(!read.listing(State::Ready).cut);
+    }
+
+    #[test]
+    fn a_state_past_the_limit_is_cut_and_the_others_are_not() {
+        let fake = FakeTracker::answering([
+            Answer::ok(search_page(
+                (1..=100)
+                    .map(|n| search_node(n, &["factory:stuck"]))
+                    .collect(),
+                Some("c1"),
+            )),
+            Answer::ok(search_page(
+                (101..=200)
+                    .map(|n| search_node(n, &["factory:stuck"]))
+                    .collect(),
+                Some("c2"),
+            )),
+            Answer::ok(search_page(
+                vec![
+                    search_node(201, &["factory:stuck"]),
+                    search_node(202, &["factory:ready"]),
+                ],
+                None,
+            )),
+        ]);
+        let read = snapshot(&fake, REPO, at(0)).unwrap();
+        let stuck = read.listing(State::Stuck);
+        assert!(stuck.cut);
+        assert_eq!(stuck.items.len(), LIST_LIMIT);
+        assert_eq!(
+            stuck.items.iter().map(|i| i.number).collect::<Vec<_>>(),
+            (1..=200).collect::<Vec<u64>>()
+        );
+        let ready = read.listing(State::Ready);
+        assert!(!ready.cut);
+        assert_eq!(ready.items.len(), 1);
+    }
+
+    #[test]
+    fn a_snapshots_age_is_read_on_the_clock_it_was_read_on() {
+        let read = IssueSnapshot {
+            read_at: at(30),
+            label_writes: 0,
+            issues: vec![],
+            cut: false,
+        };
+        assert_eq!(read.age(at(90)), at(60));
+        assert_eq!(read.age(at(10)), at(0), "a clock behind the read is no age");
+    }
 }

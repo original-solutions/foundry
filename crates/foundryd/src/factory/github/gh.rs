@@ -929,6 +929,95 @@ mod tests {
     }
 
     #[test]
+    fn a_label_write_is_an_edit_of_labels_a_close_or_a_reopen_and_names_its_repo() {
+        for (call, repo) in [
+            (
+                "issue edit 5 --repo o/r --add-label factory:triage",
+                Some("o/r"),
+            ),
+            (
+                "issue edit 5 --repo o/r --remove-label factory:ready",
+                Some("o/r"),
+            ),
+            (
+                "issue edit 5 --repo o/r --add-label factory:building --remove-label factory:triage",
+                Some("o/r"),
+            ),
+            ("issue edit 5 -R o/r --add-label=factory:stuck", Some("o/r")),
+            ("issue close 5 --repo o/r", Some("o/r")),
+            ("issue reopen 5 --repo o/r", Some("o/r")),
+            ("issue edit 5 --repo o/r --add-assignee rawphp", None),
+            ("issue edit 5 --repo o/r --remove-assignee rawphp", None),
+            ("issue comment 5 --repo o/r --body x", None),
+            ("issue view 5 --repo o/r --json labels", None),
+            ("pr edit 5 --repo o/r --add-label factory:ready", None),
+            ("issue edit 5 --add-label factory:ready", None),
+            ("api repos/o/r/issues/5/labels -X POST", None),
+        ] {
+            let parts: Vec<&str> = call.split(' ').collect();
+            assert_eq!(label_write_of(&args(&parts)), repo, "{call}");
+        }
+    }
+
+    #[test]
+    fn only_a_label_write_that_succeeded_is_counted_for_its_repo() {
+        let dir = tempfile::tempdir().unwrap();
+        let answer = dir.path().join("status");
+        let program = fake_gh(dir.path(), &format!("exit $(cat '{}')", answer.display()));
+        let budget = Budgets::default().of("rawphp");
+        let gh = Gh::new("rawphp", TOKEN, Arc::new(FakeClock::new()), budget.clone())
+            .with_program(&program);
+        let edit = args(&[
+            "issue",
+            "edit",
+            "5",
+            "--repo",
+            "o/r",
+            "--add-label",
+            "factory:triage",
+        ]);
+        fs::write(&answer, "0").unwrap();
+        gh.gh(&edit).unwrap();
+        gh.gh(&args(&["issue", "close", "6", "--repo", "o/r"]))
+            .unwrap();
+        gh.gh(&args(&["issue", "reopen", "6", "--repo", "o/s"]))
+            .unwrap();
+        gh.gh(&args(&[
+            "issue", "comment", "6", "--repo", "o/r", "--body", "x",
+        ]))
+        .unwrap();
+        fs::write(&answer, "1").unwrap();
+        gh.gh(&edit).unwrap_err();
+        assert_eq!(
+            budget.lock().unwrap().label_writes,
+            BTreeMap::from([("o/r".to_string(), 2), ("o/s".to_string(), 1)])
+        );
+        assert_eq!(gh.label_writes("o/r"), 2);
+        assert_eq!(gh.label_writes("o/s"), 1);
+        assert_eq!(gh.label_writes("o/t"), 0);
+    }
+
+    #[test]
+    fn the_hour_turning_keeps_the_label_writes() {
+        let mut budget = LoginBudget::default();
+        budget.label_writes.insert("o/r".into(), 3);
+        budget.count(
+            "rawphp",
+            Duration::ZERO,
+            Budget::Graphql,
+            "issue view".into(),
+        );
+        let line = budget.count(
+            "rawphp",
+            Duration::from_secs(3600),
+            Budget::Graphql,
+            "issue view".into(),
+        );
+        assert!(line.is_some());
+        assert_eq!(budget.label_writes["o/r"], 3);
+    }
+
+    #[test]
     fn counting_turns_the_hour_at_sixty_minutes() {
         let mut budget = LoginBudget::default();
         let call = |budget: &mut LoginBudget, minutes: u64| {

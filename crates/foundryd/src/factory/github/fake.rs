@@ -190,4 +190,31 @@ mod tests {
         assert_eq!(tracker.gh(&args(&["api", "user"])).unwrap(), "shared");
         assert_eq!(fake.calls().len(), 1);
     }
+
+    #[test]
+    fn a_label_write_that_succeeded_is_counted_for_its_repo_as_the_seam_counts_it() {
+        let edit = args(&["issue", "edit", "5", "--repo", "o/r", "--add-label", "x"]);
+        let fake =
+            FakeTracker::answering([Answer::ok(""), Answer::ok(""), Answer::fail(1, "HTTP 422")]);
+        fake.gh(&edit).unwrap();
+        fake.gh(&args(&[
+            "issue", "comment", "5", "--repo", "o/r", "--body", "x",
+        ]))
+        .unwrap();
+        fake.gh(&edit).unwrap_err();
+        assert_eq!(fake.label_writes("o/r"), 1);
+        assert_eq!(fake.label_writes("o/s"), 0);
+    }
+
+    #[test]
+    fn a_hiding_tracker_reads_the_label_writes_of_the_tracker_it_wraps() {
+        let fake = std::sync::Arc::new(FakeTracker::answering([Answer::ok("")]));
+        let hiding = crate::factory::github::Hiding::new(
+            fake.clone(),
+            std::sync::Arc::new(|text: &str| text.to_string()),
+        );
+        fake.gh(&args(&["issue", "close", "5", "--repo", "o/r"]))
+            .unwrap();
+        assert_eq!(hiding.label_writes("o/r"), 1);
+    }
 }
