@@ -1539,6 +1539,67 @@ mod tests {
         );
     }
 
+    /// A held read that fails otherwise than on a record that cannot be decoded (here a
+    /// `machine_held` row that holds another kind of record) still fails the whole read, with a
+    /// warning that names the machine.
+    #[test]
+    fn a_held_row_of_another_kind_fails_the_read() {
+        let (dir, mut store) = open();
+        let (a, b) = (machine(1), machine(2));
+        store
+            .apply(
+                &AnyRecord::Workspace(workspace_record(a, 1, false, 10, 1, "run")),
+                a,
+            )
+            .unwrap();
+        let held = FactoryRecord {
+            owner: b,
+            version: 1,
+            body: FactoryBody::Held(MachineHeld {
+                logins: vec!["bot".into()],
+                skill: true,
+                ..Default::default()
+            }),
+        };
+        store.apply_factory(&held, b).unwrap();
+        let turn = FactoryRecord {
+            owner: a,
+            version: 1,
+            body: FactoryBody::Turn(SessionTurn {
+                session: SessionId(id(20)),
+                workspace: WorkspaceId(id(10)),
+                project: project(1),
+                turn: 1,
+                prompts: 1,
+                question: false,
+            }),
+        };
+        let conn = rusqlite::Connection::open(dir.path().join("foundry.db")).unwrap();
+        conn.execute(
+            "INSERT INTO factory_records (kind, id, owner, version, record) \
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            rusqlite::params![
+                "machine_held",
+                a.to_string(),
+                a.to_string(),
+                1,
+                serde_json::to_string(&turn).unwrap()
+            ],
+        )
+        .unwrap();
+        let logged = Logged::default();
+        let _capture = logged.capture();
+        assert!(StoreView::read(&store, BTreeSet::from([a, b]), BTreeMap::new()).is_err());
+        let warnings = logged.warnings();
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.contains("reading what the machines hold failed")
+                    && w.contains(&a.to_string())),
+            "{warnings:?}"
+        );
+    }
+
     #[test]
     fn a_turn_record_this_build_cannot_read_fails_the_read() {
         let (dir, mut store) = open();

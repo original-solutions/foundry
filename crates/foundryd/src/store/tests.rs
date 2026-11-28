@@ -2675,7 +2675,8 @@ fn helds_leave_out_a_machine_keyed_by_an_id_spelt_otherwise() {
 
 /// A held row that cannot be decoded, one a newer build wrote before a rollback, is left out
 /// with one warning that names its machine and nothing of the record, and the other machines'
-/// rows are read as usual, in the one query.
+/// rows are read as usual, in the one query. The warning is not given again for the same row
+/// at the same version while the store is open, so a read every tick does not repeat it.
 #[test]
 fn helds_leave_out_a_row_that_cannot_be_decoded_and_warn_of_its_machine() {
     let spoilings: [fn(MachineId) -> String; 2] = [
@@ -2716,6 +2717,25 @@ fn helds_leave_out_a_row_that_cannot_be_decoded_and_warn_of_its_machine() {
         assert!(warnings[0].contains(&b.to_string()), "{warnings:?}");
         assert!(!warnings[0].contains(&a.to_string()), "{warnings:?}");
         assert!(!warnings[0].contains("someone-secret"), "{warnings:?}");
+
+        // A read of the same row again does not warn again; the row written again at another
+        // version, still unreadable, does.
+        let _capture = logged.capture();
+        assert_eq!(store.helds().unwrap().len(), 1);
+        assert_eq!(logged.warnings().len(), 1, "{:?}", logged.warnings());
+        store
+            .conn
+            .execute(
+                "UPDATE factory_records SET version = 2 WHERE kind = 'machine_held' AND id = ?1",
+                params![b.to_string()],
+            )
+            .unwrap();
+        assert_eq!(store.helds().unwrap().len(), 1);
+        assert_eq!(store.helds().unwrap().len(), 1);
+        drop(_capture);
+        let warnings = logged.warnings();
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        assert!(warnings[1].contains(&b.to_string()), "{warnings:?}");
     }
 }
 
