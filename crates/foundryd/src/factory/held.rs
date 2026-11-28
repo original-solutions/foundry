@@ -42,6 +42,8 @@ pub const CHECK_EVERY: Duration = Duration::from_secs(5);
 /// How long a record that has not changed stands before it is written again, at a new version.
 /// A copy of it that an older build stored on a peer, re-serialised without the fields this build
 /// adds, is replaced by the next write, which nothing else would make while nothing changes.
+/// That older build is one from before `default` and `gateway`: once no fleet can hold one, the
+/// rewrite can go. A peer at protocol 7 or above, which #376 brings, has both fields.
 pub const REWRITE_EVERY: Duration = Duration::from_secs(10 * 60);
 
 /// How often the clock is read while waiting. It only paces the reads: the wait is measured on

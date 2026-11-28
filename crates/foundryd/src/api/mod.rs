@@ -9,7 +9,8 @@
 //!   protocols change, the whole state is sent again, so its sessions and terminals show as
 //!   unreachable or as they are. A held record this build cannot read is left out, and the others
 //!   are sent; each state read warns of the machines left out, and the socket warns again only
-//!   when that set changes. The store is read every [`EVENTS_EVERY`], so a record written
+//!   when that set changes. When a held record the UI was sent is gone or can no longer be read,
+//!   the whole state is sent again, so the UI drops it. The store is read every [`EVENTS_EVERY`], so a record written
 //!   several times between two reads is sent once, at its newest version. A record this build
 //!   cannot read, one a newer build wrote before a rollback, leaves out its owner's changes up
 //!   to it, with a warning, and the socket goes on.
@@ -910,6 +911,15 @@ async fn send_events(api: &Api, mut socket: WebSocket) -> Result<(), StoreError>
             }
         }
         if let Some((at, helds, skipped)) = helds {
+            // No frame takes one held record away: when the UI holds one this read has no
+            // readable record of, the whole state is sent again, so the UI drops it.
+            if sent.held.keys().any(|machine| !helds.contains_key(machine)) {
+                match send_state(api, &mut socket).await? {
+                    Some(again) => sent = again,
+                    None => return Ok(()),
+                }
+                continue;
+            }
             sent.held_at = at;
             if skipped != sent.held_skipped {
                 if skipped.is_empty() {

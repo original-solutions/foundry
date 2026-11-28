@@ -960,6 +960,94 @@ async fn events_go_on_while_a_held_record_cannot_be_read() {
         UiMessage::Record { record, .. } => assert_eq!(record, later),
         other => panic!("the socket did not go on: {other:?}"),
     }
+
+    // A readable record written over the spoiled one is sent once it is read.
+    write_held(&daemon, &holds("fixed"));
+    let frames = frames_within(&mut socket, 3 * EVENTS_EVERY).await;
+    assert_eq!(
+        held_frames(&frames),
+        [(daemon.me, holds("fixed"))],
+        "{frames:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_held_record_that_can_no_longer_be_read_sends_the_state_again_without_it() {
+    let daemon = Daemon::new(TURN).await;
+    let other = MachineId::random();
+    write_held(&daemon, &holds("os-factory"));
+    write_held_of(&daemon, other, &holds("elsewhere"));
+    let (mut socket, _) = tokio_tungstenite::connect_async(daemon.ws_url("/api/events"))
+        .await
+        .unwrap();
+    match next_message(&mut socket).await {
+        UiMessage::State { held, .. } => assert_eq!(held.len(), 2, "{held:?}"),
+        other => panic!("the first message is not the state: {other:?}"),
+    }
+
+    // The UI holds this machine's record, which can no longer be read: no held frame can take
+    // it away, so the state is sent again without it.
+    spoil_held(&daemon);
+    let third = MachineId::random();
+    write_held_of(&daemon, third, &holds("third"));
+    let frames = frames_within(&mut socket, 5 * EVENTS_EVERY).await;
+
+    let states: Vec<_> = frames
+        .iter()
+        .filter_map(|frame| match frame {
+            UiMessage::State { held, .. } => Some(held.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        states,
+        [[(other, holds("elsewhere")), (third, holds("third"))].into()],
+        "{frames:?}"
+    );
+    assert_eq!(held_frames(&frames), [], "{frames:?}");
+}
+
+#[test]
+fn a_held_read_that_fails_otherwise_than_on_a_record_is_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("foundry.db");
+    let mut store = Store::open(&path).unwrap();
+    let (a, b) = (MachineId::random(), MachineId::random());
+    // The rows are read in the order of their ids: the first one fails as JSON, which makes the
+    // read go machine by machine, and the second fails as a column that is no text.
+    let (first, second) = if a.to_string() < b.to_string() {
+        (a, b)
+    } else {
+        (b, a)
+    };
+    for machine in [first, second] {
+        let record = foundry_proto::factory::FactoryRecord {
+            owner: machine,
+            version: 1,
+            body: foundry_proto::factory::FactoryBody::Held(holds("os-factory")),
+        };
+        store.apply_factory(&record, machine).unwrap();
+    }
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let spoiled = format!(
+        r#"{{"owner":"{first}","version":1,"kind":"machine_held","body":{{"logins":5,"skill":true}}}}"#
+    );
+    db.execute(
+        "UPDATE factory_records SET record = ?1 WHERE kind = 'machine_held' AND id = ?2",
+        [spoiled, first.to_string()],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE factory_records SET record = X'00' WHERE kind = 'machine_held' AND id = ?1",
+        [second.to_string()],
+    )
+    .unwrap();
+    assert!(matches!(store.helds(), Err(StoreError::Json(_))));
+
+    match read_helds(&mut store) {
+        Err(StoreError::Sqlite(_)) => {}
+        other => panic!("not the column's error: {other:?}"),
+    }
 }
 
 #[tokio::test]
