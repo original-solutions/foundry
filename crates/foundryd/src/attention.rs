@@ -56,6 +56,13 @@
 //!   names no item is `404`. A dismissal the acting coordinator refuses is `502`, and one it
 //!   does not answer in time `504`; a failed one answers with its error, which names no
 //!   setting's value.
+//! - `POST /api/attention/{id}/retry`: retries a "run stuck" item through the acting
+//!   coordinator, which moves the run's issue from `factory:stuck` to `factory:ready` as the
+//!   project's login, `204` once both labels are edited. Any other item is `409`, as is a run
+//!   whose issue no longer carries `factory:stuck`, which is left as it is; an id that names no
+//!   item is `404`. A coordinator with no usable token for the login is `503`, a GitHub
+//!   refusal is `502`, and GitHub or the acting coordinator not answering in time `504`; a
+//!   failed one answers with its error, which names no token.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -63,7 +70,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::extract::{Path, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -79,6 +86,7 @@ use serde::Serialize;
 use crate::api::edit_status;
 use crate::clock::Clock;
 use crate::coordinator::{self, Coordinator};
+use crate::factory::github::{OtherKind, Retried, Tracker, TrackerError};
 use crate::factory::messages::TIME_LIMIT;
 use crate::factory::runs::building::SESSION_WAITING;
 use crate::factory::status::{Freshness, believed};
@@ -86,6 +94,7 @@ use crate::machine::{Over, over_limits};
 use crate::secrets::redact;
 use crate::sessions::STUCK_AFTER;
 use crate::store::{Store, StoreError};
+use crate::sync::call::{Answer, CARRIED, CallError};
 use crate::sync::{OFFLINE_AFTER, Peers, as_seen, lock, on_store};
 
 /// What an item is about, one per row of the spec's table.
@@ -910,6 +919,7 @@ impl Held {
 
 /// The attention list of one machine: the fleet's items and those of each [`Source`].
 pub struct Attention {
+    retrier: Option<Arc<dyn Retrier>>,
     me: MachineId,
     store: Arc<Mutex<Store>>,
     peers: Peers,
@@ -928,6 +938,7 @@ impl Attention {
         coordinator: Arc<Coordinator>,
     ) -> Self {
         Self {
+            retrier: None,
             me,
             store,
             peers,
@@ -937,6 +948,13 @@ impl Attention {
             quiet: None,
             marks: None,
         }
+    }
+
+    /// Retries stuck runs through `retrier`. Without one, a retry this machine would make is
+    /// `503`, as it cannot reach GitHub.
+    pub fn with_retrier(mut self, retrier: Arc<dyn Retrier>) -> Self {
+        self.retrier = Some(retrier);
+        self
     }
 
     /// Adds `source`'s items to the list.
@@ -999,12 +1017,14 @@ impl Attention {
         Ok(items)
     }
 
-    /// `GET /api/attention` and `POST /api/attention/{id}/dismiss`. The caller guards them as
-    /// it guards the rest of the API.
+    /// `GET /api/attention`, `POST /api/attention/{id}/dismiss` and
+    /// `POST /api/attention/{id}/retry`. The caller guards them as it guards the rest of the
+    /// API.
     pub fn router(self: Arc<Self>) -> Router {
         Router::new()
             .route("/api/attention", get(list))
             .route("/api/attention/{id}/dismiss", post(dismiss))
+            .route("/api/attention/{id}/retry", post(retry))
             .with_state(self)
     }
 }
@@ -1043,6 +1063,175 @@ async fn dismiss(State(attention): State<Arc<Attention>>, Path(id): Path<String>
         Ok(_) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => error(edit_status(&e), e.to_string()),
     }
+}
+
+/// What a retry needs of the acting coordinator: GitHub as a project's login, and this
+/// machine's known secrets hidden in what it answers.
+pub trait Retrier: Send + Sync {
+    /// GitHub as `login`; `None` when this machine holds no usable token for it.
+    fn tracker(&self, login: &str) -> Option<Arc<dyn Tracker>>;
+    /// `text` with this machine's known secrets hidden.
+    fn hide(&self, text: &str) -> String;
+}
+
+async fn retry(
+    State(attention): State<Arc<Attention>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    let items = match attention.items().await {
+        Ok(items) => items,
+        Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    };
+    let Some(item) = items.iter().find(|item| item.id == id) else {
+        return error(StatusCode::NOT_FOUND, format!("no attention item {id:?}"));
+    };
+    let run = match id
+        .strip_prefix("run_stuck:")
+        .and_then(|run| run.parse::<RunId>().ok())
+    {
+        Some(run) if item.kind == Kind::RunStuck => run,
+        _ => {
+            return error(
+                StatusCode::CONFLICT,
+                "only a \"run stuck\" item can be retried".to_owned(),
+            );
+        }
+    };
+    let acting = match attention.coordinator.acting().await {
+        Ok(acting) => acting,
+        Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    };
+    if acting != attention.me {
+        if headers.contains_key(CARRIED) {
+            return error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "this machine no longer acts as coordinator, so nothing was changed; retry again"
+                    .to_owned(),
+            );
+        }
+        let path = format!("/api/attention/{id}/retry");
+        return match attention.peers.call(acting, &path, None, &[]).await {
+            Ok(answer) => answered(answer),
+            Err(refused) => not_carried(&refused),
+        };
+    }
+    attention.retry_here(&run).await
+}
+
+impl Attention {
+    /// Moves `run`'s issue from stuck to ready as its project's login, on this machine, which
+    /// acts as coordinator.
+    async fn retry_here(&self, run: &RunId) -> Response {
+        let settings = match on_store(&self.store, |store| store.settings()).await {
+            Ok(settings) => settings,
+            Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+        };
+        let login = factory_on(&settings)
+            .find(|project| {
+                crate::factory::github_repo(&project.repo)
+                    .is_some_and(|repo| repo.eq_ignore_ascii_case(run.repo()))
+            })
+            .and_then(|project| settings.project_factory.get(&project.id))
+            .map(|factory| factory.login.clone());
+        let Some(login) = login else {
+            return error(
+                StatusCode::CONFLICT,
+                format!(
+                    "no project whose factory is on works {}, so nothing was changed",
+                    run.repo()
+                ),
+            );
+        };
+        let Some(retrier) = self.retrier.clone() else {
+            return no_token(self.me, &login);
+        };
+        let (repo, issue) = (run.repo().to_owned(), run.issue());
+        let retried = tokio::task::spawn_blocking({
+            let (retrier, login) = (retrier.clone(), login.clone());
+            move || {
+                retrier
+                    .tracker(&login)
+                    .map(|tracker| tracker.retry_stuck(&repo, issue))
+            }
+        })
+        .await;
+        match retried {
+            Ok(None) => no_token(self.me, &login),
+            Ok(Some(Ok(Retried::Ready))) => StatusCode::NO_CONTENT.into_response(),
+            Ok(Some(Ok(Retried::NotStuck))) => error(
+                StatusCode::CONFLICT,
+                format!(
+                    "issue #{} of {} no longer carries factory:stuck, so nothing was changed",
+                    run.issue(),
+                    run.repo()
+                ),
+            ),
+            Ok(Some(Err(e))) => {
+                let status = match e {
+                    TrackerError::Timeout { .. }
+                    | TrackerError::Other {
+                        kind: OtherKind::NoAnswer,
+                        ..
+                    } => StatusCode::GATEWAY_TIMEOUT,
+                    _ => StatusCode::BAD_GATEWAY,
+                };
+                error(status, retrier.hide(&e.to_string()))
+            }
+            Err(e) => error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("the retry did not finish: {e}"),
+            ),
+        }
+    }
+}
+
+/// The acting coordinator's answer, as it gave it. The same mapping as the carry layer's, which
+/// this module cannot reach.
+fn answered(answer: Answer) -> Response {
+    let Ok(status) = StatusCode::from_u16(answer.status) else {
+        return error(
+            StatusCode::BAD_GATEWAY,
+            format!(
+                "the acting coordinator answered with status {}",
+                answer.status
+            ),
+        );
+    };
+    if answer.body.is_empty() {
+        return status.into_response();
+    }
+    (
+        status,
+        [(axum::http::header::CONTENT_TYPE, "application/json")],
+        answer.body,
+    )
+        .into_response()
+}
+
+/// The answer to a call the acting coordinator did not answer: `404` when it is not listed,
+/// `503` when nothing was sent, `504` when it may have run, `502` when refused.
+fn not_carried(refused: &CallError) -> Response {
+    let status = match refused {
+        CallError::NotListed(_) => StatusCode::NOT_FOUND,
+        CallError::Offline(_) | CallError::Older(_) | CallError::Down(_) => {
+            StatusCode::SERVICE_UNAVAILABLE
+        }
+        CallError::Lost(_) => StatusCode::GATEWAY_TIMEOUT,
+        CallError::Refused(_) => StatusCode::BAD_GATEWAY,
+    };
+    error(status, refused.to_string())
+}
+
+/// The `503` for a machine that holds no usable token for `login`.
+fn no_token(me: MachineId, login: &str) -> Response {
+    error(
+        StatusCode::SERVICE_UNAVAILABLE,
+        format!(
+            "machine {me} holds no usable GitHub token for {login}, so nothing was changed; run \
+             `foundryd secret set github:{login}` there"
+        ),
+    )
 }
 
 /// `{"error": message}` with any URL password in it hidden, logged when the fault is ours.
@@ -3704,7 +3893,7 @@ mod tests {
             .call("POST", &retry_path(&format!("run_stuck:{}", run(12))))
             .await;
         assert_eq!(status, 503, "{body}");
-        assert!(body.contains(&peer.to_string()), "{body}");
+        assert!(body.contains("trilogy-mac"), "{body}");
         assert!(tracker.calls().is_empty());
     }
 

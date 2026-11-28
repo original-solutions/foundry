@@ -19,10 +19,12 @@
 //! machine: it runs here, where a handler refuses anything this machine does not own, and is
 //! never carried on. Every other request, and one that names nothing elsewhere, runs here.
 //!
-//! Two Factory view routes are taken from a peer too, and carried by their own handlers
-//! ([`super::factory::view_router`]), never by this layer: `POST /api/factory/runs/{id}/stop`,
-//! to the machine believed to hold the run's lease, and `POST /api/projects/{id}/factory`, to
-//! the acting coordinator when it must fill in its default login.
+//! Three Factory view routes are taken from a peer too, and carried by their own handlers
+//! ([`super::factory::view_router`], [`crate::attention`]), never by this layer:
+//! `POST /api/factory/runs/{id}/stop`, to the machine believed to hold the run's lease,
+//! `POST /api/projects/{id}/factory`, to the acting coordinator when it must fill in its
+//! default login, and `POST /api/attention/run_stuck:{run}/retry`, to the acting coordinator,
+//! which holds the project's login.
 //!
 //! The factory's worker routes ([`super::factory`]) are carried too, but never by this layer: a
 //! request to one runs here, where it is `404` unless marked. A run carries its own call with
@@ -59,9 +61,9 @@ enum Target {
     Machine(MachineId),
     /// A factory worker route, which only a run carries.
     Worker(Worker),
-    /// A Factory view route whose handler carries it: a stop, to the lease holder, and a
+    /// A Factory view route whose handler carries it: a stop, to the lease holder, a
     /// project's factory edit, to the acting coordinator when it must fill in its default
-    /// login.
+    /// login, and a stuck run's retry, to the acting coordinator.
     View,
 }
 
@@ -140,6 +142,12 @@ fn target(path: &str) -> Option<Target> {
         }
         ["projects", id, "factory"] => {
             id.parse::<uuid::Uuid>().ok()?;
+            Some(Target::View)
+        }
+        ["attention", id, "retry"] => {
+            id.strip_prefix("run_stuck:")?
+                .parse::<foundry_proto::factory::RunId>()
+                .ok()?;
             Some(Target::View)
         }
         _ => None,
