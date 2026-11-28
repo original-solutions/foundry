@@ -5,12 +5,16 @@
 //! started, on the factory's clock, is killed with everything it started and is
 //! [`TrackerError::Timeout`]. [`finish`] reads how a call ended, for the real `gh` and for the
 //! fake alike.
+//!
+//! Every call is counted per login in a [`LoginBudget`] the login's trackers share. The first
+//! call after an hour on the clock logs one line with the hour's counts and starts them again.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
 
@@ -292,11 +296,229 @@ pub fn finish(args: &[String], answer: Answer) -> Result<String, TrackerError> {
     }
 }
 
+/// How long the counts of a login run before they are logged and start again.
+const REPORT_EVERY: Duration = Duration::from_secs(3600);
+
+/// The most keys the hourly line names.
+const MOST: usize = 5;
+
+/// The GitHub rate limit a call spends from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Budget {
+    /// The GraphQL budget: `gh issue …`, `gh pr …`, `gh release …` and `gh api graphql`.
+    Graphql,
+    /// The REST budget: every other command, such as `gh api <path>` and `gh label create`.
+    Rest,
+}
+
+/// The first positional argument after `api`: the path, or `graphql`.
+fn api_path(args: &[String]) -> Option<&str> {
+    if args.first().map(String::as_str) != Some("api") {
+        return None;
+    }
+    let mut rest = args[1..].iter();
+    while let Some(arg) = rest.next() {
+        if !arg.starts_with('-') {
+            return Some(arg);
+        }
+        let takes_value = matches!(
+            arg.as_str(),
+            "-X" | "--method"
+                | "-H"
+                | "--header"
+                | "-f"
+                | "--raw-field"
+                | "-F"
+                | "--field"
+                | "-q"
+                | "--jq"
+                | "-t"
+                | "--template"
+                | "--input"
+                | "--hostname"
+                | "--cache"
+                | "-p"
+                | "--preview"
+        );
+        if takes_value {
+            rest.next();
+        }
+    }
+    None
+}
+
+/// The budget the call with `args` spends from: GraphQL for `issue …`, `pr …`, `release …` and
+/// `api graphql`, REST for every other command.
+pub fn budget_of(args: &[String]) -> Budget {
+    match (args.first().map(String::as_str), api_path(args)) {
+        (Some("issue" | "pr" | "release"), _) | (_, Some("graphql")) => Budget::Graphql,
+        _ => Budget::Rest,
+    }
+}
+
+/// The key the call with `args` is counted under: the first two words of `issue`, `pr` and
+/// other commands, `api graphql`, or `api ` and the REST path with its query dropped and each
+/// all-digit segment written `N`.
+pub fn command_key(args: &[String]) -> String {
+    match api_path(args) {
+        Some("graphql") => "api graphql".to_string(),
+        Some(path) => {
+            let path = path.split('?').next().unwrap_or_default();
+            let path: Vec<&str> = path
+                .split('/')
+                .map(|part| {
+                    if !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()) {
+                        "N"
+                    } else {
+                        part
+                    }
+                })
+                .collect();
+            format!("api {}", path.join("/"))
+        }
+        None => args
+            .iter()
+            .take(2)
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join(" "),
+    }
+}
+
+/// The last known GraphQL quota of a login.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Quota {
+    /// Points left in the hour.
+    pub remaining: u64,
+    /// Points the hour starts with.
+    pub limit: u64,
+    /// When the hour ends, as GitHub wrote it.
+    pub reset_at: String,
+}
+
+/// What the calls of one login have spent, shared by every [`Gh`] for the login. It is the
+/// per-login state at the seam, held as `Arc<Mutex<LoginBudget>>`.
+#[derive(Debug, Default)]
+pub struct LoginBudget {
+    /// Calls since `since`, by budget and command key.
+    pub counts: BTreeMap<(Budget, String), u64>,
+    /// GraphQL points foundryd spent since `since`.
+    pub points: u64,
+    /// The quota the last answer with a rate limit reported.
+    pub quota: Option<Quota>,
+    /// The clock reading when the current counts started.
+    pub since: Option<Duration>,
+}
+
+impl LoginBudget {
+    /// Counts one call of `key` in `budget` at `now`. When the hour of the counts has turned,
+    /// returns the line to log for it and starts new counts; the quota is kept.
+    pub fn count(
+        &mut self,
+        login: &str,
+        now: Duration,
+        budget: Budget,
+        key: String,
+    ) -> Option<String> {
+        let mut line = None;
+        match self.since {
+            Some(since) if now.saturating_sub(since) >= REPORT_EVERY => {
+                line = Some(hourly_line(login, self));
+                self.counts.clear();
+                self.points = 0;
+                self.since = Some(now);
+            }
+            Some(_) => {}
+            None => self.since = Some(now),
+        }
+        *self.counts.entry((budget, key)).or_insert(0) += 1;
+        line
+    }
+
+    /// Adds the cost and keeps the quota of the `rateLimit` in a GraphQL answer, if it has one.
+    fn note_rate_limit(&mut self, stdout: &str) {
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(stdout) else {
+            return;
+        };
+        let Some(limit) = value.pointer("/data/rateLimit") else {
+            return;
+        };
+        let number = |name: &str| limit.get(name).and_then(serde_json::Value::as_u64);
+        if let Some(cost) = number("cost") {
+            self.points += cost;
+        }
+        if let (Some(remaining), Some(total), Some(reset_at)) = (
+            number("remaining"),
+            number("limit"),
+            limit.get("resetAt").and_then(serde_json::Value::as_str),
+        ) {
+            self.quota = Some(Quota {
+                remaining,
+                limit: total,
+                reset_at: reset_at.to_string(),
+            });
+        }
+    }
+}
+
+/// The [`LoginBudget`] of each login, made once.
+#[derive(Debug, Default)]
+pub struct Budgets(Mutex<BTreeMap<String, Arc<Mutex<LoginBudget>>>>);
+
+impl Budgets {
+    /// The budget of `login`, the same one on every call.
+    pub fn of(&self, login: &str) -> Arc<Mutex<LoginBudget>> {
+        let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        all.entry(login.to_string()).or_default().clone()
+    }
+}
+
+/// The line that reports what `login` spent in the hour of `budget`'s counts.
+fn hourly_line(login: &str, budget: &LoginBudget) -> String {
+    let calls = |kind: Budget| -> u64 {
+        budget
+            .counts
+            .iter()
+            .filter(|((of, _), _)| *of == kind)
+            .map(|(_, n)| n)
+            .sum()
+    };
+    let quota = match &budget.quota {
+        Some(quota) => format!(
+            "remaining {} of {}, resets {}",
+            quota.remaining,
+            quota.limit,
+            one_line(&quota.reset_at)
+        ),
+        None => "remaining unknown".to_string(),
+    };
+    let mut keys: Vec<(&str, u64)> = budget
+        .counts
+        .iter()
+        .map(|((_, key), n)| (key.as_str(), *n))
+        .collect();
+    keys.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+    let most: Vec<String> = keys
+        .iter()
+        .take(MOST)
+        .map(|(key, n)| format!("{} {n}", one_line(key)))
+        .collect();
+    format!(
+        "factory: GitHub use by {} in the last hour: graphql {} calls, {} points; rest {} calls; {quota}; most: {}",
+        one_line(login),
+        calls(Budget::Graphql),
+        budget.points,
+        calls(Budget::Rest),
+        most.join(", ")
+    )
+}
+
 /// The tracker for one GitHub login, through the `gh` CLI.
 pub struct Gh {
     login: String,
     token: String,
     clock: Arc<dyn Clock>,
+    budget: Arc<Mutex<LoginBudget>>,
     program: PathBuf,
 }
 
@@ -310,14 +532,26 @@ impl fmt::Debug for Gh {
 }
 
 impl Gh {
-    /// The tracker that acts as `login` with `token`, timing each call on `clock`.
-    pub fn new(login: impl Into<String>, token: impl Into<String>, clock: Arc<dyn Clock>) -> Self {
+    /// The tracker that acts as `login` with `token`, timing each call on `clock` and counting
+    /// it in `budget`, the one every tracker for the login shares.
+    pub fn new(
+        login: impl Into<String>,
+        token: impl Into<String>,
+        clock: Arc<dyn Clock>,
+        budget: Arc<Mutex<LoginBudget>>,
+    ) -> Self {
         Self {
             login: login.into(),
             token: token.into(),
             clock,
+            budget,
             program: PathBuf::from("gh"),
         }
+    }
+
+    /// The budget this tracker counts in, shared by every tracker for its login.
+    pub fn budget(&self) -> &Arc<Mutex<LoginBudget>> {
+        &self.budget
     }
 
     /// The same tracker running `program` in place of `gh`, for tests.
@@ -409,16 +643,40 @@ impl Gh {
 
 impl Tracker for Gh {
     fn gh(&self, args: &[String]) -> Result<String, TrackerError> {
-        finish(args, self.run(args))
+        let line = self
+            .budget
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .count(
+                &self.login,
+                self.clock.now(),
+                budget_of(args),
+                command_key(args),
+            );
+        if let Some(line) = line {
+            tracing::info!("{line}");
+        }
+        let answer = self.run(args);
+        if api_path(args) == Some("graphql")
+            && let Answer::Exit { stdout, .. } = &answer
+        {
+            self.budget
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .note_rate_limit(stdout);
+        }
+        finish(args, answer)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
+    use std::sync::Mutex;
     use std::sync::mpsc;
     use std::time::{Duration, Instant};
 
@@ -442,7 +700,370 @@ mod tests {
     }
 
     fn gh_at(program: &Path, clock: Arc<dyn Clock>) -> Gh {
-        Gh::new("rawphp", TOKEN, clock).with_program(program)
+        Gh::new("rawphp", TOKEN, clock, Budgets::default().of("rawphp")).with_program(program)
+    }
+
+    fn counts_of(budget: &Arc<Mutex<LoginBudget>>) -> BTreeMap<(Budget, String), u64> {
+        budget.lock().unwrap().counts.clone()
+    }
+
+    fn count(budget: &Arc<Mutex<LoginBudget>>, kind: Budget, key: &str) -> u64 {
+        counts_of(budget)
+            .get(&(kind, key.to_string()))
+            .copied()
+            .unwrap_or(0)
+    }
+
+    #[test]
+    fn each_command_has_a_budget_and_a_key() {
+        let long_since = "api repos/o/r/issues/5/comments?since=2026-01-01T00:00:00Z&per_page=100";
+        for (call, budget, key) in [
+            ("issue list --repo o/r", Budget::Graphql, "issue list"),
+            ("issue view 5", Budget::Graphql, "issue view"),
+            ("issue edit 5 --add-label x", Budget::Graphql, "issue edit"),
+            ("pr view 7", Budget::Graphql, "pr view"),
+            ("release list", Budget::Graphql, "release list"),
+            ("api graphql -f query=x", Budget::Graphql, "api graphql"),
+            (
+                "api repos/o/r/issues/5/dependencies/blocked_by",
+                Budget::Rest,
+                "api repos/o/r/issues/N/dependencies/blocked_by",
+            ),
+            (long_since, Budget::Rest, "api repos/o/r/issues/N/comments"),
+            (
+                "api -X PATCH repos/o/r/issues/comments/123 -f body=secret",
+                Budget::Rest,
+                "api repos/o/r/issues/comments/N",
+            ),
+            (
+                "api --method=PATCH -H Accept:x repos/o/r/issues/comments/123 -f body=secret",
+                Budget::Rest,
+                "api repos/o/r/issues/comments/N",
+            ),
+            ("label create --repo o/r", Budget::Rest, "label create"),
+            ("auth status", Budget::Rest, "auth status"),
+            (
+                "api -f body=secret repos/o/r/issues/comments/1",
+                Budget::Rest,
+                "api repos/o/r/issues/comments/N",
+            ),
+            ("api -F x=1 --jq .a graphql", Budget::Graphql, "api graphql"),
+        ] {
+            let call: Vec<String> = call.split(' ').map(String::from).collect();
+            assert_eq!(budget_of(&call), budget, "{call:?}");
+            assert_eq!(command_key(&call), key, "{call:?}");
+            assert!(!command_key(&call).contains("secret"));
+        }
+        assert_eq!(command_key(&args(&["version"])), "version");
+    }
+
+    #[test]
+    fn one_login_has_one_budget_and_each_login_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = fake_gh(dir.path(), "echo ok");
+        let budgets = Budgets::default();
+        let clock: Arc<dyn Clock> = Arc::new(FakeClock::new());
+        let make = |login: &str| {
+            Gh::new(login, TOKEN, clock.clone(), budgets.of(login)).with_program(&program)
+        };
+        make("tomkaczocha")
+            .gh(&args(&["issue", "view", "1"]))
+            .unwrap();
+        make("tomkaczocha")
+            .gh(&args(&["issue", "view", "2"]))
+            .unwrap();
+        make("rawphp").gh(&args(&["issue", "view", "3"])).unwrap();
+        assert!(Arc::ptr_eq(
+            &budgets.of("tomkaczocha"),
+            &budgets.of("tomkaczocha")
+        ));
+        assert_eq!(
+            count(&budgets.of("tomkaczocha"), Budget::Graphql, "issue view"),
+            2
+        );
+        assert_eq!(
+            count(&budgets.of("rawphp"), Budget::Graphql, "issue view"),
+            1
+        );
+    }
+
+    #[test]
+    fn a_failing_call_is_counted() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = fake_gh(dir.path(), "echo boom >&2; exit 1");
+        let budget = Budgets::default().of("rawphp");
+        let gh = Gh::new("rawphp", TOKEN, Arc::new(FakeClock::new()), budget.clone())
+            .with_program(&program);
+        gh.gh(&args(&["api", "repos/o/r/issues/5"])).unwrap_err();
+        assert_eq!(count(&budget, Budget::Rest, "api repos/o/r/issues/N"), 1);
+    }
+
+    #[test]
+    fn graphql_points_and_quota_come_from_rate_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let answer = dir.path().join("answer");
+        let program = fake_gh(dir.path(), &format!("cat '{}'", answer.display()));
+        let budget = Budgets::default().of("rawphp");
+        let gh = Gh::new("rawphp", TOKEN, Arc::new(FakeClock::new()), budget.clone())
+            .with_program(&program);
+        let call = args(&["api", "graphql", "-f", "query=x"]);
+        let limited = |cost: u64, remaining: u64| {
+            format!(
+                r#"{{"data":{{"rateLimit":{{"cost":{cost},"remaining":{remaining},"limit":5000,"resetAt":"2026-11-28T12:00:00Z"}}}}}}"#
+            )
+        };
+        fs::write(&answer, limited(2, 4990)).unwrap();
+        gh.gh(&call).unwrap();
+        {
+            let held = budget.lock().unwrap();
+            assert_eq!(held.points, 2);
+            let quota = held.quota.as_ref().unwrap();
+            assert_eq!(
+                (quota.remaining, quota.limit, quota.reset_at.as_str()),
+                (4990, 5000, "2026-11-28T12:00:00Z")
+            );
+        }
+        fs::write(&answer, limited(3, 4987)).unwrap();
+        gh.gh(&call).unwrap();
+        assert_eq!(budget.lock().unwrap().points, 5);
+        assert_eq!(
+            budget.lock().unwrap().quota.as_ref().unwrap().remaining,
+            4987
+        );
+        let rest = args(&["api", "repos/o/r"]);
+        fs::write(&answer, limited(7, 100)).unwrap();
+        gh.gh(&rest).unwrap();
+        {
+            let held = budget.lock().unwrap();
+            assert_eq!(held.points, 5);
+            assert_eq!(held.quota.as_ref().unwrap().remaining, 4987);
+        }
+        for other in [r#"{"data":{"viewer":{"login":"x"}}}"#, "not json at all"] {
+            fs::write(&answer, other).unwrap();
+            gh.gh(&call).unwrap();
+            let held = budget.lock().unwrap();
+            assert_eq!(held.points, 5, "{other}");
+            assert_eq!(held.quota.as_ref().unwrap().remaining, 4987, "{other}");
+        }
+    }
+
+    #[test]
+    fn a_failed_graphql_answer_still_spends_its_points_but_one_cut_short_adds_none() {
+        const LIMITED: &str = r#"{"data":{"rateLimit":{"cost":6,"remaining":4000,"limit":5000,"resetAt":"2026-11-28T12:00:00Z"}}}"#;
+        let call = args(&["api", "graphql", "-f", "query=x"]);
+        let dir = tempfile::tempdir().unwrap();
+        let clock = Arc::new(FakeClock::new());
+        let budget = Budgets::default().of("rawphp");
+        let gh_running = |body: &str| {
+            Gh::new("rawphp", TOKEN, clock.clone(), budget.clone())
+                .with_program(fake_gh(dir.path(), body))
+        };
+
+        // GitHub charges a GraphQL answer that carries errors, so its points are spent.
+        let failed = gh_running(&format!(
+            "echo '{LIMITED}'; echo 'GraphQL: Something' >&2; exit 1"
+        ));
+        failed.gh(&call).unwrap_err();
+        {
+            let held = budget.lock().unwrap();
+            assert_eq!(held.points, 6);
+            assert_eq!(held.quota.as_ref().unwrap().remaining, 4000);
+        }
+
+        let too_large = gh_running(&format!(
+            "echo '{LIMITED}'; head -c {} /dev/zero",
+            OUTPUT_LIMIT
+        ));
+        too_large.gh(&call).unwrap_err();
+
+        let started = dir.path().join("started");
+        let hangs = gh_running(&format!(
+            "echo '{LIMITED}'; echo $$ > '{}'; sleep 47.3191 & wait",
+            started.display()
+        ));
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            let _ = tx.send(hangs.gh(&call));
+        });
+        pid_in(&started);
+        clock.advance(Duration::from_secs(30));
+        let timed_out = rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("killed once 30 s passed on the clock");
+        assert!(
+            matches!(timed_out, Err(TrackerError::Timeout { .. })),
+            "{timed_out:?}"
+        );
+
+        let held = budget.lock().unwrap();
+        assert_eq!(held.points, 6);
+        assert_eq!(held.quota.as_ref().unwrap().remaining, 4000);
+        assert_eq!(
+            held.counts[&(Budget::Graphql, "api graphql".to_string())],
+            3
+        );
+    }
+
+    #[test]
+    fn points_restart_with_the_hour_and_the_quota_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = fake_gh(
+            dir.path(),
+            r#"echo '{"data":{"rateLimit":{"cost":4,"remaining":4990,"limit":5000,"resetAt":"2026-11-28T12:00:00Z"}}}'"#,
+        );
+        let clock = Arc::new(FakeClock::new());
+        let budget = Budgets::default().of("rawphp");
+        let gh = Gh::new("rawphp", TOKEN, clock.clone(), budget.clone()).with_program(&program);
+        let logged = crate::test_log::Logged::default();
+        let _capture = logged.capture();
+        let call = args(&["api", "graphql", "-f", "query=x"]);
+        gh.gh(&call).unwrap();
+        clock.advance(Duration::from_secs(3600));
+        gh.gh(&call).unwrap();
+        let text = logged.text();
+        assert!(text.contains("4 points"), "{text}");
+        assert!(text.contains("remaining 4990 of 5000"), "{text}");
+        let held = budget.lock().unwrap();
+        assert_eq!(held.points, 4);
+        assert_eq!(held.quota.as_ref().unwrap().remaining, 4990);
+    }
+
+    #[test]
+    fn counting_turns_the_hour_at_sixty_minutes() {
+        let mut budget = LoginBudget::default();
+        let call = |budget: &mut LoginBudget, minutes: u64| {
+            budget.count(
+                "rawphp",
+                Duration::from_secs(minutes * 60),
+                Budget::Graphql,
+                "issue view".into(),
+            )
+        };
+        assert_eq!(call(&mut budget, 0), None);
+        assert_eq!(call(&mut budget, 59), None);
+        budget.points = 3;
+        let line = call(&mut budget, 60).unwrap();
+        assert!(line.contains("graphql 2 calls, 3 points"), "{line}");
+        assert_eq!(budget.points, 0);
+        assert_eq!(budget.counts.values().sum::<u64>(), 1);
+        assert_eq!(budget.since, Some(Duration::from_secs(3600)));
+    }
+
+    fn quota_budget() -> LoginBudget {
+        let mut budget = LoginBudget::default();
+        budget
+            .counts
+            .insert((Budget::Graphql, "issue view".into()), 40);
+        budget
+            .counts
+            .insert((Budget::Graphql, "api graphql".into()), 3);
+        budget
+            .counts
+            .insert((Budget::Rest, "api repos/o/r/issues/N".into()), 7);
+        budget.points = 12;
+        budget
+    }
+
+    #[test]
+    fn the_hourly_line_reads_exactly() {
+        let mut budget = quota_budget();
+        assert_eq!(
+            hourly_line("rawphp", &budget),
+            "factory: GitHub use by rawphp in the last hour: graphql 43 calls, 12 points; \
+             rest 7 calls; remaining unknown; \
+             most: issue view 40, api repos/o/r/issues/N 7, api graphql 3"
+        );
+        budget.quota = Some(Quota {
+            remaining: 4900,
+            limit: 5000,
+            reset_at: "2026-11-28T12:00:00Z".into(),
+        });
+        assert_eq!(
+            hourly_line("rawphp", &budget),
+            "factory: GitHub use by rawphp in the last hour: graphql 43 calls, 12 points; \
+             rest 7 calls; remaining 4900 of 5000, resets 2026-11-28T12:00:00Z; \
+             most: issue view 40, api repos/o/r/issues/N 7, api graphql 3"
+        );
+    }
+
+    #[test]
+    fn the_hourly_line_names_five_keys_at_most_and_breaks_ties_by_key() {
+        let mut budget = LoginBudget::default();
+        for (key, n) in [
+            ("pr d", 1),
+            ("pr a", 1),
+            ("pr c", 1),
+            ("pr b", 1),
+            ("pr f", 1),
+            ("pr e", 1),
+            ("pr z", 9),
+        ] {
+            budget.counts.insert((Budget::Graphql, key.into()), n);
+        }
+        let line = hourly_line("rawphp", &budget);
+        assert!(
+            line.ends_with("most: pr z 9, pr a 1, pr b 1, pr c 1, pr d 1"),
+            "{line}"
+        );
+    }
+
+    #[test]
+    fn the_line_comes_with_the_first_call_after_an_hour_and_only_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = fake_gh(dir.path(), "echo ok");
+        let clock = Arc::new(FakeClock::new());
+        let budget = Budgets::default().of("rawphp");
+        let gh = Gh::new("rawphp", TOKEN, clock.clone(), budget.clone()).with_program(&program);
+        let logged = crate::test_log::Logged::default();
+        let _capture = logged.capture();
+        let call = args(&["issue", "view", "1"]);
+        gh.gh(&call).unwrap();
+        clock.advance(Duration::from_secs(59 * 60));
+        gh.gh(&call).unwrap();
+        assert!(
+            !logged.text().contains("GitHub use by"),
+            "{}",
+            logged.text()
+        );
+        clock.advance(Duration::from_secs(60));
+        gh.gh(&call).unwrap();
+        let text = logged.text();
+        assert_eq!(text.matches("GitHub use by").count(), 1, "{text}");
+        assert!(text.contains("INFO"), "{text}");
+        assert!(text.contains("graphql 2 calls"), "{text}");
+        assert_eq!(count(&budget, Budget::Graphql, "issue view"), 1);
+        gh.gh(&call).unwrap();
+        assert_eq!(logged.text().matches("GitHub use by").count(), 1);
+    }
+
+    #[test]
+    fn the_line_holds_no_token_title_or_body() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = fake_gh(
+            dir.path(),
+            r#"echo '{"title":"Secret plan ghp_titleLeak","body":"Body text xyzzy"}'"#,
+        );
+        let clock = Arc::new(FakeClock::new());
+        let budget = Budgets::default().of("rawphp");
+        let gh = Gh::new("rawphp", TOKEN, clock.clone(), budget).with_program(&program);
+        let logged = crate::test_log::Logged::default();
+        let _capture = logged.capture();
+        let call = args(&[
+            "api",
+            "-X",
+            "PATCH",
+            "repos/o/r/issues/comments/9",
+            "-f",
+            "body=Body text xyzzy",
+        ]);
+        gh.gh(&call).unwrap();
+        clock.advance(Duration::from_secs(3600));
+        gh.gh(&call).unwrap();
+        let text = logged.text();
+        assert!(text.contains("GitHub use by rawphp"), "{text}");
+        for secret in [TOKEN, "Secret plan", "ghp_titleLeak", "Body text", "xyzzy"] {
+            assert!(!text.contains(secret), "{secret} in {text}");
+        }
     }
 
     #[test]
@@ -841,7 +1462,12 @@ mod tests {
 
     #[test]
     fn the_command_sets_the_token_and_clears_every_other_credential_variable() {
-        let gh = Gh::new("rawphp", TOKEN, Arc::new(FakeClock::new()));
+        let gh = Gh::new(
+            "rawphp",
+            TOKEN,
+            Arc::new(FakeClock::new()),
+            Budgets::default().of("rawphp"),
+        );
         let command = gh.command(&args(&["api", "user"]));
         let envs: std::collections::HashMap<_, _> = command
             .get_envs()
@@ -867,7 +1493,13 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let ran = dir.path().join("ran");
             let program = fake_gh(dir.path(), &format!("touch '{}'", ran.display()));
-            let gh = Gh::new("rawphp", token, Arc::new(FakeClock::new())).with_program(&program);
+            let gh = Gh::new(
+                "rawphp",
+                token,
+                Arc::new(FakeClock::new()),
+                Budgets::default().of("rawphp"),
+            )
+            .with_program(&program);
             let error = gh.gh(&args(&["api", "user"])).unwrap_err();
             let TrackerError::Other {
                 kind: OtherKind::NotStarted,
