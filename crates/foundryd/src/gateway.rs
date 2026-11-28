@@ -783,7 +783,7 @@ mod tests {
         assert_eq!(reader.health(), Some(Health::KeyRefused));
         assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
         let item = reader.items(&machine.fleet());
-        assert!(one(&item).todo.contains("restart"), "{}", item[0].todo);
+        assert!(!one(&item).todo.contains("restart"), "{}", item[0].todo);
 
         // The gateway is fixed to take the same key.
         status.store(200, std::sync::atomic::Ordering::SeqCst);
@@ -893,7 +893,75 @@ mod tests {
         assert_eq!(reads(&secrets), 1);
         let machine = Machine::new(None);
         let items = reader.items(&machine.fleet());
-        assert!(one(&items).todo.contains("restart"), "{}", items[0].todo);
+        assert!(!one(&items).todo.contains("restart"), "{}", items[0].todo);
+    }
+
+    #[tokio::test]
+    async fn stored_clears_an_unreadable_key_and_the_next_read_asks_the_store_again() {
+        let home = tempfile::tempdir().unwrap();
+        let secrets = counting(&home);
+        secrets
+            .fail
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let reader = Arc::new(Reader::new(Some(refusing()), secrets.clone()));
+        reader.read_once().await;
+        reader.read_once().await;
+        assert_eq!(reads(&secrets), 1);
+        secrets
+            .fail
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        assert!(reader.stored(KEY));
+        assert!(matches!(
+            *reader.key.lock().unwrap(),
+            Key::Unread
+        ));
+        reader.read_once().await;
+        assert_eq!(reads(&secrets), 2);
+    }
+
+    #[test]
+    fn stored_clears_a_held_key_that_differs_and_keeps_one_that_is_equal() {
+        let machine = Machine::new(None);
+        let reader = Reader::new(Some(refusing()), machine.secrets.clone());
+        *reader.key.lock().unwrap() = Key::Held("old-key-0123456789".into());
+        assert!(!reader.stored("old-key-0123456789"));
+        assert!(matches!(*reader.key.lock().unwrap(), Key::Held(_)));
+        assert!(reader.stored("new-key-0123456789"));
+        assert!(matches!(*reader.key.lock().unwrap(), Key::Unread));
+        assert!(!reader.stored("new-key-0123456789"), "nothing to clear");
+    }
+
+    #[test]
+    fn stored_keeps_an_equal_refused_key_on_its_backoff_and_clears_a_different_one() {
+        let machine = Machine::new(None);
+        let reader = Reader::new(Some(refusing()), machine.secrets.clone());
+        let at = Instant::now();
+        *reader.key.lock().unwrap() = Key::Refused {
+            key: "refused-key-0123456789".into(),
+            at,
+        };
+        assert!(!reader.stored("refused-key-0123456789"));
+        assert!(matches!(
+            *reader.key.lock().unwrap(),
+            Key::Refused { at: kept, .. } if kept == at
+        ));
+        assert!(reader.stored("other-key-0123456789"));
+        assert!(matches!(*reader.key.lock().unwrap(), Key::Unread));
+    }
+
+    #[test]
+    fn the_items_never_tell_the_person_to_restart_foundryd() {
+        let machine = Machine::new(None);
+        let reader = Reader::new(Some(refusing()), machine.secrets.clone());
+        for health in [
+            Health::NotSet(vec!["FOUNDRY_GATEWAY_URL", GATEWAY_MANAGEMENT]),
+            Health::KeyUnreadable,
+            Health::KeyRefused,
+        ] {
+            *reader.health.lock().unwrap() = Some(health);
+            let items = reader.items(&machine.fleet());
+            assert!(!one(&items).todo.contains("restart"), "{}", items[0].todo);
+        }
     }
 
     #[tokio::test]
