@@ -4,7 +4,7 @@ The factory builds GitHub issues for you. For each project that has its factory 
 
 Open it from the factory icon in the sidebar header, or near the top of the rail when the sidebar is collapsed. On any screen, a phone too, the jump palette goes there: open it and pick **Factory**. The view's **Board** and **Machines** links take you back.
 
-![The Factory view with the settings form and two projects whose factory is off](images/factory-overview.png)
+![The Factory view: the line, the settings line, and three projects, one of them on and idle because the machine holds no token for its login](images/factory-overview.png)
 
 Before a project can use the factory, a machine needs a GitHub token and the build skill. You set those up on the machine itself, as [Set up the factory](../install.md#set-up-the-factory) describes.
 
@@ -12,13 +12,13 @@ Before a project can use the factory, a machine needs a GitHub token and the bui
 
 The view opens on the line: four stations an issue moves along, **Ready**, **Building**, **Held up** and **Finished**, with how many issues stand at each across every project whose factory is on. A station with nothing at it is grey, and Building's dot pulses while a run builds. Under it, `across 2 of 3 projects` says how many projects it counts, and an amber `Claims are paused for every project` shows while the fleet's claims are paused.
 
-With no project on, the line stands empty and says what the factory does and what a project needs before you turn it on.
+With no project on, the line stands empty under `Nothing is on the line yet.`, and says what the factory does and what a project needs before you turn it on.
 
 ## Turn a project's factory on
 
-You turn a project's factory on in its section of the Factory view, or in the **Projects** dialog. To open the dialog, click the board's task line, or open the New task dialog, then click **Projects**. Both show the same controls.
+You turn a project's factory on in its section of the Factory view, or in the **Projects** dialog. To open the dialog, click the board's task line, or open the New task dialog, then click **Projects**. Both show the same controls. **Settings → Projects** only points you to the dialog.
 
-![The Projects dialog, with a factory switch, a login field and a pause box under each project](images/factory-projects.png)
+![The Projects dialog, with a factory switch, a login field and a pause box under each project, and the factory of docs-site on](images/factory-projects.png)
 
 Each project has three controls:
 
@@ -26,11 +26,11 @@ Each project has three controls:
 - The login box. The GitHub account the factory acts as for this project. Leave it blank and the factory takes the coordinator's default login when you turn it on. To use another account, type it and click **Save login**, which shows once you type. The switch always sends the saved login, never one you typed but did not save. The factory pushes and comments as this login, so a machine needs a token for it.
 - **Pause claims**. Stops the project from claiming new issues. A project that is on keeps its login when you pause or resume it.
 
-The project's repo must be a `https://github.com/<owner>/<repo>` URL. If it is not, the switch refuses, and the dialog says why under the project. Other hosts and SSH URLs (`git@github.com:…`) do not work with the factory. Turning it on with no login saved, when the coordinator has no default login, is refused as well.
+The project's repo must be a `https://github.com/<owner>/<repo>` URL. If it is not, the switch refuses, and the dialog says why under the project. Other hosts and SSH URLs (`git@github.com:…`) do not work with the factory. Turning it on with no login saved, when the coordinator has no default login, is refused as well. Name a login, or set the default with `foundryd github default <login>`. A login must be letters, digits and `-`, at most 39 characters.
 
 ![The Projects dialog refusing to turn a factory on because the repo is not a GitHub https URL](images/factory-refusal.png)
 
-The repo also needs a `.dw/config.yml` on its default branch. [Turn a project's factory on](../install.md#turn-a-projects-factory-on) lists what it must hold. If the file does not load, the project stays idle and a `factory_idle` item appears on the [attention list](board.md#when-something-needs-you), naming the reason.
+The repo also needs a `.dw/config.yml` on its default branch. [Turn a project's factory on](../install.md#turn-a-projects-factory-on) lists what it must hold. If the file does not load, the project stays idle and a **Factory idle** item appears on the [attention list](board.md#when-something-needs-you), naming the reason.
 
 ## Settings for the whole fleet
 
@@ -45,6 +45,8 @@ Under the line, **Settings for every project** shows them all on one line, such 
 
 An edit is not sent at once. A bar at the foot of the page lists each change as old → new, such as `1 change · Runs at once 3 → 4`, with **Discard** and **Save 1 change**. Save checks every field before it sends and says what is wrong beside the field, so a poll of 5 stops with `poll_seconds must be a whole number from 10 to 60`. The daemon can still refuse a change. Its reason shows beside Save, and the changes stay in the bar.
 
+![Settings → Factory with two edits in the bar at the foot, and a poll interval of 5 refused beside its field](images/factory-settings.png)
+
 A field you have not touched follows the fleet's settings as they change. If someone else changes a field you are editing, its row says so and names the new value, and Save reads **Look again**. Press it, check the row, then press Save. Leaving the page with changes not saved asks first.
 
 ## What each project shows
@@ -56,10 +58,11 @@ Each project has a section under the settings, with its name, its controls, and,
 - `Idle here: studio holds the lease at generation 3`: the machine you are on is not the one running it.
 - `Idle: this coordinator holds no token for docs-bot`: the machine that should run it has no token for the project's login. Add the token as [Set up the factory](../install.md#github-tokens-and-the-default-login) describes.
 - `No status yet`: the factory has not reported yet.
+- `This repo sets factory.owner, which Foundry ignores: the lease decides which machine acts.`: the repo's `.dw/config.yml` names an owner machine. Foundry does not use it.
 
 Under those lines, when there is something to show, come the line's four stations side by side, each saying `Nothing building` and so on when it is empty. On a narrow screen they stack.
 
-- **Ready**: issues waiting to be claimed, each with the reason it has not started. Under them, **Feedback waiting**: pull requests with new feedback whose round has not started yet, each with the reason it waits.
+- **Ready**: issues waiting to be claimed, each with the reason it has not started, such as `no run slot is free`, `claims are paused for this project`, `blocked by #2`, or `no machine can take it now:` and why. An issue labelled `postponed` stays here, with `labelled postponed, so it is not claimed`. Under them, **Feedback waiting**: pull requests with new feedback whose round has not started yet, each with the reason it waits.
 - **Building**: each live run, with its issue, the step it is on, the machine, the attempt, the gate retries used, the minutes so far, and a link to its workspace. Click the workspace to open its terminal. A run whose workspace has not reached this page yet says `workspace not here yet`.
 - **Held up**: runs that are **stuck** or **needs info**, with the reason. A stuck run keeps its workspace until the issue leaves stuck, and any uncommitted work in it is lost then.
 - **Finished**: the last 20 finished runs, with the outcome and a **PR** link when there is one.
@@ -69,3 +72,19 @@ Issue numbers link to the issue on GitHub.
 ## Stop a run
 
 On a live run, click **Stop**. The row asks `Stop run #12? It goes stuck on the holder's next pass.` Click **Stop the run** to confirm, or **Cancel**. The factory marks the run stuck on its next pass, so it does not stop that second. Foundry shows the answer next to the button, or the reason it refused, for example when the run is not building any more.
+
+## A run on the board
+
+A workspace the factory builds in carries a violet **factory #N** mark, a link to its issue, on its board card, its list line, the sidebar and the **Sessions** list. Hover the mark to see where the run stands, such as "Factory run, Building: open its issue". While the run is live, its card stays under **Working**, since the factory tends its sessions. It moves to **Needs you** when the run is stuck or needs info. Its ended terminals then read **Stuck ·** or **Needs info ·** and the reason, not **Ended**. [Reading a card](board.md#reading-a-card), [Group the board](board.md#group-the-board) and [Session states](sessions.md#session-states) have the detail.
+
+## When a run needs you
+
+A run that is held up, and a factory that cannot work, put an item on the [attention list](board.md#when-something-needs-you). Each says what happened and what to do. A run's item has an **Issue** link, a **Pull request** link when the run opened one on GitHub, and **Open terminal** when one of its sessions is still open. Items of one kind that say the same thing to do share a card.
+
+- **Run stuck**. What to do depends on why it stopped. If it passed its time limit, check how far its branch got, then move the issue to `factory:ready` without editing the issue text. The next attempt carries on from that branch. If its session stopped to wait for a person, open the session and answer it there to finish by hand, or fix the cause and move the issue out of `factory:stuck`. For any other reason, read the factory's last comment on the issue, fix the cause, then move the issue out of `factory:stuck`.
+- **Run needs info**. The run asked questions on its issue. Answer them in a comment there.
+- **Gate could not run**. A gate of the run could not run at all. Check that a machine holding the project's GitHub login is online, has free disk and can fetch the repo. The factory tries the gate again after 1, 2, 4 and 8 passes.
+- **Foreign claim**. An issue in a factory label carries a claim that is not Foundry's. Foundry leaves it alone. Let whatever claimed it finish, or move the issue out of that label.
+- **Factory idle**. The project's factory is on but not working, and the item names the reason. With no token for the login, it gives the command to run on the machine, such as `foundryd secret set github:docs-bot`. It also shows when no word has come from the machine holding the lease for 10 minutes.
+
+These items clear themselves once the cause is gone.
