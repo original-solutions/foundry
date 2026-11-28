@@ -149,7 +149,7 @@ fn check(
         logins,
         skill: skill.is_some_and(|path| path.exists()),
         // The key `secrets::github_default` reads, read here so that a failed read fails the
-        // check rather than being written as no default.
+        // check rather than being written as no default. One shared reader for both is #432.
         default: secrets
             .get(secrets::GITHUB_DEFAULT)?
             .filter(|login| secrets::is_login(login)),
@@ -587,6 +587,18 @@ mod tests {
         fn names(&self) -> Result<Vec<String>, SecretsError> {
             self.inner.names()
         }
+    }
+
+    #[test]
+    fn check_writes_no_default_when_github_default_holds_no_login() {
+        let (_dir, store, secrets, me) = rig_without_a_task();
+        secrets.set("github:octocat", "ghp_held_ten").unwrap();
+        secrets.set(secrets::GITHUB_DEFAULT, "not a/login").unwrap();
+
+        let held = check(&store, me, &secrets, None, None).unwrap();
+
+        assert_eq!(held.default, None);
+        assert_eq!(store.lock().unwrap().held(me).unwrap(), Some(held));
     }
 
     #[test]
