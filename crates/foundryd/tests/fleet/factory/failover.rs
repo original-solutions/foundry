@@ -35,7 +35,7 @@ use foundryd::factory::status::Freshness;
 use foundryd::factory::worker::{CreateWorkspace, Target, Worker};
 use foundryd::factory::{Answering, Factory, Host, Leases, Leasing, Watched};
 use foundryd::secrets::Secrets;
-use foundryd::sessions::{self, Gateway, Sessions};
+use foundryd::sessions::{self, Sessions};
 use foundryd::sync::Conn;
 use foundryd::terminals::Terminals;
 use foundryd::workspaces::{Checkout, FactoryTag, Setup, Workspaces};
@@ -647,10 +647,7 @@ async fn rig_machine(h: &Harness, i: usize, token: bool) -> (Machine, Part) {
                 claude,
                 claude_json: home.path().join(".claude.json"),
                 hook_port: hooks.local_addr().unwrap().port(),
-                gateway: Gateway {
-                    base_url: "http://127.0.0.1:9/gateway".into(),
-                    key: "unused".into(),
-                },
+                gateway_url: Some("http://127.0.0.1:9/gateway".into()),
             },
         )
         .with_secrets(held.clone()),

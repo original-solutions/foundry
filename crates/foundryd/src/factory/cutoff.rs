@@ -299,6 +299,7 @@ exec "$agent" "$@""#;
                 gateway_url: Some("http://127.0.0.1:9/gateway".into()),
             };
             let secrets = Arc::new(MemorySecrets::default());
+            secrets.set(crate::secrets::GATEWAY, "gw-key").unwrap();
             secrets.set(&format!("github:{LOGIN}"), TOKEN).unwrap();
             let git_home = tempfile::tempdir().unwrap();
             let sessions = Arc::new(

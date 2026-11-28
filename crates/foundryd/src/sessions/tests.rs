@@ -1658,7 +1658,10 @@ async fn a_start_with_no_url_or_no_store_is_refused_naming_what_is_missing() {
     let SessionError::Refused(said) = &error else {
         panic!("{error:?}");
     };
-    assert_eq!(said, "sessions cannot start: FOUNDRY_GATEWAY_URL is not set");
+    assert_eq!(
+        said,
+        "sessions cannot start: FOUNDRY_GATEWAY_URL is not set"
+    );
 
     // No store at all counts as no key.
     f.sessions = Sessions::new(
@@ -1686,7 +1689,10 @@ async fn a_session_started_before_a_replace_keeps_the_old_key_and_one_after_gets
     f.secrets.set(GATEWAY, "gw-key-the-new-one-2").unwrap();
     let new = f.start().await;
 
-    for (id, want) in [(old, f.key.clone()), (new, "gw-key-the-new-one-2".to_owned())] {
+    for (id, want) in [
+        (old, f.key.clone()),
+        (new, "gw-key-the-new-one-2".to_owned()),
+    ] {
         let terminal = f.record(id).unwrap().body.terminal;
         let (snapshot, mut output) = f.terminals.attach(terminal).await.unwrap();
         let want = format!("ANTHROPIC_AUTH_TOKEN={want}");

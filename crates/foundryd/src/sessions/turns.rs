@@ -238,15 +238,15 @@ impl Sessions {
 }
 
 impl Inner {
-    /// The secrets this daemon holds in memory: every live session's hook token and the
-    /// gateway key. [`crate::secrets::hide_known`] does not know them.
+    /// The secrets this daemon holds in memory: every live session's hook token and what it
+    /// was given, its gateway key and, on a factory session, `GH_TOKEN`.
+    /// [`crate::secrets::hide_known`] does not know the tokens, and not a given value the store
+    /// has since let go of.
     pub(super) fn memory_secrets(&self) -> Vec<String> {
-        let mut secrets: Vec<String> = lock(&self.live)
+        lock(&self.live)
             .values()
-            .map(|live| live.token.clone())
-            .collect();
-        secrets.push(self.config.gateway.key.clone());
-        secrets
+            .flat_map(|live| std::iter::once(live.token.clone()).chain(live.given.clone()))
+            .collect()
     }
 
     /// What hides secrets in what is written to disk, as of now.

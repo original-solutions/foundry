@@ -367,9 +367,6 @@ struct Start {
 }
 
 async fn start(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, ApiError> {
-    if let Some(said) = &api.sessions_refused {
-        return Ok(error(StatusCode::SERVICE_UNAVAILABLE, said.clone()));
-    }
     let start: Start = read(body)?;
     one_word("a model", &start.model)?;
     one_word("an effort", &start.effort)?;

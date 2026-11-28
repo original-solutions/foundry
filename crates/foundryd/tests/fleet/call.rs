@@ -102,8 +102,6 @@ impl Drop for Served {
 struct Factory {
     script: &'static str,
     secrets: Arc<dyn Secrets>,
-    /// Whether the secret store holds no gateway key, so sessions cannot start here.
-    keyless: bool,
     /// The terminal holder to start, when not the one built.
     holder: Option<PathBuf>,
 }
@@ -185,7 +183,7 @@ impl Served {
             None => sessions.with_secrets(Held::with_key()),
         });
         let hook_router = sessions.router();
-        let mut api = Api::new(store, peers, terminals, workspaces, sessions, Vec::new());
+        let api = Api::new(store, peers, terminals, workspaces, sessions, Vec::new());
         let kept = api.clone();
         let placing = api.clone();
         let listener = api::bind("127.0.0.1:0".parse().unwrap()).await.unwrap();
@@ -1231,7 +1229,6 @@ impl Pair {
             } else {
                 Held::with_token()
             },
-            keyless,
             holder,
         };
         let on_b = Served::start_with(b.id, b.store.clone(), b.peers.clone(), Some(factory)).await;

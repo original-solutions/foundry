@@ -145,6 +145,32 @@ pub(super) fn write_new_private(path: &Path, bytes: &[u8]) -> Result<(), Session
     create_private(path, bytes).map_err(io("write the file"))
 }
 
+/// The JSON of a session's given file: the gateway key and, on a factory session, `GH_TOKEN`.
+pub(super) fn given_json(gateway_key: &str, gh_token: Option<&str>) -> Value {
+    let mut given = serde_json::json!({ "ANTHROPIC_AUTH_TOKEN": gateway_key });
+    if let Some(token) = gh_token {
+        given["GH_TOKEN"] = Value::from(token);
+    }
+    given
+}
+
+/// The values in the given file at `path`, empty when it cannot be read or is not what
+/// [`given_json`] writes.
+pub(super) fn read_given(path: &Path) -> Vec<String> {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let Ok(Value::Object(given)) = serde_json::from_str(&text) else {
+        return Vec::new();
+    };
+    given
+        .values()
+        .filter_map(|value| value.as_str())
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
 /// Writes `value` to a new file at `path`, readable by this user only, in a folder made
 /// readable by this user only. An existing file is an error.
 pub fn write_settings(path: &Path, value: &Value) -> Result<(), SessionError> {

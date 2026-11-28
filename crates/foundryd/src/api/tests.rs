@@ -161,7 +161,7 @@ impl Daemon {
         );
         let hook_router = sessions.router();
         let peers = Peers::new(me, store.clone(), Arc::new(NoDial));
-        let mut api = Api::new(
+        let api = Api::new(
             store.clone(),
             peers.clone(),
             terminals.clone(),

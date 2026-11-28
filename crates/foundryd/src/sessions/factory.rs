@@ -1234,7 +1234,7 @@ mod tests {
 
     use super::*;
     use crate::secrets::{GATEWAY, Kept, MemorySecrets, Secrets};
-    use crate::sessions::{Config, Gateway};
+    use crate::sessions::Config;
     use crate::store::Store;
     use crate::terminals::{Output, Terminals};
     use crate::test_log::Logged;
@@ -1833,7 +1833,8 @@ exec "$agent" "$@""#;
         let typed: String = serde_json::from_str(&value(&seen, "PROMPT=").unwrap()).unwrap();
         assert_eq!(typed, FIRST_LINE);
 
-        // The token is in no file: not under the data dir, not in Claude Code's state file.
+        // The token is in no file but the session's given file: not under the data dir, not in
+        // Claude Code's state file.
         let mut files = vec![f.config.claude_json.clone()];
         let mut dirs = vec![f.data.path().to_path_buf()];
         while let Some(dir) = dirs.pop() {
@@ -1841,7 +1842,9 @@ exec "$agent" "$@""#;
                 let kind = entry.file_type().unwrap();
                 if kind.is_dir() {
                     dirs.push(entry.path());
-                } else if kind.is_file() {
+                } else if kind.is_file()
+                    && entry.path().extension().is_none_or(|ext| ext != "given")
+                {
                     files.push(entry.path());
                 }
             }
@@ -2065,7 +2068,10 @@ exec "$agent" "$@""#;
 
     impl Secrets for Unlistable {
         fn get(&self, name: &str) -> Result<Option<String>, crate::secrets::SecretsError> {
-            Ok((name == format!("github:{LOGIN}")).then(|| TOKEN.to_owned()))
+            Ok(match name {
+                GATEWAY => Some("gw-key".to_owned()),
+                name => (name == format!("github:{LOGIN}")).then(|| TOKEN.to_owned()),
+            })
         }
 
         fn set(&self, _: &str, _: &str) -> Result<(), crate::secrets::SecretsError> {
@@ -2219,8 +2225,11 @@ exec "$agent" "$@""#;
         // holds neither, and nothing but the given file remembers them.
         let fresh = Arc::new(Kept::new(MemorySecrets::default()));
         fresh.set(GATEWAY, "gw-key-the-newer-one").unwrap();
-        fresh.set(&format!("github:{LOGIN}"), "ghp_the_newer_one").unwrap();
-        f.restart_using(Some(fresh.clone() as Arc<dyn Secrets>)).await;
+        fresh
+            .set(&format!("github:{LOGIN}"), "ghp_the_newer_one")
+            .unwrap();
+        f.restart_using(Some(fresh.clone() as Arc<dyn Secrets>))
+            .await;
         assert!(fresh.hidden().unwrap().contains(&f.key), "held again");
         assert!(fresh.hidden().unwrap().contains(&TOKEN.to_owned()));
 

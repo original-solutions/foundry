@@ -173,10 +173,6 @@ pub struct Api {
     /// its MagicDNS short name and its `<name>.<tailnet>.ts.net` name. The daemon fills it;
     /// empty means only addresses and `localhost` are trusted in a `Host`.
     pub names: Vec<String>,
-    /// Why sessions cannot start on this machine, said as a `503` to a session start for one of
-    /// its own workspaces: a daemon with no gateway. `None` until the daemon sets it. A start
-    /// for another machine's workspace is still carried there.
-    pub sessions_refused: Option<String>,
     /// The creates waiting for a machine to qualify, which [`placement::run`] places.
     pub placements: Arc<Queue>,
     /// The secret store whose known secrets the events socket hides in the factory statuses
@@ -200,7 +196,6 @@ impl Api {
             terminals,
             workspaces,
             sessions,
-            sessions_refused: None,
             placements,
             names,
             secrets: None,
@@ -498,6 +493,9 @@ impl IntoResponse for ApiError {
             Self::Session(e) => (
                 match e {
                     SessionError::Terminal(e) => terminal_status(e),
+                    // No gateway URL or key, said in plain words: shells, sync and the
+                    // sessions of other machines still work.
+                    SessionError::Refused(_) => StatusCode::SERVICE_UNAVAILABLE,
                     _ => StatusCode::INTERNAL_SERVER_ERROR,
                 },
                 e.to_string(),
@@ -1203,12 +1201,6 @@ pub(crate) async fn start_on(
     prompt: Option<&str>,
 ) -> Result<(StatusCode, serde_json::Value), CallError> {
     if machine == api.peers.me() {
-        if let Some(said) = &api.sessions_refused {
-            return Ok((
-                StatusCode::SERVICE_UNAVAILABLE,
-                serde_json::json!({ "error": said }),
-            ));
-        }
         let started = start_here(api, workspace, model.to_owned(), prompt.map(str::to_owned));
         return Ok(match started.await {
             Ok(session) => (
@@ -1316,9 +1308,6 @@ async fn start_session(
     Path(id): Path<String>,
     Body(start): Body<Start>,
 ) -> Result<Response, ApiError> {
-    if let Some(said) = &api.sessions_refused {
-        return Ok(error(StatusCode::SERVICE_UNAVAILABLE, said.clone()));
-    }
     let id = parse_id(&id, "workspace", WorkspaceId)?;
     check_prompt(start.prompt.as_deref())?;
     let session = start_here(&api, id, start.model, start.prompt).await?;

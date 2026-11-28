@@ -54,7 +54,7 @@ use foundryd::factory::messages::Message;
 use foundryd::secrets::{Edit, GITHUB_PREFIX, Secrets, SecretsError};
 use foundryd::sessions::factory::{BODY_PATH, FactoryStart};
 use foundryd::sessions::state::{Event, Hook, next_state};
-use foundryd::sessions::{Config, Gateway, Sessions, claude};
+use foundryd::sessions::{Config, Sessions, claude};
 use foundryd::store::Store;
 use foundryd::terminals::Terminals;
 use serde_json::Value;
