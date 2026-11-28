@@ -303,10 +303,26 @@ describe("Factory", () => {
     });
   });
 
-  it("shows an empty state for a fleet with no projects", async () => {
+  it("shows an empty state for a fleet with no projects, that says to add one in Settings → Projects", async () => {
     mockFetch(json(200, { settings: fleetSettings, projects: [] }));
     await renderApp(<Factory statuses={undefined} settings={shared} machines={machines} />);
-    expect(await screen.findByText(/No projects yet/)).toBeDefined();
+    const empty = await screen.findByText(/No projects yet\. Add one in/);
+    expect(empty.textContent).toBe("No projects yet. Add one in Settings → Projects, then turn its factory on there.");
+    expect(within(empty).getByRole("link", { name: "Settings → Projects" }).getAttribute("href")).toBe("/settings/projects");
+  });
+
+  it("gives each project a link to its block in Settings → Projects in place of its controls, whether its factory is on or off", async () => {
+    const { project } = await show(overview({ factory: { on: true, login: "bot", paused: true } }), { p1: holding });
+    expect(within(project).getByRole("link", { name: "Settings for foundry" }).getAttribute("href")).toBe("/settings/projects#project-p1");
+    expect(within(project).getByText("Claims paused")).toBeDefined();
+    expect(within(project).queryByRole("switch")).toBeNull();
+    expect(within(project).queryByRole("textbox")).toBeNull();
+    expect(within(project).queryByRole("checkbox")).toBeNull();
+    expect(within(project).queryByLabelText(/GitHub login/)).toBeNull();
+    document.body.innerHTML = "";
+    const off = await show(overview({ factory: { on: false, login: "", paused: false }, status: null }));
+    expect(within(off.project).getByRole("link", { name: "Settings for foundry" })).toBeDefined();
+    expect(within(off.project).getByText("Factory off")).toBeDefined();
   });
 
   describe("the line", () => {
@@ -320,17 +336,16 @@ describe("Factory", () => {
       expect(within(project).getByRole("list", { name: "Line for foundry" })).toBeDefined();
     });
 
-    it("shows the empty line and tells what the factory does and how to start it when no project has it on, with the switch in the project", async () => {
-      const { calls, project } = await show(overview({ factory: off, status: null }), { p1: holding }, [json(400, { error: "the repo is not a GitHub https URL" })]);
+    it("shows the empty line and tells what the factory does and how to start it when no project has it on, with a link to its settings in the project", async () => {
+      const { calls, project } = await show(overview({ factory: off, status: null }), { p1: holding });
       expect(stations("The line")).toEqual(["0 Ready", "0 Building", "0 Held up", "0 Finished"]);
       expect(screen.getByText(/builds the GitHub issues labelled/)).toBeDefined();
       expect(screen.queryByText(/^across/)).toBeNull();
       expect(within(project).queryByRole("list", { name: "Line for foundry" })).toBeNull();
-
-      fireEvent.click(within(project).getByRole("switch", { name: "Factory for foundry" }));
-      await waitFor(() => expect(calls.filter((c) => c.method === "POST")).toHaveLength(1));
-      expect(calls.find((c) => c.method === "POST")).toMatchObject({ url: "/api/projects/p1/factory", body: { on: true, paused: false, login: null } });
-      expect((await within(project).findByRole("alert")).textContent).toContain("the repo is not a GitHub https URL");
+      expect(within(project).getByText("Factory off")).toBeDefined();
+      expect(within(project).queryByRole("switch")).toBeNull();
+      expect(within(project).getByRole("link", { name: "Settings for foundry" }).getAttribute("href")).toBe("/settings/projects#project-p1");
+      expect(calls.filter((c) => c.method === "POST")).toHaveLength(0);
     });
 
     it("lays a project's lists out as the line's stations, saying which stand empty", async () => {

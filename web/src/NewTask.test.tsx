@@ -1,13 +1,17 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { useState, type ComponentProps } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { resetComposerDrafts } from "./composerDraft";
 import { fleet } from "./fleet";
 import { field, fieldLook, inlineField } from "./Modal";
 import { NewTask } from "./NewTask";
 import { ME, session, settings, terminal, workspace } from "./test-fixtures";
 import { json, mockFetch, renderApp, type Call } from "./test-utils";
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  resetComposerDrafts();
+});
 
 const projects = [...settings().projects, { id: "p2", name: "other", repo: "/tmp/other.git" }];
 const open = fleet(
@@ -52,6 +56,16 @@ describe("NewTask", () => {
     expect(calls[1]).toEqual({ url: "/api/workspaces/w9/sessions", method: "POST", body: { model: "opus", prompt: "Add search to the board." } });
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(created).toHaveBeenCalledWith("s9");
+  });
+
+  it("closes when a Projects link is followed, so it does not stay open over Settings", async () => {
+    await renderApp(<Harness />);
+
+    const dialog = await show();
+    expect(within(dialog).getByRole("link", { name: "Projects" }).getAttribute("href")).toBe("/settings/projects");
+    fireEvent.click(within(dialog).getByRole("link", { name: "Projects" }));
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
   it("opens on the task it is given, as typed in the jump palette", async () => {
