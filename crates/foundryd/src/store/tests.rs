@@ -2739,6 +2739,63 @@ fn helds_leave_out_a_row_that_cannot_be_decoded_and_warn_of_its_machine() {
     }
 }
 
+/// Each machine whose held row cannot be decoded is warned of on its own, though the rows are
+/// at one version, and none again on the next read. What was warned of is kept with the
+/// connection only: nothing is added to the store's file.
+#[test]
+fn helds_warn_of_each_unreadable_machine_once() {
+    let (_dir, mut store) = open();
+    let (a, b, c) = (
+        MachineId::random(),
+        MachineId::random(),
+        MachineId::random(),
+    );
+    for machine in [a, b, c] {
+        store
+            .apply_factory(&held(machine, 1, &["x"]), machine)
+            .unwrap();
+    }
+    store
+        .conn
+        .execute(
+            "UPDATE factory_records SET record = 'not json' \
+             WHERE kind = 'machine_held' AND id IN (?1, ?2)",
+            params![a.to_string(), b.to_string()],
+        )
+        .unwrap();
+
+    let logged = crate::test_log::Logged::default();
+    let _capture = logged.capture();
+    assert_eq!(
+        store.helds().unwrap(),
+        BTreeMap::from([(c, held_body(&["x"]))])
+    );
+    assert_eq!(store.helds().unwrap().len(), 1);
+    drop(_capture);
+
+    let warnings = logged.warnings();
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    for machine in [a, b] {
+        assert_eq!(
+            warnings
+                .iter()
+                .filter(|w| w.contains(&machine.to_string()))
+                .count(),
+            1,
+            "{warnings:?}"
+        );
+    }
+    let in_file: i64 = store
+        .conn
+        .query_row(
+            "SELECT count(*) FROM main.sqlite_master WHERE name = 'factory_helds_warned'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(in_file, 0);
+}
+
 /// A held read that fails otherwise than on a record that cannot be decoded, here a record
 /// cell that is not text, still fails the whole read.
 #[test]
