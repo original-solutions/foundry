@@ -8,9 +8,9 @@
 //! Only the names of the secrets are listed, and the default login (which is no secret) is read:
 //! no token or key is read, and none is ever logged.
 //!
-//! A list of names that cannot be read at all fails the check: nothing is written and the old
-//! record stays. `gateway` is `None` only when the list for the gateway keys alone cannot be
-//! read.
+//! A list of names that cannot be read at all, or a default login that cannot be read, fails
+//! the check: nothing is written and the old record stays. `gateway` is `None` only when the
+//! list for the gateway keys alone cannot be read.
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -148,7 +148,11 @@ fn check(
     let held = MachineHeld {
         logins,
         skill: skill.is_some_and(|path| path.exists()),
-        default: secrets::github_default(secrets),
+        // The key `secrets::github_default` reads, read here so that a failed read fails the
+        // check rather than being written as no default.
+        default: secrets
+            .get(secrets::GITHUB_DEFAULT)?
+            .filter(|login| secrets::is_login(login)),
         // The list read again for the keys: when only this read fails, the keys are unknown.
         gateway: secrets.names().ok().map(|names| GatewayKeys {
             key: names.iter().any(|name| name == secrets::GATEWAY),
@@ -558,6 +562,49 @@ mod tests {
         assert_eq!(held.logins, ["octocat"]);
         assert_eq!(held.gateway, None);
         assert_eq!(store.lock().unwrap().held(me).unwrap(), Some(held));
+    }
+
+    /// Reads every secret but the default login, which it cannot read.
+    struct DefaultUnreadable {
+        inner: FileSecrets,
+    }
+
+    impl Secrets for DefaultUnreadable {
+        fn get(&self, name: &str) -> Result<Option<String>, SecretsError> {
+            if name == secrets::GITHUB_DEFAULT {
+                return Err(SecretsError::Unreadable {
+                    path: PathBuf::from("secrets.json"),
+                });
+            }
+            self.inner.get(name)
+        }
+        fn set(&self, name: &str, value: &str) -> Result<(), SecretsError> {
+            self.inner.set(name, value)
+        }
+        fn update(&self, name: &str, edit: crate::secrets::Edit<'_>) -> Result<(), SecretsError> {
+            self.inner.update(name, edit)
+        }
+        fn names(&self) -> Result<Vec<String>, SecretsError> {
+            self.inner.names()
+        }
+    }
+
+    #[test]
+    fn check_with_a_default_login_it_cannot_read_writes_nothing_and_keeps_the_default() {
+        let (dir, store, secrets, me) = rig_without_a_task();
+        secrets.set("github:octocat", "ghp_held_six").unwrap();
+        secrets.set(secrets::GITHUB_DEFAULT, "octocat").unwrap();
+        let first = check(&store, me, &secrets, None, None).unwrap();
+        assert_eq!(first.default.as_deref(), Some("octocat"));
+        let version = version_of(&store, me);
+
+        let unreadable = DefaultUnreadable {
+            inner: FileSecrets::new(dir.path().join("secrets.json")),
+        };
+        assert!(check(&store, me, &unreadable, None, Some(first.clone())).is_err());
+
+        assert_eq!(version_of(&store, me), version);
+        assert_eq!(store.lock().unwrap().held(me).unwrap(), Some(first));
     }
 
     #[test]
