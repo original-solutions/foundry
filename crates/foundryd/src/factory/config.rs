@@ -69,6 +69,8 @@ pub struct ProjectConfig {
     pub provision: Vec<String>,
     pub gate: Vec<String>,
     pub required_checks: Vec<String>,
+    /// Whether the required checks are the gate (`factory.gate_in_ci`). False when absent.
+    pub gate_in_ci: bool,
     pub limits: Limits,
     /// Whether `factory.owner` is set. The value is not kept.
     pub owner_set: bool,
@@ -262,6 +264,24 @@ impl Checker {
             },
         };
 
+        let gate_in_ci = match factory {
+            None => None,
+            Some(f) => match get(f, "gate_in_ci") {
+                None => Some(false),
+                Some(Value::Bool(flag)) => Some(*flag),
+                Some(_) => {
+                    self.err("factory.gate_in_ci", "must be true or false");
+                    None
+                }
+            },
+        };
+        if gate_in_ci == Some(true) && required_checks.as_ref().is_some_and(Vec::is_empty) {
+            self.err(
+                "factory.gate_in_ci",
+                "needs a non-empty `factory.required_checks`",
+            );
+        }
+
         let found = self.child(factory, "factory", "limits");
         let limits_map = self.mapping(found, "factory.limits");
         let limits = self.limits(limits_map, "factory.limits");
@@ -284,6 +304,7 @@ impl Checker {
             provision: provision?,
             gate: gate?,
             required_checks: required_checks?,
+            gate_in_ci: gate_in_ci?,
             limits: limits?,
             owner_set: owner_set?,
         })
