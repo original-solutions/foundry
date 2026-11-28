@@ -604,6 +604,24 @@ factory:
             }
 
             #[test]
+            fn true_with_invalid_required_checks_reports_only_the_checks() {
+                for bad in ["5", "[gate, \"\"]"] {
+                    let errs = project_err(&edit(PROJECT, |t| {
+                        set(t, FLAG, "true");
+                        set(t, CHECKS, bad);
+                    }));
+                    assert_eq!(errs.len(), 1, "{bad}: {errs:?}");
+                    assert!(
+                        errs[0]
+                            .field
+                            .as_deref()
+                            .is_some_and(|f| f.starts_with(CHECKS)),
+                        "{bad}: {errs:?}"
+                    );
+                }
+            }
+
+            #[test]
             fn must_be_a_boolean() {
                 for bad in ["\"true\"", "\"yes\"", "1", "null", "[true]"] {
                     let errs = project_err(&edit(PROJECT, |t| {
