@@ -5028,6 +5028,94 @@ mod tests {
         }
     }
 
+    mod a_spent_github_limit {
+        use super::*;
+        use crate::factory::github::{Budgets, Gh};
+
+        const TOKEN: &str = "ghp_madeUpToken1234567890abcdefABCDEF";
+
+        /// A `gh` that records each call in `calls.log` beside it and says GitHub's limit is spent.
+        fn limited_gh(dir: &std::path::Path) -> std::path::PathBuf {
+            use std::os::unix::fs::PermissionsExt;
+            let path = dir.join("gh");
+            std::fs::write(
+                &path,
+                "#!/bin/sh\necho \"$@\" >> \"$(dirname \"$0\")/calls.log\"\necho 'gh: API rate limit exceeded (HTTP 403)' >&2\nexit 1\n",
+            )
+            .unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            path
+        }
+
+        fn calls(dir: &std::path::Path) -> usize {
+            std::fs::read_to_string(dir.join("calls.log")).map_or(0, |log| log.lines().count())
+        }
+
+        fn rig_on_gh(dir: &std::path::Path) -> (Rig, Arc<Gh>) {
+            let mut rig = Rig::new();
+            let gh = Arc::new(
+                Gh::new(
+                    LOGIN,
+                    TOKEN,
+                    Arc::new(FakeClock::new()),
+                    Budgets::default().of(LOGIN),
+                )
+                .with_program(limited_gh(dir))
+                .with_wall(Arc::new(|| 1_795_000_000_000)),
+            );
+            rig.tracker = Hiding::new(gh.clone(), Arc::new(|text: &str| text.to_string()));
+            (rig, gh)
+        }
+
+        #[test]
+        fn ten_passes_inside_one_pause_write_one_warning_and_call_gh_once() {
+            let dir = tempfile::tempdir().unwrap();
+            let (mut rig, gh) = rig_on_gh(dir.path());
+            let logged = crate::test_log::Logged::default();
+            let _capture = logged.capture();
+            // A REST call starts the pause.
+            assert!(
+                crate::factory::github::Tracker::gh(
+                    gh.as_ref(),
+                    &["api".to_string(), "user".to_string()]
+                )
+                .is_err()
+            );
+            for _ in 0..10 {
+                let report = rig.pass();
+                let failed = report.failed.unwrap_or_default();
+                assert!(failed.contains("is spent until"), "{failed}");
+            }
+            let text = logged.text();
+            assert_eq!(logged.warnings().len(), 1, "{text}");
+            assert!(!text.contains("the pass ended"), "{text}");
+            assert!(!text.contains(TOKEN), "{text}");
+            assert_eq!(calls(dir.path()), 1);
+            let status = rig.status();
+            let idle = status.idle.unwrap_or_default();
+            assert!(idle.contains("is spent until"), "{idle}");
+            assert!(!idle.contains(TOKEN), "{idle}");
+            assert_eq!(rig.memo.failures, 10);
+        }
+
+        #[test]
+        fn a_rate_limit_answer_from_github_still_ends_the_pass_with_its_warning() {
+            let dir = tempfile::tempdir().unwrap();
+            let (mut rig, _gh) = rig_on_gh(dir.path());
+            let logged = crate::test_log::Logged::default();
+            let _capture = logged.capture();
+            let report = rig.pass();
+            assert!(report.failed.is_some());
+            let ended: Vec<String> = logged
+                .warnings()
+                .into_iter()
+                .filter(|line| line.contains("the pass ended"))
+                .collect();
+            assert_eq!(ended.len(), 1, "{}", logged.text());
+            assert!(ended[0].contains("hit GitHub's rate limit"), "{}", ended[0]);
+        }
+    }
+
     mod the_finished_runs_of_the_status {
         use super::*;
         use crate::factory::ledger::events::Outcome;
