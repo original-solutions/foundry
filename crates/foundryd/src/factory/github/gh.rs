@@ -848,6 +848,63 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_graphql_answer_still_spends_its_points_but_one_cut_short_adds_none() {
+        const LIMITED: &str = r#"{"data":{"rateLimit":{"cost":6,"remaining":4000,"limit":5000,"resetAt":"2026-11-28T12:00:00Z"}}}"#;
+        let call = args(&["api", "graphql", "-f", "query=x"]);
+        let dir = tempfile::tempdir().unwrap();
+        let clock = Arc::new(FakeClock::new());
+        let budget = Budgets::default().of("rawphp");
+        let gh_running = |body: &str| {
+            Gh::new("rawphp", TOKEN, clock.clone(), budget.clone())
+                .with_program(fake_gh(dir.path(), body))
+        };
+
+        // GitHub charges a GraphQL answer that carries errors, so its points are spent.
+        let failed = gh_running(&format!(
+            "echo '{LIMITED}'; echo 'GraphQL: Something' >&2; exit 1"
+        ));
+        failed.gh(&call).unwrap_err();
+        {
+            let held = budget.lock().unwrap();
+            assert_eq!(held.points, 6);
+            assert_eq!(held.quota.as_ref().unwrap().remaining, 4000);
+        }
+
+        let too_large = gh_running(&format!(
+            "echo '{LIMITED}'; head -c {} /dev/zero",
+            OUTPUT_LIMIT
+        ));
+        too_large.gh(&call).unwrap_err();
+
+        let started = dir.path().join("started");
+        let hangs = gh_running(&format!(
+            "echo '{LIMITED}'; echo $$ > '{}'; sleep 47.3191 & wait",
+            started.display()
+        ));
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            let _ = tx.send(hangs.gh(&call));
+        });
+        pid_in(&started);
+        clock.advance(Duration::from_secs(30));
+        let timed_out = rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("killed once 30 s passed on the clock");
+        assert!(
+            matches!(timed_out, Err(TrackerError::Timeout { .. })),
+            "{timed_out:?}"
+        );
+
+        let held = budget.lock().unwrap();
+        assert_eq!(held.points, 6);
+        assert_eq!(held.quota.as_ref().unwrap().remaining, 4000);
+        assert_eq!(
+            held.counts[&(Budget::Graphql, "api graphql".to_string())],
+            3
+        );
+    }
+
+    #[test]
     fn points_restart_with_the_hour_and_the_quota_is_kept() {
         let dir = tempfile::tempdir().unwrap();
         let program = fake_gh(
