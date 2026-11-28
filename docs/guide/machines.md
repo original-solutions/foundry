@@ -1,6 +1,6 @@
 # Machines
 
-The machines view shows every machine in your fleet as a card: whether it is online, how busy it is, and what runs on it. It changes nothing itself. Adding, renaming, limiting, updating and removing a machine are all in [Settings](settings.md#machines). See [Change a machine](#change-a-machine).
+The machines view shows every machine in your fleet as a card: whether it is online, how busy it is, and what runs on it. You change nothing about a machine here. Adding, renaming, limiting, updating and removing a machine are all in [Settings](settings.md#machines). See [Change a machine](#change-a-machine).
 
 Open the machines view from the **Machines** switch at the top right of the board, beside **Board** and **Timeline**, or pick **Machines** in the jump palette.
 
@@ -18,7 +18,7 @@ Each card holds:
 - **Room for the next task.** **Foundry's pick** if a task Foundry places would go to this machine now, **Has room** if it is online and under its limits, or **Full** with the limits it is at or over, such as `load 1.8 over limit 1.5`. **New task here** opens the New task box set to this machine.
 - **Workspaces.** One row per workspace, with its project and a glyph per terminal. Click a row to open its most urgent terminal.
 
-The cards follow the coordinator order, the coordinator's first.
+The cards follow the coordinator order, then any machine not in it yet.
 
 A machine that goes offline keeps its card, greyed, with the numbers it last reported. Its terminals count as unreachable until the machine is heard from again. A machine that has sent no numbers yet shows **No sample yet**.
 

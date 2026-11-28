@@ -75,7 +75,7 @@ On a live run, click **Stop**. The row asks `Stop run #12? It goes stuck on the 
 
 ## A run on the board
 
-A workspace the factory builds in carries a violet **factory #N** mark, a link to its issue, on its board card, its list line, the sidebar and the **Sessions** list. Hover the mark to see where the run stands, such as "Factory run, Building: open its issue". While the run is live, its card stays under **Working**, since the factory tends its sessions. It moves to **Needs you** when the run is stuck or needs info. Its ended terminals then read **Stuck ·** or **Needs info ·** and the reason, not **Ended**. [Reading a card](board.md#reading-a-card), [Group the board](board.md#group-the-board) and [Session states](sessions.md#session-states) have the detail.
+A workspace the factory builds in carries a violet **factory #N** mark, a link to its issue, on its board card and its list line. The sidebar shows the same link as **#N**, and the **Sessions** list shows **#N** as plain text. Hover the mark to see where the run stands, such as "Factory run, Building: open its issue". While the run is live, its card stays under **Working**, since the factory tends its sessions. It moves to **Needs you** when the run is stuck or needs info. Its ended terminals then read **Stuck ·** or **Needs info ·** and the reason, not **Ended**. [Reading a card](board.md#reading-a-card), [Group the board](board.md#group-the-board) and [Session states](sessions.md#session-states) have the detail.
 
 ## When a run needs you
 

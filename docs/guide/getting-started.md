@@ -34,7 +34,7 @@ Below the box, the screen explains the three states every session shows: **Worki
 
 A new fleet has no projects, so the first-run screen starts one step earlier: **Two steps to Claude at work**.
 
-![The first-run screen with no project: step 1 asks for the repo, with a repo address typed and the name shop made from it; step 2 waits](images/getting-started-no-project.png)
+![The first-run screen with no project: step 1 asks for the repo, with a repo address typed and the name it suggests, shop, greyed in the named field; step 2 waits](images/getting-started-no-project.png)
 
 1. **Which repo should Claude work in?** Paste the repo's address, such as `git@github.com:you/shop.git`. Foundry names the project from it (`shop`) and shows the name in the **named** field; type over it to choose another. Press **Add** or `Enter`. If the daemon refuses, a red line says why and what you typed stays.
 2. **What should Claude work on?** Once the project arrives, step 1 gets a tick with the project's face and repo, and the task box opens here with your cursor in it and the new project picked. From here it works as described above.
