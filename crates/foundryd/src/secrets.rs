@@ -2843,4 +2843,67 @@ mod tests {
             work - before
         );
     }
+
+    #[test]
+    fn store_value_stores_the_three_names_and_refuses_the_rest_with_no_value_in_the_text() {
+        let secrets = MemorySecrets::default();
+        for name in [GATEWAY, GATEWAY_MANAGEMENT, "github:octocat"] {
+            store_value(&secrets, name, "sk-ok").unwrap();
+            assert_eq!(secrets.get(name).unwrap().as_deref(), Some("sk-ok"));
+        }
+        let bad_names = ["machine", VIMS, GITHUB_DEFAULT, "github:ghp_x", "github:"];
+        let bad_values = ["", "  ", "a\nb", "a\tb", "a\0b", "a\rb"];
+        for name in bad_names {
+            let error = store_value(&secrets, name, "tok-secret-7").unwrap_err();
+            assert!(matches!(error, StoreError::UnknownName), "{name}");
+            let text = error.to_string();
+            assert!(!text.contains("tok-secret-7") && !text.contains(name), "{text}");
+            assert_eq!(secrets.get(name).unwrap(), None);
+        }
+        for value in bad_values {
+            let error = store_value(&secrets, "github:new", value).unwrap_err();
+            let text = error.to_string();
+            assert!(!text.is_empty());
+            assert!(
+                value.trim().is_empty() || !text.contains(value),
+                "{text} holds the value"
+            );
+            assert_eq!(secrets.get("github:new").unwrap(), None, "{value:?}");
+        }
+        let error = store_value(&secrets, "github:ghp_x", "a\nb").unwrap_err();
+        assert!(!error.to_string().contains("ghp_x"));
+    }
+
+    #[test]
+    fn kept_hidden_includes_a_replaced_value_and_a_held_one_until_released() {
+        let kept = Kept::new(MemorySecrets::default());
+        kept.set(GATEWAY, "old-key-1").unwrap();
+        kept.set(GATEWAY, "new-key-2").unwrap();
+        kept.update("github:a", Box::new(|_| Some("ghp_old".into())))
+            .unwrap();
+        kept.update("github:a", Box::new(|_| Some("ghp_new".into())))
+            .unwrap();
+        kept.hold("s1", vec!["given-1".into()]);
+        let hidden = kept.hidden().unwrap();
+        for value in ["old-key-1", "new-key-2", "ghp_old", "ghp_new", "given-1"] {
+            assert!(hidden.iter().any(|held| held == value), "{value}");
+        }
+        kept.release("s1");
+        let hidden = kept.hidden().unwrap();
+        assert!(!hidden.iter().any(|held| held == "given-1"));
+        assert!(hidden.iter().any(|held| held == "old-key-1"), "kept on");
+        assert_eq!(kept.get(GATEWAY).unwrap().as_deref(), Some("new-key-2"));
+    }
+
+    #[test]
+    fn hide_known_hides_a_replaced_value() {
+        let kept = Kept::new(MemorySecrets::default());
+        kept.set(GATEWAY, "old-key-1").unwrap();
+        kept.set(GATEWAY, "new-key-2").unwrap();
+        kept.hold("s1", vec!["given-9".into()]);
+        assert_eq!(
+            hide_known("a old-key-1 b new-key-2 c given-9", &kept),
+            "a *** b *** c ***"
+        );
+    }
 }
