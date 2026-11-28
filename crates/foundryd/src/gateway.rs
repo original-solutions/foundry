@@ -9,8 +9,9 @@
 //!
 //! The key is read from the secret store once and kept. It is read again only while it is not
 //! set, so a key set with `foundryd secret set` counts from the next read, and after the
-//! gateway refuses it, when it is sent again once it has changed or after [`RETRY_REFUSED`]. A store that cannot read it (a secrets file others can read, say) is not asked
-//! again until the daemon restarts, so it never prompts every few seconds. A read of the key
+//! gateway refuses it, when it is sent again once it has changed or after [`RETRY_REFUSED`]. A
+//! store that cannot read it (a secrets file others can read, say) is not asked again, so it
+//! never prompts every few seconds, until a key is stored ([`Reader::stored`]). A read of the key
 //! that has not ended within [`READ_EVERY`] (on a disk that does not answer, say) raises the
 //! item until it ends, and no other read starts meanwhile. Neither the key nor a password in the
 //! URL reaches an item or a log line.
@@ -203,7 +204,7 @@ enum Key {
         key: String,
         at: Instant,
     },
-    /// The secret store could not read it; not asked again.
+    /// The secret store could not read it; not asked again until [`Reader::stored`] clears it.
     Unreadable,
 }
 
@@ -305,6 +306,24 @@ impl Reader {
         }
     }
 
+    /// Notes that `value` was just stored as the management key, so the next read takes it
+    /// rather than the key held. Clears the cache back to [`Key::Unread`] when it is
+    /// [`Key::Unreadable`], or holds a different key in [`Key::Held`] or [`Key::Refused`]. An
+    /// equal [`Key::Refused`] stays on its backoff, since the gateway bans an address after five
+    /// refused keys. Gives whether it cleared the cache.
+    pub fn stored(&self, value: &str) -> bool {
+        let mut held = self.key.lock().unwrap_or_else(PoisonError::into_inner);
+        let clear = match &*held {
+            Key::Unread => false,
+            Key::Unreadable => true,
+            Key::Held(key) | Key::Refused { key, .. } => key != value,
+        };
+        if clear {
+            *held = Key::Unread;
+        }
+        clear
+    }
+
     /// The URL as an item may show it, with any password hidden.
     fn shown_url(&self) -> String {
         redact(self.url.as_deref().unwrap_or_default())
@@ -330,7 +349,7 @@ impl Source for Reader {
                         GATEWAY_MANAGEMENT => {
                             format!("run `foundryd secret set {GATEWAY_MANAGEMENT}` on it")
                         }
-                        name => format!("set {name} for its foundryd and restart it"),
+                        name => format!("set {name} in the environment of its foundryd"),
                     })
                     .collect::<Vec<_>>()
                     .join(", and ");
@@ -344,7 +363,8 @@ impl Source for Reader {
                     "The gateway cannot be checked: the secret {GATEWAY_MANAGEMENT} could not be \
                      read"
                 ),
-                "See the daemon log for why, fix it, then restart foundryd".to_owned(),
+                "See the daemon log for why, fix it, then store the management key again"
+                    .to_owned(),
             ),
             Some(Health::KeyRefused) => (
                 format!(
@@ -353,7 +373,7 @@ impl Source for Reader {
                 ),
                 format!(
                     "Run `foundryd secret set {GATEWAY_MANAGEMENT}` with the right key; if the \
-                     gateway was fixed to take this one, restart foundryd"
+                     gateway was fixed to take this one, it is sent again within three hours"
                 ),
             ),
             Some(Health::KeyReadStuck) => (
@@ -911,10 +931,7 @@ mod tests {
             .fail
             .store(false, std::sync::atomic::Ordering::SeqCst);
         assert!(reader.stored(KEY));
-        assert!(matches!(
-            *reader.key.lock().unwrap(),
-            Key::Unread
-        ));
+        assert!(matches!(*reader.key.lock().unwrap(), Key::Unread));
         reader.read_once().await;
         assert_eq!(reads(&secrets), 2);
     }
