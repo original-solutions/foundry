@@ -153,7 +153,9 @@ function planOf(items: string[], project: Project | undefined, workspaces: Works
  * What is written (task, name, base, model, project and machine) is a draft kept outside the box
  * (`useComposerDraft`, by `id`), so it survives the box leaving the screen: the Projects chip and
  * "Add a project" are links to Settings → Projects, and the box comes back as it was left. A task
- * starting clears the whole draft: task, name, project, base, model and machine. `keep` `"leave"`
+ * starting clears the whole draft (task, name, project, base, model and machine) when the box
+ * goes away: a session started, or the page's `onDone` took it away. A box that stays and resets
+ * in place clears only its task and name, keeping its project, base, model and machine. `keep` `"leave"`
  * is for a box in a dialog: its draft is kept only across a trip to Settings, and any other
  * opening starts from what it is given. `onLeave` is told when either link is followed, so a
  * dialog can close.
@@ -272,11 +274,17 @@ export function Composer({
     leaveComposer(id);
     onLeave?.();
   };
-  /** A task is through: what was written for it is spent, and the page's done, by default clearing the box, runs. */
+  /**
+   * A task is through. The page's `onDone` takes the box away, so the whole draft goes; without
+   * it the box stays and resets in place, clearing the task and name and keeping its project,
+   * base, model and machine.
+   */
   const done = () => {
-    clearComposerDraft(id);
-    if (onDone) onDone();
-    else {
+    if (onDone) {
+      clearComposerDraft(id);
+      onDone();
+    } else {
+      change({ task: "", name: "" });
       create.reset();
       each.run.reset();
       setSplit(false);
