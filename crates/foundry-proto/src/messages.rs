@@ -284,13 +284,31 @@ mod tests {
     fn factory_records_are_carried_from_protocol_5_and_this_build_speaks_the_newest_protocol() {
         assert_eq!(FACTORY_SINCE, ANSWERS_SINCE + 1);
         assert_eq!(FACTORY_SINCE, 5);
-        assert_eq!(PROTOCOL, UPDATES_SINCE);
+        assert_eq!(PROTOCOL, MACHINE_SETTINGS_SINCE);
     }
 
     #[test]
     fn update_calls_are_carried_from_protocol_6_the_protocol_after_factory_records() {
         assert_eq!(UPDATES_SINCE, FACTORY_SINCE + 1);
         assert_eq!(UPDATES_SINCE, 6);
+    }
+
+    #[test]
+    fn machine_settings_calls_are_carried_from_protocol_7_the_protocol_after_updates() {
+        assert_eq!(MACHINE_SETTINGS_SINCE, UPDATES_SINCE + 1);
+        assert_eq!(MACHINE_SETTINGS_SINCE, 7);
+    }
+
+    #[test]
+    fn a_calls_debug_leaves_out_its_body() {
+        let call = Call {
+            path: "/api/machines/x/secrets".into(),
+            content_type: None,
+            body: "736563726574".into(),
+        };
+        let shown = format!("{call:?}");
+        assert!(!shown.contains("736563726574"), "{shown}");
+        assert!(shown.contains("/api/machines/x/secrets"), "{shown}");
     }
 
     #[test]
