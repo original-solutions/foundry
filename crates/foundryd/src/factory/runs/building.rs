@@ -109,9 +109,9 @@ use super::progress::{
 use super::start::{self, StartStep};
 use super::{
     ActionPayload, Closing, Issue, Progress, RunContext, RunError, Stop, StuckStop, abandon,
-    apply_actions, closed_issue, end_own_merge, end_run, finish_building, go_stuck, pending_send,
-    progress_from, record_send_typed, recorded_reason, send_once, session_id, stop_session,
-    workspace_id,
+    apply_actions, closed_issue, closed_issue_live, end_own_merge, end_run, finish_building,
+    go_stuck, pending_send, progress_from, record_send_typed, recorded_reason, send_once,
+    session_id, stop_session, workspace_id,
 };
 use super::{feedback, gating};
 use crate::factory::github::{OtherKind, PullRequest, TrackerError};
@@ -1025,9 +1025,9 @@ fn time_limit_at(ctx: &RunContext<'_>, run: &RunId, now_ms: u64) -> Result<Limit
         return Ok(LimitStep::Within);
     }
     // Only a run that has reported a pull request can have been closed by its own merge: no read
-    // for any other.
+    // for any other, and a live one for it, since the stop must not rest on the snapshot.
     if !seen.opened.is_empty()
-        && let (Closing::OwnMerge(_), _) = closed_issue(ctx, run, &seen)?
+        && let Closing::OwnMerge(_) = closed_issue_live(ctx, run, &seen)?
     {
         return skipped("was ended by its own merged pull request");
     }
@@ -4461,6 +4461,26 @@ mod tests {
             assert_eq!(calls(&rig), vec![]);
         }
 
+        /// The snapshot still holds the issue the run's own merge closed: the own-merge check
+        /// before the time limit's stop reads the issue live, and nothing is stopped.
+        #[test]
+        fn the_time_limit_skips_a_run_whose_own_merge_closed_the_issue_the_snapshot_still_holds() {
+            let (mut rig, run, cell) = timed_built();
+            sent_back_after_a_pull_request(&rig, &run);
+            rig.sim.set_closed(true);
+            rig.sim
+                .set_pull(12, pull("MERGED", false, BRANCH, "main", false));
+            rig.snapshot = Some(snapshot_holding(&["factory:building"], &[LOGIN], UPDATED));
+            clock_to(&cell, LIMIT_MS + 1);
+            assert!(matches!(
+                limit(&rig, &run, &cell),
+                LimitStep::Skipped { .. }
+            ));
+            no_writes(&rig);
+            assert_eq!(calls(&rig), vec![]);
+            assert_eq!(issue_views(&rig.sim.calls(), ISSUE), 1);
+        }
+
         #[test]
         fn the_time_limit_goes_on_to_stop_a_run_past_its_limit_whose_issue_a_person_closed() {
             let (rig, run, cell) = timed_built();
@@ -5039,6 +5059,31 @@ mod tests {
                 cause_of_last(&rig, &run),
                 ("advance".into(), "issue-closed".into())
             );
+        }
+
+        /// An issue the snapshot holds is open, as #413 has it: the close is not asked about,
+        /// and the run goes on.
+        #[test]
+        fn an_issue_the_snapshot_holds_is_open_with_no_read() {
+            let (mut rig, run) = built();
+            end_turn(&mut rig, 1, DONE_MESSAGE);
+            rig.sim.set_closed(true);
+            rig.snapshot = Some(snapshot_holding(&["factory:building"], &[LOGIN], UPDATED));
+            assert_ne!(pass(&rig, &run), BuildStep::Abandoned);
+            assert!(!rig.finished(&run));
+            assert_eq!(issue_views(&rig.sim.calls(), ISSUE), 0);
+        }
+
+        /// An issue that has left the snapshot is read live, and a person's close abandons the
+        /// run as before.
+        #[test]
+        fn a_person_closing_an_issue_that_left_the_snapshot_abandons_the_run() {
+            let (mut rig, run) = built();
+            end_turn(&mut rig, 1, DONE_MESSAGE);
+            rig.sim.set_closed(true);
+            rig.snapshot = Some(snapshot_without_the_issue());
+            assert_eq!(pass(&rig, &run), BuildStep::Abandoned);
+            assert_eq!(issue_views(&rig.sim.calls(), ISSUE), 1);
         }
 
         #[test]

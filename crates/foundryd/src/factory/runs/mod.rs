@@ -1255,6 +1255,24 @@ pub fn closed_issue(
     Ok((closing, Some(detail)))
 }
 
+/// [`closed_issue`] for a step about to stop the run: an issue the snapshot holds is read
+/// live first, since the snapshot's search can trail a close, the run's own merge's among
+/// them, and a stop must not rest on it.
+pub fn closed_issue_live(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    seen: &Seen,
+) -> Result<Closing, RunError> {
+    let (closing, issue) = closed_issue(ctx, run, seen)?;
+    match issue {
+        Some(issue) if issue.snapped() => {
+            let detail = issue.live(ctx)?;
+            moved_on_by_closing(ctx, seen, detail.closed)
+        }
+        _ => Ok(closing),
+    }
+}
+
 /// A run's issue as a step has it, saying where it came from: built from the pass's snapshot,
 /// or read live. A detail from the snapshot, whose search can trail a write (the factory's own
 /// among them), is good for reading ([`Issue::read`]); a write or a stop judged on the issue's
