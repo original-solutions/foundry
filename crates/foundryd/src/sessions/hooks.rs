@@ -53,7 +53,7 @@ pub(super) async fn hook(
     else {
         return StatusCode::BAD_REQUEST;
     };
-    note(&inner, &live, &payload);
+    note(&inner, &live, &payload).await;
     let text = text_of(hook, &payload);
     tokio::spawn(async move { apply(&inner, &live, hook, &text).await })
         .await
@@ -80,8 +80,8 @@ fn text_of(hook: Hook, payload: &serde_json::Value) -> String {
 
 /// Takes `payload` into the session's brief, with the gateway key and every live session's
 /// token hidden in what it keeps.
-fn note(inner: &Inner, live: &Live, payload: &serde_json::Value) {
-    let memory = inner.memory_secrets();
+async fn note(inner: &Inner, live: &Live, payload: &serde_json::Value) {
+    let memory = inner.memory_secrets().await;
     let secrets: Vec<&str> = memory.iter().map(String::as_str).collect();
     let at = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

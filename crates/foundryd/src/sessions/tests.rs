@@ -1724,7 +1724,7 @@ async fn the_given_file_is_0600_holds_the_key_and_is_gone_after_the_session_ends
     let json: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&given).unwrap()).unwrap();
     assert!(json.to_string().contains(&f.key), "{json}");
-    assert!(f.sessions.inner.memory_secrets().contains(&f.key));
+    assert!(f.sessions.inner.memory_secrets().await.contains(&f.key));
     // Changed behind Kept's back, so only the hold keeps the key hidden.
     f.inner.set(GATEWAY, "gw-key-behind-the-back-9").unwrap();
     assert!(f.secrets.hidden().unwrap().contains(&f.key), "held");
@@ -1739,7 +1739,7 @@ async fn the_given_file_is_0600_holds_the_key_and_is_gone_after_the_session_ends
     assert!(!given.exists());
     // Released: with the store now holding another key, nothing keeps this one.
     assert!(!f.secrets.hidden().unwrap().contains(&f.key), "released");
-    assert!(!f.sessions.inner.memory_secrets().contains(&f.key));
+    assert!(!f.sessions.inner.memory_secrets().await.contains(&f.key));
 }
 
 #[tokio::test]
@@ -1760,7 +1760,7 @@ async fn the_given_file_is_gone_after_a_failed_start_and_its_key_is_no_longer_he
     assert_eq!(left, 0, "a file is left");
     f.inner.set(GATEWAY, "gw-key-behind-the-back-9").unwrap();
     assert!(!f.secrets.hidden().unwrap().contains(&f.key), "released");
-    assert!(!f.sessions.inner.memory_secrets().contains(&f.key));
+    assert!(!f.sessions.inner.memory_secrets().await.contains(&f.key));
 }
 
 #[tokio::test]

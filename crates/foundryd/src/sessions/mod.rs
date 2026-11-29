@@ -440,7 +440,7 @@ impl Sessions {
     /// not this machine's or its record is deleted.
     pub async fn rename(&self, id: SessionId, name: &str) -> Result<bool, SessionError> {
         let inner = &self.inner;
-        let memory = inner.memory_secrets();
+        let memory = inner.memory_secrets().await;
         let secrets: Vec<&str> = memory.iter().map(String::as_str).collect();
         let name = Some(brief::shown(name, &secrets)).filter(|name| !name.is_empty());
         // A live session's record is written only under its lock, so a rename never crosses a

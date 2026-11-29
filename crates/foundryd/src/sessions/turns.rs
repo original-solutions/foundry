@@ -251,14 +251,17 @@ impl Inner {
     /// [`crate::secrets::hide_known`]: [`Inner::live_secrets`] and what the store's
     /// [`Secrets::hidden`] names, which is every value it holds, every value a live session was
     /// given and every value this process replaced. When the store cannot be read this logs
-    /// that, never a value, and gives the rest.
-    pub(super) fn memory_secrets(&self) -> Vec<String> {
+    /// that, never a value, and gives the rest. The store is read on the blocking pool.
+    pub(super) async fn memory_secrets(&self) -> Vec<String> {
         let mut secrets = self.live_secrets();
-        if let Some(store) = self.secrets.get() {
-            match store.hidden() {
-                Ok(hidden) => secrets.extend(hidden),
-                Err(error) => {
+        if let Some(store) = self.secrets.get().cloned() {
+            match blocking(move || store.hidden()).await {
+                Ok(Ok(hidden)) => secrets.extend(hidden),
+                Ok(Err(error)) => {
                     tracing::warn!(%error, "sessions: the secret store could not be read to hide its values");
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "sessions: the read of the secret store did not finish");
                 }
             }
         }
