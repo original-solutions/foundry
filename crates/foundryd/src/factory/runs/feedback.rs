@@ -5604,18 +5604,18 @@ mod tests {
             assert_eq!(activity_reads(&world).len(), 3);
         }
 
-        /// A change of the instructors, as a config push makes, has both reads made again at
-        /// the same `updatedAt`: each judges by who the instructors are.
+        /// Each kept read runs again only when the issue's `updatedAt` moves or the backstop
+        /// passes, as the issue says: a change of the instructors alone reads nothing new.
         #[test]
-        fn a_change_of_instructors_has_the_text_and_activity_read_again() {
+        fn a_change_of_instructors_alone_reads_nothing_until_the_issue_changes_or_the_backstop() {
             let mut world = building_in_the_snapshot(UPDATED);
             building_pass(&world);
             world.rig.config.instructors = vec!["tom".into(), "rawphp".into()];
             world.rig.clock.advance(PASS);
             building_pass(&world);
-            assert_eq!(graphql_reads(&world.rig.sim.calls()), 2);
-            assert_eq!(activity_reads(&world).len(), 2);
-            world.rig.clock.advance(PASS);
+            assert_eq!(graphql_reads(&world.rig.sim.calls()), 1);
+            assert_eq!(activity_reads(&world).len(), 1);
+            world.rig.clock.advance(RUN_READS_BACKSTOP);
             building_pass(&world);
             assert_eq!(graphql_reads(&world.rig.sim.calls()), 2);
             assert_eq!(activity_reads(&world).len(), 2);
