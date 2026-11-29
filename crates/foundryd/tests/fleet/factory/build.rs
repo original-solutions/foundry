@@ -5,8 +5,12 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use foundryd::factory::runs::gating::CONFIG_DIFFERS;
+use foundryd::factory::vims::{FakeVims, Reply};
 
-use super::{HELPER_SECRET, Harness, INSTRUCTOR, Options, TOKEN, WAIT, config, isolated, live};
+use super::{
+    HELPER_SECRET, Harness, INSTRUCTOR, LOGIN, Options, REPO, TOKEN, WAIT, config, git, isolated,
+    live, lock,
+};
 use crate::until;
 
 /// The steps of an agent that takes the launch message and reports pull request `pr`.
@@ -103,6 +107,147 @@ fn an_issue_reaches_pr_open_with_its_build_session_ended_and_its_workspace_gone(
                 first.line.starts_with("/factory-build acme/widgets#12"),
                 "{first:?}"
             );
+            h.no_unknown_calls();
+        },
+    );
+}
+
+/// The template the project names, with its source key and the checkout of the project's repo.
+const TEMPLATE: &str = r#"{"name":"widgets","sourceKey":"golden:abc123","sources":[{"repo":"acme/widgets","path":"/workspace/widgets"}]}"#;
+
+/// A Vims that answers every step of a build's setup well: `vims github` answers, the template
+/// is read, `new` gives an operation that names the workspace, each `exec` gives an operation,
+/// and `operation show` says it succeeded with exit code 0.
+fn vims() -> std::sync::Arc<FakeVims> {
+    let fake = std::sync::Arc::new(FakeVims::new());
+    for _ in 0..600 {
+        fake.on("github", Reply::ok(format!(r#"{{"login":"{LOGIN}"}}"#)));
+    }
+    for _ in 0..3 {
+        fake.on("templates show", Reply::ok(TEMPLATE));
+    }
+    fake.on(
+        "new",
+        Reply::ok(r#"{"id":"op_new","status":"running","workspaceId":"wsp_1"}"#),
+    );
+    for n in 1..=3 {
+        fake.on(
+            "exec",
+            Reply::ok(format!(r#"{{"id":"op_{n}","status":"running"}}"#)),
+        );
+    }
+    for _ in 0..50 {
+        fake.on(
+            "operation show",
+            Reply::ok(r#"{"id":"op_x","status":"succeeded","exitCode":0,"workspaceId":"wsp_1"}"#),
+        );
+    }
+    fake
+}
+
+#[test]
+fn an_issue_on_vims_is_claimed_and_its_build_workspace_set_up_one_step_per_pass() {
+    isolated(
+        module_path!(),
+        "an_issue_on_vims_is_claimed_and_its_build_workspace_set_up_one_step_per_pass",
+        || async {
+            let h = Harness::start(Options {
+                vims: Some(vims()),
+                config: config(&["make deps"], &["test -f feature.txt"], 2),
+                ..Options::default()
+            })
+            .await;
+            let vims = h.vims.clone().expect("the project is on Vims");
+            h.ready(12, "Make the widgets faster");
+
+            until(WAIT, "the last setup step is seen finished", || {
+                let calls = vims.calls();
+                calls
+                    .iter()
+                    .position(|c| c.key().is_some_and(|k| k.contains("/provision:1/")))
+                    .is_some_and(|at| calls[at..].iter().any(|c| c.command() == "operation show"))
+            })
+            .await;
+
+            // The claim is at the host.
+            let comments = h.github.comments_on(12);
+            assert!(
+                comments.iter().any(|c| c.contains("foundry:claim")
+                    && c.trim_end().ends_with("-->")
+                    && c.contains("__12__1 vims -->")),
+                "{comments:#?}"
+            );
+            // The calls, in order, with the keys of P2c.
+            let run = "foundry/acme__widgets__12__1/build";
+            let sent: Vec<(String, Option<String>)> = vims
+                .calls()
+                .iter()
+                .filter(|c| matches!(c.command(), "templates show" | "new" | "exec"))
+                .map(|c| (c.command().to_owned(), c.key().map(str::to_owned)))
+                .collect();
+            let exec = |step: &str| ("exec".to_owned(), Some(format!("{run}/{step}/1")));
+            assert_eq!(
+                sent,
+                vec![
+                    ("templates show".to_owned(), None),
+                    ("new".to_owned(), Some(format!("{run}/create/1"))),
+                    exec("fetch"),
+                    exec("checkout"),
+                    exec("provision:1"),
+                ]
+            );
+            let news: Vec<_> = vims
+                .calls()
+                .into_iter()
+                .filter(|c| c.command() == "new")
+                .collect();
+            assert_eq!(news[0].argv()[1], "golden:abc123");
+            // Each changing call was sent after a record that holds its attempt.
+            let changing = vims.changing();
+            assert_eq!(changing.len(), 4);
+            for (call, held) in &changing {
+                let key = call.key().unwrap();
+                let mut parts = key.rsplit('/');
+                let (attempt, step) = (parts.next().unwrap(), parts.next().unwrap());
+                let held = held
+                    .as_ref()
+                    .unwrap_or_else(|| panic!("no record before {key}"));
+                assert_eq!(
+                    held.attempts.get(step).map(u32::to_string).as_deref(),
+                    Some(attempt),
+                    "{key}"
+                );
+            }
+            // The record at the end.
+            let record = lock(&h.fleet.daemons[0].store).host_runs(REPO).unwrap();
+            assert_eq!(record.len(), 1);
+            let foundry_proto::factory::HostRunBody::Vims(held) = &record[0].body;
+            let [workspace] = held.workspaces.as_slice() else {
+                panic!("one workspace: {held:?}");
+            };
+            assert_eq!(workspace.vims_id.as_deref(), Some("wsp_1"));
+            assert_eq!(workspace.source, "golden:abc123");
+            assert_eq!(workspace.commit, git(&h.origin, &["rev-parse", "main"]));
+            assert_eq!(workspace.setup.len(), 3);
+            assert_eq!(workspace.setup[2], "make deps");
+            let steps: Vec<(&str, u32)> = workspace
+                .attempts
+                .iter()
+                .map(|(step, attempt)| (step.as_str(), *attempt))
+                .collect();
+            assert_eq!(
+                steps,
+                [
+                    ("checkout", 1),
+                    ("create", 1),
+                    ("fetch", 1),
+                    ("provision:1", 1)
+                ]
+            );
+            // No fleet workspace was made, and the Vims id is in no run event.
+            assert!(h.workspaces_named("fac/12-1").is_empty());
+            let events = serde_json::to_string(&h.events(12, 1)).unwrap();
+            assert!(!events.contains("wsp_1"), "{events}");
             h.no_unknown_calls();
         },
     );
