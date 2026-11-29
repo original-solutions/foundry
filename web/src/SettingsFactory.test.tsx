@@ -61,6 +61,12 @@ describe("SettingsFactory", () => {
     expect(row("Model").getAttribute("data-changed")).toBeNull();
   });
 
+  it("says each interval's unit", async () => {
+    await show();
+    expect(row("Feedback seconds").textContent).toContain("seconds");
+    expect(row("Poll seconds").textContent).toContain("seconds");
+  });
+
   it("is reachable by the label a row shows", async () => {
     await show();
     expect(screen.getByLabelText("Runs at once")).toBe(screen.getByLabelText("Max runs"));

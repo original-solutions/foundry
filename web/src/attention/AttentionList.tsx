@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient, type UseMutationResult } from "@
 import { Link } from "@tanstack/react-router";
 import { useId, useState } from "react";
 import { pollEvery } from "../poll";
+import { Ticks } from "../Ticks";
 import { attentionItems, byTodo, closable, dismissable, firstLine, heading, retryable, settle, type AttentionGroup, type AttentionItem } from "./attention";
 
 /** How often the list is read, so an item shows within 5 seconds of what raised it. */
@@ -81,8 +82,12 @@ function Single({ item, settling }: { item: AttentionItem; settling: Settling })
         <span className="font-medium text-neutral-100">{heading(item.kind, 1)}</span>
         <span className="truncate text-xs text-neutral-500">{item.machine_name}</span>
       </p>
-      <p className="whitespace-pre-line text-neutral-200">{item.what}</p>
-      <p className="text-neutral-400">{item.todo}</p>
+      <p className="whitespace-pre-line text-neutral-200">
+        <Ticks text={item.what} />
+      </p>
+      <p className="text-neutral-400">
+        <Ticks text={item.todo} />
+      </p>
       {acts(item) && (
         <p className="flex gap-3 pt-1">
           <Actions item={item} settling={settling} />
@@ -104,7 +109,11 @@ function Group({ group, settling }: { group: AttentionGroup; settling: Settling 
         </span>
         {group.machine_name !== null && <span className="truncate text-xs text-neutral-500">{group.machine_name}</span>}
       </p>
-      {group.todo !== null && <p className="text-neutral-400">{group.todo}</p>}
+      {group.todo !== null && (
+        <p className="text-neutral-400">
+          <Ticks text={group.todo} />
+        </p>
+      )}
       <ul className="space-y-0.5 pt-1">
         {group.items.map((item) => (
           <Line key={item.id} item={item} group={group} settling={settling} />
@@ -131,7 +140,9 @@ function Line({ item, group, settling }: { item: AttentionItem; group: Attention
           <span aria-hidden="true" className="text-neutral-500">
             {open ? "▾" : "▸"}
           </span>
-          <span className="truncate">{firstLine(item.what)}</span>
+          <span className="truncate">
+            <Ticks text={firstLine(item.what)} />
+          </span>
         </button>
         {group.machine_name === null && <span className="shrink-0 text-xs text-neutral-500">{item.machine_name}</span>}
         {acts(item) && (
@@ -142,8 +153,14 @@ function Line({ item, group, settling }: { item: AttentionItem; group: Attention
       </div>
       {open && (
         <div className="space-y-1 py-1 pl-4">
-          <p className="whitespace-pre-line text-neutral-300">{item.what}</p>
-          {group.todo === null && <p className="text-neutral-400">{item.todo}</p>}
+          <p className="whitespace-pre-line text-neutral-300">
+            <Ticks text={item.what} />
+          </p>
+          {group.todo === null && (
+            <p className="text-neutral-400">
+              <Ticks text={item.todo} />
+            </p>
+          )}
         </div>
       )}
       <Failure item={item} settling={settling} />

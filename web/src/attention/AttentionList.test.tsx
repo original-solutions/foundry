@@ -107,6 +107,16 @@ describe("AttentionList", () => {
     expect(within(list).getByText("Setting overwritten")).toBeTruthy();
   });
 
+  it("draws a command the daemon quotes in backticks as code, without the backticks", async () => {
+    const gateway = { ...offline, id: "gateway_unhealthy:m1", kind: "gateway_unhealthy", what: "The gateway cannot be checked", todo: "Run `foundryd secret set gateway-management` on it" };
+    lists = [[gateway]];
+    await renderApp(<AttentionList />);
+    const list = await screen.findByRole("region", { name: "Needs attention" });
+    const command = await within(list).findByText("foundryd secret set gateway-management");
+    expect(command.tagName).toBe("CODE");
+    expect(list.textContent).not.toContain("`");
+  });
+
   it("shows a new item within 5 seconds of it being raised", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     lists = [[], [offline]];

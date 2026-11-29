@@ -38,7 +38,7 @@ const defs: Def[] = [
   { key: "max_runs", label: "Runs at once", name: "Max runs", help: "How many runs build at the same time.", kind: "number" },
   { key: "max_gates", label: "Gates at once", name: "Max gates", help: "How many runs check their work at the same time.", kind: "number" },
   { key: "poll_seconds", label: "Poll interval", name: "Poll seconds", help: "How often it looks for issues to claim, from 10 to 60 seconds.", kind: "number" },
-  { key: "feedback_seconds", label: "Feedback interval", name: "Feedback seconds", help: "How long it waits between looks for feedback on a pull request.", kind: "number" },
+  { key: "feedback_seconds", label: "Feedback interval", name: "Feedback seconds", help: "How long it waits between looks for feedback on a pull request, in seconds.", kind: "number" },
 ];
 
 /**
