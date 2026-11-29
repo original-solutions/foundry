@@ -110,7 +110,7 @@ function Logins({ machine, held, editable }: { machine: MachineView; held?: Mach
           )}
         </ul>
       )}
-      {editable && <AddToken machine={machine} />}
+      <AddToken machine={machine} editable={editable} />
     </Sub>
   );
 }
@@ -140,11 +140,14 @@ function LoginRow({ machine, login, isDefault, editable }: { machine: MachineVie
   );
 }
 
-function AddToken({ machine }: { machine: MachineView }) {
+/** Always mounted, so its result line outlives the section locking while a send is out. */
+function AddToken({ machine, editable }: { machine: MachineView; editable: boolean }) {
   const [login, setLogin] = useState("");
   const [token, setToken] = useState("");
   const send = useSend(machine.name);
   const names = login.trim();
+  const line = <Line result={send.result} />;
+  if (!editable) return line;
   return (
     <form
       className="mt-2 flex flex-col gap-1"
@@ -195,7 +198,7 @@ function AddToken({ machine }: { machine: MachineView }) {
           Add token
         </button>
       </div>
-      <Line result={send.result} />
+      {line}
     </form>
   );
 }
