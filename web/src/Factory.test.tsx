@@ -82,7 +82,7 @@ function overview(entry: { status?: FactoryStatus | null; factory?: ProjectFacto
       {
         id: "p1",
         name: "foundry",
-        factory: entry.factory ?? { on: true, login: "bot", paused: false },
+        factory: entry.factory ?? { on: true, login: "bot", paused: false, priority: "normal" },
         writer: entry.writer === undefined ? ME : entry.writer,
         status: entry.status === undefined ? holding : entry.status,
       },
@@ -170,7 +170,7 @@ describe("Factory", () => {
 
   it("shows an off factory, a project with no status, and each reason a holder is idle", async () => {
     const cases: [string, Parameters<typeof overview>[0], Record<string, FactoryStatus> | undefined, RegExp][] = [
-      ["off", { factory: { on: false, login: "", paused: false }, status: null }, undefined, /Factory off/],
+      ["off", { factory: { on: false, login: "", paused: false, priority: "normal" }, status: null }, undefined, /Factory off/],
       ["no status", { status: null }, undefined, /No status yet/],
       ["no token", { status: null }, { p1: status({ holds: false, generation: 0, not_holding: { kind: "no_token", login: "bot" } }) }, /Idle: this coordinator holds no token for bot/],
       ["held by", { status: null }, { p1: status({ holds: false, generation: 4, not_holding: { kind: "held_by", machine: OTHER, generation: 4 } }) }, /Idle here: laptop holds the lease at generation 4/],
@@ -195,7 +195,7 @@ describe("Factory", () => {
   });
 
   it("shows no lists for an off project, whatever status the socket holds", async () => {
-    const { project } = await show(overview({ factory: { on: false, login: "", paused: false }, status: null }), { p1: holding });
+    const { project } = await show(overview({ factory: { on: false, login: "", paused: false, priority: "normal" }, status: null }), { p1: holding });
     expect(within(project).getByText("Factory off")).toBeDefined();
     expect(within(project).queryByRole("list", { name: "Ready" })).toBeNull();
   });
@@ -204,6 +204,12 @@ describe("Factory", () => {
     mockFetch(json(500, { error: "the store cannot be read" }));
     await renderApp(<Factory statuses={undefined} settings={shared} machines={machines} />);
     expect((await screen.findByRole("alert")).textContent).toContain("the store cannot be read");
+  });
+
+  it("says what could not be read, not only the daemon's or the browser's bare words", async () => {
+    mockFetch(json(500, { error: "disk full" }));
+    await renderApp(<Factory statuses={undefined} settings={shared} machines={machines} />);
+    expect((await screen.findByRole("alert")).textContent).toBe("Could not read the factory: disk full.");
   });
 
   describe("the socket's status and the overview's", () => {
@@ -312,7 +318,7 @@ describe("Factory", () => {
   });
 
   it("gives each project a link to its block in Settings → Projects in place of its controls, whether its factory is on or off", async () => {
-    const { project } = await show(overview({ factory: { on: true, login: "bot", paused: true } }), { p1: holding });
+    const { project } = await show(overview({ factory: { on: true, login: "bot", paused: true, priority: "normal" } }), { p1: holding });
     expect(within(project).getByRole("link", { name: "Factory settings for foundry" }).getAttribute("href")).toBe("/settings/projects#project-p1");
     expect(within(project).getByText("Claims paused")).toBeDefined();
     expect(within(project).queryByRole("switch")).toBeNull();
@@ -320,13 +326,13 @@ describe("Factory", () => {
     expect(within(project).queryByRole("checkbox")).toBeNull();
     expect(within(project).queryByLabelText(/GitHub login/)).toBeNull();
     document.body.innerHTML = "";
-    const off = await show(overview({ factory: { on: false, login: "", paused: false }, status: null }));
+    const off = await show(overview({ factory: { on: false, login: "", paused: false, priority: "normal" }, status: null }));
     expect(within(off.project).getByRole("link", { name: "Factory settings for foundry" })).toBeDefined();
     expect(within(off.project).getByText("Factory off")).toBeDefined();
   });
 
   describe("the line", () => {
-    const off: ProjectFactory = { on: false, login: "", paused: false };
+    const off: ProjectFactory = { on: false, login: "", paused: false, priority: "normal" };
     const stations = (name: string) => within(screen.getByRole("list", { name })).getAllByRole("listitem").map((li) => li.textContent);
 
     it("heads the view with what every project that is on has at each station, and each project with its own", async () => {
@@ -373,7 +379,7 @@ describe("Factory", () => {
       await show(paused, { p1: holding });
       expect(screen.getByText("Claims are paused for every project")).toBeDefined();
       document.body.innerHTML = "";
-      const { project } = await show(overview({ factory: { on: true, login: "bot", paused: true } }), { p1: holding });
+      const { project } = await show(overview({ factory: { on: true, login: "bot", paused: true, priority: "normal" } }), { p1: holding });
       expect(screen.queryByText("Claims are paused for every project")).toBeNull();
       expect(within(project).getByText("Claims paused")).toBeDefined();
     });

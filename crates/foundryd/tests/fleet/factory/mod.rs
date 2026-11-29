@@ -513,6 +513,9 @@ impl Host for FleetHost {
         self.api.peers.online()
     }
 
+    fn bot(&self, _: &str) -> Option<String> {
+        None
+    }
     fn hide(&self) -> Hide {
         let secrets = self.secrets.clone();
         Arc::new(move |text: &str| foundryd::secrets::hide_known(text, &*secrets))
@@ -652,6 +655,7 @@ impl Harness {
             on: true,
             login: LOGIN.into(),
             paused: false,
+            ..Default::default()
         };
         let limits = Limits {
             max_sessions: 4,

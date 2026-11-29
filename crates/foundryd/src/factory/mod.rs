@@ -348,6 +348,10 @@ pub trait Host: Send + Sync + 'static {
     fn online(&self) -> BTreeSet<MachineId>;
     /// Hides the machine's known secrets in text the ledger keeps.
     fn hide(&self) -> Hide;
+    /// The bot login (`<slug>[bot]`) of the GitHub App this machine holds for the repo owner
+    /// `owner`, which counts as the factory on the owner's projects; `None` when no App is held
+    /// for the owner or its slug cannot be read.
+    fn bot(&self, owner: &str) -> Option<String>;
 }
 
 /// The factory's service.
@@ -859,11 +863,7 @@ fn one_pass<H: Host>(
     let (tracker, lease_state) = tracker_of(shared, watched, state);
     let guard = lease.guard();
     let worker = shared.host.worker();
-    let project = runs::RunProject {
-        id: watched.project,
-        repo: watched.repo.clone(),
-        login: watched.login.clone(),
-    };
+    let project = run_project(&*shared.host, watched);
     let world = pass::World {
         project: &project,
         lease: &lease_state,
@@ -880,6 +880,21 @@ fn one_pass<H: Host>(
     };
     pass::run(&world, memo);
     Ok(poll)
+}
+
+/// The project of a pass of `watched`: its repo, and who the factory is there, its login and
+/// the bot of the GitHub App `host` holds for the repo's owner ([`Host::bot`]).
+fn run_project<H: Host + ?Sized>(host: &H, watched: &Watched) -> runs::RunProject {
+    let owner = watched
+        .repo
+        .split_once('/')
+        .map_or(watched.repo.as_str(), |(owner, _)| owner);
+    runs::RunProject {
+        id: watched.project,
+        repo: watched.repo.clone(),
+        login: watched.login.clone(),
+        bot: host.bot(owner),
+    }
 }
 
 /// GitHub as the project's login, and what the lease task's newest tick said: no token when
@@ -917,11 +932,7 @@ fn not_begun<H: Host>(
 ) {
     let (tracker, lease_state) = tracker_of(shared, watched, state);
     let guard = lease.guard();
-    let project = runs::RunProject {
-        id: watched.project,
-        repo: watched.repo.clone(),
-        login: watched.login.clone(),
-    };
+    let project = run_project(&*shared.host, watched);
     let (view, settings) = (worker::StoreView::default(), SharedSettings::default());
     let world = pass::World {
         project: &project,
@@ -1017,6 +1028,7 @@ pub struct Trackers {
     clock: Arc<dyn Clock>,
     budgets: Arc<github::Budgets>,
     app_tokens: Arc<github::app::AppTokens>,
+    bots: Arc<Bots>,
 }
 
 impl Trackers {
@@ -1040,13 +1052,19 @@ impl Trackers {
             clock,
             budgets: Arc::default(),
             app_tokens,
+            bots: Arc::default(),
         }
     }
 
-    /// The daemon's GitHub App token minter, shared by every clone of these trackers. Nothing
-    /// in the factory calls it yet.
+    /// The daemon's GitHub App token minter, shared by every clone of these trackers. The
+    /// factory reads only its App bots through it yet ([`Self::bot`]).
     pub fn app_tokens(&self) -> &Arc<github::app::AppTokens> {
         &self.app_tokens
+    }
+
+    /// The bot login of the GitHub App held for `owner`, read through the minter: [`Bots::of`].
+    pub(crate) fn bot(&self, owner: &str) -> Option<String> {
+        self.bots.of(owner, self.app_tokens.bot(owner))
     }
 
     /// The tracker for `login` with its token, counting in the login's budget; `None` when no
@@ -1065,6 +1083,51 @@ impl Trackers {
             self.clock.clone(),
             self.budgets.of(login),
         ))
+    }
+}
+
+/// The factory's bot on each repo owner's projects, as the minter answers it, with each owner
+/// whose App cannot be read remembered, so its failure is logged once and not at every pass.
+/// The minter keeps an App's slug from its first good read
+/// ([`AppTokens::bot`](github::app::AppTokens::bot)), so once an owner's bot is known, GitHub
+/// failing after cannot make the factory its login alone there: only a failed read of the App
+/// from the secret store, or a new App, can. Until a read goes well, every pass reads again,
+/// with no backoff: #455 (the switch onto the App) decides that.
+#[derive(Debug, Default)]
+pub(crate) struct Bots {
+    /// The owners whose last read failed, logged when it did.
+    failing: Mutex<BTreeSet<String>>,
+}
+
+impl Bots {
+    /// `read`, the minter's answer for `owner`, as the factory's bot there: the bot login, or
+    /// `None`. No App held for the owner is `None` and nothing to say: the factory is its login
+    /// alone, as before Apps. Any other failure is `None` too, logged the first time for the
+    /// owner and not again until a read for it succeeds.
+    pub(crate) fn of(
+        &self,
+        owner: &str,
+        read: Result<String, github::app::MintError>,
+    ) -> Option<String> {
+        match read {
+            Ok(bot) => {
+                lock(&self.failing).remove(owner);
+                Some(bot)
+            }
+            Err(github::app::MintError::NoApp { .. }) => {
+                lock(&self.failing).remove(owner);
+                None
+            }
+            Err(error) => {
+                if lock(&self.failing).insert(owner.to_owned()) {
+                    tracing::warn!(
+                        "factory: the GitHub App bot for {owner} could not be read, so the \
+                         factory is its login alone on {owner}'s projects: {error}"
+                    );
+                }
+                None
+            }
+        }
     }
 }
 
@@ -1171,6 +1234,10 @@ impl Host for Daemon {
     fn hide(&self) -> Hide {
         let secrets = self.secrets.clone();
         Arc::new(move |text: &str| crate::secrets::hide_known(text, &*secrets))
+    }
+
+    fn bot(&self, owner: &str) -> Option<String> {
+        self.trackers.bot(owner)
     }
 }
 
@@ -1299,6 +1366,7 @@ mod tests {
             on: true,
             login: login.into(),
             paused: false,
+            ..Default::default()
         };
         settings.project_factory.insert(project(1), on("bot"));
         settings.project_factory.insert(
@@ -1378,6 +1446,8 @@ mod tests {
         made: Mutex<Vec<(ProjectId, Arc<FakeLease>)>>,
         leases: Mutex<BTreeMap<ProjectId, Arc<FakeLease>>>,
         worker: Arc<FakeWorker>,
+        /// The App bot held for each owner; an owner not here has none.
+        bots: Mutex<BTreeMap<String, String>>,
     }
 
     impl Host for FakeHost {
@@ -1422,6 +1492,9 @@ mod tests {
         fn online(&self) -> BTreeSet<MachineId> {
             [me()].into_iter().collect()
         }
+        fn bot(&self, owner: &str) -> Option<String> {
+            self.bots.lock().unwrap().get(owner).cloned()
+        }
         fn hide(&self) -> Hide {
             Arc::new(|text: &str| text.to_owned())
         }
@@ -1456,6 +1529,7 @@ mod tests {
                     on: true,
                     login: (*login).into(),
                     paused: false,
+                    ..Default::default()
                 },
             );
         }
@@ -1622,6 +1696,7 @@ mod tests {
             made: Mutex::new(Vec::new()),
             leases: Mutex::new(BTreeMap::new()),
             worker: Arc::new(FakeWorker::new()),
+            bots: Mutex::new(BTreeMap::new()),
         });
         host.trackers.lock().unwrap().insert(
             "slow-bot".into(),
@@ -1697,6 +1772,7 @@ mod tests {
             made: Mutex::new(Vec::new()),
             leases: Mutex::new(BTreeMap::new()),
             worker: Arc::new(FakeWorker::new()),
+            bots: Mutex::new(BTreeMap::new()),
         });
         let clock = Arc::new(FakeClock::new());
         let freshness = Arc::new(Freshness::new(clock.clone()));
@@ -1811,6 +1887,7 @@ mod tests {
             made: Mutex::new(Vec::new()),
             leases: Mutex::new(BTreeMap::new()),
             worker: Arc::new(FakeWorker::new()),
+            bots: Mutex::new(BTreeMap::new()),
         });
         host.trackers
             .lock()
@@ -1852,6 +1929,7 @@ mod tests {
             made: Mutex::new(Vec::new()),
             leases: Mutex::new(BTreeMap::new()),
             worker: Arc::new(FakeWorker::new()),
+            bots: Mutex::new(BTreeMap::new()),
         })
     }
 
@@ -2063,6 +2141,151 @@ mod tests {
         assert!(Arc::ptr_eq(trackers.clone().app_tokens(), &given));
     }
 
+    fn refused(owner: &str) -> github::app::MintError {
+        github::app::MintError::Refused {
+            owner: owner.into(),
+            call: "reading the App",
+            status: 401,
+        }
+    }
+
+    /// The factory's bot for an owner is the minter's answer, and a failure to read it leaves
+    /// the identity the login alone, logged once for the owner, not once for each pass.
+    #[test]
+    fn a_bot_that_cannot_be_read_is_none_and_logged_once_per_owner() {
+        let logged = crate::test_log::Logged::default();
+        let _capture = logged.capture();
+        let bots = Bots::default();
+        let bot = "original-solutions-foundry[bot]".to_string();
+        assert_eq!(
+            bots.of("original-solutions", Ok(bot.clone())),
+            Some(bot.clone())
+        );
+        assert!(logged.warnings().is_empty(), "{}", logged.text());
+
+        for _ in 0..3 {
+            assert_eq!(bots.of("acme", Err(refused("acme"))), None);
+        }
+        assert_eq!(bots.of("rawphp", Err(refused("rawphp"))), None);
+        let warnings = logged.warnings();
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        assert!(warnings[0].contains("acme"), "{warnings:?}");
+        assert!(warnings[0].contains("HTTP 401"), "{warnings:?}");
+        assert!(warnings[1].contains("rawphp"), "{warnings:?}");
+
+        // Read again, the owner's next failure is logged again.
+        assert_eq!(bots.of("acme", Ok(bot.clone())), Some(bot));
+        assert_eq!(bots.of("acme", Err(refused("acme"))), None);
+        assert_eq!(logged.warnings().len(), 3, "{}", logged.text());
+    }
+
+    /// An owner whose App is no longer held is read clear: a failure after it is logged again,
+    /// as after a read that succeeded.
+    #[test]
+    fn an_owner_found_to_hold_no_app_is_logged_again_when_it_fails_after() {
+        let logged = crate::test_log::Logged::default();
+        let _capture = logged.capture();
+        let bots = Bots::default();
+        assert_eq!(bots.of("acme", Err(refused("acme"))), None);
+        let none = github::app::MintError::NoApp {
+            owner: "acme".into(),
+        };
+        assert_eq!(bots.of("acme", Err(none)), None);
+        assert_eq!(bots.of("acme", Err(refused("acme"))), None);
+        let warnings = logged.warnings();
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+    }
+
+    /// The daemon's trackers read the bot of an owner through the minter over GitHub: the App
+    /// held for `original-solutions` has its slug from `GET /app`, and an owner with no App
+    /// held has none.
+    #[test]
+    fn the_trackers_bot_is_the_slug_of_the_app_held_for_the_owner() {
+        struct Github;
+        impl github::app::Http for Github {
+            fn send(&self, request: &github::app::Request) -> Result<github::app::Reply, String> {
+                assert_eq!(request.path, "/app", "{request:?}");
+                Ok(github::app::Reply {
+                    status: 200,
+                    body: r#"{"id":5972789,"slug":"original-solutions-foundry"}"#.into(),
+                })
+            }
+
+            fn api(&self) -> &str {
+                "fake"
+            }
+        }
+        let secrets = crate::secrets::MemorySecrets::default();
+        secrets
+            .set(
+                "github-app:original-solutions",
+                &format!("5972789\n{}", crate::secrets::test_app_pem()),
+            )
+            .unwrap();
+        let secrets: Arc<dyn Secrets> = Arc::new(secrets);
+        let wall: crate::factory::ledger::WallClock = Arc::new(|| 1_795_688_592_000);
+        let minter = Arc::new(github::app::AppTokens::new(
+            secrets.clone(),
+            Arc::new(Github),
+            wall,
+        ));
+        let trackers = Trackers::with_app_tokens(secrets, Arc::new(FakeClock::new()), minter);
+        assert_eq!(
+            trackers.bot("original-solutions"),
+            Some("original-solutions-foundry[bot]".to_string())
+        );
+        assert_eq!(trackers.bot("acme"), None);
+    }
+
+    /// An owner with no App held is the factory's login alone, as on base: nothing to log.
+    #[test]
+    fn an_owner_with_no_app_held_has_no_bot_and_logs_nothing() {
+        let logged = crate::test_log::Logged::default();
+        let _capture = logged.capture();
+        let bots = Bots::default();
+        for _ in 0..2 {
+            let none = github::app::MintError::NoApp {
+                owner: "acme".into(),
+            };
+            assert_eq!(bots.of("acme", Err(none)), None);
+        }
+        assert!(logged.warnings().is_empty(), "{}", logged.text());
+    }
+
+    /// A pass's project, the one both a pass and a pass that could not begin run with, carries
+    /// the host's bot for its repo's owner.
+    #[test]
+    fn a_passs_project_is_the_watched_login_with_the_hosts_bot_for_its_repos_owner() {
+        let watched = Watched {
+            project: ProjectId(uuid::Uuid::from_u128(7)),
+            repo: "original-solutions/foundry".into(),
+            login: "tomkaczocha".into(),
+        };
+        let host = fake_host();
+        host.bots.lock().unwrap().insert(
+            "original-solutions".into(),
+            "original-solutions-foundry[bot]".into(),
+        );
+        host.bots
+            .lock()
+            .unwrap()
+            .insert("foundry".into(), "not-the-owner[bot]".into());
+        assert_eq!(
+            run_project(&*host, &watched),
+            runs::RunProject {
+                id: watched.project,
+                repo: "original-solutions/foundry".into(),
+                login: "tomkaczocha".into(),
+                bot: Some("original-solutions-foundry[bot]".into()),
+            }
+        );
+        let elsewhere = Watched {
+            repo: "acme/foundry".into(),
+            ..watched
+        };
+        assert_eq!(run_project(&*host, &elsewhere).bot, None);
+    }
+
     #[test]
     fn a_token_git_would_refuse_has_no_mark_so_its_lease_is_not_remade_every_scan() {
         let secrets = crate::secrets::MemorySecrets::default();
@@ -2140,6 +2363,7 @@ mod tests {
                     on: true,
                     login: "bot".into(),
                     paused: false,
+                    ..Default::default()
                 },
             );
         }
@@ -2255,6 +2479,9 @@ mod tests {
         }
         fn online(&self) -> BTreeSet<MachineId> {
             self.inner.online()
+        }
+        fn bot(&self, _: &str) -> Option<String> {
+            None
         }
         fn hide(&self) -> Hide {
             self.inner.hide()
@@ -2998,6 +3225,9 @@ mod tests {
         fn online(&self) -> BTreeSet<MachineId> {
             self.inner.online()
         }
+        fn bot(&self, _: &str) -> Option<String> {
+            None
+        }
         fn hide(&self) -> Hide {
             self.inner.hide()
         }
@@ -3278,6 +3508,9 @@ mod tests {
         }
         fn online(&self) -> BTreeSet<MachineId> {
             self.inner.online()
+        }
+        fn bot(&self, _: &str) -> Option<String> {
+            None
         }
         fn hide(&self) -> Hide {
             if may_block() {

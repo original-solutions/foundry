@@ -108,7 +108,7 @@ export function TerminalHeader({
         aria-controls="sidebar"
         aria-expanded={drawerOpen}
         onClick={onMenu}
-        className="-ml-1 shrink-0 rounded p-1.5 text-neutral-300 hover:bg-neutral-800 md:hidden"
+        className="-ml-1 shrink-0 rounded p-1.5 text-neutral-300 hover:bg-neutral-800 pointer-coarse:p-3 md:hidden"
       >
         <svg viewBox="0 0 16 16" className="size-4" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
           <path d="M2 4h12M2 8h12M2 12h12" strokeLinecap="round" />
@@ -199,7 +199,7 @@ export function TerminalHeader({
         aria-label="Jump to"
         title={`Jump to (${jumpKey})`}
         onClick={onJump}
-        className="-mr-1 shrink-0 rounded p-1.5 text-neutral-400 hover:bg-neutral-800 hover:text-neutral-200 md:hidden"
+        className="-mr-1 shrink-0 rounded p-1.5 text-neutral-400 hover:bg-neutral-800 hover:text-neutral-200 pointer-coarse:p-3 md:hidden"
       >
         <SearchIcon className="size-4" />
       </button>

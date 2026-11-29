@@ -453,6 +453,7 @@ mod tests {
                     on: true,
                     login: "octocat".into(),
                     paused: false,
+                    ..Default::default()
                 },
             );
             settings.priority = vec![me];

@@ -122,6 +122,21 @@ describe("NewTask", () => {
     expect(within(dialog).getByLabelText("Branch").textContent).toBe("fix-auth");
   });
 
+  it("says why Start is off: there is no task or name yet, then a base or a model is blank", async () => {
+    mockFetch();
+    await renderApp(<Harness />);
+    const dialog = await show();
+    const start = within(dialog).getByRole("button", { name: "Start" });
+    expect(start.getAttribute("title")).toBe("Write a task, or name the workspace, to start");
+    fireEvent.change(taskBox(dialog), { target: { value: "fix auth" } });
+    expect(start.hasAttribute("title")).toBe(false);
+    fireEvent.change(within(dialog).getByLabelText("Base"), { target: { value: " " } });
+    expect(start.getAttribute("title")).toBe("Name the branch to start from");
+    fireEvent.change(within(dialog).getByLabelText("Base"), { target: { value: "main" } });
+    fireEvent.change(within(dialog).getByLabelText("Model"), { target: { value: "" } });
+    expect(start.getAttribute("title")).toBe("Name the model to run");
+  });
+
   it("makes a workspace with Claude idle in it when no task is written and a name is", async () => {
     const calls = mockFetch(json(201, { id: "w9" }), json(201, { id: "s9" }));
     await renderApp(<Harness />);
@@ -305,6 +320,34 @@ describe("NewTask", () => {
 
     expect((await within(dialog).findByRole("alert")).textContent).toContain("no such branch dev");
     expect(screen.getByRole("dialog")).toBeDefined();
+  });
+
+  it("points at the project's repo, with Projects one click away, when git cannot fetch it", async () => {
+    mockFetch(json(500, { error: "git fetch failed: fatal: '/nope.git' does not appear to be a git repository", reason: "git_fetch" }));
+    await renderApp(<Harness />);
+
+    const dialog = await show();
+    fireEvent.change(taskBox(dialog), { target: { value: "x" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Start" }));
+
+    const alert = await within(dialog).findByRole("alert");
+    expect(alert.textContent).toContain("does not appear to be a git repository");
+    expect(alert.textContent).toMatch(/could not fetch the repo of/i);
+    fireEvent.click(within(alert).getByRole("button", { name: "Projects" }));
+    expect(await screen.findByRole("dialog", { name: "Projects" })).toBeDefined();
+  });
+
+  it("points at the repo only when the daemon names the failure as a fetch, not when its words merely read like one", async () => {
+    mockFetch(json(500, { error: "git fetch failed: fatal: '/nope.git' does not appear to be a git repository" }));
+    await renderApp(<Harness />);
+
+    const dialog = await show();
+    fireEvent.change(taskBox(dialog), { target: { value: "x" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Start" }));
+
+    const alert = await within(dialog).findByRole("alert");
+    expect(alert.textContent).toContain("does not appear to be a git repository");
+    expect(alert.textContent).not.toMatch(/could not fetch the repo of/i);
   });
 
   it("stays open with the daemon's words when the workspace was made but its setup did not start, and still hands over the session", async () => {

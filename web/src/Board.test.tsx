@@ -216,6 +216,33 @@ describe("Board", () => {
     await waitFor(() => expect(within(card("far away")).getByText(/can.t be read from here/i)).toBeDefined());
   });
 
+  it("offers a new session or shell on a workspace of this machine that has no terminals, so its card is not a dead end", async () => {
+    answers["/api/workspaces/w9/pr"] = () => json(200, { branch: "empty-one", pushed: false, unpushed: 0, pr: null, unreachable: false } satisfies Shipping);
+    answers["/api/workspaces/w9/changes"] = () => json(200, { base: "main", commits: [], files: [] });
+    await show(fleet([...records(), workspace(ME, "w9", "empty one"), sample(OTHER, 1), workspace(OTHER, "w8", "empty there")], settings({ machines: [{ id: ME, name: "studio", address: "127.0.0.1" }, { id: OTHER, name: "laptop", address: "127.0.0.2" }] })), vi.fn(), {}, true);
+    const empty = card("empty one");
+    expect(within(empty).getByText(/No terminals/)).toBeDefined();
+    expect(await within(empty).findByRole("button", { name: "New session in empty one" })).toBeDefined();
+    expect(within(empty).getByRole("button", { name: "New shell in empty one" })).toBeDefined();
+    // A card with terminals keeps its rows and gets neither.
+    expect(within(card("fix login")).queryByRole("button", { name: /^New (session|shell) in/ })).toBeNull();
+    // Another machine's empty workspace cannot be started in from here.
+    expect(within(card("empty there")).getByText(/No terminals/)).toBeDefined();
+    expect(within(card("empty there")).queryByRole("button", { name: /^New (session|shell) in/ })).toBeNull();
+  });
+
+  it("stops offering a new session or shell on an empty workspace once it is archiving", async () => {
+    answers["/api/workspaces/w9/pr"] = () => json(200, { branch: "empty-one", pushed: false, unpushed: 0, pr: null, unreachable: false } satisfies Shipping);
+    answers["/api/workspaces/w9/changes"] = () => json(200, { base: "main", commits: [], files: [] });
+    answers["/api/workspaces/w9/archive"] = () => new Promise<Response>(() => {});
+    const { client } = await show(fleet([...records(), workspace(ME, "w9", "empty one")], settings()), vi.fn(), {}, true);
+    expect(await within(card("empty one")).findByRole("button", { name: "New session in empty one" })).toBeDefined();
+
+    void client.getMutationCache().build(client, archiveOf("w9")).execute(false);
+    await waitFor(() => expect(within(card("empty one")).getByText("Archiving…")).toBeDefined());
+    expect(within(card("empty one")).queryByRole("button", { name: /^New (session|shell) in/ })).toBeNull();
+  });
+
   it("opens a workspace's changes from its card", async () => {
     const onChanges = vi.fn();
     await show(fleet(records(), settings()), onChanges, {}, true);

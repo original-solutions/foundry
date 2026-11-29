@@ -23,6 +23,11 @@
 //! - The tracker has no `closedBy`, so [`abandon`] names no actor in its cause.
 //! - The status comment names the machine as its id, since a [`RunContext`] holds no machine
 //!   names.
+//! - A [`RunContext`] carries the pass's issue snapshot (P2d). An issue the snapshot holds is
+//!   open, and [`closed_issue`] answers from it with no call; only one the snapshot does not
+//!   hold, or a context with none, is read live. What a run's steps keep from one pass to the
+//!   next ([`RunReads`]) lets a read about its issue repeat only when the issue's `updatedAt`
+//!   in the snapshot moves, or when its timer comes due.
 
 pub mod building;
 pub mod feedback;
@@ -32,12 +37,19 @@ pub mod resume;
 pub mod start;
 pub mod stop;
 
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
 use foundry_proto::factory::{FactorySettings, ProjectFactory, RunId};
 use foundry_proto::ids::{ProjectId, SessionId, WorkspaceId};
 
 use super::config::ProjectConfig;
-use super::github::read::gh_pages;
-use super::github::{Commenting, MARKER, PullRequest, TrackerError};
+use super::github::read::{factory_state, gh_pages};
+use super::github::write::is_own_comment;
+use super::github::{
+    Commenting, IssueDetail, IssueSnapshot, MARKER, PullRequest, SnapshotIssue, TrackerError,
+};
 use super::ledger::events::{Cause, CauseStep, Event, Outcome, PrEnd};
 use super::ledger::{Ledger, LedgerError};
 use super::lifecycle::{Action, Event as LifecycleEvent, InvalidTransition, State, transition};
@@ -87,7 +99,8 @@ pub enum RunError {
     Invalid(String),
 }
 
-/// The project a run belongs to: its id in P1, its repo and the login the factory acts as there.
+/// The project a run belongs to: its id in P1, its repo and who the factory is there: the login
+/// it acts as and, when the repo owner's GitHub App is held, that App's bot.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RunProject {
     pub id: ProjectId,
@@ -96,6 +109,13 @@ pub struct RunProject {
     /// The GitHub login the factory acts as on this project: the assignee of a claimed issue,
     /// the author of its claim comment and the account a session starts as.
     pub login: String,
+    /// The bot login (`<slug>[bot]`) of the GitHub App held for the repo's owner, which is the
+    /// factory as the login is: its comments, its claim and its pull requests are the
+    /// factory's own. It is also trusted as an instructor is: its `factory:ready` label
+    /// approves an issue and its edits and renames leave the text approved, which the login's
+    /// do not unless the login is an instructor. `None` when no App is held for the owner or
+    /// its slug could not be read: the factory is the login alone.
+    pub bot: Option<String>,
 }
 
 /// The factory settings a run reads: the fleet's (the model and effort a session starts with,
@@ -123,9 +143,143 @@ pub struct RunContext<'a> {
     pub settings: &'a RunSettings,
     /// The clock that counts through sleep, for every wait the factory measures.
     pub clock: &'a dyn Clock,
+    /// The project's open `factory:*` issues as the pass's snapshot read them; `None` when the
+    /// pass has none, as in a test that builds a context by hand.
+    pub snapshot: Option<Arc<IssueSnapshot>>,
+    /// What the run steps keep from one pass to the next: held in the project's pass memo.
+    pub reads: Arc<Mutex<RunReads>>,
+}
+
+/// How long a building run's reads that repeat on a change of its issue (`text_stop`'s
+/// approval read, `activity_since`) are kept while the issue's `updatedAt` stays put: a change
+/// `updatedAt` does not show cannot last a whole build.
+pub const RUN_READS_BACKSTOP: Duration = Duration::from_secs(30 * 60);
+
+/// What the run steps keep from one pass to the next, by run, so that a read about the run's
+/// issue repeats only when the issue's `updatedAt` in the snapshot moves or its timer comes
+/// due. The project's pass memo holds it, and forgets each run that is no longer unfinished.
+#[derive(Debug, Default)]
+pub struct RunReads {
+    runs: BTreeMap<RunId, Kept>,
+}
+
+/// What one run keeps.
+#[derive(Debug, Default)]
+struct Kept {
+    /// `text_stop`'s last answer.
+    text_stop: Option<KeptRead<TextAnswer>>,
+    /// An `activity_since` read of a building run that found nothing new.
+    activity: Option<KeptRead<()>>,
+    /// When a `pr-open` run's pull request was last read and found open, on the clock.
+    pull_request: Option<Duration>,
+}
+
+/// What one read about an issue found, kept with the issue's `updatedAt` in the snapshot it was
+/// read beside and when it was read, on the clock. The run steps' kept reads, and the pass's
+/// kept blockers and claims, all answer by it ([`KeptRead::holds`]).
+#[derive(Debug)]
+pub(crate) struct KeptRead<T> {
+    /// What the read found.
+    pub(crate) found: T,
+    updated_at: String,
+    at: Duration,
+}
+
+/// `text_stop`'s answer as one read gave it: the code and the public reason of a stop, or
+/// `None` while the text stands.
+pub(super) type TextAnswer = Option<(&'static str, &'static str)>;
+
+impl<T> KeptRead<T> {
+    pub(crate) fn new(found: T, updated_at: &str, at: Duration) -> Self {
+        Self {
+            found,
+            updated_at: updated_at.to_owned(),
+            at,
+        }
+    }
+
+    /// Whether this read still answers for an issue whose `updatedAt` is `updated_at`, at `now`:
+    /// only a move of `updatedAt`, or `every` passing since the read, has it read again.
+    pub(crate) fn holds(&self, updated_at: &str, now: Duration, every: Duration) -> bool {
+        self.updated_at == updated_at && now.saturating_sub(self.at) < every
+    }
+}
+
+impl RunReads {
+    /// Keeps only the runs `keep` answers true for.
+    pub fn retain(&mut self, mut keep: impl FnMut(&RunId) -> bool) {
+        self.runs.retain(|run, _| keep(run));
+    }
+
+    /// Whether anything is kept for `run`.
+    #[cfg(test)]
+    pub fn holds_run(&self, run: &RunId) -> bool {
+        self.runs.contains_key(run)
+    }
+
+    /// `text_stop`'s kept answer for `run`, when it was read beside the same `updated_at`,
+    /// less than [`RUN_READS_BACKSTOP`] before `now`.
+    pub(super) fn text_stop(
+        &self,
+        run: &RunId,
+        updated_at: &str,
+        now: Duration,
+    ) -> Option<TextAnswer> {
+        let kept = self.runs.get(run)?.text_stop.as_ref()?;
+        kept.holds(updated_at, now, RUN_READS_BACKSTOP)
+            .then_some(kept.found)
+    }
+
+    pub(super) fn keep_text_stop(
+        &mut self,
+        run: &RunId,
+        updated_at: &str,
+        now: Duration,
+        answer: TextAnswer,
+    ) {
+        self.runs.entry(run.clone()).or_default().text_stop =
+            Some(KeptRead::new(answer, updated_at, now));
+    }
+
+    /// Whether `run`'s last `activity_since` read, which found nothing new, still answers.
+    pub(super) fn activity_holds(&self, run: &RunId, updated_at: &str, now: Duration) -> bool {
+        self.runs
+            .get(run)
+            .and_then(|kept| kept.activity.as_ref())
+            .is_some_and(|read| read.holds(updated_at, now, RUN_READS_BACKSTOP))
+    }
+
+    pub(super) fn keep_activity(&mut self, run: &RunId, updated_at: &str, now: Duration) {
+        self.runs.entry(run.clone()).or_default().activity =
+            Some(KeptRead::new((), updated_at, now));
+    }
+
+    /// Whether `run`'s pull request was last read and found open less than `every` before
+    /// `now`.
+    pub(super) fn pull_request_holds(&self, run: &RunId, now: Duration, every: Duration) -> bool {
+        self.runs
+            .get(run)
+            .and_then(|kept| kept.pull_request)
+            .is_some_and(|at| now.saturating_sub(at) < every)
+    }
+
+    pub(super) fn keep_pull_request(&mut self, run: &RunId, now: Duration) {
+        self.runs.entry(run.clone()).or_default().pull_request = Some(now);
+    }
 }
 
 impl RunContext<'_> {
+    /// The issue numbered `issue` as the pass's snapshot holds it: `None` with no snapshot, or
+    /// for an issue it does not hold.
+    pub fn snapped(&self, issue: u64) -> Option<&SnapshotIssue> {
+        self.snapshot.as_deref()?.issue(issue)
+    }
+
+    /// What the run steps keep from one pass to the next.
+    pub(super) fn reads(&self) -> MutexGuard<'_, RunReads> {
+        self.reads.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// Passes while the lease is held.
     pub fn held(&self) -> Result<u64, RunError> {
         Ok(self.guard.check()?)
@@ -167,9 +321,13 @@ impl RunContext<'_> {
     /// The issue's status comment, written or edited.
     pub fn upsert_status(&self, issue: u64, body: &str) -> Result<(), RunError> {
         self.held()?;
-        Ok(self
-            .tracker
-            .upsert_status_comment(self.repo(), issue, &self.project.login, body)?)
+        Ok(self.tracker.upsert_status_comment(
+            self.repo(),
+            issue,
+            &self.project.login,
+            self.project.bot.as_deref(),
+            body,
+        )?)
     }
 
     /// A comment on pull request `pr`.
@@ -228,15 +386,23 @@ impl RunContext<'_> {
         Ok(self.worker.send(session, message, only_if_prompts)?)
     }
 
-    /// Every factory session of `workspace` ended.
+    /// Every factory session of `workspace` ended. One the fleet shows archived has none left,
+    /// and its owner, which no longer knows it, would refuse the call on every pass.
     pub fn end_sessions(&self, workspace: WorkspaceId) -> Result<(), RunError> {
         self.held()?;
+        if self.view.archived(workspace) {
+            return Ok(());
+        }
         Ok(self.worker.end_sessions(workspace)?)
     }
 
-    /// `workspace` archived, forced.
+    /// `workspace` archived, forced. One the fleet shows archived already is: its owner's
+    /// record says so.
     pub fn archive(&self, workspace: WorkspaceId) -> Result<(), RunError> {
         self.held()?;
+        if self.view.archived(workspace) {
+            return Ok(());
+        }
         Ok(self.worker.archive(workspace)?)
     }
 
@@ -741,9 +907,9 @@ fn post_once_on_pr(
 }
 
 /// A comment on `issue`, posted once. The `intent` step is recorded before the post, with the id
-/// of the newest marked comment of the login. A pass that finds the intent (`intended`) and not
+/// of the newest marked comment of the factory. A pass that finds the intent (`intended`) and not
 /// the line that follows the post does not know whether the post landed (an answer lost to a
-/// timeout or a 5xx), so it posts only when no comment of the login newer than that id is
+/// timeout or a 5xx), so it posts only when no comment of the factory newer than that id is
 /// already this text.
 fn post_once(
     ctx: &RunContext<'_>,
@@ -771,7 +937,7 @@ fn post_once(
 /// The first line of every stuck comment, as [`messages::stuck`] opens it.
 const STUCK_HEADER: &str = "The factory could not finish this issue and has released it.";
 
-/// Whether the newest comment of the project's login that carries the factory's marker, newer
+/// Whether the newest comment of the factory ([`newest_own`]) that carries its marker, newer
 /// than comment `above`, opens with `prefix`.
 fn newest_comment_starts_with(
     ctx: &RunContext<'_>,
@@ -783,7 +949,7 @@ fn newest_comment_starts_with(
     Ok(newest.is_some_and(|own| own.id > above && own.body.starts_with(prefix)))
 }
 
-/// A comment of the project's login as GitHub lists it.
+/// A comment as GitHub lists it.
 #[derive(serde::Deserialize)]
 struct CommentRow {
     id: u64,
@@ -800,7 +966,7 @@ struct CommentUser {
     login: String,
 }
 
-/// The newest comment of the project's login that ends with the factory's marker.
+/// The newest comment of the factory that ends with its marker: [`newest_own`].
 pub(crate) struct OwnComment {
     pub id: u64,
     /// As [`as_posted`] gives a text: lines ended `\n`, the end trimmed.
@@ -809,9 +975,10 @@ pub(crate) struct OwnComment {
     pub created_at: String,
 }
 
-/// The newest comment of the project's login on `issue` (or pull request) that ends with the
-/// factory's marker. Anyone can paste the marker, so only the login's own comment counts. The
-/// one reading of "has the factory already said this" for every comment it posts once.
+/// The newest comment of the factory on `issue` (or pull request), by the project's login or
+/// its App bot ([`is_own_comment`]), that ends with the factory's marker. Anyone can paste the
+/// marker, so only the factory's own comment counts. The one reading of "has the factory
+/// already said this" for every comment it posts once.
 pub(crate) fn newest_own(ctx: &RunContext<'_>, issue: u64) -> Result<Option<OwnComment>, RunError> {
     let args = vec![
         "api".to_string(),
@@ -822,9 +989,11 @@ pub(crate) fn newest_own(ctx: &RunContext<'_>, issue: u64) -> Result<Option<OwnC
     Ok(rows
         .into_iter()
         .filter(|row| {
-            row.user
-                .as_ref()
-                .is_some_and(|user| user.login.eq_ignore_ascii_case(&ctx.project.login))
+            is_own_comment(
+                row.user.as_ref().map(|user| user.login.as_str()),
+                &ctx.project.login,
+                ctx.project.bot.as_deref(),
+            )
         })
         .filter_map(|row| {
             let body = normal(&row.body.unwrap_or_default());
@@ -850,12 +1019,12 @@ pub(crate) fn as_posted(ctx: &RunContext<'_>, said: &str) -> String {
     ))
 }
 
-/// The id of the newest comment of the login with the marker, 0 when there is none.
+/// The id of the newest comment of the factory with the marker, 0 when there is none.
 fn newest_own_id(ctx: &RunContext<'_>, issue: u64) -> Result<u64, RunError> {
     Ok(newest_own(ctx, issue)?.map_or(0, |own| own.id))
 }
 
-/// Whether the newest comment of the project's login that carries the factory's marker, newer
+/// Whether the newest comment of the factory ([`newest_own`]) that carries its marker, newer
 /// than comment `above`, is `said` as it is posted.
 fn newest_comment_is(
     ctx: &RunContext<'_>,
@@ -950,7 +1119,10 @@ pub fn recorded_reason(stop: &Stop) -> String {
 /// kept, so a failure leaves the issue as it was and the next pass retries. Then `after_stop`,
 /// the actions [`transition`] asks for, `state_changed` and the summary line. A comment the
 /// ledger already records is skipped, a ready pull request goes back to draft first, and
-/// `code` is the reason of every line written.
+/// `code` is the reason of every line written. With a snapshot in the context the issue is read
+/// live first: a closed one is neither labelled nor commented on, and the run ends as the
+/// closed-issue path ends it (merged for its own merged pull request, abandoned otherwise). A
+/// run the ledger has at `pr-open` or `stuck` is not read, and goes stuck as before.
 pub fn go_stuck(
     ctx: &RunContext<'_>,
     issue: u64,
@@ -971,8 +1143,40 @@ pub enum Ending {
     Ended { keep: Option<WorkspaceId> },
 }
 
+/// What a closed issue means for a run about to go stuck, [`Closing::Open`] when it goes stuck:
+/// with no snapshot in the context, for a run that reads nothing ([`reads_nothing`]), for an
+/// open issue, and when the issue cannot be read, which is no answer. The rules of
+/// [`closed_issue_live`], except that once the issue reads closed, a failed read of the run's
+/// pull requests is an error (nothing is written or stopped) and not [`Closing::Open`].
+fn closing_before_stuck(ctx: &RunContext<'_>, at: &Progress) -> Result<Closing, RunError> {
+    if ctx.snapshot.is_none() || reads_nothing(&at.seen) {
+        return Ok(Closing::Open);
+    }
+    let Ok(issue) = issue_detail(ctx, at.run.issue()) else {
+        return Ok(Closing::Open);
+    };
+    let Ok(detail) = issue.live(ctx) else {
+        return Ok(Closing::Open);
+    };
+    moved_on_by_closing(ctx, &at.seen, detail.closed)
+}
+
+/// `seen` as of a run whose session cannot be asked to end, or was ended already: the steps
+/// that end one find none.
+fn without_session(seen: &Seen) -> Seen {
+    Seen {
+        thread_id: None,
+        launch_sent: false,
+        ..seen.clone()
+    }
+}
+
 /// [`go_stuck`], with the session ended as `ending` says. A run already stuck is only
-/// finished: nothing is stopped or kept again.
+/// finished: nothing is stopped or kept again. A closed issue (read live when the context holds
+/// a snapshot, and not for a run at `pr-open` or `stuck`; a failed read of the issue changes
+/// nothing) ends the run with nothing written and nothing kept: the session is stopped as
+/// `ending` says, and `after_stop` does not run. Once the issue reads closed, a failed read of
+/// the run's pull requests is an error, with nothing stopped or written.
 pub fn go_stuck_after(
     ctx: &RunContext<'_>,
     issue: u64,
@@ -987,6 +1191,30 @@ pub fn go_stuck_after(
         ctx.ledger
             .finish(&at.run, Outcome::Stuck, None, None, &cause, None)?;
         return Ok(());
+    }
+    // An issue that has closed is not labelled or commented on: the run ends as the closed-issue
+    // path ends it. A failed read of the issue is no answer, and the run goes stuck as it would
+    // have; a failed read of its pull requests, once the issue reads closed, is an error with
+    // nothing written, and the next pass retries. The session is stopped here or was by the
+    // caller, so the helpers are given none to stop again. A recorded gate pass changes nothing:
+    // `advance` and the gate leave an own merge after one to the gate's finish, but a run going
+    // stuck has no gate left to finish it.
+    match closing_before_stuck(ctx, at)? {
+        Closing::Open => {}
+        Closing::OwnMerge(pull) => {
+            if ending == Ending::Stop {
+                stop_session(ctx, at)?;
+            }
+            end_own_merge(ctx, &at.run, &without_session(&at.seen), at.step, &pull)?;
+            return Ok(());
+        }
+        Closing::PersonsMove => {
+            if ending == Ending::Stop {
+                stop_session(ctx, at)?;
+            }
+            abandon(ctx, &at.run, &without_session(&at.seen), at.step)?;
+            return Ok(());
+        }
     }
     let keep = match ending {
         Ending::Stop => {
@@ -1083,20 +1311,107 @@ pub fn moved_on_by_closing(
 }
 
 /// What the run's issue being closed means for it, with the issue as read for that (`None`
-/// when it was not read), so a caller that needs the issue too does not read it again. A run
-/// that has nothing left to write (`pr-open`, `stuck`) asks nothing of GitHub, and neither does
-/// a step that would skip the run (the caller checks that first).
+/// when it was not read), so a caller that needs to read the issue too does not read it again.
+/// A run that has nothing left to write (`pr-open`, `stuck`) asks nothing of GitHub, and
+/// neither does a step that would skip the run (the caller checks that first). An issue the
+/// pass's snapshot holds is open, with its detail from the snapshot ([`issue_detail`]): a caller
+/// that writes or stops the run on its labels, assignees or state judges a live one
+/// ([`Issue::live`]).
 pub fn closed_issue(
     ctx: &RunContext<'_>,
     run: &RunId,
     seen: &Seen,
-) -> Result<(Closing, Option<super::github::IssueDetail>), RunError> {
-    if matches!(seen.state, Some(State::PrOpen | State::Stuck)) {
+) -> Result<(Closing, Option<Issue>), RunError> {
+    if reads_nothing(seen) {
         return Ok((Closing::Open, None));
     }
-    let detail = ctx.tracker.issue(ctx.repo(), run.issue())?;
-    let closing = moved_on_by_closing(ctx, seen, detail.closed)?;
+    let detail = issue_detail(ctx, run.issue())?;
+    let closing = moved_on_by_closing(ctx, seen, detail.read().closed)?;
     Ok((closing, Some(detail)))
+}
+
+/// Whether the run has nothing left to write (`pr-open`, `stuck`), so that [`closed_issue`]
+/// asks nothing of GitHub about its issue.
+fn reads_nothing(seen: &Seen) -> bool {
+    matches!(seen.state, Some(State::PrOpen | State::Stuck))
+}
+
+/// [`closed_issue`] for a step about to stop the run: an issue the snapshot holds is read
+/// live first, since the snapshot's search can trail a close, the run's own merge's among
+/// them, and a stop must not rest on it.
+pub fn closed_issue_live(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    seen: &Seen,
+) -> Result<Closing, RunError> {
+    let (closing, issue) = closed_issue(ctx, run, seen)?;
+    match issue {
+        Some(issue) if issue.snapped() => {
+            let detail = issue.live(ctx)?;
+            moved_on_by_closing(ctx, seen, detail.closed)
+        }
+        _ => Ok(closing),
+    }
+}
+
+/// A run's issue as a step has it, saying where it came from: built from the pass's snapshot,
+/// or read live. A detail from the snapshot, whose search can trail a write (the factory's own
+/// among them), is good for reading ([`Issue::read`]); a write or a stop judged on the issue's
+/// labels, assignees or state takes a live one from [`Issue::live`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Issue {
+    detail: IssueDetail,
+    snapped: bool,
+}
+
+impl Issue {
+    /// Whether the detail was built from the pass's snapshot rather than read live.
+    pub fn snapped(&self) -> bool {
+        self.snapped
+    }
+
+    /// The detail, to read: never the ground for a write or a stop, which takes [`Issue::live`].
+    pub fn read(&self) -> &IssueDetail {
+        &self.detail
+    }
+
+    /// The detail, to read, given up: as [`Issue::read`].
+    pub fn into_read(self) -> IssueDetail {
+        self.detail
+    }
+
+    /// The issue read live: this detail when it was, else a fresh read.
+    pub fn live(self, ctx: &RunContext<'_>) -> Result<IssueDetail, RunError> {
+        if self.snapped {
+            return Ok(ctx.tracker.issue(ctx.repo(), self.detail.number)?);
+        }
+        Ok(self.detail)
+    }
+}
+
+/// The issue numbered `issue`: built from the pass's snapshot when it holds the issue, which
+/// is then open, with no call; read live otherwise, and with no snapshot.
+pub fn issue_detail(ctx: &RunContext<'_>, issue: u64) -> Result<Issue, RunError> {
+    let Some(snapped) = ctx.snapped(issue) else {
+        return Ok(Issue {
+            detail: ctx.tracker.issue(ctx.repo(), issue)?,
+            snapped: false,
+        });
+    };
+    let detail = IssueDetail {
+        number: snapped.number,
+        title: snapped.title.clone(),
+        body: snapped.body.clone(),
+        labels: snapped.labels.clone(),
+        assignees: snapped.assignees.clone(),
+        author: snapped.author.clone(),
+        state: factory_state(&snapped.labels),
+        closed: false,
+    };
+    Ok(Issue {
+        detail,
+        snapped: true,
+    })
 }
 
 /// Finishes a run whose issue a person closed: ends its session first (an error is an error
@@ -1126,10 +1441,11 @@ pub fn abandon(
     Ok(seen.launch_sent && seen.thread_id.is_none())
 }
 
-/// Ends a run whose own merged pull request closed its issue before a gate pass was recorded:
-/// [`end_run`] with the URL the session wrote for that pull request (or the one GitHub would
-/// give it, for a pull request the ledger holds under another number). `step` is the step that
-/// found it.
+/// Ends a run whose own merged pull request closed its issue, when no gate is left to finish
+/// it: before a gate pass was recorded, or, pass or not, on a run going stuck
+/// ([`go_stuck_after`]). [`end_run`] with the URL the session wrote for that pull request (or
+/// the one GitHub would give it, for a pull request the ledger holds under another number).
+/// `step` is the step that found it.
 pub fn end_own_merge(
     ctx: &RunContext<'_>,
     run: &RunId,
@@ -1196,7 +1512,7 @@ pub(crate) mod testing {
     use super::*;
     use crate::clock::FakeClock;
     use crate::factory::config::Limits;
-    use crate::factory::github::{Hiding, OtherKind, Tracker};
+    use crate::factory::github::{Hiding, IssueSnapshot, OtherKind, SnapshotIssue, Tracker};
     use crate::factory::ledger::testing::{T0, open_store, ticking};
     use crate::factory::worker::{AlwaysHeld, FakeWorker, StoreView, Target};
 
@@ -1206,6 +1522,30 @@ pub(crate) mod testing {
     /// When the instructor applied `factory:ready`.
     pub const LABELED_AT: &str = "2026-10-04T10:00:00Z";
     pub const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+    /// The GitHub App bot of the project a test gives one, as REST names it.
+    pub const APP_BOT: &str = "original-solutions-foundry[bot]";
+    /// The same bot's login as GraphQL names it (`__typename: "Bot"`).
+    pub const APP_SLUG: &str = "original-solutions-foundry";
+
+    /// `answer`, an approval read, with every actor or editor whose login is [`APP_SLUG`] a
+    /// `Bot`, as GraphQL gives the App's own acts.
+    pub fn with_the_bot(answer: &str) -> String {
+        fn walk(value: &mut Value) {
+            match value {
+                Value::Object(map) => {
+                    if map.get("login").and_then(Value::as_str) == Some(APP_SLUG) {
+                        map.insert("__typename".into(), json!("Bot"));
+                    }
+                    map.values_mut().for_each(walk);
+                }
+                Value::Array(items) => items.iter_mut().for_each(walk),
+                _ => {}
+            }
+        }
+        let mut value: Value = serde_json::from_str(answer).unwrap();
+        walk(&mut value);
+        value.to_string()
+    }
 
     /// A pull request GitHub shows.
     #[derive(Clone, Debug)]
@@ -1343,6 +1683,20 @@ pub(crate) mod testing {
                 "baseRefName": base,
                 "isCrossRepository": cross,
                 "author": {"__typename": "User", "login": author},
+            }));
+        }
+
+        /// What the closing-pull-requests query answers: one open pull request closing the
+        /// issue, by the GitHub App bot [`APP_SLUG`].
+        pub fn closing_pull_by_the_bot(&self, number: u64, head: &str, base: &str) {
+            self.lock().closing.push(json!({
+                "number": number,
+                "url": format!("https://github.com/{REPO}/pull/{number}"),
+                "state": "OPEN",
+                "headRefName": head,
+                "baseRefName": base,
+                "isCrossRepository": false,
+                "author": {"__typename": "Bot", "login": APP_SLUG},
             }));
         }
 
@@ -1651,6 +2005,98 @@ pub(crate) mod testing {
         pub settings: RunSettings,
         /// The machine the build is placed on.
         pub machine: MachineId,
+        /// The pass's snapshot the context carries: none unless a test sets one.
+        pub snapshot: Option<Arc<IssueSnapshot>>,
+        /// What the run steps keep from one pass to the next, as the project's memo holds it.
+        pub reads: Arc<Mutex<RunReads>>,
+    }
+
+    /// When GitHub last changed [`ISSUE`], as a snapshot a test builds says.
+    pub const UPDATED: &str = "2026-10-04T10:30:00Z";
+
+    /// A snapshot of [`REPO`] read at `read_at` that holds [`ISSUE`], open, with `labels` and
+    /// `assignees`, last changed at `updated_at`.
+    pub fn snapshot_holding(
+        labels: &[&str],
+        assignees: &[&str],
+        updated_at: &str,
+    ) -> Arc<IssueSnapshot> {
+        Arc::new(IssueSnapshot {
+            read_at: std::time::Duration::ZERO,
+            label_writes: 0,
+            issues: vec![SnapshotIssue {
+                number: ISSUE,
+                title: "Make it faster".into(),
+                body: "Do the thing.".into(),
+                updated_at: updated_at.into(),
+                author: Some("tom".into()),
+                assignees: assignees.iter().map(|a| (*a).to_owned()).collect(),
+                labels: labels.iter().map(|l| (*l).to_owned()).collect(),
+            }],
+            cut: false,
+        })
+    }
+
+    /// A snapshot of [`REPO`] that holds no issue: [`ISSUE`] has left it.
+    pub fn snapshot_without_the_issue() -> Arc<IssueSnapshot> {
+        Arc::new(IssueSnapshot {
+            read_at: std::time::Duration::ZERO,
+            label_writes: 0,
+            issues: vec![],
+            cut: false,
+        })
+    }
+
+    /// Whether `args` are a `gh issue view` call: of issue `issue` when one is named.
+    fn issue_view(args: &[String], issue: Option<u64>) -> bool {
+        args.first().is_some_and(|w| w == "issue")
+            && args.get(1).is_some_and(|w| w == "view")
+            && issue.is_none_or(|issue| args.get(2).is_some_and(|w| *w == issue.to_string()))
+    }
+
+    /// Whether `args` read a whole issue (`read::issue`), not only its labels.
+    pub fn whole_issue_read(args: &[String]) -> bool {
+        issue_view(args, None) && args.iter().any(|arg| arg.starts_with("number,title,"))
+    }
+
+    /// The `gh issue view` calls made of issue `issue`.
+    pub fn issue_views(calls: &[Vec<String>], issue: u64) -> usize {
+        calls
+            .iter()
+            .filter(|args| issue_view(args, Some(issue)))
+            .count()
+    }
+
+    /// The `gh issue view` calls made, of any issue.
+    pub fn any_issue_views(calls: &[Vec<String>]) -> usize {
+        calls.iter().filter(|args| issue_view(args, None)).count()
+    }
+
+    /// The reads of a whole issue made, of any issue: not the reads of only its labels.
+    pub fn issue_reads(calls: &[Vec<String>]) -> usize {
+        calls.iter().filter(|args| whole_issue_read(args)).count()
+    }
+
+    /// The `gh pr view` calls made.
+    pub fn pull_views(calls: &[Vec<String>]) -> usize {
+        calls
+            .iter()
+            .filter(|args| {
+                args.first().is_some_and(|w| w == "pr") && args.get(1).is_some_and(|w| w == "view")
+            })
+            .count()
+    }
+
+    /// The `gh api graphql` calls made: in a building run's watch, the approval timeline read
+    /// of `text_stop`.
+    pub fn graphql_reads(calls: &[Vec<String>]) -> usize {
+        calls
+            .iter()
+            .filter(|args| {
+                args.first().is_some_and(|w| w == "api")
+                    && args.get(1).is_some_and(|w| w == "graphql")
+            })
+            .count()
     }
 
     pub fn project_id() -> ProjectId {
@@ -1699,6 +2145,7 @@ pub(crate) mod testing {
                     id: project_id(),
                     repo: REPO.into(),
                     login: LOGIN.into(),
+                    bot: None,
                 },
                 config: config(),
                 settings: RunSettings {
@@ -1707,9 +2154,12 @@ pub(crate) mod testing {
                         on: true,
                         login: LOGIN.into(),
                         paused: false,
+                        ..Default::default()
                     },
                 },
                 machine: MachineId(uuid::Uuid::from_u128(0x2)),
+                snapshot: None,
+                reads: Arc::default(),
             }
         }
 
@@ -1724,6 +2174,8 @@ pub(crate) mod testing {
                 config: &self.config,
                 settings: &self.settings,
                 clock: &self.clock,
+                snapshot: self.snapshot.clone(),
+                reads: self.reads.clone(),
             }
         }
 
@@ -2968,6 +3420,34 @@ mod tests {
         assert!(rig.worker.host_calls().is_empty());
     }
 
+    /// A workspace the fleet shows archived has no session left and nothing to archive: ending
+    /// its sessions and archiving it are done with nothing asked of a machine, which no longer
+    /// knows it and would refuse on every pass.
+    #[test]
+    fn an_archived_workspace_is_ended_and_archived_with_nothing_asked() {
+        let mut rig = Rig::new();
+        let workspace = WorkspaceId(uuid::Uuid::from_u128(0xa11));
+        rig.view = StoreView::builder()
+            .workspace(foundry_proto::record::Record {
+                owner: machine(),
+                version: 1,
+                deleted: true,
+                body: foundry_proto::record::Workspace {
+                    id: workspace,
+                    project: project_id(),
+                    name: "fac/8-1".into(),
+                    branch: "fac/8-1".into(),
+                    base: "main".into(),
+                    setup: None,
+                },
+            })
+            .build();
+        let ctx = rig.ctx();
+        assert!(ctx.end_sessions(workspace).is_ok());
+        assert!(ctx.archive(workspace).is_ok());
+        assert!(rig.worker.calls().is_empty());
+    }
+
     mod going_stuck {
         use super::*;
 
@@ -3455,6 +3935,380 @@ mod tests {
             assert!(rig.finished(&run));
         }
 
+        /// A rig whose pass snapshot holds the issue, open, as a run being driven has it.
+        fn snapped_rig() -> (Rig, RunId) {
+            let mut rig = Rig::new();
+            rig.snapshot = Some(snapshot_holding(&["factory:building"], &[LOGIN], UPDATED));
+            let run = run_id(1);
+            building(&rig, &run);
+            (rig, run)
+        }
+
+        fn own_merge(rig: &Rig, run: &RunId) {
+            rig.write(
+                run,
+                Event::PrOpened {
+                    pr: 12,
+                    url: format!("https://github.com/{REPO}/pull/12"),
+                },
+            );
+            rig.sim.set_pull(
+                12,
+                SimPull {
+                    state: "MERGED",
+                    draft: false,
+                    head: "fac/8-1".into(),
+                    base: "main".into(),
+                    cross: false,
+                },
+            );
+        }
+
+        fn end_sessions(rig: &Rig) -> usize {
+            rig.worker
+                .calls()
+                .iter()
+                .filter(|call| matches!(call, Call::EndSessions { .. }))
+                .count()
+        }
+
+        #[test]
+        fn an_open_issue_in_the_snapshot_goes_stuck_after_one_live_read() {
+            let (rig, run) = snapped_rig();
+            let mut at = progress(&rig, &run, State::Building);
+            go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
+            assert!(rig.sim.labels().iter().any(|l| l == "factory:stuck"));
+            assert!(
+                rig.sim
+                    .comments()
+                    .iter()
+                    .any(|c| c.contains("the session said stuck"))
+            );
+            let finished = rig.events(&run).pop().unwrap();
+            assert_eq!(finished.data["outcome"], "stuck");
+            // The stuck path's own read of the labels, and the one live read before it.
+            assert_eq!(issue_views(&rig.sim.calls(), ISSUE), 2);
+        }
+
+        #[test]
+        fn an_issue_closed_by_the_runs_own_merge_ends_the_run_as_merged_and_writes_nothing() {
+            let (rig, run) = snapped_rig();
+            own_merge(&rig, &run);
+            rig.sim.set_closed(true);
+            let mut at = progress(&rig, &run, State::Building);
+            go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
+            assert!(rig.sim.writes().is_empty(), "{:?}", rig.sim.writes());
+            let finished = rig.events(&run).pop().unwrap();
+            assert_eq!(finished.event, "finished");
+            assert_eq!(finished.data["outcome"], "pr-open");
+            assert_eq!(finished.data["pr_end"], "merged");
+            assert_eq!(end_sessions(&rig), 1);
+            assert!(rig.worker.host_calls().is_empty());
+            assert_eq!(issue_views(&rig.sim.calls(), ISSUE), 1);
+        }
+
+        #[test]
+        fn an_issue_closed_by_a_person_abandons_the_run_and_writes_nothing() {
+            let (rig, run) = snapped_rig();
+            rig.sim.set_closed(true);
+            let mut at = progress(&rig, &run, State::Building);
+            let ran = std::cell::Cell::new(false);
+            let after_stop = || {
+                ran.set(true);
+                Ok(())
+            };
+            go_stuck(
+                &rig.ctx(),
+                ISSUE,
+                &mut at,
+                "c",
+                stuck_stop(),
+                Some(&after_stop),
+            )
+            .unwrap();
+            assert!(!ran.get(), "after_stop ran");
+            assert!(rig.sim.writes().is_empty(), "{:?}", rig.sim.writes());
+            let finished = rig.events(&run).pop().unwrap();
+            assert_eq!(finished.event, "finished");
+            assert_eq!(finished.data["outcome"], "stuck");
+            assert_eq!(finished.cause.as_ref().unwrap()["reason"], "issue-closed");
+            assert_eq!(end_sessions(&rig), 1);
+            assert!(rig.worker.host_calls().is_empty());
+        }
+
+        #[test]
+        fn a_failed_live_read_leaves_the_run_going_stuck_as_today() {
+            let (rig, run) = snapped_rig();
+            rig.sim.set_closed(true);
+            rig.sim.fail("issue view", 1);
+            let mut at = progress(&rig, &run, State::Building);
+            go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
+            assert!(rig.sim.labels().iter().any(|l| l == "factory:stuck"));
+            assert!(!rig.sim.comments().is_empty());
+            let finished = rig.events(&run).pop().unwrap();
+            assert_eq!(finished.data["outcome"], "stuck");
+            assert_ne!(finished.cause.as_ref().unwrap()["reason"], "issue-closed");
+        }
+
+        /// The issue reads closed but the run's pull request cannot be read: nothing is stopped
+        /// or written, and the error is the pass's, so the next pass retries.
+        #[test]
+        fn a_closed_issue_whose_pull_request_cannot_be_read_changes_nothing_and_fails() {
+            let (rig, run) = snapped_rig();
+            own_merge(&rig, &run);
+            rig.sim.set_closed(true);
+            rig.sim.fail("pr view 12", 1);
+            let mut at = progress(&rig, &run, State::Building);
+            let ran = std::cell::Cell::new(false);
+            let after_stop = || {
+                ran.set(true);
+                Ok(())
+            };
+            let result = go_stuck(
+                &rig.ctx(),
+                ISSUE,
+                &mut at,
+                "c",
+                stuck_stop(),
+                Some(&after_stop),
+            );
+            assert!(result.is_err());
+            assert!(!ran.get());
+            assert!(rig.sim.writes().is_empty(), "{:?}", rig.sim.writes());
+            assert_eq!(end_sessions(&rig), 0);
+            assert!(rig.worker.host_calls().is_empty());
+            assert!(!rig.finished(&run));
+        }
+
+        /// An issue that has left the snapshot is read live inside `issue_detail`, and that read
+        /// is the one the stuck path judges: a closed one abandons the run with nothing written,
+        /// and it is not read again.
+        #[test]
+        fn a_closed_issue_that_left_the_snapshot_is_read_once_and_abandons_the_run() {
+            let mut rig = Rig::new();
+            rig.snapshot = Some(snapshot_without_the_issue());
+            let run = run_id(1);
+            building(&rig, &run);
+            rig.sim.set_closed(true);
+            let mut at = progress(&rig, &run, State::Building);
+            go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
+            assert!(rig.sim.writes().is_empty(), "{:?}", rig.sim.writes());
+            let finished = rig.events(&run).pop().unwrap();
+            assert_eq!(finished.event, "finished");
+            assert_eq!(finished.data["outcome"], "stuck");
+            assert_eq!(finished.cause.as_ref().unwrap()["reason"], "issue-closed");
+            assert_eq!(issue_views(&rig.sim.calls(), ISSUE), 1);
+        }
+
+        /// The same with the run's own pull request merged: the run ends as merged.
+        #[test]
+        fn an_own_merge_whose_issue_left_the_snapshot_ends_the_run_as_merged_and_writes_nothing() {
+            let mut rig = Rig::new();
+            rig.snapshot = Some(snapshot_without_the_issue());
+            let run = run_id(1);
+            building(&rig, &run);
+            own_merge(&rig, &run);
+            rig.sim.set_closed(true);
+            let mut at = progress(&rig, &run, State::Building);
+            go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
+            assert!(rig.sim.writes().is_empty(), "{:?}", rig.sim.writes());
+            let finished = rig.events(&run).pop().unwrap();
+            assert_eq!(finished.event, "finished");
+            assert_eq!(finished.data["outcome"], "pr-open");
+            assert_eq!(finished.data["pr_end"], "merged");
+            assert_eq!(issue_views(&rig.sim.calls(), ISSUE), 1);
+        }
+
+        /// An issue that has left the snapshot is read inside `issue_detail`: a failure of that
+        /// read is no answer either, and the run goes stuck as today.
+        #[test]
+        fn a_stuck_run_whose_issue_left_the_snapshot_and_cannot_be_read_goes_stuck_as_today() {
+            let mut rig = Rig::new();
+            rig.snapshot = Some(snapshot_without_the_issue());
+            let run = run_id(1);
+            building(&rig, &run);
+            rig.sim.set_closed(true);
+            // The first issue view is the one `issue_detail` makes; the stuck path's own labels
+            // read comes after it and is not failed.
+            rig.sim.fail("issue view", 1);
+            let mut at = progress(&rig, &run, State::Building);
+            go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
+            assert_eq!(issue_views(&rig.sim.calls(), ISSUE), 2);
+            assert!(rig.sim.labels().iter().any(|l| l == "factory:stuck"));
+            assert!(
+                rig.sim
+                    .comments()
+                    .iter()
+                    .any(|c| c.contains("the session said stuck"))
+            );
+            let finished = rig.events(&run).pop().unwrap();
+            assert_eq!(finished.data["outcome"], "stuck");
+            assert_ne!(finished.cause.as_ref().unwrap()["reason"], "issue-closed");
+        }
+
+        #[test]
+        fn a_closed_issue_with_the_session_already_ended_stops_nothing_and_writes_nothing() {
+            let (rig, run) = snapped_rig();
+            rig.sim.set_closed(true);
+            let mut at = progress(&rig, &run, State::Building);
+            go_stuck_after(
+                &rig.ctx(),
+                ISSUE,
+                &mut at,
+                "c",
+                stuck_stop(),
+                None,
+                Ending::Ended {
+                    keep: Some(workspace_id(WORKSPACE).unwrap()),
+                },
+            )
+            .unwrap();
+            assert_eq!(end_sessions(&rig), 0);
+            assert!(rig.worker.host_calls().is_empty());
+            assert!(rig.sim.writes().is_empty(), "{:?}", rig.sim.writes());
+            assert!(rig.finished(&run));
+        }
+
+        /// The gate's own stuck path ends the session before it goes stuck: an own merge ends
+        /// the run as merged with nothing stopped again and nothing kept.
+        #[test]
+        fn an_own_merge_with_the_session_already_ended_ends_the_run_as_merged_and_stops_nothing() {
+            let (rig, run) = snapped_rig();
+            own_merge(&rig, &run);
+            rig.sim.set_closed(true);
+            let mut at = progress(&rig, &run, State::Building);
+            go_stuck_after(
+                &rig.ctx(),
+                ISSUE,
+                &mut at,
+                "c",
+                stuck_stop(),
+                None,
+                Ending::Ended {
+                    keep: Some(workspace_id(WORKSPACE).unwrap()),
+                },
+            )
+            .unwrap();
+            assert_eq!(end_sessions(&rig), 0);
+            assert!(rig.worker.host_calls().is_empty());
+            assert!(rig.sim.writes().is_empty(), "{:?}", rig.sim.writes());
+            let finished = rig.events(&run).pop().unwrap();
+            assert_eq!(finished.event, "finished");
+            assert_eq!(finished.data["outcome"], "pr-open");
+            assert_eq!(finished.data["pr_end"], "merged");
+        }
+
+        /// A session that cannot be stopped on a closed issue is an error with nothing written:
+        /// the run is not finished over a live session, and the next pass stops it again.
+        #[test]
+        fn a_closed_issue_whose_session_cannot_be_stopped_writes_nothing_and_fails() {
+            let (rig, run) = snapped_rig();
+            rig.sim.set_closed(true);
+            rig.worker
+                .on_end_sessions(Err(WorkerError::Unreachable("gone".into())));
+            let mut at = progress(&rig, &run, State::Building);
+            let result = go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None);
+            assert!(matches!(result, Err(RunError::Worker(_))), "{result:?}");
+            assert_eq!(end_sessions(&rig), 1);
+            assert!(rig.sim.writes().is_empty(), "{:?}", rig.sim.writes());
+            assert!(rig.worker.host_calls().is_empty());
+            assert!(!rig.finished(&run));
+        }
+
+        /// The same on an issue closed by the run's own merge: no merged finish over a live
+        /// session.
+        #[test]
+        fn an_own_merge_whose_session_cannot_be_stopped_writes_nothing_and_fails() {
+            let (rig, run) = snapped_rig();
+            own_merge(&rig, &run);
+            rig.sim.set_closed(true);
+            rig.worker
+                .on_end_sessions(Err(WorkerError::Unreachable("gone".into())));
+            let mut at = progress(&rig, &run, State::Building);
+            let result = go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None);
+            assert!(matches!(result, Err(RunError::Worker(_))), "{result:?}");
+            assert_eq!(end_sessions(&rig), 1);
+            assert!(rig.sim.writes().is_empty(), "{:?}", rig.sim.writes());
+            assert!(rig.worker.host_calls().is_empty());
+            assert!(!rig.finished(&run));
+        }
+
+        /// A recorded gate pass does not hand an own merge to the gate here, as `advance` does:
+        /// the run is going stuck, so no gate is left to finish it, and it ends as merged.
+        #[test]
+        fn an_own_merge_after_a_recorded_gate_pass_ends_the_run_as_merged_and_writes_nothing() {
+            let (rig, run) = snapped_rig();
+            own_merge(&rig, &run);
+            rig.write(
+                &run,
+                Event::GateCommand {
+                    attempt: 1,
+                    command: "cargo test".into(),
+                    exit_code: 0,
+                    duration_ms: 5,
+                },
+            );
+            rig.step(&run, &format!("gate-passed {SHA} 1"));
+            assert!(rig.ctx().seen(&run).unwrap().pass.is_some());
+            rig.sim.set_closed(true);
+            let mut at = progress(&rig, &run, State::Building);
+            go_stuck_after(
+                &rig.ctx(),
+                ISSUE,
+                &mut at,
+                "c",
+                stuck_stop(),
+                None,
+                Ending::Ended { keep: None },
+            )
+            .unwrap();
+            assert!(rig.sim.writes().is_empty(), "{:?}", rig.sim.writes());
+            let finished = rig.events(&run).pop().unwrap();
+            assert_eq!(finished.event, "finished");
+            assert_eq!(finished.data["outcome"], "pr-open");
+            assert_eq!(finished.data["pr_end"], "merged");
+        }
+
+        /// A run the ledger has at `pr-open` is not read: the issue's closing is no concern of
+        /// the stuck path there, and nothing new is asked of GitHub.
+        #[test]
+        fn a_pr_open_run_with_a_snapshot_goes_stuck_without_reading_its_issue() {
+            let mut rig = Rig::new();
+            rig.snapshot = Some(snapshot_holding(&["factory:pr-open"], &[LOGIN], UPDATED));
+            let run = run_id(1);
+            building(&rig, &run);
+            own_merge(&rig, &run);
+            rig.moved(&run, State::Building, State::PrOpen);
+            rig.sim.set_closed(true);
+            let mut at = progress(&rig, &run, State::Building);
+            go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
+            let finished = rig.events(&run).pop().unwrap();
+            assert_eq!(finished.data["outcome"], "stuck");
+            assert!(rig.sim.labels().iter().any(|l| l == "factory:stuck"));
+            assert!(
+                !rig.sim
+                    .calls()
+                    .iter()
+                    .any(|args| args.first().is_some_and(|w| w == "pr")
+                        && args.get(1).is_some_and(|w| w == "view")),
+                "{:?}",
+                rig.sim.calls()
+            );
+            // The stuck path's own read of the labels, and no other.
+            assert_eq!(issue_views(&rig.sim.calls(), ISSUE), 1);
+        }
+
+        #[test]
+        fn without_a_snapshot_going_stuck_reads_no_issue() {
+            let rig = Rig::new();
+            let run = run_id(1);
+            building(&rig, &run);
+            let mut at = progress(&rig, &run, State::Building);
+            go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
+            // The stuck path's own read of the labels, and no other.
+            assert_eq!(issue_views(&rig.sim.calls(), ISSUE), 1);
+            assert!(rig.sim.labels().iter().any(|l| l == "factory:stuck"));
+        }
         #[test]
         fn a_ready_pull_request_goes_back_to_draft_before_anything_is_posted() {
             let rig = Rig::new();
@@ -3793,7 +4647,85 @@ mod tests {
             let seen = rig.ctx().seen(&run).unwrap();
             let (closing, detail) = closed_issue(&rig.ctx(), &run, &seen).unwrap();
             assert_eq!(closing, Closing::PersonsMove);
-            assert_eq!(detail.unwrap().number, ISSUE);
+            assert_eq!(detail.unwrap().read().number, ISSUE);
+        }
+
+        /// The snapshot holds the issue: it is open, and its detail is the snapshot's, with no
+        /// call to GitHub.
+        #[test]
+        fn an_issue_the_snapshot_holds_is_open_with_its_detail_and_no_read() {
+            let mut rig = Rig::new();
+            let run = run_id(1);
+            building(&rig, &run);
+            // GitHub would say closed: the snapshot is what is asked.
+            rig.sim.set_closed(true);
+            rig.snapshot = Some(snapshot_holding(
+                &["factory:building", "bug"],
+                &[LOGIN],
+                UPDATED,
+            ));
+            let seen = rig.ctx().seen(&run).unwrap();
+            let (closing, detail) = closed_issue(&rig.ctx(), &run, &seen).unwrap();
+            assert_eq!(closing, Closing::Open);
+            let detail = detail.unwrap().into_read();
+            assert_eq!(detail.number, ISSUE);
+            assert_eq!(detail.title, "Make it faster");
+            assert_eq!(detail.body, "Do the thing.");
+            assert_eq!(detail.labels, vec!["factory:building", "bug"]);
+            assert_eq!(detail.assignees, vec![LOGIN]);
+            assert_eq!(detail.author.as_deref(), Some("tom"));
+            assert_eq!(detail.state, Some(State::Building));
+            assert!(!detail.closed);
+            assert!(rig.sim.calls().is_empty(), "{:?}", rig.sim.calls());
+        }
+
+        /// An issue that has left the snapshot is read live, as with no snapshot.
+        #[test]
+        fn an_issue_that_left_the_snapshot_is_read_live() {
+            let mut rig = Rig::new();
+            let run = run_id(1);
+            building(&rig, &run);
+            rig.sim.set_closed(true);
+            rig.snapshot = Some(snapshot_without_the_issue());
+            let seen = rig.ctx().seen(&run).unwrap();
+            let (closing, detail) = closed_issue(&rig.ctx(), &run, &seen).unwrap();
+            assert_eq!(closing, Closing::PersonsMove);
+            assert!(detail.unwrap().read().closed);
+            assert_eq!(issue_views(&rig.sim.calls(), ISSUE), 1);
+        }
+
+        /// The state of a snapshot entry is its one `factory:*` label's, as a live read gives
+        /// it: none for two, and none for none.
+        #[test]
+        fn an_issue_the_snapshot_holds_with_two_factory_labels_or_none_has_no_state() {
+            for labels in [
+                &["factory:building", "factory:needs-info"][..],
+                &["bug"][..],
+                &[][..],
+            ] {
+                let mut rig = Rig::new();
+                let run = run_id(1);
+                building(&rig, &run);
+                rig.snapshot = Some(snapshot_holding(labels, &[LOGIN], UPDATED));
+                let seen = rig.ctx().seen(&run).unwrap();
+                let (_, detail) = closed_issue(&rig.ctx(), &run, &seen).unwrap();
+                assert_eq!(detail.unwrap().read().state, None, "{labels:?}");
+            }
+        }
+
+        /// A run with nothing left to write asks nothing, whatever the snapshot holds.
+        #[test]
+        fn a_run_with_nothing_left_to_write_asks_nothing_with_a_snapshot_either() {
+            let mut rig = Rig::new();
+            let run = run_id(1);
+            building(&rig, &run);
+            rig.moved(&run, State::Building, State::PrOpen);
+            rig.snapshot = Some(snapshot_without_the_issue());
+            let seen = rig.ctx().seen(&run).unwrap();
+            let (closing, detail) = closed_issue(&rig.ctx(), &run, &seen).unwrap();
+            assert_eq!(closing, Closing::Open);
+            assert!(detail.is_none());
+            assert!(rig.sim.calls().is_empty());
         }
     }
 
@@ -3828,6 +4760,70 @@ mod tests {
         #[test]
         fn starts_again_with_no_record() {
             assert_eq!(time_waited(None, 3, 9_000), None);
+        }
+    }
+
+    mod the_status_comment_of_a_projects_app_bot {
+        use super::*;
+
+        /// The status comment the project's GitHub App bot posted is the project's own: the
+        /// next status edits it in place. With no App held for the owner it is another login's,
+        /// and a new comment is posted.
+        #[test]
+        fn is_edited_in_place_when_the_project_has_the_bot() {
+            let old = format!("old\n\n{STATUS_MARKER}");
+            let mut rig = Rig::new();
+            rig.project.bot = Some(APP_BOT.into());
+            let id = rig.sim.comment_as(APP_BOT, &old);
+            rig.ctx().upsert_status(ISSUE, "new").unwrap();
+            assert_eq!(rig.sim.comments().len(), 1);
+            assert!(rig.sim.comments()[0].starts_with("new"));
+            let writes = rig.sim.writes();
+            assert_eq!(writes.len(), 1, "{writes:?}");
+            assert!(
+                writes[0].contains(&format!("PATCH repos/{REPO}/issues/comments/{id}")),
+                "{writes:?}"
+            );
+
+            let rig = Rig::new();
+            rig.sim.comment_as(APP_BOT, &old);
+            rig.ctx().upsert_status(ISSUE, "new").unwrap();
+            assert_eq!(rig.sim.comments().len(), 2);
+            assert_eq!(rig.sim.comments()[0], old);
+            let writes = rig.sim.writes();
+            assert!(
+                writes.len() == 1 && writes[0].starts_with(&format!("issue comment {ISSUE}")),
+                "{writes:?}"
+            );
+        }
+    }
+
+    mod the_newest_own_comment_of_a_projects_app_bot {
+        use super::*;
+
+        /// A comment the project's GitHub App bot posted with the factory's marker is the
+        /// project's own, as its login's is. Another App's is not, and with no App held for the
+        /// owner neither is the bot's.
+        #[test]
+        fn is_found_when_the_project_has_the_bot() {
+            let marked = format!("said\n\n{MARKER}");
+            let mut rig = Rig::new();
+            rig.project.bot = Some(APP_BOT.into());
+            let id = rig.sim.comment_as(APP_BOT, &marked);
+            let found = newest_own(&rig.ctx(), ISSUE).unwrap();
+            assert_eq!(found.map(|own| own.id), Some(id));
+
+            rig.sim.comment_as("other-app[bot]", &marked);
+            let found = newest_own(&rig.ctx(), ISSUE).unwrap();
+            assert_eq!(
+                found.map(|own| own.id),
+                Some(id),
+                "another App's is no one's"
+            );
+
+            let rig = Rig::new();
+            rig.sim.comment_as(APP_BOT, &marked);
+            assert!(newest_own(&rig.ctx(), ISSUE).unwrap().is_none());
         }
     }
 }

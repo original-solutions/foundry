@@ -79,5 +79,10 @@ describe("SettingsKeyboard", () => {
     expect(screen.getByText("Settings")).toBeDefined();
     expect(screen.queryByRole("button")).toBeNull();
   });
+
+  it("says the keys cannot be changed here, so nobody hunts for an edit control", () => {
+    render(<SettingsKeyboard {...pageProps()} />);
+    expect(screen.getByText(/You cannot change them here\./)).toBeDefined();
+  });
 });
 

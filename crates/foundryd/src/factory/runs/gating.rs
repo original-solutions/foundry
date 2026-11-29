@@ -4463,6 +4463,55 @@ mod tests {
             );
         }
 
+        /// The build workspace was archived by hand after the gate passed: the fleet holds its
+        /// record deleted, and its owner, which no longer knows it, refuses an end or an
+        /// archive. The pass records both steps with nothing asked of the owner and moves on.
+        #[test]
+        fn a_gate_pass_whose_build_workspace_is_archived_ends_it_with_nothing_asked() {
+            let (mut rig, run, _hub) = built();
+            place(&mut rig, &run, 1, 1);
+            let mut view = gate_machine(StoreView::builder())
+                .session(session_record(SessionState::Idle))
+                .turn(SessionTurn {
+                    session: session(),
+                    workspace: workspace(),
+                    project: project_id(),
+                    turn: 1,
+                    prompts: 1,
+                    question: false,
+                })
+                .workspace(Record {
+                    owner: builder(),
+                    version: 2,
+                    deleted: true,
+                    body: Workspace {
+                        id: workspace(),
+                        project: project_id(),
+                        name: "fac/8-1".into(),
+                        branch: "fac/8-1".into(),
+                        base: "main".into(),
+                        setup: None,
+                    },
+                });
+            for (workspace, terminal) in gate_records(&run, &[exited(1, 0)]) {
+                view = view.workspace(workspace).terminal(terminal);
+            }
+            rig.view = view.build();
+            rig.worker.on_tail(Ok(PASS_TAIL.into()));
+            rig.worker
+                .on_end_sessions(Err(WorkerError::Failed("no workspace here".into())));
+            rig.worker.on_archive(Ok(())); // the gate's
+            rig.worker
+                .on_archive(Err(WorkerError::Failed("no workspace here".into())));
+            assert_eq!(go(&rig, &run), GateStep::Passed { pr: 12 });
+            assert_eq!(rig.sim.labels(), ["factory:pr-open"]);
+            assert_eq!(step_count(&rig, &run, BUILD_SESSION_ENDED), 1);
+            assert_eq!(step_count(&rig, &run, BUILD_ARCHIVED), 1);
+            assert!(calls(&rig).contains(&archive_of(gate_ws(1))));
+            assert!(!calls(&rig).contains(&end_of_build()));
+            assert!(!calls(&rig).contains(&archive_of(workspace())));
+        }
+
         #[test]
         fn the_gate_runs_the_commands_of_the_project_config_the_caller_passed() {
             let (mut rig, run, hub) = built();
@@ -6247,6 +6296,30 @@ mod tests {
 
     mod gate_a_closed_issue {
         use super::*;
+
+        /// An issue the snapshot holds is open, as #413 has it: the gate asks nothing about the
+        /// close and goes on.
+        #[test]
+        fn held_by_the_snapshot_is_open_with_no_read() {
+            let (mut rig, run, _hub) = built();
+            rig.sim.set_closed(true);
+            rig.snapshot = Some(snapshot_holding(&["factory:building"], &[LOGIN], UPDATED));
+            assert_ne!(go(&rig, &run), GateStep::Abandoned);
+            assert!(!rig.finished(&run));
+            assert_eq!(issue_views(&rig.sim.calls(), ISSUE), 0);
+        }
+
+        /// An issue that has left the snapshot is read live, and a close abandons the run as
+        /// before.
+        #[test]
+        fn that_left_the_snapshot_is_read_live_and_abandons_the_run() {
+            let (mut rig, run, _hub) = built();
+            rig.sim.set_closed(true);
+            rig.snapshot = Some(snapshot_without_the_issue());
+            assert_eq!(go(&rig, &run), GateStep::Abandoned);
+            assert!(rig.finished(&run));
+            assert_eq!(issue_views(&rig.sim.calls(), ISSUE), 1);
+        }
 
         #[test]
         fn ends_the_run_writes_nothing_on_github_runs_no_command_and_archives_once() {

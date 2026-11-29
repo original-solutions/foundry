@@ -15,11 +15,15 @@
 //!    on issues in `triage` or `building` that have no confirmed run, and the runs the fleet's
 //!    workspace names (`fac/<N>-<attempt>`) name on such issues, before any event. A run with
 //!    no event is carried on by `start::advance`, which reads the claim comment (the takeover).
-//! 4. An issue in `triage` or `building` whose newest claim comment by the project's login is
-//!    not Foundry's (the runner's marker, or a Foundry marker that does not parse), and that no
-//!    run of Foundry's holds, is a foreign claim: listed, and left alone. An issue with no claim
-//!    comment of the login and no workspace of a run is neither: it is left alone and not
-//!    listed, since nothing claimed it (a marker in another login's comment counts for nothing).
+//! 4. An issue in `triage` or `building` whose newest claim comment by the factory (the
+//!    project's login or its App bot, `newest_claim`) is not Foundry's (the runner's marker, or a
+//!    Foundry marker that does not parse), and that no run of Foundry's holds, is a foreign
+//!    claim: listed, and left alone. An issue with no claim comment of the factory and no
+//!    workspace of a run is neither: it is left alone and not listed, since nothing claimed it
+//!    (a marker in anyone else's comment counts for nothing).
+//!    The comments of such an issue are read again once its `updatedAt` in the snapshot has
+//!    moved, or after `RUN_READS_BACKSTOP` (30 minutes); until then the claim they last showed
+//!    is used.
 //! 5. Every run is advanced through tasks 22 to 28, routed as each step's module says the pass
 //!    must ([`work_run`]): a stop asked for first, the gate's runs to the gate, the time limit,
 //!    the resume before the start and the build, the reconcile before the build, the build
@@ -30,14 +34,35 @@
 //!    and runs a feedback round owns, have their feedback step after the other runs' steps and
 //!    before the claims, as the issue numbers them (the runner's `prOpenRuns` came after its
 //!    claim; the issue's order decides).
-//! 6. Ready issues are claimed, oldest first (by number, as the runner orders them), while a run
-//!    slot is free, claims are not paused and `placing::place_run` has a machine. An issue
-//!    labelled `postponed`, one whose older run is gating, and one blocked by an open issue
-//!    (a dependency link, else its `## Depends on` text, read from the snapshot's body) is not
-//!    claimed. Each waits in the status's ready queue with its reason. An issue found blocked
-//!    waits on that finding, with no read, while its `updatedAt` stays put, for
-//!    [`BLOCKERS_EVERY`]; the issue about to be claimed has its links and the state of each
-//!    issue its body names read live once, the body being the snapshot's.
+//! 6. Ready issues are claimed, those labelled [`PRIORITY_HIGH`] (in any case) first and each
+//!    group oldest first (by number, as the runner orders them), while a run slot is free, claims
+//!    are not paused and `placing::place_run` has a machine. The label orders the project's own
+//!    issues only; which project a free machine goes to is the [`Book`]'s. An issue labelled
+//!    `postponed`, one whose older run is gating, and one blocked by an open issue (a dependency
+//!    link, else its `## Depends on` text, read from the snapshot's body) is not claimed. Each
+//!    waits in the status's ready queue with its reason. An issue found blocked waits on that
+//!    finding, with no read, while its `updatedAt` stays put, for [`BLOCKERS_EVERY`]; the issue
+//!    about to be claimed has its links and the state of each issue its body names read live once,
+//!    the body being the snapshot's. A free machine is shared by priority: before each claim the
+//!    pass asks the [`Book`] which waiting projects have a stronger claim than its own, and
+//!    placement passes over the machines that list one of their logins (`<machine>: kept for
+//!    <project>`). When every machine was passed over for that, the issue waits with `waiting
+//!    behind <project>`. A project is waiting when its claim step ends with an unblocked ready
+//!    issue left for want of a slot or a machine. A claim that placement gave a machine and that
+//!    was then skipped, refused, abandoned or failed does not make it wait, since keeping machines
+//!    back for it would not help it: an issue assigned to a person, skipped on every pass, would
+//!    otherwise hold every rival off its machines for good. A paused project, one with nothing
+//!    ready or only postponed, blocked, gating or unreadable issues, and one whose pass does not
+//!    hold the lease, is not. An issue held back for want of a slot, or behind an earlier claim of
+//!    the pass that found no machine, has its blockers left unread. One held back for a slot counts
+//!    as unblocked unless a verdict kept from an earlier read still says it is blocked; one behind
+//!    an earlier claim that found no machine adds nothing, as that issue already makes the project
+//!    wait. So a project whose ready issues are all blocked can be waiting while the fleet is full,
+//!    when no kept verdict holds for them (none was read, or it has lapsed), until a pass with a
+//!    free slot reads them. A claim that reuses the slot of its own cut-short triage run is not
+//!    held back, even after an earlier claim of the pass kept some machine for a stronger project.
+//!    Feedback rounds, gates and a claimed run that needs a machine are not held back for a waiting
+//!    project: finishing work already started comes first.
 //! 7. A machine heard from again (online now, not at the previous pass) has the orphans of
 //!    task 24 archived by force.
 //! 8. The holding status is written.
@@ -55,6 +80,16 @@
 //! samples do not count yet. A claim, a gate and a feedback round take their slot in the book,
 //! under its lock, only while the fleet's count is under its limit, and give it back when they
 //! did not spend it, so two passes never both take the last slot.
+//!
+//! The book also decides who has the stronger claim to the next run. A project's score is
+//! `(runs + 1) / weight`, where `runs` is what it holds across the fleet and the weight comes
+//! from its priority (High 4, Normal 2, Low 1): the lower score is the stronger ([`stronger`],
+//! compared in integers). A tie goes to fewer runs, then to the project granted a run least
+//! recently (the book counts each claim that is made, [`Book::grant`]), then to the lower id.
+//! Each project's mark in the book says whether it is waiting, stamped with its pass number. A
+//! rival ignores a mark whose pass number has stayed the same across two of the rival's own
+//! passes that ran to their end, so a hung pass holds no one up. The book balances only the
+//! projects this machine holds the lease of.
 //!
 //! Where it differs from the runner:
 //!
@@ -112,7 +147,9 @@
 //!   Foundry keeps the copy of an unmoved head, has one login per project and counts failed
 //!   passes, not skipped repos.
 //! - `which repo gets a free slot`: one project per pass; the fleet's slots are shared through
-//!   [`Book`] and taken in the order the passes reach them (`the_book::two_projects_never_both_take_the_last_run_slot`).
+//!   [`Book`], which a pass takes in the order it reaches them
+//!   (`the_book::two_projects_never_both_take_the_last_run_slot`), but a free machine goes to
+//!   the project with the stronger claim, by priority (step 6).
 //! - The cases about printed lines with nothing behind them in Foundry: `a cut ready listing is
 //!   said once and the issues read are still claimed`, `a cut triage listing is said once`, `a
 //!   pass that lists no repo's ready issues writes no ready_listed`, `with the pause a pass with
@@ -144,13 +181,14 @@
 //!   (`a_triage_run_is_worked_before_new_issues_are_claimed`,
 //!   `a_session_that_reports_its_pull_request_has_its_gate_started_in_the_same_pass`).
 
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use foundry_proto::factory::{
     FactoryBody, FactoryRecord, FactoryStatus, FinishedRun, ForeignClaim, HeldUp, HeldUpKind,
-    LiveRun, NotHolding, RunId, RunOutcome, Waiting,
+    LiveRun, NotHolding, Priority, RunId, RunOutcome, Waiting,
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 use foundry_proto::settings::SharedSettings;
@@ -172,7 +210,10 @@ use super::runs::progress::read_progress;
 use super::runs::resume::{self, ResumeStep};
 use super::runs::start::{self, ClaimOutcome, StartStep};
 use super::runs::stop::{self, ReconcileStep, StopStep};
-use super::runs::{RunContext, RunError, RunProject, RunSettings, run_config};
+use super::runs::{
+    KeptRead, RUN_READS_BACKSTOP, RunContext, RunError, RunProject, RunReads, RunSettings,
+    run_config,
+};
 use super::status::{self, PassResults};
 use super::worker::{FleetView, Guard, Target, Worker, fleet_machine};
 use crate::clock::Clock;
@@ -187,6 +228,10 @@ pub const STUCK_READ_EVERY: Duration = Duration::from_secs(10 * 60);
 
 /// The label that parks a ready issue: matched in any case, as the whole name.
 pub const POSTPONED: &str = "postponed";
+
+/// The label that has a ready issue claimed before its project's other ready issues: matched in
+/// any case, as the whole name.
+pub const PRIORITY_HIGH: &str = "priority:high";
 
 /// What a ready issue whose older run is gating waits for.
 pub const GATE_RUNNING: &str = "the gate of an earlier run of the issue is running";
@@ -270,31 +315,47 @@ pub struct Memo {
     /// The project's open `factory:*` issues as the last search that went well read them. Read
     /// again by the first pass with none, with one [`SNAPSHOT_EVERY`] old, or with one the
     /// tracker has made a label write of the repo since. Dropped with the memo when this
-    /// machine stops acting.
-    snapshot: Option<IssueSnapshot>,
+    /// machine stops acting. Shared with each run step's context for the pass.
+    snapshot: Option<Arc<IssueSnapshot>>,
     /// The ready issues last read as blocked, by issue number. A verdict is reused while the
     /// issue's `updatedAt` in the snapshot is the one it was read at, for [`BLOCKERS_EVERY`].
     /// An issue read clear has no entry: it goes on to its claim, which reads it live whatever
     /// a kept verdict says, so a clear one would never be used. An issue that leaves the ready
     /// list loses its entry.
-    blockers: BTreeMap<u64, Blockers>,
+    blockers: BTreeMap<u64, KeptRead<String>>,
+    /// What the run steps keep from one pass to the next, by run: each run's context shares
+    /// it. A run that is no longer unfinished loses its entry.
+    reads: Arc<Mutex<RunReads>>,
+    /// The newest claim comment of the factory (the login or its App bot) the comments of an
+    /// issue in `triage` or `building` that no run holds last showed, by issue number: reused while the issue's
+    /// `updatedAt` in the snapshot is the one they were read at, for [`RUN_READS_BACKSTOP`]. An
+    /// issue that leaves both listings loses its entry.
+    claims: BTreeMap<u64, KeptRead<Option<Claim>>>,
 }
 
-/// A ready issue's open blockers as one read found them.
-#[derive(Debug)]
-struct Blockers {
-    /// What the issue waits for.
-    blocked: String,
-    /// The issue's `updatedAt` in the snapshot the read used.
-    updated_at: String,
-    /// When it was read, on the pass clock.
-    read_at: Duration,
-}
+impl Memo {
+    /// The claim kept for `issue`, when the snapshot holds the issue at the `updatedAt` its
+    /// comments were read at, less than [`RUN_READS_BACKSTOP`] before `now`: `None` reads them.
+    fn kept_claim(&self, issue: u64, now: Duration) -> Option<Option<Claim>> {
+        let snapped = self.snapshot.as_ref()?.issue(issue)?;
+        let kept = self.claims.get(&issue)?;
+        kept.holds(&snapped.updated_at, now, RUN_READS_BACKSTOP)
+            .then(|| kept.found.clone())
+    }
 
-impl Blockers {
-    /// Whether this read still answers for an issue whose `updatedAt` is `updated_at`, at `now`.
-    fn holds(&self, updated_at: &str, now: Duration) -> bool {
-        self.updated_at == updated_at && now.saturating_sub(self.read_at) < BLOCKERS_EVERY
+    /// Keeps the claim a read of `issue`'s comments found, beside the issue's `updatedAt` in
+    /// the snapshot. An issue the snapshot does not hold keeps nothing, and loses what it had.
+    fn keep_claim(&mut self, issue: u64, claim: &Option<Claim>, now: Duration) {
+        let snapped = self.snapshot.as_ref().and_then(|s| s.issue(issue));
+        match snapped {
+            Some(snapped) => {
+                let read = KeptRead::new(claim.clone(), &snapped.updated_at, now);
+                self.claims.insert(issue, read);
+            }
+            None => {
+                self.claims.remove(&issue);
+            }
+        }
     }
 }
 
@@ -353,6 +414,56 @@ struct BookState {
     held: BTreeMap<ProjectId, Held>,
     /// Raised by every [`Book::forget`], so a pass begun before it changes nothing after it.
     epochs: BTreeMap<ProjectId, u64>,
+    /// How many claims [`Book::grant`] has counted, ever. Each grant stamps its project with
+    /// this count, so the project granted a run least recently has the smallest stamp.
+    grants: u64,
+    /// The grant count at each project's latest grant.
+    granted: BTreeMap<ProjectId, u64>,
+    /// The projects whose claim step ended with an unblocked ready issue unclaimed.
+    waiting: BTreeMap<ProjectId, Mark>,
+    /// What each project saw of the others' marks at the end of its own passes: for a rival, each
+    /// waiting project's mark pass and how many of the rival's passes have seen that same pass.
+    seen: BTreeMap<ProjectId, BTreeMap<ProjectId, (u64, u32)>>,
+}
+
+/// A project's claim that it is waiting: the pass that set it, the login its runs act as, and
+/// its name, which a rival's `kept for` reason gives.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Mark {
+    pass: u64,
+    login: String,
+    name: String,
+}
+
+/// A project's claim to the next run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Claimant {
+    pub project: ProjectId,
+    pub priority: Priority,
+    /// What the project holds in the [`Book`], across the whole fleet.
+    pub runs: u32,
+    /// The grant count at its latest grant, or `None` when it was never granted a run.
+    pub granted: Option<u64>,
+}
+
+/// How `a`'s claim to the next run ranks against `b`'s: `Less` when `a` is the stronger.
+///
+/// The score is `(runs + 1) / weight`, the lower the stronger, compared as products in integers.
+/// A tie goes to the project with fewer runs, then to the one granted a run least recently (one
+/// never granted is the oldest), then to the lower id. So no two projects are level, and the
+/// strongest of any set is well defined.
+fn claim_order(a: &Claimant, b: &Claimant) -> Ordering {
+    let left = (u64::from(a.runs) + 1) * u64::from(b.priority.weight());
+    let right = (u64::from(b.runs) + 1) * u64::from(a.priority.weight());
+    left.cmp(&right)
+        .then(a.runs.cmp(&b.runs))
+        .then(a.granted.cmp(&b.granted))
+        .then(a.project.cmp(&b.project))
+}
+
+/// Whether `a` has the stronger claim to the next run than `b`.
+pub(super) fn stronger(a: &Claimant, b: &Claimant) -> bool {
+    claim_order(a, b).is_lt()
 }
 
 /// What one project holds of the fleet.
@@ -380,6 +491,16 @@ impl BookState {
         self.held
             .values()
             .fold(0u32, |sum, held| sum.saturating_add(of(held)))
+    }
+
+    /// `project`'s claim to the next run, with the priority `shared` gives it.
+    fn claimant(&self, project: ProjectId, shared: &SharedSettings) -> Claimant {
+        Claimant {
+            project,
+            priority: shared.priority_of(project),
+            runs: self.held.get(&project).map_or(0, |held| held.runs),
+            granted: self.granted.get(&project).copied(),
+        }
     }
 }
 
@@ -432,6 +553,100 @@ impl Book {
         let held = state.held.entry(ticket.project).or_default();
         held.runs = held.runs.saturating_add(1);
         true
+    }
+
+    /// A claim of the ticket's project was made: the grant count rises and the project is
+    /// stamped with it, which the score's tie-break reads. Only a claim that is made counts, not
+    /// one whose placement or start failed and gave its slot back. Nothing for a stale ticket.
+    fn grant(&self, ticket: Ticket) {
+        let mut state = self.lock();
+        if state.current(ticket) {
+            state.grants = state.grants.saturating_add(1);
+            let grants = state.grants;
+            state.granted.insert(ticket.project, grants);
+        }
+    }
+
+    /// The ticket's project is waiting: its pass `pass` left an unblocked ready issue unclaimed
+    /// (see the module's step 6). A new mark replaces the old. Nothing for a stale ticket.
+    fn wait(&self, ticket: Ticket, pass: u64, login: &str, name: &str) {
+        let mut state = self.lock();
+        if state.current(ticket) {
+            state.waiting.insert(
+                ticket.project,
+                Mark {
+                    pass,
+                    login: login.to_owned(),
+                    name: name.to_owned(),
+                },
+            );
+        }
+    }
+
+    /// The ticket's project is not waiting. Nothing for a stale ticket.
+    fn stop_waiting(&self, ticket: Ticket) {
+        let mut state = self.lock();
+        if state.current(ticket) {
+            state.waiting.remove(&ticket.project);
+        }
+    }
+
+    /// The ticket's pass ran to its end: it has now seen every other project's mark once more.
+    /// A mark whose pass number is the one it saw last time counts again; a new one starts at
+    /// one; a project that no longer waits is dropped. Nothing for a stale ticket.
+    fn passed(&self, ticket: Ticket) {
+        let mut state = self.lock();
+        if !state.current(ticket) {
+            return;
+        }
+        let rival = ticket.project;
+        let before = state.seen.remove(&rival).unwrap_or_default();
+        let now: BTreeMap<ProjectId, (u64, u32)> = state
+            .waiting
+            .iter()
+            .filter(|(project, _)| **project != rival)
+            .map(|(project, mark)| {
+                let count = match before.get(project) {
+                    Some((pass, count)) if *pass == mark.pass => count.saturating_add(1),
+                    _ => 1,
+                };
+                (*project, (mark.pass, count))
+            })
+            .collect();
+        if !now.is_empty() {
+            state.seen.insert(rival, now);
+        }
+    }
+
+    /// The login and name of each waiting project, other than the ticket's own, that has a
+    /// stronger claim to the next run than the ticket's project. A mark the ticket's project has
+    /// seen unchanged across two of its own passes is left out, so a hung pass holds no one up.
+    /// Empty for a stale ticket.
+    fn stronger_waiting(&self, ticket: Ticket, shared: &SharedSettings) -> Vec<(String, String)> {
+        let state = self.lock();
+        if !state.current(ticket) {
+            return Vec::new();
+        }
+        let own = state.claimant(ticket.project, shared);
+        let seen = state.seen.get(&ticket.project);
+        state
+            .waiting
+            .iter()
+            .filter(|(project, _)| **project != ticket.project)
+            .filter(|(project, mark)| {
+                let expired = seen
+                    .and_then(|seen| seen.get(*project))
+                    .is_some_and(|(pass, count)| *pass == mark.pass && *count >= 2);
+                !expired && stronger(&state.claimant(**project, shared), &own)
+            })
+            .map(|(_, mark)| (mark.login.clone(), mark.name.clone()))
+            .collect()
+    }
+
+    /// The pass that set `project`'s mark, when it waits.
+    #[cfg(test)]
+    fn waiting_pass(&self, project: ProjectId) -> Option<u64> {
+        self.lock().waiting.get(&project).map(|mark| mark.pass)
     }
 
     /// How many of the fleet's `max` run slots are free now.
@@ -499,6 +714,12 @@ impl Book {
     pub fn forget(&self, project: ProjectId) {
         let mut state = self.lock();
         state.held.remove(&project);
+        state.waiting.remove(&project);
+        state.granted.remove(&project);
+        state.seen.remove(&project);
+        for seen in state.seen.values_mut() {
+            seen.remove(&project);
+        }
         let epoch = state.epochs.entry(project).or_insert(0);
         *epoch = epoch.saturating_add(1);
     }
@@ -610,6 +831,7 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
     let mut report = PassReport::default();
     let project = world.project.id;
     if matches!(world.lease, LeaseState::NoToken) {
+        world.book.stop_waiting(ticket);
         let why = NotHolding::NoToken {
             login: world.project.login.clone(),
         };
@@ -630,6 +852,7 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
         // Only the passes that hold the lease count toward the idle reason.
         memo.failures = 0;
         memo.failed = None;
+        world.book.stop_waiting(ticket);
         not_holding(world, &mut report, pass);
         return report;
     };
@@ -694,6 +917,7 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
         Err(Ended::Lost) => {
             let mut report = one.report;
             report.lease_lost = true;
+            world.book.stop_waiting(ticket);
             not_holding(world, &mut report, pass);
             report
         }
@@ -909,6 +1133,16 @@ struct Pass<'a, 'w> {
     counted: BTreeSet<RunId>,
 }
 
+/// Why no machine can take a claim: `waiting behind <names>` when every machine was kept for a
+/// stronger waiting project, else the refusals as they are, the kept ones among them.
+fn no_machine_reason(refused: &placing::Refused) -> String {
+    if refused.all_kept {
+        format!("waiting behind {}", refused.kept_for.join(", "))
+    } else {
+        format!("no machine can take it now: {}", refused.reasons.join("; "))
+    }
+}
+
 /// Whose claim an issue in `triage` or `building` carries.
 enum Found {
     Ours(RunId),
@@ -957,12 +1191,13 @@ fn known_of(ledger: &Ledger, repo: &str) -> Result<Vec<Known>, StoreError> {
     Ok(known)
 }
 
-/// The context of one run's steps.
+/// The context of one run's steps, with the pass's snapshot and what the steps keep.
 fn context<'c>(
     world: &'c World<'_>,
     ledger: &'c Ledger,
     settings: &'c RunSettings,
     config: &'c ProjectConfig,
+    memo: &Memo,
 ) -> RunContext<'c> {
     RunContext {
         tracker: world.tracker,
@@ -974,12 +1209,14 @@ fn context<'c>(
         config,
         settings,
         clock: world.clock,
+        snapshot: memo.snapshot.clone(),
+        reads: memo.reads.clone(),
     }
 }
 
 impl<'a, 'w> Pass<'a, 'w> {
     fn ctx(&self, config: &'a ProjectConfig) -> RunContext<'a> {
-        context(self.world, self.ledger, self.settings, config)
+        context(self.world, self.ledger, self.settings, config, self.memo)
     }
 
     fn note(&mut self, run: &RunId, said: impl Into<String>) {
@@ -1071,13 +1308,21 @@ impl<'a, 'w> Pass<'a, 'w> {
 
         // The issues every listing below reads: one search a minute, or after a label write.
         self.refresh()?;
+        // What the run steps keep is for the unfinished runs only.
+        self.memo
+            .reads
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|run| known.iter().any(|k| k.info.id == *run));
 
         // 3 and 4. The claims on issues in `triage` and `building` that no run of the ledger
         // holds: Foundry's are carried on, another factory's are foreign.
         let mut carry = Vec::new();
+        let mut listed = BTreeSet::new();
         for state in [State::Triage, State::Building] {
             let listing = self.listing(state);
             for issue in listing.items {
+                listed.insert(issue.number);
                 self.titles.insert(issue.number, issue.title.clone());
                 let ours = known.iter().any(|k| {
                     k.info.id.issue() == issue.number && (k.info.confirmed || k.info.unreadable)
@@ -1092,6 +1337,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                 }
             }
         }
+        self.memo.claims.retain(|issue, _| listed.contains(issue));
         let carried = !carry.is_empty();
         for run in carry {
             let ctx = self.ctx(self.config);
@@ -1154,6 +1400,8 @@ impl<'a, 'w> Pass<'a, 'w> {
         // is set from the same read.
         let after = self.results_of()?;
         world.book.finish(ticket, Self::holding(&after));
+        // The pass ran to its end: the marks of the other projects are seen once more.
+        world.book.passed(ticket);
         Ok(())
     }
 
@@ -1176,7 +1424,7 @@ impl<'a, 'w> Pass<'a, 'w> {
             }
         };
         if due {
-            self.memo.snapshot = Some(world.tracker.snapshot(repo, now)?);
+            self.memo.snapshot = Some(Arc::new(world.tracker.snapshot(repo, now)?));
         }
         Ok(())
     }
@@ -1196,11 +1444,27 @@ impl<'a, 'w> Pass<'a, 'w> {
     /// Whose claim `issue` carries: a run of Foundry's, named by Foundry's newest claim
     /// comment or, with no claim comment at all, by the fleet's workspace names; another
     /// factory's, or Foundry's at a host; another login's comment is none; or nothing at all.
+    /// The comments are read again once the issue's `updatedAt` in the snapshot has moved since
+    /// they were last read, or [`RUN_READS_BACKSTOP`] after that read; until then the claim they
+    /// showed is used.
     fn found_claim(&mut self, issue: &IssueSummary) -> Result<Found, Ended> {
         let world = self.world;
         let repo = &world.project.repo;
-        let comments = world.tracker.issue_comments(repo, issue.number)?;
-        match newest_claim(&comments, &world.project.login) {
+        let now = world.clock.now();
+        let claim = match self.memo.kept_claim(issue.number, now) {
+            Some(claim) => claim,
+            None => {
+                let comments = world.tracker.issue_comments(repo, issue.number)?;
+                let claim = newest_claim(
+                    &comments,
+                    &world.project.login,
+                    world.project.bot.as_deref(),
+                );
+                self.memo.keep_claim(issue.number, &claim, now);
+                claim
+            }
+        };
+        match claim {
             // A claim at a host is left alone, as before a claim could name one: this build
             // makes no workspace on a host. #360 lifts this.
             Some(Claim::Foundry {
@@ -1251,7 +1515,7 @@ impl<'a, 'w> Pass<'a, 'w> {
         let run = &k.info.id;
         let state = k.info.state;
         let config = run_config(self.config, k.info.base.as_deref());
-        let ctx = context(self.world, self.ledger, self.settings, &config);
+        let ctx = context(self.world, self.ledger, self.settings, &config, self.memo);
         let gate_holds = k.info.pr_reported || k.seen.pass.is_some();
         // A session that may be at work on a machine cut off for 15 minutes is an interruption
         // with its pull request reported too (#367): the resume step has the run, and a gate in
@@ -1370,7 +1634,7 @@ impl<'a, 'w> Pass<'a, 'w> {
     fn feedback(&mut self, k: &Known, reserved: &mut Reserved) -> Result<String, RunError> {
         let run = &k.info.id;
         let config = run_config(self.config, k.info.base.as_deref());
-        let ctx = context(self.world, self.ledger, self.settings, &config);
+        let ctx = context(self.world, self.ledger, self.settings, &config, self.memo);
         if k.info.state == Some(State::PrOpen) {
             match stop::reconcile(&ctx, run)? {
                 ReconcileStep::Unchanged
@@ -1418,8 +1682,8 @@ impl<'a, 'w> Pass<'a, 'w> {
         Ok(format!("feedback: {step:?}"))
     }
 
-    /// Step 6: ready issues claimed, oldest first, while a slot is free and placement has a
-    /// machine.
+    /// Step 6: ready issues claimed, `priority:high` ones first and each group oldest first,
+    /// while a slot is free and placement has a machine.
     fn claims(&mut self, known: &[Known], reserved: &mut Reserved) -> Result<(), Ended> {
         let book = self.world.book;
         let ticket = self.ticket();
@@ -1437,11 +1701,26 @@ impl<'a, 'w> Pass<'a, 'w> {
         let mut issues = listing.items;
         issues.sort_by_key(|issue| issue.number);
         issues.dedup_by_key(|issue| issue.number);
+        // A `priority:high` issue comes before the project's other ready issues, and each group
+        // stays oldest first: the sort is stable, and after the dedup, so two entries of one
+        // issue are always next to each other. The label orders this project's issues only:
+        // which project gets a free machine is the `Book`'s.
+        issues.sort_by_key(|issue| !high_priority(issue));
         self.memo
             .blockers
             .retain(|n, _| issues.iter().any(|issue| issue.number == *n));
         let paused = start::claims_paused(self.settings);
-        let mut no_machine: Option<String> = None;
+        // Why a claim of this pass that took a new slot found no machine, and whether some
+        // machine was kept for a stronger waiting project. Each later issue waits with it, save
+        // one whose claim takes no new slot when a machine was kept: no machine is kept from
+        // that claim, and its own refusal is not kept here, as it would hide the kept machines
+        // from the later claims that take a new slot.
+        let mut no_machine: Option<(String, bool)> = None;
+        // Whether an unblocked ready issue was left for want of a slot or a machine, which makes
+        // the project a waiting one. A claim that placement gave a machine and that was then
+        // skipped, refused, abandoned or failed does not: keeping machines back for it would
+        // not help it.
+        let mut left = false;
         for issue in issues {
             let n = issue.number;
             self.titles.insert(n, issue.title.clone());
@@ -1455,6 +1734,11 @@ impl<'a, 'w> Pass<'a, 'w> {
                 };
                 pass.report.waiting.push(waiting.clone());
                 pass.results.ready.push(waiting);
+            };
+            // The issue waits for want of a slot or a machine: the one way to set `left`.
+            let mut leave = |pass: &mut Self, reason: String| {
+                left = true;
+                wait(pass, reason);
             };
             if of_issue.iter().any(|k| gating::gate_running(&k.events)) {
                 wait(self, GATE_RUNNING.into());
@@ -1482,10 +1766,6 @@ impl<'a, 'w> Pass<'a, 'w> {
                 wait(self, "labelled postponed, so it is not claimed".into());
                 continue;
             }
-            if let Some(reason) = &no_machine {
-                wait(self, reason.clone());
-                continue;
-            }
             // The issue's own triage runs that have no session end with this claim, and leave
             // their slot to it.
             let freed = of_issue
@@ -1496,9 +1776,30 @@ impl<'a, 'w> Pass<'a, 'w> {
                         && !k.info.session
                 })
                 .count();
-            // Read before the blockers, so an issue the limit holds back costs no read.
+            if let Some((reason, kept)) = &no_machine
+                && !(freed > 0 && *kept)
+            {
+                leave(self, reason.clone());
+                continue;
+            }
+            // Read before the blockers, so an issue the limit holds back costs no read. Such an
+            // issue counts as unblocked for the waiting mark, unless a verdict kept from an
+            // earlier read, which costs none, still says it is blocked.
             if freed == 0 && book.runs_free(max) == 0 {
-                wait(self, NO_SLOT.into());
+                let kept_blocked = self
+                    .memo
+                    .snapshot
+                    .as_ref()
+                    .and_then(|s| s.issue(n))
+                    .zip(self.memo.blockers.get(&n))
+                    .is_some_and(|(snapped, kept)| {
+                        kept.holds(&snapped.updated_at, world.clock.now(), BLOCKERS_EVERY)
+                    });
+                if kept_blocked {
+                    wait(self, NO_SLOT.into());
+                } else {
+                    leave(self, NO_SLOT.into());
+                }
                 continue;
             }
             // The snapshot holds every issue of its listing, and is not stale here.
@@ -1515,19 +1816,15 @@ impl<'a, 'w> Pass<'a, 'w> {
                 .memo
                 .blockers
                 .get(&n)
-                .filter(|kept| kept.holds(&snapped.updated_at, now))
-                .map(|kept| kept.blocked.clone());
+                .filter(|kept| kept.holds(&snapped.updated_at, now, BLOCKERS_EVERY))
+                .map(|kept| kept.found.clone());
             let blocked = match kept {
                 Some(blocked) => Some(blocked),
                 None => {
                     let blocked = read_blockers(world.tracker, &repo, n, &snapped.body)?;
                     match &blocked {
                         Some(text) => {
-                            let read = Blockers {
-                                blocked: text.clone(),
-                                updated_at: snapped.updated_at.clone(),
-                                read_at: now,
-                            };
+                            let read = KeptRead::new(text.clone(), &snapped.updated_at, now);
                             self.memo.blockers.insert(n, read);
                         }
                         None => {
@@ -1544,8 +1841,17 @@ impl<'a, 'w> Pass<'a, 'w> {
             // The slot is taken now, under the book's lock: another project's pass may have
             // taken the last one since it was read.
             let taken = freed == 0;
+            // Asked before the slot is taken, so the pass's own count does not yet include the
+            // run it is about to claim, and again before each claim of the pass.
+            // A claim that takes no new slot reuses that of its own cut-short triage run, so it
+            // takes nothing a waiting project could use and is not held back.
+            let stronger = if taken {
+                book.stronger_waiting(ticket, world.shared)
+            } else {
+                Vec::new()
+            };
             if taken && !book.take_run(ticket, max) {
-                wait(self, NO_SLOT.into());
+                leave(self, NO_SLOT.into());
                 continue;
             }
             let give_back = |book: &Book| {
@@ -1554,18 +1860,28 @@ impl<'a, 'w> Pass<'a, 'w> {
                 }
             };
             let before = reserved.clone();
-            let target = match placing::place_run(
+            let kept: Vec<placing::Kept> = stronger
+                .iter()
+                .map(|(login, name)| placing::Kept {
+                    login: login.clone(),
+                    name: name.clone(),
+                })
+                .collect();
+            let target = match placing::place_claim(
                 world.view,
                 world.shared,
                 &world.project.login,
                 reserved,
+                &kept,
             ) {
                 Ok(target) => target,
-                Err(reasons) => {
+                Err(refused) => {
                     give_back(book);
-                    let reason = format!("no machine can take it now: {}", reasons.join("; "));
-                    no_machine = Some(reason.clone());
-                    wait(self, reason);
+                    let reason = no_machine_reason(&refused);
+                    if taken {
+                        no_machine = Some((reason.clone(), !refused.kept_for.is_empty()));
+                    }
+                    leave(self, reason);
                     continue;
                 }
             };
@@ -1586,6 +1902,7 @@ impl<'a, 'w> Pass<'a, 'w> {
             };
             match outcome {
                 ClaimOutcome::Claimed { run } => {
+                    book.grant(ticket);
                     self.report.claimed.push(run.clone());
                     // Its machine is reserved now, whatever the ledger shows of it later.
                     self.counted.insert(run.clone());
@@ -1618,6 +1935,19 @@ impl<'a, 'w> Pass<'a, 'w> {
                     give_back(book);
                 }
             }
+        }
+        // A project is waiting when its claim step ends with an unblocked ready issue left for
+        // want of a slot or a machine, and its claims are not paused.
+        if paused.is_some() || !left {
+            book.stop_waiting(ticket);
+        } else {
+            let name = world
+                .shared
+                .projects
+                .iter()
+                .find(|p| p.id == world.project.id)
+                .map_or(repo.as_str(), |p| p.name.as_str());
+            book.wait(ticket, self.results.pass, &world.project.login, name);
         }
         Ok(())
     }
@@ -2002,6 +2332,14 @@ fn machine_id(text: &str) -> Option<MachineId> {
     uuid::Uuid::parse_str(text).ok().map(MachineId)
 }
 
+/// Whether a ready issue carries [`PRIORITY_HIGH`], in any case, as the whole name.
+fn high_priority(issue: &IssueSummary) -> bool {
+    issue
+        .labels
+        .iter()
+        .any(|l| l.eq_ignore_ascii_case(PRIORITY_HIGH))
+}
+
 /// What `repo`'s issue `issue`, whose body is `body`, waits for: its open linked blockers, else
 /// the open issues its `## Depends on` text names; `None` when nothing open blocks it.
 fn read_blockers(
@@ -2089,6 +2427,9 @@ pub(crate) mod testing {
         pub(crate) pulls: BTreeMap<u64, String>,
         /// The label writes that succeeded, by the repo they named.
         pub(crate) label_writes: BTreeMap<String, u64>,
+        /// Whether the snapshot's search answers newest first, as GitHub's need not answer by
+        /// number: a claim order the pass owes then cannot come from the fake's.
+        pub(crate) search_newest_first: bool,
     }
 
     /// GitHub as one login sees one repo, every issue kept, every call recorded.
@@ -2308,12 +2649,18 @@ pub(crate) mod testing {
                         .flat_map(|list| list.split(','))
                         .collect();
                     let from: usize = flag("after=").and_then(|n| n.parse().ok()).unwrap_or(0);
-                    let matching: Vec<Value> = state
+                    let mut found: Vec<(&u64, &HubIssue)> = state
                         .issues
                         .iter()
                         .filter(|(_, issue)| {
                             !issue.closed && issue.labels.iter().any(|l| labels.contains(&l.as_str()))
                         })
+                        .collect();
+                    if state.search_newest_first {
+                        found.reverse();
+                    }
+                    let matching: Vec<Value> = found
+                        .into_iter()
                         .map(|(n, issue)| {
                             json!({
                                 "number": n,
@@ -2493,7 +2840,8 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use foundry_proto::factory::{
-        FactorySettings, FactoryStatus, MachineHeld, NotHolding, ProjectFactory, RunId, SessionTurn,
+        FactorySettings, FactoryStatus, MachineHeld, NotHolding, Priority, ProjectFactory, RunId,
+        SessionTurn,
     };
     use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
     use foundry_proto::record::{MachineSample, Record, Session, Workspace};
@@ -2653,7 +3001,7 @@ mod tests {
         clock: Arc<FakeClock>,
         project: RunProject,
         shared: SharedSettings,
-        book: Book,
+        book: Arc<Book>,
         memo: Memo,
     }
 
@@ -2734,6 +3082,7 @@ mod tests {
                     on: true,
                     login: LOGIN.into(),
                     paused: false,
+                    ..Default::default()
                 },
             );
             Self {
@@ -2756,9 +3105,10 @@ mod tests {
                     id: project_id(),
                     repo: REPO.into(),
                     login: LOGIN.into(),
+                    bot: None,
                 },
                 shared,
-                book: Book::default(),
+                book: Arc::new(Book::default()),
                 memo: Memo::default(),
             }
         }
@@ -3489,6 +3839,51 @@ mod tests {
             );
         }
 
+        /// The project's GitHub App bot posts claim comments as the factory's login did: the
+        /// pass finds a claim of ours in one, and a claim of another factory's in another.
+        /// With no App held for the owner they are another login's comments, no claim at all.
+        #[test]
+        fn a_claim_comment_the_projects_app_bot_posted_is_found_as_the_logins_own() {
+            const BOT: &str = "original-solutions-foundry[bot]";
+            let run = RunId::new(REPO, 5, 1).unwrap();
+            let claim = |rig: &Rig| {
+                rig.hub.issue(5, &["factory:triage"]);
+                rig.hub.issue(4, &["factory:building"]);
+                for number in [4, 5] {
+                    rig.hub
+                        .edit(number, |issue| issue.assignees = vec![LOGIN.into()]);
+                }
+                rig.hub.comment_as(
+                    5,
+                    BOT,
+                    &crate::factory::github::claim_comment(
+                        &run,
+                        &Target::Machine(builder_machine()),
+                    ),
+                );
+                rig.hub.comment_as(
+                    4,
+                    BOT,
+                    "Claimed by machine vps.\n\n<!-- softfac:claim vps -->",
+                );
+            };
+            let mut rig = Rig::new();
+            rig.project.bot = Some(BOT.into());
+            claim(&rig);
+            let report = rig.pass();
+            assert_eq!(
+                report.foreign.iter().map(|f| f.issue).collect::<Vec<_>>(),
+                vec![4]
+            );
+            assert!(!rig.ledger.read(&run).unwrap().is_empty());
+
+            let mut rig = Rig::new();
+            claim(&rig);
+            let report = rig.pass();
+            assert!(report.foreign.is_empty(), "{:?}", report.foreign);
+            assert!(rig.ledger.read(&run).unwrap().is_empty());
+        }
+
         #[test]
         fn a_claim_marker_in_another_logins_comment_is_no_claim_of_ours() {
             let mut rig = Rig::new();
@@ -3509,6 +3904,7 @@ mod tests {
 
     mod blockers_kept_between_passes {
         use super::*;
+        use crate::factory::runs::testing::any_issue_views;
 
         const DEPENDS_ON_2: &str = "Do it.\n\n## Depends on\n\n#2\n";
 
@@ -3524,14 +3920,6 @@ mod tests {
                             || *a == format!("repos/{REPO}/issues/2")
                     })
                 })
-                .count()
-        }
-
-        fn issue_views(rig: &Rig) -> usize {
-            rig.hub
-                .calls()
-                .iter()
-                .filter(|args| args.len() > 1 && args[0] == "issue" && args[1] == "view")
                 .count()
         }
 
@@ -3552,7 +3940,12 @@ mod tests {
                 waiting_reason(&report, 5).is_some_and(|r| r.contains("Depends on")),
                 "{report:?}"
             );
-            assert_eq!(issue_views(&rig), 0, "{:?}", rig.hub.calls());
+            assert_eq!(
+                any_issue_views(&rig.hub.calls()),
+                0,
+                "{:?}",
+                rig.hub.calls()
+            );
             assert!(rig.claimed_issues().is_empty());
         }
 
@@ -3586,7 +3979,7 @@ mod tests {
             let report = rig.pass();
             assert_eq!(blocker_reads(&rig), 3 * first);
             assert!(waiting_reason(&report, 5).is_some_and(|r| r.contains("Depends on")));
-            assert_eq!(issue_views(&rig), 0);
+            assert_eq!(any_issue_views(&rig.hub.calls()), 0);
         }
 
         /// Issue 5 waits on #2, then #2 closes and `move_on` lets the kept verdict lapse: the next
@@ -3715,6 +4108,95 @@ mod tests {
             rig.hub.ready(6);
             rig.pass();
             assert_eq!(rig.claimed_issues(), vec![6]);
+        }
+    }
+
+    mod issues_labelled_priority_high {
+        use super::*;
+
+        /// Ready issues #5, #7 labelled `label` and #9, with one run slot, the search answering
+        /// them newest first.
+        fn rig_with_seven_labelled(label: &str) -> Rig {
+            let mut rig = Rig::new();
+            rig.hub.lock().search_newest_first = true;
+            rig.fleet_settings(|f| f.max_runs = 1);
+            rig.hub.ready(5);
+            rig.hub.issue(7, &["factory:ready", label]);
+            rig.hub.ready(9);
+            rig
+        }
+
+        #[test]
+        fn a_high_issue_is_claimed_before_the_older_ready_issues_of_its_project() {
+            let mut rig = rig_with_seven_labelled(PRIORITY_HIGH);
+            rig.pass();
+            assert_eq!(rig.claimed_issues(), vec![7]);
+        }
+
+        #[test]
+        fn a_blocked_high_issue_waits_with_its_reason_and_the_oldest_other_is_claimed() {
+            let mut rig = rig_with_seven_labelled(PRIORITY_HIGH);
+            rig.hub.issue(2, &[]);
+            rig.hub.edit(7, |issue| issue.linked = vec![2]);
+            let report = rig.pass();
+            assert_eq!(rig.claimed_issues(), vec![5]);
+            assert!(
+                waiting_reason(&report, 7).is_some_and(|r| r.contains("#2")),
+                "{report:?}"
+            );
+        }
+
+        #[test]
+        fn a_postponed_high_issue_waits_as_postponed_and_the_oldest_other_is_claimed() {
+            let mut rig = rig_with_seven_labelled(PRIORITY_HIGH);
+            rig.hub.edit(7, |issue| issue.labels.push(POSTPONED.into()));
+            let report = rig.pass();
+            assert_eq!(rig.claimed_issues(), vec![5]);
+            assert!(waiting_reason(&report, 7).is_some_and(|r| r.contains("postponed")));
+        }
+
+        #[test]
+        fn a_high_issue_whose_older_run_is_gating_waits_for_it_and_the_oldest_other_is_claimed() {
+            let mut rig = rig_with_seven_labelled(PRIORITY_HIGH);
+            // The gating run holds a slot of its own: one more is left for the claim.
+            rig.fleet_settings(|f| f.max_runs = 2);
+            let run = rig.run_in(7, 1, State::Building);
+            rig.ledger
+                .write(
+                    &run,
+                    &Event::StepChanged {
+                        step: format!("gate-requested 1 1 {SHA} {SHA} {}", builder_machine()),
+                    },
+                    &Cause::new(CauseStep::Gate, "test"),
+                )
+                .unwrap();
+            let report = rig.pass();
+            assert_eq!(rig.claimed_issues(), vec![5]);
+            assert_eq!(waiting_reason(&report, 7).as_deref(), Some(GATE_RUNNING));
+        }
+
+        #[test]
+        fn the_label_matches_in_any_case() {
+            let mut rig = rig_with_seven_labelled("Priority:High");
+            rig.pass();
+            assert_eq!(rig.claimed_issues(), vec![7]);
+        }
+
+        #[test]
+        fn the_label_matches_only_as_the_whole_name() {
+            let mut rig = rig_with_seven_labelled("priority:higher");
+            rig.pass();
+            assert_eq!(rig.claimed_issues(), vec![5]);
+        }
+
+        #[test]
+        fn the_status_lists_the_ready_queue_in_claim_order() {
+            let mut rig = rig_with_seven_labelled(PRIORITY_HIGH);
+            rig.hub.issue(3, &["factory:ready", PRIORITY_HIGH]);
+            rig.fleet_settings(|f| f.max_runs = 0);
+            rig.pass();
+            let queue: Vec<u64> = rig.status().ready.iter().map(|w| w.issue).collect();
+            assert_eq!(queue, vec![3, 7, 5, 9]);
         }
     }
 
@@ -4936,9 +5418,9 @@ mod tests {
             }
         }
 
-        /// Issue `issue` has its run in `pr-open` with pull request 12, as the gate leaves it,
-        /// and an instructor's review is on the pull request.
-        fn reviewed_pr_open(rig: &mut Rig, issue: u64) -> RunId {
+        /// Issue `issue` has its run in `pr-open` with pull request 12, as the gate leaves it.
+        /// This module's [`Reviewed`] tracker puts an instructor's review on the pull request.
+        pub(super) fn reviewed_pr_open(rig: &mut Rig, issue: u64) -> RunId {
             let run = RunId::new(REPO, issue, 1).unwrap();
             let write = |event: Event| {
                 rig.ledger
@@ -5195,6 +5677,332 @@ mod tests {
             assert!(!idle.is_empty());
             assert!(!idle.contains("s3cr3t"), "{idle}");
         }
+
+        // ----- the score -----
+
+        /// A claim that is made: its slot taken and its grant stamped.
+        fn claim_slot(book: &Book, ticket: Ticket, max: u32) -> bool {
+            let taken = book.take_run(ticket, max);
+            if taken {
+                book.grant(ticket);
+            }
+            taken
+        }
+
+        fn pid(n: u128) -> ProjectId {
+            ProjectId(uuid::Uuid::from_u128(n))
+        }
+
+        fn claimant(n: u128, priority: Priority, runs: u32, granted: Option<u64>) -> Claimant {
+            Claimant {
+                project: pid(n),
+                priority,
+                runs,
+                granted,
+            }
+        }
+
+        #[test]
+        fn a_project_below_its_share_has_the_stronger_claim() {
+            // (runs + 1) * the other's weight against the other's (runs + 1) * its own.
+            let high = claimant(2, Priority::High, 1, Some(1));
+            let normal = claimant(1, Priority::Normal, 1, Some(2));
+            assert!(stronger(&high, &normal), "2/4 against 2/2");
+            assert!(!stronger(&normal, &high));
+            let low = claimant(3, Priority::Low, 0, None);
+            assert!(
+                stronger(&low, &normal),
+                "1/1 against 2/2 ties, fewer runs wins"
+            );
+            assert!(!stronger(&normal, &low));
+        }
+
+        #[test]
+        fn a_tie_goes_to_fewer_runs_then_the_least_recently_granted_then_the_lower_id() {
+            // High with 1 run and Normal with none are level at 1/2.
+            let high = claimant(1, Priority::High, 1, Some(5));
+            let normal = claimant(2, Priority::Normal, 0, Some(9));
+            assert!(stronger(&normal, &high));
+            assert!(!stronger(&high, &normal));
+
+            let never = claimant(2, Priority::Normal, 1, None);
+            let early = claimant(1, Priority::Normal, 1, Some(3));
+            let late = claimant(0, Priority::Normal, 1, Some(4));
+            assert!(stronger(&never, &early), "never granted is the oldest");
+            assert!(stronger(&never, &late));
+            assert!(stronger(&early, &late), "the smaller grant is the older");
+            assert!(!stronger(&late, &early));
+
+            let low_id = claimant(1, Priority::Normal, 1, Some(3));
+            let high_id = claimant(2, Priority::Normal, 1, Some(3));
+            assert!(stronger(&low_id, &high_id));
+            assert!(!stronger(&high_id, &low_id));
+            assert!(!stronger(&low_id, &low_id), "never stronger than itself");
+        }
+
+        #[test]
+        fn the_score_does_not_overflow_at_the_most_runs() {
+            let most = claimant(1, Priority::Low, u32::MAX, None);
+            let none = claimant(2, Priority::High, 0, None);
+            assert!(stronger(&none, &most));
+            assert!(!stronger(&most, &none));
+        }
+
+        fn shared_with(list: &[(u128, Priority)]) -> SharedSettings {
+            let mut shared = SharedSettings::default();
+            for (n, priority) in list {
+                shared.project_factory.insert(
+                    pid(*n),
+                    ProjectFactory {
+                        on: true,
+                        login: format!("login-{n}"),
+                        priority: *priority,
+                        ..Default::default()
+                    },
+                );
+            }
+            shared
+        }
+
+        /// The runs each of `list` holds once `slots` slots were given out one at a time, each
+        /// to the strongest of the projects, which always have work.
+        fn shares(slots: u32, list: &[(u128, Priority)]) -> Vec<u32> {
+            let shared = shared_with(list);
+            let book = Book::default();
+            let tickets: Vec<Ticket> = list.iter().map(|(n, _)| book.ticket(pid(*n))).collect();
+            for ticket in &tickets {
+                book.begin(*ticket, held(0)).unwrap();
+            }
+            for _ in 0..slots {
+                let at = strongest(&book, &shared, list);
+                assert!(claim_slot(&book, tickets[at], slots));
+            }
+            let state = book.lock();
+            list.iter()
+                .map(|(n, _)| state.held.get(&pid(*n)).map_or(0, |h| h.runs))
+                .collect()
+        }
+
+        /// The index in `list` of the project with the strongest claim now.
+        fn strongest(book: &Book, shared: &SharedSettings, list: &[(u128, Priority)]) -> usize {
+            let state = book.lock();
+            let all: Vec<Claimant> = list
+                .iter()
+                .map(|(n, _)| state.claimant(pid(*n), shared))
+                .collect();
+            let mut best = 0;
+            for at in 1..all.len() {
+                if stronger(&all[at], &all[best]) {
+                    best = at;
+                }
+            }
+            best
+        }
+
+        #[test]
+        fn high_normal_and_low_share_slots_four_to_two_to_one() {
+            use Priority::{High, Low, Normal};
+            let list = [(1, High), (2, Normal), (3, Low)];
+            assert_eq!(shares(3, &list), vec![2, 1, 0]);
+            assert_eq!(shares(5, &list), vec![3, 1, 1]);
+            assert_eq!(shares(6, &list), vec![3, 2, 1]);
+            assert_eq!(shares(10, &list), vec![6, 3, 1]);
+        }
+
+        #[test]
+        fn a_low_project_with_the_lowest_id_does_not_take_the_first_slot_from_high() {
+            use Priority::{High, Low, Normal};
+            assert_eq!(
+                shares(1, &[(1, Low), (2, High), (3, Normal)]),
+                vec![0, 1, 0]
+            );
+        }
+
+        #[test]
+        fn high_two_normals_and_low_share_slots() {
+            use Priority::{High, Low, Normal};
+            let list = [(1, High), (2, Normal), (3, Normal), (4, Low)];
+            assert_eq!(shares(6, &list), vec![3, 1, 1, 1]);
+            assert_eq!(shares(10, &list), vec![5, 2, 2, 1]);
+            let list = [(4, Low), (3, Normal), (2, Normal), (1, High)];
+            assert_eq!(shares(6, &list), vec![1, 1, 1, 3]);
+            assert_eq!(shares(10, &list), vec![1, 2, 2, 5]);
+        }
+
+        #[test]
+        fn four_normals_on_six_slots_give_two_of_them_two_runs_and_two_of_them_one() {
+            use Priority::Normal;
+            let mut runs = shares(6, &[(1, Normal), (2, Normal), (3, Normal), (4, Normal)]);
+            runs.sort_unstable();
+            assert_eq!(runs, vec![1, 1, 2, 2]);
+        }
+
+        #[test]
+        fn the_extra_slot_of_two_normals_alternates_between_them() {
+            use Priority::Normal;
+            let list = [(1, Normal), (2, Normal)];
+            let shared = shared_with(&list);
+            let book = Book::default();
+            let tickets = [book.ticket(pid(1)), book.ticket(pid(2))];
+            for ticket in tickets {
+                book.begin(ticket, held(0)).unwrap();
+            }
+            let runs = |n: u128| book.lock().held[&pid(n)].runs;
+            for _ in 0..3 {
+                let at = strongest(&book, &shared, &list);
+                assert!(claim_slot(&book, tickets[at], 3));
+            }
+            assert_eq!((runs(1), runs(2)), (2, 1));
+            let mut extra = vec![];
+            for _ in 0..6 {
+                // The project with two runs finishes one, and the slot is claimed again.
+                let two = if runs(1) == 2 { 0 } else { 1 };
+                book.give_run(tickets[two]);
+                let at = strongest(&book, &shared, &list);
+                assert!(claim_slot(&book, tickets[at], 3));
+                extra.push(at);
+                assert_eq!(runs(1) + runs(2), 3);
+            }
+            assert_eq!(extra, vec![1, 0, 1, 0, 1, 0], "{extra:?}");
+        }
+
+        #[test]
+        fn a_grant_stamps_the_project_and_taking_a_slot_does_not() {
+            let book = Book::default();
+            let a = book.ticket(pid(1));
+            book.begin(a, held(0)).unwrap();
+            assert!(book.take_run(a, 5));
+            assert_eq!(book.lock().granted.get(&pid(1)), None);
+            book.grant(a);
+            assert_eq!(book.lock().granted.get(&pid(1)), Some(&1));
+            book.grant(a);
+            assert_eq!(book.lock().granted.get(&pid(1)), Some(&2));
+            // A stale ticket stamps nothing.
+            book.forget(pid(1));
+            book.grant(a);
+            assert_eq!(book.lock().granted.get(&pid(1)), None);
+        }
+
+        // ----- waiting -----
+
+        /// X (id 1) with the runs it holds, Y (id 2) waiting from pass 7, both Normal.
+        fn x_and_a_waiting_y(x_runs: u32) -> (Book, Ticket, Ticket, SharedSettings) {
+            let book = Book::default();
+            let x = book.ticket(pid(1));
+            let y = book.ticket(pid(2));
+            book.begin(x, held(x_runs)).unwrap();
+            book.begin(y, held(0)).unwrap();
+            book.wait(y, 7, "rawphp", "why");
+            let shared = shared_with(&[(1, Priority::Normal), (2, Priority::Normal)]);
+            (book, x, y, shared)
+        }
+
+        fn names(book: &Book, ticket: Ticket, shared: &SharedSettings) -> Vec<(String, String)> {
+            book.stronger_waiting(ticket, shared)
+        }
+
+        #[test]
+        fn a_waiting_project_is_named_to_a_rival_it_is_stronger_than() {
+            let (book, x, y, shared) = x_and_a_waiting_y(2);
+            assert_eq!(
+                names(&book, x, &shared),
+                vec![("rawphp".to_owned(), "why".to_owned())]
+            );
+            assert!(names(&book, y, &shared).is_empty(), "never itself");
+            assert_eq!(book.waiting_pass(pid(2)), Some(7));
+        }
+
+        #[test]
+        fn a_waiting_project_that_is_not_stronger_is_not_named() {
+            // X holds nothing and Y nothing: a tie goes to the lower id, X.
+            let (book, x, _, shared) = x_and_a_waiting_y(0);
+            assert!(names(&book, x, &shared).is_empty());
+        }
+
+        #[test]
+        fn a_priority_decides_who_is_named() {
+            // Both hold nothing: a tie goes to X, the lower id, unless Y is High.
+            let (book, x, _, mut shared) = x_and_a_waiting_y(0);
+            shared.project_factory.get_mut(&pid(2)).unwrap().priority = Priority::Low;
+            assert_eq!(names(&book, x, &shared).len(), 0);
+            shared.project_factory.get_mut(&pid(2)).unwrap().priority = Priority::High;
+            assert_eq!(names(&book, x, &shared).len(), 1);
+        }
+
+        #[test]
+        fn a_project_stops_waiting_when_it_says_so_is_forgotten_or_has_a_stale_ticket() {
+            let (book, x, y, shared) = x_and_a_waiting_y(2);
+            book.stop_waiting(y);
+            assert_eq!(book.waiting_pass(pid(2)), None);
+            assert!(names(&book, x, &shared).is_empty());
+
+            book.wait(y, 8, "rawphp", "why");
+            assert_eq!(book.waiting_pass(pid(2)), Some(8));
+            book.forget(pid(2));
+            assert_eq!(book.waiting_pass(pid(2)), None);
+            // The ticket is stale now: it neither sets nor clears a mark.
+            book.wait(y, 9, "rawphp", "why");
+            assert_eq!(book.waiting_pass(pid(2)), None);
+            let fresh = book.ticket(pid(2));
+            book.wait(fresh, 10, "rawphp", "why");
+            book.stop_waiting(y);
+            assert_eq!(
+                book.waiting_pass(pid(2)),
+                Some(10),
+                "a stale stop does nothing"
+            );
+            // A stale ticket asks of nobody.
+            assert!(names(&book, y, &shared).is_empty());
+        }
+
+        #[test]
+        fn forgetting_a_project_drops_its_grant_and_what_others_saw_of_it() {
+            let (book, x, y, _) = x_and_a_waiting_y(2);
+            assert!(claim_slot(&book, y, 9));
+            book.passed(x);
+            assert!(book.lock().granted.contains_key(&pid(2)));
+            book.forget(pid(2));
+            let state = book.lock();
+            assert!(!state.granted.contains_key(&pid(2)));
+            assert!(state.seen.values().all(|seen| !seen.contains_key(&pid(2))));
+            drop(state);
+            book.forget(pid(1));
+            assert!(book.lock().seen.is_empty());
+        }
+
+        #[test]
+        fn a_mark_that_stays_the_same_across_two_passes_of_a_rival_stops_counting() {
+            let (book, x, y, shared) = x_and_a_waiting_y(2);
+            assert_eq!(names(&book, x, &shared).len(), 1);
+            book.passed(x);
+            assert_eq!(names(&book, x, &shared).len(), 1, "one pass is not enough");
+            book.passed(x);
+            assert!(
+                names(&book, x, &shared).is_empty(),
+                "two passes of one mark"
+            );
+            // Y's next pass sets a new mark, which counts again.
+            book.wait(y, 8, "rawphp", "why");
+            assert_eq!(names(&book, x, &shared).len(), 1);
+            book.passed(x);
+            assert_eq!(names(&book, x, &shared).len(), 1);
+            book.passed(x);
+            assert!(names(&book, x, &shared).is_empty());
+        }
+
+        #[test]
+        fn an_expired_mark_is_ignored_by_the_rival_that_saw_it_and_not_by_another() {
+            let (book, x, _, mut shared) = x_and_a_waiting_y(2);
+            let z = book.ticket(pid(3));
+            book.begin(z, held(2)).unwrap();
+            shared
+                .project_factory
+                .insert(pid(3), shared.project_factory[&pid(1)].clone());
+            book.passed(x);
+            book.passed(x);
+            assert!(names(&book, x, &shared).is_empty());
+            assert_eq!(names(&book, z, &shared).len(), 1);
+        }
     }
     mod the_book_and_the_lease {
         use super::*;
@@ -5266,6 +6074,771 @@ mod tests {
                 None,
                 "one failed pass since the not-holding one"
             );
+        }
+    }
+
+    mod sharing_the_fleet {
+        use super::*;
+
+        const RIVAL: &str = "rawphp";
+
+        fn held(runs: u32) -> Held {
+            Held {
+                runs,
+                gates: 0,
+                placed: vec![],
+            }
+        }
+
+        fn on(login: &str, priority: Priority) -> ProjectFactory {
+            ProjectFactory {
+                on: true,
+                login: login.into(),
+                priority,
+                ..Default::default()
+            }
+        }
+
+        /// The builder holds `logins`, and is the only machine.
+        fn builder_holding(rig: &mut Rig, logins: &[&str]) {
+            rig.view = StoreView::builder()
+                .online(me())
+                .online(builder_machine())
+                .sample(sample(builder_machine(), 0))
+                .held(
+                    builder_machine(),
+                    MachineHeld {
+                        logins: logins.iter().map(|l| (*l).to_owned()).collect(),
+                        skill: true,
+                        ..Default::default()
+                    },
+                )
+                .build();
+        }
+
+        /// `project` holds `runs` in the book and waits since its pass `pass`, as `name`.
+        fn waits(rig: &mut Rig, project: ProjectId, priority: Priority, runs: u32, name: &str) {
+            rig.shared
+                .project_factory
+                .insert(project, on(RIVAL, priority));
+            rig.book.seed(project, held(runs));
+            let ticket = rig.book.ticket(project);
+            rig.book.wait(ticket, 7, RIVAL, name);
+        }
+
+        /// A second project's rig on the same book, claiming as `LOGIN`.
+        fn rival_rig(x: &Rig) -> Rig {
+            let mut y = Rig::new();
+            y.project.id = other_project();
+            y.shared
+                .project_factory
+                .insert(other_project(), on(LOGIN, Priority::Normal));
+            y.book = x.book.clone();
+            y
+        }
+
+        /// `project`'s name in `rig`'s settings.
+        fn named(rig: &mut Rig, project: ProjectId, name: &str) {
+            rig.shared.projects.push(foundry_proto::settings::Project {
+                id: project,
+                name: name.into(),
+                repo: REPO.into(),
+            });
+        }
+
+        /// The pass number of the status `rig`'s pass of `project` wrote last.
+        fn status_pass(rig: &Rig, project: ProjectId) -> u64 {
+            rig.store
+                .lock()
+                .unwrap()
+                .statuses(project)
+                .unwrap()
+                .into_iter()
+                .find(|(writer, _)| *writer == me())
+                .map(|(_, status)| status.pass)
+                .expect("a status")
+        }
+
+        fn granted(rig: &Rig, project: ProjectId) -> Option<u64> {
+            rig.book.lock().granted.get(&project).copied()
+        }
+
+        #[test]
+        fn a_run_that_finishes_frees_a_slot_the_waiting_project_claims_and_the_finisher_does_not() {
+            let mut x = Rig::new();
+            let mut runs = Vec::new();
+            for n in [3, 4, 5] {
+                runs.push(x.run_in(n, 1, State::Building));
+                x.hub.issue(n, &["factory:building"]);
+            }
+            x.hub.ready(9);
+            x.shared
+                .project_factory
+                .insert(other_project(), on(LOGIN, Priority::Normal));
+            let mut y = rival_rig(&x);
+            named(&mut y, other_project(), "Y");
+            y.hub.ready(5);
+            // The fleet is full: X waits for a slot, and so does Y.
+            x.pass();
+            let report = y.pass();
+            assert!(y.claimed_issues().is_empty(), "{report:?}");
+            assert!(y.book.waiting_pass(other_project()).is_some());
+
+            // A run of X finishes, which frees a slot.
+            x.ledger
+                .write(
+                    &runs[2],
+                    &Event::Finished {
+                        outcome: crate::factory::ledger::events::Outcome::PrOpen,
+                        total_ms: 0,
+                        gate_attempts: 0,
+                        review_cycles: None,
+                        pr_url: None,
+                        pr_end: None,
+                    },
+                    &Cause::new(CauseStep::Start, "test"),
+                )
+                .unwrap();
+            let report = x.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            assert!(x.claimed_issues().is_empty(), "{:?}", x.claimed_issues());
+            assert_eq!(
+                waiting_reason(&report, 9).as_deref(),
+                Some("waiting behind Y")
+            );
+            assert_eq!(x.book.runs_free(3), 1, "the slot is still free for Y");
+
+            let report = y.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            assert_eq!(y.claimed_issues(), vec![5]);
+            assert_eq!(x.book.runs_free(3), 0);
+        }
+
+        #[test]
+        fn a_claim_that_placement_refuses_stamps_no_grant_and_one_that_is_made_does() {
+            let mut x = Rig::new();
+            x.hub.ready(5);
+            x.view = StoreView::builder().online(me()).build();
+            x.pass();
+            assert!(x.claimed_issues().is_empty());
+            assert_eq!(
+                granted(&x, project_id()),
+                None,
+                "a refused claim is no grant"
+            );
+            builder_holding(&mut x, &[LOGIN]);
+            x.pass();
+            assert_eq!(x.claimed_issues(), vec![5]);
+            assert_eq!(granted(&x, project_id()), Some(1));
+        }
+
+        #[test]
+        fn a_claim_that_reuses_its_own_triage_slot_is_not_held_back_for_a_waiting_project() {
+            let mut x = Rig::new();
+            x.fleet_settings(|f| f.max_runs = 1);
+            x.hub.ready(5);
+            x.run_in(5, 1, State::Triage);
+            waits(&mut x, other_project(), Priority::High, 0, "Y");
+            builder_holding(&mut x, &[LOGIN, RIVAL]);
+            let report = x.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            let reason = waiting_reason(&report, 5).unwrap_or_default();
+            assert!(
+                !reason.contains("waiting behind") && !reason.contains("kept for"),
+                "{report:?}"
+            );
+        }
+
+        #[test]
+        fn a_machine_kept_for_an_earlier_issue_does_not_hold_back_a_claim_that_reuses_its_own_slot()
+        {
+            // Issue 4 takes a new slot and finds the one machine kept for Y. Issue 5 reuses the
+            // slot of its own cut-short triage run, so nothing is kept from it.
+            let mut x = Rig::new();
+            x.hub.ready(4);
+            x.hub.ready(5);
+            x.run_in(5, 1, State::Triage);
+            waits(&mut x, other_project(), Priority::High, 0, "Y");
+            builder_holding(&mut x, &[LOGIN, RIVAL]);
+            let report = x.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            assert_eq!(
+                waiting_reason(&report, 4).as_deref(),
+                Some("waiting behind Y")
+            );
+            assert_eq!(x.claimed_issues(), vec![5], "{report:?}");
+        }
+
+        #[test]
+        fn a_refusal_of_a_claim_that_reuses_its_own_slot_does_not_replace_the_reason_kept_for_later_issues()
+         {
+            // The one machine is kept for Y and full. Issue 4 waits behind Y; issue 5, which
+            // nothing is kept from, is refused for the limit; issue 6 still waits behind Y.
+            let mut x = Rig::new();
+            for n in [4, 5, 6] {
+                x.hub.ready(n);
+            }
+            x.run_in(5, 1, State::Triage);
+            waits(&mut x, other_project(), Priority::High, 0, "Y");
+            x.view = StoreView::builder()
+                .online(me())
+                .online(builder_machine())
+                .sample(sample(builder_machine(), 8))
+                .held(
+                    builder_machine(),
+                    MachineHeld {
+                        logins: vec![LOGIN.into(), RIVAL.into()],
+                        skill: true,
+                        ..Default::default()
+                    },
+                )
+                .build();
+            let report = x.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            assert!(x.claimed_issues().is_empty(), "{report:?}");
+            assert!(
+                waiting_reason(&report, 5).is_some_and(|r| r.contains("no machine")),
+                "{report:?}"
+            );
+            for n in [4, 6] {
+                assert_eq!(
+                    waiting_reason(&report, n).as_deref(),
+                    Some("waiting behind Y"),
+                    "{report:?}"
+                );
+            }
+        }
+
+        #[test]
+        fn a_refusal_of_a_claim_that_reuses_its_own_slot_that_comes_first_is_not_kept_for_later_issues()
+         {
+            // Issue 4 reuses its own slot and is refused for the limit; issue 5 takes a new
+            // slot and finds the machine kept for Y.
+            let mut x = Rig::new();
+            for n in [4, 5] {
+                x.hub.ready(n);
+            }
+            x.run_in(4, 1, State::Triage);
+            waits(&mut x, other_project(), Priority::High, 0, "Y");
+            x.view = StoreView::builder()
+                .online(me())
+                .online(builder_machine())
+                .sample(sample(builder_machine(), 8))
+                .held(
+                    builder_machine(),
+                    MachineHeld {
+                        logins: vec![LOGIN.into(), RIVAL.into()],
+                        skill: true,
+                        ..Default::default()
+                    },
+                )
+                .build();
+            let report = x.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            assert!(
+                waiting_reason(&report, 4).is_some_and(|r| r.contains("no machine")),
+                "{report:?}"
+            );
+            assert_eq!(
+                waiting_reason(&report, 5).as_deref(),
+                Some("waiting behind Y"),
+                "{report:?}"
+            );
+        }
+
+        #[test]
+        fn an_issue_kept_as_blocked_from_an_earlier_read_does_not_make_the_project_wait_for_a_slot()
+        {
+            let mut x = Rig::new();
+            x.fleet_settings(|f| f.max_runs = 1);
+            x.hub.ready(5);
+            x.hub.issue(2, &[]);
+            x.hub.edit(5, |issue| issue.linked = vec![2]);
+            x.pass();
+            assert!(x.claimed_issues().is_empty());
+            assert_eq!(x.book.waiting_pass(project_id()), None);
+
+            // Another project takes the one slot; issue 5 is unchanged and was read just now.
+            x.book.seed(other_project(), held(1));
+            x.clock.advance(Duration::from_secs(30));
+            let report = x.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            assert_eq!(waiting_reason(&report, 5).as_deref(), Some(NO_SLOT));
+            assert_eq!(x.book.waiting_pass(project_id()), None, "{report:?}");
+        }
+
+        #[test]
+        fn an_issue_edited_since_its_blocked_read_counts_as_unblocked_when_no_slot_is_free() {
+            let mut x = Rig::new();
+            x.fleet_settings(|f| f.max_runs = 1);
+            x.hub.ready(5);
+            x.hub.issue(2, &[]);
+            x.hub.edit(5, |issue| issue.linked = vec![2]);
+            x.pass();
+            x.hub
+                .edit(5, |issue| issue.updated_at = "2026-10-04T10:30:00Z".into());
+            x.book.seed(other_project(), held(1));
+            x.clock.advance(SNAPSHOT_EVERY);
+            let report = x.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            assert_eq!(waiting_reason(&report, 5).as_deref(), Some(NO_SLOT));
+            assert!(x.book.waiting_pass(project_id()).is_some(), "{report:?}");
+        }
+
+        #[test]
+        fn an_issue_whose_kept_verdict_has_lapsed_counts_as_unblocked_when_no_slot_is_free() {
+            let mut x = Rig::new();
+            x.fleet_settings(|f| f.max_runs = 1);
+            x.hub.ready(5);
+            x.hub.issue(2, &[]);
+            x.hub.edit(5, |issue| issue.linked = vec![2]);
+            x.pass();
+            x.book.seed(other_project(), held(1));
+            x.clock.advance(BLOCKERS_EVERY);
+            let report = x.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            assert_eq!(waiting_reason(&report, 5).as_deref(), Some(NO_SLOT));
+            assert!(x.book.waiting_pass(project_id()).is_some(), "{report:?}");
+        }
+
+        #[test]
+        fn a_claim_that_reuses_its_own_slot_waits_behind_a_refusal_that_kept_no_machine() {
+            // Issue 4 is refused for the limits, with no machine kept. Issue 5 reuses its own
+            // slot and waits with that reason, its blockers left unread: it is blocked by #2,
+            // which it would say had it been read and placed again.
+            let mut x = Rig::new();
+            x.hub.ready(4);
+            x.hub.ready(5);
+            x.hub.issue(2, &[]);
+            x.hub.edit(5, |issue| issue.linked = vec![2]);
+            x.run_in(5, 1, State::Triage);
+            x.view = StoreView::builder().online(me()).build();
+            let report = x.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            assert!(x.claimed_issues().is_empty(), "{report:?}");
+            let refused = waiting_reason(&report, 4).unwrap_or_default();
+            assert!(refused.contains("no machine"), "{report:?}");
+            assert_eq!(waiting_reason(&report, 5), Some(refused), "{report:?}");
+        }
+
+        /// A claim that placement gave a machine and that still did not claim leaves no mark:
+        /// keeping machines back for its project would not help it. Each case starts marked,
+        /// so the pass must clear the mark, not only leave it unset.
+        #[test]
+        fn a_ready_issue_whose_claim_is_refused_or_fails_does_not_make_the_project_wait() {
+            // Refused: the label was set by someone who is not an instructor. Abandoned shares
+            // this arm of the claim.
+            let mut refused = Rig::new();
+            refused.hub.ready(5);
+            refused.hub.lock().config = CONFIG.replace("[tom]", "[ann]");
+            let ticket = refused.book.ticket(project_id());
+            refused.book.wait(ticket, 1, LOGIN, "X");
+            let report = refused.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            assert!(refused.claimed_issues().is_empty(), "{report:?}");
+            assert_eq!(refused.book.waiting_pass(project_id()), None, "{report:?}");
+
+            // Fails: an older run's gate checkout has no gate request the pass sees, and the
+            // claim, which reads the checkout, refuses to touch it. The pass goes on.
+            let mut fails = Rig::new();
+            let older = fails.run_in(5, 1, State::Building);
+            fails
+                .ledger
+                .write(
+                    &older,
+                    &Event::GateCheckout {
+                        attempt: 1,
+                        dir: "/gate".into(),
+                        sha: SHA.into(),
+                        base_sha: SHA.into(),
+                    },
+                    &Cause::new(CauseStep::Gate, "test"),
+                )
+                .unwrap();
+            fails.hub.ready(5);
+            let ticket = fails.book.ticket(project_id());
+            fails.book.wait(ticket, 1, LOGIN, "X");
+            let report = fails.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            assert!(fails.claimed_issues().is_empty(), "{report:?}");
+            assert!(
+                waiting_reason(&report, 5).is_some_and(|r| r.contains("is running")),
+                "{report:?}"
+            );
+            assert_eq!(fails.book.waiting_pass(project_id()), None, "{report:?}");
+        }
+
+        /// An issue assigned to a person is skipped on every pass. Were that a waiting mark, it
+        /// would be set again each pass, never expire, and keep every rival off the machines
+        /// that list the project's login while the project never used one.
+        #[test]
+        fn a_ready_issue_whose_claim_is_skipped_does_not_make_the_project_wait() {
+            let mut x = Rig::new();
+            x.hub.ready(5);
+            x.hub
+                .edit(5, |issue| issue.assignees = vec!["someone".into()]);
+            let ticket = x.book.ticket(project_id());
+            x.book.wait(ticket, 1, LOGIN, "X");
+            let report = x.pass();
+            assert!(x.claimed_issues().is_empty());
+            assert!(
+                waiting_reason(&report, 5).is_some_and(|r| r.contains("already assigned")),
+                "{report:?}"
+            );
+            assert_eq!(x.book.waiting_pass(project_id()), None, "{report:?}");
+        }
+
+        #[test]
+        fn the_pass_asks_again_before_each_claim_since_its_own_runs_grow() {
+            // X, the lower id, ties Y at nothing held and may claim; with one held it may not.
+            let mut x = Rig::new();
+            x.hub.ready(9);
+            x.hub.ready(10);
+            waits(&mut x, other_project(), Priority::Normal, 0, "Y");
+            builder_holding(&mut x, &[LOGIN, RIVAL]);
+            let report = x.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            assert_eq!(x.claimed_issues(), vec![9]);
+            assert_eq!(
+                waiting_reason(&report, 10).as_deref(),
+                Some("waiting behind Y")
+            );
+        }
+
+        #[test]
+        fn a_waiting_project_is_named_by_its_name_and_its_mark_is_its_passs_number() {
+            let mut x = Rig::new();
+            for n in [3, 4] {
+                x.run_in(n, 1, State::Building);
+                x.hub.issue(n, &["factory:building"]);
+            }
+            x.hub.ready(9);
+            named(&mut x, project_id(), "Xname");
+            x.shared
+                .project_factory
+                .insert(other_project(), on(LOGIN, Priority::Normal));
+            let mut y = rival_rig(&x);
+            named(&mut y, other_project(), "Yname");
+            y.fleet_settings(|f| f.max_runs = 0);
+            y.hub.ready(5);
+
+            y.pass();
+            let first = y.book.waiting_pass(other_project());
+            assert_eq!(first, Some(status_pass(&y, other_project())));
+            y.pass();
+            let second = y.book.waiting_pass(other_project());
+            assert_eq!(second, Some(status_pass(&y, other_project())));
+            assert!(second > first, "{first:?} {second:?}");
+
+            let report = x.pass();
+            assert_eq!(
+                waiting_reason(&report, 9).as_deref(),
+                Some("waiting behind Yname")
+            );
+            assert_eq!(
+                x.book.waiting_pass(project_id()),
+                Some(status_pass(&x, project_id()))
+            );
+            assert_eq!(x.book.lock().waiting[&project_id()].name, "Xname");
+            // A project the settings do not name is waiting as its repo.
+            let mut z = Rig::new();
+            z.hub.ready(5);
+            z.fleet_settings(|f| f.max_runs = 0);
+            z.pass();
+            assert_eq!(z.book.lock().waiting[&project_id()].name, REPO);
+        }
+
+        #[test]
+        fn a_machine_that_holds_only_the_claimers_login_is_free_to_it_whoever_waits() {
+            let mut x = Rig::new();
+            x.hub.ready(9);
+            waits(&mut x, other_project(), Priority::High, 0, "Y");
+            builder_holding(&mut x, &[LOGIN]);
+            let report = x.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            assert_eq!(x.claimed_issues(), vec![9]);
+        }
+
+        #[test]
+        fn a_mark_that_stops_changing_holds_a_project_back_for_two_of_its_passes() {
+            let mut x = Rig::new();
+            x.hub.ready(9);
+            waits(&mut x, other_project(), Priority::High, 0, "Y");
+            builder_holding(&mut x, &[LOGIN, RIVAL]);
+            for _ in 0..2 {
+                let report = x.pass();
+                assert_eq!(
+                    waiting_reason(&report, 9).as_deref(),
+                    Some("waiting behind Y")
+                );
+                assert!(x.claimed_issues().is_empty());
+            }
+            let report = x.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            assert_eq!(x.claimed_issues(), vec![9], "the mark no longer holds it");
+        }
+
+        #[test]
+        fn a_mark_that_is_set_again_holds_a_project_back_again() {
+            let mut x = Rig::new();
+            x.hub.ready(9);
+            waits(&mut x, other_project(), Priority::High, 0, "Y");
+            builder_holding(&mut x, &[LOGIN, RIVAL]);
+            x.pass();
+            x.pass();
+            let ticket = x.book.ticket(other_project());
+            x.book.wait(ticket, 8, RIVAL, "Y");
+            let report = x.pass();
+            assert_eq!(
+                waiting_reason(&report, 9).as_deref(),
+                Some("waiting behind Y")
+            );
+            assert!(x.claimed_issues().is_empty());
+        }
+
+        #[test]
+        fn every_project_that_is_waited_behind_is_named() {
+            let mut x = Rig::new();
+            x.hub.ready(9);
+            waits(&mut x, other_project(), Priority::High, 0, "Y");
+            waits(
+                &mut x,
+                ProjectId(uuid::Uuid::from_u128(0x7003)),
+                Priority::High,
+                0,
+                "Z",
+            );
+            builder_holding(&mut x, &[LOGIN, RIVAL]);
+            let report = x.pass();
+            assert_eq!(
+                waiting_reason(&report, 9).as_deref(),
+                Some("waiting behind Y, Z")
+            );
+        }
+
+        #[test]
+        fn a_machine_refused_for_another_reason_puts_the_kept_for_in_the_list() {
+            let mut x = Rig::new();
+            x.hub.ready(9);
+            x.hub.ready(10);
+            waits(&mut x, other_project(), Priority::High, 0, "Y");
+            let second = MachineId(uuid::Uuid::from_u128(0x3));
+            x.shared.machines.push(Machine {
+                id: second,
+                name: "second".into(),
+                address: String::new(),
+                key: String::new(),
+            });
+            x.shared.limits.insert(second, limits(1));
+            let held_by = |logins: &[&str]| MachineHeld {
+                logins: logins.iter().map(|l| (*l).to_owned()).collect(),
+                skill: true,
+                ..Default::default()
+            };
+            x.view = StoreView::builder()
+                .online(me())
+                .online(builder_machine())
+                .online(second)
+                .sample(sample(builder_machine(), 0))
+                .sample(sample(second, 1))
+                .held(builder_machine(), held_by(&[LOGIN, RIVAL]))
+                .held(second, held_by(&[LOGIN]))
+                .build();
+            let report = x.pass();
+            let reason =
+                "no machine can take it now: builder: kept for Y; second: sessions 1 at limit 1";
+            assert_eq!(waiting_reason(&report, 9).as_deref(), Some(reason));
+            assert_eq!(waiting_reason(&report, 10).as_deref(), Some(reason));
+            assert!(x.claimed_issues().is_empty());
+        }
+
+        #[test]
+        fn a_project_with_a_ready_issue_left_for_a_slot_or_a_machine_is_waiting() {
+            let mut slot = Rig::new();
+            slot.fleet_settings(|f| f.max_runs = 1);
+            slot.book.seed(other_project(), held(1));
+            slot.hub.ready(5);
+            slot.pass();
+            assert!(slot.book.waiting_pass(project_id()).is_some());
+
+            let mut machine = Rig::new();
+            machine.view = StoreView::builder().online(me()).build();
+            machine.hub.ready(5);
+            machine.pass();
+            assert!(machine.book.waiting_pass(project_id()).is_some());
+        }
+
+        #[test]
+        fn a_project_that_claims_all_it_has_is_not_waiting() {
+            let mut x = Rig::new();
+            x.hub.ready(5);
+            let ticket = x.book.ticket(project_id());
+            x.book.wait(ticket, 1, LOGIN, "X");
+            x.pass();
+            assert_eq!(x.claimed_issues(), vec![5]);
+            assert_eq!(x.book.waiting_pass(project_id()), None);
+        }
+
+        #[test]
+        fn a_paused_project_and_a_paused_fleet_are_never_waiting() {
+            for fleet in [false, true] {
+                let mut x = Rig::new();
+                x.hub.ready(5);
+                if fleet {
+                    x.fleet_settings(|f| f.paused = true);
+                } else {
+                    x.project_settings(|p| p.paused = true);
+                }
+                let ticket = x.book.ticket(project_id());
+                x.book.wait(ticket, 1, LOGIN, "X");
+                let report = x.pass();
+                assert!(x.claimed_issues().is_empty());
+                assert!(waiting_reason(&report, 5).is_some(), "{report:?}");
+                assert_eq!(x.book.waiting_pass(project_id()), None, "fleet {fleet}");
+            }
+        }
+
+        #[test]
+        fn a_project_whose_ready_issues_are_all_blocked_is_never_waiting() {
+            let mut x = Rig::new();
+            x.hub.issue(4, &[]);
+            x.hub.ready(5);
+            x.hub.edit(5, |issue| issue.linked = vec![4]);
+            let ticket = x.book.ticket(project_id());
+            x.book.wait(ticket, 1, LOGIN, "X");
+            x.pass();
+            assert!(x.claimed_issues().is_empty());
+            assert_eq!(x.book.waiting_pass(project_id()), None);
+        }
+
+        #[test]
+        fn a_postponed_issue_does_not_make_a_project_wait() {
+            let mut x = Rig::new();
+            x.hub.issue(5, &["factory:ready", "postponed"]);
+            x.pass();
+            assert_eq!(x.book.waiting_pass(project_id()), None);
+        }
+
+        #[test]
+        fn a_pass_that_does_not_hold_the_lease_stops_waiting() {
+            for lease in [
+                LeaseState::NoToken,
+                LeaseState::HeldBy {
+                    machine: builder_machine(),
+                    generation: 4,
+                },
+            ] {
+                let mut x = Rig::new();
+                x.hub.ready(5);
+                let ticket = x.book.ticket(project_id());
+                x.book.wait(ticket, 1, LOGIN, "X");
+                x.lease = lease;
+                x.guard = Box::new(Lost);
+                x.pass();
+                assert_eq!(x.book.waiting_pass(project_id()), None);
+            }
+        }
+
+        /// Holds the lease until the project's waiting mark is set, then loses it.
+        struct LostOnceWaiting {
+            book: Arc<Book>,
+        }
+
+        impl Guard for LostOnceWaiting {
+            fn check(&self) -> Result<u64, LeaseLost> {
+                if self.book.waiting_pass(project_id()).is_some() {
+                    Err(LeaseLost {
+                        reason: "the test's guard lost the lease once the project waited".into(),
+                    })
+                } else {
+                    Ok(1)
+                }
+            }
+        }
+
+        #[test]
+        fn a_pass_that_loses_the_lease_after_its_claims_left_an_issue_stops_waiting() {
+            // Issue 5 is left for want of a slot. The sweep after the claims checks the lease
+            // before it archives the orphan of a finished run on a machine heard from again,
+            // and finds it lost.
+            let mut x = Rig::new();
+            x.fleet_settings(|f| f.max_runs = 0);
+            x.hub.ready(5);
+            let run = x.run_in(4, 1, State::Building);
+            x.ledger
+                .write(
+                    &run,
+                    &Event::Finished {
+                        outcome: crate::factory::ledger::events::Outcome::PrOpen,
+                        total_ms: 0,
+                        gate_attempts: 0,
+                        review_cycles: None,
+                        pr_url: None,
+                        pr_end: None,
+                    },
+                    &Cause::new(CauseStep::Start, "test"),
+                )
+                .unwrap();
+            x.view = StoreView::builder()
+                .online(me())
+                .online(builder_machine())
+                .sample(sample(builder_machine(), 0))
+                .workspace(Record {
+                    owner: builder_machine(),
+                    version: 1,
+                    deleted: false,
+                    body: Workspace {
+                        id: WorkspaceId(uuid::Uuid::from_u128(0x44)),
+                        project: project_id(),
+                        name: "fac/4-1".into(),
+                        branch: "fac/4-1".into(),
+                        base: "main".into(),
+                        setup: None,
+                    },
+                })
+                .build();
+            x.guard = Box::new(LostOnceWaiting {
+                book: x.book.clone(),
+            });
+            let report = x.pass();
+            assert!(report.lease_lost, "{report:?}");
+            assert!(report.archived.is_empty(), "{report:?}");
+            assert_eq!(waiting_reason(&report, 5).as_deref(), Some(NO_SLOT));
+            assert_eq!(x.book.waiting_pass(project_id()), None, "{report:?}");
+        }
+
+        #[test]
+        fn a_rival_pass_that_fails_does_not_age_a_waiting_mark() {
+            let mut x = Rig::new();
+            x.hub.ready(9);
+            waits(&mut x, other_project(), Priority::High, 0, "Y");
+            builder_holding(&mut x, &[LOGIN, RIVAL]);
+            // Each of X's next two passes ends at its search for issues, inside the pass.
+            x.hub.fail("search(type: ISSUE", 2);
+            for _ in 0..2 {
+                let report = x.pass();
+                assert!(report.failed.is_some(), "{report:?}");
+            }
+            let report = x.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            assert_eq!(
+                waiting_reason(&report, 9).as_deref(),
+                Some("waiting behind Y"),
+                "two failed passes are not two passes that saw the mark"
+            );
+        }
+
+        #[test]
+        fn with_every_project_normal_and_nobody_waiting_a_claim_is_as_it_was() {
+            let mut x = Rig::new();
+            x.hub.ready(5);
+            x.hub.ready(6);
+            x.shared
+                .project_factory
+                .insert(other_project(), on(LOGIN, Priority::Normal));
+            x.book.seed(other_project(), held(1));
+            x.pass();
+            assert_eq!(x.claimed_issues(), vec![5, 6]);
         }
     }
 
@@ -5460,6 +7033,7 @@ mod tests {
         use super::*;
         use crate::factory::github::gh::testing::{WALL0, calls_in, limit, limiting_gh};
         use crate::factory::github::{Budget, Budgets, Gh, Tracker, budget_of};
+        use crate::factory::runs::testing::whole_issue_read;
 
         const TOKEN: &str = "ghp_madeUpToken1234567890abcdefABCDEF";
 
@@ -5512,13 +7086,6 @@ mod tests {
 
         fn graphql_calls(args: &[String]) -> bool {
             budget_of(args) == Budget::Graphql
-        }
-
-        /// The first call a claim makes, reading the whole issue (`read::issue`).
-        fn issue_reads(args: &[String]) -> bool {
-            args.first().map(String::as_str) == Some("issue")
-                && args.get(1).map(String::as_str) == Some("view")
-                && args.iter().any(|arg| arg.starts_with("number,title,"))
         }
 
         /// Ten passes inside a pause that `start` began: one warning between them, no `the pass
@@ -5577,7 +7144,7 @@ mod tests {
         #[test]
         fn a_refusal_inside_a_claim_ends_the_pass_with_one_warning() {
             let dir = tempfile::tempdir().unwrap();
-            let (rig, gh) = rig_on_gh(dir.path(), issue_reads);
+            let (rig, gh) = rig_on_gh(dir.path(), whole_issue_read);
             rig.hub.ready(5);
             limit(dir.path(), "graphql", true);
             // The snapshot's search goes through; the claim's read of the issue is refused in
@@ -6977,6 +8544,7 @@ mod tests {
                 _: &str,
                 _: u64,
                 _: &str,
+                _: Option<&str>,
                 _: &str,
             ) -> Result<(), TrackerError> {
                 Err(TrackerError::Other {
@@ -7776,6 +9344,288 @@ mod tests {
         }
     }
 
+    /// The reads of one issue a pass repeats only when the issue's `updatedAt` in the snapshot
+    /// moves, or when their time is up.
+    mod reads_on_a_change {
+        use super::*;
+        use crate::factory::github::SnapshotIssue;
+        use crate::factory::runs::testing::issue_views;
+
+        fn comment_reads(rig: &Rig, issue: u64) -> usize {
+            rig.hub
+                .calls()
+                .iter()
+                .filter(|args| {
+                    args.iter()
+                        .any(|a| a.contains(&format!("issues/{issue}/comments")))
+                })
+                .count()
+        }
+
+        #[test]
+        fn an_unheld_building_issue_has_its_comments_read_again_when_it_changes() {
+            let mut rig = Rig::new();
+            rig.hub.issue(4, &["factory:building"]);
+            rig.hub
+                .edit(4, |issue| issue.assignees = vec![LOGIN.into()]);
+            rig.hub.comment_as(
+                4,
+                LOGIN,
+                "Claimed by machine vps.\n\n<!-- softfac:claim vps -->",
+            );
+            let foreign = vec![ForeignClaim {
+                issue: 4,
+                title: "Issue 4".into(),
+                state: "building".into(),
+            }];
+            assert_eq!(rig.pass().foreign, foreign);
+            assert_eq!(comment_reads(&rig, 4), 1);
+            // Ten passes, the snapshot read again every other one, and nothing changed.
+            for _ in 0..10 {
+                rig.clock.advance(Duration::from_secs(30));
+                assert_eq!(rig.pass().foreign, foreign);
+            }
+            assert_eq!(comment_reads(&rig, 4), 1);
+            // The issue changed: once the snapshot shows it, the comments are read again.
+            rig.hub
+                .edit(4, |issue| issue.updated_at = "2026-10-04T10:30:00Z".into());
+            rig.clock.advance(SNAPSHOT_EVERY);
+            assert_eq!(rig.pass().foreign, foreign);
+            assert_eq!(comment_reads(&rig, 4), 2);
+            rig.clock.advance(Duration::from_secs(30));
+            rig.pass();
+            assert_eq!(comment_reads(&rig, 4), 2);
+        }
+
+        /// With the issue unchanged, its kept claim answers for `RUN_READS_BACKSTOP`, as a
+        /// building run's kept reads do (P2d: "`found_claim`'s comment read follows the same
+        /// rule"); then its comments are read again.
+        #[test]
+        fn an_unheld_building_issue_has_its_comments_read_again_after_the_backstop() {
+            let mut rig = Rig::new();
+            rig.hub.issue(4, &["factory:building"]);
+            rig.hub
+                .edit(4, |issue| issue.assignees = vec![LOGIN.into()]);
+            rig.hub.comment_as(
+                4,
+                LOGIN,
+                "Claimed by machine vps.\n\n<!-- softfac:claim vps -->",
+            );
+            rig.pass();
+            assert_eq!(comment_reads(&rig, 4), 1);
+            rig.clock
+                .advance(RUN_READS_BACKSTOP - Duration::from_secs(1));
+            rig.pass();
+            assert_eq!(comment_reads(&rig, 4), 1);
+            rig.clock.advance(Duration::from_secs(1));
+            rig.pass();
+            assert_eq!(comment_reads(&rig, 4), 2);
+            rig.clock.advance(Duration::from_secs(30));
+            rig.pass();
+            assert_eq!(comment_reads(&rig, 4), 2);
+        }
+
+        /// A snapshot of `REPO` holding issue 4 at `updated_at`, or no issue.
+        fn snapshot_with_issue_4(updated_at: Option<&str>) -> Arc<IssueSnapshot> {
+            Arc::new(IssueSnapshot {
+                read_at: Duration::ZERO,
+                label_writes: 0,
+                issues: updated_at
+                    .map(|updated_at| SnapshotIssue {
+                        number: 4,
+                        title: "Issue 4".into(),
+                        body: String::new(),
+                        updated_at: updated_at.into(),
+                        author: None,
+                        assignees: vec![],
+                        labels: vec!["factory:building".into()],
+                    })
+                    .into_iter()
+                    .collect(),
+                cut: false,
+            })
+        }
+
+        /// A claim is kept only for an issue the snapshot holds: one it does not hold, or no
+        /// snapshot at all, has its comments read every time and keeps nothing.
+        #[test]
+        fn a_claim_is_kept_only_for_an_issue_the_snapshot_holds() {
+            let at = Duration::from_secs(30);
+            let mut memo = Memo {
+                snapshot: Some(snapshot_with_issue_4(Some("2026-10-04T10:00:00Z"))),
+                ..Memo::default()
+            };
+            memo.keep_claim(4, &None, Duration::ZERO);
+            assert_eq!(memo.kept_claim(4, at), Some(None));
+            // The snapshot no longer holds it: the kept claim does not answer, and a new read
+            // keeps nothing.
+            memo.snapshot = Some(snapshot_with_issue_4(None));
+            assert_eq!(memo.kept_claim(4, at), None);
+            memo.keep_claim(4, &None, at);
+            assert!(!memo.claims.contains_key(&4));
+            // No snapshot: the same.
+            memo.snapshot = None;
+            memo.keep_claim(4, &None, at);
+            assert_eq!(memo.kept_claim(4, at), None);
+            assert!(memo.claims.is_empty());
+        }
+
+        /// An issue that leaves the listings loses its kept claim: back in them at the same
+        /// `updatedAt`, its comments are read again.
+        #[test]
+        fn an_issue_that_leaves_the_listings_has_its_comments_read_again_when_it_is_back() {
+            let mut rig = Rig::new();
+            rig.hub.issue(4, &["factory:building"]);
+            rig.hub
+                .edit(4, |issue| issue.assignees = vec![LOGIN.into()]);
+            rig.hub.comment_as(
+                4,
+                LOGIN,
+                "Claimed by machine vps.\n\n<!-- softfac:claim vps -->",
+            );
+            rig.pass();
+            assert_eq!(comment_reads(&rig, 4), 1);
+            rig.hub
+                .edit(4, |issue| issue.labels = vec!["factory:pr-open".into()]);
+            rig.clock.advance(SNAPSHOT_EVERY);
+            rig.pass();
+            assert_eq!(comment_reads(&rig, 4), 1);
+            rig.hub
+                .edit(4, |issue| issue.labels = vec!["factory:building".into()]);
+            rig.clock.advance(SNAPSHOT_EVERY);
+            rig.pass();
+            assert_eq!(comment_reads(&rig, 4), 2);
+        }
+
+        #[test]
+        fn a_building_run_whose_issue_is_in_the_snapshot_reads_no_issue_across_ten_passes() {
+            let mut rig = Rig::new();
+            rig.hub.issue(5, &["factory:building"]);
+            rig.hub.edit(5, |i| i.assignees = vec![LOGIN.into()]);
+            rig.run_in(5, 1, State::Building);
+            for _ in 0..10 {
+                let report = rig.pass();
+                assert_eq!(report.failed, None, "{report:?}");
+                rig.clock.advance(Duration::from_secs(30));
+            }
+            assert_eq!(issue_views(&rig.hub.calls(), 5), 0, "{:?}", rig.hub.calls());
+        }
+
+        #[test]
+        fn a_building_run_whose_issue_left_the_snapshot_reads_it_live() {
+            let mut rig = Rig::new();
+            rig.hub.issue(5, &["factory:building"]);
+            rig.hub.edit(5, |i| i.assignees = vec![LOGIN.into()]);
+            let run = rig.run_in(5, 1, State::Building);
+            rig.pass();
+            assert_eq!(issue_views(&rig.hub.calls(), 5), 0);
+            // Closed on GitHub: the next snapshot no longer holds it, and the live read says
+            // it is closed, which abandons the run.
+            rig.hub.edit(5, |i| i.closed = true);
+            rig.clock.advance(SNAPSHOT_EVERY);
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            assert_eq!(issue_views(&rig.hub.calls(), 5), 1, "{:?}", rig.hub.calls());
+            assert!(
+                rig.ledger
+                    .read(&run)
+                    .unwrap()
+                    .iter()
+                    .any(|e| e.event == "finished"),
+                "{report:?}"
+            );
+        }
+
+        /// A building run's approval timeline reads (the watch's `text_stop`) and activity
+        /// reads (its forward), as `(timeline, activity)`.
+        fn text_and_activity_reads(rig: &Rig) -> (usize, usize) {
+            let calls = rig.hub.calls();
+            let timeline = calls
+                .iter()
+                .filter(|args| args.iter().any(|a| a.contains("timelineItems")))
+                .count();
+            let activity = calls
+                .iter()
+                .filter(|args| args.iter().any(|a| a.contains("issues/5/comments?since=")))
+                .count();
+            (timeline, activity)
+        }
+
+        /// What a building run's watch and forward keep lives in the pass memo: kept across
+        /// passes while the issue's `updatedAt` stays put, read again once the snapshot shows
+        /// it moved, and forgotten once the run is finished.
+        #[test]
+        fn a_building_runs_text_and_activity_reads_are_kept_across_passes_until_its_issue_changes()
+        {
+            let mut rig = Rig::new();
+            let run = super::following_a_building_run::building_with_report(&mut rig);
+            // Its session's one turn is read already: it idles, and nothing is sent to it.
+            rig.ledger
+                .write(
+                    &run,
+                    &Event::StepChanged {
+                        step: "turn-read 1".into(),
+                    },
+                    &Cause::new(CauseStep::Advance, "test"),
+                )
+                .unwrap();
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            assert_eq!(
+                text_and_activity_reads(&rig),
+                (1, 1),
+                "{:?}",
+                rig.hub.calls()
+            );
+            // Ten passes, the snapshot read again every other one, and nothing changed.
+            for _ in 0..10 {
+                rig.clock.advance(Duration::from_secs(30));
+                let report = rig.pass();
+                assert_eq!(report.failed, None, "{report:?}");
+            }
+            assert_eq!(
+                text_and_activity_reads(&rig),
+                (1, 1),
+                "{:?}",
+                rig.hub.calls()
+            );
+            // The issue changed: once the snapshot shows it, each is read once more.
+            rig.hub
+                .edit(5, |issue| issue.updated_at = "2026-10-04T10:30:00Z".into());
+            rig.clock.advance(SNAPSHOT_EVERY);
+            rig.pass();
+            assert_eq!(
+                text_and_activity_reads(&rig),
+                (2, 2),
+                "{:?}",
+                rig.hub.calls()
+            );
+            rig.clock.advance(Duration::from_secs(30));
+            rig.pass();
+            assert_eq!(
+                text_and_activity_reads(&rig),
+                (2, 2),
+                "{:?}",
+                rig.hub.calls()
+            );
+            assert!(rig.memo.reads.lock().unwrap().holds_run(&run));
+            // Closed: the run is abandoned, and the pass after forgets what it kept.
+            rig.hub.edit(5, |issue| issue.closed = true);
+            rig.clock.advance(SNAPSHOT_EVERY);
+            rig.pass();
+            assert!(
+                rig.ledger
+                    .read(&run)
+                    .unwrap()
+                    .iter()
+                    .any(|e| e.event == "finished")
+            );
+            rig.clock.advance(Duration::from_secs(30));
+            rig.pass();
+            assert!(!rig.memo.reads.lock().unwrap().holds_run(&run));
+        }
+    }
+
     mod the_snapshot {
         use super::the_held_up_runs_of_the_status::held_up_run;
         use super::*;
@@ -8022,6 +9872,511 @@ mod tests {
             assert_eq!(rig.status().held_up.len(), 2);
             assert_eq!(searches(&rig), 1);
             assert_eq!(listings(&rig), 0);
+        }
+    }
+
+    /// P2d's exit criterion (its Testing §6): an hour of passes at the shape measured on
+    /// 2026-11-28 spends under 500 GraphQL points, with the update checks of seven machines
+    /// added. The points are what the counter at the `gh` seam (#408) records: the `cost` the
+    /// snapshot's search reports, the one document that asks GitHub for it, and a point for each
+    /// other GraphQL call it counts, whose answers report none.
+    mod a_busy_hour {
+        use std::fs;
+        use std::path::{Path, PathBuf};
+
+        use serde_json::{Value, json};
+
+        use super::*;
+        use crate::factory::github::gh::testing::{WALL0, fake_gh};
+        use crate::factory::github::{Budget, Budgets, Gh, LoginBudget, Tracker, budget_of};
+        use crate::factory::pass::testing::is_search;
+        use crate::factory::runs::testing::{any_issue_views, issue_views, pull_views};
+
+        const TOKEN: &str = "ghp_madeUpToken1234567890abcdefABCDEF";
+
+        /// The bound P2d's exit criterion sets on an hour's GraphQL points.
+        const BOUND: u64 = 500;
+
+        /// The update checks of seven machines on the login: six `gh release list` an hour each,
+        /// a point apiece (P2d, "Why").
+        const UPDATE_CHECKS: u64 = 42;
+
+        /// What a page of the snapshot's search costs, as measured. Every other GraphQL document
+        /// costs one point.
+        const SEARCH_PAGE_COST: u64 = 2;
+
+        /// The pass cadence, `poll_seconds` at its default.
+        const POLL: Duration = Duration::from_secs(30);
+
+        /// How long the simulation runs on the test clock.
+        const HOUR: Duration = Duration::from_secs(3600);
+
+        /// The fleet's run slots: one more than the 10 building runs hold. A pr-open run holds
+        /// none.
+        const MAX_RUNS: u32 = 11;
+
+        /// The builder's sessions: one per building run, and all it may run.
+        const SESSIONS: u32 = 10;
+
+        /// The issue each blocked ready issue names, by its `## Depends on` line or by a
+        /// dependency link: open, with no `factory:*` label, so no snapshot holds it.
+        const BLOCKER: u64 = 1;
+
+        /// The building issue the second case changes.
+        const CHANGING: u64 = 200;
+
+        /// The pr-open run's issue, in the first project.
+        const PR_OPEN: u64 = 300;
+
+        /// What P2d's table counts in an hour with no change: a pr-open run's pull request is
+        /// read every five minutes, and a building run's approval timeline and comments every
+        /// 30 minutes.
+        const PR_READS: usize = 12;
+        const BACKSTOP_READS: usize = 2;
+
+        /// What a ready issue is waiting on.
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum Ready {
+            /// Its body's `## Depends on` names [`BLOCKER`].
+            Text,
+            /// A dependency link names [`BLOCKER`].
+            Link,
+            Clear,
+        }
+
+        /// One project's GitHub. The hub answers every call; each GraphQL call then also goes
+        /// through a real [`Gh`] on the login's [`LoginBudget`], whose program prints the hub's
+        /// answer, so the counter at the seam counts it and adds the cost it reports. A page of
+        /// the search is given the `rateLimit` GitHub answers it with, at [`SEARCH_PAGE_COST`];
+        /// no other document asks for one.
+        struct Counted {
+            hub: Arc<Hub>,
+            gh: Arc<Gh>,
+            /// Where the program reads the answer it prints.
+            dir: PathBuf,
+        }
+
+        /// The program the counted [`Gh`] runs: it prints `answer`, on stderr with a failure
+        /// when `failed` is there.
+        fn printing_gh(dir: &Path) -> PathBuf {
+            fake_gh(
+                dir,
+                r#"d=$(dirname "$0")
+if [ -f "$d/failed" ]; then cat "$d/answer" >&2; exit 1; fi
+cat "$d/answer""#,
+            )
+        }
+
+        /// The hub's answer to a page of the search, with the cost GitHub reports for it in
+        /// place of the hub's.
+        fn priced(answer: &str) -> String {
+            let mut value: Value = serde_json::from_str(answer).unwrap();
+            value["data"]["rateLimit"] = json!({
+                "cost": SEARCH_PAGE_COST,
+                "remaining": 4000,
+                "limit": 5000,
+                "resetAt": "2026-11-28T12:00:00Z",
+            });
+            value.to_string()
+        }
+
+        impl Tracker for Counted {
+            fn gh(&self, args: &[String]) -> Result<String, TrackerError> {
+                let answer = self.hub.gh(args);
+                if budget_of(args) != Budget::Graphql {
+                    return answer;
+                }
+                let failed = self.dir.join("failed");
+                let printed = match &answer {
+                    Ok(stdout) if is_search(args) => priced(stdout),
+                    Ok(stdout) => stdout.clone(),
+                    Err(error) => error.to_string(),
+                };
+                fs::write(self.dir.join("answer"), &printed).unwrap();
+                if answer.is_err() {
+                    fs::write(&failed, "").unwrap();
+                } else {
+                    let _ = fs::remove_file(&failed);
+                }
+                let counted = self.gh.gh(args);
+                // The hub's own error keeps the meaning the pass reads in it.
+                answer.and(counted)
+            }
+
+            fn label_writes(&self, repo: &str) -> u64 {
+                self.hub.label_writes(repo)
+            }
+        }
+
+        /// The GraphQL points the counter recorded, given the `searches` among its calls: the
+        /// cost the searches reported, and a point for each other GraphQL call, whose answers
+        /// report none.
+        fn graphql_points(budget: &Mutex<LoginBudget>, searches: u64) -> u64 {
+            let budget = budget.lock().unwrap();
+            let calls: u64 = budget
+                .counts
+                .iter()
+                .filter(|((kind, _), _)| *kind == Budget::Graphql)
+                .map(|(_, n)| *n)
+                .sum();
+            budget.points + calls - searches
+        }
+
+        /// The counter's calls by budget and command, for a failure message.
+        fn spent(budget: &Mutex<LoginBudget>) -> String {
+            let budget = budget.lock().unwrap();
+            format!(
+                "{} points from rateLimit; {:?}",
+                budget.points, budget.counts
+            )
+        }
+
+        fn project(n: u128) -> ProjectId {
+            ProjectId(uuid::Uuid::from_u128(0x7100 + n))
+        }
+
+        /// The view of the fleet: the builder holds the login and the skill, and its
+        /// [`SESSIONS`] are all it may run, so a ready issue that finds the slot free finds no machine; and
+        /// the workspace and session of each building run of `rig`.
+        fn view_of(rig: &Rig, building: &[u64]) -> StoreView {
+            let mut view = StoreView::builder()
+                .online(me())
+                .online(builder_machine())
+                .sample(sample(builder_machine(), SESSIONS))
+                .held(
+                    builder_machine(),
+                    MachineHeld {
+                        logins: vec![LOGIN.into()],
+                        skill: true,
+                        ..Default::default()
+                    },
+                );
+            for n in building {
+                let (workspace, session) = ids_of(*n);
+                view = view
+                    .workspace(Record {
+                        owner: builder_machine(),
+                        version: 1,
+                        deleted: false,
+                        body: Workspace {
+                            id: workspace,
+                            project: rig.project.id,
+                            name: format!("fac/{n}-1"),
+                            branch: format!("fac/{n}-1"),
+                            base: "main".into(),
+                            setup: None,
+                        },
+                    })
+                    .session(Record {
+                        owner: builder_machine(),
+                        version: 2,
+                        deleted: false,
+                        body: Session {
+                            id: session,
+                            workspace,
+                            terminal: TerminalId(uuid::Uuid::from_u128(0x5_0000 + u128::from(*n))),
+                            model: "opus".into(),
+                            state: SessionState::Idle,
+                            name: None,
+                        },
+                    })
+                    .turn(SessionTurn {
+                        session,
+                        workspace,
+                        project: rig.project.id,
+                        turn: 1,
+                        prompts: 1,
+                        question: false,
+                    });
+            }
+            view.build()
+        }
+
+        /// The workspace and session of building issue `n`'s run.
+        fn ids_of(n: u64) -> (WorkspaceId, SessionId) {
+            let n = u128::from(n);
+            (
+                WorkspaceId(uuid::Uuid::from_u128(0x3_0000 + n)),
+                SessionId(uuid::Uuid::from_u128(0x4_0000 + n)),
+            )
+        }
+
+        /// A run of `issue` building in a session that ran one turn, which the run has read: it
+        /// idles, and nothing is sent to it.
+        fn building_run(rig: &Rig, issue: u64) {
+            let run = rig.run_in(issue, 1, State::Building);
+            let (workspace, session) = ids_of(issue);
+            let write = |event: Event| {
+                rig.ledger
+                    .write(&run, &event, &Cause::new(CauseStep::Start, "test"))
+                    .unwrap();
+            };
+            write(Event::StepChanged {
+                step: format!("workspace-created {workspace}"),
+            });
+            write(Event::SessionLaunched {
+                thread_id: session.to_string(),
+                worktree: None,
+                branch: Some(format!("fac/{issue}-1")),
+                model_instance: None,
+                model: None,
+                model_options: None,
+                resumed_from: None,
+                base: Some("main".into()),
+                title: Some(format!("Issue {issue}")),
+            });
+            write(Event::StepChanged {
+                step: "turn-read 1".into(),
+            });
+            rig.hub.issue(issue, &["factory:building"]);
+            rig.hub.edit(issue, |i| i.assignees = vec![LOGIN.into()]);
+        }
+
+        /// The fleet at the shape measured on 2026-11-28: three projects on one login, 44 ready
+        /// issues among them (10 blocked by a `## Depends on` line, 5 by a link, 29 clear), 10
+        /// building runs and 1 pr-open run, and one run slot free. Every project's pass shares
+        /// the book, the clock and the login's budget.
+        struct Fleet {
+            rigs: Vec<Rig>,
+            budget: Arc<Mutex<LoginBudget>>,
+            clock: Arc<FakeClock>,
+            /// The ready issues of each project, by what they wait on.
+            ready: Vec<Vec<(u64, Ready)>>,
+            /// The building issues of each project.
+            building: Vec<Vec<u64>>,
+            _dir: tempfile::TempDir,
+        }
+
+        impl Fleet {
+            fn new() -> Self {
+                let dir = tempfile::tempdir().unwrap();
+                let program = printing_gh(dir.path());
+                let clock = Arc::new(FakeClock::new());
+                let budget = Budgets::default().of(LOGIN);
+                let gh = Arc::new(
+                    Gh::new(LOGIN, TOKEN, clock.clone(), budget.clone())
+                        .with_program(program)
+                        .with_wall(Arc::new(|| WALL0)),
+                );
+                let book = Arc::new(Book::default());
+                let mut rigs = Vec::new();
+                let mut ready = Vec::new();
+                for p in 0..3u64 {
+                    let mut rig = Rig::new();
+                    let id = project(u128::from(p));
+                    let settings = rig.shared.project_factory.remove(&project_id()).unwrap();
+                    rig.shared.project_factory.insert(id, settings);
+                    rig.project.id = id;
+                    rig.shared
+                        .limits
+                        .insert(builder_machine(), limits(SESSIONS));
+                    rig.fleet_settings(|f| {
+                        f.max_runs = MAX_RUNS;
+                        f.poll_seconds = 30;
+                    });
+                    rig.book = book.clone();
+                    rig.clock = clock.clone();
+                    let counted = Counted {
+                        hub: rig.hub.clone(),
+                        gh: gh.clone(),
+                        dir: dir.path().to_path_buf(),
+                    };
+                    rig.tracker =
+                        Hiding::new(Arc::new(counted), Arc::new(|text: &str| text.to_string()));
+                    rig.hub.issue(BLOCKER, &[]);
+                    rigs.push(rig);
+                    ready.push(Vec::new());
+                }
+                // The ready issues, dealt round the projects. The blocked ones come first in
+                // each project's order, so each is read before the first clear issue finds no
+                // machine.
+                for i in 0..44u64 {
+                    let p = usize::try_from(i % 3).unwrap();
+                    let n = 100 + i;
+                    let kind = match i {
+                        0..10 => Ready::Text,
+                        10..15 => Ready::Link,
+                        _ => Ready::Clear,
+                    };
+                    let hub = &rigs[p].hub;
+                    hub.ready(n);
+                    match kind {
+                        Ready::Text => hub.edit(n, |issue| {
+                            issue.body = format!("Do it.\n\n## Depends on\n\n- #{BLOCKER}\n");
+                        }),
+                        Ready::Link => hub.edit(n, |issue| issue.linked = vec![BLOCKER]),
+                        Ready::Clear => {}
+                    }
+                    ready[p].push((n, kind));
+                }
+                let mut building: Vec<Vec<u64>> = vec![Vec::new(); 3];
+                for j in 0..10u64 {
+                    building[usize::try_from(j % 3).unwrap()].push(CHANGING + j);
+                }
+                for (rig, building) in rigs.iter_mut().zip(&building) {
+                    for n in building {
+                        building_run(rig, *n);
+                    }
+                    rig.view = view_of(rig, building);
+                }
+                // Its pull request is 12, as the gate leaves it.
+                stuck_runs_failed_starts_review_rounds_and_the_fleets_slots::reviewed_pr_open(
+                    &mut rigs[0],
+                    PR_OPEN,
+                );
+                Self {
+                    rigs,
+                    budget,
+                    clock,
+                    ready,
+                    building,
+                    _dir: dir,
+                }
+            }
+
+            /// Every project's passes for an hour, one every [`POLL`] on the test clock, with
+            /// `between` run before each round of passes at its clock reading. Every pass must
+            /// end well and claim nothing. Answers the reports of each project's last pass.
+            fn hour(&mut self, mut between: impl FnMut(&Fleet, Duration)) -> Vec<PassReport> {
+                let mut last = Vec::new();
+                let mut at = Duration::ZERO;
+                while at < HOUR {
+                    between(self, at);
+                    last.clear();
+                    for rig in &mut self.rigs {
+                        let report = rig.pass();
+                        assert_eq!(report.failed, None, "at {at:?}: {report:?}");
+                        assert!(report.claimed.is_empty(), "at {at:?}: {report:?}");
+                        last.push(report);
+                    }
+                    self.clock.advance(POLL);
+                    at += POLL;
+                }
+                last
+            }
+
+            /// The hour's GraphQL points with the update checks added, after the checks that make
+            /// the number mean what it says: each read P2d's table counts was made as often as
+            /// it says, and building issue `changed`, if any, was read more often.
+            fn total(&self, last: &[PassReport], changed: Option<u64>) -> u64 {
+                for (p, rig) in self.rigs.iter().enumerate() {
+                    let calls = rig.hub.calls();
+                    let listings: Vec<&Vec<String>> = calls
+                        .iter()
+                        .filter(|args| args.len() > 1 && args[0] == "issue" && args[1] == "list")
+                        .collect();
+                    assert!(listings.is_empty(), "project {p} listed: {listings:?}");
+                    assert_eq!(
+                        issue_views(&calls, BLOCKER),
+                        0,
+                        "project {p} read a blocker with gh issue view"
+                    );
+                    // Nor is the body that names one: it is the snapshot's. No issue the
+                    // snapshot holds is read with it either.
+                    assert_eq!(any_issue_views(&calls), 0, "project {p} ran gh issue view");
+                    // One search a minute, of one page.
+                    assert_eq!(calls.iter().filter(|args| is_search(args)).count(), 60);
+                    let pr_reads = if p == 0 { PR_READS } else { 0 };
+                    assert_eq!(pull_views(&calls), pr_reads, "project {p}");
+                    for n in &self.building[p] {
+                        let reads = run_reads(rig, *n);
+                        if changed == Some(*n) {
+                            assert!(
+                                reads.0 > BACKSTOP_READS && reads.1 > BACKSTOP_READS,
+                                "#{n}: {reads:?}"
+                            );
+                        } else {
+                            assert_eq!(reads, (BACKSTOP_READS, BACKSTOP_READS), "#{n}");
+                        }
+                    }
+                    // Every blocked ready issue was judged blocked. The slot was free, so the
+                    // first clear issue went on to its claim and found no machine, and the
+                    // clear issues after it wait for the same.
+                    for (n, kind) in &self.ready[p] {
+                        let reason = waiting_reason(&last[p], *n).unwrap_or_default();
+                        match kind {
+                            Ready::Text => assert!(reason.contains("Depends on"), "#{n}: {reason}"),
+                            Ready::Link => {
+                                assert!(
+                                    reason.starts_with(&format!("blocked by #{BLOCKER}")),
+                                    "#{n}: {reason}"
+                                );
+                                assert!(!reason.contains("Depends on"), "#{n}: {reason}");
+                            }
+                            Ready::Clear => assert!(
+                                reason.starts_with("no machine can take it now")
+                                    || reason.starts_with("waiting behind"),
+                                "#{n}: {reason}"
+                            ),
+                        }
+                    }
+                }
+                assert_eq!(self.rigs[0].book.runs_free(MAX_RUNS), 1);
+                // The searches' points reached the counter, at their price, and nothing else
+                // reported any.
+                let searches = 3 * 60;
+                let points = self.budget.lock().unwrap().points;
+                assert_eq!(
+                    points,
+                    searches * SEARCH_PAGE_COST,
+                    "{}",
+                    spent(&self.budget)
+                );
+                graphql_points(&self.budget, searches) + UPDATE_CHECKS
+            }
+        }
+
+        /// The reads of building issue `issue`'s run that wait on a change: its approval
+        /// timeline (`text_stop`) and its comments since (`activity_since`).
+        fn run_reads(rig: &Rig, issue: u64) -> (usize, usize) {
+            let calls = rig.hub.calls();
+            let timeline = calls
+                .iter()
+                .filter(|args| args.iter().any(|a| a.contains("timelineItems")))
+                .filter(|args| Hub::number_arg(args) == Some(issue))
+                .count();
+            let comments = format!("issues/{issue}/comments?since=");
+            let activity = calls
+                .iter()
+                .filter(|args| args.iter().any(|a| a.contains(&comments)))
+                .count();
+            (timeline, activity)
+        }
+
+        #[test]
+        fn an_hour_with_no_issue_changing_spends_under_500_graphql_points() {
+            let mut fleet = Fleet::new();
+            let last = fleet.hour(|_, _| {});
+            let total = fleet.total(&last, None);
+            for rig in &fleet.rigs {
+                assert!(rig.hub.writes().is_empty(), "{:?}", rig.hub.writes());
+            }
+            assert!(total < BOUND, "{total} points: {}", spent(&fleet.budget));
+        }
+
+        #[test]
+        fn an_hour_with_one_building_issue_changing_every_ten_minutes_spends_under_500_points() {
+            let mut fleet = Fleet::new();
+            let mut changes = 0;
+            let last = fleet.hour(|fleet, at| {
+                if at > Duration::ZERO && at.as_secs() % 600 == 0 {
+                    changes += 1;
+                    let minute = at.as_secs() / 60;
+                    // Issue CHANGING is the first building issue, of the first project.
+                    fleet.rigs[0].hub.edit(CHANGING, |issue| {
+                        issue.updated_at = format!("2026-10-04T11:{minute:02}:00Z");
+                    });
+                }
+            });
+            assert_eq!(changes, 5);
+            let total = fleet.total(&last, Some(CHANGING));
+            // Read at the first pass and once at each change, which the snapshot shows at the
+            // pass the change comes before; each change comes before the backstop is due.
+            assert_eq!(
+                run_reads(&fleet.rigs[0], CHANGING),
+                (1 + changes, 1 + changes)
+            );
+            assert!(total < BOUND, "{total} points: {}", spent(&fleet.budget));
         }
     }
 }

@@ -145,15 +145,22 @@ Changed through the acting coordinator, like every P1 shared setting.
 | factory on | project | off |
 | GitHub login | project | written when the factory is turned on |
 | claims paused | project, and fleet | not paused |
+| priority | project | normal |
 | `poll_seconds` | fleet | 30, from 10 to 60 |
 | `feedback_seconds` | fleet | 600 |
 | `max_runs` | fleet | 3 |
 | `max_gates` | fleet | 2 |
 | model, effort | fleet | `opus`, `high` |
 
+- `poll_seconds` is the pass cadence: each project's pass runs once every `poll_seconds`. Issue listings do not follow it. They follow the one-minute snapshot of P2d (`docs/specs/P2d-issue-cache.md`): a pass reads its listings from a snapshot of the project's open `factory:*` issues, taken again by one search once it is 60 seconds old or after a label write.
 - A run holds one of `max_runs` from its claim until its session reports its pull request or the run ends, as the runner counts it. A gate failure sent back to such a session takes no slot, as with the runner. Several runs can be in that state at once, so more sessions than `max_runs` can be at work. Each is a session its machine already counts, so machine limits still hold.
 - A gate holds one of `max_gates` while it runs. A gate has no session, so it does not count toward a machine's session limit. Its machine's load and disk limits apply.
 - A pass that claims more than one issue counts each machine it picked as one session fuller for the rest of the pass, as P1's placement does for creates in flight.
+- A project's priority is `high`, `normal` or `low`, with weights 4, 2 and 1. A free machine goes to the project whose next run leaves it furthest below its share, so all Normal splits the fleet evenly and High takes more. At `max_runs` 3, High, Normal and Low projects with work always ready get 2, 1 and 0 of the slots; with 5 they get 3, 1 and 1; with 10, 6, 3 and 1. Pause stays the only off switch, and a running build is never stopped. A project's score is `(runs + 1) / weight`, where `runs` is what it holds across the whole fleet, and the lower score is the stronger claim. It is compared in integers. A tie goes to the project with fewer runs, then to the one granted a run least recently (a project never granted counts as oldest), then to the lower project id.
+- A project is waiting when its claim step ends with an unblocked ready issue left for want of a slot or a machine. A claim that placement gave a machine and that was then skipped, refused, abandoned or failed does not make it wait, since keeping machines back for it would not help it: an issue assigned to a person, skipped on every pass, would otherwise hold every rival off its machines for good. An issue that is postponed, blocked, gating or unreadable does not make it wait. An issue held back for want of a slot, or behind an earlier claim of the pass that found no machine, has its blockers left unread. One held back for a slot counts as unblocked unless a verdict kept from an earlier read still says it is blocked; one behind an earlier claim that found no machine adds nothing, as that issue already makes the project wait. So a project whose ready issues are all blocked can be waiting while the fleet is full, when no kept verdict holds for them (none was read, or it has lapsed), until a pass with a free slot reads them. It stops waiting when its claim step finds none, when its claims are paused (project or fleet), when its pass does not hold the lease, and when it is turned off. Before each claim that takes a new slot, a pass skips every machine that holds the login of a waiting project with a stronger claim than its own, and says so with `<machine>: kept for <project>`. This comes before the limits, so a kept machine is refused as kept even when it is over one; a machine with no token for the claiming login, or no skill, keeps that reason. A claim that reuses the slot of its own cut-short triage run is not held back, even after an earlier claim of the pass kept some machine for a stronger project. It asks again before each claim, since its own runs grow. When every machine it was refused was kept for a stronger project, the issue waits with `waiting behind <project>` (several names joined by `, `). Any other refusal gives `no machine can take it now: …`, which lists the kept machines too. A waiting mark is ignored by a rival once its pass number has stayed the same across two of that rival's own completed passes, so a hung pass holds no one up.
+- The rule does not apply to feedback rounds, to gates, or to a claimed run that needs a machine to launch: finishing work already started comes first. A run prefers the narrowest machine among those that pass every limit: the one that holds the fewest distinct logins of projects whose factory is on, then the lowest load per core, then the fewest sessions. A gate does not.
+- A machine on an older build that relays or saves a project's setting resets its priority to Normal, because it reads the setting without the field and writes it back. There is no protocol change, no merge rule and no refusal for this. Set the priority again once the fleet is updated.
+- Each coordinator's book balances only the projects whose lease it holds. Today one machine holds every lease, so one book sees every project. If leases split, each book balances its own projects only.
 
 ### GitHub tokens
 
@@ -266,7 +273,7 @@ Runs are already workspaces on the board, so the UI adds little. Everything here
 - A Factory view lists each project with:
   - its lease holder and generation, or why its factory is idle
   - a line when the repo sets `factory.owner`, saying it is ignored
-  - its ready queue in claim order, each issue with why it waits: blocked, not approved, no room, paused
+  - its ready queue in claim order, each issue with why it waits: blocked, not approved, no room, paused. Within the project, issues labelled `priority:high` (in any case) come first, then the rest, each group oldest first by issue number; the label does not order issues across projects
   - its feedback rounds that wait to start for want of room
   - its live runs: issue, step, machine, attempt, gate retries used and minutes used, each linked to its workspace and with Stop
   - its last 20 finished runs and how each ended
