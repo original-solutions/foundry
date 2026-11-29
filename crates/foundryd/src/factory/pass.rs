@@ -6159,6 +6159,24 @@ mod tests {
         }
 
         #[test]
+        fn an_issue_edited_since_its_blocked_read_counts_as_unblocked_when_no_slot_is_free() {
+            let mut x = Rig::new();
+            x.fleet_settings(|f| f.max_runs = 1);
+            x.hub.ready(5);
+            x.hub.issue(2, &[]);
+            x.hub.edit(5, |issue| issue.linked = vec![2]);
+            x.pass();
+            x.hub
+                .edit(5, |issue| issue.updated_at = "2026-10-04T10:30:00Z".into());
+            x.book.seed(other_project(), held(1));
+            x.clock.advance(SNAPSHOT_EVERY);
+            let report = x.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            assert_eq!(waiting_reason(&report, 5).as_deref(), Some(NO_SLOT));
+            assert!(x.book.waiting_pass(project_id()).is_some(), "{report:?}");
+        }
+
+        #[test]
         fn an_issue_whose_kept_verdict_has_lapsed_counts_as_unblocked_when_no_slot_is_free() {
             let mut x = Rig::new();
             x.fleet_settings(|f| f.max_runs = 1);
