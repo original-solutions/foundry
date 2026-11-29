@@ -46,15 +46,15 @@ The settings every project's factory runs with: **Pause claims**, **Model**, **E
 **Settings → Projects** is where you manage projects. A project is a repo and a name, shared by every machine. Each project has a block with its name, its repo, **Remove**, and its factory settings:
 
 - **Factory**. A switch that reads **Factory off** or **Factory on**. With it on, the factory builds the project's labelled issues.
-- **GitHub login**. The login the project's claims and pull requests act as. Leave it blank when you turn the factory on, and the factory takes the coordinator's default login.
+- **GitHub logins**. The logins the project's claims and pull requests act as, in order, separated by commas or spaces. The first one the coordinator holds a token for acts, and the others stand in when it holds none for the earlier ones. Where the coordinator holds the GitHub App of the repo's owner and the App is installed on the repo, the factory's own GitHub calls go through the App instead. Leave it blank when you turn the factory on, and the factory takes the coordinator's default login.
 - **Pause claims**. Stops the project from claiming new issues. Runs already going carry on.
 - **Priority**. **High**, **Normal** or **Low**: the project's share of the fleet beside the others'. A free machine goes to the project furthest below its share, so High takes about twice Normal's share, and Low about half. A project that never set one is Normal. A machine on an older Foundry that relays or saves a project's setting puts its priority back to Normal, so set it again once every machine is updated.
 
-![Settings → Projects with docs-site's factory on as docs-bot, held on studio, and billing-api turned on with the login shop-bot, waiting in the bar as 2 changes](images/settings-projects.png)
+![Settings → Projects with docs-site's factory on with the logins docs-bot and ops-bot, each held on studio, and billing-api turned on with the login shop-bot, waiting in the bar as 2 changes](images/settings-projects.png)
 
-These four wait in the bar at the foot until you save them, such as `2 changes · billing-api factory off → on · billing-api login (none) → shop-bot`. Save sends each project you changed. If Foundry refuses one, the reason shows beside its field and the change stays in the bar. [Turn a project's factory on](factory.md#turn-a-projects-factory-on) says what a project needs first.
+These four wait in the bar at the foot until you save them, such as `2 changes · billing-api factory off → on · billing-api logins (none) → shop-bot`. Save sends each project you changed. If Foundry refuses one, the reason shows beside its field and the change stays in the bar. [Turn a project's factory on](factory.md#turn-a-projects-factory-on) says what a project needs first.
 
-While a project's factory is on, a line under its login says which machines hold a token for it, such as `docs-bot · held on studio`. It can also name machines the login is `not on`, and machines it is `unknown on` because they have not said. Click a machine's name to open its page, where you can add the token. When no online machine reports holding the login, the line turns amber and reads `No online machine reports holding this login.`
+While a project's factory is on, a line under its logins says, for each login, which machines hold a token for it, such as `docs-bot · held on studio`. It can also name machines the login is `not on`, and machines it is `unknown on` because they have not said. Click a machine's name to open its page, where you can add the token. When no online machine reports holding the login, the line turns amber and reads `No online machine reports holding this login.`
 
 **Remove** asks first. Click **Remove from every machine** to confirm, or **Cancel**. Foundry refuses while a live workspace made from the project exists, and says why beside the project.
 

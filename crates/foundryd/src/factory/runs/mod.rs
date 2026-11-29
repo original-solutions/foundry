@@ -109,6 +109,10 @@ pub struct RunProject {
     /// The GitHub login the factory acts as on this project: the assignee of a claimed issue,
     /// the author of its claim comment and the account a session starts as.
     pub login: String,
+    /// Every login of the project's factory, in order. The acting login is the first of them
+    /// this machine holds a token for, so it can change under a run that was claimed as an
+    /// earlier one: an assignee in this list is still the factory ([`Self::is_own_login`]).
+    pub logins: Vec<String>,
     /// The bot login (`<slug>[bot]`) of the GitHub App held for the repo's owner, which is the
     /// factory as the login is: its comments, its claim and its pull requests are the
     /// factory's own. It is also trusted as an instructor is: its `factory:ready` label
@@ -116,6 +120,18 @@ pub struct RunProject {
     /// do not unless the login is an instructor. `None` when no App is held for the owner or
     /// its slug could not be read: the factory is the login alone.
     pub bot: Option<String>,
+}
+
+impl RunProject {
+    /// Whether `login` is the factory on this project: its acting login or any other login of
+    /// its list, in any ASCII case.
+    pub fn is_own_login(&self, login: &str) -> bool {
+        login.eq_ignore_ascii_case(&self.login)
+            || self
+                .logins
+                .iter()
+                .any(|own| own.eq_ignore_ascii_case(login))
+    }
 }
 
 /// The factory settings a run reads: the fleet's (the model and effort a session starts with,
@@ -304,12 +320,29 @@ impl RunContext<'_> {
             .assign(self.repo(), issue, &self.project.login)?)
     }
 
-    /// The project's login taken off `issue`.
+    /// Every login of the project taken off `issue`, since a claim may have been made as
+    /// another than the acting one. A project with one login takes it off with no read. With
+    /// more, the issue is read and only those of them that are its assignees are taken off, one
+    /// call each, so a fallback login GitHub cannot assign there is never asked off it.
     pub fn unassign(&self, issue: u64) -> Result<(), RunError> {
         self.held()?;
-        Ok(self
-            .tracker
-            .unassign(self.repo(), issue, &self.project.login)?)
+        let mut own: Vec<&str> = Vec::new();
+        for login in std::iter::once(&self.project.login).chain(&self.project.logins) {
+            if !own.iter().any(|seen| seen.eq_ignore_ascii_case(login)) {
+                own.push(login);
+            }
+        }
+        if let [login] = own.as_slice() {
+            return Ok(self.tracker.unassign(self.repo(), issue, login)?);
+        }
+        let assignees = self.tracker.issue(self.repo(), issue)?.assignees;
+        for login in own {
+            if assignees.iter().any(|on| on.eq_ignore_ascii_case(login)) {
+                self.held()?;
+                self.tracker.unassign(self.repo(), issue, login)?;
+            }
+        }
+        Ok(())
     }
 
     /// A comment on `issue`.
@@ -2145,6 +2178,7 @@ pub(crate) mod testing {
                     id: project_id(),
                     repo: REPO.into(),
                     login: LOGIN.into(),
+                    logins: vec![LOGIN.into()],
                     bot: None,
                 },
                 config: config(),
@@ -2152,7 +2186,7 @@ pub(crate) mod testing {
                     fleet: FactorySettings::default(),
                     project: ProjectFactory {
                         on: true,
-                        login: LOGIN.into(),
+                        logins: vec![LOGIN.into()],
                         paused: false,
                         ..Default::default()
                     },

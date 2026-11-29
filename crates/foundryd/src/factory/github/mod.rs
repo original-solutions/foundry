@@ -90,13 +90,13 @@ pub enum TrackerError {
     /// `gh` was still running at its time limit and was killed with everything it started.
     #[error("`{command}` timed out after {seconds} s")]
     Timeout { command: String, seconds: u64 },
-    /// GitHub or `gh` refused the login's credentials.
+    /// GitHub or `gh` refused the project's credential (a login's or the App's).
     #[error("`{command}` was refused GitHub's authentication: {}", stderr.trim())]
     Auth { command: String, stderr: String },
-    /// GitHub is rate limiting the login: the primary limit, the secondary limit or an HTTP 429.
+    /// GitHub is rate limiting the project's credential (a login or `app:<owner>`): the primary limit, the secondary limit or an HTTP 429.
     #[error("`{command}` hit GitHub's rate limit: {}", stderr.trim())]
     RateLimited { command: String, stderr: String },
-    /// The login's budget for the command is spent: the call was refused before `gh` ran.
+    /// The credential's budget (a login's or `app:<owner>`'s) for the command is spent: the call was refused before `gh` ran.
     #[error("GitHub's {budget} limit for {login} is spent until {until}")]
     Paused {
         login: String,

@@ -903,7 +903,7 @@ pub(crate) mod tests {
     pub(crate) fn project_factory() -> ProjectFactory {
         ProjectFactory {
             on: true,
-            login: "rawphp".into(),
+            logins: vec!["rawphp".into()],
             paused: false,
             ..Default::default()
         }
@@ -982,7 +982,7 @@ pub(crate) mod tests {
             ProjectFactory::default(),
             ProjectFactory {
                 on: false,
-                login: String::new(),
+                logins: vec![],
                 paused: false,
                 ..Default::default()
             }

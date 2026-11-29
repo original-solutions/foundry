@@ -451,7 +451,7 @@ mod tests {
                 project.id,
                 ProjectFactory {
                     on: true,
-                    login: "octocat".into(),
+                    logins: vec!["octocat".into()],
                     paused: false,
                     ..Default::default()
                 },

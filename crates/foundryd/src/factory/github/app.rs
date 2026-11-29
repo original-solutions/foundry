@@ -229,6 +229,14 @@ pub enum MintError {
         call: &'static str,
         status: u16,
     },
+    /// GitHub's rate limit refused the call: a 429, or a 403 whose body says so. Only the
+    /// status is kept, never the body.
+    #[error("GitHub's rate limit refused {call} for the GitHub App of {owner}: HTTP {status}")]
+    RateLimited {
+        owner: String,
+        call: &'static str,
+        status: u16,
+    },
     #[error("GitHub could not be reached for the GitHub App of {owner}: {reason}")]
     Network { owner: String, reason: String },
     #[error("GitHub's answer to {call} for the GitHub App of {owner} could not be read")]
@@ -465,7 +473,7 @@ impl AppTokens {
     }
 
     /// GitHub's answer to one call, read as `T`: a status outside 2xx is
-    /// [`MintError::Refused`], and a body that is no `T` is [`MintError::Answer`].
+    /// [`MintError::Refused`] (or [`MintError::RateLimited`] for a rate limit), and a body that is no `T` is [`MintError::Answer`].
     fn read<T: DeserializeOwned>(
         &self,
         owner: &str,
@@ -493,10 +501,23 @@ impl AppTokens {
                 },
             })?;
         if !(200..300).contains(&reply.status) {
-            return Err(MintError::Refused {
-                owner: owner.to_owned(),
-                call,
-                status: reply.status,
+            let owner = owner.to_owned();
+            let status = reply.status;
+            // Only a rate limit is one: a 429, or a 403 whose body says so.
+            let limited = status == 429
+                || (status == 403 && reply.body.to_ascii_lowercase().contains("rate limit"));
+            return Err(if limited {
+                MintError::RateLimited {
+                    owner,
+                    call,
+                    status,
+                }
+            } else {
+                MintError::Refused {
+                    owner,
+                    call,
+                    status,
+                }
             });
         }
         serde_json::from_str(&reply.body).map_err(|_| MintError::Answer {
@@ -1309,6 +1330,58 @@ mod tests {
             "{error}"
         );
         names_only(&error, "rawphp", &[planted, "ghs_12_1"]);
+    }
+
+    #[test]
+    fn only_a_rate_limit_is_a_rate_limit() {
+        let cases = [
+            (429, "{}", true),
+            (
+                403,
+                r#"{"message":"API rate limit exceeded for installation ID 11."}"#,
+                true,
+            ),
+            (
+                403,
+                r#"{"message":"You have exceeded a secondary RATE LIMIT."}"#,
+                true,
+            ),
+            (
+                403,
+                r#"{"message":"This installation has been suspended"}"#,
+                false,
+            ),
+            (401, r#"{"message":"rate limit"}"#, false),
+        ];
+        for (status, body, limited) in cases {
+            let wall = Wall::at(NOW);
+            let fine = github(&wall);
+            let github = Arc::new(FakeGitHub::new(move |call, bearer| {
+                if call.starts_with("GET /installation/repositories") {
+                    ok(status, body)
+                } else {
+                    (fine.script)(call, bearer)
+                }
+            }));
+            let tokens = minter(holding(&["rawphp"]), github, &wall);
+            let error = tokens.reaches("rawphp/one").unwrap_err();
+            let shown = error.to_string();
+            if limited {
+                assert!(
+                    matches!(&error, MintError::RateLimited { status: s, .. } if *s == status),
+                    "{status} {body}: {error}"
+                );
+                assert!(shown.contains("rate limit"), "{shown}");
+            } else {
+                assert!(
+                    matches!(&error, MintError::Refused { status: s, .. } if *s == status),
+                    "{status} {body}: {error}"
+                );
+            }
+            assert!(shown.contains(&status.to_string()), "{shown}");
+            assert!(!shown.contains("installation ID"), "{shown}");
+            assert!(!shown.contains("suspended"), "{shown}");
+        }
     }
 
     #[test]

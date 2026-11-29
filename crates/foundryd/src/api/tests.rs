@@ -2872,7 +2872,7 @@ async fn a_factory_project_whose_login_has_no_usable_token_here_is_unprocessable
             project,
             foundry_proto::factory::ProjectFactory {
                 on: true,
-                login: "octocat".into(),
+                logins: vec!["octocat".into()],
                 paused: false,
                 ..Default::default()
             },
