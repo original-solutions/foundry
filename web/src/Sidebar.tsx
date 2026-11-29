@@ -148,10 +148,11 @@ export function Sidebar({ machines, onCreate, selected, onNavigate, onClose, onJ
   return (
     <nav id="sidebar" aria-label="Workspaces" onKeyDown={keys} className="flex h-full w-full shrink-0 flex-col bg-neutral-900 text-sm text-neutral-100 md:w-80">
       <div className="flex shrink-0 items-center justify-between gap-2 px-3 pt-3">
-        <h1 className="min-w-0 text-lg font-semibold">
+        {/* The word shows only where it fits whole; with the buttons crowding it the mark stands alone, rather than "F…". */}
+        <h1 className="@container min-w-0 flex-1 text-lg font-semibold">
           <Link to="/" onClick={onNavigate} title="The board" className="flex min-w-0 items-center gap-1.5 rounded">
             <Mark className="size-3.5 shrink-0 text-emerald-400" />
-            <span className="truncate">Foundry</span>
+            <span className="sr-only @[6rem]:not-sr-only">Foundry</span>
           </Link>
         </h1>
         <div className="flex shrink-0 items-center gap-0.5">

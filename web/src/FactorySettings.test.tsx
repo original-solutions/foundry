@@ -1,6 +1,7 @@
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ProjectFactory } from "./api";
 import { ProjectFactoryControls } from "./FactorySettings";
 import { json, mockFetch, renderApp } from "./test-utils";
 
@@ -14,7 +15,7 @@ describe("ProjectFactoryControls", () => {
 
   it("sends the whole setting when the switch is flipped", async () => {
     const calls = mockFetch(json(200, { factory: { on: true, login: "", paused: false } }));
-    await renderApp(<ProjectFactoryControls project={project} factory={{ on: false, login: "", paused: false }} />);
+    await renderApp(<ProjectFactoryControls project={project} factory={{ on: false, login: "", paused: false, priority: "normal" }} />);
     const toggle = screen.getByRole("switch", { name: "Factory for demo" });
     expect(toggle.getAttribute("aria-checked")).toBe("false");
     fireEvent.click(toggle);
@@ -24,7 +25,7 @@ describe("ProjectFactoryControls", () => {
 
   it("keeps the held login and sends a typed one with Save login", async () => {
     const calls = mockFetch(json(200, { factory: {} }));
-    await renderApp(<ProjectFactoryControls project={project} factory={{ on: true, login: "bot", paused: false }} />);
+    await renderApp(<ProjectFactoryControls project={project} factory={{ on: true, login: "bot", paused: false, priority: "normal" }} />);
     expect((screen.getByLabelText("GitHub login for demo") as HTMLInputElement).value).toBe("bot");
     expect(screen.queryByRole("button", { name: "Save login" })).toBeNull();
     fireEvent.change(screen.getByLabelText("GitHub login for demo"), { target: { value: " other " } });
@@ -37,7 +38,7 @@ describe("ProjectFactoryControls", () => {
 
   it("builds a second change from the daemon's answer while the props are stale", async () => {
     const calls = mockFetch(json(200, { factory: { on: true, login: "bot", paused: false } }), json(200, { factory: { on: true, login: "bot", paused: true } }));
-    await renderApp(<ProjectFactoryControls project={project} factory={{ on: false, login: "", paused: false }} />);
+    await renderApp(<ProjectFactoryControls project={project} factory={{ on: false, login: "", paused: false, priority: "normal" }} />);
     fireEvent.click(screen.getByRole("switch", { name: "Factory for demo" }));
     await waitFor(() => expect(screen.getByRole("switch", { name: "Factory for demo" }).getAttribute("aria-checked")).toBe("true"));
     await waitFor(() => expect((screen.getByLabelText("Pause claims for demo") as HTMLInputElement).disabled).toBe(false));
@@ -48,7 +49,7 @@ describe("ProjectFactoryControls", () => {
 
   it("keeps a saved login after Save login while the props are stale", async () => {
     const calls = mockFetch(json(200, { factory: { on: true, login: "bot2", paused: false } }), json(200, { factory: { on: true, login: "bot2", paused: true } }));
-    await renderApp(<ProjectFactoryControls project={project} factory={{ on: true, login: "bot", paused: false }} />);
+    await renderApp(<ProjectFactoryControls project={project} factory={{ on: true, login: "bot", paused: false, priority: "normal" }} />);
     fireEvent.change(screen.getByLabelText("GitHub login for demo"), { target: { value: "bot2" } });
     fireEvent.click(screen.getByRole("button", { name: "Save login" }));
     await waitFor(() => expect(screen.queryByRole("button", { name: "Save login" })).toBeNull());
@@ -61,7 +62,7 @@ describe("ProjectFactoryControls", () => {
 
   it("sends the saved login, never one typed and not saved, from the switch and the pause", async () => {
     const calls = mockFetch(json(200, { factory: { on: true, login: "bot", paused: true } }));
-    await renderApp(<ProjectFactoryControls project={project} factory={{ on: true, login: "bot", paused: false }} />);
+    await renderApp(<ProjectFactoryControls project={project} factory={{ on: true, login: "bot", paused: false, priority: "normal" }} />);
     fireEvent.change(screen.getByLabelText("GitHub login for demo"), { target: { value: "other" } });
     fireEvent.click(screen.getByLabelText("Pause claims for demo"));
     await waitFor(() => expect(calls).toHaveLength(1));
@@ -71,7 +72,7 @@ describe("ProjectFactoryControls", () => {
 
   it("keeps a login typed and never saved when another change succeeds", async () => {
     mockFetch(json(200, { factory: { on: true, login: "bot", paused: true } }));
-    await renderApp(<ProjectFactoryControls project={project} factory={{ on: true, login: "bot", paused: false }} />);
+    await renderApp(<ProjectFactoryControls project={project} factory={{ on: true, login: "bot", paused: false, priority: "normal" }} />);
     fireEvent.change(screen.getByLabelText("GitHub login for demo"), { target: { value: "other" } });
     fireEvent.click(screen.getByLabelText("Pause claims for demo"));
     await waitFor(() => expect((screen.getByLabelText("Pause claims for demo") as HTMLInputElement).checked).toBe(true));
@@ -81,9 +82,9 @@ describe("ProjectFactoryControls", () => {
   });
 
   it("keeps the value last sent through settings that have not caught up, and drops it once they move", async () => {
-    let set: (f: { on: boolean; login: string; paused: boolean }) => void = () => {};
+    let set: (f: ProjectFactory) => void = () => {};
     function Harness() {
-      const [f, setF] = useState({ on: false, login: "", paused: false });
+      const [f, setF] = useState<ProjectFactory>({ on: false, login: "", paused: false, priority: "normal" });
       set = setF;
       return <ProjectFactoryControls project={project} factory={f} />;
     }
@@ -93,11 +94,11 @@ describe("ProjectFactoryControls", () => {
     fireEvent.click(toggle());
     await waitFor(() => expect(toggle().getAttribute("aria-checked")).toBe("true"));
     // A settings message from before the edit was numbered: a new object, the same setting.
-    act(() => set({ on: false, login: "", paused: false }));
+    act(() => set({ on: false, login: "", paused: false, priority: "normal" }));
     expect(toggle().getAttribute("aria-checked")).toBe("true");
     // The edit arrives, then someone else turns the factory off.
-    act(() => set({ on: true, login: "bot", paused: false }));
-    act(() => set({ on: false, login: "bot", paused: false }));
+    act(() => set({ on: true, login: "bot", paused: false, priority: "normal" }));
+    act(() => set({ on: false, login: "bot", paused: false, priority: "normal" }));
     expect(toggle().getAttribute("aria-checked")).toBe("false");
     await waitFor(() => expect((screen.getByLabelText("Pause claims for demo") as HTMLInputElement).disabled).toBe(false));
     fireEvent.click(screen.getByLabelText("Pause claims for demo"));
@@ -109,7 +110,7 @@ describe("ProjectFactoryControls", () => {
     let answer: (r: Response) => void = () => {};
     const later = new Promise<Response>((resolve) => (answer = resolve));
     mockFetch(later as unknown as Response);
-    await renderApp(<ProjectFactoryControls project={project} factory={{ on: true, login: "bot", paused: false }} />);
+    await renderApp(<ProjectFactoryControls project={project} factory={{ on: true, login: "bot", paused: false, priority: "normal" }} />);
     const box = () => screen.getByLabelText("GitHub login for demo") as HTMLInputElement;
     fireEvent.change(box(), { target: { value: "bot2" } });
     fireEvent.click(screen.getByRole("button", { name: "Save login" }));
@@ -121,9 +122,9 @@ describe("ProjectFactoryControls", () => {
   });
 
   it("clears what Save login sent, so the login the settings then hold shows", async () => {
-    let set: (f: { on: boolean; login: string; paused: boolean }) => void = () => {};
+    let set: (f: ProjectFactory) => void = () => {};
     function Harness() {
-      const [f, setF] = useState({ on: true, login: "bot", paused: false });
+      const [f, setF] = useState<ProjectFactory>({ on: true, login: "bot", paused: false, priority: "normal" });
       set = setF;
       return <ProjectFactoryControls project={project} factory={f} />;
     }
@@ -133,20 +134,20 @@ describe("ProjectFactoryControls", () => {
     fireEvent.change(box(), { target: { value: "bot2" } });
     fireEvent.click(screen.getByRole("button", { name: "Save login" }));
     await waitFor(() => expect(screen.queryByRole("button", { name: "Save login" })).toBeNull());
-    act(() => set({ on: true, login: "bot3", paused: false }));
+    act(() => set({ on: true, login: "bot3", paused: false, priority: "normal" }));
     expect(box().value).toBe("bot3");
     expect(screen.queryByRole("button", { name: "Save login" })).toBeNull();
   });
 
   it("keeps a chain of changes through settings that catch up one at a time", async () => {
-    let set: (f: { on: boolean; login: string; paused: boolean }) => void = () => {};
+    let set: (f: ProjectFactory) => void = () => {};
     function Harness() {
-      const [f, setF] = useState({ on: false, login: "", paused: false });
+      const [f, setF] = useState<ProjectFactory>({ on: false, login: "", paused: false, priority: "normal" });
       set = setF;
       return <ProjectFactoryControls project={project} factory={f} />;
     }
-    const a1 = { on: true, login: "bot", paused: false };
-    const a2 = { on: true, login: "bot", paused: true };
+    const a1 = { on: true, login: "bot", paused: false, priority: "normal" as const };
+    const a2 = { on: true, login: "bot", paused: true, priority: "normal" as const };
     mockFetch(json(200, { factory: a1 }), json(200, { factory: a2 }));
     await renderApp(<Harness />);
     const toggle = () => screen.getByRole("switch", { name: "Factory for demo" });
@@ -160,12 +161,12 @@ describe("ProjectFactoryControls", () => {
     expect(pause().checked).toBe(true);
     act(() => set(a2));
     expect(pause().checked).toBe(true);
-    act(() => set({ on: false, login: "x", paused: false }));
+    act(() => set({ on: false, login: "x", paused: false, priority: "normal" }));
     expect(toggle().getAttribute("aria-checked")).toBe("false");
     expect(pause().checked).toBe(false);
   });
 
-  type Setting = { on: boolean; login: string; paused: boolean };
+  type Setting = ProjectFactory;
   /** The controls under a harness that moves their props, and handles on what they show. */
   function controls(first: Setting) {
     const hold: { set: (f: Setting) => void } = { set: () => {} };
@@ -185,7 +186,7 @@ describe("ProjectFactoryControls", () => {
   }
 
   it("keeps a chain whose answers come in sorted key order, as the daemon's do", async () => {
-    const c = controls({ on: false, login: "", paused: false });
+    const c = controls({ on: false, login: "", paused: false, priority: "normal" });
     mockFetch(json(200, { factory: { login: "bot", on: true, paused: false } }), json(200, { factory: { login: "bot", on: true, paused: true } }));
     await renderApp(<c.Harness />);
     fireEvent.click(c.toggle());
@@ -193,25 +194,25 @@ describe("ProjectFactoryControls", () => {
     await c.ready();
     fireEvent.click(c.pause());
     await waitFor(() => expect(c.pause().checked).toBe(true));
-    c.set({ on: true, login: "bot", paused: false });
+    c.set({ on: true, login: "bot", paused: false, priority: "normal" });
     expect(c.pause().checked).toBe(true);
-    c.set({ on: true, login: "bot", paused: true });
+    c.set({ on: true, login: "bot", paused: true, priority: "normal" });
     expect(c.pause().checked).toBe(true);
-    c.set({ on: true, login: "bot", paused: false });
+    c.set({ on: true, login: "bot", paused: false, priority: "normal" });
     expect(c.pause().checked).toBe(false);
   });
 
   it("keeps the answer of a change still pending when the settings catch up to the one before", async () => {
     let answer: (r: Response) => void = () => {};
     const later = new Promise<Response>((resolve) => (answer = resolve));
-    const c = controls({ on: false, login: "", paused: false });
+    const c = controls({ on: false, login: "", paused: false, priority: "normal" });
     const calls = mockFetch(json(200, { factory: { on: true, login: "bot", paused: false } }), later as unknown as Response, json(200, { factory: { on: true, login: "bot", paused: false } }));
     await renderApp(<c.Harness />);
     fireEvent.click(c.toggle());
     await waitFor(() => expect(c.toggle().getAttribute("aria-checked")).toBe("true"));
     await c.ready();
     fireEvent.click(c.pause());
-    c.set({ on: true, login: "bot", paused: false });
+    c.set({ on: true, login: "bot", paused: false, priority: "normal" });
     await act(async () => answer(json(200, { factory: { on: true, login: "bot", paused: true } })));
     await c.ready();
     expect(c.pause().checked).toBe(true);
@@ -220,8 +221,25 @@ describe("ProjectFactoryControls", () => {
     expect(calls[2].body).toEqual({ on: true, paused: false, login: "bot" });
   });
 
+  it("follows a change made elsewhere that arrives after its own change took effect and before the answer", async () => {
+    let answer: (r: Response) => void = () => {};
+    const later = new Promise<Response>((resolve) => (answer = resolve));
+    const c = controls({ on: true, login: "bot", paused: false, priority: "normal" });
+    const calls = mockFetch(later as unknown as Response, json(200, { factory: { on: true, login: "ops", paused: false } }));
+    await renderApp(<c.Harness />);
+    fireEvent.click(c.pause());
+    c.set({ on: true, login: "bot", paused: true, priority: "normal" });
+    c.set({ on: true, login: "ops", paused: true, priority: "normal" });
+    await act(async () => answer(json(200, { factory: { on: true, login: "bot", paused: true } })));
+    await c.ready();
+    expect(c.box().value).toBe("ops");
+    fireEvent.click(c.pause());
+    await waitFor(() => expect(calls).toHaveLength(2));
+    expect(calls[1].body).toEqual({ on: true, paused: false, login: "ops" });
+  });
+
   it("follows settings that go back to an earlier setting after two changes", async () => {
-    const c = controls({ on: true, login: "bot", paused: false });
+    const c = controls({ on: true, login: "bot", paused: false, priority: "normal" });
     mockFetch(json(200, { factory: { on: true, login: "bot", paused: true } }), json(200, { factory: { on: true, login: "bot", paused: false } }));
     await renderApp(<c.Harness />);
     fireEvent.click(c.pause());
@@ -229,14 +247,14 @@ describe("ProjectFactoryControls", () => {
     await c.ready();
     fireEvent.click(c.pause());
     await waitFor(() => expect(c.pause().checked).toBe(false));
-    c.set({ on: true, login: "bot", paused: true });
-    c.set({ on: true, login: "bot", paused: false });
-    c.set({ on: true, login: "bot", paused: true });
+    c.set({ on: true, login: "bot", paused: true, priority: "normal" });
+    c.set({ on: true, login: "bot", paused: false, priority: "normal" });
+    c.set({ on: true, login: "bot", paused: true, priority: "normal" });
     expect(c.pause().checked).toBe(true);
   });
 
   it("shows the login the coordinator picked after a blank login is saved", async () => {
-    const c = controls({ on: true, login: "bot", paused: false });
+    const c = controls({ on: true, login: "bot", paused: false, priority: "normal" });
     mockFetch(json(200, { factory: { on: true, login: "fac-default", paused: false } }));
     await renderApp(<c.Harness />);
     fireEvent.change(c.box(), { target: { value: "" } });
@@ -246,7 +264,7 @@ describe("ProjectFactoryControls", () => {
   });
 
   it("never shows or sends the daemon's placeholder for a login it could not read", async () => {
-    const c = controls({ on: false, login: "bot", paused: false });
+    const c = controls({ on: false, login: "bot", paused: false, priority: "normal" });
     const calls = mockFetch(json(200, { factory: { on: true, login: HIDDEN, paused: false } }), json(200, { factory: { on: false, login: "bot", paused: true } }));
     await renderApp(<c.Harness />);
     fireEvent.click(c.toggle());
@@ -261,7 +279,7 @@ describe("ProjectFactoryControls", () => {
   });
 
   it("keeps the login Save login sent, not the one held before, when the daemon answers its placeholder", async () => {
-    const c = controls({ on: true, login: "bot", paused: false });
+    const c = controls({ on: true, login: "bot", paused: false, priority: "normal" });
     const calls = mockFetch(json(200, { factory: { on: true, login: HIDDEN, paused: false } }), json(200, { factory: { on: true, login: "bot2", paused: true } }));
     await renderApp(<c.Harness />);
     fireEvent.change(c.box(), { target: { value: "bot2" } });
@@ -275,9 +293,26 @@ describe("ProjectFactoryControls", () => {
     expect(calls[1].body).toEqual({ on: true, paused: true, login: "bot2" });
   });
 
+  it("clears typing that differs from the login sent only by spaces when the daemon answers its placeholder", async () => {
+    const c = controls({ on: true, login: "bot2", paused: false, priority: "normal" });
+    const calls = mockFetch(json(200, { factory: { on: true, login: HIDDEN, paused: true } }), json(200, { factory: { on: true, login: "bot2", paused: false } }));
+    await renderApp(<c.Harness />);
+    fireEvent.change(c.box(), { target: { value: " bot2 " } });
+    expect(screen.queryByRole("button", { name: "Save login" })).toBeNull();
+    fireEvent.click(c.pause());
+    await waitFor(() => expect(calls).toHaveLength(1));
+    await c.ready();
+    expect(calls[0].body).toEqual({ on: true, paused: true, login: "bot2" });
+    expect(c.box().value).toBe("bot2");
+    expect(screen.queryByRole("button", { name: "Save login" })).toBeNull();
+    fireEvent.click(c.pause());
+    await waitFor(() => expect(calls).toHaveLength(2));
+    expect(calls[1].body).toEqual({ on: true, paused: false, login: "bot2" });
+  });
+
   it("shows a refusal beside the row", async () => {
     mockFetch(json(422, { error: "only https://github.com repos are in scope" }));
-    await renderApp(<ProjectFactoryControls project={project} factory={{ on: false, login: "", paused: false }} />);
+    await renderApp(<ProjectFactoryControls project={project} factory={{ on: false, login: "", paused: false, priority: "normal" }} />);
     fireEvent.click(screen.getByRole("switch", { name: "Factory for demo" }));
     expect((await screen.findByRole("alert")).textContent).toContain("only https://github.com repos are in scope");
   });

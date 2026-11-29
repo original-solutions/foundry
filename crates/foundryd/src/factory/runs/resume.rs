@@ -93,7 +93,9 @@
 //!   a session that finished or failed with no unread turn shown is first asked of the worker
 //!   for the turn after the newest read. A turn the worker answers is written and not shown yet,
 //!   so nothing is decided until it shows (`building` reads it then); one the worker says was
-//!   never written (`NotWritten`) is the interruption; any other error of the call decides
+//!   never written (`NotWritten`) is the interruption. An unread turn that is shown is read the
+//!   same way, with the same answers: one whose text went with its archived workspace is
+//!   `NotWritten`, an interruption with no text. Any other error of the call decides
 //!   nothing, and the next pass asks again. A call that answers `Failed` without a break for
 //!   [`TURN_FAILING_FOR`] (an owner that runs an older Foundry, or one whose answer is not
 //!   JSON, fails the same way on every pass) sends the run stuck for a person
@@ -1205,50 +1207,49 @@ fn ended(
             } else {
                 "finished"
             };
-            let text = match unread_turn(ctx, seen, session) {
-                // A turn record syncs apart from its session's, and can be written after the
-                // session ended: the turn after the newest read is asked of the worker. One it
-                // answers is written and not shown yet, so nothing is decided until it shows. One
-                // it says was never written means the process ended before a result line. Any
-                // other error decides nothing: the next pass asks again, unless the call has
-                // failed without a break for `TURN_FAILING_FOR` (`probe_failed`), which sends the
-                // run stuck.
-                None => {
-                    let next = seen.turn_read.map_or(1, |read| read + 1);
-                    let generation = ctx.held()?;
-                    let since = failing_since(events, session, next);
-                    match ctx.worker.turn(session, next) {
-                        Ok(_) => {
-                            probe_answered(ctx, run, since, session, next)?;
-                            return Ok(None);
-                        }
-                        Err(WorkerError::NotWritten(_)) => {
-                            probe_answered(ctx, run, since, session, next)?;
-                            None
-                        }
-                        Err(error @ WorkerError::Failed(_)) => {
-                            if !probe_failed(ctx, run, since, generation, session, next)? {
-                                return Err(error.into());
-                            }
-                            return Ok(Some(Ended::TurnUnreadable(error.to_string())));
-                        }
-                        Err(error) => {
-                            probe_answered(ctx, run, since, session, next)?;
-                            return Err(error.into());
-                        }
-                    }
-                }
-                Some(turn) => {
-                    ctx.held()?;
-                    let message = ctx.worker.turn(session, turn.turn)?.message;
+            // The newest unread turn shown is read; with none shown, the turn after the newest
+            // read is asked for, since a turn record syncs apart from its session's and can be
+            // written after the session ended. A turn not shown that the worker answers is
+            // written and not shown yet, so nothing is decided until it shows. One it says was
+            // never written means the process ended before a result line, and so does a shown
+            // one whose text went with its workspace (the owner keeps it only while the session's
+            // folder is there). Any other error decides nothing: the next pass asks again, unless
+            // the call has failed without a break for `TURN_FAILING_FOR` (`probe_failed`), which
+            // sends the run stuck.
+            let shown = unread_turn(ctx, seen, session);
+            let next = shown.as_ref().map_or_else(
+                || seen.turn_read.map_or(1, |read| read + 1),
+                |turn| turn.turn,
+            );
+            let generation = ctx.held()?;
+            let since = failing_since(events, session, next);
+            let text = match ctx.worker.turn(session, next) {
+                Ok(said) => {
+                    probe_answered(ctx, run, since, session, next)?;
                     // A done message wins over the way the session ended.
-                    if matches!(
-                        result_line::read(Some(&message), ctx.repo()),
-                        SessionResult::Done { .. }
-                    ) {
+                    if shown.is_none()
+                        || matches!(
+                            result_line::read(Some(&said.message), ctx.repo()),
+                            SessionResult::Done { .. }
+                        )
+                    {
                         return Ok(None);
                     }
-                    prepared(&message)
+                    prepared(&said.message)
+                }
+                Err(WorkerError::NotWritten(_)) => {
+                    probe_answered(ctx, run, since, session, next)?;
+                    None
+                }
+                Err(error @ WorkerError::Failed(_)) => {
+                    if !probe_failed(ctx, run, since, generation, session, next)? {
+                        return Err(error.into());
+                    }
+                    return Ok(Some(Ended::TurnUnreadable(error.to_string())));
+                }
+                Err(error) => {
+                    probe_answered(ctx, run, since, session, next)?;
+                    return Err(error.into());
                 }
             };
             Ok(Some(Ended::Process { what, text }))
@@ -1800,7 +1801,7 @@ fn carry_on(
             }
         }
     }
-    let title = detail.map(|detail| detail.title);
+    let title = detail.map(|detail| detail.into_read().title);
     let launched = Launched {
         run,
         seen,
@@ -4351,6 +4352,30 @@ mod tests {
             assert!(create_calls(&rig).is_empty());
         }
 
+        /// An issue the snapshot holds is open, as #413 has it: the resume asks nothing about
+        /// the close and goes on.
+        #[test]
+        fn an_issue_the_snapshot_holds_is_open_with_no_read() {
+            let (mut rig, run) = interrupted();
+            rig.sim.set_closed(true);
+            rig.snapshot = Some(snapshot_holding(&["factory:building"], &[LOGIN], UPDATED));
+            assert_ne!(pass(&rig, &run), ResumeStep::Abandoned);
+            assert!(!rig.finished(&run));
+            assert_eq!(issue_views(&rig.sim.calls(), ISSUE), 0);
+        }
+
+        /// An issue that has left the snapshot is read live, and a close ends the run as
+        /// before.
+        #[test]
+        fn a_closed_issue_that_left_the_snapshot_ends_an_interrupted_run() {
+            let (mut rig, run) = interrupted();
+            rig.sim.set_closed(true);
+            rig.snapshot = Some(snapshot_without_the_issue());
+            assert_eq!(pass(&rig, &run), ResumeStep::Abandoned);
+            assert!(rig.finished(&run));
+            assert_eq!(issue_views(&rig.sim.calls(), ISSUE), 1);
+        }
+
         /// Acceptance: a lost lease writes nothing more and asks nothing.
         #[test]
         fn a_lost_lease_writes_nothing() {
@@ -6473,6 +6498,22 @@ mod tests {
             pass_one(&rig, &run);
         }
 
+        /// A turn shown and not read whose text went with its workspace: the owner says it was
+        /// never written (its mark and file are gone), so the session ended with no result line
+        /// to act on, and the pass decides as for any interruption.
+        #[test]
+        fn a_failed_session_whose_shown_turn_is_lost_is_decided_in_one_pass() {
+            let (mut rig, run) = failed_with_turns_unasked();
+            rig.view = fleet(Some(SessionState::Failed))
+                .turn(turn_of(session(), old(), 1, 32))
+                .build();
+            rig.worker.on_turn(Err(WorkerError::NotWritten(
+                "session is gone with its workspace".into(),
+            )));
+            pass_one(&rig, &run);
+            assert_eq!(rig.worker.calls()[0], probe(1));
+        }
+
         #[test]
         fn a_turn_the_worker_cannot_be_reached_for_is_an_error_and_decides_nothing() {
             let (rig, run) = failed_with_turns_unasked();
@@ -6668,6 +6709,20 @@ mod tests {
             // The stuck run is not carried on: a later pass asks nothing.
             assert!(is_skipped(&pass(&rig, &run)));
             assert_eq!(rig.worker.calls().len(), 3);
+        }
+
+        #[test]
+        fn a_shown_turn_whose_read_keeps_failing_past_the_limit_goes_stuck_for_a_person() {
+            let (mut rig, run) = failed_with_turns_unasked();
+            rig.view = fleet(Some(SessionState::Failed))
+                .turn(turn_of(session(), old(), 1, 32))
+                .build();
+            fails(&rig, &run);
+            minutes(&rig, 14);
+            fails(&rig, &run);
+            minutes(&rig, 1);
+            goes_stuck(&rig, &run);
+            assert_eq!(rig.worker.calls(), vec![probe(1), probe(1), probe(1)]);
         }
 
         #[test]

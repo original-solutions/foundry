@@ -1,4 +1,5 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
+import { useState } from "react";
 import { describe, expect, it } from "vitest";
 import { Modal } from "./Modal";
 
@@ -22,4 +23,32 @@ describe("Modal", () => {
       expect(overlay?.classList).toContain("z-50");
     });
   }
+
+  for (const autoFocus of [false, true])
+  it(`puts the keyboard back on what opened it when it closes, though it has no trigger of its own${autoFocus ? ", when a field inside takes the keyboard as it opens" : ""}`, async () => {
+    function Opener() {
+      const [open, setOpen] = useState(false);
+      return (
+        <>
+          <button type="button" onClick={() => setOpen(true)}>
+            Open it
+          </button>
+          <Modal open={open} onOpenChange={setOpen} title="T" description="D">
+            <input aria-label="Inside" autoFocus={autoFocus} />
+          </Modal>
+        </>
+      );
+    }
+    render(<Opener />);
+    const opener = screen.getByRole("button", { name: "Open it" });
+    opener.focus();
+    fireEvent.click(opener);
+    const dialog = await screen.findByRole("dialog", { name: "T" });
+    expect(dialog.contains(document.activeElement)).toBe(true);
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    await screen.findByRole("button", { name: "Open it" });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(opener);
+  });
 });

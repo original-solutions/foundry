@@ -144,7 +144,12 @@
 //! has no session or no events, is not `building` (a gate pass, a stop asked for, a stuck path
 //! or questions posted, begun or done), or has a gate failure being sent into its session. A
 //! closed issue abandons the run, unless the run's own merge closed it. The activity is asked
-//! for from the run's first line cut to whole seconds, never a moving cursor.
+//! for from the run's first line cut to whole seconds, never a moving cursor. With the pass's
+//! snapshot holding the issue, the issue is open by it, and a read of the activity that found
+//! nothing new is kept: the activity is read again only once the issue's `updatedAt` in the
+//! snapshot has moved, or after [`RUN_READS_BACKSTOP`](super::RUN_READS_BACKSTOP), and until
+//! then the forward finds nothing new. A read that found something to send is not kept, so
+//! what one pass leaves goes in the next.
 //!
 //! One message goes in per pass. The worker types a message only when the session is idle and
 //! its count of prompts is the one it is sent under, and the count is read from a fleet view
@@ -496,6 +501,21 @@ pub fn forward(ctx: &RunContext<'_>, run: &RunId) -> Result<ForwardStep, RunErro
         Closing::OwnMerge(_) => return skip(Skip::PrMerged),
     }
     let issue = run.issue();
+    // The issue's `updatedAt` in the snapshot: while it stays where the last read that found
+    // nothing new saw it, nothing new has come.
+    let watched = ctx.snapped(issue).map(|snapped| snapped.updated_at.clone());
+    let now = ctx.clock.now();
+    let done = |comments, body_edit, held_back| ForwardStep {
+        comments,
+        body_edit,
+        skipped: None,
+        held_back,
+    };
+    if let Some(updated_at) = &watched
+        && ctx.reads().activity_holds(run, updated_at, now)
+    {
+        return Ok(done(0, false, false));
+    }
     let since = format!("{}Z", &crate::factory::ledger::format_ts(first.ms)[..19]);
     let activity =
         ctx.tracker
@@ -519,14 +539,11 @@ pub fn forward(ctx: &RunContext<'_>, run: &RunId) -> Result<ForwardStep, RunErro
             .chain(drops.iter().map(|dropped| drop_notice(ctx, issue, dropped)))
             .collect()
     };
-    let done = |comments, body_edit, held_back| ForwardStep {
-        comments,
-        body_edit,
-        skipped: None,
-        held_back,
-    };
     if comments.is_empty() && body_edit.is_none() {
         tell_issue(ctx, run, &notices(Vec::new()))?;
+        if let Some(updated_at) = &watched {
+            ctx.reads().keep_activity(run, updated_at, now);
+        }
         return Ok(done(0, false, false));
     }
     // Something is to be sent: to a session the fleet shows, and only when it can take a
@@ -2409,6 +2426,8 @@ mod tests {
                 config: &self.rig.config,
                 settings: &self.rig.settings,
                 clock: &self.rig.clock,
+                snapshot: self.rig.snapshot.clone(),
+                reads: self.rig.reads.clone(),
             }
         }
 
@@ -5469,6 +5488,316 @@ mod tests {
 
     fn activity_reads(world: &World) -> Vec<String> {
         world.hub.reads()
+    }
+
+    /// A building run's and a `pr-open` run's reads of their issue, from the pass's snapshot,
+    /// and the reads that repeat only when the issue's `updatedAt` moves or a timer is due.
+    mod reads_from_the_snapshot {
+        use super::super::super::RUN_READS_BACKSTOP;
+        use super::super::super::stop::{PR_EVERY, ReconcileStep, reconcile};
+        use super::*;
+
+        const LATER: &str = "2026-10-04T10:45:00Z";
+        const PASS: Duration = Duration::from_secs(30);
+
+        /// A building run's watch and its forward, as one pass works them.
+        fn building_pass(world: &World) {
+            assert_eq!(
+                reconcile(&world.ctx(), &world.run).unwrap(),
+                ReconcileStep::Unchanged
+            );
+            assert_eq!(forward_in(world), outcome(0, false));
+        }
+
+        fn building_in_the_snapshot(updated_at: &str) -> World {
+            let mut world = forwarding();
+            world.rig.snapshot = Some(snapshot_holding(
+                &["factory:building"],
+                &[LOGIN],
+                updated_at,
+            ));
+            world
+        }
+
+        #[test]
+        fn a_building_run_in_the_snapshot_reads_no_issue_in_its_watch_or_forward_across_ten_passes()
+        {
+            let world = building_in_the_snapshot(UPDATED);
+            for _ in 0..10 {
+                building_pass(&world);
+                world.rig.clock.advance(PASS);
+            }
+            assert_eq!(issue_views(&world.rig.sim.calls(), ISSUE), 0);
+        }
+
+        #[test]
+        fn a_building_run_whose_issue_left_the_snapshot_reads_it_once_live() {
+            let mut world = forwarding();
+            world.rig.snapshot = Some(snapshot_without_the_issue());
+            assert_eq!(
+                reconcile(&world.ctx(), &world.run).unwrap(),
+                ReconcileStep::Unchanged
+            );
+            assert_eq!(issue_views(&world.rig.sim.calls(), ISSUE), 1);
+        }
+
+        #[test]
+        fn a_closed_issue_that_left_the_snapshot_abandons_the_run_as_before() {
+            let mut world = forwarding();
+            world.rig.snapshot = Some(snapshot_without_the_issue());
+            world.rig.sim.set_closed(true);
+            assert_eq!(
+                forward_in(&world).skipped,
+                Some(Skip::Abandoned),
+                "{:?}",
+                world.steps()
+            );
+            assert_eq!(issue_views(&world.rig.sim.calls(), ISSUE), 1);
+            assert!(world.rig.finished(&world.run));
+        }
+
+        #[test]
+        fn the_text_and_activity_reads_run_once_per_change_and_again_after_the_backstop() {
+            let mut world = building_in_the_snapshot(UPDATED);
+            let reads = |world: &World| {
+                (
+                    graphql_reads(&world.rig.sim.calls()),
+                    activity_reads(world).len(),
+                )
+            };
+            building_pass(&world);
+            assert_eq!(reads(&world), (1, 1));
+            // Ten passes, five minutes, nothing changed: no read.
+            for _ in 0..10 {
+                world.rig.clock.advance(PASS);
+                building_pass(&world);
+            }
+            assert_eq!(reads(&world), (1, 1));
+            // The issue changed: each is read once more, and not again on the passes after.
+            world.rig.snapshot = Some(snapshot_holding(&["factory:building"], &[LOGIN], LATER));
+            building_pass(&world);
+            assert_eq!(reads(&world), (2, 2));
+            world.rig.clock.advance(PASS);
+            building_pass(&world);
+            assert_eq!(reads(&world), (2, 2));
+            // Thirty minutes with no change: read again.
+            world.rig.clock.advance(RUN_READS_BACKSTOP - PASS);
+            building_pass(&world);
+            assert_eq!(reads(&world), (3, 3));
+            world.rig.clock.advance(PASS);
+            building_pass(&world);
+            assert_eq!(reads(&world), (3, 3));
+            assert_eq!(issue_views(&world.rig.sim.calls(), ISSUE), 0);
+        }
+
+        #[test]
+        fn with_no_snapshot_the_text_and_activity_reads_run_every_pass() {
+            let world = forwarding();
+            for _ in 0..3 {
+                building_pass(&world);
+                world.rig.clock.advance(PASS);
+            }
+            assert_eq!(graphql_reads(&world.rig.sim.calls()), 3);
+            assert_eq!(activity_reads(&world).len(), 3);
+        }
+
+        /// Each kept read runs again only when the issue's `updatedAt` moves or the backstop
+        /// passes, as the issue says: a change of the instructors alone reads nothing new.
+        #[test]
+        fn a_change_of_instructors_alone_reads_nothing_until_the_issue_changes_or_the_backstop() {
+            let mut world = building_in_the_snapshot(UPDATED);
+            building_pass(&world);
+            world.rig.config.instructors = vec!["tom".into(), "rawphp".into()];
+            world.rig.clock.advance(PASS);
+            building_pass(&world);
+            assert_eq!(graphql_reads(&world.rig.sim.calls()), 1);
+            assert_eq!(activity_reads(&world).len(), 1);
+            // The issue changes: both are read again.
+            world.rig.snapshot = Some(snapshot_holding(&["factory:building"], &[LOGIN], LATER));
+            world.rig.clock.advance(PASS);
+            building_pass(&world);
+            assert_eq!(graphql_reads(&world.rig.sim.calls()), 2);
+            assert_eq!(activity_reads(&world).len(), 2);
+            // Thirty minutes with no change: both are read again.
+            world.rig.clock.advance(RUN_READS_BACKSTOP);
+            building_pass(&world);
+            assert_eq!(graphql_reads(&world.rig.sim.calls()), 3);
+            assert_eq!(activity_reads(&world).len(), 3);
+        }
+
+        /// A read that found something to send is not kept: the next pass reads again, so a
+        /// second comment is not left waiting for the issue to change.
+        #[test]
+        fn an_activity_read_that_found_something_to_send_is_read_again_next_pass() {
+            let world = building_in_the_snapshot(UPDATED);
+            script(
+                &world,
+                vec![
+                    bare_comment("101", "tom", "Use serde here."),
+                    bare_comment("102", "tom", "And add a test."),
+                ],
+                None,
+            );
+            allow(&world, 2);
+            assert_eq!(forward_in(&world), outcome(1, false));
+            world.rig.clock.advance(PASS);
+            assert_eq!(forward_in(&world), outcome(1, false));
+            world.rig.clock.advance(PASS);
+            assert_eq!(forward_in(&world), outcome(0, false));
+            world.rig.clock.advance(PASS);
+            assert_eq!(forward_in(&world), outcome(0, false));
+            assert_eq!(forwarded_ids(&world), ["101", "102"]);
+            // Two reads that sent, one that found nothing new, then the kept answer.
+            assert_eq!(activity_reads(&world).len(), 3);
+        }
+
+        /// A read that found something to send to a session that cannot take a message yet is
+        /// not kept: the next pass reads the activity again and sends it.
+        #[test]
+        fn an_activity_read_held_back_is_read_again_next_pass() {
+            let mut world = building_in_the_snapshot(UPDATED);
+            script(
+                &world,
+                vec![bare_comment("101", "tom", "Use serde here.")],
+                None,
+            );
+            world.rig.view = building_view(SessionState::Idle, None);
+            assert!(forward_in(&world).held_back);
+            assert!(world.sends().is_empty());
+            world.rig.view = building_view(SessionState::Idle, Some((1, 1)));
+            allow(&world, 1);
+            world.rig.clock.advance(PASS);
+            assert_eq!(forward_in(&world), outcome(1, false));
+            assert_eq!(forwarded_ids(&world), ["101"]);
+            assert_eq!(activity_reads(&world).len(), 2);
+        }
+
+        /// The kept answers of a run are dropped when the memo forgets the run.
+        #[test]
+        fn a_forgotten_run_is_read_again() {
+            let world = building_in_the_snapshot(UPDATED);
+            building_pass(&world);
+            world
+                .rig
+                .reads
+                .lock()
+                .unwrap()
+                .retain(|run| *run != world.run);
+            world.rig.clock.advance(PASS);
+            building_pass(&world);
+            assert_eq!(activity_reads(&world).len(), 2);
+            assert_eq!(graphql_reads(&world.rig.sim.calls()), 2);
+        }
+
+        fn pr_open_in_the_snapshot() -> World {
+            let mut world = World::new();
+            world.rig.snapshot = Some(snapshot_holding(&["factory:pr-open"], &[LOGIN], UPDATED));
+            world
+        }
+
+        fn merged(world: &World) {
+            world.rig.sim.set_pull(
+                12,
+                SimPull {
+                    state: "MERGED",
+                    draft: false,
+                    head: BRANCH.into(),
+                    base: "main".into(),
+                    cross: false,
+                },
+            );
+        }
+
+        #[test]
+        fn a_pr_open_run_reads_its_pull_request_once_in_five_minutes_and_its_issue_never() {
+            let world = pr_open_in_the_snapshot();
+            assert_eq!(
+                reconcile(&world.ctx(), &world.run).unwrap(),
+                ReconcileStep::Unchanged
+            );
+            assert_eq!(pull_views(&world.rig.sim.calls()), 1);
+            for _ in 0..9 {
+                world.rig.clock.advance(PASS);
+                assert_eq!(
+                    reconcile(&world.ctx(), &world.run).unwrap(),
+                    ReconcileStep::Unchanged
+                );
+            }
+            assert_eq!(pull_views(&world.rig.sim.calls()), 1);
+            world.rig.clock.advance(PR_EVERY - 9 * PASS);
+            assert_eq!(
+                reconcile(&world.ctx(), &world.run).unwrap(),
+                ReconcileStep::Unchanged
+            );
+            assert_eq!(pull_views(&world.rig.sim.calls()), 2);
+            assert_eq!(issue_views(&world.rig.sim.calls(), ISSUE), 0);
+        }
+
+        #[test]
+        fn a_merged_pull_request_still_ends_the_run_at_the_next_read() {
+            let world = pr_open_in_the_snapshot();
+            reconcile(&world.ctx(), &world.run).unwrap();
+            merged(&world);
+            world.rig.clock.advance(PASS);
+            assert_eq!(
+                reconcile(&world.ctx(), &world.run).unwrap(),
+                ReconcileStep::Unchanged
+            );
+            assert!(!world.rig.finished(&world.run));
+            world.rig.clock.advance(PR_EVERY - PASS);
+            let step = reconcile(&world.ctx(), &world.run).unwrap();
+            assert_eq!(step, ReconcileStep::Ended, "{:?}", world.steps());
+            assert!(world.rig.finished(&world.run));
+            assert_eq!(pull_views(&world.rig.sim.calls()), 2);
+        }
+
+        /// The issue left the snapshot between reads of the pull request: it is read live, and
+        /// a closed one has its pull request read at once, so a merge that closed it ends the
+        /// run as a merge, not a person's close.
+        #[test]
+        fn a_closed_issue_between_reads_reads_the_pull_request_at_once() {
+            let mut world = pr_open_in_the_snapshot();
+            reconcile(&world.ctx(), &world.run).unwrap();
+            merged(&world);
+            world.rig.sim.set_closed(true);
+            world.rig.snapshot = Some(snapshot_without_the_issue());
+            world.rig.clock.advance(PASS);
+            let step = reconcile(&world.ctx(), &world.run).unwrap();
+            assert_eq!(step, ReconcileStep::Ended, "{:?}", world.steps());
+            assert_eq!(issue_views(&world.rig.sim.calls(), ISSUE), 1);
+            assert_eq!(pull_views(&world.rig.sim.calls()), 2);
+        }
+
+        /// An open issue that left the snapshot (relabelled) is read live, and the pull request
+        /// waits for its timer.
+        #[test]
+        fn an_open_issue_that_left_the_snapshot_between_reads_leaves_the_run_unchanged() {
+            let mut world = pr_open_in_the_snapshot();
+            reconcile(&world.ctx(), &world.run).unwrap();
+            world.rig.snapshot = Some(snapshot_without_the_issue());
+            world.rig.clock.advance(PASS);
+            assert_eq!(
+                reconcile(&world.ctx(), &world.run).unwrap(),
+                ReconcileStep::Unchanged
+            );
+            assert_eq!(issue_views(&world.rig.sim.calls(), ISSUE), 1);
+            assert_eq!(pull_views(&world.rig.sim.calls()), 1);
+        }
+
+        /// A context with no snapshot reads as before: the pull request and the issue each pass.
+        #[test]
+        fn with_no_snapshot_a_pr_open_run_reads_its_pull_request_and_issue_every_pass() {
+            let world = World::new();
+            for _ in 0..3 {
+                assert_eq!(
+                    reconcile(&world.ctx(), &world.run).unwrap(),
+                    ReconcileStep::Unchanged
+                );
+                world.rig.clock.advance(PASS);
+            }
+            assert_eq!(issue_views(&world.rig.sim.calls(), ISSUE), 3);
+            assert_eq!(pull_views(&world.rig.sim.calls()), 3);
+        }
     }
 
     mod forward_comments {
