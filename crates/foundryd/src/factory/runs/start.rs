@@ -2266,12 +2266,22 @@ mod tests {
             known: Vec<(&'static str, u64, &'static str)>,
             /// The state reads it answered.
             reads: std::sync::Mutex<Vec<String>>,
+            /// Every issue read it saw, known or not.
+            attempts: std::sync::Mutex<Vec<String>>,
         }
 
         impl Tracker for Issues {
             fn gh(&self, args: &[String]) -> Result<String, crate::factory::github::TrackerError> {
                 let args_ref: Vec<&str> = args.iter().map(String::as_str).collect();
                 if let ["api", path] = args_ref.as_slice() {
+                    let is_issue_read = path.strip_prefix("repos/").is_some_and(|rest| {
+                        rest.rsplit_once("/issues/").is_some_and(|(_, n)| {
+                            !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())
+                        })
+                    });
+                    if is_issue_read {
+                        self.attempts.lock().unwrap().push((*path).to_string());
+                    }
                     for (repo, number, state) in &self.known {
                         if *path == format!("repos/{repo}/issues/{number}") {
                             self.reads.lock().unwrap().push((*path).to_string());
@@ -2294,6 +2304,7 @@ mod tests {
                 sim: rig.sim.clone(),
                 known,
                 reads: Default::default(),
+                attempts: Default::default(),
             });
             rig.tracker = Hiding::new(issues.clone(), Arc::new(|t: &str| t.to_string()));
             (rig, issues)
@@ -2332,14 +2343,44 @@ mod tests {
             );
         }
 
-        /// Only the blocker that is still open is named.
+        /// Only the blockers that are still open are named, in the order the body names them.
         #[test]
-        fn a_live_body_with_one_open_and_one_closed_blocker_names_only_the_open_one() {
+        fn a_live_body_with_two_open_and_one_closed_blocker_names_only_the_open_ones() {
             let (rig, _) = rig_with_body(
-                "## Depends on\n- #4\n- #9\n",
-                vec![(REPO, 4, "closed"), (REPO, 9, "open")],
+                "## Depends on\n- #4\n- #6\n- #9\n",
+                vec![(REPO, 4, "open"), (REPO, 6, "closed"), (REPO, 9, "open")],
             );
+            skipped_for(
+                &rig,
+                "blocked by #4 (from Depends on, add the GitHub link), #9 (from Depends on, add the GitHub link)",
+            );
+        }
+
+        /// A blocker whose state cannot be read fails the claim: nothing is written or run.
+        #[test]
+        fn a_live_body_whose_blocker_cannot_be_read_is_not_claimed() {
+            let (rig, _) = rig_with_body("## Depends on\n- #9\n", vec![]);
+            assert!(claim_it(&rig).is_err());
+            assert!(rig.sim.writes().is_empty());
+            assert!(rig.ledger.issue_runs(REPO, ISSUE).unwrap().is_empty());
+        }
+
+        /// The blocker is judged before approval: an unapproved issue with an open blocker is
+        /// skipped, with no refusal comment and no relabel.
+        #[test]
+        fn a_live_body_with_an_open_blocker_is_skipped_before_approval_is_judged() {
+            let (rig, _) = rig_with_body("## Depends on\n- #9\n", vec![(REPO, 9, "open")]);
+            rig.sim
+                .set_approval(approval_answer(LABELED_AT, "mallory", &[]));
             skipped_for(&rig, "blocked by #9 (from Depends on, add the GitHub link)");
+        }
+
+        /// The closed check comes before the blocker check.
+        #[test]
+        fn a_closed_issue_whose_live_body_names_an_open_blocker_is_skipped_as_closed() {
+            let (rig, _) = rig_with_body("## Depends on\n- #9\n", vec![(REPO, 9, "open")]);
+            rig.sim.set_closed(true);
+            skipped_for(&rig, "issue #8 is closed");
         }
 
         #[test]
@@ -2359,6 +2400,7 @@ mod tests {
                 ClaimOutcome::Claimed { .. }
             ));
             assert!(issues.reads.lock().unwrap().is_empty());
+            assert!(issues.attempts.lock().unwrap().is_empty());
         }
 
         #[test]
