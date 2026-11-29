@@ -2,11 +2,13 @@
 //! (`secrets::github_app`) and kept in memory.
 //!
 //! [`AppTokens`] is the minter. For an owner it signs a JSON Web Token with the App's key
-//! ([`jwt`]), reads `GET /app` for the App's slug once, finds the owner's installation in
-//! `GET /app/installations`, and posts `/app/installations/{id}/access_tokens` for a token. It
-//! keeps that token, one per owner, until [`RENEW_BEFORE`] its `expires_at`, and then mints
-//! another; nothing it mints is written to disk. The daemon makes one minter, with the
-//! [`Trackers`](crate::factory::Trackers), so every caller shares its tokens.
+//! ([`jwt`]), reads `GET /app` for the App's slug once for each App it is given, finds the
+//! owner's installation in `GET /app/installations`, and posts
+//! `/app/installations/{id}/access_tokens` for a token. It keeps that token, one per owner,
+//! until [`RENEW_BEFORE`] its `expires_at`, and then mints another; nothing it mints is written
+//! to disk. A selected installation's repos, once listed, are kept with its token and listed
+//! again with the next. The daemon makes one minter, with the
+//! [`Trackers`](crate::factory::Trackers), so every caller shares what it keeps.
 //!
 //! No secret leaves through it: the debug forms of a token, a request and the minter hold
 //! neither the token, the JWT nor the key, and every [`MintError`] names the owner and, for a
@@ -15,7 +17,7 @@
 //! GitHub is reached through [`Http`]: [`UreqHttp`] in the daemon, a script in tests. Nothing in
 //! the factory calls the minter yet.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -105,6 +107,9 @@ pub trait Http: Send + Sync {
     /// `X-GitHub-Api-Version: 2022-11-28` and gives GitHub's answer, whatever its status. `Err`
     /// says why no answer came, and never holds the bearer.
     fn send(&self, request: &Request) -> Result<Reply, String>;
+
+    /// The root of the API the paths are sent under, such as [`API`].
+    fn api(&self) -> &str;
 }
 
 /// [`Http`] over `ureq`.
@@ -175,6 +180,10 @@ impl Http for UreqHttp {
         let body = response.body_mut().read_to_string().map_err(why)?;
         Ok(Reply { status, body })
     }
+
+    fn api(&self) -> &str {
+        &self.base
+    }
 }
 
 /// What the minter gives a caller for an owner: the installation token, when it expires as Unix
@@ -238,6 +247,9 @@ pub struct AppTokens {
     wall: WallClock,
     /// The token kept for each owner, by the owner's login in lower case.
     held: Mutex<HashMap<String, Held>>,
+    /// Each App's slug, by the App's fingerprint: read once for an App, whichever owner holds
+    /// it and whether or not the mint that read it went on to fail.
+    slugs: Mutex<HashMap<u64, String>>,
 }
 
 /// What the minter keeps for an owner.
@@ -246,15 +258,17 @@ struct Held {
     /// A fingerprint of the App the token was minted with, never the App: a token is kept only
     /// while the store holds the same App for the owner.
     app: u64,
-    slug: String,
     /// Whether the installation is on all the owner's repos (`repository_selection: all`).
     all_repos: bool,
     token: AppToken,
+    /// The `full_name`s, in lower case, of the repos a selected installation lists, once
+    /// [`AppTokens::reaches`] has listed them under this token.
+    repos: Option<Arc<BTreeSet<String>>>,
 }
 
 impl std::fmt::Debug for AppTokens {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let mut owners: Vec<String> = self.lock().keys().cloned().collect();
+        let mut owners: Vec<String> = lock(&self.held).keys().cloned().collect();
         owners.sort();
         f.debug_struct("AppTokens")
             .field("owners", &owners)
@@ -271,6 +285,7 @@ impl AppTokens {
             http,
             wall,
             held: Mutex::default(),
+            slugs: Mutex::default(),
         }
     }
 
@@ -289,8 +304,9 @@ impl AppTokens {
     /// Whether the installation of the App held for the owner of `repo`, `<owner>/<name>`,
     /// reaches it: yes when the installation is on all the owner's repos, and when it is on
     /// selected ones, yes only if `GET /installation/repositories`, read page by page with the
-    /// installation's token, lists it. Names are matched whatever their case. A `repo` with no
-    /// `/` is reached by none.
+    /// installation's token, lists it. That list is read once for each token and kept with it,
+    /// so a repo added to the installation is seen once the token is minted again. Names are
+    /// matched whatever their case. A `repo` with no `/` is reached by none.
     pub fn reaches(&self, repo: &str) -> Result<bool, MintError> {
         let Some((owner, _)) = repo.split_once('/') else {
             return Ok(false);
@@ -299,24 +315,48 @@ impl AppTokens {
         if held.all_repos {
             return Ok(true);
         }
+        let repos = match held.repos {
+            Some(repos) => repos,
+            None => {
+                let listed = Arc::new(self.repos(owner, &held.token.token)?);
+                // Kept only with the token it was listed under, which a call between may have
+                // replaced.
+                if let Some(kept) = lock(&self.held).get_mut(&owner.to_ascii_lowercase())
+                    && kept.token.token == held.token.token
+                {
+                    kept.repos = Some(listed.clone());
+                }
+                listed
+            }
+        };
+        Ok(repos.contains(&repo.to_ascii_lowercase()))
+    }
+
+    /// Every repo a selected installation lists, read page by page with its `token`, by
+    /// `full_name` in lower case.
+    fn repos(&self, owner: &str, token: &str) -> Result<BTreeSet<String>, MintError> {
+        let mut repos = BTreeSet::new();
         for page in 1..=PAGES_MAX {
             let path = format!("/installation/repositories?per_page={PER_PAGE}&page={page}");
             let listed: Repositories = self.read(
                 owner,
                 Method::Get,
                 &path,
-                &held.token.token,
+                token,
                 "listing the installation's repositories",
             )?;
-            let names = &listed.repositories;
-            if names.iter().any(|r| r.full_name.eq_ignore_ascii_case(repo)) {
-                return Ok(true);
-            }
-            if names.len() < PER_PAGE {
+            let count = listed.repositories.len();
+            repos.extend(
+                listed
+                    .repositories
+                    .into_iter()
+                    .map(|repo| repo.full_name.to_ascii_lowercase()),
+            );
+            if count < PER_PAGE {
                 break;
             }
         }
-        Ok(false)
+        Ok(repos)
     }
 
     /// What is kept for `owner`, minted now when nothing usable is kept.
@@ -339,18 +379,17 @@ impl AppTokens {
         let now = (self.wall)();
         let key = owner.to_ascii_lowercase();
         let renew_before = u64::try_from(RENEW_BEFORE.as_millis()).unwrap_or(u64::MAX);
-        let kept = self
-            .lock()
+        let kept = lock(&self.held)
             .get(&key)
-            .filter(|held| held.app == mark)
+            .filter(|held| {
+                held.app == mark && now < held.token.expires_at.saturating_sub(renew_before)
+            })
             .cloned();
-        if let Some(held) = &kept
-            && now < held.token.expires_at.saturating_sub(renew_before)
-        {
-            return Ok(held.clone());
+        if let Some(held) = kept {
+            return Ok(held);
         }
-        let held = self.mint(owner, &app, mark, kept.map(|held| held.slug), now)?;
-        self.lock().insert(key, held.clone());
+        let held = self.mint(owner, &app, mark, now)?;
+        lock(&self.held).insert(key, held.clone());
         Ok(held)
     }
 
@@ -368,29 +407,15 @@ impl AppTokens {
         }
     }
 
-    /// A new token for `owner`'s installation of `app`, at `now` (Unix epoch milliseconds).
-    /// `slug` is the App's, when an earlier mint read it.
-    fn mint(
-        &self,
-        owner: &str,
-        app: &GithubApp,
-        mark: u64,
-        slug: Option<String>,
-        now: u64,
-    ) -> Result<Held, MintError> {
+    /// A new token for `owner`'s installation of `app`, whose fingerprint is `mark`, at `now`
+    /// (Unix epoch milliseconds).
+    fn mint(&self, owner: &str, app: &GithubApp, mark: u64, now: u64) -> Result<Held, MintError> {
         let refused = || MintError::KeyRefused {
             owner: owner.to_owned(),
         };
         let key = app.key_pair().ok_or_else(refused)?;
         let jwt = jwt(&key, app.app_id, now / 1000).ok_or_else(refused)?;
-        let slug = match slug {
-            Some(slug) => slug,
-            None => {
-                let about: AppAnswer =
-                    self.read(owner, Method::Get, "/app", &jwt, "reading the App")?;
-                about.slug
-            }
-        };
+        let slug = self.slug(owner, mark, &jwt)?;
         let installation = self.installation(owner, &jwt)?;
         let call = "minting an installation token";
         let path = format!("/app/installations/{}/access_tokens", installation.id);
@@ -400,7 +425,7 @@ impl AppTokens {
             call,
         };
         let expires_at = parse_ts(&minted.expires_at).ok_or_else(unreadable)?;
-        if minted.token.is_empty() || slug.is_empty() {
+        if minted.token.is_empty() {
             return Err(unreadable());
         }
         Ok(Held {
@@ -412,8 +437,26 @@ impl AppTokens {
                 bot: format!("{slug}[bot]"),
                 installation: installation.id,
             },
-            slug,
+            repos: None,
         })
+    }
+
+    /// The slug of the App whose fingerprint is `mark`: kept from an earlier read, else read
+    /// from `GET /app` with its `jwt` and kept.
+    fn slug(&self, owner: &str, mark: u64, jwt: &str) -> Result<String, MintError> {
+        if let Some(slug) = lock(&self.slugs).get(&mark) {
+            return Ok(slug.clone());
+        }
+        let call = "reading the App";
+        let about: AppAnswer = self.read(owner, Method::Get, "/app", jwt, call)?;
+        if about.slug.is_empty() {
+            return Err(MintError::Answer {
+                owner: owner.to_owned(),
+                call,
+            });
+        }
+        lock(&self.slugs).insert(mark, about.slug.clone());
+        Ok(about.slug)
     }
 
     /// The App's installation on the account `owner`, read page by page.
@@ -465,7 +508,13 @@ impl AppTokens {
             .send(&request)
             .map_err(|reason| MintError::Network {
                 owner: owner.to_owned(),
-                reason,
+                // `Http` keeps the bearer out of its reason; it is taken out here as well, so
+                // no transport can put it in an error.
+                reason: if bearer.is_empty() {
+                    reason
+                } else {
+                    reason.replace(bearer, "***")
+                },
             })?;
         if !(200..300).contains(&reply.status) {
             return Err(MintError::Refused {
@@ -479,10 +528,11 @@ impl AppTokens {
             call,
         })
     }
+}
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Held>> {
-        self.held.lock().unwrap_or_else(PoisonError::into_inner)
-    }
+/// `mutex` taken, also after a panic while it was held: what it keeps is whole at every step.
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// A fingerprint of `app`, which tells a replaced App from the one a token was minted with.

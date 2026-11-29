@@ -698,6 +698,7 @@ fn app_key_values(value: &str) -> Vec<String> {
             .filter(|line| line.chars().count() >= SPLIT_MIN)
             .map(|line| (*line).to_owned()),
     );
+    values.retain(|value| !value.is_empty());
     values
 }
 
@@ -849,19 +850,24 @@ pub fn set_command(name: &str) -> ExitCode {
     };
     match result {
         Ok(()) => {
-            if name.starts_with(GITHUB_PREFIX) || name.starts_with(GITHUB_APP_PREFIX) {
-                println!("foundryd secret set {name}: stored; no restart is needed");
-            } else {
-                println!(
-                    "foundryd secret set {name}: stored; restart foundryd so new sessions use it"
-                );
-            }
+            println!("{}", stored_message(name));
             ExitCode::SUCCESS
         }
         Err(error) => {
             eprintln!("foundryd secret set: {error}");
             ExitCode::FAILURE
         }
+    }
+}
+
+/// What `secret set` prints once `name` is stored: a GitHub token or App is read at each use, so
+/// it needs no restart; every other secret is read by sessions the daemon starts after a
+/// restart.
+fn stored_message(name: &str) -> String {
+    if name.starts_with(GITHUB_PREFIX) || name.starts_with(GITHUB_APP_PREFIX) {
+        format!("foundryd secret set {name}: stored; no restart is needed")
+    } else {
+        format!("foundryd secret set {name}: stored; restart foundryd so new sessions use it")
     }
 }
 

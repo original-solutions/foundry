@@ -2022,7 +2022,8 @@ mod tests {
     }
 
     /// The App token minter is made once with the trackers: every clone, the attention list's
-    /// included, reads one cache of tokens, so an owner's token is minted once for the daemon.
+    /// included, reads one cache of tokens, so a token minted for an owner serves every caller
+    /// until it is renewed.
     #[test]
     fn every_clone_of_the_trackers_shares_one_app_token_minter() {
         let trackers = Trackers::new(
