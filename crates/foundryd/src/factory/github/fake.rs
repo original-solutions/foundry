@@ -189,6 +189,7 @@ impl Tracker for TextChecked {
         _: u64,
         since: &str,
         instructors: &[String],
+        _: Option<&str>,
     ) -> Result<TextCheck, TrackerError> {
         self.checked
             .lock()

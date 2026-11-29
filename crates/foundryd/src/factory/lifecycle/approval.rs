@@ -28,8 +28,9 @@ pub enum Refusal {
     TimelineShortOfLabel { labeled_at: String },
 }
 
-/// Whether the factory may build the issue: an instructor applied the label in force, and
-/// every edit and rename since was an instructor's.
+/// Whether the factory may build the issue: an instructor, or the project's GitHub App bot,
+/// applied the label in force, and every edit and rename since was an instructor's or the bot's.
+/// `labeled_by` names an instructor by their login and the bot as `<slug>[bot]`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Approval {
     Approved {

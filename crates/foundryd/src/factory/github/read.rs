@@ -735,6 +735,19 @@ pub fn snapshot<G: Tracker + ?Sized>(
     })
 }
 
+/// The factory state an issue's labels give: the state of its one `factory:*` label; `None`
+/// when it has none, several, or one no state is named by.
+pub fn factory_state(labels: &[String]) -> Option<State> {
+    let factory: Vec<&String> = labels
+        .iter()
+        .filter(|name| name.starts_with("factory:"))
+        .collect();
+    match factory.as_slice() {
+        [one] => State::from_label(one),
+        _ => None,
+    }
+}
+
 /// One issue with its labels, assignees, body, author and state.
 pub fn issue<G: Tracker + ?Sized>(
     gh: &G,
@@ -752,14 +765,7 @@ pub fn issue<G: Tracker + ?Sized>(
     ];
     let raw: RawIssueView = gh_json(gh, &args, "an object describing an issue")?;
     let labels: Vec<String> = raw.labels.into_iter().map(|l| l.name).collect();
-    let factory: Vec<&String> = labels
-        .iter()
-        .filter(|name| name.starts_with("factory:"))
-        .collect();
-    let state = match factory.as_slice() {
-        [one] => State::from_label(one),
-        _ => None,
-    };
+    let state = factory_state(&labels);
     Ok(IssueDetail {
         number: raw.number,
         title: raw.title,
@@ -1588,6 +1594,53 @@ pub fn is_human_instructor(actor: Option<&Actor>, instructors: &[String]) -> boo
     })
 }
 
+/// Whether `login`, given by a read with GraphQL's `__typename` `typename` when it asked for one,
+/// is the GitHub App whose bot login is `bot` (`<slug>[bot]`, as the minter gives it). GitHub
+/// spells one App three ways: `<slug>[bot]` in REST, `app/<slug>` in `gh pr list` and the
+/// factory's own listings, and the bare `<slug>` in GraphQL, where only `__typename: Bot` tells
+/// it from a person of that login. Logins match without case. A `bot` with no slug before
+/// `[bot]` is no App's, so nothing matches it.
+pub fn is_app_bot(login: &str, typename: Option<&str>, bot: &str) -> bool {
+    let Some(slug) = bot.strip_suffix("[bot]").filter(|slug| !slug.is_empty()) else {
+        return false;
+    };
+    if typename == Some("User") {
+        return false;
+    }
+    login.eq_ignore_ascii_case(bot)
+        || login
+            .strip_prefix("app/")
+            .is_some_and(|named| named.eq_ignore_ascii_case(slug))
+        || (typename == Some("Bot") && login.eq_ignore_ascii_case(slug))
+}
+
+/// Whether `login`, given by a read with GraphQL's `__typename` `typename` when it asked for one,
+/// is the factory on a project: its login `project_login`, matched without case, or the
+/// project's GitHub App bot `bot` ([`is_app_bot`]). The one rule for "the factory's own", behind
+/// its comments ([`is_own_comment`](super::write::is_own_comment)), its pull requests and its
+/// claim's removal of the ready label.
+pub fn is_factory(
+    login: &str,
+    typename: Option<&str>,
+    project_login: &str,
+    bot: Option<&str>,
+) -> bool {
+    login.eq_ignore_ascii_case(project_login)
+        || bot.is_some_and(|bot| is_app_bot(login, typename, bot))
+}
+
+/// Whose label approves an issue and whose edit or rename leaves its text approved: a human
+/// instructor ([`is_human_instructor`]), or the project's GitHub App bot `bot`, which is the
+/// factory itself. Any other App, one named like an instructor among them, is neither. Issue
+/// #454 asks for the bot's label to approve; who may act as the bot is #455's (the switch onto
+/// the App).
+fn approves(actor: Option<&Actor>, instructors: &[String], bot: Option<&str>) -> bool {
+    is_human_instructor(actor, instructors)
+        || actor
+            .zip(bot)
+            .is_some_and(|(actor, bot)| is_app_bot(&actor.login, actor.typename.as_deref(), bot))
+}
+
 /// Whether a page may leave out older entries: it is full, or GitHub counts more than it holds.
 fn is_cut_off(total_count: u64, shown: usize) -> bool {
     shown >= HISTORY_PAGE || total_count > shown as u64
@@ -1645,16 +1698,18 @@ enum TextVerdict {
     TimelineShort,
 }
 
-/// Judges every body edit and title rename with time at or after `since`. A moment in the same
-/// second counts as after, because timestamps have no finer order. `reaches` says the renames
-/// on the timeline page cover everything at or after `since`.
+/// Judges every body edit and title rename with time at or after `since`: each must be an
+/// instructor's or the project's App bot `bot`'s ([`approves`]). A moment in the same second
+/// counts as after, because timestamps have no finer order. `reaches` says the renames on the
+/// timeline page cover everything at or after `since`.
 pub fn text_changes_since(
     issue: &ApprovalIssue,
     since: &str,
     instructors: &[String],
+    bot: Option<&str>,
     reaches: bool,
 ) -> TextCheck {
-    match judge_text(issue, since, instructors, reaches) {
+    match judge_text(issue, since, instructors, bot, reaches) {
         TextVerdict::Unchanged => TextCheck::Unchanged,
         TextVerdict::Changed => TextCheck::Changed,
         TextVerdict::EditsCut | TextVerdict::TimelineShort => TextCheck::Unjudged,
@@ -1666,15 +1721,16 @@ fn judge_text(
     issue: &ApprovalIssue,
     since: &str,
     instructors: &[String],
+    bot: Option<&str>,
     reaches: bool,
 ) -> TextVerdict {
     let edit_by_stranger = issue.user_content_edits.nodes.iter().any(|edit| {
-        edit.edited_at.as_str() >= since && !is_human_instructor(edit.editor.as_ref(), instructors)
+        edit.edited_at.as_str() >= since && !approves(edit.editor.as_ref(), instructors, bot)
     });
     let rename_by_stranger = issue.timeline_items.nodes.iter().any(|event| match event {
         TimelineNode::RenamedTitleEvent(rename) => {
             rename.created_at.as_str() >= since
-                && !is_human_instructor(rename.actor.as_ref(), instructors)
+                && !approves(rename.actor.as_ref(), instructors, bot)
         }
         _ => false,
     });
@@ -1689,13 +1745,18 @@ fn judge_text(
     }
 }
 
-/// Whether the factory may build the issue: an instructor (only ever a `User`) applied the
-/// `ready` label in force now, and every body edit and title rename from that second on was an
-/// instructor's. Only the newest timeline page is read: it holds the label in force and all
-/// after it, a full page without it is `label-history-incomplete`, and a page that may hide a
-/// rename in the label's second leaves the text unjudged. Label names match exactly; times
-/// compare as text.
-pub fn judge_approval(issue: &ApprovalIssue, ready: &str, instructors: &[String]) -> Approval {
+/// Whether the factory may build the issue: an instructor (only ever a `User`) or the project's
+/// App bot `bot` applied the `ready` label in force now, and every body edit and title rename
+/// from that second on was an instructor's or the bot's. Only the newest timeline page is read:
+/// it holds the label in force and all after it, a full page without it is
+/// `label-history-incomplete`, and a page that may hide a rename in the label's second leaves
+/// the text unjudged. Label names match exactly; times compare as text.
+pub fn judge_approval(
+    issue: &ApprovalIssue,
+    ready: &str,
+    instructors: &[String],
+    bot: Option<&str>,
+) -> Approval {
     let mut in_force: Option<&LabelChange> = None;
     for event in &issue.timeline_items.nodes {
         match event {
@@ -1708,22 +1769,24 @@ pub fn judge_approval(issue: &ApprovalIssue, ready: &str, instructors: &[String]
             _ => {}
         }
     }
-    judge_chosen_label(issue, in_force, instructors)
+    judge_chosen_label(issue, in_force, instructors, bot)
 }
 
 /// The approval a claim was made on, judged after the claim removed `ready`: [`judge_approval`]'s
 /// checks, made as of the claim rather than now. Only the label's newest event is judged. A
-/// removal by `project_login` (in any letter case) is the claim's, and the label it took off is
-/// the event before it; a label still on is the approval, as when the claim's removal is not on
-/// the timeline. Any other newest event (a removal by anyone else, a removal after a removal, or
-/// none) approves nothing, refused as [`judge_approval`] refuses a label it does not find. The
-/// text is judged from the label's second on, and a timeline page that may hide a rename in that
-/// second leaves it unjudged.
+/// removal by the factory, `project_login` (in any letter case) or the project's App bot `bot`
+/// ([`is_factory`]), is the claim's, and the label it took off is the event before it; a label
+/// still on is the approval, as when the claim's removal is not on the timeline. Any other
+/// newest event (a removal by anyone else, a removal after a removal, or none) approves nothing,
+/// refused as [`judge_approval`] refuses a label it does not find. The text is judged from the
+/// label's second on, and a timeline page that may hide a rename in that second leaves it
+/// unjudged.
 pub fn judge_claimed_approval(
     issue: &ApprovalIssue,
     ready: &str,
     project_login: &str,
     instructors: &[String],
+    bot: Option<&str>,
 ) -> Approval {
     // The label's events, newest first: `true` for applied, `false` for removed.
     let mut events = issue
@@ -1743,10 +1806,9 @@ pub fn judge_claimed_approval(
     let label = match events.next() {
         Some((true, label)) => Some(label),
         Some((false, removal))
-            if removal
-                .actor
-                .as_ref()
-                .is_some_and(|actor| actor.login.eq_ignore_ascii_case(project_login)) =>
+            if removal.actor.as_ref().is_some_and(|actor| {
+                is_factory(&actor.login, actor.typename.as_deref(), project_login, bot)
+            }) =>
         {
             match events.next() {
                 Some((true, label)) => Some(label),
@@ -1755,19 +1817,21 @@ pub fn judge_claimed_approval(
         }
         _ => None,
     };
-    judge_chosen_label(issue, label, instructors)
+    judge_chosen_label(issue, label, instructors, bot)
 }
 
 /// What both judges decide once they have chosen the label (or found none): a missing label is
 /// `label-history-incomplete` on a full page of a longer history and `label-not-found`
-/// otherwise; a label applied by anyone but a human instructor is refused; and every body edit
-/// and title rename from the label's second on must be an instructor's, with a timeline page
-/// that may hide a rename in that second refused as `timeline-short-of-label` (when the body's
-/// edit history is whole) and a cut-off edit history as `edit-history-incomplete`.
+/// otherwise; a label applied by anyone but a human instructor or the project's App bot is
+/// refused; and every body edit and title rename from the label's second on must be an
+/// instructor's or the bot's, with a timeline page that may hide a rename in that second refused
+/// as `timeline-short-of-label` (when the body's edit history is whole) and a cut-off edit
+/// history as `edit-history-incomplete`.
 fn judge_chosen_label(
     issue: &ApprovalIssue,
     label: Option<&LabelChange>,
     instructors: &[String],
+    bot: Option<&str>,
 ) -> Approval {
     let Some(label) = label else {
         let timeline = &issue.timeline_items;
@@ -1781,8 +1845,7 @@ fn judge_chosen_label(
     };
     let labeled_at = label.created_at.clone();
     let actor = label.actor.as_ref();
-    let Some(applied_by) = actor.filter(|actor| is_human_instructor(Some(actor), instructors))
-    else {
+    let Some(applied_by) = actor.filter(|actor| approves(Some(actor), instructors, bot)) else {
         return Approval::Refused(Refusal::LabeledByNonInstructor {
             by: actor.map(|actor| actor.login.clone()),
             labeled_at,
@@ -1790,7 +1853,7 @@ fn judge_chosen_label(
     };
     // The page may be cut off just after the label, hiding a rename in its second.
     let reaches = timeline_reaches(issue, &labeled_at);
-    match judge_text(issue, &labeled_at, instructors, reaches) {
+    match judge_text(issue, &labeled_at, instructors, bot, reaches) {
         TextVerdict::Changed => Approval::Refused(Refusal::EditedAfterLabel { labeled_at }),
         TextVerdict::EditsCut => Approval::Refused(Refusal::EditHistoryIncomplete { labeled_at }),
         TextVerdict::TimelineShort => {
@@ -1798,8 +1861,18 @@ fn judge_chosen_label(
         }
         TextVerdict::Unchanged => Approval::Approved {
             labeled_at,
-            labeled_by: applied_by.login.clone(),
+            labeled_by: approver(applied_by, instructors, bot),
         },
+    }
+}
+
+/// Who the approval names for `actor`, whose label [`approves`]: an instructor by their login,
+/// and the project's App bot as `bot` (`<slug>[bot]`), never as the bare slug GraphQL gives,
+/// which a person's login could also be.
+fn approver(actor: &Actor, instructors: &[String], bot: Option<&str>) -> String {
+    match bot {
+        Some(bot) if !is_human_instructor(Some(actor), instructors) => bot.to_owned(),
+        _ => actor.login.clone(),
     }
 }
 
@@ -2252,16 +2325,22 @@ pub struct Feedback {
     pub inline_unread: u64,
 }
 
-/// Whether an instructor applied the `factory:ready` label in force, and every edit and
-/// rename since was an instructor's.
+/// Whether an instructor or the project's App bot `bot` applied the `factory:ready` label in
+/// force, and every edit and rename since was an instructor's or the bot's.
 pub fn approval<G: Tracker + ?Sized>(
     gh: &G,
     repo: &str,
     issue: u64,
     instructors: &[String],
+    bot: Option<&str>,
 ) -> Result<Approval, TrackerError> {
     let found = read_history(gh, repo, issue)?;
-    Ok(judge_approval(&found, State::Ready.label(), instructors))
+    Ok(judge_approval(
+        &found,
+        State::Ready.label(),
+        instructors,
+        bot,
+    ))
 }
 
 /// The approval a takeover's claim was made on: [`judge_claimed_approval`] over one read of
@@ -2272,6 +2351,7 @@ pub fn claimed_approval<G: Tracker + ?Sized>(
     issue: u64,
     project_login: &str,
     instructors: &[String],
+    bot: Option<&str>,
 ) -> Result<Approval, TrackerError> {
     let found = read_history(gh, repo, issue)?;
     Ok(judge_claimed_approval(
@@ -2279,16 +2359,19 @@ pub fn claimed_approval<G: Tracker + ?Sized>(
         State::Ready.label(),
         project_login,
         instructors,
+        bot,
     ))
 }
 
-/// Whether the issue text is as an instructor left it at `since`.
+/// Whether the issue text is as an instructor left it at `since`: edited and renamed since by
+/// instructors and the project's App bot `bot` alone.
 pub fn text_check<G: Tracker + ?Sized>(
     gh: &G,
     repo: &str,
     issue: u64,
     since: &str,
     instructors: &[String],
+    bot: Option<&str>,
 ) -> Result<TextCheck, TrackerError> {
     require_utc_second(&graphql_args(), "`since`", since)?;
     let found = read_history(gh, repo, issue)?;
@@ -2296,6 +2379,7 @@ pub fn text_check<G: Tracker + ?Sized>(
         &found,
         since,
         instructors,
+        bot,
         timeline_reaches(&found, since),
     ))
 }
@@ -3335,6 +3419,23 @@ mod tests {
         let detail = issue(&fake, REPO, 10).unwrap();
         assert!(detail.closed);
         assert_eq!(detail.state, Some(State::Ready));
+    }
+
+    #[test]
+    fn factory_state_is_the_one_factory_label_and_none_for_none_several_or_an_unknown_one() {
+        let labels =
+            |names: &[&str]| -> Vec<String> { names.iter().map(|n| n.to_string()).collect() };
+        assert_eq!(
+            factory_state(&labels(&["bug", "factory:building", "p1"])),
+            Some(State::Building)
+        );
+        assert_eq!(factory_state(&labels(&[])), None);
+        assert_eq!(factory_state(&labels(&["bug"])), None);
+        assert_eq!(
+            factory_state(&labels(&["factory:ready", "factory:building"])),
+            None
+        );
+        assert_eq!(factory_state(&labels(&["factory:unheard-of"])), None);
     }
 
     #[test]
@@ -4986,7 +5087,7 @@ mod tests {
 
     fn approval_of(answer: &str, who: &[&str]) -> Approval {
         let fake = FakeTracker::answering([Answer::ok(answer)]);
-        let found = fake.approval(REPO, 6, &names(who)).unwrap();
+        let found = fake.approval(REPO, 6, &names(who), None).unwrap();
         assert_eq!(fake.calls(), vec![approval_call()]);
         found
     }
@@ -5123,7 +5224,7 @@ mod tests {
     fn judge_approval_approves_the_label_in_force_applied_by_an_instructor() {
         let issue = issue_of(vec![labeled(LABELED, "Tom", READY)], &[], None, None);
         assert_eq!(
-            judge_approval(&issue, READY, &names(&["tom"])),
+            judge_approval(&issue, READY, &names(&["tom"]), None),
             approved(LABELED, "Tom")
         );
     }
@@ -5137,14 +5238,20 @@ mod tests {
             None,
             None,
         );
-        assert_eq!(judge_approval(&removed, READY, &names(&["tom"])), not_found);
+        assert_eq!(
+            judge_approval(&removed, READY, &names(&["tom"]), None),
+            not_found
+        );
         let other = issue_of(
             vec![labeled(LABELED, "tom", "Factory:Ready")],
             &[],
             None,
             None,
         );
-        assert_eq!(judge_approval(&other, READY, &names(&["tom"])), not_found);
+        assert_eq!(
+            judge_approval(&other, READY, &names(&["tom"]), None),
+            not_found
+        );
     }
 
     #[test]
@@ -5154,12 +5261,18 @@ mod tests {
             judge_approval(
                 &issue_of(page.clone(), &[], Some(HISTORY_PAGE as u64 + 1), None),
                 READY,
-                &names(&["tom"])
+                &names(&["tom"]),
+                None
             ),
             refused(Refusal::LabelHistoryIncomplete)
         );
         assert_eq!(
-            judge_approval(&issue_of(page, &[], None, None), READY, &names(&["tom"])),
+            judge_approval(
+                &issue_of(page, &[], None, None),
+                READY,
+                &names(&["tom"]),
+                None
+            ),
             refused(Refusal::LabelNotFound)
         );
     }
@@ -5170,7 +5283,8 @@ mod tests {
             judge_approval(
                 &issue_of(vec![labeled(LABELED, "eve", READY)], &[], None, None),
                 READY,
-                &names(&["tom"])
+                &names(&["tom"]),
+                None
             ),
             refused(by_non_instructor(Some("eve"), LABELED))
         );
@@ -5191,7 +5305,8 @@ mod tests {
                     None
                 ),
                 READY,
-                &names(&["tom"])
+                &names(&["tom"]),
+                None
             ),
             refused(by_non_instructor(Some("tom"), LABELED))
         );
@@ -5200,7 +5315,8 @@ mod tests {
             judge_approval(
                 &issue_of(vec![TimelineNode::LabeledEvent(deleted)], &[], None, None),
                 READY,
-                &names(&["tom"])
+                &names(&["tom"]),
+                None
             ),
             refused(by_non_instructor(None, LABELED))
         );
@@ -5216,14 +5332,14 @@ mod tests {
             None,
             None,
         );
-        assert_eq!(judge_approval(&edit_after, READY, &tom), edited);
+        assert_eq!(judge_approval(&edit_after, READY, &tom, None), edited);
         let rename_after = issue_of(
             vec![labeled(LABELED, "tom", READY), renamed(AFTER, "eve")],
             &[],
             None,
             None,
         );
-        assert_eq!(judge_approval(&rename_after, READY, &tom), edited);
+        assert_eq!(judge_approval(&rename_after, READY, &tom, None), edited);
         let before = issue_of(
             vec![renamed(BEFORE, "eve"), labeled(LABELED, "tom", READY)],
             &[(BEFORE, "eve")],
@@ -5231,7 +5347,7 @@ mod tests {
             None,
         );
         assert!(matches!(
-            judge_approval(&before, READY, &tom),
+            judge_approval(&before, READY, &tom, None),
             Approval::Approved { .. }
         ));
         let instructor = issue_of(
@@ -5241,7 +5357,7 @@ mod tests {
             None,
         );
         assert!(matches!(
-            judge_approval(&instructor, READY, &tom),
+            judge_approval(&instructor, READY, &tom, None),
             Approval::Approved { .. }
         ));
     }
@@ -5253,7 +5369,8 @@ mod tests {
             judge_approval(
                 &issue_of(vec![labeled(LABELED, "tom", READY)], &edits, None, None),
                 READY,
-                &names(&["tom"])
+                &names(&["tom"]),
+                None
             ),
             refused(history_cut(LABELED))
         );
@@ -5269,7 +5386,8 @@ mod tests {
             judge_approval(
                 &issue_of(page, &[], Some(HISTORY_PAGE as u64 + 5), None),
                 READY,
-                &names(&["tom"])
+                &names(&["tom"]),
+                None
             ),
             refused(timeline_short(LABELED))
         );
@@ -5289,7 +5407,8 @@ mod tests {
                     Some(150)
                 ),
                 READY,
-                &names(&["tom"])
+                &names(&["tom"]),
+                None
             ),
             refused(history_cut(LABELED))
         );
@@ -5304,7 +5423,7 @@ mod tests {
         let mut issue = issue_of(page, &[(AFTER, "tom")], Some(HISTORY_PAGE as u64 + 5), None);
         issue.last_edited_at = Some(LATER.into());
         assert_eq!(
-            judge_approval(&issue, READY, &names(&["tom"])),
+            judge_approval(&issue, READY, &names(&["tom"]), None),
             refused(history_cut(LABELED))
         );
         assert_eq!(claimed(&issue), refused(history_cut(LABELED)));
@@ -5370,7 +5489,7 @@ mod tests {
     }
 
     fn claimed(issue: &ApprovalIssue) -> Approval {
-        judge_claimed_approval(issue, READY, PROJECT, &names(&["tom"]))
+        judge_claimed_approval(issue, READY, PROJECT, &names(&["tom"]), None)
     }
 
     #[test]
@@ -5689,7 +5808,7 @@ mod tests {
         same_second.extend((2..HISTORY_PAGE).map(|_| labeled(LATER, "eve", "bug")));
         let same_second = issue_of(same_second, &[], Some(HISTORY_PAGE as u64 + 5), None);
         assert_eq!(
-            judge_approval(&same_second, READY, &names(&["tom"])),
+            judge_approval(&same_second, READY, &names(&["tom"]), None),
             refused(timeline_short(LABELED))
         );
         cases.push(same_second);
@@ -5697,9 +5816,9 @@ mod tests {
         let instructors = names(&["tom"]);
         let mut seen = Vec::new();
         for issue in &cases {
-            let fresh = judge_approval(issue, READY, &instructors);
+            let fresh = judge_approval(issue, READY, &instructors, None);
             assert_eq!(
-                judge_claimed_approval(issue, READY, PROJECT, &instructors),
+                judge_claimed_approval(issue, READY, PROJECT, &instructors, None),
                 fresh,
                 "{issue:?}"
             );
@@ -5729,11 +5848,11 @@ mod tests {
         oldest.extend((1..HISTORY_PAGE).map(|_| labeled(LATER, "eve", "bug")));
         let oldest = issue_of(oldest, &[], Some(HISTORY_PAGE as u64 + 5), None);
         assert_eq!(
-            judge_approval(&oldest, READY, &instructors),
+            judge_approval(&oldest, READY, &instructors, None),
             refused(timeline_short(LABELED))
         );
         assert_eq!(
-            judge_claimed_approval(&oldest, READY, PROJECT, &instructors),
+            judge_claimed_approval(&oldest, READY, PROJECT, &instructors, None),
             refused(timeline_short(LABELED))
         );
         cases.push(oldest);
@@ -5751,13 +5870,13 @@ mod tests {
                     _ => None,
                 });
             assert_eq!(
-                judge_approval(issue, READY, &instructors),
-                judge_chosen_label(issue, label, &instructors),
+                judge_approval(issue, READY, &instructors, None),
+                judge_chosen_label(issue, label, &instructors, None),
                 "{issue:?}"
             );
             assert_eq!(
-                judge_claimed_approval(issue, READY, PROJECT, &instructors),
-                judge_chosen_label(issue, label, &instructors),
+                judge_claimed_approval(issue, READY, PROJECT, &instructors, None),
+                judge_chosen_label(issue, label, &instructors, None),
                 "{issue:?}"
             );
         }
@@ -5778,7 +5897,7 @@ mod tests {
         );
         let fake = FakeTracker::answering([Answer::ok(answer)]);
         let found = fake
-            .claimed_approval(REPO, 6, PROJECT, &names(&["tom"]))
+            .claimed_approval(REPO, 6, PROJECT, &names(&["tom"]), None)
             .unwrap();
         assert_eq!(found, approved(LABELED, "tom"));
         assert_eq!(fake.calls(), vec![approval_call()]);
@@ -5801,7 +5920,7 @@ mod tests {
             ] {
                 let fake = FakeTracker::answering([Answer::ok(answer)]);
                 let error = fake
-                    .claimed_approval(REPO, 6, PROJECT, &names(&["tom"]))
+                    .claimed_approval(REPO, 6, PROJECT, &names(&["tom"]), None)
                     .unwrap_err();
                 assert!(is_parse_error_of(Some(error), &approval_call()), "{at:?}");
                 assert_eq!(fake.calls(), vec![approval_call()]);
@@ -6211,7 +6330,7 @@ mod tests {
     /// The error `approval` gives for this answer, or none when it reads it.
     fn approval_error(answer: &str) -> Option<TrackerError> {
         let fake = FakeTracker::answering([Answer::ok(answer)]);
-        fake.approval(REPO, 6, &names(&["tom"])).err()
+        fake.approval(REPO, 6, &names(&["tom"]), None).err()
     }
 
     /// Whether `error` is a parse error that names the call with `call`.
@@ -6338,7 +6457,9 @@ mod tests {
     #[test]
     fn approval_failures_from_gh_are_errors_with_the_call() {
         let failed = FakeTracker::answering([Answer::fail(1, "HTTP 502")]);
-        let error = failed.approval(REPO, 6, &names(&["tom"])).unwrap_err();
+        let error = failed
+            .approval(REPO, 6, &names(&["tom"]), None)
+            .unwrap_err();
         assert_eq!(
             error,
             TrackerError::Other {
@@ -6351,7 +6472,7 @@ mod tests {
         );
 
         let spawn = FakeTracker::answering([Answer::NotStarted("no such file".into())]);
-        let error = spawn.approval(REPO, 6, &names(&["tom"])).unwrap_err();
+        let error = spawn.approval(REPO, 6, &names(&["tom"]), None).unwrap_err();
         assert_eq!(
             error,
             TrackerError::Other {
@@ -6691,10 +6812,236 @@ mod tests {
         );
     }
 
+    // ---- the project's GitHub App bot ----
+
+    /// The bot login of the project's GitHub App, as the minter gives it.
+    const APP_BOT: &str = "original-solutions-foundry[bot]";
+    /// Its slug: how GraphQL names it, with `__typename: Bot`.
+    const APP_SLUG: &str = "original-solutions-foundry";
+
+    #[test]
+    fn is_app_bot_matches_each_spelling_github_gives_one_app_and_not_a_user_of_its_slug() {
+        // REST.
+        assert!(is_app_bot(APP_BOT, None, APP_BOT));
+        assert!(is_app_bot("Original-Solutions-Foundry[bot]", None, APP_BOT));
+        // `gh pr list`, and the factory's own listings.
+        assert!(is_app_bot("app/original-solutions-foundry", None, APP_BOT));
+        // GraphQL: the bare slug, told from a person only by `__typename`.
+        assert!(is_app_bot(APP_SLUG, Some("Bot"), APP_BOT));
+        assert!(is_app_bot(
+            "ORIGINAL-SOLUTIONS-FOUNDRY",
+            Some("Bot"),
+            APP_BOT
+        ));
+        // A person of the slug's login is not the App.
+        assert!(!is_app_bot(APP_SLUG, Some("User"), APP_BOT));
+        assert!(!is_app_bot(APP_SLUG, None, APP_BOT));
+        // Another App, in any spelling, is not the App.
+        assert!(!is_app_bot("other-app[bot]", None, APP_BOT));
+        assert!(!is_app_bot("app/other-app", None, APP_BOT));
+        assert!(!is_app_bot("other-app", Some("Bot"), APP_BOT));
+        assert!(!is_app_bot("original-solutions", Some("Bot"), APP_BOT));
+        assert!(!is_app_bot(
+            "app/original-solutions-foundry-2",
+            None,
+            APP_BOT
+        ));
+        // A name told to be a person's is no App's, whatever it is spelled like.
+        assert!(!is_app_bot(APP_BOT, Some("User"), APP_BOT));
+        assert!(!is_app_bot(
+            "app/original-solutions-foundry",
+            Some("User"),
+            APP_BOT
+        ));
+        // A bot with no slug names nobody.
+        assert!(!is_app_bot("app/", None, "[bot]"));
+        assert!(!is_app_bot("[bot]", None, "[bot]"));
+    }
+
+    fn approval_as(answer: &str, who: &[&str], bot: Option<&str>) -> Approval {
+        let fake = FakeTracker::answering([Answer::ok(answer)]);
+        let found = fake.approval(REPO, 6, &names(who), bot).unwrap();
+        assert_eq!(fake.calls(), vec![approval_call()]);
+        found
+    }
+
+    #[test]
+    fn a_label_applied_by_the_projects_app_bot_approves_the_issue() {
+        let answer = events_reply(
+            &[ready_on(LABELED, bot(APP_SLUG))],
+            None,
+            &creation_only("eve"),
+        );
+        assert_eq!(
+            approval_as(&answer, &["tom"], Some(APP_BOT)),
+            approved(LABELED, APP_BOT)
+        );
+        // With no App held, the bot's label is refused, as on base.
+        assert_eq!(
+            approval_as(&answer, &["tom"], None),
+            refused(by_non_instructor(Some(APP_SLUG), LABELED))
+        );
+    }
+
+    #[test]
+    fn a_body_edit_by_the_projects_app_bot_after_the_label_does_not_refuse_the_issue() {
+        let answer = events_reply(
+            &[ready_on(LABELED, "tom")],
+            Some(e(AFTER, bot(APP_SLUG))),
+            &[e(CREATED, "eve"), e(AFTER, bot(APP_SLUG))],
+        );
+        assert_eq!(
+            approval_as(&answer, &["tom"], Some(APP_BOT)),
+            approved(LABELED, "tom")
+        );
+        assert_eq!(
+            approval_as(&answer, &["tom"], None),
+            refused(edited_after(LABELED))
+        );
+    }
+
+    #[test]
+    fn a_title_rename_by_the_projects_app_bot_after_the_label_does_not_refuse_the_issue() {
+        let answer = events_reply(
+            &[ready_on(LABELED, "tom"), rename_event(AFTER, bot(APP_SLUG))],
+            None,
+            &creation_only("eve"),
+        );
+        assert_eq!(
+            approval_as(&answer, &["tom"], Some(APP_BOT)),
+            approved(LABELED, "tom")
+        );
+        assert_eq!(
+            approval_as(&answer, &["tom"], None),
+            refused(edited_after(LABELED))
+        );
+    }
+
+    #[test]
+    fn a_label_edit_or_rename_by_another_app_is_refused_though_the_projects_app_is_held() {
+        let label = events_reply(
+            &[ready_on(LABELED, bot("other-app"))],
+            None,
+            &creation_only("eve"),
+        );
+        assert_eq!(
+            approval_as(&label, &["tom"], Some(APP_BOT)),
+            refused(by_non_instructor(Some("other-app"), LABELED))
+        );
+        let edit = events_reply(
+            &[ready_on(LABELED, "tom")],
+            Some(e(AFTER, bot("other-app"))),
+            &[e(CREATED, "eve"), e(AFTER, bot("other-app"))],
+        );
+        assert_eq!(
+            approval_as(&edit, &["tom"], Some(APP_BOT)),
+            refused(edited_after(LABELED))
+        );
+        let rename = events_reply(
+            &[
+                ready_on(LABELED, "tom"),
+                rename_event(AFTER, bot("other-app")),
+            ],
+            None,
+            &creation_only("eve"),
+        );
+        assert_eq!(
+            approval_as(&rename, &["tom"], Some(APP_BOT)),
+            refused(edited_after(LABELED))
+        );
+    }
+
+    #[test]
+    fn a_bot_actor_named_like_an_instructor_is_refused_though_the_projects_app_is_held() {
+        let label = events_reply(
+            &[ready_on(LABELED, bot("tom"))],
+            None,
+            &creation_only("eve"),
+        );
+        assert_eq!(
+            approval_as(&label, &["tom"], Some(APP_BOT)),
+            refused(by_non_instructor(Some("tom"), LABELED))
+        );
+        let edit = events_reply(
+            &[ready_on(LABELED, "tom")],
+            Some(e(AFTER, bot("tom"))),
+            &[e(CREATED, "eve"), e(AFTER, bot("tom"))],
+        );
+        assert_eq!(
+            approval_as(&edit, &["tom"], Some(APP_BOT)),
+            refused(edited_after(LABELED))
+        );
+        let rename = events_reply(
+            &[ready_on(LABELED, "tom"), rename_event(AFTER, bot("tom"))],
+            None,
+            &creation_only("eve"),
+        );
+        assert_eq!(
+            approval_as(&rename, &["tom"], Some(APP_BOT)),
+            refused(edited_after(LABELED))
+        );
+        // A person named like the App's slug is not the App either.
+        let person = events_reply(&[ready_on(LABELED, APP_SLUG)], None, &creation_only("eve"));
+        assert_eq!(
+            approval_as(&person, &["tom"], Some(APP_BOT)),
+            refused(by_non_instructor(Some(APP_SLUG), LABELED))
+        );
+    }
+
+    #[test]
+    fn the_text_check_counts_an_edit_or_rename_by_the_projects_app_bot_as_the_factorys_own() {
+        let answer = events_reply(
+            &[ready_on(LABELED, "tom"), rename_event(AFTER, bot(APP_SLUG))],
+            Some(e(AFTER, bot(APP_SLUG))),
+            &[e(CREATED, "eve"), e(AFTER, bot(APP_SLUG))],
+        );
+        let check = |bot: Option<&str>| {
+            let fake = FakeTracker::answering([Answer::ok(answer.clone())]);
+            let found = fake
+                .text_check(REPO, 6, LABELED, &names(&["tom"]), bot)
+                .unwrap();
+            assert_eq!(fake.calls(), vec![approval_call()]);
+            found
+        };
+        assert_eq!(check(Some(APP_BOT)), TextCheck::Unchanged);
+        assert_eq!(check(None), TextCheck::Changed);
+    }
+
+    #[test]
+    fn a_claims_removal_of_the_label_by_the_projects_app_bot_is_the_claims() {
+        let answer = events_reply(
+            &[
+                ready_on(LABELED, "tom"),
+                ready_off(AFTER, bot(APP_SLUG)),
+                label_event("LabeledEvent", AFTER, bot(APP_SLUG), "factory:triage"),
+            ],
+            None,
+            &creation_only("eve"),
+        );
+        let claimed = |bot: Option<&str>| {
+            let fake = FakeTracker::answering([Answer::ok(answer.clone())]);
+            let found = fake
+                .claimed_approval(REPO, 6, PROJECT, &names(&["tom"]), bot)
+                .unwrap();
+            assert_eq!(fake.calls(), vec![approval_call()]);
+            found
+        };
+        assert_eq!(claimed(Some(APP_BOT)), approved(LABELED, "tom"));
+        // Without the App, a removal by it is somebody else's, as on base.
+        assert_eq!(claimed(None), refused(Refusal::LabelNotFound));
+        // Another App's removal is not the claim's.
+        assert_eq!(
+            claimed(Some("other-app[bot]")),
+            refused(Refusal::LabelNotFound)
+        );
+    }
+
     #[test]
     fn approval_for_a_repo_that_is_not_owner_name_makes_no_call() {
         let fake = FakeTracker::new();
-        let error = fake.approval("softfac", 6, &names(&["tom"])).unwrap_err();
+        let error = fake
+            .approval("softfac", 6, &names(&["tom"]), None)
+            .unwrap_err();
         assert!(
             matches!(&error, TrackerError::Other { kind: OtherKind::Parse, message: m } if m.contains("returned unexpected output")),
             "{error}"
@@ -6706,7 +7053,7 @@ mod tests {
 
     fn text_check_of(answer: &str, since: &str, who: &[&str]) -> TextCheck {
         let fake = FakeTracker::answering([Answer::ok(answer)]);
-        let found = fake.text_check(REPO, 6, since, &names(who)).unwrap();
+        let found = fake.text_check(REPO, 6, since, &names(who), None).unwrap();
         assert_eq!(fake.calls(), vec![approval_call()]);
         found
     }
@@ -6928,7 +7275,7 @@ mod tests {
         for since in ["", "2026-10-04 10:00:00Z", "2026-10-04T10:00:00", "now"] {
             let fake = FakeTracker::new();
             let error = fake
-                .text_check(REPO, 6, since, &names(&["tom"]))
+                .text_check(REPO, 6, since, &names(&["tom"]), None)
                 .unwrap_err();
             assert!(
                 is_parse_error_of(Some(error), &args(&["api", "graphql"])),
@@ -6942,13 +7289,13 @@ mod tests {
     fn text_check_errors_are_typed() {
         let bad = FakeTracker::answering([Answer::ok("not json")]);
         let parse = bad
-            .text_check(REPO, 6, LABELED, &names(&["tom"]))
+            .text_check(REPO, 6, LABELED, &names(&["tom"]), None)
             .unwrap_err();
         assert!(is_parse_error_of(Some(parse), &approval_call()));
 
         let failed = FakeTracker::answering([Answer::fail(1, "HTTP 502")]);
         let error = failed
-            .text_check(REPO, 6, LABELED, &names(&["tom"]))
+            .text_check(REPO, 6, LABELED, &names(&["tom"]), None)
             .unwrap_err();
         assert!(
             matches!(&error, TrackerError::Other { kind: OtherKind::NoAnswer, message: m } if m.contains("exited with status 1")),
@@ -6962,7 +7309,7 @@ mod tests {
         );
         let malformed = FakeTracker::answering([Answer::ok(answer)]);
         let error = malformed
-            .text_check(REPO, 6, LABELED, &names(&["tom"]))
+            .text_check(REPO, 6, LABELED, &names(&["tom"]), None)
             .unwrap_err();
         assert!(is_parse_error_of(Some(error), &approval_call()));
     }
@@ -7051,7 +7398,7 @@ mod tests {
         }}}})
         .to_string();
         let fake = FakeTracker::answering([Answer::ok(answer)]);
-        let found = fake.approval(REPO, 10, &names(&["rawphp"])).unwrap();
+        let found = fake.approval(REPO, 10, &names(&["rawphp"]), None).unwrap();
         assert_eq!(found, approved("2026-10-04T11:36:21Z", "rawphp"));
         let calls = fake.calls();
         assert_eq!(calls.len(), 1);
@@ -7072,19 +7419,25 @@ mod tests {
         ]);
         // The rename is at or after the first moment and before the second.
         assert_eq!(
-            fake.text_check(REPO, 10, "2026-10-04T10:00:00Z", &names(&["rawphp"]))
+            fake.text_check(REPO, 10, "2026-10-04T10:00:00Z", &names(&["rawphp"]), None)
                 .unwrap(),
             TextCheck::Changed
         );
         assert_eq!(
-            fake.text_check(REPO, 10, "2026-10-04T10:30:01Z", &names(&["rawphp"]))
+            fake.text_check(REPO, 10, "2026-10-04T10:30:01Z", &names(&["rawphp"]), None)
                 .unwrap(),
             TextCheck::Unchanged
         );
         // The list passed is the one used: with the outsider as an instructor it is unchanged.
         assert_eq!(
-            fake.text_check(REPO, 10, "2026-10-04T10:00:00Z", &names(&["outsider"]))
-                .unwrap(),
+            fake.text_check(
+                REPO,
+                10,
+                "2026-10-04T10:00:00Z",
+                &names(&["outsider"]),
+                None
+            )
+            .unwrap(),
             TextCheck::Unchanged
         );
         let calls = fake.calls();
@@ -8653,6 +9006,41 @@ mod tests {
             ],
         ));
         assert_eq!(got, vec![]);
+    }
+
+    #[test]
+    fn a_comment_or_review_by_the_projects_app_bot_without_the_factory_marker_is_not_feedback() {
+        // GraphQL names the App by its slug with `__typename: Bot`; even an instructor list that
+        // named the slug would not make the App an instructor.
+        for login in [
+            "original-solutions-foundry",
+            "original-solutions-foundry[bot]",
+        ] {
+            let app = json!({"__typename": "Bot", "login": login});
+            let mut review = review_node(
+                11,
+                "CHANGES_REQUESTED",
+                "please fix the tests",
+                Some("2026-10-04T11:00:00Z"),
+                "rawphp",
+                &[],
+            );
+            review["author"] = app.clone();
+            let mut comment =
+                pr_comment_node(21, "please fix the tests", "2026-10-04T11:00:00Z", "rawphp");
+            comment["author"] = app;
+            let fake = FakeTracker::answering([Answer::ok(feedback_reply(&[review], &[comment]))]);
+            let got = fake
+                .pr_feedback(
+                    REPO,
+                    6,
+                    FB_SINCE,
+                    FB_SINCE,
+                    &names(&["rawphp", "original-solutions-foundry"]),
+                )
+                .unwrap();
+            assert_eq!(got, vec![], "{login}");
+        }
     }
 
     #[test]

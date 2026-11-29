@@ -1824,10 +1824,13 @@ fn carry_on(
     let Some(approved_at) = &seen.approved_at else {
         return Err(RunError::Invalid(format!("run {run} records no approval")));
     };
-    match ctx
-        .tracker
-        .text_check(ctx.repo(), issue, approved_at, &ctx.config.instructors)?
-    {
+    match ctx.tracker.text_check(
+        ctx.repo(),
+        issue,
+        approved_at,
+        &ctx.config.instructors,
+        ctx.project.bot.as_deref(),
+    )? {
         TextCheck::Unchanged => {}
         TextCheck::Changed => {
             let stop = Stop::new(CHANGED_DURING_BUILD);
@@ -5645,6 +5648,37 @@ mod tests {
         fn resumed_in(rig: &Rig, run: &RunId) -> ResumeStep {
             rig.worker.on_start_session(Ok(resumed_session()));
             pass(rig, run)
+        }
+
+        /// The project's GitHub App bot is the factory: its edit of the text after the approval
+        /// does not stop the resume. With no App held for the owner it is a stranger's edit.
+        #[test]
+        fn a_text_the_projects_app_bot_edited_does_not_stop_the_resume() {
+            let edited_by_the_bot = || {
+                with_the_bot(&approval_answer(
+                    "2026-10-04T12:00:00Z",
+                    "tom",
+                    &[("2026-10-04T10:30:00Z", APP_SLUG)],
+                ))
+            };
+            let (mut rig, run) = at_the_start();
+            rig.project.bot = Some(APP_BOT.into());
+            rig.sim.set_approval(edited_by_the_bot());
+            assert!(matches!(
+                resumed_in(&rig, &run),
+                ResumeStep::Started { resumes: 1, .. }
+            ));
+            assert_eq!(start_calls(&rig).len(), 1);
+
+            let (rig, run) = at_the_start();
+            rig.sim.set_approval(edited_by_the_bot());
+            assert_eq!(
+                pass(&rig, &run),
+                ResumeStep::Stuck {
+                    reason: messages::CHANGED_DURING_BUILD.into()
+                }
+            );
+            assert!(start_calls(&rig).is_empty());
         }
 
         // testing-12.

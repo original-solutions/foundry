@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { createRootRoute, createRoute, createRouter, useNavigate, useParams, useRouterState } from "@tanstack/react-router";
-import { useEffect, useLayoutEffect, useMemo, useState } from "react";
-import { Board } from "./Board";
+import { type ComponentProps, useEffect, useLayoutEffect, useMemo, useState } from "react";
+import { Board, lensOf } from "./Board";
 // The extension is spelled out: on a case-insensitive disk (macOS) "./Factory" finds factory.ts first.
 import { Factory } from "./Factory.tsx";
 import { FactoryContext } from "./factory";
@@ -26,11 +26,13 @@ import { useSettingsKey, useShortcut } from "./shortcut";
 import { useBriefs } from "./useBriefs";
 import { machineQuery } from "./api";
 import { useFleet } from "./useFleet";
-import { Announcer, NotifyButton, useAlerts } from "./AlertsBell";
+import { Announcer, useAlerts } from "./AlertsBell";
 import { KeySheet, useHelpKey } from "./KeySheet";
 import { Away } from "./Away";
 import { Toasts } from "./Toasts";
-import { UpdateBadge } from "./UpdateBadge";
+import { onPlace, TopBar } from "./TopBar";
+import { PhoneNav } from "./PhoneNav";
+import { Machines } from "./Machines";
 import { Rail } from "./Rail";
 import { loadRail, saveRail } from "./collapsed";
 import { useMemory } from "./memory";
@@ -43,9 +45,12 @@ import { SplitEnded } from "./SplitTasks";
 import { SettingsPage } from "./SettingsPage";
 
 /**
- * The sidebar, and the terminal the URL names (`/terminals/$terminalId`) under its header filling
- * the rest. On a narrow screen the sidebar is a drawer: the board (or the machines view) is the
- * home, with a bar at the bottom that opens it, and an open terminal's header opens it too. Cmd+K (or Ctrl+K outside
+ * One bar across the top of every page (`TopBar`): the app's name, the board, the factory and the
+ * machines as links with what needs you, what is held up and what is offline on them, Jump to, New
+ * task and Settings. Under it, the sidebar, and the page the URL names: the terminal
+ * (`/terminals/$terminalId`) under its header filling the rest, or a view. On a narrow screen the
+ * sidebar is a drawer: the board is the home, with a bar at the bottom (`PhoneNav`) that carries the
+ * places the top bar names on a wide screen and opens the drawer, and an open terminal's header opens it too. Cmd+K (or Ctrl+K outside
  * the terminal, where the shell keeps it) opens the jump palette over everything: every terminal,
  * and every view and action of the app, so the factory and the timeline are reached from a phone too.
  *
@@ -60,10 +65,10 @@ import { SettingsPage } from "./SettingsPage";
  * instant, from its tab or another workspace; an older one attaches again when shown and gets its
  * screen and scrollback back from the holder.
  *
- * With nothing open, the board shows every workspace as a card with its live states and changes
- * (or as one line of a list, for a large fleet), or, switched to its timeline, every session's
- * turns on one clock, with the stretches each waited on you striped and added up in a row over the
- * lanes; a turn opens its terminal with the steps column.
+ * With nothing open, the board (`/`) shows every workspace as a card with its live states and changes
+ * (or as one line of a list, for a large fleet), grouped by what each needs or, at `/shipping`, by how far its work has shipped; or,
+ * at `/timeline`, every session's turns on one clock, with the stretches each waited on you striped and added up in a row over the
+ * lanes; a turn opens its terminal with the steps column. Each is a URL of its own, chosen by three links in the board's head.
  *
  * Every project has a face, two letters on a tile of its own hue drawn from the shared project
  * list, the same on every machine. A workspace carries it on its card and list line, its sidebar
@@ -75,13 +80,13 @@ import { SettingsPage } from "./SettingsPage";
  * session already at work, and the three states it will show are explained under it. With no
  * project yet, it first asks for the repo, named from its address, then opens the task box on it.
  *
- * The machines view (`/machines`, from the board's switch or a machine's name in the sidebar)
+ * The machines view (`/machines`, from the top bar, under a heading of its own with no task box)
  * shows every machine as a card: its status, when it was last heard, its load drawn over the last
  * ten minutes from the samples this page has seen, its free memory and disk, its terminals by
  * state and its workspaces. It is headed by the machine a task Foundry places would go to now,
  * each card says whether it has room, and either opens the New task dialog set to a machine.
  *
- * The Factory view (`/factory`, from the rail's factory link) is headed by the line: how many
+ * The Factory view (`/factory`, from the top bar) is headed by the line: how many
  * issues stand ready, building, held up and finished across the projects that are on, with the
  * fleet's factory settings as one line under it, which links to Settings → Factory. Each project has its switch, login and
  * pause, its lease holder and generation or why it is idle, and its issues in the line's four
@@ -89,7 +94,7 @@ import { SettingsPage } from "./SettingsPage";
  * the last finished. It takes the place of the board.
  *
  * A workspace is made one way, from a task box: the first run's, the board's top line, or the
- * New task dialog (the sidebar's button, or the palette with what was typed as the task). It is landed in: once its session shows up, its terminal opens, its setup shell a tab beside it.
+ * New task dialog (the top bar's button, or the palette with what was typed as the task). It is landed in: once its session shows up, its terminal opens, its setup shell a tab beside it.
  * A task written as a list can be split into a workspace per item; those are not landed in.
  *
  * A workspace's changes since its base open as a sheet from the header or the workspace's row, each
@@ -110,7 +115,7 @@ import { SettingsPage } from "./SettingsPage";
  * The browser tab shows the fleet's state in its title and icon. A session you are not looking at
  * that finishes its turn or needs you is told once: as a card at the top right while you are at
  * the page, or as a desktop alert while you are not; coming back after a while, a catch-up card
- * heads the same stack. The sidebar's bell links to Settings → Notifications, where all three are set; a screen reader hears the
+ * heads the same stack. Settings → Notifications, reached from Settings or the palette, is where all three are set; a screen reader hears the
  * news whatever it is set to. While any terminal needs you, a strip heads the page, in its flow above
  * the board, the machines, the factory, Settings or an open terminal's header: how many need you and the next
  * one, which it (or Cmd+J from anywhere) opens, in the board's order. Beside it, folded, what else
@@ -121,8 +126,8 @@ import { SettingsPage } from "./SettingsPage";
  * board: categories on the left in two groups, Fleet (Factory, Projects, Machines) and This browser
  * (Notifications, Appearance, Keyboard), each but Keyboard with a line of its current values (hidden
  * below 720px, where the nav is one row of categories), and the chosen category's page on the right. Changes to shared settings collect in a review bar and are saved
- * together; a browser setting saves as it changes. The Settings link (three sliders) beside the theme button in the sidebar and
- * the rail, Cmd+, (Ctrl+, off macOS) outside a field or the terminal, and the jump palette's
+ * together; a browser setting saves as it changes. The Settings link (three sliders) at the right of the top bar, which carries a dot and goes to
+ * Settings → Machines while a release waits, Cmd+, (Ctrl+, off macOS) outside a field or the terminal, and the jump palette's
  * "Settings" and "Settings: {category}" entries all open it.
  *
  * ? (outside a field or the terminal) or the sidebar's Keyboard button lists every key the app
@@ -153,8 +158,8 @@ function Layout() {
   const remembering = !sent.synced && memory !== undefined;
   const state = remembering ? { records: memory.records, settings: memory.settings, synced: true, held: {}, protocols: {} } : sent;
   const { terminalId } = useParams({ strict: false });
-  const onMachines = useRouterState({ select: (s) => s.location.pathname === "/machines" });
-  const onFactory = useRouterState({ select: (s) => s.location.pathname === "/factory" });
+  const onMachines = useRouterState({ select: (s) => onPlace("/machines", s.location.pathname) });
+  const onFactory = useRouterState({ select: (s) => onPlace("/factory", s.location.pathname) });
   const onSettings = useRouterState({ select: (s) => s.location.pathname.startsWith("/settings") });
   const briefs = useBriefs(state.records);
   const { data: here } = useQuery(machineQuery);
@@ -187,6 +192,7 @@ function Layout() {
   // A workspace's changes belong to the page they were opened on: moving to another address,
   // Back included, closes them, so they never cover a page they were not opened over.
   const pathname = useRouterState({ select: (s) => s.location.pathname });
+  const lens = lensOf(pathname);
   const [changesAt, setChangesAt] = useState(pathname);
   if (changesAt !== pathname) {
     setChangesAt(pathname);
@@ -319,7 +325,7 @@ function Layout() {
   const standing = useOpenStanding(terminalId, located !== undefined && needsYouIn(located.glyph, located.workspace.factory));
   useShortcut("j", next ? () => show(next.next.terminal) : undefined);
   const commands = useCommands({
-    screen: terminalId ? "terminal" : onMachines ? "machines" : onFactory ? "factory" : onSettings ? "settings" : "home",
+    screen: terminalId ? "terminal" : onMachines ? "machines" : onFactory ? "factory" : onSettings ? "settings" : lens && lens !== "lanes" ? lens : "board",
     next,
     onNext: show,
     onCreate: () => openCreate(),
@@ -370,24 +376,24 @@ function Layout() {
             }}
           >
             <div className="flex h-dvh flex-col overflow-hidden bg-neutral-950 text-neutral-100">
+              <div {...frozen} className="flex shrink-0 flex-col">
+                <TopBar machines={machines} factory={state.factory} onJump={openJump} onCreate={() => openCreate()} />
+              </div>
               <div className="relative flex min-h-0 flex-1">
                 {rail && (
                   // Raised, so the sessions list floats over the terminal even while a stale fleet dims the rail.
                   <div {...frozen} className="relative z-30 hidden shrink-0 md:flex">
-                    <Rail machines={machines} selected={terminalId} onExpand={flipRail} onJump={openJump} onCreate={() => openCreate()} alerts={<NotifyButton {...notify} />} />
+                    <Rail machines={machines} selected={terminalId} onExpand={flipRail} />
                   </div>
                 )}
                 {sidebar && (
                   <div {...frozen} className={`${place} shrink-0`}>
                     <Sidebar
                       machines={machines}
-                      onCreate={() => openCreate()}
                       selected={terminalId}
                       onNavigate={close}
                       onClose={close}
-                      onJump={openJump}
                       onChanges={openChanges}
-                      alerts={<NotifyButton {...notify} onClick={close} />}
                       onKeys={() => setKeysOpen(true)}
                       onRail={rail ? undefined : flipRail}
                       stale={stale}
@@ -395,7 +401,6 @@ function Layout() {
                   </div>
                 )}
                 <main className="flex min-w-0 flex-1 flex-col">
-                  <UpdateBadge machines={machines} here={here} />
                   {/* In the flow, so what is below gives up the room it takes; none while all are empty, and at most half the screen. Folded cards sit beside the strip, an open one takes a row. */}
                   <div className="flex max-h-[50dvh] shrink-0 flex-wrap content-start gap-2 overflow-y-auto p-2 empty:hidden">
                     {next && <NextUp next={next.next} others={next.others} open={standing} />}
@@ -456,8 +461,9 @@ function Layout() {
                       {firstRun && <Launchpad projects={state.settings.projects} workspaces={workspaces} launch={launch} onCreated={started} onMenu={() => setDrawer(true)} />}
                       {!terminalId && onFactory && state.synced && <Factory statuses={state.factory} settings={state.settings} machines={machines} />}
                       {!terminalId && onSettings && state.synced && <SettingsPage notify={notify} machines={machines} here={here} state={state} />}
-                      {/* The board, the timeline and the machines are one element, so their shared head is never remounted. */}
-                      {((board && state.synced) || (!terminalId && onMachines)) && (
+                      {!terminalId && onMachines && <MachinesPage machines={machines} history={samples} here={here} connected={connected} onCreate={(machine) => openCreate("", machine)} />}
+                      {/* The lanes, the shipping grouping and the timeline are one element, so their shared head is never remounted. */}
+                      {board && state.synced && (
                         <Board
                           machines={machines}
                           projects={state.settings.projects}
@@ -465,10 +471,6 @@ function Layout() {
                           onCreated={started}
                           onChanges={openChanges}
                           traced={traced}
-                          onMenu={() => setDrawer(true)}
-                          history={samples}
-                          connected={connected}
-                          onCreate={(machine) => openCreate("", machine)}
                           onSteps={(id) => {
                             setStepsOpen(true);
                             show(id);
@@ -477,6 +479,9 @@ function Layout() {
                       )}
                     </div>
                   </div>
+                  {!terminalId && (
+                    <PhoneNav machines={machines} factory={state.factory} stale={stale} onMenu={() => setDrawer(true)} />
+                  )}
                 </main>
                 {stepsOpen && stepsOf && (
                   <StepsPanel
@@ -515,7 +520,7 @@ function Layout() {
               <KeySheet open={keysOpen} onOpenChange={setKeysOpen} />
               <Announcer spoken={spoken} />
               {/* One place on screen for news: the link, the catch-up, then the cards. */}
-              <div className="pointer-events-none fixed inset-x-2 top-2 z-40 flex flex-col gap-2 md:inset-x-auto md:top-14 md:right-4 md:w-[24rem]">
+              <div className="pointer-events-none fixed inset-x-2 top-14 z-40 flex flex-col gap-2 md:inset-x-auto md:right-4 md:w-[24rem]">
                 <LinkBanner link={link} remembered={remembering ? memory.at : undefined} />
                 {notify.notify.away && <Away records={sent.records} synced={sent.synced} machines={machines} traced={traced} onOpen={show} onShown={setCaughtUp} />}
                 {taskWarning && (
@@ -542,6 +547,22 @@ function Layout() {
 }
 
 /**
+ * The machines on a page of their own, under a "Machines" heading headed like Factory's, as
+ * `/machines` shows them. It lives here because Machines.tsx is outside #446's files; #448, which
+ * edits Machines.tsx, can move it there.
+ */
+function MachinesPage(props: ComponentProps<typeof Machines>) {
+  return (
+    <div className="absolute inset-0 overflow-y-auto">
+      <div className="mx-auto flex max-w-7xl flex-col gap-5 px-4 pt-4 pb-16 md:px-6 md:pt-6">
+        <h1 className="text-lg font-semibold text-neutral-100">Machines</h1>
+        <Machines {...props} />
+      </div>
+    </div>
+  );
+}
+
+/**
  * Whether the screen is narrow, following it as it changes. A browser with no `matchMedia` counts
  * as wide.
  */
@@ -552,12 +573,14 @@ function useNarrow(): boolean {
 const rootRoute = createRootRoute({ component: Layout });
 const indexRoute = createRoute({ getParentRoute: () => rootRoute, path: "/" });
 const terminalRoute = createRoute({ getParentRoute: () => rootRoute, path: "/terminals/$terminalId" });
+const shippingRoute = createRoute({ getParentRoute: () => rootRoute, path: "/shipping" });
+const timelineRoute = createRoute({ getParentRoute: () => rootRoute, path: "/timeline" });
 const machinesRoute = createRoute({ getParentRoute: () => rootRoute, path: "/machines" });
 const factoryRoute = createRoute({ getParentRoute: () => rootRoute, path: "/factory" });
 const settingsRoute = createRoute({ getParentRoute: () => rootRoute, path: "/settings" });
 const settingsCategoryRoute = createRoute({ getParentRoute: () => rootRoute, path: "/settings/$category" });
 const settingsMachineRoute = createRoute({ getParentRoute: () => rootRoute, path: "/settings/machines/$machine" });
 
-export const routeTree = rootRoute.addChildren([indexRoute, terminalRoute, machinesRoute, factoryRoute, settingsRoute, settingsCategoryRoute, settingsMachineRoute]);
+export const routeTree = rootRoute.addChildren([indexRoute, shippingRoute, timelineRoute, terminalRoute, machinesRoute, factoryRoute, settingsRoute, settingsCategoryRoute, settingsMachineRoute]);
 export const router = createRouter({ routeTree });
 

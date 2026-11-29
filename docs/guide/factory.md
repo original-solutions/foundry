@@ -1,12 +1,12 @@
 # The factory
 
-The factory builds GitHub issues for you. For each project that has its factory on, Foundry claims the issues labelled `factory:ready`, builds each one in a workspace on a machine of the fleet, and opens a pull request. The Factory view shows what it is doing, turns each project's factory on or off, and holds the settings for the whole fleet.
+The factory builds GitHub issues for you. For each project that has its factory on, Foundry claims the issues labelled `factory:ready`, builds each one in a workspace on a machine of the fleet, and opens a pull request. The Factory view shows what it is doing. You turn a project's factory on, and change the settings for the whole fleet, in [Settings](settings.md).
 
-Open it from the factory icon in the sidebar header, or near the top of the rail when the sidebar is collapsed. On any screen, a phone too, the jump palette goes there: open it and pick **Factory**. The view's **Board** and **Machines** links take you back.
+Open it from **Factory** in the top bar, which shows how many runs are held up. On a phone the bottom bar has a **Factory** tab, and on any screen the jump palette goes there: open it and pick **Factory**. **Board** and **Machines** take you back: they are in the top bar, and on a phone in the bottom bar.
 
-![The Factory view: the line, the settings line, and three projects, one of them on and idle because the machine holds no token for its login](images/factory-overview.png)
+![The Factory view: the line, the settings line, and three projects, each with a Factory settings link, one of them on and idle because the machine holds no token for its login](images/factory-overview.png)
 
-Before a project can use the factory, a machine needs a GitHub token and the build skill. You set those up on the machine itself, as [Set up the factory](../install.md#set-up-the-factory) describes.
+Before a project can use the factory, a machine needs a GitHub token and the build skill. You set those up as [Set up the factory](../install.md#set-up-the-factory) describes. A token can also be added from the machine's page in Settings, as [What a machine keeps](settings.md#what-a-machine-keeps) describes.
 
 ## The line
 
@@ -22,21 +22,37 @@ An issue's place on the line is its `factory:` label on GitHub, and it holds one
 
 ## Turn a project's factory on
 
-You turn a project's factory on in its section of the Factory view, or in the **Projects** dialog. To open the dialog, click the board's task line, or open the New task dialog, then click **Projects**. Both show the same controls. **Settings → Projects** only points you to the dialog.
+You turn a project's factory on in **Settings → Projects**. On the Factory view, a project's **Factory settings** link opens it there. The **Projects** dialog has the same controls, as a shortcut from the task box: click the board's task line, or open the New task dialog, then click **Projects**.
 
-![The Projects dialog, with a factory switch, a login field and a pause box under each project, and the factory of docs-site on](images/factory-projects.png)
+![Settings → Projects with docs-site's factory on with the logins docs-bot and ops-bot, each held on studio, and billing-api turned on with the login shop-bot, waiting in the bar as 2 changes](images/settings-projects.png)
 
-Each project has three controls:
+Each project has these settings:
 
-- **Factory off** or **Factory on**. A switch. Click it to turn the project's factory on or off.
-- The login box. The GitHub account the factory acts as for this project. Leave it blank and the factory takes the coordinator's default login when you turn it on. To use another account, type it and click **Save login**, which shows once you type. The switch always sends the saved login, never one you typed but did not save. The factory pushes and comments as this login, so a machine needs a token for it.
-- **Pause claims**. Stops the project from claiming new issues. A project that is on keeps its login when you pause or resume it.
+- **Factory**. A switch that reads **Factory off** or **Factory on**.
+- **GitHub logins**. The GitHub accounts the factory acts as for this project, in order, separated by commas or spaces, such as `docs-bot, ops-bot`. The factory claims issues as the first of them the coordinator holds a token for, and a run's session pushes and comments with that login's token, so the machine that runs it needs a token for it. The others stand in when the coordinator holds no token for the earlier ones. Where the coordinator holds the GitHub App of the repo's owner and the App is installed on the repo, the factory's own GitHub calls go through the App instead of a login. Leave the field blank and the factory takes the coordinator's default login when you turn it on. While the factory is on, a line under the field says, for each login, which machines hold a token for it.
+- **Pause claims**. Stops the project from claiming new issues. A project that is on keeps its logins when you pause or resume it.
+- **Priority**, in Settings → Projects only. **High**, **Normal** or **Low**: the project's share of the fleet beside the others', as [Projects](settings.md#projects) describes.
 
-The project's repo must be a `https://github.com/<owner>/<repo>` URL. If it is not, the switch refuses, and the dialog says why under the project. Other hosts and SSH URLs (`git@github.com:…`) do not work with the factory. Turning it on with no login saved, when the coordinator has no default login, is refused as well. Name a login, or set the default with `foundryd github default <login>`. A login must be letters, digits and `-`, at most 39 characters.
+In **Settings → Projects**, a change waits in the bar at the foot until you save it, as [Save your changes](settings.md#save-your-changes) describes. In the dialog, the switch and the pause are sent at once. Logins typed there need **Save logins**, which shows once you type, and the switch always sends the saved logins, never ones you typed but did not save.
 
-![The Projects dialog refusing to turn a factory on because the repo is not a GitHub https URL](images/factory-refusal.png)
+The project's repo must be a `https://github.com/<owner>/<repo>` URL. If it is not, Foundry refuses to turn the factory on and says why beside the field you changed, and in the bar. Other hosts and SSH URLs (`git@github.com:…`) do not work with the factory. Turning it on with no login saved, when the coordinator has no default login, is refused as well. Name a login, or make one the default on the coordinator's page in Settings, or with `foundryd github default <login>`. A login must be letters, digits and `-`, at most 39 characters.
+
+![Settings → Projects refusing to turn storefront's factory on because its repo is not a GitHub https URL, with the reason beside the switch and in the bar](images/factory-refusal.png)
 
 The repo also needs a `.dw/config.yml` on its default branch. [Turn a project's factory on](../install.md#turn-a-projects-factory-on) lists what it must hold. If the file does not load, the project stays idle and a **Factory idle** item appears on the [attention list](board.md#when-something-needs-you), naming the reason.
+
+## Which GitHub credential a project uses
+
+The factory calls GitHub with one credential for each project, and picks it again on each pass, in this order:
+
+1. The GitHub App held for the repo's owner, when the App is installed on the repo.
+2. Otherwise the first login in the project's list that the coordinator holds a token for.
+
+Store an App's key as [Set up the factory](../install.md#a-github-app-key) describes. When the App's GitHub limit is spent, the factory does not fall back to a login: its passes wait on the App's pause, as [When GitHub's limit is spent](#when-githubs-limit-is-spent) describes.
+
+Pull requests and comments made with the App show on GitHub as the App's bot, `<slug>[bot]`, such as `original-solutions-foundry[bot]`, not as a person. Where a project uses the App, the factory makes its own comments, label moves and ready-for-review marks with it. A label the App's bot applies counts as the factory's own. Sessions do not use the App and still use the acting login's token: a run's session opens the run's pull request, pushes and comments with it, so that pull request and the session's comments show as the login.
+
+To see which credential a project uses, read the **GitHub credential** line in the Factory view or the project's line in `foundryd status`.
 
 ## Settings for the whole fleet
 
@@ -55,12 +71,13 @@ An edit is not sent at once: it waits in the bar at the foot of the page until y
 
 ## What each project shows
 
-Each project has a section under the settings, with its name, its controls, and, when its factory is on, its own line beside the name (`2 Ready › 1 Building › 1 Held up › 2 Finished`) and **Claims paused** while its own claims are paused. With it on, the next lines say what the factory is doing for that project:
+Each project has a section under the settings, with its name, a **Factory settings** link to it in Settings → Projects, and, when its factory is on, its own line beside the name (`2 Ready › 1 Building › 1 Held up › 2 Finished`) and **Claims paused** while its own claims are paused. A project whose factory is off reads `Factory off`. With it on, the next lines say what the factory is doing for that project:
 
 - `Holds the lease at generation 3, on studio`: one machine runs the factory for each project, and this says which. The generation goes up each time that role changes hands.
 - `Idle: …`: the factory is not working, and says why, for example that GitHub failed several passes in a row.
 - `Idle here: studio holds the lease at generation 3`: the machine you are on is not the one running it.
-- `Idle: this coordinator holds no token for docs-bot`: the machine that should run it has no token for the project's login. Add the token as [Set up the factory](../install.md#github-tokens-and-the-default-login) describes.
+- `Idle: this coordinator holds no token for site-bot`: the machine that should run it has no token for the project's login. Add the token as [Set up the factory](../install.md#github-tokens-and-the-default-login) describes, or on the machine's page in Settings, as [What a machine keeps](settings.md#what-a-machine-keeps) describes.
+- `GitHub credential: app original-solutions-foundry` or `GitHub credential: login docs-bot`: the credential the project's newest pass called GitHub with, as [Which GitHub credential a project uses](#which-github-credential-a-project-uses) describes. It reads `none` before the first pass, when the coordinator holds no usable credential, and when the machine holding the lease runs an older Foundry that does not report it. `foundryd status` prints the same on a line for each project whose factory is on, such as `docs-site  factory: app original-solutions-foundry`.
 - `No status yet`: the factory has not reported yet.
 - `This repo sets factory.owner, which Foundry ignores: the lease decides which machine acts.`: the repo's `.dw/config.yml` names an owner machine. Foundry does not use it.
 
@@ -73,9 +90,17 @@ Under those lines, when there is something to show, come the line's four station
 
 Issue numbers link to the issue on GitHub.
 
+## How the factory reads GitHub
+
+A pass does not ask GitHub for each label's issues. It reads a snapshot of the project's open `factory:*` issues, taken by one search. The first pass after the snapshot is a minute old takes it again, and so does the first pass after the factory changes a label. So at the default poll interval of 30 seconds, every other pass takes it again, and a newly ready issue shows within about a minute. At a poll interval that does not divide a minute, such as 45 seconds, it can take up to two. Only the machine that runs the project's factory keeps it, and it starts again with none after a restart or a change of hands.
+
+An issue is read again only when it changes, or when its timer is due. A change is anything that moves the issue's last update on GitHub: a label, an edit, a comment. The timers cover what that misses: a blocked issue's blockers are read again every five minutes, since a blocker can close without changing the issue it blocks, a building run's approval and comments every 30 minutes, and an open pull request every five minutes. A claim always reads its issue fresh, so the snapshot never starts a run on its own.
+
+Once an hour the log says what each login spent, in one line such as `factory: GitHub use by docs-bot in the last hour: graphql 244 calls, 360 points; rest 1310 calls; remaining 4576 of 5000, resets 2026-11-28T22:00:00Z; most: api repos/acme/docs-site/issues/N/dependencies/blocked_by 610, api repos/acme/docs-site/issues/N 420, api graphql 232, api repos/acme/docs-site/issues/N/comments 40, pr view 12`. It counts calls by login, by GraphQL or REST, and by command. Its points are the ones the snapshot's search reports, the one query that asks GitHub for them. Every other GraphQL call, a `gh issue` or `gh pr` call or another query, is counted as a call and adds no points, so GitHub charges about the points plus those calls. In the line above, 180 of the 244 GraphQL calls are searches, so the hour cost about 360 plus 64 points. It holds no token and no issue text.
+
 ## When GitHub's limit is spent
 
-When GitHub says a login's limit is spent, the factory stops calling GitHub on that limit for that login. GitHub has two limits, one for GraphQL and one for REST, and each pauses on its own. A pause starts when GitHub answers a call with a rate-limit error, or when a GraphQL answer says no points are left. A GraphQL pause lasts until the time GitHub resets the limit, when the factory knows it, and five minutes otherwise. A REST pause always lasts five minutes, since the factory never knows when REST resets. So does a pause on GitHub's secondary limit or an HTTP 429, since the reset time the factory knows is the hourly limit's, not theirs. Then one call checks, and the pause starts again if the limit is still spent. The log gets one line when it starts, `factory: GitHub's GraphQL limit for docs-bot is spent until 2026-11-28T21:33:00.000Z; no GraphQL calls until then`, and one when the first call after it works, `factory: GitHub's GraphQL limit for docs-bot has reset`. Other logins carry on. The project's passes fail while it lasts, and once three have failed in a row it shows `Idle: … GitHub's GraphQL limit for docs-bot is spent until 2026-11-28T21:33:00.000Z`.
+When GitHub says a login's limit is spent, the factory stops calling GitHub on that limit for that login. GitHub has two limits, one for GraphQL and one for REST, and each pauses on its own. A pause starts when GitHub answers a call with a rate-limit error, or when a GraphQL answer says no points are left. A GraphQL pause lasts until the time GitHub resets the limit, when the factory knows it, and five minutes otherwise. A REST pause always lasts five minutes, since the factory never knows when REST resets. So does a pause on GitHub's secondary limit or an HTTP 429, since the reset time the factory knows is the hourly limit's, not theirs. Then one call checks, and the pause starts again if the limit is still spent. While a GraphQL pause holds, including one on the secondary limit or an HTTP 429, the factory also reads GitHub's rate limit (`gh api rate_limit`) at most every 2 minutes. Points left end the pause at once, with the "has reset" line below, and no points left move its end to the reset GitHub reports. That read can report GraphQL points that GraphQL itself does not have. Then the next call is refused and a new pause starts, so the two lines below repeat every 2 minutes until GitHub resets the limit. The log gets one line when it starts, `factory: GitHub's GraphQL limit for docs-bot is spent until 2026-11-28T21:33:00.000Z; no GraphQL calls until then`, and one when it ends, after the first call that works or a read that finds points left, `factory: GitHub's GraphQL limit for docs-bot has reset`. Other logins carry on. The project's passes fail while it lasts, and once three have failed in a row it shows `Idle: … GitHub's GraphQL limit for docs-bot is spent until 2026-11-28T21:33:00.000Z`.
 
 ## Stop a run
 

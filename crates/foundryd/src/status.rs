@@ -1,5 +1,6 @@
 //! `foundryd status`: asks the local daemon for its state and prints each machine with its
-//! numbers and each of its sessions.
+//! numbers and each of its sessions, then each watched project with the GitHub credential its
+//! factory acts with.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -7,6 +8,7 @@ use std::io;
 use std::process::ExitCode;
 use std::time::Duration;
 
+use foundry_proto::factory::ActingAs;
 use foundry_proto::ids::MachineId;
 use foundry_proto::messages::UiMessage;
 use foundry_proto::record::{AnyRecord, MachineSample, Record, Session};
@@ -28,6 +30,13 @@ pub fn status() -> ExitCode {
     match fetch(port).map(state_text) {
         Ok(Some(text)) => {
             print!("{text}");
+            // The machines are the answer; a factory that cannot be read does not take them away.
+            match fetch_factory(port) {
+                Ok(view) => print!("{}", factory_text(&view)),
+                Err(error) => {
+                    eprintln!("foundryd status: the factory could not be read: {error}");
+                }
+            }
             ExitCode::SUCCESS
         }
         Ok(None) => {
@@ -62,6 +71,55 @@ fn fetch(port: u16) -> Result<UiMessage, String> {
         .body_mut()
         .read_json()
         .map_err(|error| format!("the answer from {url} is not the state: {error}"))
+}
+
+/// What `GET /api/factory` answers, as far as `foundryd status` reads it.
+#[derive(Debug, serde::Deserialize)]
+struct FactoryView {
+    projects: Vec<FactoryProject>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct FactoryProject {
+    name: String,
+    factory: FactoryOn,
+    #[serde(default)]
+    status: Option<FactoryCredential>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct FactoryOn {
+    on: bool,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct FactoryCredential {
+    #[serde(default)]
+    credential: Option<ActingAs>,
+}
+
+/// `GET /api/factory` from the daemon on loopback at `port`.
+fn fetch_factory(port: u16) -> Result<FactoryView, String> {
+    let (url, mut response) = get(port, "/api/factory")?;
+    response
+        .body_mut()
+        .read_json()
+        .map_err(|error| format!("the answer from {url} is not the factory: {error}"))
+}
+
+/// One line for each project whose factory is on: `<name>  factory: <credential>`, where the
+/// credential is `app <slug>`, `login <login>`, or `none` when the newest pass named none.
+fn factory_text(view: &FactoryView) -> String {
+    let mut out = String::new();
+    for project in view.projects.iter().filter(|project| project.factory.on) {
+        let credential = project
+            .status
+            .as_ref()
+            .and_then(|status| status.credential.as_ref())
+            .map_or_else(|| "none".to_owned(), ToString::to_string);
+        let _ = writeln!(out, "{}  factory: {credential}", project.name);
+    }
+    out
 }
 
 /// `GET path` from the daemon on loopback at `port`, with the URL asked. An answer other than
@@ -556,5 +614,83 @@ mod tests {
             let expected = serde_json::to_value(state).unwrap();
             assert_eq!(wire_name(state), expected.as_str().unwrap());
         }
+    }
+
+    /// A project as `GET /api/factory` answers it (`api/factory.rs`), made of the real types.
+    fn entry(name: &str, on: bool, status: Option<Option<ActingAs>>) -> serde_json::Value {
+        use foundry_proto::factory::{FactoryStatus, ProjectFactory};
+        use foundry_proto::ids::ProjectId;
+        let id = ProjectId::random();
+        let status = status.map(|credential| FactoryStatus {
+            project: id,
+            pass: 1,
+            holds: true,
+            generation: 1,
+            not_holding: None,
+            idle: None,
+            owner_ignored: false,
+            ready: vec![],
+            feedback_waiting: vec![],
+            runs: vec![],
+            held_up: vec![],
+            gate_infra: vec![],
+            finished: vec![],
+            foreign: vec![],
+            credential,
+        });
+        serde_json::json!({
+            "id": id,
+            "name": name,
+            "factory": serde_json::to_value(ProjectFactory { on, ..Default::default() }).unwrap(),
+            "writer": null,
+            "status": serde_json::to_value(status).unwrap(),
+        })
+    }
+
+    fn overview(projects: Vec<serde_json::Value>) -> FactoryView {
+        serde_json::from_value(serde_json::json!({ "settings": {}, "projects": projects })).unwrap()
+    }
+
+    fn app() -> ActingAs {
+        ActingAs::App {
+            slug: "original-solutions-foundry".into(),
+        }
+    }
+
+    fn login(login: &str) -> ActingAs {
+        ActingAs::Login {
+            login: login.into(),
+        }
+    }
+
+    #[test]
+    fn each_project_with_its_factory_on_names_its_credential() {
+        let view = overview(vec![
+            entry("foundry", true, Some(Some(app()))),
+            entry("softfac", true, Some(Some(login("tomkaczocha")))),
+        ]);
+        assert_eq!(
+            factory_text(&view),
+            "foundry  factory: app original-solutions-foundry\nsoftfac  factory: login tomkaczocha\n"
+        );
+    }
+
+    #[test]
+    fn a_project_with_no_credential_says_none_and_one_with_its_factory_off_has_no_line() {
+        let mut older = entry("c", true, Some(None));
+        older["status"]
+            .as_object_mut()
+            .unwrap()
+            .remove("credential");
+        let view = overview(vec![
+            entry("a", true, None),
+            entry("b", true, Some(None)),
+            older,
+            entry("d", false, Some(Some(login("x")))),
+        ]);
+        assert_eq!(
+            factory_text(&view),
+            "a  factory: none\nb  factory: none\nc  factory: none\n"
+        );
     }
 }
