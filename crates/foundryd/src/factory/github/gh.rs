@@ -2331,6 +2331,16 @@ echo ok"#,
     }
 
     #[test]
+    fn a_pause_with_no_known_reset_lasts_five_minutes() {
+        assert_eq!(UNKNOWN_RESET_WAIT, Duration::from_secs(300));
+        let spent = PauseRig::new();
+        spent.limit("rest", true);
+        rate_limited_error(spent.rest());
+        let until = paused_until(spent.rest(), Budget::Rest);
+        assert_eq!(until, crate::factory::ledger::format_ts(WALL0 + 300_000));
+    }
+
+    #[test]
     fn a_refused_call_is_not_counted() {
         let spent = PauseRig::new();
         spent.limit("rest", true);
