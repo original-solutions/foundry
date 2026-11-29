@@ -42,6 +42,7 @@ let reads: string[] = [];
 /** What the board's reads of the attention list and of the waiting creates answer. */
 let attention: unknown[] = [];
 let placements: unknown[] = [];
+let attentionReads = 0;
 const readsOf = (workspace: string) => reads.filter((u) => u.includes(`/${workspace}/`)).length;
 /** How many times `workspace`'s changes were read, leaving out where its branch stands. */
 const changesOf = (workspace: string) => reads.filter((u) => u === `/api/workspaces/${workspace}/changes`).length;
@@ -72,6 +73,7 @@ beforeEach(() => {
   reads = [];
   attention = [];
   placements = [];
+  attentionReads = 0;
   watched = [];
   localStorage.clear();
   startOnScreen = true;
@@ -95,7 +97,10 @@ beforeEach(() => {
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string) => {
-      if (url === "/api/attention") return json(200, { items: attention });
+      if (url === "/api/attention") {
+        attentionReads += 1;
+        return json(200, { items: attention });
+      }
       if (url === "/api/placements") return json(200, { requests: placements });
       reads.push(url);
       return answers[url]();
@@ -864,13 +869,13 @@ describe("Needs you and the fleet alerts", () => {
   it("shows the section with only sessions, and no Fleet alerts group", async () => {
     await show(fleet(records(), settings()));
     const needs = screen.getByRole("region", { name: "Needs you" });
-    await waitFor(() => expect(reads.length).toBeGreaterThan(0));
+    await waitFor(() => expect(attentionReads).toBeGreaterThan(0));
     expect(within(needs).queryByRole("region", { name: "Fleet alerts" })).toBeNull();
   });
 
   it("does not show the section with neither", async () => {
     await show(fleet(calm(), settings()));
-    await waitFor(() => expect(reads.length).toBeGreaterThan(0));
+    await waitFor(() => expect(attentionReads).toBeGreaterThan(0));
     expect(screen.queryByRole("region", { name: "Needs you" })).toBeNull();
     expect(screen.queryByRole("region", { name: "Fleet alerts" })).toBeNull();
   });
@@ -889,7 +894,7 @@ describe("Needs you and the fleet alerts", () => {
   it("shows the section on the Lanes lens only", async () => {
     attention = [diskLow];
     await show(fleet(calm(), settings()), vi.fn(), {}, false, "/shipping");
-    await waitFor(() => expect(reads.length).toBeGreaterThan(0));
+    await waitFor(() => expect(attentionReads).toBeGreaterThan(0));
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(screen.queryByRole("region", { name: "Fleet alerts" })).toBeNull();
   });
@@ -906,7 +911,7 @@ describe("The waiting list under the task box", () => {
       expect(within(list).getByText("laptop: offline")).toBeDefined();
       const box = screen.getByRole("textbox", { name: "New task" });
       expect(box.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-      expect(within(list).getByRole("button", { name: "Cancel" })).toBeDefined();
+      expect(within(list).getByRole("button", { name: "Cancel docs" })).toBeDefined();
     });
   }
 });

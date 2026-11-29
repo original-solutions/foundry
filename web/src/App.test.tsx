@@ -253,13 +253,13 @@ describe("App", () => {
     mockActions();
     await open("/", live);
     await screen.findByRole("region", { name: "Fleet alerts" });
-    expect(chip(/alert/)).toBeNull();
+    expect(chip(/^\d+ alerts?$/)).toBeNull();
     cleanup();
     attention = [];
     await open("/machines", live);
     await screen.findByRole("navigation", { name: "Foundry" });
     await new Promise((resolve) => setTimeout(resolve, 50));
-    expect(chip(/\d alerts?$/)).toBeNull();
+    expect(chip(/^\d+ alerts?$/)).toBeNull();
   });
 
   it("hands the top bar the same count, so the Board link carries its grey dot", async () => {

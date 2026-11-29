@@ -11,21 +11,120 @@ export const ATTENTION_EVERY = 2000;
 
 const key = ["attention"];
 
-/**
- * What needs a person across the fleet that is not a session's question, stall or failure (those
- * lead from the strip beside it, `NextUp`): a card at the head of the page while anything does,
- * nothing otherwise. Each item says what happened, what to do and on which machine, with its terminal one
- * click away. Items of one kind that say the same thing to do share a card that says that todo once and lists each item on a line of its own. A "setting overwritten" item is dismissed here, and a "setup failed" item clears by closing its
- * exited terminal here; a "run stuck" item the daemon marks retryable is retried here, which moves its issue back to ready so the factory claims it again; every other clears on its own.
- * `folded` starts it folded to its count, each time the card shows.
- */
-export function AttentionList({ folded = false }: { folded?: boolean }) {
-  const { data, error } = useQuery({
+/** The one read of the list, shared by everything that mounts it: same key, so one fetch. */
+const useAttention = () =>
+  useQuery({
     queryKey: key,
     queryFn: attentionItems,
     refetchInterval: pollEvery(ATTENTION_EVERY, true),
     retry: false,
   });
+
+/** The kinds the Factory view and the waiting list hold, so the fleet's alerts leave them out. */
+const elsewhere = new Set(["run_stuck", "run_needs_info", "factory_idle", "placement_waiting"]);
+
+/**
+ * What needs a person across the fleet and is not a session's question, stall or failure (the board's
+ * Needs you section and `NextUp` lead to those), a held-up run or an idle factory (the Factory view
+ * holds those) or a create waiting for a machine (`WaitingList`): the read items, and the error of the
+ * read when none ever came, so a failed read is not taken for "nothing".
+ */
+export function useFleetAlerts(): { items: AttentionItem[]; error: Error | null } {
+  const { data, error } = useAttention();
+  return { items: (data ?? []).filter((item) => !elsewhere.has(item.kind)), error: data ? null : error };
+}
+
+/** The kinds that read as one line: what happened and the machine, with where to go. */
+const oneLine = new Set(["machine_offline", "disk_low", "gateway_unhealthy", "update_refused", "setting_overwritten", "setup_failed"]);
+
+/** Where a one-line kind sends a person, if anywhere. */
+function Where({ item }: { item: AttentionItem }) {
+  if (item.kind === "machine_offline" || item.kind === "disk_low" || item.kind === "gateway_unhealthy")
+    return (
+      <Link to="/machines" className="text-sky-400 hover:text-sky-300">
+        Machines
+      </Link>
+    );
+  if (item.kind === "update_refused")
+    return (
+      <Link to="/settings/$category" params={{ category: "machines" }} className="text-sky-400 hover:text-sky-300">
+        Settings
+      </Link>
+    );
+  return null;
+}
+
+/**
+ * The fleet's alerts as a group under the board's Needs you section, headed with its own count (the
+ * items, not added to the section's): machine offline, disk low, gateway unhealthy, update refused,
+ * setting overwritten and setup failed as one line each (what happened, the machine, then
+ * its link and buttons: a "setting overwritten" item is dismissed here, and a "setup failed" item
+ * clears by closing its exited terminal here), every other kind as a card of its own
+ * (`byTodo`: items of one kind that say the same thing to do share one). Nothing while there are
+ * none and no read failed; a failed first read says so inside the group.
+ */
+export function FleetAlerts({ items, error }: { items: AttentionItem[]; error: Error | null }) {
+  if (items.length === 0 && !error) return null;
+  return <Alerts items={items} error={error} />;
+}
+
+function Alerts({ items, error }: { items: AttentionItem[]; error: Error | null }) {
+  const id = useId();
+  const acting = useActing(items);
+  const lines = items.filter((item) => oneLine.has(item.kind));
+  const cards = byTodo(items.filter((item) => !oneLine.has(item.kind)));
+  return (
+    <section aria-labelledby={id} className="flex flex-col gap-2">
+      <div className="flex items-center gap-2 px-1">
+        <h3 id={id} className="text-xs font-semibold tracking-wider text-neutral-400 uppercase">
+          Fleet alerts
+        </h3>
+        {items.length > 0 && <span className="rounded-full bg-neutral-800 px-1.5 text-[11px] text-neutral-400">{items.length}</span>}
+        <span aria-hidden="true" className="h-px flex-1 bg-neutral-800" />
+      </div>
+      {error && items.length === 0 ? (
+        <p className="px-1 text-sm text-neutral-400">
+          {couldNot("check what needs attention", error)} It tries again every {RETRY_EVERY / 1000} seconds.
+        </p>
+      ) : (
+        <ul className="divide-y divide-neutral-800 overflow-hidden rounded-lg border border-neutral-800 bg-neutral-900 text-sm">
+          {lines.map((item) => (
+            <Alert key={item.id} item={item} acting={acting} />
+          ))}
+          {cards.map((group) => (group.items.length === 1 ? <Single key={group.key} item={group.items[0]} acting={acting} /> : <Group key={group.key} group={group} acting={acting} />))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+/** One alert on one line: what happened (the first line of it, the whole in its title), its machine, then its link and buttons. */
+function Alert({ item, acting }: { item: AttentionItem; acting: Acting }) {
+  return (
+    <li className="px-3 py-2">
+      <div className="flex items-baseline gap-2">
+        {/* w-0 and flex-1, as a group's line: the text is one unwrapped line and takes what is left. */}
+        <span title={item.what} className="w-0 min-w-0 flex-1 truncate text-neutral-200">
+          <Ticks text={collapsed(item.what)} />
+        </span>
+        <span className="shrink-0 text-xs text-neutral-500">{item.machine_name}</span>
+        <span className="flex shrink-0 gap-3">
+          <Where item={item} />
+          <Actions item={item} acting={acting} />
+        </span>
+      </div>
+      <Outcome item={item} acting={acting} />
+    </li>
+  );
+}
+
+/**
+ * Every item of the list as a card at the head of the page while anything needs attention, nothing otherwise, folded or open. The app mounts
+ * `FleetAlerts` in its place; this card also lists the runs the Factory view holds.
+ * `folded` starts it folded to its count, each time the card shows.
+ */
+export function AttentionList({ folded = false }: { folded?: boolean }) {
+  const { data, error } = useAttention();
   // A list never read is not an empty one: say so, so a failed read is not taken for "nothing needs you".
   if (!data && error)
     return (
@@ -41,13 +140,12 @@ export function AttentionList({ folded = false }: { folded?: boolean }) {
 export const BACK_ON_READY = "Back on factory:ready. The factory claims it on its next pass.";
 
 /**
- * Mounted while anything needs attention, so the fold starts over when the card shows again, as the waiting list's does.
- * A retried item stays listed until the factory's next pass claims its issue, so the card keeps which items it retried
+ * The one mutation behind every item's button and the items whose retry it has answered 204 for.
+ * A retried item stays listed until the factory's next pass claims its issue, so it keeps which items it retried
  * and says so under each in place of its Retry, until that item leaves the list.
  */
-function Items({ items, folded }: { items: AttentionItem[]; folded: boolean }) {
+function useActing(items: AttentionItem[]): Acting {
   const client = useQueryClient();
-  const [open, setOpen] = useState(!folded);
   const [retried, setRetried] = useState<ReadonlySet<string>>(new Set());
   const settling = useMutation({
     mutationFn: settle,
@@ -63,7 +161,13 @@ function Items({ items, folded }: { items: AttentionItem[]; folded: boolean }) {
     const listed = new Set(items.map((item) => item.id));
     if ([...retried].some((id) => !listed.has(id))) setRetried(new Set([...retried].filter((id) => listed.has(id))));
   }
-  const acting: Acting = { settling, retried };
+  return { settling, retried };
+}
+
+/** Mounted while anything needs attention, so the fold starts over when the card shows again, as the waiting list's does. */
+function Items({ items, folded }: { items: AttentionItem[]; folded: boolean }) {
+  const [open, setOpen] = useState(!folded);
+  const acting = useActing(items);
 
   return (
     <section

@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { createRootRoute, createRoute, createRouter, useNavigate, useParams, useRouterState } from "@tanstack/react-router";
+import { createRootRoute, createRoute, createRouter, Link, useNavigate, useParams, useRouterState } from "@tanstack/react-router";
 import { type ComponentProps, useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { Board, lensOf } from "./Board";
 // The extension is spelled out: on a case-insensitive disk (macOS) "./Factory" finds factory.ts first.
@@ -37,8 +37,7 @@ import { Rail } from "./Rail";
 import { loadRail, saveRail } from "./collapsed";
 import { useMemory } from "./memory";
 import { MD, useMediaQuery } from "./media";
-import { AttentionList } from "./attention/AttentionList";
-import { WaitingList } from "./placement/WaitingList";
+import { useFleetAlerts } from "./attention/AttentionList";
 import { upNext } from "./needing";
 import { NextUp, useOpenStanding } from "./NextUp";
 import { SplitEnded } from "./SplitTasks";
@@ -117,10 +116,10 @@ import { SettingsPage } from "./SettingsPage";
  * the page, or as a desktop alert while you are not; coming back after a while, a catch-up card
  * heads the same stack. Settings → Notifications, reached from Settings or the palette, is where all three are set; a screen reader hears the
  * news whatever it is set to. While any terminal needs you, a strip heads the page, in its flow above
- * the board, the machines, the factory, Settings or an open terminal's header: how many need you and the next
- * one, which it (or Cmd+J from anywhere) opens, in the board's order. Beside it, folded, what else
- * needs a person (a session's own question, stall or failure is the strip's) and the creates waiting
- * for a machine, so none of them lies over a control, folded or open; the steps column keeps its own height.
+ * the machines, the factory, Settings, an open terminal's header or the board's shipping and timeline lenses: how many need you and the next
+ * one, which it (or Cmd+J from anywhere) opens, in the board's order. On the board's lanes the Needs you
+ * section is that queue, so no strip shows there. Beside the strip, on every page but `/`, an "N alerts" chip
+ * goes to the board while the fleet has alerts (`useFleetAlerts`), which the top bar's Board link marks with a dot too; the board lists them.
  *
  * Settings (`/settings`, `/settings/$category`, `/settings/machines/$machine`) takes the place of the
  * board: categories on the left in two groups, Fleet (Factory, Projects, Machines) and This browser
@@ -321,6 +320,7 @@ function Layout() {
   });
   useShortcut("f", terminalId ? () => setFinding((n) => n + 1) : undefined);
   useShortcut("\\", terminalId ? () => (split ? setSplit(undefined) : setJump("beside")) : undefined);
+  const alerts = useFleetAlerts().items.length;
   const next = upNext(machines, terminalId);
   const standing = useOpenStanding(terminalId, located !== undefined && needsYouIn(located.glyph, located.workspace.factory));
   useShortcut("j", next ? () => show(next.next.terminal) : undefined);
@@ -377,7 +377,7 @@ function Layout() {
           >
             <div className="flex h-dvh flex-col overflow-hidden bg-neutral-950 text-neutral-100">
               <div {...frozen} className="flex shrink-0 flex-col">
-                <TopBar machines={machines} factory={state.factory} onJump={openJump} onCreate={() => openCreate()} />
+                <TopBar machines={machines} factory={state.factory} alerts={alerts} onJump={openJump} onCreate={() => openCreate()} />
               </div>
               <div className="relative flex min-h-0 flex-1">
                 {rail && (
@@ -403,9 +403,12 @@ function Layout() {
                 <main className="flex min-w-0 flex-1 flex-col">
                   {/* In the flow, so what is below gives up the room it takes; none while all are empty, and at most half the screen. Folded cards sit beside the strip, an open one takes a row. */}
                   <div className="flex max-h-[50dvh] shrink-0 flex-wrap content-start gap-2 overflow-y-auto p-2 empty:hidden">
-                    {next && <NextUp next={next.next} others={next.others} open={standing} />}
-                    <AttentionList folded />
-                    <WaitingList folded />
+                    {pathname !== "/" && next && <NextUp next={next.next} others={next.others} open={standing} />}
+                    {pathname !== "/" && alerts > 0 && (
+                      <Link to="/" className="pointer-events-auto flex-none self-start rounded-lg border border-neutral-700 bg-neutral-900 px-3 py-2 text-sm font-medium text-neutral-300 shadow-lg shadow-black/50 hover:bg-neutral-800">
+                        {alerts} {alerts === 1 ? "alert" : "alerts"}
+                      </Link>
+                    )}
                   </div>
                   {terminalId && (
                     <div {...frozen} className="flex shrink-0">
