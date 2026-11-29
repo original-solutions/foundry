@@ -1317,4 +1317,35 @@ pub(crate) mod tests {
                 .all(|held| held.pr_url.is_none() && held.sessions.is_empty())
         );
     }
+
+    #[test]
+    fn a_priority_is_written_in_lower_case_weighs_4_2_1_and_round_trips() {
+        for (priority, text, weight) in [
+            (Priority::High, "\"high\"", 4),
+            (Priority::Normal, "\"normal\"", 2),
+            (Priority::Low, "\"low\"", 1),
+        ] {
+            assert_eq!(serde_json::to_string(&priority).unwrap(), text);
+            assert_eq!(priority.weight(), weight);
+            assert_round_trip(&priority);
+            let project = ProjectFactory {
+                priority,
+                ..ProjectFactory::default()
+            };
+            assert_round_trip(&project);
+            assert_eq!(
+                serde_json::to_value(&project).unwrap()["priority"],
+                text.trim_matches('"')
+            );
+        }
+        assert_eq!(Priority::default(), Priority::Normal);
+        assert!(serde_json::from_str::<Priority>("\"urgent\"").is_err());
+    }
+
+    #[test]
+    fn a_project_setting_without_a_priority_reads_normal() {
+        let read: ProjectFactory =
+            serde_json::from_str(r#"{"on":true,"login":"rawphp","paused":false}"#).unwrap();
+        assert_eq!(read.priority, Priority::Normal);
+    }
 }
