@@ -1,11 +1,37 @@
-import { screen } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { useRouterState } from "@tanstack/react-router";
+import { fireEvent, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { useCommands } from "./commands";
 import type { Needing } from "./needing";
 import { renderApp } from "./test-utils";
+import { setTheme } from "./theme";
+
+type Screen = Parameters<typeof useCommands>[0]["screen"];
+
+/** Every command the palette offers on `screen`, as buttons that run it, with the path the router is on. */
+function Palette({ screen: on }: { screen: Screen }) {
+  const commands = useCommands({ screen: on, onNext: vi.fn(), onCreate: vi.fn(), onKeys: vi.fn() });
+  const path = useRouterState({ select: (s) => s.location.pathname });
+  return (
+    <>
+      <output aria-label="path">{path}</output>
+      {commands.map((c) => (
+        <button key={c.key} onClick={c.run}>
+          {c.title}
+          {c.hint ? ` (${c.hint})` : ""}
+        </button>
+      ))}
+    </>
+  );
+}
+
+afterEach(() => {
+  localStorage.clear();
+  delete document.documentElement.dataset.theme;
+});
 
 function Abouts({ next }: { next: Needing }) {
-  const commands = useCommands({ screen: "home", next: { next, others: 0 }, onNext: vi.fn(), onCreate: vi.fn(), onKeys: vi.fn() });
+  const commands = useCommands({ screen: "board", next: { next, others: 0 }, onNext: vi.fn(), onCreate: vi.fn(), onKeys: vi.fn() });
   return <p>{commands.find((c) => c.key === "next")?.about}</p>;
 }
 
@@ -28,5 +54,53 @@ describe("useCommands", () => {
     const button = await screen.findByRole("button", { name: "Changes in fix login | Do" });
     button.click();
     expect(open).toHaveBeenCalled();
+  });
+
+  it.each([
+    ["Board", "/"],
+    ["Shipping", "/shipping"],
+    ["Timeline", "/timeline"],
+    ["Machines", "/machines"],
+    ["Factory", "/factory"],
+    ["Settings", "/settings"],
+  ])("goes to %s at %s", async (title, to) => {
+    await renderApp(<Palette screen="terminal" />, "/terminals/x");
+    fireEvent.click(await screen.findByRole("button", { name: title }));
+    expect((await screen.findByLabelText("path")).textContent).toBe(to);
+  });
+
+  it("offers the views in the order of the top bar and the lens links, Shipping included", async () => {
+    await renderApp(<Palette screen="terminal" />);
+    const titles = (await screen.findAllByRole("button")).map((b) => b.textContent);
+    expect(titles.slice(0, 6)).toEqual(["Board", "Shipping", "Timeline", "Machines", "Factory", "Settings"]);
+  });
+
+  it.each([
+    ["board", "Board"],
+    ["shipping", "Shipping"],
+    ["timeline", "Timeline"],
+    ["machines", "Machines"],
+    ["factory", "Factory"],
+    ["settings", "Settings"],
+  ] as const)("says Here on %s alone when that is the screen", async (on, title) => {
+    await renderApp(<Palette screen={on} />);
+    const hinted = (await screen.findAllByRole("button")).filter((b) => b.textContent?.endsWith("(Here)")).map((b) => b.textContent);
+    expect(hinted).toEqual([`${title} (Here)`]);
+  });
+
+  it("says Here nowhere on a terminal", async () => {
+    await renderApp(<Palette screen="terminal" />);
+    expect((await screen.findAllByRole("button")).filter((b) => b.textContent?.includes("(Here)"))).toEqual([]);
+  });
+
+  it("offers to switch to the light theme while dark, and flips it, then offers the dark one", async () => {
+    setTheme("dark");
+    await renderApp(<Palette screen="board" />);
+    fireEvent.click(await screen.findByRole("button", { name: "Switch to light theme" }));
+    expect(document.documentElement.dataset.theme).toBe("light");
+    expect(localStorage.getItem("foundry.theme")).toBe("light");
+    expect(screen.queryByRole("button", { name: "Switch to light theme" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Switch to dark theme" }));
+    expect(document.documentElement.dataset.theme).toBe("dark");
   });
 });

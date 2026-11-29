@@ -191,7 +191,7 @@ use super::resume;
 use super::{
     Closing, Progress, RunContext, RunError, Stop, StuckStop, abandon, closed_issue,
     closed_issue_live, end_own_merge, end_run, go_stuck, issue_detail, moved_on_by_closing,
-    progress_from, recorded_reason, workspace_id,
+    progress_from, recorded_reason, without_session, workspace_id,
 };
 use crate::factory::github::{IssueDetail, TrackerError};
 use crate::factory::ledger::Ledger;
@@ -467,15 +467,6 @@ fn finish_begun(
         None,
     )?;
     Ok(reason.clone())
-}
-
-/// `seen` as of a run whose session cannot be asked to end: the steps that end one find none.
-fn without_session(seen: &Seen) -> Seen {
-    Seen {
-        thread_id: None,
-        launch_sent: false,
-        ..seen.clone()
-    }
 }
 
 /// Whether the machine of the workspace the run's session is in has been unreachable for as
@@ -768,7 +759,7 @@ fn persons_move(
     if detail
         .assignees
         .iter()
-        .any(|assignee| !assignee.eq_ignore_ascii_case(&ctx.project.login))
+        .any(|assignee| !ctx.project.is_own_login(assignee))
     {
         return Some((ASSIGNEE_CODE, ASSIGNEE_CHANGED));
     }
@@ -2898,6 +2889,68 @@ mod tests {
                 assert_eq!(issue_views(&rig.sim.calls(), ISSUE), 2);
             }
 
+            /// The acting login moved on (the first login lost its token) while a run stands
+            /// assigned to an earlier login of the project's list: the assignee is still the
+            /// factory, not a person's move, so the run is not sent stuck. Anyone outside the
+            /// list still is.
+            #[test]
+            fn an_assignee_that_is_another_login_of_the_project_stops_nothing() {
+                let (mut rig, run) = building_run();
+                rig.project.login = "second".into();
+                rig.project.logins = vec![LOGIN.into(), "second".into()];
+                assert_eq!(pass(&rig, &run), ReconcileStep::Unchanged);
+                assert!(!rig.finished(&run));
+                assert!(rig.project.is_own_login("SECOND"));
+                assert!(rig.project.is_own_login(LOGIN));
+                assert!(!rig.project.is_own_login("mallory"));
+                rig.sim.set_assignees(&[LOGIN, "mallory"]);
+                stopped(&rig, &run, ASSIGNEE_CHANGED);
+            }
+
+            /// A run claimed as the first login while the second acts: a release takes every login
+            /// of the project off the issue, or the earlier one stays assigned and the issue is
+            /// never claimed again.
+            #[test]
+            fn a_release_takes_every_login_of_the_project_off_the_issue() {
+                let (mut rig, run) = building_run();
+                rig.project.login = "second".into();
+                rig.project.logins = vec![LOGIN.into(), "second".into()];
+                rig.sim.set_assignees(&[LOGIN]);
+                rig.sim.set_labels(&[]);
+                stopped(&rig, &run, LABEL_REMOVED);
+                assert!(
+                    rig.sim
+                        .writes()
+                        .iter()
+                        .any(|write| write.contains(&format!("--remove-assignee {LOGIN}"))),
+                    "{:?}",
+                    rig.sim.writes()
+                );
+                assert!(rig.sim.assignees().is_empty(), "{:?}", rig.sim.assignees());
+            }
+
+            /// A fallback login of the project that GitHub will not take off the issue (it cannot
+            /// be assigned there, say) and is not on it is never asked to come off it: the release
+            /// takes off only the project's logins that are assignees, and finishes.
+            #[test]
+            fn a_release_asks_no_login_off_the_issue_that_is_not_on_it() {
+                let (mut rig, run) = building_run();
+                rig.project.logins = vec![LOGIN.into(), "second".into()];
+                rig.sim.set_assignees(&[LOGIN]);
+                rig.sim.refuse("--remove-assignee second");
+                rig.sim.set_labels(&[]);
+                stopped(&rig, &run, LABEL_REMOVED);
+                assert!(rig.sim.assignees().is_empty(), "{:?}", rig.sim.assignees());
+                assert!(
+                    !rig.sim
+                        .writes()
+                        .iter()
+                        .any(|write| write.contains("--remove-assignee second")),
+                    "{:?}",
+                    rig.sim.writes()
+                );
+            }
+
             /// The snapshot still shows the label the factory moved the issue from (its search can
             /// trail a write): the stop is judged on a live read, which shows `factory:building`,
             /// and nothing is stopped.
@@ -2933,8 +2986,9 @@ mod tests {
                 rig.sim.set_labels(&[]);
                 rig.snapshot = Some(snapshot_holding(&["bug"], &[LOGIN], UPDATED));
                 stopped(&rig, &run, LABEL_REMOVED);
-                // The live read that judged it, and the stuck path's own, as with no snapshot.
-                assert_eq!(issue_views(&rig.sim.calls(), ISSUE), 2);
+                // The live read that judged it, the one the stuck path makes before it writes
+                // (a snapshot is in the context), and the stuck path's own labels read.
+                assert_eq!(issue_views(&rig.sim.calls(), ISSUE), 3);
             }
 
             /// An assignee the snapshot and the live read agree on stops the run as before.

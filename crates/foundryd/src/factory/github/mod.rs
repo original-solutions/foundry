@@ -90,13 +90,13 @@ pub enum TrackerError {
     /// `gh` was still running at its time limit and was killed with everything it started.
     #[error("`{command}` timed out after {seconds} s")]
     Timeout { command: String, seconds: u64 },
-    /// GitHub or `gh` refused the login's credentials.
+    /// GitHub or `gh` refused the project's credential (a login's or the App's).
     #[error("`{command}` was refused GitHub's authentication: {}", stderr.trim())]
     Auth { command: String, stderr: String },
-    /// GitHub is rate limiting the login: the primary limit, the secondary limit or an HTTP 429.
+    /// GitHub is rate limiting the project's credential (a login or `app:<owner>`): the primary limit, the secondary limit or an HTTP 429.
     #[error("`{command}` hit GitHub's rate limit: {}", stderr.trim())]
     RateLimited { command: String, stderr: String },
-    /// The login's budget for the command is spent: the call was refused before `gh` ran.
+    /// The credential's budget (a login's or `app:<owner>`'s) for the command is spent: the call was refused before `gh` ran.
     #[error("GitHub's {budget} limit for {login} is spent until {until}")]
     Paused {
         login: String,
@@ -181,39 +181,44 @@ pub trait Tracker: Send + Sync {
         read::issue_labels(self, repo, numbers)
     }
 
-    /// Whether an instructor applied the `factory:ready` label in force and every edit since
-    /// was an instructor's.
+    /// Whether an instructor or the project's GitHub App bot `bot` applied the `factory:ready`
+    /// label in force and every edit since was an instructor's or the bot's.
     fn approval(
         &self,
         repo: &str,
         issue: u64,
         instructors: &[String],
+        bot: Option<&str>,
     ) -> Result<Approval, TrackerError> {
-        read::approval(self, repo, issue, instructors)
+        read::approval(self, repo, issue, instructors, bot)
     }
 
     /// The approval a takeover's claim was made on: who applied the `factory:ready` label the
-    /// claim of `project_login` took off (or the label still on), if an instructor did and every
-    /// edit since was an instructor's. One read of the history.
+    /// claim of `project_login` or of the project's GitHub App bot `bot` took off (or the label
+    /// still on), if an instructor or the bot did and every edit since was an instructor's or
+    /// the bot's. One read of the history.
     fn claimed_approval(
         &self,
         repo: &str,
         issue: u64,
         project_login: &str,
         instructors: &[String],
+        bot: Option<&str>,
     ) -> Result<Approval, TrackerError> {
-        read::claimed_approval(self, repo, issue, project_login, instructors)
+        read::claimed_approval(self, repo, issue, project_login, instructors, bot)
     }
 
-    /// Whether the issue text is as an instructor left it at `since`.
+    /// Whether the issue text is as an instructor left it at `since`, edited since by
+    /// instructors and the project's GitHub App bot `bot` alone.
     fn text_check(
         &self,
         repo: &str,
         issue: u64,
         since: &str,
         instructors: &[String],
+        bot: Option<&str>,
     ) -> Result<TextCheck, TrackerError> {
-        read::text_check(self, repo, issue, since, instructors)
+        read::text_check(self, repo, issue, since, instructors, bot)
     }
 
     /// Whether anyone, an instructor included, edited the body or renamed the title at or
@@ -424,16 +429,17 @@ pub trait Commenting: Tracker {
         write::comment_on_pr(self, repo, pr, body)
     }
 
-    /// Writes the issue's one status comment, hidden, ending with [`STATUS_MARKER`]: edits
-    /// `login`'s own in place, or posts it.
+    /// Writes the issue's one status comment, hidden, ending with [`STATUS_MARKER`]: edits the
+    /// factory's own, by `login` or by the project's GitHub App bot `bot`, in place, or posts it.
     fn upsert_status_comment(
         &self,
         repo: &str,
         issue: u64,
         login: &str,
+        bot: Option<&str>,
         body: &str,
     ) -> Result<(), TrackerError> {
-        write::upsert_status_comment(self, repo, issue, login, body)
+        write::upsert_status_comment(self, repo, issue, login, bot, body)
     }
 
     /// Posts Foundry's claim comment for `run` at `target`: [`claim_comment`].

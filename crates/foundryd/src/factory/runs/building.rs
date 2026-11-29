@@ -394,8 +394,7 @@ fn release_old_claim(
         Some(read) => read.live(ctx)?,
         None => ctx.tracker.issue(ctx.repo(), issue)?,
     };
-    let ours =
-        detail.assignees.len() == 1 && detail.assignees[0].eq_ignore_ascii_case(&ctx.project.login);
+    let ours = detail.assignees.len() == 1 && ctx.project.is_own_login(&detail.assignees[0]);
     if detail.state == Some(State::Building) && ours && !detail.closed {
         ctx.set_state(issue, State::NeedsInfo)?;
         ctx.unassign(issue)?;
@@ -2751,6 +2750,20 @@ mod tests {
                 assert_eq!(issue_reads(&rig.sim.calls()), 1, "{labels:?} {assignees:?}");
                 assert_eq!(last_event(&rig, &run).data["outcome"], "needs-info");
             }
+        }
+
+        /// The issue is assigned to the project's first login while the second acts: still the
+        /// factory's, so the old claim is released, every login of the project taken off.
+        #[test]
+        fn an_old_claim_assigned_to_another_login_of_the_project_is_released() {
+            let (mut rig, run) = waiting_in_needs_info();
+            rig.project.login = "second".into();
+            rig.project.logins = vec![LOGIN.into(), "second".into()];
+            rig.sim.set_labels(&["factory:building"]);
+            rig.sim.set_assignees(&[LOGIN]);
+            assert_eq!(pass(&rig, &run), BuildStep::NeedsInfo);
+            assert_eq!(rig.sim.labels(), ["factory:needs-info"]);
+            assert!(rig.sim.assignees().is_empty(), "{:?}", rig.sim.assignees());
         }
 
         #[test]

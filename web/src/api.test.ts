@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ApiError, createWorkspace, installUpdate, listMachines, sendFile, sessionBriefs, sessionTrail, thisMachine, workspaceChanges, workspaceShipping } from "./api";
+import { ApiError, closeTerminal, createWorkspace, installUpdate, listMachines, sendFile, sessionBriefs, sessionTrail, thisMachine, workspaceChanges, workspaceShipping } from "./api";
 import { json } from "./test-utils";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -148,5 +148,29 @@ describe("installUpdate", () => {
   it("gives back a 202's empty body as {}", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: 202 })));
     expect(await installUpdate("machine-2", "v0.9.1")).toEqual({ status: 202, json: {} });
+  });
+});
+
+describe("closeTerminal", () => {
+  it("counts a terminal its owner no longer has (404) as cleared", async () => {
+    answer(json(404, { error: "terminal t1 is not a live terminal of this machine" }));
+    await expect(closeTerminal("t1")).resolves.toBeUndefined();
+    answer(new Response(null, { status: 204 }));
+    await expect(closeTerminal("t1")).resolves.toBeUndefined();
+  });
+
+  it("refuses with the daemon's text and status for any other answer", async () => {
+    for (const status of [400, 500, 503, 504]) {
+      answer(json(status, { error: "the holder is gone" }));
+      const error = await closeTerminal("t1").catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(ApiError);
+      expect((error as ApiError).message).toBe("the holder is gone");
+      expect((error as ApiError).status).toBe(status);
+    }
+  });
+
+  it("refuses when the close never reaches the daemon", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => Promise.reject(new TypeError("Failed to fetch"))));
+    await expect(closeTerminal("t1")).rejects.toThrow("Failed to fetch");
   });
 });

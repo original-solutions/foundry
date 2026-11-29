@@ -2613,7 +2613,7 @@ fn set_project_factory(n: u128, login: &str) -> Edit {
         project: project(n, "").id,
         factory: ProjectFactory {
             on: true,
-            login: login.into(),
+            logins: vec![login.into()],
             paused: false,
             ..Default::default()
         },
@@ -2628,7 +2628,7 @@ fn login_of(settings: &SharedSettings, n: u128) -> Option<String> {
     settings
         .project_factory
         .get(&project(n, "").id)
-        .map(|f| f.login.clone())
+        .map(|f| f.first_login().to_owned())
 }
 
 /// `settings` as a machine on the protocol before factory settings sends them.
@@ -2910,6 +2910,7 @@ fn vims_status(project: ProjectId, holder: MachineId) -> FactoryStatus {
             run: RunId::new("Trilogy-Care/tc-supplier-portal-v2", 1679, 1).unwrap(),
             name: "portal-1679-g1".into(),
         }],
+        credential: None,
     }
 }
 

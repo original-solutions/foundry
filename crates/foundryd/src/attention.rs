@@ -860,8 +860,8 @@ fn value_text(fleet: &Fleet, value: Option<&SettingValue>) -> String {
         ),
         Some(SettingValue::ProjectFactory(factory)) => {
             let mut text = if factory.on { "on" } else { "off" }.to_owned();
-            if !factory.login.is_empty() {
-                text.push_str(&format!(" as {}", factory.login));
+            if !factory.logins.is_empty() {
+                text.push_str(&format!(" as {}", factory.logins.join(", ")));
             }
             if factory.paused {
                 text.push_str(", claims paused");
@@ -1187,7 +1187,8 @@ async fn retry(
 }
 
 impl Attention {
-    /// Moves `run`'s issue from stuck to ready as its project's login, on this machine, which
+    /// Moves `run`'s issue from stuck to ready as the first of its project's logins this machine
+    /// holds a token for, on this machine, which
     /// acts as coordinator, only while its text is as an instructor approved it at
     /// `approved_at`: a retry never approves new text.
     async fn retry_here(&self, run: &RunId, approved_at: &str) -> Response {
@@ -1195,14 +1196,14 @@ impl Attention {
             Ok(settings) => settings,
             Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
         };
-        let login = factory_on(&settings)
+        let logins = factory_on(&settings)
             .find(|project| {
                 crate::factory::github_repo(&project.repo)
                     .is_some_and(|repo| repo.eq_ignore_ascii_case(run.repo()))
             })
             .and_then(|project| settings.project_factory.get(&project.id))
-            .map(|factory| factory.login.clone());
-        let Some(login) = login else {
+            .map(|factory| factory.logins.clone());
+        let Some(logins) = logins else {
             return error(
                 StatusCode::CONFLICT,
                 format!(
@@ -1211,16 +1212,20 @@ impl Attention {
                 ),
             );
         };
+        // The retry acts as the first login this machine can: the factory's acting login. With
+        // none, the 503 names the first.
+        let login = logins.first().cloned().unwrap_or_default();
         let Some(retrier) = self.retrier.clone() else {
             return no_token(self.me, &login);
         };
         let (repo, issue, approved_at) =
             (run.repo().to_owned(), run.issue(), approved_at.to_owned());
         let retried = tokio::task::spawn_blocking({
-            let (retrier, login) = (retrier.clone(), login.clone());
+            let retrier = retrier.clone();
             move || {
-                retrier
-                    .tracker(&login)
+                logins
+                    .iter()
+                    .find_map(|login| retrier.tracker(login))
                     .map(|tracker| tracker.retry_stuck(&repo, issue, &approved_at))
             }
         })
@@ -1935,13 +1940,13 @@ mod tests {
             Overwritten {
                 kept: Some(SettingValue::ProjectFactory(ProjectFactory {
                     on: true,
-                    login: "rawphp".into(),
+                    logins: vec!["rawphp".into(), "octocat".into()],
                     paused: false,
                     ..Default::default()
                 })),
                 lost: Some(SettingValue::ProjectFactory(ProjectFactory {
                     on: false,
-                    login: String::new(),
+                    logins: vec![],
                     paused: true,
                     ..Default::default()
                 })),
@@ -1975,7 +1980,7 @@ mod tests {
             .unwrap();
         assert!(
             one.what.contains(
-                "edited the factory of the project foundry: kept on as rawphp; replaced off, \
+                "edited the factory of the project foundry: kept on as rawphp, octocat; replaced off, \
                  claims paused"
             ),
             "{}",
@@ -3550,7 +3555,7 @@ mod tests {
             id,
             ProjectFactory {
                 on: true,
-                login: "octocat".into(),
+                logins: vec!["octocat".into()],
                 paused: false,
                 ..Default::default()
             },
@@ -3879,6 +3884,8 @@ mod tests {
     /// secret, `s3cret`.
     struct FakeRetrier {
         tracker: Option<Arc<TextChecked>>,
+        /// When set, the one login this machine holds a token for: any other has no tracker.
+        only: Option<&'static str>,
         asked: Mutex<Vec<String>>,
     }
 
@@ -3886,6 +3893,16 @@ mod tests {
         fn new(tracker: Option<Arc<TextChecked>>) -> Arc<Self> {
             Arc::new(Self {
                 tracker,
+                only: None,
+                asked: Mutex::default(),
+            })
+        }
+
+        /// A retrier whose tracker is for `login` alone.
+        fn holding_only(login: &'static str, tracker: Arc<TextChecked>) -> Arc<Self> {
+            Arc::new(Self {
+                tracker: Some(tracker),
+                only: Some(login),
                 asked: Mutex::default(),
             })
         }
@@ -3894,6 +3911,9 @@ mod tests {
     impl Retrier for FakeRetrier {
         fn tracker(&self, login: &str) -> Option<Arc<dyn crate::factory::github::Tracker>> {
             self.asked.lock().unwrap().push(login.to_owned());
+            if self.only.is_some_and(|only| only != login) {
+                return None;
+            }
             let tracker = self.tracker.clone()?;
             Some(tracker)
         }
@@ -4026,6 +4046,40 @@ mod tests {
                 "factory:stuck"
             ]
         );
+    }
+
+    /// A project with the logins `octocat` and `hubot`, of which this machine holds a token for
+    /// `hubot` alone: the retry is made as `hubot`, the first login it can act as. With a token
+    /// for neither, the 503 names the first login, as before.
+    #[tokio::test]
+    async fn a_retry_is_made_as_the_first_login_of_the_project_this_machine_holds_a_token_for() {
+        use crate::factory::github::Answer;
+        let tracker = approving(crate::factory::github::FakeTracker::answering([
+            labels(&["factory:stuck"]),
+            Answer::ok(""),
+        ]));
+        let retrier = FakeRetrier::holding_only("hubot", tracker.clone());
+        let two = |_: MachineId, settings: &mut SharedSettings| {
+            for factory in settings.project_factory.values_mut() {
+                factory.logins = vec!["octocat".into(), "hubot".into()];
+            }
+        };
+        let (served, id) = served_holding(
+            Some(retrier.clone()),
+            held_up(12, HeldUpKind::Stuck, "no"),
+            two,
+        )
+        .await;
+        let (status, body) = served.call("POST", &retry_path(&id)).await;
+        assert_eq!(status, 204, "{body}");
+        assert_eq!(tracker.fake.calls().len(), 2);
+
+        let neither = FakeRetrier::holding_only("someone-else", tracker);
+        let (served, id) =
+            served_holding(Some(neither), held_up(12, HeldUpKind::Stuck, "no"), two).await;
+        let (status, body) = served.call("POST", &retry_path(&id)).await;
+        assert_eq!(status, 503, "{body}");
+        assert!(body.contains("github:octocat"), "{body}");
     }
 
     #[tokio::test]
@@ -4357,7 +4411,7 @@ mod tests {
                     off.id,
                     ProjectFactory {
                         on: false,
-                        login: "alice".into(),
+                        logins: vec!["alice".into()],
                         paused: false,
                         ..ProjectFactory::default()
                     },

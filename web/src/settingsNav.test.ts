@@ -7,8 +7,8 @@ import { navEntries, type NavEntry, type NavInput } from "./settingsNav";
 
 const factory: FactorySettings = { paused: false, poll_seconds: 30, feedback_seconds: 300, max_runs: 3, max_gates: 2, model: "opus", effort: "high" };
 const projects: Project[] = ["a", "b", "c"].map((id) => ({ id, name: id, repo: `https://github.com/o/${id}` }));
-const on = (login = "bot"): ProjectFactory => ({ on: true, login, paused: false, priority: "normal" });
-const off: ProjectFactory = { on: false, login: "", paused: false, priority: "normal" };
+const on = (login = "bot"): ProjectFactory => ({ on: true, logins: [login], login, paused: false, priority: "normal" });
+const off: ProjectFactory = { on: false, logins: [], login: "", paused: false, priority: "normal" };
 
 const sample = (extra: Partial<MachineSample> = {}): MachineSample => ({ load_per_core: 0.1, free_memory: 1, free_disk: 1, sessions: 0, ...extra });
 const machine = (id: string, extra: Partial<MachineView> = {}): MachineView => ({ id, name: id, listed: true, status: "online", sample: sample(), workspaces: [], ...extra });

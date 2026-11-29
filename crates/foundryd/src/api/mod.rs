@@ -1507,6 +1507,7 @@ mod factory_events {
             finished: Vec::new(),
             foreign: Vec::new(),
             to_remove: Vec::new(),
+            credential: None,
         }
     }
 
