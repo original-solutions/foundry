@@ -4043,6 +4043,35 @@ mod tests {
             assert!(rig.finished(&run));
         }
 
+        /// A run the ledger has at `pr-open` is not read: the issue's closing is no concern of
+        /// the stuck path there, and nothing new is asked of GitHub.
+        #[test]
+        fn a_pr_open_run_with_a_snapshot_goes_stuck_without_reading_its_issue() {
+            let mut rig = Rig::new();
+            rig.snapshot = Some(snapshot_holding(&["factory:pr-open"], &[LOGIN], UPDATED));
+            let run = run_id(1);
+            building(&rig, &run);
+            own_merge(&rig, &run);
+            rig.moved(&run, State::Building, State::PrOpen);
+            rig.sim.set_closed(true);
+            let mut at = progress(&rig, &run, State::Building);
+            go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
+            let finished = rig.events(&run).pop().unwrap();
+            assert_eq!(finished.data["outcome"], "stuck");
+            assert!(rig.sim.labels().iter().any(|l| l == "factory:stuck"));
+            assert!(
+                !rig.sim
+                    .calls()
+                    .iter()
+                    .any(|args| args.first().is_some_and(|w| w == "pr")
+                        && args.get(1).is_some_and(|w| w == "view")),
+                "{:?}",
+                rig.sim.calls()
+            );
+            // The stuck path's own read of the labels, and no other.
+            assert_eq!(issue_views(&rig.sim.calls(), ISSUE), 1);
+        }
+
         #[test]
         fn without_a_snapshot_going_stuck_reads_no_issue() {
             let rig = Rig::new();
