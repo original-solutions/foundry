@@ -13,7 +13,8 @@
 //! machine qualifies. A placed request is made the way the UI makes one: the create on the
 //! picked machine, carried there when it is another, then one session with the request's model
 //! and first prompt. Machines are picked for the waiting requests one at a time, in the order
-//! they came; each create and session start then runs as a task of its own, so a machine slow
+//! they came, against one read of the samples per try, so a later request is never placed
+//! ahead of one that still waits; each create and session start then runs as a task of its own, so a machine slow
 //! to answer one request holds back no other.
 //!
 //! - `GET /api/placements`: `{"requests": [...]}`, each a [`Listed`].
@@ -415,12 +416,17 @@ impl Queue {
         tried: &BTreeSet<MachineId>,
     ) -> Result<Result<Picked, Vec<String>>, StoreError> {
         let view = self.view(api).await?;
-        Ok(self.pick(&view, tried).map(|(machine, pending)| Picked {
+        Ok(self.picked(&view, tried))
+    }
+
+    /// The roomiest machine in `view` not in `tried`, as [`choose`](Self::choose) gives it.
+    fn picked(&self, view: &View, tried: &BTreeSet<MachineId>) -> Result<Picked, Vec<String>> {
+        self.pick(view, tried).map(|(machine, pending)| Picked {
             machine,
             name: view.name(machine),
             version: view.newest(machine).map_or(0, |s| s.version),
             pending,
-        }))
+        })
     }
 
     /// Sends a create of `name` from `base` in `project` to the machine `picked`. When that
@@ -729,16 +735,20 @@ impl Queue {
         }
     }
 
-    /// Tries each waiting request once, in the order they came: picks its machine here, so the
-    /// picks keep that order, then sends its create and starts its session as a task of
+    /// Tries each waiting request once, in the order they came: picks its machine here, against
+    /// one read of the samples for every request, so the picks keep that order, then sends its create and starts its session as a task of
     /// `placing`, so a machine slow to answer one request holds back no other.
     async fn retry(
         self: &Arc<Self>,
         api: &Api,
         placing: &mut JoinSet<()>,
     ) -> Result<(), StoreError> {
+        // One read of the samples for the whole round: a sample that lands while the round runs
+        // can free a machine for a later request after an earlier one found none, and would
+        // place it ahead.
+        let view = self.view(api).await?;
         for id in self.waiting() {
-            let picked = match self.choose(api, &BTreeSet::new()).await? {
+            let picked = match self.picked(&view, &BTreeSet::new()) {
                 Ok(picked) => picked,
                 Err(reasons) => {
                     self.finish(id, Outcome::Wait(Some(reasons)));
