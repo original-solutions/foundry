@@ -3929,7 +3929,21 @@ mod tests {
             let (rig, run) = snapped_rig();
             rig.sim.set_closed(true);
             let mut at = progress(&rig, &run, State::Building);
-            go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
+            let ran = std::cell::Cell::new(false);
+            let after_stop = || {
+                ran.set(true);
+                Ok(())
+            };
+            go_stuck(
+                &rig.ctx(),
+                ISSUE,
+                &mut at,
+                "c",
+                stuck_stop(),
+                Some(&after_stop),
+            )
+            .unwrap();
+            assert!(!ran.get(), "after_stop ran");
             assert!(rig.sim.writes().is_empty(), "{:?}", rig.sim.writes());
             let finished = rig.events(&run).pop().unwrap();
             assert_eq!(finished.event, "finished");
@@ -3953,8 +3967,38 @@ mod tests {
             assert_ne!(finished.cause.as_ref().unwrap()["reason"], "issue-closed");
         }
 
+        /// The issue reads closed but the run's pull request cannot be read: nothing is stopped
+        /// or written, and the error is the pass's, so the next pass retries.
         #[test]
-        fn a_closed_issue_with_the_session_already_ended_stops_and_writes_nothing() {
+        fn a_closed_issue_whose_pull_request_cannot_be_read_changes_nothing_and_fails() {
+            let (rig, run) = snapped_rig();
+            own_merge(&rig, &run);
+            rig.sim.set_closed(true);
+            rig.sim.fail("pr view 12", 1);
+            let mut at = progress(&rig, &run, State::Building);
+            let ran = std::cell::Cell::new(false);
+            let after_stop = || {
+                ran.set(true);
+                Ok(())
+            };
+            let result = go_stuck(
+                &rig.ctx(),
+                ISSUE,
+                &mut at,
+                "c",
+                stuck_stop(),
+                Some(&after_stop),
+            );
+            assert!(result.is_err());
+            assert!(!ran.get());
+            assert!(rig.sim.writes().is_empty(), "{:?}", rig.sim.writes());
+            assert_eq!(end_sessions(&rig), 0);
+            assert!(rig.worker.host_calls().is_empty());
+            assert!(!rig.finished(&run));
+        }
+
+        #[test]
+        fn a_closed_issue_with_the_session_already_ended_stops_nothing_and_writes_nothing() {
             let (rig, run) = snapped_rig();
             rig.sim.set_closed(true);
             let mut at = progress(&rig, &run, State::Building);
@@ -3965,10 +4009,13 @@ mod tests {
                 "c",
                 stuck_stop(),
                 None,
-                Ending::Ended { keep: None },
+                Ending::Ended {
+                    keep: Some(workspace_id(WORKSPACE).unwrap()),
+                },
             )
             .unwrap();
             assert_eq!(end_sessions(&rig), 0);
+            assert!(rig.worker.host_calls().is_empty());
             assert!(rig.sim.writes().is_empty(), "{:?}", rig.sim.writes());
             assert!(rig.finished(&run));
         }
