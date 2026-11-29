@@ -2116,6 +2116,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                         minutes_used: k.seen.worked_ms / 60_000,
                         workspaces: workspaces_of(&k.seen),
                         sessions: sessions_of(&k.seen),
+                        host: None,
                         run,
                     });
                 }

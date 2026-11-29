@@ -56,13 +56,20 @@
 //! machine's own fails with [`CoordinatorError::Older`], and a forwarded one is refused, both
 //! naming the protocol. Until the first copy on a link in another protocol is taken, the old one
 //! decides ([`Coordinator::uncarried`]).
+//!
+//! Host settings ([`SettingKey::is_host`]) are held from a machine before [`HOSTS_SINCE`] the
+//! same way: its copy has none ([`SharedSettings::for_protocol`]), a copy it sends back leaves
+//! the ones held here as they are ([`keep_hosts`]), whether a side had seen the other's edit of
+//! one is read from the host edits each copy includes ([`host_seen`]), since such a machine passes
+//! `seen` and the factory `seen` on, and an edit of one is not sent to an acting machine whose
+//! last copy came on a link in an older protocol.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use foundry_proto::ids::{MachineId, ProjectId};
-use foundry_proto::messages::{ANSWERS_SINCE, FACTORY_SINCE};
+use foundry_proto::messages::{ANSWERS_SINCE, FACTORY_SINCE, HOSTS_SINCE};
 use foundry_proto::record::{Record, Workspace};
 use foundry_proto::settings::{
     Edit, EditId, Outcome, Overwritten, SettingKey, SettingValue, SharedSettings, Stamp, StampKey,
@@ -98,8 +105,9 @@ pub enum CoordinatorError {
     #[error("no link to {0}, the acting coordinator, is open, so the edit was not sent")]
     NotLinked(MachineId),
     /// The acting machine's link speaks a protocol older than the edit needs: one before
-    /// [`ANSWERS_SINCE`] answers no edit, and one before [`FACTORY_SINCE`] carries no factory
-    /// setting, which is the only edit [`ANSWERS_SINCE`] or later refuses this way.
+    /// [`ANSWERS_SINCE`] answers no edit, one before [`FACTORY_SINCE`] carries no factory
+    /// setting and one before [`HOSTS_SINCE`] no host setting, which are the only edits
+    /// [`ANSWERS_SINCE`] or later refuses this way.
     #[error("{acting}, the acting coordinator, speaks protocol {speaks}, {}", older(*speaks))]
     Older { acting: MachineId, speaks: u16 },
     #[error("the edit was refused: {reason}")]
@@ -127,10 +135,16 @@ pub enum CoordinatorError {
 fn older(speaks: u16) -> String {
     if speaks < ANSWERS_SINCE {
         "which does not answer edits, so the edit was not sent".to_owned()
+    } else if speaks < FACTORY_SINCE {
+        format!(
+            "which does not carry factory or host settings, so the edit was not sent; a \
+             factory setting can be edited once the acting coordinator speaks protocol \
+             {FACTORY_SINCE}, and a host setting once it speaks protocol {HOSTS_SINCE}"
+        )
     } else {
         format!(
-            "which does not carry factory settings, so the edit was not sent; a factory \
-             setting can be edited once the acting coordinator speaks protocol {FACTORY_SINCE}"
+            "which does not carry host settings, so the edit was not sent; a host setting can \
+             be edited once the acting coordinator speaks protocol {HOSTS_SINCE}"
         )
     }
 }
@@ -475,10 +489,16 @@ impl Coordinator {
                                         if uncarried.is_some()
                                             && self.may_refuse(id, from, Cause::Here) =>
                                     {
+                                        let setting = edit.key();
+                                        let (what, needs) = if setting.setting().is_host() {
+                                            ("host", HOSTS_SINCE)
+                                        } else {
+                                            ("factory", FACTORY_SINCE)
+                                        };
                                         return Err(self.refused(&format!(
-                                            "cannot pass a factory setting on to {acting}, the \
+                                            "cannot pass a {what} setting on to {acting}, the \
                                              acting coordinator, which speaks protocol {speaks}: \
-                                             factory settings need protocol {FACTORY_SINCE}"
+                                             {what} settings need protocol {needs}"
                                         )));
                                     }
                                     Err(Unsent::NotLinked) if sent.is_none() && from.is_none() => {
@@ -709,8 +729,9 @@ impl Coordinator {
     }
 
     /// The protocol `acting` speaks when it is older than [`FACTORY_SINCE`] and `edit` changes a
-    /// factory setting, which such a machine cannot read: the edit is not sent to it. `None`
-    /// when the edit may go, and when this machine has taken no copy from `acting` yet.
+    /// factory setting, or older than [`HOSTS_SINCE`] and `edit` changes a host setting, which
+    /// such a machine cannot read: the edit is not sent to it. `None` when the edit may go, and
+    /// when this machine has taken no copy from `acting` yet.
     ///
     /// This reads the protocol of `acting`'s last copy ([`Coordinator::speaks`]), not of the link
     /// [`crate::sync::Peers::send_edit`] will choose, which checks only [`ANSWERS_SINCE`]. So in
@@ -718,13 +739,16 @@ impl Coordinator {
     /// new link is taken, a factory edit can be refused for a link now on protocol 5, or sent on
     /// one now on protocol 4. Deciding on the chosen link needs a change to `send_edit`.
     fn uncarried(&self, acting: MachineId, edit: &Edit) -> Option<u16> {
-        if !edit.key().setting().is_factory() {
+        // A plain setting needs only a link that answers edits, which `send_edit` checks; a
+        // factory or host setting needs the protocol that first carries it.
+        let needs = edit.key().setting().since();
+        if needs <= ANSWERS_SINCE {
             return None;
         }
         lock(&self.speaks)
             .get(&acting)
             .copied()
-            .filter(|speaks| *speaks < FACTORY_SINCE)
+            .filter(|speaks| *speaks < needs)
     }
 
     async fn held(&self) -> Result<SharedSettings, StoreError> {
@@ -1056,7 +1080,8 @@ pub fn acting(priority: &[MachineId], reachable: &BTreeSet<MachineId>) -> Machin
 /// `held` with `edit` applied as the next number, given by `me`: the setting takes the stamp
 /// `{held.seq + 1, me}`, and `seen` of `me` the number. An edit of a factory setting or its item
 /// also raises the factory `seen` to the factory edits `held` holds ([`factory_seen`]) and `me`
-/// to the number, so the edit it replaces stays seen.
+/// to the number, so the edit it replaces stays seen; an edit of a host setting or its item
+/// raises the host `seen` the same way ([`host_seen`]).
 pub fn numbered(held: &SharedSettings, edit: &Edit, me: MachineId) -> SharedSettings {
     let seq = held.seq.saturating_add(1);
     let mut next = held.clone();
@@ -1067,6 +1092,10 @@ pub fn numbered(held: &SharedSettings, edit: &Edit, me: MachineId) -> SharedSett
     if key.setting().is_factory() {
         *next.factory_seen = factory_seen(held);
         next.factory_seen.insert(me, seq);
+    }
+    if key.setting().is_host() {
+        *next.host_seen = host_seen(held);
+        next.host_seen.insert(me, seq);
     }
     next.seq = seq;
     next
@@ -1103,13 +1132,17 @@ fn forget_old(numbered: &mut BTreeMap<EditId, Stamp>) {
 /// numbered edits, so it is taken as holding the ones this copy holds: without that every merge
 /// with it would differ from both copies and raise the number again. A copy that came in a
 /// protocol before [`FACTORY_SINCE`] cannot carry factory settings, so it is taken as holding
-/// the ones held here, for the same reason ([`keep_factory`]).
+/// the ones held here, for the same reason ([`keep_factory`]), and one before [`HOSTS_SINCE`]
+/// the host settings held here ([`keep_hosts`]).
 fn with_copy(held: &SharedSettings, speak: u16, mut copy: SharedSettings) -> SharedSettings {
     if speak < ANSWERS_SINCE {
         copy.numbered = held.numbered.clone();
     }
     if speak < FACTORY_SINCE {
         keep_factory(held, &mut copy);
+    }
+    if speak < HOSTS_SINCE {
+        keep_hosts(held, &mut copy);
     }
     keep_keys(held, &mut copy);
     merge(held, &copy)
@@ -1147,18 +1180,43 @@ pub fn keep_factory(held: &SharedSettings, copy: &mut SharedSettings) {
     copy.factory.clone_from(&held.factory);
     *copy.factory_seen = factory_seen(held);
     copy.project_factory.clone_from(&held.project_factory);
-    copy.stamps.retain(|key, _| !key.setting().is_factory());
+    keep_stamps_and_items(held, copy, SettingKey::is_factory);
+}
+
+/// Puts in `copy` the host settings `held` holds, with their stamps, their "setting overwritten"
+/// items and the host edits `held` includes ([`host_seen`]), in place of any `copy` has: `copy`
+/// came from a machine before [`HOSTS_SINCE`], which is sent none and cannot hold one
+/// ([`SharedSettings::for_protocol`]). As [`keep_factory`] does for the factory settings, and for
+/// the same reason: without it the copy would differ from the held one at the same `seq`, and
+/// every merge with that machine would take a new number. [`merge`] judges a host setting by the
+/// host edits each copy includes, which a copy from such a machine never raises.
+pub fn keep_hosts(held: &SharedSettings, copy: &mut SharedSettings) {
+    copy.host.clone_from(&held.host);
+    *copy.host_seen = host_seen(held);
+    copy.project_host.clone_from(&held.project_host);
+    keep_stamps_and_items(held, copy, SettingKey::is_host);
+}
+
+/// Puts in `copy` the stamps and "setting overwritten" items `held` holds of the settings
+/// `family` picks, in place of any `copy` has: the part [`keep_factory`] and [`keep_hosts`]
+/// share.
+fn keep_stamps_and_items(
+    held: &SharedSettings,
+    copy: &mut SharedSettings,
+    family: fn(&SettingKey) -> bool,
+) {
+    copy.stamps.retain(|key, _| !family(key.setting()));
     copy.stamps.extend(
         held.stamps
             .iter()
-            .filter(|(key, _)| key.setting().is_factory())
+            .filter(|(key, _)| family(key.setting()))
             .map(|(key, stamp)| (key.clone(), *stamp)),
     );
-    copy.overwritten.retain(|key, _| !key.is_factory());
+    copy.overwritten.retain(|key, _| !family(key));
     copy.overwritten.extend(
         held.overwritten
             .iter()
-            .filter(|(key, _)| key.is_factory())
+            .filter(|(key, _)| family(key))
             .map(|(key, item)| (key.clone(), item.clone())),
     );
 }
@@ -1169,12 +1227,13 @@ pub fn keep_factory(held: &SharedSettings, copy: &mut SharedSettings) {
 /// had seen the other's edit also gets a "setting overwritten" item holding both values,
 /// stamped as the edit that held, or as the dismissal of an earlier item about that setting
 /// when that is later. Whether a copy had seen the other's edit is read from the factory edits it
-/// includes ([`factory_seen`]) for a factory setting and from `seen` for every other. `seen` and
-/// the factory edits included are each the higher of each machine's.
+/// includes ([`factory_seen`]) for a factory setting, from the host edits it includes
+/// ([`host_seen`]) for a host setting, and from `seen` for every other. `seen` and the factory
+/// and host edits included are each the higher of each machine's.
 ///
 /// The result's `seq` is the higher of the two, plus one unless the result is the settings of
 /// every copy that holds that `seq`, each copy's factory `seen` read as [`factory_seen`] reads
-/// it. That is one more case than "differs from both": a result that is only the lower copy's
+/// it and its host `seen` as [`host_seen`] does. That is one more case than "differs from both": a result that is only the lower copy's
 /// settings also takes a new number. A store takes a copy only with a higher `seq` than it
 /// holds, so a store holding the top copy would refuse such a result if it kept the top `seq`,
 /// and the lower copy's edits would never reach it.
@@ -1182,9 +1241,12 @@ pub fn merge(a: &SharedSettings, b: &SharedSettings) -> SharedSettings {
     let mut out = SharedSettings::default();
     let mut conflicts = Vec::new();
     let (factory_a, factory_b) = (factory_seen(a), factory_seen(b));
+    let (host_a, host_b) = (host_seen(a), host_seen(b));
     let seen = |setting: &SettingKey| {
         if setting.is_factory() {
             (&factory_a, &factory_b)
+        } else if setting.is_host() {
+            (&host_a, &host_b)
         } else {
             (&a.seen, &b.seen)
         }
@@ -1257,15 +1319,17 @@ pub fn merge(a: &SharedSettings, b: &SharedSettings) -> SharedSettings {
     forget_old(&mut out.numbered);
     out.seen = higher_of_each(&a.seen, &b.seen);
     *out.factory_seen = higher_of_each(&factory_a, &factory_b);
+    *out.host_seen = higher_of_each(&host_a, &host_b);
     let top = a.seq.max(b.seq);
-    // Each copy with its factory `seen` as read above, so one written without the field, whose
-    // factory edits are implied by what it holds, takes no new number for that alone.
-    let is_top = [(a, &factory_a), (b, &factory_b)]
+    // Each copy with its factory and host `seen` as read above, so one written without the
+    // field, whose edits are implied by what it holds, takes no new number for that alone.
+    let is_top = [(a, &factory_a, &host_a), (b, &factory_b, &host_b)]
         .into_iter()
-        .filter(|(copy, _)| copy.seq == top)
-        .all(|(copy, factory)| {
+        .filter(|(copy, _, _)| copy.seq == top)
+        .all(|(copy, factory, host)| {
             let counted = SharedSettings {
                 factory_seen: Box::new(factory.clone()),
+                host_seen: Box::new(host.clone()),
                 ..copy.clone()
             };
             same_settings(&counted, &out)
@@ -1330,6 +1394,23 @@ fn factory_seen(settings: &SharedSettings) -> BTreeMap<MachineId, u64> {
     seen
 }
 
+/// The host edits `settings` includes, by the machine that numbered them: its host `seen`,
+/// raised to each stamp it holds of a host setting or its item, as a copy includes every edit
+/// whose stamp it holds. No build wrote a host stamp before it wrote the host `seen`, so, unlike
+/// [`factory_seen`], `seen` is never read in its place.
+fn host_seen(settings: &SharedSettings) -> BTreeMap<MachineId, u64> {
+    let mut seen = (*settings.host_seen).clone();
+    for (_, stamp) in settings
+        .stamps
+        .iter()
+        .filter(|(key, _)| key.setting().is_host())
+    {
+        let held = seen.entry(stamp.by).or_default();
+        *held = (*held).max(stamp.seq);
+    }
+    seen
+}
+
 /// Whether a copy that has seen `seen` includes the edit stamped `stamp`.
 fn covers(seen: &BTreeMap<MachineId, u64>, stamp: Stamp) -> bool {
     stamp == Stamp::NONE || seen.get(&stamp.by).is_some_and(|seq| *seq >= stamp.seq)
@@ -1380,6 +1461,9 @@ fn keys(settings: &SharedSettings) -> BTreeSet<StampKey> {
         factory,
         project_factory,
         factory_seen: _,
+        host,
+        project_host,
+        host_seen: _,
     } = settings;
     let mut keys: BTreeSet<StampKey> = stamps.keys().cloned().collect();
     let mut plain: Vec<SettingKey> = Vec::new();
@@ -1397,6 +1481,8 @@ fn keys(settings: &SharedSettings) -> BTreeSet<StampKey> {
             .keys()
             .map(|id| SettingKey::ProjectFactory(*id)),
     );
+    plain.extend(host.keys().map(|kind| SettingKey::Host(*kind)));
+    plain.extend(project_host.keys().map(|id| SettingKey::ProjectHost(*id)));
     keys.extend(plain.into_iter().map(StampKey::Setting));
     keys.extend(overwritten.keys().cloned().map(StampKey::Overwritten));
     keys
@@ -1437,6 +1523,12 @@ fn get(settings: &SharedSettings, key: &StampKey) -> Option<Value> {
             .get(id)
             .cloned()
             .map(SettingValue::ProjectFactory),
+        SettingKey::Host(kind) => settings.host.get(kind).cloned().map(SettingValue::Host),
+        SettingKey::ProjectHost(id) => settings
+            .project_host
+            .get(id)
+            .cloned()
+            .map(SettingValue::ProjectHost),
     };
     value.map(Value::Setting)
 }
@@ -1490,6 +1582,22 @@ fn put(settings: &mut SharedSettings, key: &StampKey, value: Option<Value>, stam
             }
             _ => {
                 settings.project_factory.remove(id);
+            }
+        },
+        StampKey::Setting(SettingKey::Host(kind)) => match value {
+            Some(Value::Setting(SettingValue::Host(host))) if host.kind() == *kind => {
+                settings.host.insert(*kind, host);
+            }
+            _ => {
+                settings.host.remove(kind);
+            }
+        },
+        StampKey::Setting(SettingKey::ProjectHost(id)) => match value {
+            Some(Value::Setting(SettingValue::ProjectHost(host))) => {
+                settings.project_host.insert(*id, host);
+            }
+            _ => {
+                settings.project_host.remove(id);
             }
         },
         StampKey::Overwritten(inner) => match value {
@@ -2151,6 +2259,323 @@ mod tests {
         assert_eq!(out.factory, Some(factory_settings(8)));
         assert_eq!(*out.factory_seen, [(id(A), 3), (id(B), 4)].into());
         assert_eq!(out.seq, older.seq);
+    }
+
+    // --- host settings ---
+
+    /// The protocol before host settings.
+    const BEFORE_HOSTS: u16 = HOSTS_SINCE - 1;
+
+    fn vims(vcpu_limit: u32) -> foundry_proto::factory::HostSettings {
+        foundry_proto::factory::HostSettings::Vims(foundry_proto::factory::VimsSettings {
+            vcpu_limit,
+            ..foundry_proto::factory::VimsSettings::default()
+        })
+    }
+
+    fn set_host(vcpu_limit: u32) -> Edit {
+        Edit::SetHost {
+            settings: vims(vcpu_limit),
+        }
+    }
+
+    fn project_host(template: &str) -> foundry_proto::factory::ProjectHost {
+        foundry_proto::factory::ProjectHost {
+            on: true,
+            paused: false,
+            login: "tomkaczocha".into(),
+            options: foundry_proto::factory::HostOptions::Vims(
+                foundry_proto::factory::VimsOptions {
+                    template: template.into(),
+                    gate_template: String::new(),
+                },
+            ),
+        }
+    }
+
+    fn set_project_host(n: u128, template: &str) -> Edit {
+        Edit::SetProjectHost {
+            project: ProjectId(uuid::Uuid::from_u128(n)),
+            host: project_host(template),
+        }
+    }
+
+    fn host_value(vcpu_limit: u32) -> SettingValue {
+        SettingValue::Host(vims(vcpu_limit))
+    }
+
+    const VIMS: SettingKey = SettingKey::Host(foundry_proto::factory::HostKind::Vims);
+
+    /// `held` after it takes `copy` from a machine on protocol 7.
+    fn took_from_protocol_7(held: &SharedSettings, copy: &SharedSettings) -> SharedSettings {
+        with_copy(held, BEFORE_HOSTS, copy.clone())
+    }
+
+    #[test]
+    fn a_host_edit_is_numbered_and_held_like_any_setting_and_raises_only_the_host_seen() {
+        let held = numbered(&base(), &set_host(12), id(A));
+        let held = numbered(&held, &set_project_host(7, "portal"), id(B));
+        let project = ProjectId(uuid::Uuid::from_u128(7));
+        assert_eq!(
+            held.host.get(&foundry_proto::factory::HostKind::Vims),
+            Some(&vims(12))
+        );
+        assert_eq!(
+            held.project_host.get(&project),
+            Some(&project_host("portal"))
+        );
+        assert_eq!(
+            held.stamps[&StampKey::Setting(VIMS)],
+            Stamp { seq: 2, by: id(A) }
+        );
+        assert_eq!(
+            held.stamps[&StampKey::Setting(SettingKey::ProjectHost(project))],
+            Stamp { seq: 3, by: id(B) }
+        );
+        assert_eq!(*held.host_seen, [(id(A), 2), (id(B), 3)].into());
+        assert!(held.factory_seen.is_empty(), "{:?}", held.factory_seen);
+        assert_eq!(held.seen, [(id(A), 2), (id(B), 3)].into());
+
+        // A factory edit and a plain one leave the host `seen` as it is.
+        let held = numbered(&held, &set_factory(5), id(A));
+        let held = numbered(&held, &set_project(8, "q"), id(B));
+        assert_eq!(*held.host_seen, [(id(A), 2), (id(B), 3)].into());
+        assert_eq!(*held.factory_seen, [(id(A), 4)].into());
+        // Each is a setting of its own: the others are as they were.
+        assert_eq!(held.machines, base().machines);
+        assert_eq!(held.priority, base().priority);
+    }
+
+    #[test]
+    fn a_host_setting_survives_a_merge_and_a_split_over_it_is_overwritten() {
+        let set = numbered(&base(), &set_host(12), id(A));
+        let set = numbered(&set, &set_project_host(7, "portal"), id(A));
+        let kept = merged(&set, &base());
+        assert_eq!(kept.host, set.host);
+        assert_eq!(kept.project_host, set.project_host);
+        assert_eq!(kept.stamps, set.stamps);
+        assert!(kept.overwritten.is_empty(), "{:?}", kept.overwritten);
+
+        let a = numbered(&base(), &set_host(4), id(A));
+        let b = numbered(&base(), &set_host(6), id(B));
+        let split = merged(&a, &b);
+        assert_eq!(
+            split.overwritten,
+            [(
+                VIMS,
+                Overwritten {
+                    kept: Some(host_value(4)),
+                    lost: Some(host_value(6)),
+                    lost_stamp: Stamp { seq: 2, by: id(B) },
+                }
+            )]
+            .into()
+        );
+        assert_eq!(*split.host_seen, [(id(A), 2), (id(B), 2)].into());
+    }
+
+    #[test]
+    fn a_copy_from_before_host_settings_takes_them_back_whole_and_merges_to_the_held_copy() {
+        let project = ProjectId(uuid::Uuid::from_u128(7));
+        let a = numbered(&base(), &set_host(4), id(A));
+        let b = numbered(&base(), &set_host(6), id(B));
+        let held = merged(&a, &b);
+        let held = numbered(&held, &set_project_host(7, "portal"), id(A));
+        let held = numbered(
+            &held,
+            &Edit::Dismiss {
+                setting: SettingKey::ProjectHost(project),
+            },
+            id(A),
+        );
+        let held = numbered(&held, &set_factory(5), id(A));
+        assert!(held.overwritten.contains_key(&VIMS));
+
+        // The copy a protocol 7 machine sends back holds none of it, but keeps the factory.
+        let mut copy = held.for_protocol(BEFORE_HOSTS);
+        assert_ne!(copy, held);
+        assert_eq!(copy.factory, held.factory);
+        keep_hosts(&held, &mut copy);
+        assert_eq!(copy, held);
+        assert_eq!(took_from_protocol_7(&held, &held.for_protocol(7)), held);
+
+        // A copy with edits of its own, a factory one included, brings them and keeps the host
+        // part.
+        let theirs = numbered(&held, &set_project(9, "nine"), id(B));
+        let theirs = numbered(&theirs, &set_factory(7), id(B)).for_protocol(BEFORE_HOSTS);
+        let out = took_from_protocol_7(&held, &theirs);
+        assert_eq!(project_named(&out, 9).as_deref(), Some("nine"));
+        assert_eq!(out.factory, Some(factory_settings(7)));
+        assert_eq!(out.host, held.host);
+        assert_eq!(out.project_host, held.project_host);
+        assert_eq!(out.overwritten, held.overwritten);
+        assert_eq!(out.host_seen, held.host_seen);
+        for (key, stamp) in held.stamps.iter().filter(|(k, _)| k.setting().is_host()) {
+            assert_eq!(out.stamps.get(key), Some(stamp), "{key}");
+        }
+        // And a copy from before factory settings leaves both as they are.
+        let mut oldest = numbered(&held, &set_project(10, "ten"), id(B)).for_protocol(4);
+        oldest.seq += 1;
+        let out = with_copy(&held, FACTORY_SINCE - 1, oldest);
+        assert_eq!(project_named(&out, 10).as_deref(), Some("ten"));
+        assert_eq!(out.host, held.host);
+        assert_eq!(out.factory, held.factory);
+        assert_eq!(out.host_seen, held.host_seen);
+    }
+
+    #[tokio::test]
+    async fn taking_a_copy_raises_the_host_seen_only_from_a_peer_on_protocol_8() {
+        let (_dir, coordinator) = alone();
+        let held = numbered(&base(), &set_host(5), id(A));
+        lock(&coordinator.store)
+            .apply_settings(held.clone())
+            .unwrap();
+        let mut theirs = numbered(&held, &set_project(9, "nine"), id(B));
+        theirs.host_seen.insert(id(9), 40);
+
+        coordinator
+            .take_settings(id(B), BEFORE_HOSTS, theirs.clone())
+            .await
+            .unwrap();
+        let after = lock(&coordinator.store).settings().unwrap();
+        assert_eq!(project_named(&after, 9).as_deref(), Some("nine"));
+        assert_eq!(after.host_seen, held.host_seen, "from protocol 7");
+
+        coordinator
+            .take_settings(id(B), HOSTS_SINCE, theirs)
+            .await
+            .unwrap();
+        let after = lock(&coordinator.store).settings().unwrap();
+        assert_eq!(*after.host_seen, [(id(A), 2), (id(9), 40)].into());
+    }
+
+    #[test]
+    fn a_host_key_is_judged_by_the_host_seen_and_not_by_the_factory_seen_or_seen() {
+        // Each side holds its own edit of Vims's settings, and a `seen` and a factory `seen`
+        // that cover the other side's edits, as a protocol 7 machine passes them on. Only the
+        // host `seen` says neither side holds the other's host edit.
+        let side = |by: u128, vcpu: u32| {
+            let mut side = numbered(&base(), &set_host(vcpu), id(by));
+            side.seen = [(id(A), 2), (id(B), 2)].into();
+            *side.factory_seen = [(id(A), 2), (id(B), 2)].into();
+            side
+        };
+        let (a, b) = (side(A, 4), side(B, 6));
+        let out = merged(&a, &b);
+        assert_eq!(
+            out.overwritten,
+            [(
+                VIMS,
+                Overwritten {
+                    kept: Some(host_value(4)),
+                    lost: Some(host_value(6)),
+                    lost_stamp: Stamp { seq: 2, by: id(B) },
+                }
+            )]
+            .into()
+        );
+        let mut covered = b.clone();
+        covered.host_seen.insert(id(A), 2);
+        assert!(merged(&a, &covered).overwritten.is_empty());
+    }
+
+    #[test]
+    fn a_split_host_edit_relayed_by_a_protocol_7_machine_raises_an_item_on_meeting() {
+        let a = numbered(&base(), &set_host(4), id(A));
+        let c = numbered(&base(), &set_host(6), id(9));
+        let b = merge(&a.for_protocol(7), &c.for_protocol(7)).for_protocol(7);
+        let a = took_from_protocol_7(&a, &b);
+        let c = took_from_protocol_7(&c, &b);
+        assert_eq!(a.seen, c.seen);
+        assert_eq!(a.host.values().next(), Some(&vims(4)));
+        assert_eq!(c.host.values().next(), Some(&vims(6)));
+
+        let out = merged(&a, &c);
+
+        assert_eq!(out.host.values().next(), Some(&vims(4)));
+        assert_eq!(
+            out.overwritten,
+            [(
+                VIMS,
+                Overwritten {
+                    kept: Some(host_value(4)),
+                    lost: Some(host_value(6)),
+                    lost_stamp: Stamp { seq: 2, by: id(9) },
+                }
+            )]
+            .into()
+        );
+    }
+
+    #[test]
+    fn copies_passed_between_a_protocol_7_and_a_protocol_8_machine_keep_their_number() {
+        let held = numbered(&base(), &set_host(5), id(A));
+        let held = numbered(&held, &set_factory(3), id(A));
+        let held = numbered(&held, &set_project(7, "p"), id(A));
+        let mut older = held.for_protocol(7);
+        let mut newer = held.clone();
+        for exchange in 0..20 {
+            older = merge(&older, &newer.for_protocol(7)).for_protocol(7);
+            newer = took_from_protocol_7(&newer, &older);
+            assert_eq!(newer, held, "exchange {exchange}");
+            assert_eq!(older.seq, held.seq, "exchange {exchange}");
+        }
+    }
+
+    #[test]
+    fn a_copy_whose_host_seen_falls_short_of_its_host_stamps_keeps_its_number_on_a_merge() {
+        // Its host edits are implied by the host stamps it holds, as `host_seen` reads them, so
+        // a merge that brings nothing new does not take a new number for the field alone.
+        let mut held = numbered(&base(), &set_host(5), id(A));
+        held.host_seen.clear();
+        let out = merge(&held, &base());
+        assert_eq!(out.seq, held.seq, "{out:?}");
+        assert_eq!(*out.host_seen, [(id(A), 2)].into());
+        // A merge that does bring something new still takes one.
+        let theirs = numbered(&base(), &set_project(9, "nine"), id(B));
+        assert_eq!(merge(&held, &theirs).seq, held.seq + 1);
+    }
+
+    #[test]
+    fn a_host_edit_is_not_sent_to_an_acting_machine_on_a_protocol_before_8() {
+        let (_dir, coordinator) = alone();
+        let dismiss = Edit::Dismiss { setting: VIMS };
+        for (speaks, host, factory) in [
+            (4, Some(4), Some(4)),
+            (5, Some(5), None),
+            (7, Some(7), None),
+            (8, None, None),
+        ] {
+            lock(&coordinator.speaks).insert(id(B), speaks);
+            for edit in [set_host(4), set_project_host(7, "portal"), dismiss.clone()] {
+                assert_eq!(
+                    coordinator.uncarried(id(B), &edit),
+                    host,
+                    "{speaks}: {edit:?}"
+                );
+            }
+            assert_eq!(
+                coordinator.uncarried(id(B), &set_factory(4)),
+                factory,
+                "{speaks}"
+            );
+            assert_eq!(coordinator.uncarried(id(B), &set_project(7, "p")), None);
+        }
+    }
+
+    #[test]
+    fn an_acting_machine_too_old_for_a_setting_says_which_protocol_each_kind_needs() {
+        let acting = id(B);
+        let text = CoordinatorError::Older { acting, speaks: 7 }.to_string();
+        assert!(text.contains("protocol 7"), "{text}");
+        assert!(text.contains("host setting"), "{text}");
+        assert!(text.contains(&format!("protocol {HOSTS_SINCE}")), "{text}");
+        let text = CoordinatorError::Older { acting, speaks: 4 }.to_string();
+        assert!(text.contains("factory"), "{text}");
+        assert!(
+            text.contains(&format!("protocol {FACTORY_SINCE}")),
+            "{text}"
+        );
     }
 
     // --- what a waiting edit does next ---

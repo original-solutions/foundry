@@ -15,7 +15,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use foundry_proto::factory::{
-    FactoryBody, FactoryRecord, FactoryStatus, MachineHeld, RunEvent, RunId, SessionTurn,
+    FactoryBody, FactoryRecord, FactoryStatus, HostRun, MachineHeld, RunEvent, RunId, SessionTurn,
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId};
 use rusqlite::types::Type;
@@ -683,10 +683,12 @@ fn apply_factory_in_tx(
     let version = to_sql("version", record.version)?;
     // A generation is read back from the stored JSON as a whole number SQLite holds (by
     // `highest_generation` and the order of `run_events`), so one it cannot hold is refused
-    // here, as a version is.
+    // here, as a version is. A host run's generation, which a new lease holder orders a run's
+    // host runs by, is held to the same bound.
     match &record.body {
         FactoryBody::RunEvent(RunEvent { generation, .. })
-        | FactoryBody::Status(FactoryStatus { generation, .. }) => {
+        | FactoryBody::Status(FactoryStatus { generation, .. })
+        | FactoryBody::HostRun(HostRun { generation, .. }) => {
             to_sql("generation", *generation)?;
         }
         FactoryBody::Held(_) | FactoryBody::Turn(_) => {}
