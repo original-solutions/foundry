@@ -94,7 +94,7 @@ A project is a repo and a name, shared by every machine in the fleet. A machine 
 
 With no projects at all, the first-run screen asks for a repo first (see [With no project yet](#with-no-project-yet)), and the New task dialog says "No projects yet" and offers **Add a project**.
 
-Each project row also has the factory controls: a switch, the GitHub login it acts as, and a pause. They are covered in [Turn a project's factory on](factory.md#turn-a-projects-factory-on).
+Each project row also has the factory controls: a switch, the GitHub logins it acts as, and a pause. They are covered in [Turn a project's factory on](factory.md#turn-a-projects-factory-on).
 
 ## Where next
 

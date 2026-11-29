@@ -759,7 +759,7 @@ fn persons_move(
     if detail
         .assignees
         .iter()
-        .any(|assignee| !assignee.eq_ignore_ascii_case(&ctx.project.login))
+        .any(|assignee| !ctx.project.is_own_login(assignee))
     {
         return Some((ASSIGNEE_CODE, ASSIGNEE_CHANGED));
     }
@@ -2887,6 +2887,68 @@ mod tests {
                 stopped(&rig, &run, ASSIGNEE_CHANGED);
                 assert!(!rig.sim.comments().iter().any(|c| c.contains("mallory")));
                 assert_eq!(issue_views(&rig.sim.calls(), ISSUE), 2);
+            }
+
+            /// The acting login moved on (the first login lost its token) while a run stands
+            /// assigned to an earlier login of the project's list: the assignee is still the
+            /// factory, not a person's move, so the run is not sent stuck. Anyone outside the
+            /// list still is.
+            #[test]
+            fn an_assignee_that_is_another_login_of_the_project_stops_nothing() {
+                let (mut rig, run) = building_run();
+                rig.project.login = "second".into();
+                rig.project.logins = vec![LOGIN.into(), "second".into()];
+                assert_eq!(pass(&rig, &run), ReconcileStep::Unchanged);
+                assert!(!rig.finished(&run));
+                assert!(rig.project.is_own_login("SECOND"));
+                assert!(rig.project.is_own_login(LOGIN));
+                assert!(!rig.project.is_own_login("mallory"));
+                rig.sim.set_assignees(&[LOGIN, "mallory"]);
+                stopped(&rig, &run, ASSIGNEE_CHANGED);
+            }
+
+            /// A run claimed as the first login while the second acts: a release takes every login
+            /// of the project off the issue, or the earlier one stays assigned and the issue is
+            /// never claimed again.
+            #[test]
+            fn a_release_takes_every_login_of_the_project_off_the_issue() {
+                let (mut rig, run) = building_run();
+                rig.project.login = "second".into();
+                rig.project.logins = vec![LOGIN.into(), "second".into()];
+                rig.sim.set_assignees(&[LOGIN]);
+                rig.sim.set_labels(&[]);
+                stopped(&rig, &run, LABEL_REMOVED);
+                assert!(
+                    rig.sim
+                        .writes()
+                        .iter()
+                        .any(|write| write.contains(&format!("--remove-assignee {LOGIN}"))),
+                    "{:?}",
+                    rig.sim.writes()
+                );
+                assert!(rig.sim.assignees().is_empty(), "{:?}", rig.sim.assignees());
+            }
+
+            /// A fallback login of the project that GitHub will not take off the issue (it cannot
+            /// be assigned there, say) and is not on it is never asked to come off it: the release
+            /// takes off only the project's logins that are assignees, and finishes.
+            #[test]
+            fn a_release_asks_no_login_off_the_issue_that_is_not_on_it() {
+                let (mut rig, run) = building_run();
+                rig.project.logins = vec![LOGIN.into(), "second".into()];
+                rig.sim.set_assignees(&[LOGIN]);
+                rig.sim.refuse("--remove-assignee second");
+                rig.sim.set_labels(&[]);
+                stopped(&rig, &run, LABEL_REMOVED);
+                assert!(rig.sim.assignees().is_empty(), "{:?}", rig.sim.assignees());
+                assert!(
+                    !rig.sim
+                        .writes()
+                        .iter()
+                        .any(|write| write.contains("--remove-assignee second")),
+                    "{:?}",
+                    rig.sim.writes()
+                );
             }
 
             /// The snapshot still shows the label the factory moved the issue from (its search can

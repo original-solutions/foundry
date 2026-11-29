@@ -477,8 +477,7 @@ fn repair_claim(
     let Ok(seen) = ctx.tracker.issue(ctx.repo(), issue) else {
         return Err(error);
     };
-    let login = &ctx.project.login;
-    let ours = seen.assignees.len() == 1 && seen.assignees[0].eq_ignore_ascii_case(login);
+    let ours = seen.assignees.len() == 1 && ctx.project.is_own_login(&seen.assignees[0]);
     let nobody = seen.assignees.is_empty();
     let swapped = matches!(seen.state, Some(State::Triage | State::Ready) | None);
     // Still `factory:ready` with no assignee: nothing was applied.
@@ -706,8 +705,7 @@ pub fn advance(ctx: &RunContext<'_>, run: &RunId) -> Result<StartStep, RunError>
     if !matches!(detail.state, Some(State::Triage | State::Building)) {
         return skipped(format!("issue #{issue} is not in triage or building"));
     }
-    let ours =
-        detail.assignees.len() == 1 && detail.assignees[0].eq_ignore_ascii_case(&ctx.project.login);
+    let ours = detail.assignees.len() == 1 && ctx.project.is_own_login(&detail.assignees[0]);
     // A claim cut short after its label and before its assignee: the login is assigned now, the
     // step recorded first.
     let unassigned_claim = seen.claimed
@@ -1781,7 +1779,7 @@ mod tests {
             },
             project: ProjectFactory {
                 on: true,
-                login: LOGIN.into(),
+                logins: vec![LOGIN.into()],
                 paused: project_paused,
                 ..Default::default()
             },
@@ -2413,6 +2411,20 @@ mod tests {
             assert_eq!(rig.sim.labels(), vec!["factory:triage"]);
         }
 
+        /// The issue is assigned to the project's first login while the second acts: that is
+        /// still the factory's, so the repair finishes the claim.
+        #[test]
+        fn treats_an_assignee_that_is_another_login_of_the_project_as_ours() {
+            let mut rig = Rig::new();
+            rig.project.login = "second".into();
+            rig.project.logins = vec![LOGIN.into(), "second".into()];
+            rig.sim.set_assignees(&[LOGIN]);
+            let error = RunError::Invalid("the claim call failed".into());
+            repair_claim(&rig.ctx(), ISSUE, &run_id(1), error).unwrap();
+            assert_eq!(rig.sim.labels(), vec!["factory:triage"]);
+            assert_eq!(rig.sim.assignees(), vec![LOGIN]);
+        }
+
         /// The runner's case "assigns and labels when both factory labels are gone and nobody is
         /// assigned".
         #[test]
@@ -2933,6 +2945,16 @@ mod tests {
             assert_eq!(pass(&rig, &run), StartStep::Waiting(Wait::Workspace));
             show_workspace(&mut rig);
             (rig, run)
+        }
+
+        /// The issue is assigned to the project's first login while the second acts: still the
+        /// factory's, so the launch goes on.
+        #[test]
+        fn an_assignee_that_is_another_login_of_the_project_is_the_factorys() {
+            let (mut rig, run) = claimed_rig();
+            rig.project.login = "second".into();
+            rig.project.logins = vec![LOGIN.into(), "second".into()];
+            assert_eq!(pass(&rig, &run), StartStep::Waiting(Wait::Workspace));
         }
 
         /// Claimed and started: the session runs and the issue is building.
