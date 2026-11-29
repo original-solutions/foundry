@@ -97,7 +97,7 @@ The test writes the settings file and curl config with the daemon's own function
 
 It checks three things:
 
-- **No confirmation.** `SessionStart` arrives and the screen never shows "Bypass Permissions mode". Without `skipDangerousModePermissionPrompt: true` in the settings file, the confirmation holds `SessionStart` back and the test fails at the start (spec check 1).
+- **No confirmation.** `SessionStart` arrives and the screen never shows "Bypass Permissions mode", or "New MCP server found" (see "The MCP server prompt"). Without `skipDangerousModePermissionPrompt: true` in the settings file, the confirmation holds `SessionStart` back and the test fails at the start (spec check 1).
 - **The typed line arrives exactly.** `UserPromptSubmit` reports the line with the body file's path in it, character for character (spec check 6). The body file holds the body, and the line stays under 800 characters, so Claude Code does not take it as a paste.
 - **The turn file is the whole reply.** `turns/1.txt` in the session's folder, and `Sessions::turn_text` for turn 1, equal the `Stop` hook's `last_assistant_message`, which equals the transcript's last assistant text. Every one of the 149 numbered lines is in it, in order, and its last line is the result line (spec check 2).
 

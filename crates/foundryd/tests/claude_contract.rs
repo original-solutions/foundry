@@ -131,6 +131,8 @@ fn claude_code_posts_the_hooks_sessions_reads() {
         "Claude Code showed the trust prompt:\n{}",
         session.tail()
     );
+    // A smoke check only: under the user's own config the prompt was not seen even without
+    // `enableAllProjectMcpServers`. The factory test, in a fresh config folder, is the guard.
     assert!(
         !shows(&session.screen(), MCP_PROMPT),
         "Claude Code asked about the folder's MCP server:\n{}",
