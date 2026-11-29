@@ -99,6 +99,22 @@ const shared = (values: string[]) => (values.every((value) => value === values[0
 export const firstLine = (text: string) => text.split("\n", 1)[0];
 
 /**
+ * An item's line when folded. A `what` with a second paragraph (text after a blank line) carries
+ * a session's own words there, such as why a run stopped, so its line is the first line up to and
+ * including its first ": " followed by the first line of that paragraph: "The factory's run of
+ * acme/app#7 is stuck: make check fails on this machine." Any other `what`, or one whose first
+ * line has no ": " or whose second paragraph is empty, gives its first line.
+ */
+export function collapsed(text: string): string {
+  const lines = text.split("\n");
+  const head = lines[0];
+  const colon = head.indexOf(": ");
+  const blank = lines.findIndex((line, i) => i > 0 && line.trim() === "");
+  const reason = blank < 0 ? undefined : lines.slice(blank + 1).find((line) => line.trim() !== "");
+  return colon < 0 || reason === undefined ? head : head.slice(0, colon + 2) + reason.trim();
+}
+
+/**
  * A session's question, stall or failure. The page already leads to each from its state (the strip
  * at its head, the board's needs-you lane, the sidebar), so the card leaves these out.
  */
