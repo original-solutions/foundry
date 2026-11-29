@@ -2916,6 +2916,28 @@ mod tests {
                 stopped(&rig, &run, ASSIGNEE_CHANGED);
             }
 
+            /// A run claimed as the first login while the second acts: a release takes every login
+            /// of the project off the issue, or the earlier one stays assigned and the issue is
+            /// never claimed again.
+            #[test]
+            fn a_release_takes_every_login_of_the_project_off_the_issue() {
+                let (mut rig, run) = building_run();
+                rig.project.login = "second".into();
+                rig.project.logins = vec![LOGIN.into(), "second".into()];
+                rig.sim.set_assignees(&[LOGIN]);
+                rig.sim.set_labels(&[]);
+                stopped(&rig, &run, LABEL_REMOVED);
+                assert!(
+                    rig.sim
+                        .writes()
+                        .iter()
+                        .any(|write| write.contains(&format!("--remove-assignee {LOGIN}"))),
+                    "{:?}",
+                    rig.sim.writes()
+                );
+                assert!(rig.sim.assignees().is_empty(), "{:?}", rig.sim.assignees());
+            }
+
             /// The snapshot still shows the label the factory moved the issue from (its search can
             /// trail a write): the stop is judged on a live read, which shows `factory:building`,
             /// and nothing is stopped.
