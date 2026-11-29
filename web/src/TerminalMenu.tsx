@@ -358,7 +358,7 @@ export function TerminalMenuButton({ id }: { id: string }) {
       <DropdownMenu.Trigger
         aria-label="More"
         title="More: open beside, steps, rename, changes, end"
-        className="shrink-0 rounded p-1.5 text-neutral-400 hover:bg-neutral-800 hover:text-neutral-200 data-[state=open]:bg-neutral-800 data-[state=open]:text-neutral-100"
+        className="shrink-0 rounded p-1.5 text-neutral-400 hover:bg-neutral-800 hover:text-neutral-200 pointer-coarse:p-3 data-[state=open]:bg-neutral-800 data-[state=open]:text-neutral-100"
       >
         <svg viewBox="0 0 16 16" className="size-4" fill="currentColor" aria-hidden="true">
           <circle cx="3.5" cy="8" r="1.25" />

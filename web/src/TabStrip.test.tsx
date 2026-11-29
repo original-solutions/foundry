@@ -21,6 +21,9 @@ describe("TabStrip", () => {
     await renderApp(<TabStrip workspace={machine.workspaces[0]} machine={machine} active="t1" changed={new Set()} />);
     const tab = screen.getByRole("tab");
     for (const look of ["shrink", "min-w-0", "overflow-hidden"]) expect(tab.classList.contains(look)).toBe(true);
+    // Beside the name on a phone, the strip takes two shares of the room to the name's one, so its state still reads.
+    expect(screen.getByRole("tablist").classList.contains("max-md:grow-[2]")).toBe(true);
+    expect(within(tab).getByText(/opus/).closest(".max-md\\:hidden")).not.toBeNull();
     const label = within(tab).getByText("Ready");
     expect(label.classList.contains("truncate")).toBe(true);
     expect(label.classList.contains("shrink-0")).toBe(false);

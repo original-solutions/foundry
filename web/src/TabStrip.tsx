@@ -48,7 +48,7 @@ export function TabStrip({ workspace, machine, active, changed, apart = false }:
       role="tablist"
       aria-label={`Terminals in ${workspace.name}`}
       // Its open tab is scrolled clear of the + held at its end.
-      className={`flex min-w-0 grow items-center gap-0.5 overflow-x-auto scroll-pr-8 [scrollbar-width:none] ${list.length < 2 ? (apart ? "basis-0" : inline) : apart ? ownRow : `${narrowRow} ${inline}`}`}
+      className={`flex min-w-0 grow items-center gap-0.5 overflow-x-auto scroll-pr-8 [scrollbar-width:none] ${list.length < 2 ? `${apart ? "basis-0" : inline} max-md:grow-[2]` : apart ? ownRow : `${narrowRow} ${inline}`}`}
     >
       {list.map((row) => {
         const current = row.terminal === active;
@@ -70,8 +70,8 @@ export function TabStrip({ workspace, machine, active, changed, apart = false }:
                   }`}
                 >
                   <StateGlyph glyph={row.glyph} />
-                  {/* The name gives up its room before the state does. */}
-                  <span className={`flex min-w-0 shrink-[8] ${fresh ? "font-semibold text-neutral-100" : ""}`}>
+                  {/* The name gives up its room before the state does; a lone tab on a phone, beside the workspace's name, shows only its state. */}
+                  <span className={`flex min-w-0 shrink-[8] ${list.length < 2 ? "max-md:hidden" : ""} ${fresh ? "font-semibold text-neutral-100" : ""}`}>
                     <Named name={row.name} title={row.title} />
                   </span>
                   {(current || fresh) && <StateLabel of={row} className={`min-w-0 truncate font-medium ${glyphText[row.glyph]}`} />}
@@ -87,7 +87,7 @@ export function TabStrip({ workspace, machine, active, changed, apart = false }:
             aria-label={`New in ${workspace.name}`}
             title="New session or shell in this workspace"
             // Held at the strip's end while its tabs scroll, so it can always be pressed.
-            className="sticky right-0 grid size-7 shrink-0 place-items-center rounded-md bg-neutral-900 text-neutral-500 hover:bg-neutral-800 hover:text-neutral-100 data-[state=open]:bg-neutral-800 data-[state=open]:text-neutral-100"
+            className="sticky right-0 grid size-7 shrink-0 place-items-center pointer-coarse:size-10 rounded-md bg-neutral-900 text-neutral-500 hover:bg-neutral-800 hover:text-neutral-100 data-[state=open]:bg-neutral-800 data-[state=open]:text-neutral-100"
           >
             <svg viewBox="0 0 16 16" className="size-3.5" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
               <path d="M8 3v10M3 8h10" strokeLinecap="round" />
