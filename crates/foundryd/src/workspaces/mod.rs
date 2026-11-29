@@ -866,19 +866,19 @@ impl Inner {
             }
             _ => {}
         }
-        let (repo, login) = self
+        let (repo, logins) = self
             .with_store(move |store| {
                 let settings = store.settings()?;
-                let login = settings
+                let logins = settings
                     .project_factory
                     .get(&project)
                     .filter(|f| f.on)
-                    .map(|f| f.login().to_owned());
+                    .map(|f| f.logins.clone());
                 Ok(settings
                     .projects
                     .into_iter()
                     .find(|p| p.id == project)
-                    .map(|p| (p.repo, login)))
+                    .map(|p| (p.repo, logins)))
             })
             .await?
             .ok_or(WorkspaceError::UnknownProject(project))?;
@@ -895,8 +895,8 @@ impl Inner {
             return self.retry_setup(made, due).await;
         }
         // Before the clone and the fetch, so a project with no token makes nothing.
-        let auth = match login {
-            Some(login) => Some(self.auth(login).await?),
+        let auth = match logins {
+            Some(logins) => Some(self.auth(logins).await?),
             None => None,
         };
         let clone = self.clone_for(project, &repo).await?;
@@ -1271,15 +1271,23 @@ impl Inner {
         .await
     }
 
-    /// The token for `login`, or why this machine has none.
-    async fn auth(&self, login: String) -> Result<GitAuth, WorkspaceError> {
+    /// The token for the first of `logins` this machine holds a usable token for, the login the
+    /// factory acts as, or why it has none: with none held the first login is named, as the
+    /// refusal for it.
+    async fn auth(&self, logins: Vec<String>) -> Result<GitAuth, WorkspaceError> {
+        let first = logins.first().cloned().unwrap_or_default();
         let Some(secrets) = self.secrets.clone() else {
-            return Err(NoToken::Unset { login }.into());
+            return Err(NoToken::Unset { login: first }.into());
         };
         let data = self.data.clone();
-        let auth =
-            tokio::task::spawn_blocking(move || GitAuth::for_login(&*secrets, &login, &data))
-                .await??;
+        let auth = tokio::task::spawn_blocking(move || {
+            let login = crate::factory::first_login_with_token(&*secrets, &logins)
+                .ok()
+                .flatten()
+                .unwrap_or(first);
+            GitAuth::for_login(&*secrets, &login, &data)
+        })
+        .await??;
         Ok(auth)
     }
 

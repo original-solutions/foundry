@@ -1103,14 +1103,32 @@ pub struct Trackers {
     budgets: Arc<github::Budgets>,
     app_tokens: Arc<github::app::AppTokens>,
     bots: Arc<Bots>,
-    /// The owners whose last mint failed, logged when it did, until a mint succeeds again.
-    mints_failing: Arc<Mutex<BTreeSet<String>>>,
+    /// The owners (lower-cased) whose last mint failed, with the factory clock's reading at
+    /// that failure: logged when the first did, until a mint succeeds again, and not tried
+    /// again for [`MINT_BACKOFF`] after the last.
+    mints_failing: Arc<Mutex<BTreeMap<String, Duration>>>,
+    /// Whether the installation reaches each repo (lower-cased), with the factory clock's
+    /// reading at which it was read, kept for [`REACH_KEPT`].
+    reached: Arc<Mutex<BTreeMap<String, (bool, Duration)>>>,
+    /// The wall clock, which a pause of the App's budget reads GitHub's reset times against.
+    wall: crate::factory::ledger::WallClock,
     /// What [`Self::credential`] chose for each repo (lower-cased) last, for the lease.
     chosen: Arc<Mutex<BTreeMap<String, Chose>>>,
     /// A `gh` to run in place of the real one, for tests.
     #[cfg(test)]
     program: Option<PathBuf>,
 }
+
+/// The call the minter names when the installation's repository listing is refused.
+const LISTING: &str = "listing the installation's repositories";
+
+/// How long a failed mint is left alone: until then a pass and a lease call go straight to the
+/// logins for the owner, and GitHub is not asked again.
+const MINT_BACKOFF: Duration = Duration::from_secs(60);
+
+/// How long what the installation reaches is kept for a repo, so a selected-repos installation
+/// is listed at most once in this time for each repo.
+const REACH_KEPT: Duration = Duration::from_secs(300);
 
 /// What a project's calls act as, with the token it was given. Its debug form hides the token.
 #[derive(Clone, PartialEq, Eq)]
@@ -1176,10 +1194,19 @@ impl Trackers {
             app_tokens,
             bots: Arc::default(),
             mints_failing: Arc::default(),
+            reached: Arc::default(),
+            wall: Arc::new(crate::factory::ledger::system_ms),
             chosen: Arc::default(),
             #[cfg(test)]
             program: None,
         }
+    }
+
+    /// The same trackers reading the wall clock from `wall`, for tests.
+    #[cfg(test)]
+    pub(crate) fn with_wall(mut self, wall: crate::factory::ledger::WallClock) -> Self {
+        self.wall = wall;
+        self
     }
 
     /// The same trackers running `program` in place of `gh`, for tests.
@@ -1227,10 +1254,38 @@ impl Trackers {
     }
 
     /// The App held for `owner` with a token now, when its installation reaches `repo`.
+    ///
+    /// A mint that failed in the last [`MINT_BACKOFF`] is not tried again. A spent App is never
+    /// replaced by a login: with its budget paused and the App the repo's remembered choice,
+    /// the repo is taken as reached without asking GitHub, and a listing of the installation's
+    /// repositories that GitHub refuses (403 or 429, which with a working installation token is
+    /// its rate limit) spends the App's budget and keeps the App when it can give a token, so
+    /// the pass ends on the App's pause.
     fn app_credential(&self, repo: &str, owner: &str) -> Option<Credential> {
-        let read = match self.app_tokens.reaches(repo) {
+        let now = self.clock.now();
+        if self.mint_backs_off(owner, now) {
+            return None;
+        }
+        let was_app = matches!(
+            lock(&self.chosen).get(&repo.to_ascii_lowercase()),
+            Some(Chose::App { .. })
+        );
+        let reach = if was_app && self.app_paused(owner, now) {
+            Ok(true)
+        } else {
+            self.reaches(repo, now)
+        };
+        let read = match reach {
             Ok(true) => self.app_tokens.token(owner).map(Some),
             Ok(false) => Ok(None),
+            Err(github::app::MintError::Refused {
+                call: LISTING,
+                status: 403 | 429,
+                ..
+            }) => {
+                self.spend_app_budget(owner, now);
+                self.app_tokens.token(owner).map(Some)
+            }
             Err(error) => Err(error),
         };
         match read {
@@ -1242,9 +1297,56 @@ impl Trackers {
                 })
             }
             Err(error) => {
-                self.mint_failed(owner, &error);
+                self.mint_failed(owner, &error, now);
                 None
             }
+        }
+    }
+
+    /// Whether the installation reaches `repo`: the answer kept for it, else the minter's, kept
+    /// when it is one.
+    fn reaches(&self, repo: &str, now: Duration) -> Result<bool, github::app::MintError> {
+        let key = repo.to_ascii_lowercase();
+        if let Some((reached, at)) = lock(&self.reached).get(&key).copied()
+            && now.saturating_sub(at) < REACH_KEPT
+        {
+            return Ok(reached);
+        }
+        let reached = self.app_tokens.reaches(repo)?;
+        lock(&self.reached).insert(key, (reached, now));
+        Ok(reached)
+    }
+
+    /// The name of the budget the App held for `owner` counts in.
+    fn app_label(owner: &str) -> String {
+        format!("app:{}", owner.to_ascii_lowercase())
+    }
+
+    /// Whether any budget of the App held for `owner` is paused at `now`.
+    fn app_paused(&self, owner: &str, now: Duration) -> bool {
+        let budget = self.budgets.of(&Self::app_label(owner));
+        lock(&budget)
+            .spent_until
+            .values()
+            .any(|spent| now < spent.until)
+    }
+
+    /// Records the App's REST budget as spent at `now`: the installation's listing was refused
+    /// for its rate limit. The line for a pause that starts is logged once, as a call's is.
+    fn spend_app_budget(&self, owner: &str, now: Duration) {
+        let label = Self::app_label(owner);
+        let budget = self.budgets.of(&label);
+        let line = lock(&budget).settle(
+            &label,
+            now,
+            (self.wall)(),
+            github::Budget::Rest,
+            github::gh::CallEnd::Spent,
+        );
+        match line {
+            Some(github::gh::PauseLine::Started(line)) => tracing::warn!("{line}"),
+            Some(github::gh::PauseLine::Reset(line)) => tracing::info!("{line}"),
+            None => {}
         }
     }
 
@@ -1252,12 +1354,22 @@ impl Trackers {
         lock(&self.mints_failing).remove(&owner.to_ascii_lowercase());
     }
 
-    /// Logs a failed mint for `owner` the first time since one went well. No App held is
-    /// nothing to say. The error holds no secret.
-    fn mint_failed(&self, owner: &str, error: &github::app::MintError) {
+    /// Whether a mint for `owner` failed less than [`MINT_BACKOFF`] before `now`.
+    fn mint_backs_off(&self, owner: &str, now: Duration) -> bool {
+        lock(&self.mints_failing)
+            .get(&owner.to_ascii_lowercase())
+            .is_some_and(|at| now.saturating_sub(*at) < MINT_BACKOFF)
+    }
+
+    /// Notes a failed mint for `owner` at `now`, and logs it the first time since one went
+    /// well. No App held is nothing to say. The error holds no secret.
+    fn mint_failed(&self, owner: &str, error: &github::app::MintError, now: Duration) {
         if matches!(error, github::app::MintError::NoApp { .. }) {
             self.mint_went_well(owner);
-        } else if lock(&self.mints_failing).insert(owner.to_ascii_lowercase()) {
+        } else if lock(&self.mints_failing)
+            .insert(owner.to_ascii_lowercase(), now)
+            .is_none()
+        {
             tracing::warn!(
                 "factory: no token could be minted for the GitHub App of {owner}, so the factory \
                  uses its logins on {owner}'s projects until one can: {error}"
@@ -1265,21 +1377,19 @@ impl Trackers {
         }
     }
 
-    /// The first of `logins` with a usable token.
+    /// The first of `logins` with a usable token, as [`first_login_with_token`] finds it.
     fn login_credential(&self, logins: &[String]) -> Option<Credential> {
-        logins.iter().find_map(|login| {
-            match usable_token(&*self.secrets, login) {
-                Ok(token) => token,
-                Err(error) => {
-                    tracing::warn!("factory: the token for {login} could not be read: {error}");
-                    None
-                }
+        let login = match first_login_with_token(&*self.secrets, logins) {
+            Ok(found) => found?,
+            Err(error) => {
+                tracing::warn!(
+                    "factory: the tokens of the project's logins could not be read: {error}"
+                );
+                return None;
             }
-            .map(|token| Credential::Login {
-                login: login.clone(),
-                token,
-            })
-        })
+        };
+        let token = usable_token(&*self.secrets, &login).ok().flatten()?;
+        Some(Credential::Login { login, token })
     }
 
     /// The tracker for a pass over `repo` with `logins`, acting as [`Self::credential`] and
@@ -1292,7 +1402,8 @@ impl Trackers {
             credential.token(),
             self.clock.clone(),
             self.budgets.of(&label),
-        );
+        )
+        .with_wall(self.wall.clone());
         #[cfg(test)]
         let gh = match &self.program {
             Some(program) => gh.with_program(program),
@@ -1311,23 +1422,36 @@ impl Trackers {
         let chose = lock(&self.chosen).get(&repo.to_ascii_lowercase()).cloned();
         let served = match chose {
             None => return self.credential(repo, logins).map(given),
-            Some(Chose::App { owner }) => match self.app_tokens.token(&owner) {
-                Ok(held) => {
-                    self.mint_went_well(&owner);
-                    Some(Credential::App {
-                        owner,
-                        token: held.token,
-                    })
-                }
-                Err(error) => {
-                    self.mint_failed(&owner, &error);
+            Some(Chose::App { owner }) => {
+                if self.mint_backs_off(&owner, self.clock.now()) {
                     None
+                } else {
+                    match self.app_tokens.token(&owner) {
+                        Ok(held) => {
+                            self.mint_went_well(&owner);
+                            Some(Credential::App {
+                                owner,
+                                token: held.token,
+                            })
+                        }
+                        Err(error) => {
+                            self.mint_failed(&owner, &error, self.clock.now());
+                            None
+                        }
+                    }
                 }
-            },
-            Some(Chose::Login { login }) => usable_token(&*self.secrets, &login)
-                .ok()
-                .flatten()
-                .map(|token| Credential::Login { login, token }),
+            }
+            // Served only while the project still lists the login: a list that changed is
+            // decided afresh.
+            Some(Chose::Login { login }) => {
+                if !logins.iter().any(|l| l.eq_ignore_ascii_case(&login)) {
+                    return self.credential(repo, logins).map(given);
+                }
+                usable_token(&*self.secrets, &login)
+                    .ok()
+                    .flatten()
+                    .map(|token| Credential::Login { login, token })
+            }
         };
         served.or_else(|| self.login_credential(logins)).map(given)
     }
@@ -1433,6 +1557,22 @@ fn usable_token(
     Ok(Some(token.to_owned()))
 }
 
+/// The first of `logins` this machine holds a usable token for ([`usable_token`]): the login a
+/// project's factory acts as. The one rule every reader of "the project's login" shares: the
+/// factory's acting login, a workspace's fetch, a retry and a credential. `None` when it holds
+/// none.
+pub(crate) fn first_login_with_token(
+    secrets: &dyn Secrets,
+    logins: &[String],
+) -> Result<Option<String>, crate::secrets::SecretsError> {
+    for login in logins {
+        if usable_token(secrets, login)?.is_some() {
+            return Ok(Some(login.clone()));
+        }
+    }
+    Ok(None)
+}
+
 /// A fingerprint of the token [`usable_token`] gives for `login`, never the token.
 fn token_mark_in(secrets: &dyn Secrets, login: &str) -> Result<Option<u64>, String> {
     use std::hash::{Hash, Hasher};
@@ -1442,6 +1582,28 @@ fn token_mark_in(secrets: &dyn Secrets, login: &str) -> Result<Option<u64>, Stri
         token.hash(&mut hasher);
         hasher.finish()
     }))
+}
+
+/// The lease's token source for a project over `repo` with `logins`: at each git call, the
+/// label and token [`Trackers::git_token`] gives, made into the git auth written under `home`.
+/// `None` when there is no token to give, so the lease holds nothing that call.
+fn lease_source(
+    trackers: Trackers,
+    repo: String,
+    logins: Vec<String>,
+    home: PathBuf,
+) -> lease::AuthSource {
+    Arc::new(move || {
+        let (label, token) = trackers.git_token(&repo, &logins)?;
+        match crate::git_auth::GitAuth::with_token(&label, &token, &home) {
+            Ok(auth) => Some(auth),
+            Err(error @ crate::git_auth::NoToken::Askpass { .. }) => {
+                tracing::warn!(%repo, "factory: the lease has no token: {error}");
+                None
+            }
+            Err(_) => None,
+        }
+    })
 }
 
 /// The daemon's [`Host`].
@@ -1474,15 +1636,7 @@ impl Host for Daemon {
     }
 
     fn acting_login(&self, logins: &[String]) -> Result<Option<String>, String> {
-        for login in logins {
-            if usable_token(&*self.secrets, login)
-                .map_err(|error| error.to_string())?
-                .is_some()
-            {
-                return Ok(Some(login.clone()));
-            }
-        }
-        Ok(None)
+        first_login_with_token(&*self.secrets, logins).map_err(|error| error.to_string())
     }
 
     fn token_mark(&self, login: &str) -> Result<Option<u64>, String> {
@@ -1492,24 +1646,12 @@ impl Host for Daemon {
     fn lease(&self, watched: &Watched) -> Arc<dyn Leasing> {
         // Each git call asks for its token: an installation token is never used past its
         // expiry, and a login's token that was changed or removed is not kept.
-        let (trackers, repo, logins, home) = (
+        let source = lease_source(
             self.trackers.clone(),
             watched.repo.clone(),
             watched.logins.clone(),
             self.home.clone(),
         );
-        let project = watched.project;
-        let source: lease::AuthSource = Arc::new(move || {
-            let (label, token) = trackers.git_token(&repo, &logins)?;
-            match crate::git_auth::GitAuth::with_token(&label, &token, &home) {
-                Ok(auth) => Some(auth),
-                Err(error @ crate::git_auth::NoToken::Askpass { .. }) => {
-                    tracing::warn!(%project, "factory: the lease has no token: {error}");
-                    None
-                }
-                Err(_) => None,
-            }
-        });
         let dir = self
             .home
             .join("factory")
@@ -4846,7 +4988,7 @@ mod tests {
             assert_eq!(count(&rig.github.listed), 1);
             // Another repo, listed on its own.
             rig.trackers
-                .credential("Original-Solutions/other", &names(&["rawphp"]))
+                .credential("original-solutions/Other", &names(&["rawphp"]))
                 .unwrap();
             assert_eq!(count(&rig.github.listed), 2);
             rig.clock.advance(REACH_KEPT);
