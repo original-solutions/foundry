@@ -809,10 +809,12 @@ async fn nothing_a_client_sends_after_its_refusal_reaches_the_child() {
 /// Waits until the child's 20 MB flood is all in the holder, so the scrollback is full (a snapshot
 /// far more than the socket buffers hold) and no more output will follow it. A loaded machine can
 /// take far longer than [`WAIT`] over the whole flood, so the wait fails only when the flood makes
-/// no progress for [`WAIT`], as a hung child or holder does.
+/// no progress for [`WAIT`], as a hung child or holder does: no snapshot ends further on than the
+/// last, and no client is cut off after one that did.
 async fn wait_for_quiet_flood(holder: &Holder) {
     const FLOOD: u64 = 20_000_000;
     let mut reached = 0;
+    let mut cut_off_since_advance = false;
     let mut deadline = Instant::now() + WAIT;
     loop {
         let mut stream = holder.connect().await;
@@ -820,8 +822,10 @@ async fn wait_for_quiet_flood(holder: &Holder) {
             .await
             .unwrap();
         // Attached mid-flood, a client can fall too far behind and be cut off before its snapshot
-        // arrives. Then it tries again. The cut-off is progress too: more than the client's
-        // backlog of output came after its snapshot.
+        // arrives. Then it tries again. A cut-off means more than the client's backlog of output
+        // came after its snapshot, but it says nothing of where the flood is, so only the first
+        // after a snapshot that advanced counts as progress: a holder that ends every attach
+        // early still fails.
         let progressed = match read_or_end(&mut stream).await {
             Some(Reply::Snapshot { start, bytes }) => {
                 let end = start + bytes.len() as u64;
@@ -830,11 +834,14 @@ async fn wait_for_quiet_flood(holder: &Holder) {
                     return;
                 }
                 let more = end > reached;
-                reached = reached.max(end);
+                if more {
+                    reached = end;
+                    cut_off_since_advance = false;
+                }
                 more
             }
             Some(other) => panic!("expected a snapshot first, got {other:?}"),
-            None => true,
+            None => !std::mem::replace(&mut cut_off_since_advance, true),
         };
         if progressed {
             deadline = Instant::now() + WAIT;
@@ -847,17 +854,20 @@ async fn wait_for_quiet_flood(holder: &Holder) {
     }
 }
 
-/// Waits, without reading, until the holder has closed its side of `stream`. What it sent before
-/// is still there to read, then the end.
+/// Waits, without reading, until the holder has closed its side of `stream`, within [`WAIT`].
+/// What it sent before is still there to read, then the end.
 async fn wait_for_hang_up(stream: &UnixStream) {
-    let deadline = Instant::now() + WAIT;
+    let deadline = tokio::time::Instant::now() + WAIT;
     loop {
-        let ready = stream.ready(tokio::io::Interest::READABLE).await.unwrap();
+        let ready = tokio::time::timeout_at(deadline, stream.ready(tokio::io::Interest::READABLE))
+            .await
+            .expect("the holder never let the client go")
+            .unwrap();
         if ready.is_read_closed() {
             return;
         }
         assert!(
-            Instant::now() < deadline,
+            tokio::time::Instant::now() < deadline,
             "the holder never let the client go"
         );
         tokio::time::sleep(Duration::from_millis(20)).await;
