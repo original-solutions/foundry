@@ -868,28 +868,18 @@ fn value_text(fleet: &Fleet, value: Option<&SettingValue>) -> String {
             }
             text
         }
-        Some(SettingValue::Host(HostSettings::Vims(vims))) => format!(
-            "owners {}, as {}, {} vCPU",
-            vims.owners.join(", "),
-            vims.login,
-            vims.vcpu_limit
-        ),
+        Some(SettingValue::Host(HostSettings::Vims(vims))) => {
+            crate::factory::vims::settings_text(vims)
+        }
         Some(SettingValue::ProjectHost(host)) => {
             let on = if host.on { "on" } else { "off" };
             let mut text = format!("{} {on}", host.kind());
             if !host.login.is_empty() {
                 text.push_str(&format!(" as {}", host.login));
             }
-            match &host.options {
-                HostOptions::Vims(vims) => {
-                    if let Some(template) = vims.template() {
-                        text.push_str(&format!(", template {template}"));
-                    }
-                    if let Some(gate) = vims.gate_template() {
-                        text.push_str(&format!(", gate template {gate}"));
-                    }
-                }
-            }
+            text.push_str(&match &host.options {
+                HostOptions::Vims(vims) => crate::factory::vims::options_text(vims),
+            });
             if host.paused {
                 text.push_str(", claims paused");
             }

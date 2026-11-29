@@ -100,18 +100,21 @@ impl SharedSettings {
     /// host `seen`. Every other setting is as it is here.
     pub fn for_protocol(&self, protocol: u16) -> SharedSettings {
         let mut copy = self.clone();
+        // A factory or host key's stamps and items go by the protocol that first carries it,
+        // and its family's values and `seen` with them. A plain key is in every copy.
+        let carried = |key: &SettingKey| {
+            key.since() <= protocol || key.since() <= crate::messages::EDITS_SINCE
+        };
+        copy.stamps.retain(|key, _| carried(key.setting()));
+        copy.overwritten.retain(|key, _| carried(key));
         if protocol < crate::messages::FACTORY_SINCE {
             copy.factory = None;
             copy.project_factory.clear();
-            copy.stamps.retain(|key, _| !key.setting().is_factory());
-            copy.overwritten.retain(|key, _| !key.is_factory());
             copy.factory_seen.clear();
         }
         if protocol < crate::messages::HOSTS_SINCE {
             copy.host.clear();
             copy.project_host.clear();
-            copy.stamps.retain(|key, _| !key.setting().is_host());
-            copy.overwritten.retain(|key, _| !key.is_host());
             copy.host_seen.clear();
         }
         copy

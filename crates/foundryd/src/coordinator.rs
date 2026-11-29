@@ -739,12 +739,12 @@ impl Coordinator {
     /// new link is taken, a factory edit can be refused for a link now on protocol 5, or sent on
     /// one now on protocol 4. Deciding on the chosen link needs a change to `send_edit`.
     fn uncarried(&self, acting: MachineId, edit: &Edit) -> Option<u16> {
-        let key = edit.key();
-        let setting = key.setting();
-        if !setting.is_factory() && !setting.is_host() {
+        // A plain setting needs only a link that answers edits, which `send_edit` checks; a
+        // factory or host setting needs the protocol that first carries it.
+        let needs = edit.key().setting().since();
+        if needs <= ANSWERS_SINCE {
             return None;
         }
-        let needs = setting.since();
         lock(&self.speaks)
             .get(&acting)
             .copied()
@@ -1180,20 +1180,7 @@ pub fn keep_factory(held: &SharedSettings, copy: &mut SharedSettings) {
     copy.factory.clone_from(&held.factory);
     *copy.factory_seen = factory_seen(held);
     copy.project_factory.clone_from(&held.project_factory);
-    copy.stamps.retain(|key, _| !key.setting().is_factory());
-    copy.stamps.extend(
-        held.stamps
-            .iter()
-            .filter(|(key, _)| key.setting().is_factory())
-            .map(|(key, stamp)| (key.clone(), *stamp)),
-    );
-    copy.overwritten.retain(|key, _| !key.is_factory());
-    copy.overwritten.extend(
-        held.overwritten
-            .iter()
-            .filter(|(key, _)| key.is_factory())
-            .map(|(key, item)| (key.clone(), item.clone())),
-    );
+    keep_stamps_and_items(held, copy, SettingKey::is_factory);
 }
 
 /// Puts in `copy` the host settings `held` holds, with their stamps, their "setting overwritten"
@@ -1207,18 +1194,29 @@ pub fn keep_hosts(held: &SharedSettings, copy: &mut SharedSettings) {
     copy.host.clone_from(&held.host);
     *copy.host_seen = host_seen(held);
     copy.project_host.clone_from(&held.project_host);
-    copy.stamps.retain(|key, _| !key.setting().is_host());
+    keep_stamps_and_items(held, copy, SettingKey::is_host);
+}
+
+/// Puts in `copy` the stamps and "setting overwritten" items `held` holds of the settings
+/// `family` picks, in place of any `copy` has: the part [`keep_factory`] and [`keep_hosts`]
+/// share.
+fn keep_stamps_and_items(
+    held: &SharedSettings,
+    copy: &mut SharedSettings,
+    family: fn(&SettingKey) -> bool,
+) {
+    copy.stamps.retain(|key, _| !family(key.setting()));
     copy.stamps.extend(
         held.stamps
             .iter()
-            .filter(|(key, _)| key.setting().is_host())
+            .filter(|(key, _)| family(key.setting()))
             .map(|(key, stamp)| (key.clone(), *stamp)),
     );
-    copy.overwritten.retain(|key, _| !key.is_host());
+    copy.overwritten.retain(|key, _| !family(key));
     copy.overwritten.extend(
         held.overwritten
             .iter()
-            .filter(|(key, _)| key.is_host())
+            .filter(|(key, _)| family(key))
             .map(|(key, item)| (key.clone(), item.clone())),
     );
 }
