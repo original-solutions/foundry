@@ -4020,6 +4020,33 @@ mod tests {
             assert!(!rig.finished(&run));
         }
 
+        /// An issue that has left the snapshot is read inside `issue_detail`: a failure of that
+        /// read is no answer either, and the run goes stuck as today.
+        #[test]
+        fn a_stuck_run_whose_issue_left_the_snapshot_and_cannot_be_read_goes_stuck_as_today() {
+            let mut rig = Rig::new();
+            rig.snapshot = Some(snapshot_without_the_issue());
+            let run = run_id(1);
+            building(&rig, &run);
+            rig.sim.set_closed(true);
+            // The first issue view is the one `issue_detail` makes; the stuck path's own labels
+            // read comes after it and is not failed.
+            rig.sim.fail("issue view", 1);
+            let mut at = progress(&rig, &run, State::Building);
+            go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
+            assert_eq!(issue_views(&rig.sim.calls(), ISSUE), 2);
+            assert!(rig.sim.labels().iter().any(|l| l == "factory:stuck"));
+            assert!(
+                rig.sim
+                    .comments()
+                    .iter()
+                    .any(|c| c.contains("the session said stuck"))
+            );
+            let finished = rig.events(&run).pop().unwrap();
+            assert_eq!(finished.data["outcome"], "stuck");
+            assert_ne!(finished.cause.as_ref().unwrap()["reason"], "issue-closed");
+        }
+
         #[test]
         fn a_closed_issue_with_the_session_already_ended_stops_nothing_and_writes_nothing() {
             let (rig, run) = snapped_rig();
