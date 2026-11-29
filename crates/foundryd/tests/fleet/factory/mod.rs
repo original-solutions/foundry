@@ -653,7 +653,7 @@ impl Harness {
         };
         let on = ProjectFactory {
             on: true,
-            login: LOGIN.into(),
+            logins: vec![LOGIN.into()],
             paused: false,
             ..Default::default()
         };

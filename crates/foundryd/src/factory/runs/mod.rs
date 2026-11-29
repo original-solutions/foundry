@@ -2086,7 +2086,7 @@ pub(crate) mod testing {
                     fleet: FactorySettings::default(),
                     project: ProjectFactory {
                         on: true,
-                        login: LOGIN.into(),
+                        logins: vec![LOGIN.into()],
                         paused: false,
                         ..Default::default()
                     },

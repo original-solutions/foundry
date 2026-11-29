@@ -280,7 +280,7 @@ fn narrowest(
         .project_factory
         .values()
         .filter(|f| f.on)
-        .map(|f| f.login.as_str())
+        .map(|f| f.login())
         .collect();
     let width = |machine: MachineId| {
         view.held(Target::Machine(machine)).map_or(0, |held| {
@@ -1044,7 +1044,7 @@ mod tests {
                 foundry_proto::ids::ProjectId(uuid::Uuid::from_u128(n as u128 + 1)),
                 foundry_proto::factory::ProjectFactory {
                     on: true,
-                    login: (*login).to_owned(),
+                    logins: vec![(*login).to_owned()],
                     ..Default::default()
                 },
             );
@@ -1222,7 +1222,7 @@ mod tests {
             foundry_proto::ids::ProjectId(uuid::Uuid::from_u128(99)),
             foundry_proto::factory::ProjectFactory {
                 on: false,
-                login: "rawphp".to_owned(),
+                logins: vec!["rawphp".to_owned()],
                 ..Default::default()
             },
         );

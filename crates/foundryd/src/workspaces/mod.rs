@@ -873,7 +873,7 @@ impl Inner {
                     .project_factory
                     .get(&project)
                     .filter(|f| f.on)
-                    .map(|f| f.login.clone());
+                    .map(|f| f.login().to_owned());
                 Ok(settings
                     .projects
                     .into_iter()

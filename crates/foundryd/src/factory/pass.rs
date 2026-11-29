@@ -3080,7 +3080,7 @@ mod tests {
                 project_id(),
                 ProjectFactory {
                     on: true,
-                    login: LOGIN.into(),
+                    logins: vec![LOGIN.into()],
                     paused: false,
                     ..Default::default()
                 },
@@ -5755,7 +5755,7 @@ mod tests {
                     pid(*n),
                     ProjectFactory {
                         on: true,
-                        login: format!("login-{n}"),
+                        logins: vec![format!("login-{n}")],
                         priority: *priority,
                         ..Default::default()
                     },
@@ -6093,7 +6093,7 @@ mod tests {
         fn on(login: &str, priority: Priority) -> ProjectFactory {
             ProjectFactory {
                 on: true,
-                login: login.into(),
+                logins: vec![login.into()],
                 priority,
                 ..Default::default()
             }

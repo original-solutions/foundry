@@ -329,7 +329,7 @@ impl Setup {
             project,
             ProjectFactory {
                 on: true,
-                login: login.into(),
+                logins: vec![login.into()],
                 paused: false,
                 ..Default::default()
             },
@@ -5638,7 +5638,7 @@ async fn a_project_whose_factory_is_off_but_has_a_login_works_as_before_and_no_c
             remote.project,
             ProjectFactory {
                 on: false,
-                login: "rawphp".into(),
+                logins: vec!["rawphp".into()],
                 paused: false,
                 ..Default::default()
             },

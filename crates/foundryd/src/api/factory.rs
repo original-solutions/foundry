@@ -70,10 +70,12 @@
 //!   through the coordinator as every shared setting is, `200 {settings}`. A field left out or
 //!   one it does not have, a value out of range (`poll_seconds` from 10 to 60), or one Claude
 //!   Code would not take as one word (`model`, `effort`), is `422`.
-//! - `POST /api/projects/{id}/factory` `{on, paused, login, priority}`: the project's factory
+//! - `POST /api/projects/{id}/factory` `{on, paused, logins, priority}`: the project's factory
 //!   setting, sent through the coordinator, `200 {factory}`. `priority` is `high`, `normal` or
-//!   `low`; left out or `null`, the stored one is kept, and any other value is `422`. `login`
-//!   may be left out, `null` or blank, which names none. Turning a project on is `422` unless
+//!   `low`; left out or `null`, the stored one is kept, and any other value is `422`. `logins`
+//!   is the logins in order (duplicates, compared without case, drop all but the first; `login`,
+//!   one login, is still read from older clients, and sending both is `422`); it may be left out,
+//!   `null` or empty, which names none. Turning a project on is `422` unless
 //!   its repo URL starts `https://github.com/` and names a repo: SSH and other hosts are out of
 //!   scope. A login is letters, digits and `-`. Turning a project on with no login named takes the
 //!   acting coordinator's default login at that moment (`foundryd github default`), and is `422`
@@ -1075,9 +1077,12 @@ fn on_github(repo: &str) -> bool {
 struct ProjectEdit {
     on: bool,
     paused: bool,
-    /// Absent, `null` or blank names none.
+    /// Absent, `null` or blank names none. Older clients send this one.
     #[serde(default)]
     login: Option<String>,
+    /// The logins in order. Absent, `null` or an empty list names none.
+    #[serde(default)]
+    logins: Option<Vec<String>>,
     /// Absent or `null` keeps the stored priority, so a client that does not know the field
     /// never resets it.
     #[serde(default)]
@@ -1092,14 +1097,23 @@ async fn project_factory(
 ) -> Result<Response, ApiError> {
     let project = parse_id(&id, "project", ProjectId)?;
     let edit: ProjectEdit = read(&body)?;
-    let named = edit
-        .login
-        .map(|login| login.trim().to_owned())
-        .filter(|login| !login.is_empty());
-    if let Some(login) = &named
-        && !secrets::is_login(login)
-    {
-        return Err(unprocessable(format!("a login is {}", secrets::LOGIN_RULE)));
+    if edit.login.is_some() && edit.logins.is_some() {
+        return Err(unprocessable(
+            "send either login or logins, not both: name the logins in logins".to_owned(),
+        ));
+    }
+    let mut named: Vec<String> = Vec::new();
+    for login in edit.logins.into_iter().flatten().chain(edit.login) {
+        let login = login.trim();
+        if login.is_empty() {
+            continue;
+        }
+        if !secrets::is_login(login) {
+            return Err(unprocessable(format!("a login is {}", secrets::LOGIN_RULE)));
+        }
+        if !named.iter().any(|kept| kept.eq_ignore_ascii_case(login)) {
+            named.push(login.to_owned());
+        }
     }
     let settings = on_store(&view.store, |store| store.settings()).await?;
     let Some(held_project) = settings.projects.iter().find(|p| p.id == project) else {
@@ -1116,15 +1130,15 @@ async fn project_factory(
         .project_factory
         .get(&project)
         .is_some_and(|factory| factory.on);
-    let login = match named {
-        Some(login) => {
+    let logins = match named {
+        named if !named.is_empty() => {
             if edit.on && !held_on && !on_github(&held_project.repo) {
                 return Err(refused_url());
             }
-            login
+            named
         }
-        None if !edit.on => String::new(),
-        None => {
+        _ if !edit.on => Vec::new(),
+        _ => {
             // On with no login: only a turn-on takes one, the acting coordinator's default at
             // that moment (F4), which only that machine's secret store holds. So the edit is
             // decided there, against its copy as read now.
@@ -1148,7 +1162,7 @@ async fn project_factory(
             // which `github_default` takes for the same thing.
             let secrets = view.secrets.clone();
             match blocking(move || secrets::try_github_default(&*secrets)).await? {
-                Ok(Some(login)) => login,
+                Ok(Some(login)) => vec![login],
                 Ok(None) => {
                     // #376 names the settings page here; its control to store a token is #377.
                     return Err(unprocessable(
@@ -1171,7 +1185,7 @@ async fn project_factory(
     };
     let factory = ProjectFactory {
         on: edit.on,
-        login,
+        logins,
         paused: edit.paused,
         priority: edit
             .priority

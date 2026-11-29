@@ -851,8 +851,8 @@ fn value_text(fleet: &Fleet, value: Option<&SettingValue>) -> String {
         ),
         Some(SettingValue::ProjectFactory(factory)) => {
             let mut text = if factory.on { "on" } else { "off" }.to_owned();
-            if !factory.login.is_empty() {
-                text.push_str(&format!(" as {}", factory.login));
+            if !factory.login().is_empty() {
+                text.push_str(&format!(" as {}", factory.login()));
             }
             if factory.paused {
                 text.push_str(", claims paused");
@@ -1175,7 +1175,7 @@ impl Attention {
                     .is_some_and(|repo| repo.eq_ignore_ascii_case(run.repo()))
             })
             .and_then(|project| settings.project_factory.get(&project.id))
-            .map(|factory| factory.login.clone());
+            .map(|factory| factory.login().to_owned());
         let Some(login) = login else {
             return error(
                 StatusCode::CONFLICT,
@@ -1909,13 +1909,13 @@ mod tests {
             Overwritten {
                 kept: Some(SettingValue::ProjectFactory(ProjectFactory {
                     on: true,
-                    login: "rawphp".into(),
+                    logins: vec!["rawphp".into()],
                     paused: false,
                     ..Default::default()
                 })),
                 lost: Some(SettingValue::ProjectFactory(ProjectFactory {
                     on: false,
-                    login: String::new(),
+                    logins: vec![],
                     paused: true,
                     ..Default::default()
                 })),
@@ -3423,7 +3423,7 @@ mod tests {
             id,
             ProjectFactory {
                 on: true,
-                login: "octocat".into(),
+                logins: vec!["octocat".into()],
                 paused: false,
                 ..Default::default()
             },
@@ -4229,7 +4229,7 @@ mod tests {
                     off.id,
                     ProjectFactory {
                         on: false,
-                        login: "alice".into(),
+                        logins: vec!["alice".into()],
                         paused: false,
                         ..ProjectFactory::default()
                     },

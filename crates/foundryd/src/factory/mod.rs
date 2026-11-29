@@ -144,7 +144,7 @@ fn watched_and_shared(
         let Some(factory) = settings.project_factory.get(&project.id) else {
             continue;
         };
-        if !factory.on || !crate::secrets::is_login(&factory.login) {
+        if !factory.on || !crate::secrets::is_login(factory.login()) {
             continue;
         }
         let Some(repo) = github_repo(&project.repo) else {
@@ -154,7 +154,7 @@ fn watched_and_shared(
         found.push(Watched {
             project: project.id,
             repo,
-            login: factory.login.clone(),
+            login: factory.login().to_owned(),
         });
     }
     // Repos are compared as a run id folds them: GitHub names are case-insensitive.
@@ -1364,7 +1364,7 @@ mod tests {
         }
         let on = |login: &str| ProjectFactory {
             on: true,
-            login: login.into(),
+            logins: vec![login.into()],
             paused: false,
             ..Default::default()
         };
@@ -1527,7 +1527,7 @@ mod tests {
                 project(*n),
                 ProjectFactory {
                     on: true,
-                    login: (*login).into(),
+                    logins: vec![(*login).into()],
                     paused: false,
                     ..Default::default()
                 },
@@ -2361,7 +2361,7 @@ mod tests {
                 project(n),
                 ProjectFactory {
                     on: true,
-                    login: "bot".into(),
+                    logins: vec!["bot".into()],
                     paused: false,
                     ..Default::default()
                 },

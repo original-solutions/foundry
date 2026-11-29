@@ -1781,7 +1781,7 @@ mod tests {
             },
             project: ProjectFactory {
                 on: true,
-                login: LOGIN.into(),
+                logins: vec![LOGIN.into()],
                 paused: project_paused,
                 ..Default::default()
             },
