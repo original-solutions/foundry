@@ -80,6 +80,11 @@ pub fn shell_quote(text: &str) -> String {
 /// The command's stdout goes to /dev/null, because Claude Code adds the stdout of some hooks
 /// to the model's context. It ends in `true`, because a hook that exits 2 blocks the tool
 /// call, and a post that fails must never stop the agent.
+///
+/// `enableAllProjectMcpServers` approves every server the project's `.mcp.json` declares.
+/// Without it Claude Code asks about each one before the session starts, and asks again in
+/// every new worktree, since it keeps the answer per folder. A server that cannot connect
+/// shows as failed and the session goes on.
 pub fn settings_json(curl_config: &Path) -> Value {
     let command = format!(
         "p=$(cat); n=0; while printf '%s' \"$p\" | curl -q -sS -m 5 -K {} -X POST --data-binary @- \
@@ -96,7 +101,7 @@ pub fn settings_json(curl_config: &Path) -> Value {
             ((*event).to_string(), json!([entry]))
         })
         .collect();
-    json!({ "hooks": hooks })
+    json!({ "hooks": hooks, "enableAllProjectMcpServers": true })
 }
 
 /// What a factory session's settings file holds: [`settings_json`], and the key that lets a
