@@ -33,8 +33,10 @@
 //! 6. Ready issues are claimed, oldest first (by number, as the runner orders them), while a run
 //!    slot is free, claims are not paused and `placing::place_run` has a machine. An issue
 //!    labelled `postponed`, one whose older run is gating, and one blocked by an open issue
-//!    (a dependency link, else its `## Depends on` text) is not claimed. Each waits in the
-//!    status's ready queue with its reason.
+//!    (a dependency link, else its `## Depends on` text, read from the snapshot's body) is not
+//!    claimed. Each waits in the status's ready queue with its reason. An issue found blocked
+//!    waits on that finding, with no read, while its `updatedAt` stays put, for
+//!    [`BLOCKERS_EVERY`]; the issue about to be claimed has its blockers read live once.
 //! 7. A machine heard from again (online now, not at the previous pass) has the orphans of
 //!    task 24 archived by force.
 //! 8. The holding status is written.
@@ -203,6 +205,10 @@ pub const SNAPSHOT_EVERY: Duration = Duration::from_secs(60);
 /// The oldest snapshot the claims start a claim from.
 pub const SNAPSHOT_CLAIM_AGE: Duration = Duration::from_secs(120);
 
+/// How long a ready issue's blockers, as last read, are kept while its `updatedAt` stays put: a
+/// linked blocker or a named issue can close without moving it.
+pub const BLOCKERS_EVERY: Duration = Duration::from_secs(300);
+
 /// What a ready issue waits for when the snapshot it was read from is older than
 /// [`SNAPSHOT_CLAIM_AGE`].
 pub const STALE_SNAPSHOT: &str = "the issues were read more than two minutes ago, so nothing is claimed until they are read again";
@@ -265,6 +271,28 @@ pub struct Memo {
     /// tracker has made a label write of the repo since. Dropped with the memo when this
     /// machine stops acting.
     snapshot: Option<IssueSnapshot>,
+    /// Each ready issue's blockers as last read, by issue number. Kept while the issue's
+    /// `updatedAt` in the snapshot is the one it was read at, for [`BLOCKERS_EVERY`]; an
+    /// issue that leaves the ready list loses its entry.
+    blockers: BTreeMap<u64, Blockers>,
+}
+
+/// A ready issue's blockers as one read found them.
+#[derive(Debug)]
+struct Blockers {
+    /// What the issue waits for: `None` when nothing open blocks it.
+    blocked: Option<String>,
+    /// The issue's `updatedAt` in the snapshot the read used.
+    updated_at: String,
+    /// When it was read, on the pass clock.
+    read_at: Duration,
+}
+
+impl Blockers {
+    /// Whether this read still answers for an issue whose `updatedAt` is `updated_at`, at `now`.
+    fn holds(&self, updated_at: &str, now: Duration) -> bool {
+        self.updated_at == updated_at && now.saturating_sub(self.read_at) < BLOCKERS_EVERY
+    }
 }
 
 /// A finished run as the status shows it, with where its `finished` event stands.
@@ -1406,6 +1434,9 @@ impl<'a, 'w> Pass<'a, 'w> {
         let mut issues = listing.items;
         issues.sort_by_key(|issue| issue.number);
         issues.dedup_by_key(|issue| issue.number);
+        self.memo
+            .blockers
+            .retain(|n, _| issues.iter().any(|issue| issue.number == *n));
         let paused = start::claims_paused(self.settings);
         let mut no_machine: Option<String> = None;
         for issue in issues {
@@ -1467,12 +1498,33 @@ impl<'a, 'w> Pass<'a, 'w> {
                 wait(self, NO_SLOT.into());
                 continue;
             }
-            let linked = world.tracker.open_blockers(&repo, n)?;
-            let blocked = if linked.is_empty() {
-                let text = world.tracker.text_blockers(&repo, n)?;
-                (!text.is_empty()).then(|| blocked_by(&repo, &text, FROM_TEXT))
-            } else {
-                Some(blocked_by(&repo, &linked, ""))
+            // The snapshot holds every issue of its listing, and is not stale here.
+            let Some(snapped) = self.memo.snapshot.as_ref().and_then(|s| s.issue(n)) else {
+                wait(self, STALE_SNAPSHOT.into());
+                continue;
+            };
+            let now = world.clock.now();
+            // Blocked as last read, with the issue unchanged since and the read recent: it
+            // waits, with no read. A clear verdict is never trusted, since the issue is about to
+            // be claimed: it is read live, once, from the snapshot's body.
+            let kept = self
+                .memo
+                .blockers
+                .get(&n)
+                .filter(|kept| kept.holds(&snapped.updated_at, now))
+                .and_then(|kept| kept.blocked.clone());
+            let blocked = match kept {
+                Some(blocked) => Some(blocked),
+                None => {
+                    let blocked = read_blockers(world.tracker, &repo, n, &snapped.body)?;
+                    let read = Blockers {
+                        blocked: blocked.clone(),
+                        updated_at: snapped.updated_at.clone(),
+                        read_at: now,
+                    };
+                    self.memo.blockers.insert(n, read);
+                    blocked
+                }
             };
             if let Some(blocked) = blocked {
                 wait(self, blocked);
@@ -1937,6 +1989,22 @@ fn live_machine_of(seen: &super::runs::progress::Seen) -> Option<MachineId> {
 /// A machine id as the ledger writes one.
 fn machine_id(text: &str) -> Option<MachineId> {
     uuid::Uuid::parse_str(text).ok().map(MachineId)
+}
+
+/// What `repo`'s issue `issue`, whose body is `body`, waits for: its open linked blockers, else
+/// the open issues its `## Depends on` text names; `None` when nothing open blocks it.
+fn read_blockers(
+    tracker: &dyn Commenting,
+    repo: &str,
+    issue: u64,
+    body: &str,
+) -> Result<Option<String>, TrackerError> {
+    let linked = tracker.open_blockers(repo, issue)?;
+    if !linked.is_empty() {
+        return Ok(Some(blocked_by(repo, &linked, "")));
+    }
+    let text = tracker.text_blockers(repo, issue, body)?;
+    Ok((!text.is_empty()).then(|| blocked_by(repo, &text, FROM_TEXT)))
 }
 
 /// What a blocker the `## Depends on` text names carries after it.

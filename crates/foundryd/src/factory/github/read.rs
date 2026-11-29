@@ -342,12 +342,6 @@ struct RawBlocker {
 }
 
 #[derive(serde::Deserialize)]
-struct RawIssueBody {
-    #[serde(default)]
-    body: Option<String>,
-}
-
-#[derive(serde::Deserialize)]
 struct RawRestState {
     state: String,
 }
@@ -958,31 +952,24 @@ pub fn open_blockers<G: Tracker + ?Sized>(
     Ok(open)
 }
 
-/// The issues the body's `## Depends on` section names that are not closed.
+/// The issues the `## Depends on` section of `body`, the body of `repo`'s issue `issue`, names
+/// that are not closed. The body is the caller's; each named issue's state is read by REST.
 pub fn text_blockers<G: Tracker + ?Sized>(
     gh: &G,
     repo: &str,
     issue: u64,
+    body: &str,
 ) -> Result<Vec<Blocker>, TrackerError> {
-    let body_args = vec![
-        "issue".to_string(),
-        "view".into(),
-        issue.to_string(),
-        "--repo".into(),
-        repo.into(),
-        "--json".into(),
-        "body".into(),
-    ];
-    let raw: RawIssueBody = gh_json(gh, &body_args, "an object with the issue's body")?;
-    let named = depends_on::blockers(raw.body.as_deref().unwrap_or(""));
+    let named = depends_on::blockers(body);
     if named.len() > MAX_DEPENDS_ON {
-        return Err(parse_error(
-            &body_args,
-            &format!(
-                "a Depends on section naming at most {MAX_DEPENDS_ON} issues, got {}",
+        return Err(TrackerError::Other {
+            kind: OtherKind::Parse,
+            message: format!(
+                "the Depends on section of {repo}#{issue} names {} issues: at most \
+                 {MAX_DEPENDS_ON} are read",
                 named.len()
             ),
-        ));
+        });
     }
     let mut open = Vec::new();
     for reference in named {
