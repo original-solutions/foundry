@@ -1,5 +1,5 @@
 import { useMutationState, useQuery } from "@tanstack/react-query";
-import { Link, useRouterState } from "@tanstack/react-router";
+import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import { ARCHIVE_ICON, TerminalMenu, useTerminalActions } from "./TerminalMenu";
 import { Children, useId, useState } from "react";
 import { cards, glance, lanes, topFiles, type Card, type Lane } from "./lanes";
@@ -78,7 +78,7 @@ const laneGlyph: Record<Lane, Glyph> = { needs: "waiting", working: "working", q
  * On a phone a line above the task box says what needs you, what works and what rests.
  */
 export function Board({
-  machines,
+  machines: fleetWide,
   projects,
   onJump,
   onChanges,
@@ -99,6 +99,10 @@ export function Board({
   traced: Set<string>;
 }) {
   const lens = useRouterState({ select: (s) => lensOf(s.location.pathname) ?? "lanes" });
+  const search = useRouterState({ select: (s) => s.location.search }) as { machine?: unknown };
+  // The route's JSON-parsing search reads `?machine=123` as a number, so the id is compared as text.
+  const only = search.machine === undefined ? undefined : fleetWide.find((m) => m.id === String(search.machine));
+  const machines = only ? [only] : fleetWide;
   const workspaces = machines.flatMap((m) => m.workspaces);
   const sessions = workspaces.reduce((n, w) => n + w.sessions.length, 0);
   const shells = workspaces.reduce((n, w) => n + w.shells.length, 0);
@@ -133,7 +137,7 @@ export function Board({
     leaving,
   );
 
-  const several = machines.length > 1;
+  const several = fleetWide.length > 1;
   return (
     <div className="absolute inset-0 flex flex-col">
       <div className="min-h-0 flex-1 overflow-y-auto">
@@ -143,11 +147,12 @@ export function Board({
               <StateGlyph glyph={needs ? "waiting" : "ready"} still />
               {glance(board, waiting)}
             </p>
-            <Composer mode="bar" id="board-task" projects={projects} workspaces={workspaces} launch={launch} onCreated={(session, warning) => onCreated(session, warning)} onJump={onJump} doneLabel="Clear" />
+            <Composer mode="bar" id="board-task" projects={projects} workspaces={fleetWide.flatMap((m) => m.workspaces)} launch={launch} onCreated={(session, warning) => onCreated(session, warning)} onJump={onJump} doneLabel="Clear" />
             <WaitingList />
             {/* The counts need room; the lens links, which the phone bar does not carry, show at every width. */}
             <div className="flex items-center gap-3 px-1">
               <p className="hidden min-w-0 flex-1 text-xs text-neutral-500 md:block">{counts}</p>
+              {only && <MachineChip machine={only} lens={lens} />}
               <LensLinks lens={lens} />
             </div>
           </div>
@@ -473,12 +478,31 @@ function ChangesFooter({ card, onScreen, onOpen }: { card: Card; onScreen: boole
   );
 }
 
+/** The machine the board is filtered to, named, with the button that shows every machine again. */
+function MachineChip({ machine, lens }: { machine: MachineView; lens: Lens }) {
+  const navigate = useNavigate();
+  const to = lenses.find((l) => l.lens === lens)!.to;
+  return (
+    <span className="flex shrink-0 items-center gap-1 rounded-full border border-neutral-700 bg-neutral-900 py-0.5 pr-0.5 pl-2.5 text-xs text-neutral-200" title={machine.id}>
+      {machine.name}
+      <button
+        type="button"
+        aria-label="Show every machine"
+        onClick={() => void navigate({ to, search: {} })}
+        className="grid size-5 place-items-center rounded-full text-neutral-400 hover:bg-neutral-800 hover:text-neutral-100"
+      >
+        <span aria-hidden="true">×</span>
+      </button>
+    </span>
+  );
+}
+
 /** The three links that choose how the board is read: its lanes, its shipping grouping and its timeline. */
 function LensLinks({ lens }: { lens: Lens }) {
   return (
     <nav aria-label="View" className="ml-auto flex shrink-0 gap-0.5 rounded-lg border border-neutral-800 bg-neutral-900 p-0.5 text-xs">
       {lenses.map((l) => (
-        <Link key={l.lens} to={l.to} aria-current={lens === l.lens ? "page" : undefined} className={`flex items-center rounded-md px-2.5 py-1 font-medium transition-colors ${lens === l.lens ? viewLook.on : viewLook.off}`}>
+        <Link key={l.lens} to={l.to} search={true} aria-current={lens === l.lens ? "page" : undefined} className={`flex items-center rounded-md px-2.5 py-1 font-medium transition-colors ${lens === l.lens ? viewLook.on : viewLook.off}`}>
           {l.name}
         </Link>
       ))}
