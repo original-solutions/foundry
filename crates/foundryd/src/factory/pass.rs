@@ -267,7 +267,8 @@ pub struct World<'a> {
     pub lease: &'a LeaseState,
     /// Whether the lease is held now: checked before every change.
     pub guard: &'a dyn Guard,
-    /// GitHub as the project's login, with the machine's hider.
+    /// GitHub with the project's credential (the App's installation token where it reaches the repo, else the first login with a token),
+    /// with the machine's hider.
     pub tracker: &'a dyn Commenting,
     pub worker: &'a dyn Worker,
     /// What the fleet shows this pass.

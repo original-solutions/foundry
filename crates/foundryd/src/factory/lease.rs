@@ -14,8 +14,8 @@
 //! `lease`, has no fetch refspec), so a commit with a big snapshot costs one object. Every git
 //! call runs with a token in its environment only (see [`GitAuth::apply`]), never in
 //! an argument; a lease made with [`Lease::with_source`] takes the token at each call, so an
-//! installation token that expires mid-tick is never used past its expiry, and ends within [`PUSH_LIMIT`] on the clock or is killed with everything it
-//! started. Nothing git says on stderr is kept, so no error or reason can quote a URL.
+//! installation token that expires mid-tick is never used past its expiry. Each git call ends
+//! within [`PUSH_LIMIT`] on the clock or is killed with everything it started. Nothing git says on stderr is kept, so no error or reason can quote a URL.
 //!
 //! [`Lease::tick`] reads the ref and acts on what it finds:
 //!

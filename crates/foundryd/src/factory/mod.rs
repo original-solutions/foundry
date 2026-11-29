@@ -15,7 +15,8 @@
 //!   follow it while the hold lasts, which puts the cut-off's count at most two minutes behind
 //!   the push, well inside the five minutes between the cut-off and a resume elsewhere;
 //! - its pass task, which runs [`pass::run`] every `poll_seconds` on a blocking thread, with a
-//!   fleet view read from the store, GitHub as the project's login through `gh`, and the
+//!   fleet view read from the store, GitHub with the project's credential (the App's installation token where it reaches the repo, else the first login with a token)
+//!   through `gh`, and the
 //!   [`FleetWorker`](fleet::FleetWorker).
 //!
 //! The projects run apart, so a slow `gh` in one project holds up no other: each pass and each
@@ -827,7 +828,7 @@ async fn lease_task(
     }
 }
 
-/// A tracker for a login this machine holds no token for: every call fails, and nothing is
+/// A tracker for a project none of whose logins this machine holds a token for: every call fails, and nothing is
 /// called, since the pass reads such a project as holding no token.
 struct NoTracker;
 
@@ -964,8 +965,8 @@ fn run_project<H: Host + ?Sized>(host: &H, watched: &Watched) -> runs::RunProjec
     }
 }
 
-/// GitHub as the project's login, and what the lease task's newest tick said: no token when
-/// none is held.
+/// GitHub with the project's credential (the App's installation token where it reaches the repo, else the first login with a token),
+/// and what the lease task's newest tick said: no token when none is held.
 fn tracker_of<H: Host>(
     shared: &Shared<H>,
     watched: &Watched,
@@ -1096,7 +1097,8 @@ impl Worker for NoWorker {
 /// the repo's owner when its installation reaches the repo, else the first of the project's
 /// logins that holds a usable token. The choice never looks at a budget, so a pass that ends
 /// on the App's budget being spent or paused does not fall back to a login: the App's limit is
-/// the project's limit.
+/// the project's limit. What the installation reaches is kept for [`REACH_KEPT`] per repo, and a
+/// failed mint is not tried again for [`MINT_BACKOFF`].
 #[derive(Clone)]
 pub struct Trackers {
     secrets: Arc<dyn Secrets>,
@@ -1501,7 +1503,8 @@ fn given(credential: Credential) -> (String, String) {
 /// ([`AppTokens::bot`](github::app::AppTokens::bot)), so once an owner's bot is known, GitHub
 /// failing after cannot make the factory its login alone there: only a failed read of the App
 /// from the secret store, or a new App, can. Until a read goes well, every pass reads again,
-/// with no backoff: #455 (the switch onto the App) decides that.
+/// with no backoff of its own: only a failed mint for the credential backs off
+/// ([`MINT_BACKOFF`]), which a read of the bot does not share.
 #[derive(Debug, Default)]
 pub(crate) struct Bots {
     /// The owners whose last read failed, logged when it did.
