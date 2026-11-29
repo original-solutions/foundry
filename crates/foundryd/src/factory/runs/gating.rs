@@ -175,6 +175,32 @@
 //! the wait, and never ends it early. The step is read from the round's steps and cleared by
 //! a new `gate-passed`.
 //!
+//! **An attempt gated in CI** (`gate_in_ci`, `docs/specs/ci-gate.md`). Before step 4 places
+//! anything, after the conflict check, a project with `gate_in_ci` chooses where the attempt is
+//! gated (`choose`): a base that is not the default branch is gated locally; otherwise the
+//! changed files are read, every page, then the pull request again, and a head or base that
+//! moved between the two reads records nothing (`NotReady`, the next pass chooses again). A path
+//! that is `.github` or under it, before or after a rename, or a list of `MAX_LISTED_FILES` or
+//! more, is gated locally, exactly as without the key. Anything else records
+//! `ci-waiting <attempt> <head> <generation> <ms> <base>` (`progress::CI_WAITING`, which holds
+//! the time worked as a gate's checkout does), places no workspace and takes no slot. Each pass
+//! while it waits (`wait_ci`) reads the pull request and the Actions-only checks on the
+//! recorded head (`Tracker::actions_checks`) and takes the first that holds: merged or closed
+//! ends the run with no pass; a head or base that moved is `gate-head-moved` and the next attempt
+//! is chosen again (a base off the run's goes through the binding check first), before any
+//! check is read, so the old head's cancelled runs spend no retry; a decision on record stands;
+//! GitHub's conflict fails the attempt with the conflict message; a failed check is sent back as
+//! a check failure; pending or missing waits up to `checks_minutes` from the wait's start, on
+//! the clock the checks wait uses (a takeover restarts it with a `checks-waiting` step), then is
+//! stuck (`checks-timed-out`); all passed records the attempt's `gate_command` lines (one per
+//! check, `required check <name>`, exit code 0, and 1 for a failed one on a failure) and its
+//! `gate_finished`, so the attempt counts as any other, then `gate-passed`, then the read with
+//! each check's result and link, and finishes the pass as step 7 does, the results comment
+//! (`gate::ci_results_comment`) built from that recorded read. A read that fails in the wait
+//! decides nothing and is the pass's error until `checks_minutes` have passed, then the run is
+//! stuck naming what could not be read. A pass gated in CI that a later pass finds on record is
+//! read by the Actions runs alone, as it was decided.
+//!
 //! The placement settings (`SharedSettings`) are a parameter: `RunContext` holds none, and
 //! `placing::place_gate` needs them.
 //!
@@ -432,7 +458,8 @@ pub enum GateStep {
     Abandoned,
     /// The gate is placed and its setup terminal has not exited.
     Running,
-    /// The gate passed and the required checks are not all in: read again next pass.
+    /// The gate passed, or the attempt is gated in CI, and the required checks are not all in:
+    /// read again next pass.
     ChecksPending,
     /// No gate slot is free: nothing was written or asked.
     Queued,
