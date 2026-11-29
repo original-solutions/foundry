@@ -273,6 +273,15 @@ describe("App", () => {
     expect(row.className).toMatch(/\bpointer-events-auto\b/);
   });
 
+  it("leaves the first-run page's strip empty while there are no alerts and nothing waits for a machine", async () => {
+    mockActions();
+    await open("/", { type: "state", protocol: 1, records: [sample(ME, 1)], settings: settings() });
+    await waitFor(() => expect(answered.filter((u) => u.endsWith("/api/attention")).length).toBeGreaterThan(0));
+    await waitFor(() => expect(answered.filter((u) => u.endsWith("/api/placements")).length).toBeGreaterThan(0));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 100)));
+    expect(slot().childElementCount).toBe(0);
+  });
+
   it("with only a run the Factory view holds listed, has no Needs you section on /, and no chip or dot on /machines", async () => {
     attention = [{ ...diskLow, id: "run_stuck:r1", kind: "run_stuck" }];
     mockActions();
