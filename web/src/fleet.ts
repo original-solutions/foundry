@@ -353,9 +353,10 @@ export const tendedByFactory = (run: FactoryRun | undefined): boolean => run !==
  * run's workspace can be empty between its sessions while the factory still builds in it; a
  * held-up run's is kept only for a person to look at, and its next attempt starts a new workspace
  * from what is on `origin` (factory/runs/start.rs, `resume_from`), never from the old worktree. The
- * archive is unforced, so uncommitted or unpushed work is kept. Letting a held-up run's workspace
- * go is a decision (PR #433: the stuck reason lives on in the issue's comment and the run's
- * events), not an oversight. The machine's sweep and a single Archive's no-dialog path
+ * archive is unforced, so uncommitted or unpushed work is kept, and so is a workspace a factory
+ * session still runs in, a held-up run's included (the owner answers 409 with `factory_sessions`).
+ * Letting a held-up run's workspace go once its session has ended is a decision (PR #433: the
+ * stuck reason lives on in the issue's comment and the run's events), not an oversight. The machine's sweep and a single Archive's no-dialog path
  * (`archivesAtOnce`) both ask here.
  */
 export const factoryLetsGo = (workspace: WorkspaceView): boolean => !tendedByFactory(workspace.factory) && !workspace.statusUnknown;
@@ -525,15 +526,13 @@ export function sessionLabelIn(state: SessionState, run: FactoryRun | undefined)
 }
 
 /**
- * The terminals of `workspace` that need you, most urgent first: those `needsYouIn` says do; or,
- * in a held-up run none of whose terminals does, its most urgent one, since the run itself waits
- * on you (G14) and its card opens there. The board's needs-you lane, the tab's count and the
- * next-up strip all go by it.
+ * The terminals of `workspace` that need you, most urgent first: those `needsYouIn` says do, and
+ * no others. A held-up run none of whose terminals does has none; it is on the Factory view. The
+ * board's needs-you lane, the tab's count and the next-up strip all go by it. A caller that holds the
+ * workspace's rows already sorted (a board card's) passes them as `sorted`, so they are not sorted again.
  */
-export function needingRows(workspace: WorkspaceView): Row[] {
-  const sorted = byUrgency(rows(workspace));
-  const need = sorted.filter((r) => needsYouIn(r.glyph, workspace.factory));
-  return need.length > 0 || !workspace.factory?.held ? need : sorted.slice(0, 1);
+export function needingRows(workspace: WorkspaceView, sorted: Row[] = byUrgency(rows(workspace))): Row[] {
+  return sorted.filter((r) => needsYouIn(r.glyph, workspace.factory));
 }
 
 /** `rows` with what needs a person first, then what is busy, then the rest; ties keep their order. */

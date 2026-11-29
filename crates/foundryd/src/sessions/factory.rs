@@ -25,10 +25,11 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use foundry_proto::ids::{ProjectId, SessionId, WorkspaceId};
+use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
+use foundry_proto::record::{Record, Session};
 use foundry_proto::state::SessionState;
 
-use super::{Inner, SessionError, Sessions, blocking, claude, lock, turns};
+use super::{Inner, SessionError, Sessions, blocking, claude, is_final, lock, turns};
 use crate::factory::messages::Message;
 use crate::git_auth::{self, GitAuth};
 use crate::terminals::TerminalError;
@@ -781,10 +782,21 @@ impl Sessions {
 
     /// The factory sessions of `project` that still run, sorted.
     pub fn factory_sessions(&self, project: ProjectId) -> Vec<SessionId> {
+        self.factory_sessions_of(|of| of == project)
+    }
+
+    /// The factory sessions of every project that still run, sorted. A start names its project
+    /// apart from its workspace, so a session in a workspace can be marked with another project
+    /// than the workspace's: what must not miss a session in a workspace reads these.
+    pub fn all_factory_sessions(&self) -> Vec<SessionId> {
+        self.factory_sessions_of(|_| true)
+    }
+
+    fn factory_sessions_of(&self, project: impl Fn(ProjectId) -> bool) -> Vec<SessionId> {
         let mut sessions: Vec<_> = lock(&self.inner.factory)
             .marks
             .iter()
-            .filter(|(id, p)| **p == project && self.inner.live(**id).is_some())
+            .filter(|(id, p)| project(**p) && self.inner.live(**id).is_some())
             .map(|(id, _)| *id)
             .collect();
         sessions.sort();
@@ -1214,6 +1226,19 @@ impl Warned {
             load: super::Backoff::new(),
         }
     }
+}
+
+/// Whether session `record` still runs on machine `me`: the record is `me`'s and not deleted, and
+/// the session has neither finished nor failed. [`runs_in`] adds the workspace.
+pub fn runs_on(record: &Record<Session>, me: MachineId) -> bool {
+    record.owner == me && !record.deleted && !is_final(record.body.state)
+}
+
+/// Whether session `record` still runs on machine `me` in `workspace` ([`runs_on`]). The factory
+/// start route reads it to find the build that already runs there, and an unforced archive to be
+/// held up by it, so the two never disagree on which sessions run.
+pub fn runs_in(record: &Record<Session>, me: MachineId, workspace: WorkspaceId) -> bool {
+    record.body.workspace == workspace && runs_on(record, me)
 }
 
 #[cfg(test)]
@@ -4755,5 +4780,51 @@ exec "$agent" "$@""#;
         assert!(!logged.text().contains(TOKEN));
         assert!(!logged.text().contains(SECRET));
         f.assert_nothing_left(&f.sessions, project);
+    }
+
+    #[test]
+    fn a_session_runs_in_a_workspace_only_while_its_live_record_is_this_machines_and_there() {
+        let (me, workspace) = (MachineId::random(), WorkspaceId::random());
+        let record = |owner, deleted, workspace, state| Record {
+            owner,
+            version: 1,
+            deleted,
+            body: Session {
+                id: SessionId::random(),
+                workspace,
+                terminal: foundry_proto::ids::TerminalId::random(),
+                model: MODEL.into(),
+                state,
+                name: None,
+            },
+        };
+        for state in [
+            SessionState::Starting,
+            SessionState::Working,
+            SessionState::WaitingForYou,
+            SessionState::Idle,
+            SessionState::Stuck,
+            SessionState::Unreachable,
+        ] {
+            assert!(
+                runs_in(&record(me, false, workspace, state), me, workspace),
+                "{state:?}"
+            );
+        }
+        for state in [SessionState::Finished, SessionState::Failed] {
+            let ended = record(me, false, workspace, state);
+            assert!(!runs_on(&ended, me), "{state:?}");
+            assert!(!runs_in(&ended, me, workspace), "{state:?}");
+        }
+        let idle = SessionState::Idle;
+        assert!(!runs_in(
+            &record(MachineId::random(), false, workspace, idle),
+            me,
+            workspace
+        ));
+        assert!(!runs_in(&record(me, true, workspace, idle), me, workspace));
+        let elsewhere = record(me, false, WorkspaceId::random(), idle);
+        assert!(runs_on(&elsewhere, me));
+        assert!(!runs_in(&elsewhere, me, workspace));
     }
 }

@@ -249,7 +249,7 @@ async fn send_settings(
     let seq = settings.seq;
     let message = PeerMessage::Settings {
         protocol: open.speak,
-        settings: settings.for_protocol(open.speak),
+        settings: Box::new(settings.for_protocol(open.speak)),
     };
     if !send_message(send, &message).await {
         return false;
@@ -635,7 +635,7 @@ async fn take(
         PeerMessage::Settings { settings, .. } => {
             if let Some(coordinator) = inner.coordinator() {
                 coordinator
-                    .take_settings(peer, speak, settings)
+                    .take_settings(peer, speak, *settings)
                     .await
                     .map_err(|error| format!("settings from {peer} not stored: {error}"))?;
             }

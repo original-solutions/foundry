@@ -39,6 +39,10 @@ const records = (state: SessionState = "working"): AnyRecord[] => [
 
 const answers: Record<string, () => Response | Promise<Response>> = {};
 let reads: string[] = [];
+/** What the board's reads of the attention list and of the waiting creates answer. */
+let attention: unknown[] = [];
+let placements: unknown[] = [];
+let attentionReads = 0;
 const readsOf = (workspace: string) => reads.filter((u) => u.includes(`/${workspace}/`)).length;
 /** How many times `workspace`'s changes were read, leaving out where its branch stands. */
 const changesOf = (workspace: string) => reads.filter((u) => u === `/api/workspaces/${workspace}/changes`).length;
@@ -67,6 +71,9 @@ function scroll(name: string, onScreen: boolean) {
 
 beforeEach(() => {
   reads = [];
+  attention = [];
+  placements = [];
+  attentionReads = 0;
   watched = [];
   localStorage.clear();
   startOnScreen = true;
@@ -90,6 +97,11 @@ beforeEach(() => {
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string) => {
+      if (url === "/api/attention") {
+        attentionReads += 1;
+        return json(200, { items: attention });
+      }
+      if (url === "/api/placements") return json(200, { requests: placements });
       reads.push(url);
       return answers[url]();
     }),
@@ -642,6 +654,14 @@ describe("On a phone", () => {
     expect(screen.getByText("1 needs you · 1 working · 1 quiet")).toBeDefined();
   });
 
+  it("counts at the top the terminals that need you, as the Needs you section does, not the cards", async () => {
+    const twice: AnyRecord[] = [sample(ME, 1), workspace(ME, "w1", "fix login"), terminal(ME, "t1", "w1"), session(ME, "s1", "w1", "t1", "waiting_for_you"), terminal(ME, "t2", "w1"), session(ME, "s2", "w1", "t2", "waiting_for_you")];
+    await show(fleet(twice, settings()));
+    expect(screen.getByText("2 need you")).toBeDefined();
+    const needs = screen.getByRole("region", { name: "Needs you" });
+    expect(within(needs).getAllByText(/^\d+$/)[0].textContent).toBe("2");
+  });
+
   it("keeps the lens links, which the phone bar does not carry, and hides only the counts beside them", async () => {
     await show(fleet(records(), settings()));
     const lens = screen.getByRole("navigation", { name: "View" });
@@ -727,14 +747,14 @@ describe("The task bar", () => {
 
 /** Project p1's believed status: run 162 builds in w1, run 170 is held up in w2. */
 describe("Board and the factory", () => {
-  const factoryRecords = (): AnyRecord[] => [
+  const factoryRecords = (second: SessionState = "finished"): AnyRecord[] => [
     sample(ME, 1),
     workspace(ME, "w1", "fac 162"),
     terminal(ME, "t1", "w1"),
     session(ME, "s1", "w1", "t1", "stuck"),
     workspace(ME, "w2", "fac 170"),
     terminal(ME, "t2", "w2"),
-    session(ME, "s2", "w2", "t2", "finished"),
+    session(ME, "s2", "w2", "t2", second),
     onCommit(ME, "w3", "far away"),
   ];
   beforeEach(() => {
@@ -755,36 +775,46 @@ describe("Board and the factory", () => {
     expect(within(run).queryByRole("link", { name: /^factory/ })).toBeNull();
   });
 
-  it("keeps a factory session P1 marks stuck under working, quiet 10+ min, and a held-up run's card under needs you", async () => {
+  it("keeps a factory session P1 marks stuck under working, quiet 10+ min, and leaves a held-up run with nothing to answer off the lanes", async () => {
     await show(withFactory(fleet(factoryRecords(), settings()), factoryStatuses()));
     const working = screen.getByRole("region", { name: "Working" });
     expect(within(within(working).getByRole("article", { name: "fac 162" })).getByText("Quiet 10+ min")).toBeDefined();
-    expect(within(screen.getByRole("region", { name: "Needs you" })).getByRole("article", { name: "fac 170" })).toBeDefined();
+    expect(screen.queryByRole("article", { name: "fac 170" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Needs you" })).toBeNull();
+  });
+
+  it("still shows a held-up run with nothing to answer on the Shipping lens", async () => {
+    await show(withFactory(fleet(factoryRecords(), settings()), factoryStatuses()), vi.fn(), {}, true, "/shipping");
+    expect(await screen.findByRole("article", { name: "fac 170" })).toBeDefined();
+    expect(screen.getByRole("article", { name: "fac 162" })).toBeDefined();
   });
 
   describe("a held-up run's stage", () => {
     const reason = "gate red: make check fails on main, see the gate log";
     const stuck = () => factoryStatus("p1", { "original-solutions__foundry__162__1": ["w1"] }, { "original-solutions__foundry__170__1": { kind: "stuck", workspaces: ["w2"], reason } });
-
-    it("says what the run is stuck on where its card names its ended session's state, with the whole reason on hover", async () => {
-      await show(withFactory(fleet(factoryRecords(), settings()), stuck()));
+    it("says what the run is stuck on where its card names its failed session's state, with the whole reason on hover", async () => {
+      await show(withFactory(fleet(factoryRecords("failed"), settings()), stuck()));
       const label = within(card("fac 170")).getByText("Stuck · gate red: make check…");
-      expect(label.getAttribute("title")).toBe(`Stuck · ${reason}`);
+      expect(label.getAttribute("title")).toBe(`Failed — Stuck · ${reason}`);
       expect(within(card("fac 170")).queryByText("Ended")).toBeNull();
     });
 
     it("says it on the line's lead terminal and its glyph in the list too", async () => {
       localStorage.setItem("foundry.layout", "list");
-      await show(withFactory(fleet(factoryRecords(), settings()), stuck()));
+      await show(withFactory(fleet(factoryRecords("failed"), settings()), stuck()));
       const label = within(card("fac 170")).getByText("Stuck · gate red: make check…");
-      expect(label.getAttribute("title")).toBe(`Stuck · ${reason}`);
-      expect(within(card("fac 170")).getByRole("link", { name: `opus Stuck · ${reason}` })).toBeDefined();
+      expect(label.getAttribute("title")).toBe(`Failed — Stuck · ${reason}`);
+      expect(within(card("fac 170")).getByRole("link", { name: `opus Failed — Stuck · ${reason}` })).toBeDefined();
     });
   });
 
-  it("moves a needs-info run's card under needs you too", async () => {
-    await show(withFactory(fleet(factoryRecords(), settings()), factoryStatuses("needs_info")));
-    expect(within(screen.getByRole("region", { name: "Needs you" })).getByRole("article", { name: "fac 170" })).toBeDefined();
+  it("puts a needs-info run's card under needs you when its terminal waits, and counts terminals, not cards", async () => {
+    const records = [...factoryRecords("waiting_for_you"), terminal(ME, "t9", "w2"), session(ME, "s9", "w2", "t9", "waiting_for_you")];
+    await show(withFactory(fleet(records, settings()), factoryStatuses("needs_info")));
+    const needs = screen.getByRole("region", { name: "Needs you" });
+    expect(within(needs).getByRole("article", { name: "fac 170" })).toBeDefined();
+    expect(within(needs).getByText("2")).toBeDefined();
+    expect(within(screen.getByRole("region", { name: "Working" })).getByText("1")).toBeDefined();
   });
 
   it("marks a factory run's line and shows a commit's line by its commit in the list too", async () => {
@@ -799,4 +829,118 @@ describe("Board and the factory", () => {
     await show(fleet(factoryRecords(), settings()));
     expect(within(card("far away")).getByText("demo · fedcba9")).toBeDefined();
   });
+});
+
+describe("Needs you and the fleet alerts", () => {
+  const diskLow = {
+    id: "disk_low:" + ME,
+    kind: "disk_low",
+    machine: ME,
+    machine_name: "this-mac",
+    what: "this-mac has 2 GB of disk free",
+    todo: "Free some disk",
+    terminal: null,
+    issue_url: null,
+    pr_url: null,
+  };
+  const calm = (): AnyRecord[] => [sample(ME, 1), workspace(ME, "w1", "fix login"), terminal(ME, "t1", "w1"), session(ME, "s1", "w1", "t1", "working")];
+
+  it("puts the Fleet alerts group in the Needs you section, under the session cards, with its own count", async () => {
+    attention = [diskLow, { ...diskLow, id: "gateway_unhealthy:" + ME, kind: "gateway_unhealthy", what: "The gateway cannot be checked" }];
+    await show(fleet(records(), settings()));
+    const needs = screen.getByRole("region", { name: "Needs you" });
+    const group = await within(needs).findByRole("region", { name: "Fleet alerts" });
+    expect(within(group).getByText(diskLow.what)).toBeDefined();
+    expect(within(group).getByText("2")).toBeDefined();
+    const cardEl = within(needs).getByRole("article", { name: "tidy readme" });
+    expect(cardEl.compareDocumentPosition(group) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("leaves the section's amber count at the terminals that need you, not adding the alerts", async () => {
+    attention = [diskLow, { ...diskLow, id: "x", kind: "update_refused" }];
+    await show(fleet(records(), settings()));
+    const needs = screen.getByRole("region", { name: "Needs you" });
+    await within(needs).findByRole("region", { name: "Fleet alerts" });
+    const counts = within(needs).getAllByText(/^\d+$/).map((e) => e.textContent);
+    expect(counts).toEqual(["1", "2"]);
+  });
+
+  it("shows the section with only fleet alerts, saying 0 of its own", async () => {
+    attention = [diskLow];
+    await show(fleet(calm(), settings()));
+    const needs = await screen.findByRole("region", { name: "Needs you" });
+    expect(within(needs).getByRole("region", { name: "Fleet alerts" })).toBeDefined();
+    expect(within(needs).queryByRole("article")).toBeNull();
+    expect(within(needs).getAllByText(/^\d+$/).map((e) => e.textContent)).toEqual(["0", "1"]);
+  });
+
+  it("shows the section with only fleet alerts as a list too, with no empty list of workspaces above the group", async () => {
+    localStorage.setItem("foundry.layout", "list");
+    attention = [diskLow];
+    await show(fleet(calm(), settings()));
+    const needs = await screen.findByRole("region", { name: "Needs you" });
+    const group = await within(needs).findByRole("region", { name: "Fleet alerts" });
+    expect(within(group).getByText(diskLow.what)).toBeDefined();
+    const lists = within(needs).getAllByRole("list");
+    expect(lists.length).toBeGreaterThan(0);
+    for (const list of lists) expect(group.contains(list)).toBe(true);
+  });
+
+  it("does not show the section when the only listed item is a run the Factory view holds", async () => {
+    attention = [{ ...diskLow, id: "run_stuck:r1", kind: "run_stuck" }];
+    await show(fleet(calm(), settings()));
+    await waitFor(() => expect(attentionReads).toBeGreaterThan(0));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(screen.queryByRole("region", { name: "Needs you" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Fleet alerts" })).toBeNull();
+  });
+
+  it("shows the section with only sessions, and no Fleet alerts group", async () => {
+    await show(fleet(records(), settings()));
+    const needs = screen.getByRole("region", { name: "Needs you" });
+    await waitFor(() => expect(attentionReads).toBeGreaterThan(0));
+    expect(within(needs).queryByRole("region", { name: "Fleet alerts" })).toBeNull();
+  });
+
+  it("does not show the section with neither", async () => {
+    await show(fleet(calm(), settings()));
+    await waitFor(() => expect(attentionReads).toBeGreaterThan(0));
+    expect(screen.queryByRole("region", { name: "Needs you" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Fleet alerts" })).toBeNull();
+  });
+
+  it("shows the section, saying it could not check, when the first read of the alerts fails", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => (url === "/api/attention" ? json(500, { error: "the store cannot be read" }) : url === "/api/placements" ? json(200, { requests: [] }) : answers[url]())),
+    );
+    await show(fleet(calm(), settings()));
+    const group = await screen.findByRole("region", { name: "Fleet alerts" });
+    expect(within(screen.getByRole("region", { name: "Needs you" })).getByRole("region", { name: "Fleet alerts" })).toBe(group);
+    expect(group.textContent).toContain("Could not check what needs attention: the store cannot be read.");
+  });
+
+  it("shows the section on the Lanes lens only", async () => {
+    attention = [diskLow];
+    await show(fleet(calm(), settings()), vi.fn(), {}, false, "/shipping");
+    await waitFor(() => expect(attentionReads).toBeGreaterThan(0));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(screen.queryByRole("region", { name: "Fleet alerts" })).toBeNull();
+  });
+});
+
+describe("The waiting list under the task box", () => {
+  const held = { id: "r1", project: "p1", name: "docs", state: "waiting", waiting_since: Date.now(), reasons: ["laptop: offline"], error: null };
+
+  for (const path of ["/", "/shipping", "/timeline"]) {
+    it(`sits directly under the task box on ${path}, unfolded`, async () => {
+      placements = [held];
+      await show(fleet(records(), settings()), vi.fn(), {}, false, path);
+      const list = await screen.findByRole("region", { name: "Waiting for a machine" });
+      expect(within(list).getByText("laptop: offline")).toBeDefined();
+      const box = screen.getByRole("textbox", { name: "New task" });
+      expect(box.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(within(list).getByRole("button", { name: "Cancel docs" })).toBeDefined();
+    });
+  }
 });

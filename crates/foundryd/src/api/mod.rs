@@ -56,8 +56,11 @@
 //!   {request, reasons}` and the request waits on this machine: see [`placement`](crate::placement)
 //!   for it and for `GET /api/placements` and `POST /api/placements/{id}/cancel`.
 //! - `POST /api/workspaces/{id}/archive` `{force}` (the body is optional): `204`, or `409` with
-//!   the uncommitted files, unpushed commits and submodules that hold it up, and `detached`:
-//!   whether its folder is no longer a git worktree of its project, which holds it up too.
+//!   the uncommitted files, unpushed commits and submodules that hold it up, `detached`:
+//!   whether its folder is no longer a git worktree of its project, which holds it up too, and
+//!   `factory_sessions`: the factory sessions that still run in it, which hold an unforced
+//!   archive up too, checked on the machine that owns the workspace, so an archive carried there
+//!   is held up the same. A forced archive, the factory's own and Archive anyway, ends them.
 //! - `POST /api/workspaces/{id}/sessions` `{model, prompt}` (`prompt` is optional): starts
 //!   Claude Code in the workspace, on `prompt` as its first prompt when one is given, `201 {id}`.
 //!   A blank prompt is none; one with a NUL or over 20,000 characters is `422`.
@@ -476,6 +479,7 @@ impl IntoResponse for ApiError {
                     "submodules": redacted(&dirty.submodules),
                     // The archive dialog's line for it is #323's, which #321 left it to.
                     "detached": dirty.detached,
+                    "factory_sessions": dirty.factory_sessions,
                 });
                 return (StatusCode::CONFLICT, Json(body)).into_response();
             }
@@ -1250,7 +1254,10 @@ async fn archive_workspace(
             )
         })?
     };
-    api.workspaces.archive(id, archive.force).await?;
+    let sessions = api.sessions.clone();
+    api.workspaces
+        .archive_unless_running(id, archive.force, move || sessions.all_factory_sessions())
+        .await?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
@@ -1506,6 +1513,7 @@ mod factory_events {
             gate_infra: Vec::new(),
             finished: Vec::new(),
             foreign: Vec::new(),
+            to_remove: Vec::new(),
             credential: None,
         }
     }

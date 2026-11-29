@@ -148,9 +148,9 @@ describe("pulse", () => {
     expect(pulse(machines)).toEqual({ glyph: "stuck", needYou: 1, working: 1 });
   });
 
-  it("counts a held-up run's workspace as needing you though none of its terminals does", () => {
+  it("counts a held-up run's terminals that need you, and none for a run with nothing to answer", () => {
     const RUN = "original-solutions__foundry__170__1";
-    expect(pulse(withFactory(world("finished"), factoryStatus("p1", {}, { [RUN]: { kind: "stuck", workspaces: ["w1"] } }))).needYou).toBe(1);
+    expect(pulse(withFactory(world("finished"), factoryStatus("p1", {}, { [RUN]: { kind: "stuck", workspaces: ["w1"] } }))).needYou).toBe(0);
     expect(pulse(withFactory(world("stuck"), factoryStatus("p1", {}, { [RUN]: { kind: "stuck", workspaces: ["w1"] } }))).needYou).toBe(1);
     expect(pulse(world("finished")).needYou).toBe(0);
   });
