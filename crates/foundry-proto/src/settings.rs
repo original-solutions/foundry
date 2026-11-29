@@ -1765,7 +1765,7 @@ pub(crate) mod tests {
             #[serde(default)]
             pub project_factory: BTreeMap<ProjectId, ProjectFactory>,
             #[serde(default)]
-            pub factory_seen: Box<BTreeMap<MachineId, u64>>,
+            pub factory_seen: BTreeMap<MachineId, u64>,
         }
 
         #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]

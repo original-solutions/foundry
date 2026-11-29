@@ -795,7 +795,7 @@ fn ordered_by(held: &SharedSettings, peer: MachineId, order: Vec<MachineId>) -> 
 fn settings_message(settings: SharedSettings) -> PeerMessage {
     PeerMessage::Settings {
         protocol: PROTOCOL,
-        settings,
+        settings: Box::new(settings),
     }
 }
 
@@ -1045,7 +1045,7 @@ async fn a_returning_machine_numbers_nothing_until_it_has_every_online_machines_
         &conn,
         &PeerMessage::Settings {
             protocol: PROTOCOL,
-            settings: theirs,
+            settings: Box::new(theirs),
         },
     )
     .await;
@@ -2639,7 +2639,7 @@ fn older_settings(settings: &SharedSettings) -> PeerMessage {
 fn settings_speaking(settings: &SharedSettings, protocol: u16) -> PeerMessage {
     PeerMessage::Settings {
         protocol,
-        settings: settings.for_protocol(protocol),
+        settings: Box::new(settings.for_protocol(protocol)),
     }
 }
 
@@ -2830,10 +2830,10 @@ fn set_project_host(n: u128, template: &str) -> Edit {
 }
 
 fn vcpu_limit(settings: &SharedSettings) -> Option<u32> {
-    match settings.host.get(&HostKind::Vims) {
-        Some(HostSettings::Vims(vims)) => Some(vims.vcpu_limit),
-        None => None,
-    }
+    settings
+        .host
+        .get(&HostKind::Vims)
+        .map(|HostSettings::Vims(vims)| vims.vcpu_limit)
 }
 
 /// Whether `json`, a settings message, names anything of a host: a key, a stamp, a "setting

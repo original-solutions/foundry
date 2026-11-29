@@ -689,7 +689,7 @@ fn apply_factory_in_tx(
         | FactoryBody::Status(FactoryStatus { generation, .. }) => {
             to_sql("generation", *generation)?;
         }
-        FactoryBody::Held(_) | FactoryBody::Turn(_) => {}
+        FactoryBody::Held(_) | FactoryBody::Turn(_) | FactoryBody::HostRun(_) => {}
     }
     let key = record.key();
     let owner = record.owner.to_string();

@@ -69,10 +69,11 @@ pub enum PeerMessage {
         protocol: u16,
         records: Vec<AnyRecord>,
     },
-    /// The shared settings as the sender holds them.
+    /// The shared settings as the sender holds them. Boxed, as the largest message by far, so
+    /// every other message is not as large; it is written as the settings themselves.
     Settings {
         protocol: u16,
-        settings: SharedSettings,
+        settings: Box<SharedSettings>,
     },
     /// Opens a link, in place of a hello, that carries one of the receiver's terminals to the
     /// sender: who is speaking and which terminal.
@@ -241,7 +242,7 @@ mod tests {
             },
             PeerMessage::Settings {
                 protocol: PROTOCOL,
-                settings: settings(),
+                settings: Box::new(settings()),
             },
             PeerMessage::Relay {
                 protocol: PROTOCOL,
@@ -655,7 +656,7 @@ mod tests {
                 format!(r#"{{"type":"settings","protocol":1,"settings":{settings}}}"#),
                 PeerMessage::Settings {
                     protocol: 1,
-                    settings: SharedSettings::default(),
+                    settings: Box::default(),
                 },
             ),
             (

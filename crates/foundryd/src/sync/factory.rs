@@ -10,6 +10,12 @@
 //! nothing is sent on it and anything that arrives on it is dropped. A machine that updates
 //! later says hello on 5 holding none, and is sent every one.
 //!
+//! A record of a kind that came with a later protocol, a `host_run` from [`HOSTS_SINCE`]
+//! ([`FactoryBody::since`]), goes only on a link in that protocol or later: a link in an older
+//! one is sent every other record, and the cursor moves past the ones held back, and one that
+//! arrives on it is dropped. Catching such a peer up once it speaks the later protocol is not
+//! done here.
+//!
 //! Sending stops at the highest factory version sent, so a machine's own factory records must
 //! be stored in the order of their versions: a writer takes
 //! [`Store::own_next_factory_version`] and applies the record while holding the store's lock
@@ -35,6 +41,8 @@ use std::collections::BTreeMap;
 
 use foundry_proto::factory::{FactoryBody, FactoryRecord};
 use foundry_proto::ids::MachineId;
+#[cfg(doc)]
+use foundry_proto::messages::HOSTS_SINCE;
 use foundry_proto::messages::{FACTORY_SINCE, PeerMessage};
 use tokio::sync::mpsc::Sender;
 use tokio::time::Instant;
@@ -86,8 +94,11 @@ pub(super) async fn versions(inner: &Inner, speak: u16) -> BTreeMap<MachineId, u
 
 /// Where a link is in sending this machine's factory records.
 pub(super) struct Cursor {
-    /// The highest version of this machine's factory records the peer has been sent.
+    /// The highest version of this machine's factory records the peer has been sent, or held
+    /// back from it because its link's protocol does not carry them.
     sent: u64,
+    /// The highest version read into `pending` so far, held back or not.
+    read: u64,
     /// Records read above `sent`, in version order, that did not fit in the last message.
     pending: Vec<FactoryRecord>,
     /// Whether the batch `pending` came from was full, so more may wait above it.
@@ -101,6 +112,7 @@ impl Cursor {
     pub(super) fn new(held: u64) -> Self {
         Self {
             sent: held,
+            read: held,
             pending: Vec::new(),
             more: false,
             warned: None,
@@ -127,7 +139,9 @@ pub(super) enum Sent {
 /// for the link's settings, its check of the machine list and P1's records, and none of them
 /// waits behind more than one factory message. It says [`Sent::More`] while more wait, so the
 /// round comes again once the queue is empty. Nothing goes on a link that carries no factory
-/// record, and nothing goes when nothing is new: the P1 heartbeat keeps the link alive.
+/// record, and nothing goes when nothing is new: the P1 heartbeat keeps the link alive. A record
+/// of a kind the link's protocol does not carry ([`FactoryBody::since`]) is not sent, and the
+/// cursor moves past it, so a batch of only such records sends no message.
 ///
 /// A factory record of this machine's own that cannot be read stops the send at the batch that
 /// holds it, as it does for P1's records, with a warning once a minute.
@@ -158,6 +172,9 @@ pub(super) async fn send_own(
         {
             Ok(batch) => {
                 cursor.more = batch.len() == BATCH;
+                if let Some(last) = batch.last() {
+                    cursor.read = last.version;
+                }
                 cursor.pending = batch;
             }
             Err(error) => {
@@ -172,21 +189,29 @@ pub(super) async fn send_own(
             }
         }
     }
+    // A record the link's protocol does not carry is held back before the cut, so a message is
+    // never cut short by records it does not hold; the cursor still moves past them.
+    cursor.pending.retain(|record| record.body.since() <= speak);
     let rest = cursor
         .pending
         .split_off(fitting(&cursor.pending, FACTORY_BATCH_BYTES));
     let records = std::mem::replace(&mut cursor.pending, rest);
-    let Some(newest) = records.last().map(|record| record.version) else {
-        return Sent::Done;
+    // With the rest of the batch still to send, the cursor stops at the last record sent;
+    // with none left, at the last record read, held back or not.
+    let newest = match records.last() {
+        Some(record) if !cursor.pending.is_empty() => record.version,
+        _ => cursor.read,
     };
-    let message = PeerMessage::FactoryRecords {
-        protocol: speak,
-        records,
-    };
-    if !send_message(send, &message).await {
-        return Sent::Closed;
+    if !records.is_empty() {
+        let message = PeerMessage::FactoryRecords {
+            protocol: speak,
+            records,
+        };
+        if !send_message(send, &message).await {
+            return Sent::Closed;
+        }
     }
-    cursor.sent = newest;
+    cursor.sent = cursor.sent.max(newest);
     if cursor.more || !cursor.pending.is_empty() {
         Sent::More
     } else {
@@ -227,7 +252,8 @@ fn fitting(records: &[FactoryRecord], budget: usize) -> usize {
 /// record it stored.
 ///
 /// A link in a protocol before [`FACTORY_SINCE`] carries no factory record, so one that
-/// arrives on it is dropped.
+/// arrives on it is dropped, and a record of a kind the link's protocol does not carry
+/// ([`FactoryBody::since`]) is dropped the same way.
 pub(super) async fn take(
     inner: &Inner,
     peer: MachineId,
@@ -239,6 +265,13 @@ pub(super) async fn take(
         return Ok(());
     }
     for record in records {
+        if record.body.since() > speak {
+            tracing::debug!(
+                "sync: {peer} sent a {} factory record on a protocol {speak} link; dropped",
+                record.body.kind()
+            );
+            continue;
+        }
         let changed = inner.factory_changed.clone();
         let freshness = lock(&inner.freshness).clone();
         let (applied, record) = on_store(&inner.store, move |store| {
@@ -342,6 +375,7 @@ mod tests {
 
     use foundry_proto::factory::{FactoryBody, ProjectFactory, RunEvent, RunId};
     use foundry_proto::ids::{ProjectId, SessionId, WorkspaceId};
+    use foundry_proto::messages::HOSTS_SINCE;
     use foundry_proto::settings::{Machine, Project};
     use futures::future::BoxFuture;
 

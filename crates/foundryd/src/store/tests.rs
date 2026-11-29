@@ -1521,6 +1521,7 @@ fn status_body(project: ProjectId, pass: u64, generation: u64) -> FactoryStatus 
         gate_infra: vec![],
         finished: vec![],
         foreign: vec![],
+        to_remove: vec![],
     }
 }
 

@@ -354,7 +354,7 @@ mod tests {
             };
             let settings = settings.map(|settings| PeerMessage::Settings {
                 protocol: PROTOCOL,
-                settings,
+                settings: Box::new(settings),
             });
             for message in [hello].into_iter().chain(settings).chain([nothing]) {
                 theirs

@@ -1162,7 +1162,7 @@ async fn the_daemons_peer_link_sends_its_shared_settings_after_the_hellos() {
     let settings = tokio::time::timeout(Duration::from_secs(20), async {
         while let Some(text) = conn.recv.recv().await {
             if let Ok(PeerMessage::Settings { settings, .. }) = serde_json::from_str(&text) {
-                return Some(settings);
+                return Some(*settings);
             }
         }
         None

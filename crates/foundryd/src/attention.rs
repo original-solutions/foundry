@@ -80,7 +80,9 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use foundry_proto::factory::{FactoryStatus, HeldUpKind, NotHolding, RunId};
+use foundry_proto::factory::{
+    FactoryStatus, HeldUpKind, HostOptions, HostSettings, NotHolding, RunId,
+};
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::record::{AnyRecord, Session, Terminal};
 use foundry_proto::settings::{
@@ -588,6 +590,13 @@ pub fn fleet_items(fleet: &Fleet, factory: &FactoryFleet<'_>) -> Vec<Item> {
                     None => "the factory of a project".to_owned(),
                 }
             }
+            SettingKey::Host(kind) => format!("the {kind} host settings"),
+            SettingKey::ProjectHost(id) => {
+                match fleet.settings.projects.iter().find(|p| p.id == *id) {
+                    Some(project) => format!("the host of the project {}", project.name),
+                    None => "the host of a project".to_owned(),
+                }
+            }
         };
         items.push(fleet.item(
             Kind::SettingOverwritten,
@@ -855,6 +864,33 @@ fn value_text(fleet: &Fleet, value: Option<&SettingValue>) -> String {
                 text.push_str(&format!(" as {}", factory.login));
             }
             if factory.paused {
+                text.push_str(", claims paused");
+            }
+            text
+        }
+        Some(SettingValue::Host(HostSettings::Vims(vims))) => format!(
+            "owners {}, as {}, {} vCPU",
+            vims.owners.join(", "),
+            vims.login,
+            vims.vcpu_limit
+        ),
+        Some(SettingValue::ProjectHost(host)) => {
+            let on = if host.on { "on" } else { "off" };
+            let mut text = format!("{} {on}", host.kind());
+            if !host.login.is_empty() {
+                text.push_str(&format!(" as {}", host.login));
+            }
+            match &host.options {
+                HostOptions::Vims(vims) => {
+                    if let Some(template) = vims.template() {
+                        text.push_str(&format!(", template {template}"));
+                    }
+                    if let Some(gate) = vims.gate_template() {
+                        text.push_str(&format!(", gate template {gate}"));
+                    }
+                }
+            }
+            if host.paused {
                 text.push_str(", claims paused");
             }
             text
@@ -2893,6 +2929,7 @@ mod tests {
             minutes_used: 4,
             workspaces,
             sessions,
+            host: None,
         });
         status
     }
@@ -3523,6 +3560,7 @@ mod tests {
             minutes_used: 1,
             workspaces: Vec::new(),
             sessions: vec![session],
+            host: None,
         });
         let record = FactoryRecord {
             owner: served.me,
