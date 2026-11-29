@@ -472,6 +472,12 @@ struct Failure {
     logged: bool,
 }
 
+impl From<&str> for Failure {
+    fn from(text: &str) -> Self {
+        text.to_string().into()
+    }
+}
+
 impl From<String> for Failure {
     fn from(text: String) -> Self {
         Failure {
@@ -538,7 +544,7 @@ pub fn run(world: &World<'_>, memo: &mut Memo) -> PassReport {
                 memo,
                 PassReport::default(),
                 pass,
-                "the pass panicked".to_string().into(),
+                "the pass panicked".into(),
             )
         }
     }
