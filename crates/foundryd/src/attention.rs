@@ -755,8 +755,7 @@ fn run_stuck_todo(reason: &str) -> &'static str {
 }
 
 /// The "factory idle" item of `project`, when it stands: for a reason the believed status
-/// gives, whether it holds the lease or is the not-holding status the factory writes for a
-/// project it leaves out of its watch, else when this machine has gone [`IDLE_AFTER`] with neither the lease nor word from
+/// gives, else when this machine has gone [`IDLE_AFTER`] with neither the lease nor word from
 /// its holder (`quiet`).
 fn idle(
     fleet: &Fleet,
@@ -2526,10 +2525,39 @@ mod tests {
     }
 
     #[test]
-    fn a_reason_in_a_status_that_does_not_hold_the_lease_raises_factory_idle_at_once() {
+    fn a_project_with_both_switches_on_raises_factory_idle_at_once_naming_the_reason() {
         let mut world = World::new();
         let project = world.factory_project(true);
-        // The shape the factory writes for a project it leaves out of its watch.
+        world.settings.project_host.insert(
+            project,
+            foundry_proto::factory::ProjectHost {
+                on: true,
+                paused: false,
+                login: String::new(),
+                options: foundry_proto::factory::HostOptions::Vims(
+                    foundry_proto::factory::VimsOptions::default(),
+                ),
+            },
+        );
+        // No status yet, and the one the factory writes for it does not hold the lease.
+        let items = world.of(Kind::FactoryIdle);
+        assert_eq!(items.len(), 1, "{items:?}");
+        assert_eq!(items[0].id, format!("factory_idle:{project}"));
+        assert_eq!(items[0].machine, world.me);
+        for words in ["factory:<project>", "host:<project>", "vims", "neither"] {
+            assert!(items[0].what.contains(words), "{words}: {}", items[0].what);
+        }
+        // Turning the host off clears it.
+        world.settings.project_host.get_mut(&project).unwrap().on = false;
+        assert!(world.of(Kind::FactoryIdle).is_empty());
+    }
+
+    #[test]
+    fn a_lease_unknown_status_with_an_idle_reason_raises_nothing_before_the_idle_wait() {
+        let mut world = World::new();
+        let project = world.factory_project(true);
+        // The shape the factory writes when it cannot read a lease: not holding, no cause, and
+        // a reason.
         let mut status = not_holding(
             project,
             NotHolding::NoToken {
@@ -2537,18 +2565,9 @@ mod tests {
             },
         );
         status.not_holding = None;
-        status.idle = Some("both its fleet switch and its vims switch are on".into());
+        status.idle = Some("the lease could not be read".into());
         world.status(world.me, status);
-        let items = world.of(Kind::FactoryIdle);
-        assert_eq!(items.len(), 1, "{items:?}");
-        assert_eq!(items[0].machine, world.me);
-        assert!(
-            items[0]
-                .what
-                .contains("both its fleet switch and its vims switch"),
-            "{}",
-            items[0].what
-        );
+        assert!(world.of(Kind::FactoryIdle).is_empty());
     }
 
     #[test]

@@ -3629,11 +3629,13 @@ mod tests {
         assert!(!third.idle.unwrap_or_default().contains("neither"));
     }
 
-    /// Project 2 of `settings_with(&[(1, LOGIN), (2, "b-bot")])` with its host switch on too,
-    /// and project 1 naming its repo, which only a project the factory watches would share.
-    fn project_two_on_both_switches() -> SharedSettings {
+    /// Project 2 of `settings_with(&[(1, LOGIN), (2, "b-bot")])` with its host switch on too, and
+    /// project 1 naming its repo when `shared`.
+    fn project_two_on_both_switches(shared: bool) -> SharedSettings {
         let mut settings = settings_with(&[(1, LOGIN), (2, "b-bot")]);
-        settings.projects[1].repo = settings.projects[0].repo.clone();
+        if shared {
+            settings.projects[1].repo = settings.projects[0].repo.clone();
+        }
         settings.project_host.insert(
             project(2),
             foundry_proto::factory::ProjectHost {
@@ -3649,21 +3651,19 @@ mod tests {
     }
 
     #[test]
-    fn a_project_with_both_switches_on_is_left_out_with_a_reason_and_shares_no_repo() {
-        let settings = project_two_on_both_switches();
+    fn a_project_with_both_switches_on_is_told_so_whatever_its_logins() {
+        let mut settings = project_two_on_both_switches(false);
+        let reason = both_on_reason(&settings, project(2)).expect("both on");
+        for words in ["factory:<project>", "host:<project>", "vims", "neither"] {
+            assert!(reason.contains(words), "{words} in {reason}");
+        }
+        assert_eq!(both_on_reason(&settings, project(1)), None);
         let (watched, left_out) = watched_and_left_out(&settings);
-        // Project 1 names the same repo, and is still watched.
         assert_eq!(
             watched.iter().map(|w| w.project).collect::<Vec<_>>(),
             [project(1)]
         );
-        assert_eq!(left_out.keys().copied().collect::<Vec<_>>(), [project(2)]);
-        let reason = &left_out[&project(2)];
-        for words in ["factory:<project>", "host:<project>", "vims", "neither"] {
-            assert!(reason.contains(words), "{words} in {reason}");
-        }
-        // Whatever its logins.
-        let mut settings = settings;
+        assert_eq!(left_out.get(&project(2)), Some(&reason));
         settings
             .project_factory
             .get_mut(&project(2))
@@ -3671,11 +3671,29 @@ mod tests {
             .logins
             .clear();
         assert!(watched_and_left_out(&settings).1.contains_key(&project(2)));
-        // A project with only one switch on is left out for neither.
+        // With only one switch on, it is left out for neither.
         settings.project_host.get_mut(&project(2)).unwrap().on = false;
+        assert_eq!(both_on_reason(&settings, project(2)), None);
         let (watched, left_out) = watched_and_left_out(&settings);
         assert_eq!(watched.len(), 1);
         assert!(left_out.is_empty(), "{left_out:?}");
+        settings.project_host.get_mut(&project(2)).unwrap().on = true;
+        settings.project_factory.get_mut(&project(2)).unwrap().on = false;
+        assert_eq!(both_on_reason(&settings, project(2)), None);
+    }
+
+    #[test]
+    fn a_project_with_both_switches_on_still_counts_toward_sharing_its_repo() {
+        let settings = project_two_on_both_switches(true);
+        let (watched, left_out) = watched_and_left_out(&settings);
+        // Project 1 stays left out as shared, naming project 2; project 2 is told both-on.
+        assert!(watched.is_empty(), "{watched:?}");
+        assert!(left_out[&project(1)].contains("p2"), "{left_out:?}");
+        assert!(left_out[&project(1)].contains("also named"), "{left_out:?}");
+        assert_eq!(
+            left_out.get(&project(2)),
+            both_on_reason(&settings, project(2)).as_ref()
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -3684,7 +3702,7 @@ mod tests {
         store
             .lock()
             .unwrap()
-            .apply_settings(project_two_on_both_switches())
+            .apply_settings(project_two_on_both_switches(false))
             .unwrap();
         let host = fake_host();
         for login in [LOGIN, "b-bot"] {
