@@ -456,46 +456,6 @@ fn check_outcome(status: &str, conclusion: Option<&str>) -> (CheckState, String)
     }
 }
 
-/// Standard base64 as GitHub's contents API writes it: wrapped with newlines, padded with `=`.
-/// `None` for anything else, including data after padding and padding that does not fit the
-/// length.
-fn decode_base64(text: &str) -> Option<Vec<u8>> {
-    let mut out = Vec::new();
-    let mut bits: u32 = 0;
-    let mut have: u32 = 0;
-    let mut padding = 0;
-    for c in text.chars() {
-        let value = match c {
-            'A'..='Z' => c as u32 - 'A' as u32,
-            'a'..='z' => c as u32 - 'a' as u32 + 26,
-            '0'..='9' => c as u32 - '0' as u32 + 52,
-            '+' => 62,
-            '/' => 63,
-            '=' => {
-                padding += 1;
-                continue;
-            }
-            '\n' | '\r' => continue,
-            _ => return None,
-        };
-        // Nothing may follow padding.
-        if padding > 0 {
-            return None;
-        }
-        bits = (bits << 6) | value;
-        have += 6;
-        if have >= 8 {
-            have -= 8;
-            out.push(((bits >> have) & 0xff) as u8);
-            bits &= (1 << have) - 1;
-        }
-    }
-    // What is left over is padding bits, which must be zero, and the padding must fit.
-    let fits =
-        (have == 0 && padding == 0) || (have == 4 && padding == 2) || (have == 2 && padding == 1);
-    (fits && bits == 0).then_some(out)
-}
-
 /// A branch name as a path under `refs/heads/` in the API; `None` for a name that could leave
 /// it.
 fn encode_branch(branch: &str) -> Option<String> {
@@ -1376,7 +1336,7 @@ pub fn file_at<G: Tracker + ?Sized>(
     if file.encoding.as_deref() != Some("base64") {
         return Err(bad("its content did not come as base64"));
     }
-    let Some(bytes) = decode_base64(file.content.as_deref().unwrap_or("")) else {
+    let Some(bytes) = crate::base64::decode(file.content.as_deref().unwrap_or("")) else {
         return Err(bad("its content is not valid base64"));
     };
     if bytes.len() as u64 != file.size {

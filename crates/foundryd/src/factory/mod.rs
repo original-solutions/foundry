@@ -1008,22 +1008,33 @@ impl Worker for NoWorker {
 
 /// What each login's tracker is made from. The daemon makes it once and hands clones to the
 /// factory and to the attention list's retries, so every tracker of a login counts in the one
-/// budget `budgets` holds for it.
+/// budget `budgets` holds for it, and every caller shares the one GitHub App token minter,
+/// whose cache of installation tokens is the daemon's only one ([`github::Gh`] is made per call
+/// and holds none).
 #[derive(Clone)]
 pub struct Trackers {
     secrets: Arc<dyn Secrets>,
     clock: Arc<dyn Clock>,
     budgets: Arc<github::Budgets>,
+    app_tokens: Arc<github::app::AppTokens>,
 }
 
 impl Trackers {
-    /// Trackers that read tokens from `secrets` and count in budgets of their own.
+    /// Trackers that read tokens from `secrets` and count in budgets of their own, with a GitHub
+    /// App token minter of their own that reads Apps from `secrets`.
     pub(crate) fn new(secrets: Arc<dyn Secrets>, clock: Arc<dyn Clock>) -> Self {
         Self {
+            app_tokens: Arc::new(github::app::AppTokens::for_daemon(secrets.clone())),
             secrets,
             clock,
             budgets: Arc::default(),
         }
+    }
+
+    /// The daemon's GitHub App token minter, shared by every clone of these trackers. Nothing
+    /// in the factory calls it yet.
+    pub fn app_tokens(&self) -> &Arc<github::app::AppTokens> {
+        &self.app_tokens
     }
 
     /// The tracker for `login` with its token, counting in the login's budget; `None` when no

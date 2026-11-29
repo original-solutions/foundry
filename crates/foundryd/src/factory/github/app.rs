@@ -1,3 +1,557 @@
+//! A GitHub App's installation tokens: minted from the App this machine holds for an owner
+//! (`secrets::github_app`) and kept in memory.
+//!
+//! [`AppTokens`] is the minter. For an owner it signs a JSON Web Token with the App's key
+//! ([`jwt`]), reads `GET /app` for the App's slug once, finds the owner's installation in
+//! `GET /app/installations`, and posts `/app/installations/{id}/access_tokens` for a token. It
+//! keeps that token, one per owner, until [`RENEW_BEFORE`] its `expires_at`, and then mints
+//! another; nothing it mints is written to disk. The daemon makes one minter, with the
+//! [`Trackers`](crate::factory::Trackers), so every caller shares its tokens.
+//!
+//! No secret leaves through it: the debug forms of a token, a request and the minter hold
+//! neither the token, the JWT nor the key, and every [`MintError`] names the owner and, for a
+//! refusal, GitHub's status code only, never what GitHub answered.
+//!
+//! GitHub is reached through [`Http`]: [`UreqHttp`] in the daemon, a script in tests. Nothing in
+//! the factory calls the minter yet.
+
+use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use ring::rand::SystemRandom;
+use ring::signature::{RSA_PKCS1_SHA256, RsaKeyPair};
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+
+use crate::base64::encode_url;
+use crate::factory::ledger::{WallClock, parse_ts, system_ms};
+use crate::secrets::{self, GithubApp, Secrets, SecretsError};
+
+/// GitHub's REST API, which the daemon's minter calls.
+pub const API: &str = "https://api.github.com";
+
+/// How long before its `expires_at` a kept token is minted again, so no caller is handed one
+/// that runs out during its call.
+pub const RENEW_BEFORE: Duration = Duration::from_secs(5 * 60);
+
+/// How far back a JWT's `iat` is put, for a machine whose clock runs ahead of GitHub's.
+const ISSUED_BEFORE: u64 = 60;
+
+/// How long after now a JWT expires, in seconds: inside GitHub's limit of ten minutes.
+const JWT_LIFE: u64 = 9 * 60;
+
+/// The `Accept` header GitHub's REST API asks for.
+const ACCEPT: &str = "application/vnd.github+json";
+
+/// The REST API version every call asks for.
+const API_VERSION: &str = "2022-11-28";
+
+/// The most entries one page of a listing asks for: GitHub's limit.
+const PER_PAGE: usize = 100;
+
+/// The most pages of one listing read, so an answer that never ends cannot hold a caller.
+const PAGES_MAX: usize = 100;
+
+/// How long one call to GitHub may take, connecting and answering.
+const ANSWER_WITHIN: Duration = Duration::from_secs(30);
+
+/// An HTTP method the minter uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Method {
+    Get,
+    Post,
+}
+
+/// One call to GitHub's API: its method, its path from the API's root with its query, and the
+/// token it is sent with as `Authorization: Bearer`, the App's JWT or an installation token.
+/// Its debug form holds no bearer.
+pub struct Request {
+    pub method: Method,
+    pub path: String,
+    pub bearer: String,
+}
+
+impl std::fmt::Debug for Request {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Request")
+            .field("method", &self.method)
+            .field("path", &self.path)
+            .field("bearer", &"[hidden]")
+            .finish()
+    }
+}
+
+/// GitHub's answer: its status code and its body. Its debug form gives the body's length only:
+/// a minted token is in it.
+pub struct Reply {
+    pub status: u16,
+    pub body: String,
+}
+
+impl std::fmt::Debug for Reply {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Reply")
+            .field("status", &self.status)
+            .field("body_bytes", &self.body.len())
+            .finish()
+    }
+}
+
+/// How the minter reaches GitHub's API.
+pub trait Http: Send + Sync {
+    /// Sends `request` with `Accept: application/vnd.github+json` and
+    /// `X-GitHub-Api-Version: 2022-11-28` and gives GitHub's answer, whatever its status. `Err`
+    /// says why no answer came, and never holds the bearer.
+    fn send(&self, request: &Request) -> Result<Reply, String>;
+}
+
+/// [`Http`] over `ureq`.
+pub struct UreqHttp {
+    base: String,
+    agent: ureq::Agent,
+}
+
+impl UreqHttp {
+    /// GitHub's API at [`API`].
+    pub fn github() -> Self {
+        Self::at(API)
+    }
+
+    /// An API at `base`, such as `http://127.0.0.1:8080`, which the paths are put after.
+    pub fn at(base: &str) -> Self {
+        let agent = ureq::Agent::config_builder()
+            .timeout_global(Some(ANSWER_WITHIN))
+            .http_status_as_error(false)
+            .build()
+            .into();
+        Self {
+            base: base.trim_end_matches('/').to_owned(),
+            agent,
+        }
+    }
+}
+
+impl std::fmt::Debug for UreqHttp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UreqHttp")
+            .field("base", &self.base)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Http for UreqHttp {
+    fn send(&self, request: &Request) -> Result<Reply, String> {
+        let url = format!("{}{}", self.base, request.path);
+        let bearer = format!("Bearer {}", request.bearer);
+        let answer = match request.method {
+            Method::Get => self
+                .agent
+                .get(&url)
+                .header("Authorization", &bearer)
+                .header("Accept", ACCEPT)
+                .header("X-GitHub-Api-Version", API_VERSION)
+                .call(),
+            Method::Post => self
+                .agent
+                .post(&url)
+                .header("Authorization", &bearer)
+                .header("Accept", ACCEPT)
+                .header("X-GitHub-Api-Version", API_VERSION)
+                .send_empty(),
+        };
+        // ureq's errors name the URL, never a header; the bearer is taken out all the same.
+        let why = |error: ureq::Error| {
+            let text = error.to_string();
+            if request.bearer.is_empty() {
+                text
+            } else {
+                text.replace(&request.bearer, "***")
+            }
+        };
+        let mut response = answer.map_err(why)?;
+        let status = response.status().as_u16();
+        let body = response.body_mut().read_to_string().map_err(why)?;
+        Ok(Reply { status, body })
+    }
+}
+
+/// What the minter gives a caller for an owner: the installation token, when it expires as Unix
+/// epoch milliseconds, the App's bot login (`<slug>[bot]`), which GitHub names as the author of
+/// what the token writes, and the installation's id. Its debug form holds no token.
+#[derive(Clone, PartialEq, Eq)]
+pub struct AppToken {
+    pub token: String,
+    pub expires_at: u64,
+    pub bot: String,
+    pub installation: u64,
+}
+
+impl std::fmt::Debug for AppToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AppToken")
+            .field("token", &"[hidden]")
+            .field("expires_at", &self.expires_at)
+            .field("bot", &self.bot)
+            .field("installation", &self.installation)
+            .finish()
+    }
+}
+
+/// Why no token was given for an owner. Each names the owner and nothing secret: GitHub's
+/// answer is never quoted, only its status code.
+#[derive(Debug, thiserror::Error)]
+pub enum MintError {
+    #[error(
+        "no GitHub App is held for {owner}; set one with `foundryd secret set github-app:{owner}`"
+    )]
+    NoApp { owner: String },
+    /// The secret store could not be read, or what it holds for the owner is no App. The reason
+    /// is the store's error, which names a secret or the file, never a value.
+    #[error("the GitHub App for {owner} could not be read: {reason}")]
+    Store { owner: String, reason: String },
+    #[error(
+        "the private key of the GitHub App held for {owner} does not load; set it again with \
+         `foundryd secret set github-app:{owner}`"
+    )]
+    KeyRefused { owner: String },
+    #[error("the GitHub App held for {owner} has no installation on the account {owner}")]
+    NoInstallation { owner: String },
+    #[error("GitHub refused {call} for the GitHub App of {owner}: HTTP {status}")]
+    Refused {
+        owner: String,
+        call: &'static str,
+        status: u16,
+    },
+    #[error("GitHub could not be reached for the GitHub App of {owner}: {reason}")]
+    Network { owner: String, reason: String },
+    #[error("GitHub's answer to {call} for the GitHub App of {owner} could not be read")]
+    Answer { owner: String, call: &'static str },
+}
+
+/// Installation tokens of the GitHub Apps this machine holds, minted when asked for and kept
+/// in memory, one per owner. Make one per daemon: every caller of one minter shares its tokens.
+pub struct AppTokens {
+    secrets: Arc<dyn Secrets>,
+    http: Arc<dyn Http>,
+    wall: WallClock,
+    /// The token kept for each owner, by the owner's login in lower case.
+    held: Mutex<HashMap<String, Held>>,
+}
+
+/// What the minter keeps for an owner.
+#[derive(Clone)]
+struct Held {
+    /// A fingerprint of the App the token was minted with, never the App: a token is kept only
+    /// while the store holds the same App for the owner.
+    app: u64,
+    slug: String,
+    /// Whether the installation is on all the owner's repos (`repository_selection: all`).
+    all_repos: bool,
+    token: AppToken,
+}
+
+impl std::fmt::Debug for AppTokens {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut owners: Vec<String> = self.lock().keys().cloned().collect();
+        owners.sort();
+        f.debug_struct("AppTokens")
+            .field("owners", &owners)
+            .finish_non_exhaustive()
+    }
+}
+
+impl AppTokens {
+    /// A minter that reads Apps from `secrets`, calls GitHub through `http` and reads the time
+    /// from `wall`, Unix epoch milliseconds.
+    pub fn new(secrets: Arc<dyn Secrets>, http: Arc<dyn Http>, wall: WallClock) -> Self {
+        Self {
+            secrets,
+            http,
+            wall,
+            held: Mutex::default(),
+        }
+    }
+
+    /// The daemon's minter: GitHub's API through `ureq`, and this machine's wall clock.
+    pub fn for_daemon(secrets: Arc<dyn Secrets>) -> Self {
+        Self::new(secrets, Arc::new(UreqHttp::github()), Arc::new(system_ms))
+    }
+
+    /// An installation token for `owner`'s installation of the App held for `owner`: the kept
+    /// one while it has more than [`RENEW_BEFORE`] to run and the store holds the same App,
+    /// else a new one. Blocks on GitHub while it mints.
+    pub fn token(&self, owner: &str) -> Result<AppToken, MintError> {
+        Ok(self.current(owner)?.token)
+    }
+
+    /// Whether the installation of the App held for the owner of `repo`, `<owner>/<name>`,
+    /// reaches it: yes when the installation is on all the owner's repos, and when it is on
+    /// selected ones, yes only if `GET /installation/repositories`, read page by page with the
+    /// installation's token, lists it. Names are matched whatever their case. A `repo` with no
+    /// `/` is reached by none.
+    pub fn reaches(&self, repo: &str) -> Result<bool, MintError> {
+        let Some((owner, _)) = repo.split_once('/') else {
+            return Ok(false);
+        };
+        let held = self.current(owner)?;
+        if held.all_repos {
+            return Ok(true);
+        }
+        for page in 1..=PAGES_MAX {
+            let path = format!("/installation/repositories?per_page={PER_PAGE}&page={page}");
+            let listed: Repositories = self.read(
+                owner,
+                Method::Get,
+                &path,
+                &held.token.token,
+                "listing the installation's repositories",
+            )?;
+            let names = &listed.repositories;
+            if names.iter().any(|r| r.full_name.eq_ignore_ascii_case(repo)) {
+                return Ok(true);
+            }
+            if names.len() < PER_PAGE {
+                break;
+            }
+        }
+        Ok(false)
+    }
+
+    /// What is kept for `owner`, minted now when nothing usable is kept.
+    fn current(&self, owner: &str) -> Result<Held, MintError> {
+        let app = match self.app_of(owner) {
+            Ok(Some(app)) => app,
+            Ok(None) => {
+                return Err(MintError::NoApp {
+                    owner: owner.to_owned(),
+                });
+            }
+            Err(error) => {
+                return Err(MintError::Store {
+                    owner: owner.to_owned(),
+                    reason: error.to_string(),
+                });
+            }
+        };
+        let mark = fingerprint(&app);
+        let now = (self.wall)();
+        let key = owner.to_ascii_lowercase();
+        let renew_before = u64::try_from(RENEW_BEFORE.as_millis()).unwrap_or(u64::MAX);
+        let kept = self
+            .lock()
+            .get(&key)
+            .filter(|held| held.app == mark)
+            .cloned();
+        if let Some(held) = &kept
+            && now < held.token.expires_at.saturating_sub(renew_before)
+        {
+            return Ok(held.clone());
+        }
+        let held = self.mint(owner, &app, mark, kept.map(|held| held.slug), now)?;
+        self.lock().insert(key, held.clone());
+        Ok(held)
+    }
+
+    /// The App held for `owner`, found whatever the case of the login it was stored under.
+    fn app_of(&self, owner: &str) -> Result<Option<GithubApp>, SecretsError> {
+        if let Some(app) = secrets::github_app(&*self.secrets, owner)? {
+            return Ok(Some(app));
+        }
+        let stored = secrets::github_app_owners(&*self.secrets)?
+            .into_iter()
+            .find(|held| held.eq_ignore_ascii_case(owner) && held != owner);
+        match stored {
+            Some(held) => secrets::github_app(&*self.secrets, &held),
+            None => Ok(None),
+        }
+    }
+
+    /// A new token for `owner`'s installation of `app`, at `now` (Unix epoch milliseconds).
+    /// `slug` is the App's, when an earlier mint read it.
+    fn mint(
+        &self,
+        owner: &str,
+        app: &GithubApp,
+        mark: u64,
+        slug: Option<String>,
+        now: u64,
+    ) -> Result<Held, MintError> {
+        let refused = || MintError::KeyRefused {
+            owner: owner.to_owned(),
+        };
+        let key = app.key_pair().ok_or_else(refused)?;
+        let jwt = jwt(&key, app.app_id, now / 1000).ok_or_else(refused)?;
+        let slug = match slug {
+            Some(slug) => slug,
+            None => {
+                let about: AppAnswer =
+                    self.read(owner, Method::Get, "/app", &jwt, "reading the App")?;
+                about.slug
+            }
+        };
+        let installation = self.installation(owner, &jwt)?;
+        let call = "minting an installation token";
+        let path = format!("/app/installations/{}/access_tokens", installation.id);
+        let minted: Minted = self.read(owner, Method::Post, &path, &jwt, call)?;
+        let unreadable = || MintError::Answer {
+            owner: owner.to_owned(),
+            call,
+        };
+        let expires_at = parse_ts(&minted.expires_at).ok_or_else(unreadable)?;
+        if minted.token.is_empty() || slug.is_empty() {
+            return Err(unreadable());
+        }
+        Ok(Held {
+            app: mark,
+            all_repos: installation.repository_selection == "all",
+            token: AppToken {
+                token: minted.token,
+                expires_at,
+                bot: format!("{slug}[bot]"),
+                installation: installation.id,
+            },
+            slug,
+        })
+    }
+
+    /// The App's installation on the account `owner`, read page by page.
+    fn installation(&self, owner: &str, jwt: &str) -> Result<Installation, MintError> {
+        for page in 1..=PAGES_MAX {
+            let path = format!("/app/installations?per_page={PER_PAGE}&page={page}");
+            let listed: Vec<Installation> = self.read(
+                owner,
+                Method::Get,
+                &path,
+                jwt,
+                "listing the App's installations",
+            )?;
+            let on = |installation: &&Installation| {
+                installation
+                    .account
+                    .as_ref()
+                    .is_some_and(|account| account.login.eq_ignore_ascii_case(owner))
+            };
+            if let Some(found) = listed.iter().find(on) {
+                return Ok(found.clone());
+            }
+            if listed.len() < PER_PAGE {
+                break;
+            }
+        }
+        Err(MintError::NoInstallation {
+            owner: owner.to_owned(),
+        })
+    }
+
+    /// GitHub's answer to one call, read as `T`: a status outside 2xx is
+    /// [`MintError::Refused`], and a body that is no `T` is [`MintError::Answer`].
+    fn read<T: DeserializeOwned>(
+        &self,
+        owner: &str,
+        method: Method,
+        path: &str,
+        bearer: &str,
+        call: &'static str,
+    ) -> Result<T, MintError> {
+        let request = Request {
+            method,
+            path: path.to_owned(),
+            bearer: bearer.to_owned(),
+        };
+        let reply = self
+            .http
+            .send(&request)
+            .map_err(|reason| MintError::Network {
+                owner: owner.to_owned(),
+                reason,
+            })?;
+        if !(200..300).contains(&reply.status) {
+            return Err(MintError::Refused {
+                owner: owner.to_owned(),
+                call,
+                status: reply.status,
+            });
+        }
+        serde_json::from_str(&reply.body).map_err(|_| MintError::Answer {
+            owner: owner.to_owned(),
+            call,
+        })
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Held>> {
+        self.held.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// A fingerprint of `app`, which tells a replaced App from the one a token was minted with.
+fn fingerprint(app: &GithubApp) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    app.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// A JSON Web Token for the App `app_id`, signed RS256 with `key` at `now` (Unix epoch
+/// seconds): header `{"alg":"RS256","typ":"JWT"}`, claims `iat` a minute before now, `exp` nine
+/// minutes after it and `iss` the App ID. `None` when `ring` cannot sign.
+fn jwt(key: &RsaKeyPair, app_id: u64, now: u64) -> Option<String> {
+    let header = encode_url(br#"{"alg":"RS256","typ":"JWT"}"#);
+    let claims = serde_json::json!({
+        "iat": now.saturating_sub(ISSUED_BEFORE),
+        "exp": now.saturating_add(JWT_LIFE),
+        "iss": app_id,
+    });
+    let claims = encode_url(claims.to_string().as_bytes());
+    let signed = format!("{header}.{claims}");
+    let mut signature = vec![0; key.public().modulus_len()];
+    key.sign(
+        &RSA_PKCS1_SHA256,
+        &SystemRandom::new(),
+        signed.as_bytes(),
+        &mut signature,
+    )
+    .ok()?;
+    Some(format!("{signed}.{}", encode_url(&signature)))
+}
+
+/// The part of `GET /app` the minter reads.
+#[derive(Deserialize)]
+struct AppAnswer {
+    slug: String,
+}
+
+/// The part of an installation in `GET /app/installations` the minter reads.
+#[derive(Deserialize, Clone)]
+struct Installation {
+    id: u64,
+    account: Option<Account>,
+    repository_selection: String,
+}
+
+#[derive(Deserialize, Clone)]
+struct Account {
+    login: String,
+}
+
+/// The part of `POST /app/installations/{id}/access_tokens` the minter reads.
+#[derive(Deserialize)]
+struct Minted {
+    token: String,
+    expires_at: String,
+}
+
+/// The part of a page of `GET /installation/repositories` the minter reads.
+#[derive(Deserialize)]
+struct Repositories {
+    repositories: Vec<Repository>,
+}
+
+#[derive(Deserialize)]
+struct Repository {
+    full_name: String,
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
@@ -156,7 +710,7 @@ mod tests {
                 c => c,
             })
             .collect();
-        while standard.len() % 4 != 0 {
+        while !standard.len().is_multiple_of(4) {
             standard.push('=');
         }
         crate::base64::decode(&standard).unwrap()

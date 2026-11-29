@@ -117,6 +117,12 @@ pub enum SecretsError {
     NotMoved,
     #[error("this secret store cannot list its names")]
     CannotList,
+    // The owner is a login, never a value; what is held is never quoted.
+    #[error(
+        "the GitHub App held as {GITHUB_APP_PREFIX}{owner} is not an App ID line followed by its \
+         private key; set it again with `foundryd secret set {GITHUB_APP_PREFIX}{owner}`"
+    )]
+    AppUnreadable { owner: String },
     #[error("the keychain could not {action} the secret {name}: {reason}")]
     Keychain {
         action: &'static str,
@@ -138,6 +144,17 @@ pub const VIMS: &str = "vims";
 
 /// The prefix of the secret a GitHub token is held under: `github:<login>`.
 pub const GITHUB_PREFIX: &str = "github:";
+
+/// The prefix of the secret a GitHub App is held under: `github-app:<owner>`, where the owner is
+/// the account (a login) the App is installed on. It holds the App ID on its first line and the
+/// App's PKCS#1 private key, PEM, on the lines after it.
+pub const GITHUB_APP_PREFIX: &str = "github-app:";
+
+/// The first line of the PEM private key a GitHub App is held with: PKCS#1, as GitHub makes it.
+const RSA_KEY_BEGIN: &str = "-----BEGIN RSA PRIVATE KEY-----";
+
+/// The last line of that key.
+const RSA_KEY_END: &str = "-----END RSA PRIVATE KEY-----";
 
 /// The secret the machine's default GitHub login is held under. It holds a login, not a token.
 pub const GITHUB_DEFAULT: &str = "github-default";
@@ -184,6 +201,103 @@ pub fn github_token(secrets: &dyn Secrets, login: &str) -> Result<Option<String>
     secrets.get(&format!("{GITHUB_PREFIX}{login}"))
 }
 
+/// A GitHub App this machine holds for one owner: its ID and its PKCS#1 private key, PEM, as
+/// [`set_from`] stored them. Its debug form shows the ID and never the key.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct GithubApp {
+    pub app_id: u64,
+    pub private_key: String,
+}
+
+impl std::fmt::Debug for GithubApp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GithubApp")
+            .field("app_id", &self.app_id)
+            .field("private_key", &"[hidden]")
+            .finish()
+    }
+}
+
+impl GithubApp {
+    /// The key as `ring` signs with it: `None` unless [`Self::private_key`] is one PEM block
+    /// armoured `-----BEGIN RSA PRIVATE KEY-----` whose base64 body is a PKCS#1 RSA key that
+    /// `ring` loads. Why it did not load is never said: the reason could quote the key.
+    pub fn key_pair(&self) -> Option<ring::signature::RsaKeyPair> {
+        let der = pkcs1_der(&self.private_key)?;
+        ring::signature::RsaKeyPair::from_der(&der).ok()
+    }
+
+    /// The App as it is held: the ID on the first line, the key on the lines after it.
+    fn held(&self) -> String {
+        format!("{}\n{}", self.app_id, self.private_key)
+    }
+
+    /// The App held as `value`: `None` when its first line is no App ID.
+    fn from_held(value: &str) -> Option<Self> {
+        let (id, key) = value.split_once('\n').unwrap_or((value, ""));
+        Some(Self {
+            app_id: app_id(id)?,
+            private_key: key.to_owned(),
+        })
+    }
+}
+
+/// An App ID: digits only, at least one, and within a `u64`.
+fn app_id(line: &str) -> Option<u64> {
+    if line.is_empty() || !line.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    line.parse().ok()
+}
+
+/// The DER bytes inside a PEM PKCS#1 private key: its lines, line endings and blank lines aside,
+/// must be the RSA armour around a base64 body and nothing else.
+fn pkcs1_der(pem: &str) -> Option<Vec<u8>> {
+    let lines: Vec<&str> = pem
+        .lines()
+        .map(|line| line.trim_end_matches('\r'))
+        .filter(|line| !line.is_empty())
+        .collect();
+    let (first, rest) = lines.split_first()?;
+    let (last, body) = rest.split_last()?;
+    if *first != RSA_KEY_BEGIN || *last != RSA_KEY_END || body.is_empty() {
+        return None;
+    }
+    crate::base64::decode(&body.concat())
+}
+
+/// The owners a GitHub App is held for, sorted. A `github-app:` name whose rest is no login is
+/// not listed.
+pub fn github_app_owners(secrets: &dyn Secrets) -> Result<Vec<String>, SecretsError> {
+    let mut owners: Vec<String> = secrets
+        .names()?
+        .iter()
+        .filter_map(|name| name.strip_prefix(GITHUB_APP_PREFIX))
+        .filter(|owner| is_login(owner))
+        .map(str::to_owned)
+        .collect();
+    owners.sort();
+    Ok(owners)
+}
+
+/// The GitHub App held for `owner`: `None` when none is set, and for an `owner` that is no
+/// login, which reads nothing. A held value whose first line is no App ID, which only a hand
+/// edit of the store could leave, is [`SecretsError::AppUnreadable`], which quotes none of it.
+/// Whether its key loads is not checked here: [`GithubApp::key_pair`] says.
+pub fn github_app(secrets: &dyn Secrets, owner: &str) -> Result<Option<GithubApp>, SecretsError> {
+    if !is_login(owner) {
+        return Ok(None);
+    }
+    let Some(value) = secrets.get(&format!("{GITHUB_APP_PREFIX}{owner}"))? else {
+        return Ok(None);
+    };
+    GithubApp::from_held(&value)
+        .map(Some)
+        .ok_or_else(|| SecretsError::AppUnreadable {
+            owner: owner.to_owned(),
+        })
+}
+
 /// This machine's default GitHub login: `None` when none is stored and when what is stored is
 /// no login, and the store's error when it cannot be read.
 pub fn try_github_default(secrets: &dyn Secrets) -> Result<Option<String>, SecretsError> {
@@ -202,10 +316,12 @@ pub fn github_default(secrets: &dyn Secrets) -> Option<String> {
     }
 }
 
-/// `text` with the gateway keys, the Vims token and every `github:*` token this store holds now
-/// hidden as `***` (whatever follows `github:`, a login or not), read at this call so a token
-/// set after the daemon started is hidden too, and then the passwords of URLs as [`redact`]
-/// hides them. When
+/// `text` with the gateway keys, the Vims token, every `github:*` token and every `github-app:*`
+/// App this store holds now hidden as `***` (whatever follows the prefix, a login or not), read
+/// at this call so a secret set after the daemon started is hidden too, and then the passwords
+/// of URLs as [`redact`] hides them. An App's private key is hidden whole, as its base64 body
+/// alone, with its line breaks written as `\n` (as JSON and a debug form write them), and each
+/// line of its body of at least [`SPLIT_MIN`] characters on its own ([`app_key_values`]). When
 /// the store cannot be read, none of `text` is shown: [`HIDDEN_UNREADABLE`] is given instead.
 ///
 /// A held value of at least [`SPLIT_MIN`] characters is hidden also when gaps sit inside it,
@@ -539,18 +655,50 @@ impl Pattern {
 /// The values of the secrets `hide_known` hides, none of them empty, from one read of the
 /// store.
 fn known_values(secrets: &dyn Secrets) -> Result<Vec<String>, SecretsError> {
-    Ok(secrets
-        .entries()?
-        .into_iter()
-        .filter(|(name, value)| {
-            !value.is_empty()
-                && (name == GATEWAY
-                    || name == GATEWAY_MANAGEMENT
-                    || name == VIMS
-                    || name.starts_with(GITHUB_PREFIX))
-        })
-        .map(|(_, value)| value)
-        .collect())
+    let mut values = Vec::new();
+    for (name, value) in secrets.entries()? {
+        if value.is_empty() {
+            continue;
+        }
+        if name.starts_with(GITHUB_APP_PREFIX) {
+            values.extend(app_key_values(&value));
+            values.push(value);
+        } else if name == GATEWAY
+            || name == GATEWAY_MANAGEMENT
+            || name == VIMS
+            || name.starts_with(GITHUB_PREFIX)
+        {
+            values.push(value);
+        }
+    }
+    Ok(values)
+}
+
+/// The forms of a held App's private key [`hide_known`] hides besides the held value itself:
+/// the key from its first line to its last, its base64 body with no line breaks, the key with
+/// its line breaks written as `\n`, and each line of the body of at least [`SPLIT_MIN`]
+/// characters. Whatever sits around the key's characters as gaps (other line breaks, spaces,
+/// controls) is matched by [`hide_values`] already. Read from what is held, whether or not it
+/// is an App that loads, so a hand-edited value is hidden too.
+fn app_key_values(value: &str) -> Vec<String> {
+    let key = value.split_once('\n').map_or(value, |(_, key)| key);
+    let lines: Vec<&str> = key
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    let body: Vec<&str> = lines
+        .iter()
+        .copied()
+        .filter(|line| !line.starts_with("-----"))
+        .collect();
+    let mut values = vec![key.trim().to_owned(), body.concat(), lines.join("\\n")];
+    values.extend(
+        body.iter()
+            .filter(|line| line.chars().count() >= SPLIT_MIN)
+            .map(|line| (*line).to_owned()),
+    );
+    values
 }
 
 /// The secret store this machine uses: the file `secrets.json` in `home`, readable only by the
@@ -663,20 +811,32 @@ fn move_secrets(old: &dyn OldStore, new: &FileSecrets) -> Result<(), SecretsErro
 pub enum SetError {
     #[error(
         "the name is not a secret to set here; the names are {GATEWAY}, {GATEWAY_MANAGEMENT}, \
-         {VIMS} and {GITHUB_PREFIX}<login>, where a login is {LOGIN_RULE}"
+         {VIMS} and {GITHUB_PREFIX}<login>, where a login is {LOGIN_RULE}, and \
+         {GITHUB_APP_PREFIX}<owner>, where the owner is a login too"
     )]
     // No field: the refused name may be a token pasted in place of a login, so it is never quoted.
     UnknownName,
     #[error("no value on stdin for {name}")]
     NoValue { name: String },
+    // What was read is never quoted: the line may be part of the key.
+    #[error(
+        "the first line on stdin for {name} is not a GitHub App ID, which is digits only; \
+         nothing was stored"
+    )]
+    AppId { name: String },
+    #[error(
+        "the lines after the App ID on stdin for {name} are not a PKCS#1 private key that loads \
+         (PEM, from {RSA_KEY_BEGIN} to {RSA_KEY_END}); nothing was stored"
+    )]
+    AppKey { name: String },
     #[error("cannot read stdin for {name}: {source}")]
     Stdin { name: String, source: io::Error },
     #[error(transparent)]
     Secrets(#[from] SecretsError),
 }
 
-/// `foundryd secret set <name>`: reads one line from stdin and stores it in this machine's
-/// secret store. It never prints the value.
+/// `foundryd secret set <name>`: reads one line from stdin, or all of it for a GitHub App, and
+/// stores it in this machine's secret store. It never prints the value.
 pub fn set_command(name: &str) -> ExitCode {
     let result = match crate::daemon::home() {
         Some(home) => for_this_machine(&home)
@@ -689,7 +849,7 @@ pub fn set_command(name: &str) -> ExitCode {
     };
     match result {
         Ok(()) => {
-            if name.starts_with(GITHUB_PREFIX) {
+            if name.starts_with(GITHUB_PREFIX) || name.starts_with(GITHUB_APP_PREFIX) {
                 println!("foundryd secret set {name}: stored; no restart is needed");
             } else {
                 println!(
@@ -732,14 +892,22 @@ pub fn github_default_command(login: &str) -> ExitCode {
 }
 
 /// Stores the first line of `input` as the secret `name`, without its line ending. Only the
-/// gateway secrets, the Vims token and `github:<login>` tokens can be set: the name is checked
-/// before `input` is read, so any other name leaves the store untouched, and the machine's own
-/// identity and key table stay out of reach.
+/// gateway secrets, the Vims token, `github:<login>` tokens and `github-app:<owner>` Apps can be
+/// set: the name is checked before `input` is read, so any other name leaves the store
+/// untouched, and the machine's own identity and key table stay out of reach.
+///
+/// A `github-app:<owner>` App is read to the end of `input`: its first line is the App ID,
+/// digits only, and the lines after it are the App's PKCS#1 private key, PEM. One whose ID is
+/// not digits, or whose key `ring` cannot load, is refused with an error that quotes none of
+/// it, and nothing is stored. The App is stored as its ID line and the key's lines, LF-ended.
 pub fn set_from(
     secrets: &dyn Secrets,
     name: &str,
     mut input: impl BufRead,
 ) -> Result<(), SetError> {
+    if name.starts_with(GITHUB_APP_PREFIX) {
+        return set_app_from(secrets, name, input);
+    }
     let github = name.strip_prefix(GITHUB_PREFIX).is_some_and(is_login);
     if name != GATEWAY && name != GATEWAY_MANAGEMENT && name != VIMS && !github {
         return Err(SetError::UnknownName);
@@ -759,6 +927,46 @@ pub fn set_from(
         });
     }
     Ok(secrets.set(name, value)?)
+}
+
+/// [`set_from`] for a `github-app:<owner>` name: reads `input` to its end.
+fn set_app_from(secrets: &dyn Secrets, name: &str, mut input: impl Read) -> Result<(), SetError> {
+    let owner = name.strip_prefix(GITHUB_APP_PREFIX).unwrap_or_default();
+    if !is_login(owner) {
+        return Err(SetError::UnknownName);
+    }
+    let mut all = String::new();
+    input
+        .read_to_string(&mut all)
+        .map_err(|source| SetError::Stdin {
+            name: name.to_owned(),
+            source,
+        })?;
+    if all.trim().is_empty() {
+        return Err(SetError::NoValue {
+            name: name.to_owned(),
+        });
+    }
+    let mut lines = all
+        .lines()
+        .map(|line| line.strip_suffix('\r').unwrap_or(line));
+    let app_id = lines
+        .next()
+        .and_then(app_id)
+        .ok_or_else(|| SetError::AppId {
+            name: name.to_owned(),
+        })?;
+    let key: Vec<&str> = lines.filter(|line| !line.is_empty()).collect();
+    let app = GithubApp {
+        app_id,
+        private_key: key.join("\n"),
+    };
+    if app.key_pair().is_none() {
+        return Err(SetError::AppKey {
+            name: name.to_owned(),
+        });
+    }
+    Ok(secrets.set(name, &app.held())?)
 }
 
 /// Secrets in one JSON file that only its owner may read or write. The file is created 0600,
