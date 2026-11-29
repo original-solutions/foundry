@@ -2075,6 +2075,47 @@ mod tests {
         assert_eq!(run_project(&*host, &fleet).host, None);
     }
 
+    /// A secret store that cannot be read.
+    struct Unreadable;
+
+    impl Secrets for Unreadable {
+        fn get(&self, _: &str) -> Result<Option<String>, crate::secrets::SecretsError> {
+            Err(crate::secrets::SecretsError::Unreadable {
+                path: "/secrets".into(),
+            })
+        }
+        fn set(&self, _: &str, _: &str) -> Result<(), crate::secrets::SecretsError> {
+            unreachable!("nothing is written")
+        }
+        fn update(
+            &self,
+            _: &str,
+            _: crate::secrets::Edit<'_>,
+        ) -> Result<(), crate::secrets::SecretsError> {
+            unreachable!("nothing is written")
+        }
+    }
+
+    /// The daemon's Vims client is made from the machine's `vims` secret: a set one gives a
+    /// client, an unset or blank one none, and a store that cannot be read none, with a warning
+    /// that holds no value.
+    #[test]
+    fn a_vims_client_is_made_from_the_machines_token_and_from_nothing_else() {
+        let secrets = crate::secrets::MemorySecrets::default();
+        let clock: Arc<dyn Clock> = Arc::new(FakeClock::new());
+        assert!(vims_client(&secrets, clock.clone()).is_none());
+        secrets.set(crate::secrets::VIMS, " \n").unwrap();
+        assert!(vims_client(&secrets, clock.clone()).is_none());
+        secrets.set(crate::secrets::VIMS, "vims-token-0123456789\n").unwrap();
+        assert!(vims_client(&secrets, clock.clone()).is_some());
+        let logged = crate::test_log::Logged::default();
+        let _capture = logged.capture();
+        assert!(vims_client(&Unreadable, clock).is_none());
+        let text = logged.text();
+        assert!(text.contains("Vims token could not be read"), "{text}");
+        assert!(!text.contains("vims-token"), "{text}");
+    }
+
     #[test]
     fn a_host_gives_no_vims_client_unless_it_holds_a_token() {
         let host = fake_host();

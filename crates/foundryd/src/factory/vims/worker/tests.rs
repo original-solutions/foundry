@@ -204,7 +204,8 @@ impl Rig {
             &AlwaysHeld(3),
             &self.hub,
             Self::scope(),
-        ).unwrap()
+        )
+        .unwrap()
     }
 
     fn on(&self, command: &str, reply: &str) -> &Self {
@@ -502,7 +503,10 @@ fn a_gate_or_a_commit_is_refused_naming_the_issue_that_builds_it() {
             panic!("refused");
         };
         assert!(said.contains(wanted), "{said}");
-        assert!(said.contains("#363") || said.contains("no workspace named"), "{said}");
+        assert!(
+            said.contains("#363") || said.contains("no workspace named"),
+            "{said}"
+        );
     }
     assert!(rig.fake.calls().is_empty());
 }
@@ -522,7 +526,8 @@ fn a_create_for_a_machine_or_without_a_token_does_nothing() {
         &AlwaysHeld(3),
         &rig.hub,
         Rig::scope(),
-    ).unwrap();
+    )
+    .unwrap();
     let Err(WorkerError::Unreachable(said)) = worker.create(VIMS, new_branch("fac/7-1", "main"))
     else {
         panic!("no token is unreachable");
@@ -554,7 +559,8 @@ fn a_template_that_names_no_source_for_the_repo_or_no_key_fails_before_anything_
         &AlwaysHeld(3),
         &rig.hub,
         scope,
-    ).unwrap();
+    )
+    .unwrap();
     assert!(matches!(
         worker.create(VIMS, new_branch("fac/7-1", "main")),
         Err(WorkerError::Failed(_))
@@ -634,7 +640,8 @@ fn a_record_that_cannot_be_written_sends_nothing() {
         &Lost,
         &rig.hub,
         Rig::scope(),
-    ).unwrap();
+    )
+    .unwrap();
     assert!(matches!(
         worker.create(VIMS, new_branch("fac/7-1", "main")),
         Err(WorkerError::Failed(_))
@@ -655,7 +662,8 @@ fn a_record_of_an_older_generation_is_carried_into_the_new_generations() {
         &AlwaysHeld(9),
         &rig.hub,
         Rig::scope(),
-    ).unwrap();
+    )
+    .unwrap();
     rig.on("templates show", TEMPLATE);
     rig.on("new", NEW_OP);
     worker
@@ -1017,7 +1025,10 @@ fn a_command_past_its_limit_reads_as_124() {
     assert_eq!(rig.exec_keys().len(), 3);
     // The logs could not be read: the output still names the step and its code.
     let tail = rig.worker().tail(terminal).unwrap();
-    assert!(tail.contains("provision:1") && tail.contains("124"), "{tail}");
+    assert!(
+        tail.contains("provision:1") && tail.contains("124"),
+        "{tail}"
+    );
 }
 
 #[test]
@@ -1275,9 +1286,15 @@ fn the_ids_and_the_vims_id_stay_out_of_what_a_failure_says() {
 fn a_create_tried_again_uses_the_workspace_its_new_attempt_names() {
     let rig = Rig::new();
     rig.on("templates show", TEMPLATE);
-    rig.on("new", r#"{"id":"op_a","status":"running","workspaceId":"wsp_A"}"#);
+    rig.on(
+        "new",
+        r#"{"id":"op_a","status":"running","workspaceId":"wsp_A"}"#,
+    );
     rig.on("operation show", r#"{"id":"op_a","status":"failed"}"#);
-    rig.on("new", r#"{"id":"op_b","status":"running","workspaceId":"wsp_B"}"#);
+    rig.on(
+        "new",
+        r#"{"id":"op_b","status":"running","workspaceId":"wsp_B"}"#,
+    );
     rig.on(
         "operation show",
         r#"{"id":"op_b","status":"succeeded","workspaceId":"wsp_B"}"#,
@@ -1299,7 +1316,10 @@ fn a_create_tried_again_uses_the_workspace_its_new_attempt_names() {
 fn a_retried_create_whose_answer_names_no_workspace_is_never_sent_to_the_old_one() {
     let rig = Rig::new();
     rig.on("templates show", TEMPLATE);
-    rig.on("new", r#"{"id":"op_a","status":"running","workspaceId":"wsp_A"}"#);
+    rig.on(
+        "new",
+        r#"{"id":"op_a","status":"running","workspaceId":"wsp_A"}"#,
+    );
     rig.on("operation show", r#"{"id":"op_a","status":"failed"}"#);
     rig.fake.on("new", Reply::timeout());
     rig.create_build().unwrap();
@@ -1317,8 +1337,10 @@ fn a_precondition_that_fails_every_time_ends_the_setup_after_three_attempts() {
     let rig = Rig::new();
     rig.script_build(0);
     for _ in 0..3 {
-        rig.fake
-            .on("exec", Reply::refused("PRECONDITION_FAILED", "the workspace is busy"));
+        rig.fake.on(
+            "exec",
+            Reply::refused("PRECONDITION_FAILED", "the workspace is busy"),
+        );
     }
     rig.create_build().unwrap();
     for _ in 0..3 {
@@ -1341,7 +1363,10 @@ fn a_precondition_that_fails_every_time_ends_the_setup_after_three_attempts() {
     assert_eq!(rig.fake.calls().len(), before);
     let view = view_of(&rig, None, Duration::ZERO);
     let terminal = setup_terminal(&run(), Role::Build);
-    assert_eq!(view.terminal(terminal), Some((TerminalState::Exited, Some(1))));
+    assert_eq!(
+        view.terminal(terminal),
+        Some((TerminalState::Exited, Some(1)))
+    );
 }
 
 #[test]
@@ -1380,8 +1405,10 @@ fn a_create_refused_for_a_limit_waits_and_is_tried_again_under_each_next_attempt
     let rig = Rig::new();
     rig.on("templates show", TEMPLATE);
     for _ in 0..5 {
-        rig.fake
-            .on("new", Reply::refused("QUOTA_EXCEEDED", "the quota is spent"));
+        rig.fake.on(
+            "new",
+            Reply::refused("QUOTA_EXCEEDED", "the quota is spent"),
+        );
     }
     rig.create_build().unwrap();
     for _ in 0..4 {
@@ -1401,7 +1428,10 @@ fn a_create_that_could_not_run_three_times_ends_the_setup() {
             "new",
             &format!(r#"{{"id":"op_{n}","status":"running","workspaceId":"wsp_{n}"}}"#),
         );
-        rig.on("operation show", &format!(r#"{{"id":"op_{n}","status":"failed"}}"#));
+        rig.on(
+            "operation show",
+            &format!(r#"{{"id":"op_{n}","status":"failed"}}"#),
+        );
     }
     rig.create_build().unwrap();
     for _ in 0..3 {
@@ -1430,7 +1460,10 @@ fn a_command_whose_operation_ended_with_no_exit_code_is_never_sent_again() {
     let SetupState::Unknown { reason } = rig.state.setup(build_id()) else {
         panic!("an unknown outcome");
     };
-    assert!(reason.contains("fetch") && reason.contains("WORKSPACE_LOST"), "{reason}");
+    assert!(
+        reason.contains("fetch") && reason.contains("WORKSPACE_LOST"),
+        "{reason}"
+    );
     assert_eq!(rig.exec_keys(), [FETCH_1]);
     let view = view_of(&rig, None, Duration::ZERO);
     assert_eq!(
@@ -1490,7 +1523,10 @@ fn a_second_workspace_of_a_run_is_made_and_set_up_beside_the_first() {
     }
     let build_before = rig.record()[0].clone();
     rig.on("templates show", TEMPLATE);
-    rig.on("new", r#"{"id":"op_f","status":"running","workspaceId":"wsp_2"}"#);
+    rig.on(
+        "new",
+        r#"{"id":"op_f","status":"running","workspaceId":"wsp_2"}"#,
+    );
     rig.on(
         "operation show",
         r#"{"id":"op_f","status":"succeeded","workspaceId":"wsp_2"}"#,
