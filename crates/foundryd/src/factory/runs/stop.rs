@@ -2652,6 +2652,48 @@ mod tests {
                 );
             }
 
+            /// With a snapshot, a pull request found merged is not kept as read: a wind-up that
+            /// waits for a machine reads it again at the next pass and goes on.
+            #[test]
+            fn a_wind_up_that_waits_reads_the_pull_request_again_at_the_next_pass_with_a_snapshot()
+            {
+                let (mut rig, run) = pr_open_run();
+                with_feedback_workspace(&mut rig, Some(Duration::from_secs(60)));
+                rig.snapshot = Some(snapshot_holding(&["factory:pr-open"], &[], UPDATED));
+                rig.sim.set_pull(12, pull("MERGED"));
+                rig.worker
+                    .on_archive(Err(crate::factory::worker::WorkerError::Unreachable(
+                        "timed out".into(),
+                    )));
+                assert_eq!(
+                    pass(&rig, &run),
+                    ReconcileStep::Waiting {
+                        workspaces: vec![fws()]
+                    }
+                );
+                rig.clock.advance(Duration::from_secs(30));
+                assert_eq!(pass(&rig, &run), ReconcileStep::Ended);
+                assert_eq!(pull_views(&rig.sim.calls()), 2);
+                assert_eq!(archive_calls(&rig), vec![fws(), fws()]);
+            }
+
+            /// With a snapshot, between reads of an open pull request, a person closes the issue:
+            /// it leaves the snapshot, the live read says closed, the pull request is read at
+            /// once and is still open, and the run is abandoned.
+            #[test]
+            fn a_closed_issue_between_pull_request_reads_abandons_a_pr_open_run() {
+                let (mut rig, run) = pr_open_run();
+                rig.snapshot = Some(snapshot_holding(&["factory:pr-open"], &[], UPDATED));
+                assert_eq!(pass(&rig, &run), ReconcileStep::Unchanged);
+                rig.sim.set_closed(true);
+                rig.snapshot = Some(snapshot_without_the_issue());
+                rig.clock.advance(Duration::from_secs(30));
+                assert_eq!(pass(&rig, &run), ReconcileStep::Abandoned);
+                assert!(rig.finished(&run));
+                assert_eq!(pull_views(&rig.sim.calls()), 2);
+                assert_eq!(issue_views(&rig.sim.calls()), 1);
+            }
+
             #[test]
             fn a_machine_that_does_not_answer_yet_is_waited_for_and_asked_again() {
                 let (mut rig, run) = pr_open_run();
@@ -2768,6 +2810,75 @@ mod tests {
                 rig.sim.set_assignees(&[LOGIN, "mallory"]);
                 stopped(&rig, &run, ASSIGNEE_CHANGED);
                 assert!(!rig.sim.comments().iter().any(|c| c.contains("mallory")));
+            }
+
+            /// The snapshot still shows the label the factory moved the issue from (its search can
+            /// trail a write): the stop is judged on a live read, which shows `factory:building`,
+            /// and nothing is stopped.
+            #[test]
+            fn a_snapshot_whose_labels_trail_the_factorys_own_move_stops_nothing() {
+                let (mut rig, run) = building_run();
+                rig.snapshot = Some(snapshot_holding(&["factory:triage"], &[LOGIN], UPDATED));
+                assert_eq!(pass(&rig, &run), ReconcileStep::Unchanged);
+                assert!(!rig.finished(&run));
+                assert_eq!(rig.sim.labels(), vec!["factory:building"]);
+                assert_eq!(issue_views(&rig.sim.calls()), 1);
+                assert!(calls(&rig).is_empty());
+            }
+
+            /// The same for an assignee the snapshot shows and GitHub no longer has.
+            #[test]
+            fn a_snapshot_whose_assignees_trail_github_stops_nothing() {
+                let (mut rig, run) = building_run();
+                rig.snapshot = Some(snapshot_holding(
+                    &["factory:building"],
+                    &[LOGIN, "mallory"],
+                    UPDATED,
+                ));
+                assert_eq!(pass(&rig, &run), ReconcileStep::Unchanged);
+                assert!(!rig.finished(&run));
+                assert_eq!(issue_views(&rig.sim.calls()), 1);
+            }
+
+            /// A removed label the snapshot and the live read agree on stops the run as before.
+            #[test]
+            fn a_label_removed_in_the_snapshot_and_on_github_stops_the_run() {
+                let (mut rig, run) = building_run();
+                rig.sim.set_labels(&[]);
+                rig.snapshot = Some(snapshot_holding(&["bug"], &[LOGIN], UPDATED));
+                stopped(&rig, &run, LABEL_REMOVED);
+                assert_eq!(issue_views(&rig.sim.calls()), 1);
+            }
+
+            /// An assignee the snapshot and the live read agree on stops the run as before.
+            #[test]
+            fn an_assignee_in_the_snapshot_and_on_github_stops_the_run() {
+                let (mut rig, run) = building_run();
+                rig.sim.set_assignees(&[LOGIN, "mallory"]);
+                rig.snapshot = Some(snapshot_holding(
+                    &["factory:building"],
+                    &[LOGIN, "mallory"],
+                    UPDATED,
+                ));
+                stopped(&rig, &run, ASSIGNEE_CHANGED);
+            }
+
+            /// The live read made to judge a stop finds the issue closed: a person's close
+            /// abandons the run, as a live read of a closed issue does.
+            #[test]
+            fn a_live_read_made_to_judge_a_stop_that_finds_the_issue_closed_abandons_the_run() {
+                let (mut rig, run) = building_run();
+                rig.sim.set_labels(&[]);
+                rig.sim.set_closed(true);
+                rig.snapshot = Some(snapshot_holding(&["factory:triage"], &[LOGIN], UPDATED));
+                let step = pass(&rig, &run);
+                assert!(
+                    matches!(step, ReconcileStep::Abandoned | ReconcileStep::Ended),
+                    "{step:?}"
+                );
+                assert!(rig.finished(&run));
+                assert_eq!(stuck_comments(&rig), 0);
+                assert_eq!(issue_views(&rig.sim.calls()), 1);
             }
 
             /// What a stop of the round's session says: ended in the round's workspace, which is

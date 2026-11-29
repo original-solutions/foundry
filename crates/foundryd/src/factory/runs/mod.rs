@@ -4092,6 +4092,25 @@ mod tests {
             assert_eq!(issue_views(&rig.sim.calls()), 1);
         }
 
+        /// The state of a snapshot entry is its one `factory:*` label's, as a live read gives
+        /// it: none for two, and none for none.
+        #[test]
+        fn an_issue_the_snapshot_holds_with_two_factory_labels_or_none_has_no_state() {
+            for labels in [
+                &["factory:building", "factory:needs-info"][..],
+                &["bug"][..],
+                &[][..],
+            ] {
+                let mut rig = Rig::new();
+                let run = run_id(1);
+                building(&rig, &run);
+                rig.snapshot = Some(snapshot_holding(labels, &[LOGIN], UPDATED));
+                let seen = rig.ctx().seen(&run).unwrap();
+                let (_, detail) = closed_issue(&rig.ctx(), &run, &seen).unwrap();
+                assert_eq!(detail.unwrap().state, None, "{labels:?}");
+            }
+        }
+
         /// A run with nothing left to write asks nothing, whatever the snapshot holds.
         #[test]
         fn a_run_with_nothing_left_to_write_asks_nothing_with_a_snapshot_either() {

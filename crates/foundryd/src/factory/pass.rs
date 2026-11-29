@@ -7922,7 +7922,7 @@ mod tests {
             rig.clock.advance(SNAPSHOT_EVERY);
             let report = rig.pass();
             assert_eq!(report.failed, None, "{report:?}");
-            assert!(issue_views(&rig, 5) >= 1, "{:?}", rig.hub.calls());
+            assert_eq!(issue_views(&rig, 5), 1, "{:?}", rig.hub.calls());
             assert!(
                 rig.ledger
                     .read(&run)

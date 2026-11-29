@@ -2790,6 +2790,19 @@ mod tests {
             assert_eq!(last_event(&rig, &run).data["outcome"], "needs-info");
         }
 
+        /// The snapshot still shows the issue `factory:building` and the login's, which GitHub
+        /// no longer does: the release writes only on a live read, which leaves it alone.
+        #[test]
+        fn whose_issue_the_snapshot_shows_as_left_by_an_older_version_is_released_only_on_a_live_read()
+         {
+            let (mut rig, run) = waiting_in_needs_info();
+            rig.snapshot = Some(snapshot_holding(&["factory:building"], &[LOGIN], UPDATED));
+            assert_eq!(pass(&rig, &run), BuildStep::NeedsInfo);
+            no_writes(&rig);
+            assert_eq!(issue_reads(&rig), 1);
+            assert_eq!(last_event(&rig, &run).data["outcome"], "needs-info");
+        }
+
         #[test]
         fn that_is_ended_is_not_ended_again() {
             let (rig, run) = waiting_in_needs_info();
