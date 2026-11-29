@@ -88,6 +88,16 @@ impl Fixture {
     }
 
     async fn build(script: &str, prefix: &str, with_key: bool) -> Self {
+        Self::build_gated(script, prefix, with_key, None).await
+    }
+
+    /// With `gate`, the sessions read the store through a [`GatedStore`] held by `gate`.
+    async fn build_gated(
+        script: &str,
+        prefix: &str,
+        with_key: bool,
+        gate: Option<Arc<GatedStore>>,
+    ) -> Self {
         let data = tempfile::Builder::new()
             .prefix(prefix)
             .tempdir_in("/tmp")
@@ -118,8 +128,15 @@ impl Fixture {
         if with_key {
             secrets.set(GATEWAY, &key).unwrap();
         }
+        let seen: Arc<dyn Secrets> = match gate {
+            Some(gated) => {
+                *lock(&gated.inner) = Some(secrets.clone());
+                gated
+            }
+            None => secrets.clone(),
+        };
         let sessions = Sessions::new(me, store.clone(), terminals.clone(), data.path(), config)
-            .with_secrets(secrets.clone());
+            .with_secrets(seen);
         let router = sessions.router();
         let server = tokio::spawn(async move {
             axum::serve(
@@ -1912,4 +1929,73 @@ async fn a_rename_reads_the_store_off_the_runtime() {
         !reads.contains(&std::thread::current().id()),
         "the store was read on the runtime's thread"
     );
+}
+
+/// A store whose `hidden` waits for a release once it is closed.
+struct GatedStore {
+    inner: Mutex<Option<Arc<Kept<Arc<MemorySecrets>>>>>,
+    closed: std::sync::atomic::AtomicBool,
+    release: Mutex<std::sync::mpsc::Receiver<()>>,
+}
+
+impl GatedStore {
+    fn kept(&self) -> Arc<Kept<Arc<MemorySecrets>>> {
+        lock(&self.inner).clone().expect("the fixture sets it")
+    }
+}
+
+impl Secrets for GatedStore {
+    fn get(&self, name: &str) -> Result<Option<String>, SecretsError> {
+        self.kept().get(name)
+    }
+    fn set(&self, name: &str, value: &str) -> Result<(), SecretsError> {
+        self.kept().set(name, value)
+    }
+    fn update(&self, name: &str, edit: crate::secrets::Edit<'_>) -> Result<(), SecretsError> {
+        self.kept().update(name, edit)
+    }
+    fn names(&self) -> Result<Vec<String>, SecretsError> {
+        self.kept().names()
+    }
+    fn entries(&self) -> Result<std::collections::BTreeMap<String, String>, SecretsError> {
+        self.kept().entries()
+    }
+    fn hidden(&self) -> Result<Vec<String>, SecretsError> {
+        if self.closed.load(std::sync::atomic::Ordering::SeqCst) {
+            let _ = lock(&self.release).recv();
+        }
+        self.kept().hidden()
+    }
+}
+
+#[tokio::test]
+async fn a_hook_whose_caller_stops_waiting_during_a_slow_store_read_is_still_noted_and_applied() {
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let gate = Arc::new(GatedStore {
+        inner: Mutex::new(None),
+        closed: std::sync::atomic::AtomicBool::new(false),
+        release: Mutex::new(release_rx),
+    });
+    let f = Fixture::build_gated(
+        "- hook: {event: SessionStart}\n- wait_input\n",
+        "fs",
+        true,
+        Some(gate.clone()),
+    )
+    .await;
+    let id = f.start().await;
+    f.until_state(id, SessionState::Idle).await;
+
+    gate.closed.store(true, std::sync::atomic::Ordering::SeqCst);
+    let body = r#"{"hook_event_name":"UserPromptSubmit","prompt":"keep me"}"#;
+    let gave_up =
+        tokio::time::timeout(Duration::from_millis(300), loopback_hook(&f, id, body)).await;
+    assert!(gave_up.is_err(), "the hook was answered during the read");
+    release_tx.send(()).unwrap();
+
+    f.until_state(id, SessionState::Working).await;
+    until("the brief to name the prompt", || {
+        f.sessions.briefs()[&id].title.as_deref() == Some("keep me")
+    })
+    .await;
 }
