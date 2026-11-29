@@ -67,7 +67,7 @@ pub(super) async fn hook(
 /// `last_assistant_message` and a `Notification`'s `message`, empty when absent.
 fn text_of(hook: Hook, payload: &serde_json::Value) -> String {
     let key = match hook {
-        Hook::Stop => "last_assistant_message",
+        Hook::Stop | Hook::StopAwaitingBackground => "last_assistant_message",
         Hook::Notification => "message",
         _ => return String::new(),
     };

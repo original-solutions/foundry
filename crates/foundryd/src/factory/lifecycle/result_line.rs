@@ -70,6 +70,15 @@ pub fn split_last_line(message: &str) -> Option<(&str, &str)> {
     }
 }
 
+/// Whether the last non-empty line of `message` is meant as a result line: it starts with
+/// `FACTORY-DONE` or `FACTORY-STOP`, well formed or not. A session that ends a turn so has said
+/// its last word, whatever background work it left running.
+pub fn ends_on_result_line(message: &str) -> bool {
+    split_last_line(message).is_some_and(|(_, last)| {
+        last.starts_with("FACTORY-DONE") || last.starts_with("FACTORY-STOP")
+    })
+}
+
 fn is_name(text: &str) -> bool {
     !text.is_empty()
         && text
@@ -396,6 +405,27 @@ mod tests {
     }
 
     // result line helpers
+
+    #[test]
+    fn a_message_ends_on_a_result_line_when_its_last_line_is_meant_as_one() {
+        for message in [
+            "done\nFACTORY-DONE: https://github.com/o/r/pull/1",
+            "FACTORY-DONE: not a url\n\n",
+            "q\nFACTORY-STOP: needs-info",
+            "FACTORY-STOP: stuck",
+            "FACTORY-STOP: something else",
+        ] {
+            assert!(ends_on_result_line(message), "{message:?}");
+        }
+        for message in [
+            "",
+            "The worker is still running.",
+            "FACTORY-DONE: https://github.com/o/r/pull/1\nand then more",
+            "I will end with FACTORY-DONE: later",
+        ] {
+            assert!(!ends_on_result_line(message), "{message:?}");
+        }
+    }
 
     #[test]
     fn split_last_line_returns_the_text_before_the_last_non_empty_line_and_that_line() {
