@@ -1425,10 +1425,11 @@ pub fn abandon(
     Ok(seen.launch_sent && seen.thread_id.is_none())
 }
 
-/// Ends a run whose own merged pull request closed its issue before a gate pass was recorded:
-/// [`end_run`] with the URL the session wrote for that pull request (or the one GitHub would
-/// give it, for a pull request the ledger holds under another number). `step` is the step that
-/// found it.
+/// Ends a run whose own merged pull request closed its issue, when no gate is left to finish
+/// it: before a gate pass was recorded, or, pass or not, on a run going stuck
+/// ([`go_stuck_after`]). [`end_run`] with the URL the session wrote for that pull request (or
+/// the one GitHub would give it, for a pull request the ledger holds under another number).
+/// `step` is the step that found it.
 pub fn end_own_merge(
     ctx: &RunContext<'_>,
     run: &RunId,
