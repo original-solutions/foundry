@@ -913,10 +913,20 @@ pub(crate) mod testing {
     /// `limited-rest` or `limited-graphql` exists (see [`limit`]), printing that file on stderr
     /// or, when it is empty, GitHub's primary-limit error; any other call prints `answer` when
     /// that file exists, else `ok`.
+    ///
+    /// `gh api rate_limit`, which GitHub does not charge, is recorded in `rate-limit.log` with
+    /// the token it ran with, never in `calls.log`, and is never limited: it prints
+    /// `rate-limit` when that file exists, else fails as an HTTP 502.
     pub(crate) fn limiting_gh(dir: &Path) -> PathBuf {
         fake_gh(
             dir,
-            r#"d=$(dirname "$0"); echo "$@" >> "$d/calls.log"
+            r#"d=$(dirname "$0")
+if [ "$1" = api ] && [ "$2" = rate_limit ]; then
+  echo "$GH_TOKEN" >> "$d/rate-limit.log"
+  if [ -f "$d/rate-limit" ]; then cat "$d/rate-limit"; exit 0; fi
+  echo 'HTTP 502: Bad Gateway (https://api.github.com/rate_limit)' >&2; exit 1
+fi
+echo "$@" >> "$d/calls.log"
 if [ "$1" = api ] && [ "$2" != graphql ]; then kind=rest; else kind=graphql; fi
 if [ -s "$d/limited-$kind" ]; then cat "$d/limited-$kind" >&2; exit 1; fi
 if [ -f "$d/limited-$kind" ]; then echo 'gh: API rate limit exceeded (HTTP 403)' >&2; exit 1; fi
@@ -2272,6 +2282,38 @@ mod tests {
             self.gh.gh(&args(&["issue", "view", "1"]))
         }
 
+        /// How many times `gh api rate_limit` ran, and the token of each.
+        fn rate_limit_reads(&self) -> Vec<String> {
+            fs::read_to_string(self.dir.path().join("rate-limit.log"))
+                .map(|log| log.lines().map(str::to_string).collect())
+                .unwrap_or_default()
+        }
+
+        /// Makes `gh api rate_limit` answer `remaining` GraphQL points, resetting `reset_after`
+        /// past [`WALL0`], as GitHub writes it.
+        fn rate_limit_answers(&self, remaining: u64, reset_after: Duration) {
+            let reset = WALL0 / 1000 + reset_after.as_secs();
+            fs::write(
+                self.dir.path().join("rate-limit"),
+                format!(
+                    r#"{{"resources":{{"core":{{"limit":5000,"used":12,"remaining":4988,"reset":{reset}}},"graphql":{{"limit":5000,"used":{used},"remaining":{remaining},"reset":{reset}}}}},"rate":{{"limit":5000,"used":12,"remaining":4988,"reset":{reset}}}}}"#,
+                    used = 5000 - remaining
+                ),
+            )
+            .unwrap();
+        }
+
+        /// Starts a GraphQL pause at [`WALL0`] that GitHub's last known reset ends 47 minutes on.
+        fn pause_graphql_for_47_minutes(&self) {
+            self.reset_at(Duration::from_secs(47 * 60));
+            self.limit("graphql", true);
+            rate_limited_error(self.graphql());
+            assert_eq!(
+                paused_until(self.graphql(), Budget::Graphql),
+                crate::factory::ledger::format_ts(WALL0 + 47 * 60 * 1000)
+            );
+        }
+
         fn reset_at(&self, after: Duration) {
             let ms = WALL0 + u64::try_from(after.as_millis()).unwrap();
             self.budget.lock().unwrap().quota = Some(Quota {
@@ -2623,6 +2665,139 @@ mod tests {
             "{}",
             warns[1]
         );
+    }
+
+    const TWO_MINUTES: Duration = Duration::from_secs(120);
+
+    #[test]
+    fn a_paused_graphql_budget_ends_when_the_rate_limit_read_reports_points_left() {
+        let spent = PauseRig::new();
+        let logged = crate::test_log::Logged::default();
+        let _capture = logged.capture();
+        spent.pause_graphql_for_47_minutes();
+        spent.rate_limit_answers(4337, Duration::from_secs(47 * 60));
+        spent.advance(TWO_MINUTES - Duration::from_secs(1));
+        paused_until(spent.graphql(), Budget::Graphql);
+        assert!(
+            spent.rate_limit_reads().is_empty(),
+            "no read before 2 minutes"
+        );
+        spent.advance(Duration::from_secs(1));
+        // GitHub reports points left while the stored reset is 45 minutes off.
+        spent.limit("graphql", false);
+        assert_eq!(spent.graphql().unwrap().trim(), "ok");
+        assert_eq!(spent.rate_limit_reads(), vec![TOKEN.to_string()]);
+        assert_eq!(spent.calls(), 2, "the GraphQL call went out");
+        let text = logged.text();
+        let reset = "factory: GitHub's GraphQL limit for rawphp has reset";
+        assert_eq!(text.matches(reset).count(), 1, "{text}");
+        let line = text.lines().find(|line| line.contains(reset)).unwrap();
+        assert!(line.contains("INFO"), "{line}");
+        assert_eq!(logged.warnings().len(), 1, "{text}");
+        // The read counts against neither budget.
+        let counts = counts_of(&spent.budget);
+        assert!(
+            counts.keys().all(|(_, key)| key != "api rate_limit"),
+            "{counts:?}"
+        );
+        assert_eq!(count(&spent.budget, Budget::Graphql, "issue view"), 2);
+        // No pause is left, so no more reads.
+        spent.advance(TWO_MINUTES);
+        spent.graphql().unwrap();
+        assert_eq!(spent.rate_limit_reads().len(), 1);
+    }
+
+    #[test]
+    fn a_rate_limit_read_with_no_points_left_moves_the_pause_to_its_reset() {
+        let spent = PauseRig::new();
+        let logged = crate::test_log::Logged::default();
+        let _capture = logged.capture();
+        spent.pause_graphql_for_47_minutes();
+        spent.rate_limit_answers(0, Duration::from_secs(10 * 60));
+        spent.advance(TWO_MINUTES);
+        assert_eq!(
+            paused_until(spent.graphql(), Budget::Graphql),
+            crate::factory::ledger::format_ts(WALL0 + 10 * 60 * 1000)
+        );
+        assert_eq!(spent.rate_limit_reads().len(), 1);
+        assert_eq!(spent.calls(), 1);
+        spent.advance(Duration::from_secs(8 * 60) - Duration::from_secs(1));
+        paused_until(spent.graphql(), Budget::Graphql);
+        assert_eq!(spent.calls(), 1, "refused until the new reset");
+        assert_eq!(logged.warnings().len(), 1, "{}", logged.text());
+        spent.limit("graphql", false);
+        spent.advance(Duration::from_secs(1));
+        assert_eq!(spent.graphql().unwrap().trim(), "ok");
+        assert_eq!(spent.calls(), 2);
+        assert_eq!(logged.warnings().len(), 1, "{}", logged.text());
+        assert_eq!(
+            logged
+                .text()
+                .matches("factory: GitHub's GraphQL limit for rawphp has reset")
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn a_failed_or_unparsable_rate_limit_read_keeps_the_pause_and_is_tried_two_minutes_later() {
+        let spent = PauseRig::new();
+        let until = crate::factory::ledger::format_ts(WALL0 + 47 * 60 * 1000);
+        spent.pause_graphql_for_47_minutes();
+        spent.advance(TWO_MINUTES);
+        // The read fails.
+        assert_eq!(paused_until(spent.graphql(), Budget::Graphql), until);
+        assert_eq!(spent.rate_limit_reads().len(), 1);
+        for _ in 0..5 {
+            assert_eq!(paused_until(spent.graphql(), Budget::Graphql), until);
+        }
+        spent.advance(TWO_MINUTES - Duration::from_secs(1));
+        assert_eq!(paused_until(spent.graphql(), Budget::Graphql), until);
+        assert_eq!(
+            spent.rate_limit_reads().len(),
+            1,
+            "at most one read in 2 minutes"
+        );
+        // At T+4 minutes it reads again, and the answer is not GitHub's.
+        fs::write(spent.dir.path().join("rate-limit"), "not json").unwrap();
+        spent.advance(Duration::from_secs(1));
+        assert_eq!(paused_until(spent.graphql(), Budget::Graphql), until);
+        assert_eq!(spent.rate_limit_reads().len(), 2);
+        // An answer with no GraphQL numbers changes nothing either.
+        fs::write(
+            spent.dir.path().join("rate-limit"),
+            r#"{"resources":{"core":{"limit":5000,"used":0,"remaining":5000,"reset":1}}}"#,
+        )
+        .unwrap();
+        spent.advance(TWO_MINUTES);
+        assert_eq!(paused_until(spent.graphql(), Budget::Graphql), until);
+        assert_eq!(spent.rate_limit_reads().len(), 3);
+        assert_eq!(spent.calls(), 1);
+        spent.limit("graphql", false);
+        spent.rate_limit_answers(4337, Duration::from_secs(47 * 60));
+        spent.advance(TWO_MINUTES);
+        assert_eq!(spent.graphql().unwrap().trim(), "ok");
+        assert_eq!(spent.rate_limit_reads().len(), 4);
+    }
+
+    #[test]
+    fn a_rest_pause_reads_no_rate_limit_and_does_not_hold_back_the_graphql_read() {
+        let spent = PauseRig::new();
+        spent.limit("rest", true);
+        rate_limited_error(spent.rest());
+        let rest_until = paused_until(spent.rest(), Budget::Rest);
+        spent.advance(TWO_MINUTES);
+        assert_eq!(paused_until(spent.rest(), Budget::Rest), rest_until);
+        assert!(spent.rate_limit_reads().is_empty());
+        // GraphQL pauses too; its read goes out though REST is paused, and leaves REST paused.
+        spent.pause_graphql_for_47_minutes();
+        spent.rate_limit_answers(4337, Duration::from_secs(47 * 60));
+        spent.limit("graphql", false);
+        spent.advance(TWO_MINUTES);
+        assert_eq!(spent.graphql().unwrap().trim(), "ok");
+        assert_eq!(spent.rate_limit_reads().len(), 1);
+        assert_eq!(paused_until(spent.rest(), Budget::Rest), rest_until);
+        assert_eq!(spent.calls(), 3);
     }
 
     #[test]
