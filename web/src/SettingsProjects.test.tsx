@@ -174,6 +174,77 @@ describe("SettingsProjects", () => {
       expect(calls[1].body).toEqual({ on: true, paused: false, login: "x" });
     });
 
+    it("keeps the answer to the newest of two saves while the settings catch up to the first, and builds the next save from it", async () => {
+      const a1 = { on: true, login: "bot", paused: true };
+      const a2 = { on: true, login: "x", paused: true };
+      const calls = mockFetch(json(200, { factory: a1 }), json(200, { factory: a2 }), json(200, { factory: { on: true, login: "x", paused: false } }));
+      await show();
+      fireEvent.click(input("Pause claims for demo"));
+      fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
+      await waitFor(() => expect(bar()).toBeNull());
+      type("GitHub login for demo", "x");
+      fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
+      await waitFor(() => expect(bar()).toBeNull());
+      act(() => setGiven({ factory: { ...both, p1: a1 } }));
+      expect(input("GitHub login for demo").value).toBe("x");
+      expect(bar()).toBeNull();
+
+      fireEvent.click(input("Pause claims for demo"));
+      fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
+      await waitFor(() => expect(posts(calls)).toHaveLength(3));
+      expect(calls[2].body).toEqual({ on: true, paused: false, login: "x" });
+
+      act(() => setGiven({ factory: { ...both, p1: a2 } }));
+      expect(input("Pause claims for demo").checked).toBe(false);
+      expect(input("GitHub login for demo").value).toBe("x");
+    });
+
+    it("keeps the answer to a save still on its way when the settings catch up to the save before", async () => {
+      let answer: (r: Response) => void = () => {};
+      const later = new Promise<Response>((resolve) => (answer = resolve));
+      const a1 = { on: true, login: "bot", paused: true };
+      const a2 = { on: true, login: "x", paused: true };
+      const calls = mockFetch(json(200, { factory: a1 }), later as unknown as Response, json(200, { factory: { on: true, login: "x", paused: false } }));
+      await show();
+      fireEvent.click(input("Pause claims for demo"));
+      fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
+      await waitFor(() => expect(bar()).toBeNull());
+      type("GitHub login for demo", "x");
+      fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
+      await waitFor(() => expect(posts(calls)).toHaveLength(2));
+      act(() => setGiven({ factory: { ...both, p1: a1 } }));
+      await act(async () => answer(json(200, { factory: a2 })));
+      await waitFor(() => expect(bar()).toBeNull());
+      expect(input("GitHub login for demo").value).toBe("x");
+
+      fireEvent.click(input("Pause claims for demo"));
+      fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
+      await waitFor(() => expect(posts(calls)).toHaveLength(3));
+      expect(calls[2].body).toEqual({ on: true, paused: false, login: "x" });
+    });
+
+    it("follows a change made elsewhere that reaches the page after its save took effect and before the answer", async () => {
+      let answer: (r: Response) => void = () => {};
+      const later = new Promise<Response>((resolve) => (answer = resolve));
+      const a1 = { on: true, login: "bot", paused: true };
+      const elsewhere = { on: true, login: "ops2", paused: true };
+      const calls = mockFetch(later as unknown as Response, json(200, { factory: { on: true, login: "ops2", paused: false } }));
+      await show();
+      fireEvent.click(input("Pause claims for demo"));
+      fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
+      await waitFor(() => expect(posts(calls)).toHaveLength(1));
+      act(() => setGiven({ factory: { ...both, p1: a1 } }));
+      act(() => setGiven({ factory: { ...both, p1: elsewhere } }));
+      await act(async () => answer(json(200, { factory: a1 })));
+      await waitFor(() => expect(bar()).toBeNull());
+      expect(input("GitHub login for demo").value).toBe("ops2");
+
+      fireEvent.click(input("Pause claims for demo"));
+      fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
+      await waitFor(() => expect(posts(calls)).toHaveLength(2));
+      expect(calls[1].body).toEqual({ on: true, paused: false, login: "ops2" });
+    });
+
     it("never shows or sends the daemon's placeholder for a login it could not read", async () => {
       const calls = mockFetch(json(200, { factory: { on: true, login: HIDDEN, paused: false } }), json(200, { factory: { on: true, login: "bot", paused: true } }));
       await show({ factory: { p1: { on: false, login: "bot", paused: false } } });
