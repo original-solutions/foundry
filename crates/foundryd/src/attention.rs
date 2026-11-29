@@ -730,14 +730,15 @@ fn issue(run: &RunId) -> String {
 
 /// What to do about a run that stopped for `reason`, read before [`redact`]: a time limit leaves
 /// a branch the next attempt continues from while the issue text is unedited, and a session that
-/// waits for a person can be answered where it waits. Issue #398 gives each text word for word.
+/// waited for a person is answered on the issue, since the stuck path has ended it and the
+/// factory's comment may carry no question. Issues #398 and #417 give each text word for word.
 fn run_stuck_todo(reason: &str) -> &'static str {
     if reason.starts_with(TIME_LIMIT) {
         "Check how far the run's branch got. To continue from it, move the issue to \
          factory:ready without editing the issue text"
     } else if reason.starts_with(SESSION_WAITING) {
-        "Open the session to see what it is waiting for. Answer it there to finish by hand, or \
-         fix the cause and move the issue out of factory:stuck"
+        "Read the factory's last comment on the issue, answer it there or fix the cause, then \
+         move the issue out of factory:stuck"
     } else {
         "Read the factory's last comment on the issue, fix the cause, then move the issue out of \
          factory:stuck"
@@ -2099,10 +2100,11 @@ mod tests {
     }
 
     #[test]
-    fn a_run_stuck_on_a_waiting_session_says_to_open_the_session() {
+    fn a_run_stuck_on_a_waiting_session_says_to_read_the_last_comment_and_answer_it() {
         use crate::factory::runs::{Stop, building::SESSION_WAITING, recorded_reason};
-        let todo = "Open the session to see what it is waiting for. Answer it there to finish by \
-                    hand, or fix the cause and move the issue out of factory:stuck";
+        // The stuck path has ended the session, and the comment may carry no question (#417).
+        let todo = "Read the factory's last comment on the issue, answer it there or fix the \
+                    cause, then move the issue out of factory:stuck";
         assert_eq!(stuck_todo(SESSION_WAITING), todo);
         // The reason as the waiting path records it, with the session's question after it.
         let asked = recorded_reason(&Stop {
