@@ -221,6 +221,58 @@ describe("AttentionList", () => {
     expect(screen.getByText(runStuck.what)).toBeTruthy();
   });
 
+  const backOnReady = "Back on factory:ready. The factory claims it on its next pass.";
+
+  it("says the run is back on factory:ready after a retry, and offers no retry again until the item leaves the list", async () => {
+    lists = [[runStuck]];
+    await renderApp(<AttentionList />);
+    fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
+    const said = await screen.findByText(backOnReady);
+    expect(said.closest("li")!.textContent).toContain(runStuck.what);
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(screen.getByRole("link", { name: "Issue" })).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+    const before = reads();
+    await waitFor(() => expect(reads()).toBeGreaterThan(before + 1), { timeout: 3 * ATTENTION_EVERY });
+    expect(screen.getByText(backOnReady)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  });
+
+  it("offers retry again on an item that left the list after its retry and came back", async () => {
+    lists = [[offline, runStuck], [offline, runStuck]];
+    await renderApp(<AttentionList />);
+    fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
+    expect(await screen.findByText(backOnReady)).toBeTruthy();
+    lists = [[offline], [offline, runStuck]];
+    await waitFor(() => expect(screen.queryByText(runStuck.what)).toBeNull(), { timeout: 3 * ATTENTION_EVERY });
+    expect(await screen.findByRole("button", { name: "Retry" }, { timeout: 3 * ATTENTION_EVERY })).toBeTruthy();
+    expect(screen.queryByText(backOnReady)).toBeNull();
+  });
+
+  it("says a grouped run is back on factory:ready under its own line only", async () => {
+    const one = { ...runStuck, id: "run_stuck:tc__people-hub__1__1", what: "The factory's run of tc/people-hub#1 is stuck: make check fails on main" };
+    lists = [[one, runStuck]];
+    await renderApp(<AttentionList />);
+    const card = await screen.findByRole("listitem", { name: "2 runs stuck" });
+    const line = (what: string) => within(card).getByRole("button", { name: what }).closest("li")!;
+    fireEvent.click(within(line(runStuck.what)).getByRole("button", { name: "Retry" }));
+    const said = await within(card).findByText(backOnReady);
+    expect(line(runStuck.what).contains(said)).toBe(true);
+    expect(within(line(runStuck.what)).queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(within(line(one.what)).getByRole("button", { name: "Retry" })).toBeTruthy();
+    expect(within(card).getAllByText(backOnReady)).toHaveLength(1);
+  });
+
+  it("does not say the run is back on factory:ready when its retry was refused", async () => {
+    lists = [[runStuck]];
+    retryAnswer = () => json(409, { error: "no longer stuck" });
+    await renderApp(<AttentionList />);
+    fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
+    expect(await screen.findByRole("alert")).toBeTruthy();
+    expect(screen.queryByText(backOnReady)).toBeNull();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+  });
+
   it("offers close terminal only on a setup failed item, and reads the list again after it", async () => {
     lists = [[offline, setupFailed], [offline]];
     await renderApp(<AttentionList />);
@@ -374,6 +426,22 @@ describe("AttentionList", () => {
     expect(line.getAttribute("aria-expanded")).toBe("true");
     expect(screen.getByText(/ReportingEdgeTest > totals 2/)).toBeTruthy();
     expect(screen.queryByText(/ReportingEdgeTest > totals 1/)).toBeNull();
+  });
+
+  it("collapses a grouped item whose what has a second paragraph to the reason in it, and opens to all of it", async () => {
+    const said = (issue: number): AttentionItem => ({
+      ...stuck(issue),
+      what: `The factory's run of tc/people-hub#${issue} is stuck: the session stopped and said it was stuck\n\nI built issue #${issue}, but make check fails on this machine.\nMore.`,
+    });
+    lists = [[said(1), said(2)]];
+    await renderApp(<AttentionList />);
+    const card = await screen.findByRole("listitem", { name: "2 runs stuck" });
+    const line = within(card).getByRole("button", { name: "The factory's run of tc/people-hub#2 is stuck: I built issue #2, but make check fails on this machine." });
+    expect(within(card).getByRole("button", { name: "The factory's run of tc/people-hub#1 is stuck: I built issue #1, but make check fails on this machine." })).toBeTruthy();
+    expect(within(card).queryByText(/said it was stuck/)).toBeNull();
+    fireEvent.click(line);
+    expect(within(card).getByText(/said it was stuck\s+I built issue #2, but make check fails on this machine\.\s+More\./)).toBeTruthy();
+    expect(within(card).getAllByText(said(2).todo)).toHaveLength(1);
   });
 
   it("says each grouped item's own machine when they differ, and their shared todo once", async () => {
