@@ -284,7 +284,7 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
                 </Row>
                 <Row
                   label="GitHub logins"
-                  help="The factory claims issues as the first login in this list that the coordinator holds a token for, and its sessions run with that login's token; the others stand in when it holds none for the earlier ones. Where the coordinator holds the GitHub App of the repo's owner and the App is installed on the repo, the factory's own GitHub calls go through the App instead. Separate logins with commas or spaces. Blank takes the coordinator's default."
+                  help="The factory claims issues as the first of these logins the coordinator holds a token for; the others stand in. Where the repo owner's GitHub App is installed on the repo, the factory's own GitHub calls go through the App. Separate logins with commas or spaces. Blank takes the coordinator's default."
                   htmlFor={`${id}-${p.id}-login`}
                   changed={isChanged(keyLogins(p.id))}
                   stale={isStale(keyLogins(p.id))}

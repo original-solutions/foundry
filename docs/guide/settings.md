@@ -50,7 +50,7 @@ The settings every project's factory runs with: **Pause claims**, **Model**, **E
 - **Pause claims**. Stops the project from claiming new issues. Runs already going carry on.
 - **Priority**. **High**, **Normal** or **Low**: the project's share of the fleet beside the others'. A free machine goes to the project furthest below its share, so High takes about twice Normal's share, and Low about half. A project that never set one is Normal. A machine on an older Foundry that relays or saves a project's setting puts its priority back to Normal, so set it again once every machine is updated.
 
-![Settings → Projects with docs-site's factory on as docs-bot, held on studio, and billing-api turned on with the login shop-bot, waiting in the bar as 2 changes](images/settings-projects.png)
+![Settings → Projects with docs-site's factory on with the logins docs-bot and ops-bot, each held on studio, and billing-api turned on with the login shop-bot, waiting in the bar as 2 changes](images/settings-projects.png)
 
 These four wait in the bar at the foot until you save them, such as `2 changes · billing-api factory off → on · billing-api logins (none) → shop-bot`. Save sends each project you changed. If Foundry refuses one, the reason shows beside its field and the change stays in the bar. [Turn a project's factory on](factory.md#turn-a-projects-factory-on) says what a project needs first.
 

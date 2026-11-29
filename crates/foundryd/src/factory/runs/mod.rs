@@ -320,18 +320,27 @@ impl RunContext<'_> {
             .assign(self.repo(), issue, &self.project.login)?)
     }
 
-    /// Every login of the project taken off `issue`: the acting login, then each other login of
-    /// its list (one call each, ASCII case-insensitively deduplicated), since a claim may have
-    /// been made as another.
+    /// Every login of the project taken off `issue`, since a claim may have been made as
+    /// another than the acting one. A project with one login takes it off with no read. With
+    /// more, the issue is read and only those of them that are its assignees are taken off, one
+    /// call each, so a fallback login GitHub cannot assign there is never asked off it.
     pub fn unassign(&self, issue: u64) -> Result<(), RunError> {
         self.held()?;
-        let mut done: Vec<&str> = Vec::new();
+        let mut own: Vec<&str> = Vec::new();
         for login in std::iter::once(&self.project.login).chain(&self.project.logins) {
-            if done.iter().any(|seen| seen.eq_ignore_ascii_case(login)) {
-                continue;
+            if !own.iter().any(|seen| seen.eq_ignore_ascii_case(login)) {
+                own.push(login);
             }
-            done.push(login);
-            self.tracker.unassign(self.repo(), issue, login)?;
+        }
+        if let [login] = own.as_slice() {
+            return Ok(self.tracker.unassign(self.repo(), issue, login)?);
+        }
+        let assignees = self.tracker.issue(self.repo(), issue)?.assignees;
+        for login in own {
+            if assignees.iter().any(|on| on.eq_ignore_ascii_case(login)) {
+                self.held()?;
+                self.tracker.unassign(self.repo(), issue, login)?;
+            }
         }
         Ok(())
     }

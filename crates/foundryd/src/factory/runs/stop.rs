@@ -2929,6 +2929,28 @@ mod tests {
                 assert!(rig.sim.assignees().is_empty(), "{:?}", rig.sim.assignees());
             }
 
+            /// A fallback login of the project that GitHub will not take off the issue (it cannot
+            /// be assigned there, say) and is not on it is never asked to come off it: the release
+            /// takes off only the project's logins that are assignees, and finishes.
+            #[test]
+            fn a_release_asks_no_login_off_the_issue_that_is_not_on_it() {
+                let (mut rig, run) = building_run();
+                rig.project.logins = vec![LOGIN.into(), "second".into()];
+                rig.sim.set_assignees(&[LOGIN]);
+                rig.sim.refuse("--remove-assignee second");
+                rig.sim.set_labels(&[]);
+                stopped(&rig, &run, LABEL_REMOVED);
+                assert!(rig.sim.assignees().is_empty(), "{:?}", rig.sim.assignees());
+                assert!(
+                    !rig.sim
+                        .writes()
+                        .iter()
+                        .any(|write| write.contains("--remove-assignee second")),
+                    "{:?}",
+                    rig.sim.writes()
+                );
+            }
+
             /// The snapshot still shows the label the factory moved the issue from (its search can
             /// trail a write): the stop is judged on a live read, which shows `factory:building`,
             /// and nothing is stopped.
