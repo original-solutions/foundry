@@ -9708,9 +9708,9 @@ mod tests {
 
     /// P2d's exit criterion (its Testing §6): an hour of passes at the shape measured on
     /// 2026-11-28 spends under 500 GraphQL points, with the update checks of seven machines
-    /// added. The points are what the counter at the `gh` seam (#408) records: the `cost` its
-    /// GraphQL documents report, and a point for each `issue …` or `pr …` call it counts, whose
-    /// answers report none.
+    /// added. The points are what the counter at the `gh` seam (#408) records: the `cost` the
+    /// snapshot's search reports, the one document that asks GitHub for it, and a point for each
+    /// other GraphQL call it counts, whose answers report none.
     mod a_busy_hour {
         use std::fs;
         use std::path::{Path, PathBuf};
@@ -9719,9 +9719,7 @@ mod tests {
 
         use super::*;
         use crate::factory::github::gh::testing::{WALL0, fake_gh};
-        use crate::factory::github::{
-            Budget, Budgets, Gh, LoginBudget, Tracker, budget_of, command_key,
-        };
+        use crate::factory::github::{Budget, Budgets, Gh, LoginBudget, Tracker, budget_of};
         use crate::factory::pass::testing::is_search;
         use crate::factory::runs::testing::{any_issue_views, issue_views, pull_views};
 
@@ -9779,9 +9777,9 @@ mod tests {
 
         /// One project's GitHub. The hub answers every call; each GraphQL call then also goes
         /// through a real [`Gh`] on the login's [`LoginBudget`], whose program prints the hub's
-        /// answer, so the counter at the seam counts it and adds its cost. A GraphQL document's
-        /// answer is given a `rateLimit`: [`SEARCH_PAGE_COST`] for a page of the search, 1 for
-        /// any other.
+        /// answer, so the counter at the seam counts it and adds the cost it reports. A page of
+        /// the search is given the `rateLimit` GitHub answers it with, at [`SEARCH_PAGE_COST`];
+        /// no other document asks for one.
         struct Counted {
             hub: Arc<Hub>,
             gh: Arc<Gh>,
@@ -9800,20 +9798,16 @@ cat "$d/answer""#,
             )
         }
 
-        /// The hub's answer to the GraphQL document `args`, with the `rateLimit` GitHub would
-        /// add to it.
-        fn priced(args: &[String], answer: &str) -> String {
-            let Ok(mut value) = serde_json::from_str::<Value>(answer) else {
-                return answer.to_owned();
-            };
-            let Some(data) = value.get_mut("data").and_then(Value::as_object_mut) else {
-                return answer.to_owned();
-            };
-            let cost = if is_search(args) { SEARCH_PAGE_COST } else { 1 };
-            data.insert(
-                "rateLimit".into(),
-                json!({"cost": cost, "remaining": 4000, "limit": 5000, "resetAt": "2026-11-28T12:00:00Z"}),
-            );
+        /// The hub's answer to a page of the search, with the cost GitHub reports for it in
+        /// place of the hub's.
+        fn priced(answer: &str) -> String {
+            let mut value: Value = serde_json::from_str(answer).unwrap();
+            value["data"]["rateLimit"] = json!({
+                "cost": SEARCH_PAGE_COST,
+                "remaining": 4000,
+                "limit": 5000,
+                "resetAt": "2026-11-28T12:00:00Z",
+            });
             value.to_string()
         }
 
@@ -9825,7 +9819,7 @@ cat "$d/answer""#,
                 }
                 let failed = self.dir.join("failed");
                 let printed = match &answer {
-                    Ok(stdout) if command_key(args) == "api graphql" => priced(args, stdout),
+                    Ok(stdout) if is_search(args) => priced(stdout),
                     Ok(stdout) => stdout.clone(),
                     Err(error) => error.to_string(),
                 };
@@ -9845,18 +9839,18 @@ cat "$d/answer""#,
             }
         }
 
-        /// The GraphQL points the counter recorded: the `cost` of every document that answered
-        /// one, and a point for each other GraphQL command (`issue …`, `pr …`), whose answers
-        /// carry no `rateLimit`.
-        fn graphql_points(budget: &Mutex<LoginBudget>) -> u64 {
+        /// The GraphQL points the counter recorded, given the `searches` among its calls: the
+        /// cost the searches reported, and a point for each other GraphQL call, whose answers
+        /// report none.
+        fn graphql_points(budget: &Mutex<LoginBudget>, searches: u64) -> u64 {
             let budget = budget.lock().unwrap();
-            let commands: u64 = budget
+            let calls: u64 = budget
                 .counts
                 .iter()
-                .filter(|((kind, key), _)| *kind == Budget::Graphql && key != "api graphql")
+                .filter(|((kind, _), _)| *kind == Budget::Graphql)
                 .map(|(_, n)| *n)
                 .sum();
-            budget.points + commands
+            budget.points + calls - searches
         }
 
         /// The counter's calls by budget and command, for a failure message.
@@ -10149,11 +10143,17 @@ cat "$d/answer""#,
                     }
                 }
                 assert_eq!(self.rigs[0].book.runs_free(MAX_RUNS), 1);
-                // The searches' points reached the counter, at their price.
-                let searched = 3 * 60 * SEARCH_PAGE_COST;
+                // The searches' points reached the counter, at their price, and nothing else
+                // reported any.
+                let searches = 3 * 60;
                 let points = self.budget.lock().unwrap().points;
-                assert!(points >= searched, "{}", spent(&self.budget));
-                graphql_points(&self.budget) + UPDATE_CHECKS
+                assert_eq!(
+                    points,
+                    searches * SEARCH_PAGE_COST,
+                    "{}",
+                    spent(&self.budget)
+                );
+                graphql_points(&self.budget, searches) + UPDATE_CHECKS
             }
         }
 
