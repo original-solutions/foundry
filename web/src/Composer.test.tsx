@@ -164,7 +164,8 @@ describe("Composer bar on a phone", () => {
 
   it("closes on a tap outside the bar with no task typed", async () => {
     await renderApp(<Bar />);
-    fireEvent.focus(barBox());
+    act(() => barBox().focus());
+    expect(document.activeElement).toBe(barBox());
 
     tap(document.body);
 
