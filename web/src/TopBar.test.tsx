@@ -24,11 +24,11 @@ const calm = [sample(ME, 1), sample(OTHER, 1)];
 const asking: AnyRecord[] = [...calm, workspace(ME, "w1", "fix login"), terminal(ME, "t1", "w1"), session(ME, "s1", "w1", "t1", "waiting_for_you")];
 const askingTwice: AnyRecord[] = [...calm, workspace(ME, "w1", "fix login"), terminal(ME, "t1", "w1"), terminal(ME, "t2", "w1"), session(ME, "s1", "w1", "t1", "waiting_for_you"), session(ME, "s2", "w1", "t2", "waiting_for_you")];
 
-async function show(records: AnyRecord[], over: { online?: string[]; factory?: ReturnType<typeof factoryStatuses>; path?: string; alerts?: number } = {}) {
+async function show(records: AnyRecord[], over: { online?: string[]; factory?: ReturnType<typeof factoryStatuses>; path?: string; alerts?: { count: number; failed: boolean } } = {}) {
   const onJump = vi.fn();
   const onCreate = vi.fn();
   const machines = fleet(records, two, {}, over.online);
-  await renderApp(<TopBar machines={machines} factory={over.factory} alerts={over.alerts ?? 0} onJump={onJump} onCreate={onCreate} />, over.path);
+  await renderApp(<TopBar machines={machines} factory={over.factory} alerts={over.alerts ?? { count: 0, failed: false }} onJump={onJump} onCreate={onCreate} />, over.path);
   return { onJump, onCreate };
 }
 
@@ -124,7 +124,7 @@ describe("TopBar", () => {
 
   describe("the fleet alerts dot", () => {
     it("is a grey dot on the Board link while fleet alerts are present, with words, besides the amber count", async () => {
-      await show(asking, { alerts: 3 });
+      await show(asking, { alerts: { count: 3, failed: false } });
       const link = screen.getByRole("link", { name: "Board, 1 needs you, 3 fleet alerts" });
       expect(link.querySelector(".bg-amber-400")).not.toBeNull();
       const dot = link.querySelector(".bg-neutral-400")!;
@@ -133,20 +133,26 @@ describe("TopBar", () => {
     });
 
     it("says one fleet alert in the singular, and shows the dot with no count when nothing needs you", async () => {
-      await show(calm, { alerts: 1 });
+      await show(calm, { alerts: { count: 1, failed: false } });
       const link = screen.getByRole("link", { name: "Board, 1 fleet alert" });
       expect(link.querySelector(".bg-neutral-400")).not.toBeNull();
       expect(link.querySelector(".bg-amber-400")).toBeNull();
     });
 
     it("is absent while there are none, and on no other link", async () => {
-      await show(calm, { alerts: 0 });
+      await show(calm, { alerts: { count: 0, failed: false } });
       expect(screen.getByRole("link", { name: "Board" }).querySelector(".bg-neutral-400")).toBeNull();
       expect(screen.queryByText(/fleet alert/)).toBeNull();
     });
 
+    it("says the alerts could not be read, with the dot, when the read failed", async () => {
+      await show(calm, { alerts: { count: 0, failed: true } });
+      const link = screen.getByRole("link", { name: "Board, fleet alerts could not be read" });
+      expect(link.querySelector(".bg-neutral-400")).not.toBeNull();
+    });
+
     it("stays off the Factory and Machines links", async () => {
-      await show(calm, { alerts: 2 });
+      await show(calm, { alerts: { count: 2, failed: false } });
       expect(screen.getByRole("link", { name: "Factory" }).querySelector(".bg-neutral-400")).toBeNull();
       expect(screen.getByRole("link", { name: "Machines" }).querySelector(".bg-neutral-400")).toBeNull();
     });

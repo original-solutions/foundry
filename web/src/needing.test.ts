@@ -60,6 +60,13 @@ describe("needing and the factory", () => {
     const held = needing(run).find((n) => n.terminal === "t1");
     expect(held && [held.label, held.fullLabel]).toEqual(["Stuck · gate red: make check…", `Failed — Stuck · ${reason}`]);
   });
+
+  it("names a stuck terminal of a held-up run in its queue with its own Stuck", () => {
+    const both = [...records.slice(0, 3), session(ME, "s1", "w1", "t1", "failed"), terminal(ME, "t9", "w1"), session(ME, "s9", "w1", "t9", "stuck")];
+    const run = withFactory(fleet(both, settings()), factoryStatus("p1", {}, { o__r__162__1: { kind: "stuck", workspaces: ["w1"], reason: "gate red" } }));
+    const stuck = needing(run).find((n) => n.terminal === "t9");
+    expect(stuck?.label).toBe("Stuck");
+  });
 });
 
 describe("upNext", () => {

@@ -75,6 +75,9 @@ vi.mock("@xterm/addon-fit", () => ({ FitAddon: class { fit() {} } }));
 let briefs: Briefs = {};
 let attention: unknown[] = [];
 let placements: unknown[] = [];
+/** Whether the attention list cannot be read, and which of its reads and the placements' have been answered. */
+let attentionFails = false;
+let answered: string[] = [];
 const quiet: Shipping = { branch: "b", pushed: false, unpushed: 0, pr: null, unreachable: false };
 let shipping: Shipping = quiet;
 /** What a plain read of /api/factory answers, when a test sets one; left out of the calls, as the other reads are. */
@@ -88,8 +91,14 @@ function mockActions(...answers: (Response | Promise<Response>)[]): Call[] {
       if (url.endsWith("/changes")) return json(200, { base: "main", commits: [], files: [] });
       if (url.endsWith("/api/briefs")) return json(200, briefs);
       if (url.endsWith("/pr")) return json(200, shipping);
-      if (url.endsWith("/api/attention")) return json(200, { items: attention });
-      if (url.endsWith("/api/placements")) return json(200, { requests: placements });
+      if (url.endsWith("/api/attention")) {
+        answered.push(url);
+        return attentionFails ? json(500, { error: "the store cannot be read" }) : json(200, { items: attention });
+      }
+      if (url.endsWith("/api/placements")) {
+        answered.push(url);
+        return json(200, { requests: placements });
+      }
       if (url.endsWith("/api/machines")) return json(200, { me: ME, machines: [] });
       if (url.endsWith("/api/factory") && factoryNow !== undefined && init.method === undefined) return json(200, factoryNow);
       calls.push({ url, method: init.method ?? "GET", body: init.body ? JSON.parse(String(init.body)) : undefined });
@@ -108,6 +117,8 @@ beforeEach(() => {
   shipping = quiet;
   attention = [];
   placements = [];
+  attentionFails = false;
+  answered = [];
   factoryNow = undefined;
   localStorage.clear();
   FakeSocket.install();
@@ -213,19 +224,65 @@ describe("App", () => {
 
   for (const [screenIs, size] of screens) {
     for (const path of ["/terminals/t1", "/", "/machines", "/shipping"]) {
-      it(`with ${screenIs} on ${path}, no longer puts an attention card or the waiting list in the strip`, async () => {
+      it(`with ${screenIs} on ${path}, puts neither the fleet alerts nor the waiting list in the strip`, async () => {
         size();
         attention = [diskLow];
         placements = [held];
         mockActions();
         await open(path, live);
-        await screen.findByRole("navigation", { name: "Foundry" });
+        // Both reads have answered and rendered where they belong before anything is asserted absent.
+        await waitFor(() => expect(answered.filter((u) => u.endsWith("/api/attention")).length).toBeGreaterThan(0));
+        if (path === "/" || path === "/shipping") {
+          await waitFor(() => expect(answered.filter((u) => u.endsWith("/api/placements")).length).toBeGreaterThan(0));
+          await screen.findByRole("region", { name: "Waiting for a machine" });
+        }
+        if (path === "/") await screen.findByRole("region", { name: "Fleet alerts" });
+        else await screen.findByRole("link", { name: "1 alert" });
+        await act(() => new Promise((resolve) => setTimeout(resolve, 100)));
         expect(screen.queryByRole("region", { name: "Needs attention" })).toBeNull();
-        if (path !== "/" && path !== "/shipping") expect(screen.queryByRole("region", { name: "Waiting for a machine" })).toBeNull();
         expect(slot().querySelector("section")).toBeNull();
+        expect(slot().contains(screen.queryByRole("region", { name: "Fleet alerts" }))).toBe(false);
+        expect(slot().contains(screen.queryByRole("region", { name: "Waiting for a machine" }))).toBe(false);
+        if (path !== "/" && path !== "/shipping") expect(screen.queryByRole("region", { name: "Waiting for a machine" })).toBeNull();
+        if (path !== "/") expect(screen.queryByRole("region", { name: "Fleet alerts" })).toBeNull();
       });
     }
   }
+
+  it("on the first-run page, where no board is mounted, the strip holds the waiting list and the Fleet alerts group, and no chip", async () => {
+    attention = [diskLow];
+    placements = [held];
+    mockActions();
+    await open("/", { type: "state", protocol: 1, records: [sample(ME, 1)], settings: settings() });
+    const group = await screen.findByRole("region", { name: "Fleet alerts" });
+    const waiting = await screen.findByRole("region", { name: "Waiting for a machine" });
+    expect(within(group).getByText(diskLow.what)).toBeDefined();
+    expect(slot().contains(group)).toBe(true);
+    expect(slot().contains(waiting)).toBe(true);
+    expect(chip(/^\d+ alerts?$/)).toBeNull();
+  });
+
+  it("off the board, says the alerts could not be read, in the chip and on the Board link's dot, when the first read fails", async () => {
+    attentionFails = true;
+    mockActions();
+    await open("/machines", live);
+    const unread = await screen.findByRole("link", { name: "Alerts unread" });
+    expect(unread.getAttribute("href")).toBe("/");
+    expect(slot().contains(unread)).toBe(true);
+    const board = within(screen.getByRole("navigation", { name: "Foundry" })).getByRole("link", { name: /^Board/ });
+    expect(board.textContent).toContain(", fleet alerts could not be read");
+    expect(board.querySelector(".bg-neutral-400")).not.toBeNull();
+  });
+
+  it("opens the changes sheet for a held-up run's workspace from its Changes button on /factory", async () => {
+    mockActions(factoryOverview(), factoryOverview(), factoryOverview());
+    await open("/factory", live);
+    await screen.findByRole("heading", { name: "Factory" });
+    const status = { ...heldStatus(2), held_up: [{ run: "original-solutions__foundry__170__1", kind: "stuck", reason: "gate red", workspaces: ["w1"] }] };
+    act(() => sockets("/api/events").at(-1)!.deliver(JSON.stringify({ type: "factory_status", protocol: 5, status })));
+    fireEvent.click(await screen.findByRole("button", { name: "Changes in fix login" }));
+    expect(await screen.findByRole("dialog", { name: /changes in fix login/i })).toBeDefined();
+  });
 
   for (const path of ["/terminals/t1", "/machines", "/factory", "/shipping", "/timeline"]) {
     it(`on ${path}, says how many fleet alerts there are in a chip beside the strip that goes to the board`, async () => {

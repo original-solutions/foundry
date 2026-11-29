@@ -44,4 +44,30 @@ describe("SessionList and the factory", () => {
     await renderApp(<SessionList machines={machines} docked focus={false} onDock={vi.fn()} onPick={vi.fn()} />);
     expect(within(screen.getByRole("group", { name: "Needs you" })).getAllByRole("link")).toHaveLength(2);
   });
+
+  it("reads the same 2 with a third held-up run whose only terminal needs nothing", async () => {
+    const machines = withFactory(
+      fleet(
+        [
+          sample(ME, 1),
+          workspace(ME, "w1", "fac/1-1"),
+          terminal(ME, "t1", "w1"),
+          session(ME, "s1", "w1", "t1", "waiting_for_you"),
+          workspace(ME, "w2", "fac/2-1"),
+          workspace(ME, "w3", "by hand"),
+          terminal(ME, "t3", "w3"),
+          session(ME, "s3", "w3", "t3", "waiting_for_you"),
+          workspace(ME, "w4", "fac/4-1"),
+          terminal(ME, "t4", "w4"),
+          session(ME, "s4", "w4", "t4", "idle"),
+        ],
+        settings(),
+      ),
+      factoryStatus("p1", {}, { o__r__1__1: { kind: "stuck", workspaces: ["w1"] }, o__r__2__1: { kind: "needs_info", workspaces: ["w2"] }, o__r__4__1: { kind: "stuck", workspaces: ["w4"] } }),
+    );
+    expect(needing(machines)).toHaveLength(2);
+    expect(pulse(machines).needYou).toBe(2);
+    await renderApp(<SessionList machines={machines} docked focus={false} onDock={vi.fn()} onPick={vi.fn()} />);
+    expect(within(screen.getByRole("group", { name: "Needs you" })).getAllByRole("link")).toHaveLength(2);
+  });
 });

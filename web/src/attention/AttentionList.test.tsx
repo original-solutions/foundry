@@ -2,7 +2,7 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { json, renderApp } from "../test-utils";
 import type { AttentionItem } from "./attention";
-import { ATTENTION_EVERY, AttentionList, FleetAlerts, useFleetAlerts } from "./AttentionList";
+import { ATTENTION_EVERY, FleetAlerts, useFleetAlerts } from "./AttentionList";
 
 const waiting: AttentionItem = {
   id: "session_waiting:s1",
@@ -86,48 +86,17 @@ afterEach(() => {
 
 const reads = () => requests.filter((r) => r.url === "/api/attention").length;
 
-describe("AttentionList", () => {
+describe("Fleet alerts rows", () => {
   it("shows nothing while nothing needs attention", async () => {
-    const { container } = await renderApp(<AttentionList />);
+    const { container } = await renderApp(<Alerts />);
     await waitFor(() => expect(reads()).toBe(1));
     expect(container.querySelector("section")).toBeNull();
-  });
-
-  it("says it could not check, rather than showing nothing, when the list cannot be read", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => json(500, { error: "the store cannot be read" })));
-    await renderApp(<AttentionList />);
-    const list = await screen.findByRole("region", { name: "Needs attention" });
-    expect(list.textContent).toBe("Could not check what needs attention: the store cannot be read. It tries again every 10 seconds.");
-  });
-
-  it("shows each item with what happened, what to do and its machine", async () => {
-    lists = [[offline, overwritten]];
-    await renderApp(<AttentionList />);
-    const list = await screen.findByRole("region", { name: "Needs attention" });
-    expect(within(list).getByRole("button", { name: /2 need attention/ })).toBeTruthy();
-    for (const item of [offline, overwritten]) {
-      expect(within(list).getByText(item.what)).toBeTruthy();
-      expect(within(list).getByText(item.todo)).toBeTruthy();
-      expect(within(list).getByText(item.machine_name)).toBeTruthy();
-    }
-    expect(within(list).getByText("Machine offline")).toBeTruthy();
-    expect(within(list).getByText("Setting overwritten")).toBeTruthy();
-  });
-
-  it("draws a command the daemon quotes in backticks as code, without the backticks", async () => {
-    const gateway = { ...offline, id: "gateway_unhealthy:m1", kind: "gateway_unhealthy", what: "The gateway cannot be checked", todo: "Run `foundryd secret set gateway-management` on it" };
-    lists = [[gateway]];
-    await renderApp(<AttentionList />);
-    const list = await screen.findByRole("region", { name: "Needs attention" });
-    const command = await within(list).findByText("foundryd secret set gateway-management");
-    expect(command.tagName).toBe("CODE");
-    expect(list.textContent).not.toContain("`");
   });
 
   it("shows a new item within 5 seconds of it being raised", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     lists = [[], [offline]];
-    await renderApp(<AttentionList />);
+    await renderApp(<Alerts />);
     await waitFor(() => expect(reads()).toBe(1));
     expect(screen.queryByText(offline.what)).toBeNull();
     expect(ATTENTION_EVERY).toBeLessThan(5000);
@@ -137,7 +106,7 @@ describe("AttentionList", () => {
 
   it("links an item to its terminal", async () => {
     lists = [[setupFailed]];
-    await renderApp(<AttentionList />);
+    await renderApp(<Alerts />);
     const link = await screen.findByRole("link", { name: "Open terminal" });
     expect(link.getAttribute("href")).toBe("/terminals/t9");
   });
@@ -146,9 +115,8 @@ describe("AttentionList", () => {
     const stuck = { ...waiting, id: "session_stuck:s2", kind: "session_stuck", terminal: "t2" };
     const failed = { ...waiting, id: "session_failed:s3", kind: "session_failed", terminal: "t3" };
     lists = [[waiting, stuck, failed, offline]];
-    await renderApp(<AttentionList />);
-    const list = await screen.findByRole("region", { name: "Needs attention" });
-    expect(within(list).getByRole("button", { name: /1 needs attention/ })).toBeTruthy();
+    await renderApp(<Alerts />);
+    const list = await screen.findByRole("region", { name: "Fleet alerts" });
     expect(within(list).getByText(offline.what)).toBeTruthy();
     expect(within(list).queryByText(waiting.what)).toBeNull();
     expect(within(list).queryByRole("link", { name: "Open terminal" })).toBeNull();
@@ -156,163 +124,33 @@ describe("AttentionList", () => {
 
   it("shows nothing while only sessions need you", async () => {
     lists = [[waiting]];
-    const { container } = await renderApp(<AttentionList />);
+    const { container } = await renderApp(<Alerts />);
     await waitFor(() => expect(reads()).toBe(1));
     expect(container.querySelector("section")).toBeNull();
   });
 
   it("offers dismiss only on a setting overwritten item, and reads the list again after it", async () => {
     lists = [[offline, overwritten], []];
-    await renderApp(<AttentionList />);
+    await renderApp(<Alerts />);
     const dismiss = await screen.findByRole("button", { name: "Dismiss" });
     expect(screen.getAllByRole("button", { name: "Dismiss" })).toHaveLength(1);
     fireEvent.click(dismiss);
-    await waitFor(() => expect(screen.queryByRole("region", { name: "Needs attention" })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Fleet alerts" })).toBeNull());
     expect(requests).toContainEqual({ url: "/api/attention/setting_overwritten%3Aproject%3Ap1/dismiss", method: "POST" });
-  });
-
-  it("does not say back on factory:ready after a dismissal or a closed setup terminal", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    lists = [[overwritten, setupFailed]];
-    await renderApp(<AttentionList />);
-    fireEvent.click(await screen.findByRole("button", { name: "Dismiss" }));
-    fireEvent.click(screen.getByRole("button", { name: "Close terminal" }));
-    await waitFor(() => expect(requests.filter((r) => r.method === "POST")).toHaveLength(2));
-    const before = reads();
-    await act(() => vi.advanceTimersByTimeAsync(ATTENTION_EVERY + 100));
-    await waitFor(() => expect(reads()).toBeGreaterThan(before));
-    expect(screen.getByText(overwritten.what)).toBeTruthy();
-    expect(screen.queryByText("Back on factory:ready. The factory claims it on its next pass.")).toBeNull();
-    expect(screen.getByRole("button", { name: "Dismiss" })).toBeTruthy();
   });
 
   it("says why a dismissal failed", async () => {
     lists = [[overwritten]];
     dismissAnswer = () => json(503, { error: "no link to m3, the acting coordinator, is open, so the edit was not sent" });
-    await renderApp(<AttentionList />);
+    await renderApp(<Alerts />);
     fireEvent.click(await screen.findByRole("button", { name: "Dismiss" }));
     expect((await screen.findByRole("alert")).textContent).toContain("no link to m3");
     expect(screen.getByText(overwritten.what)).toBeTruthy();
   });
 
-  const runStuck: AttentionItem = {
-    id: "run_stuck:tc__people-hub__7__1",
-    kind: "run_stuck",
-    machine: "m1",
-    machine_name: "trilogy-mac",
-    what: "The factory's run of tc/people-hub#7 is stuck: make check fails on main",
-    todo: "Fix the cause, then retry",
-    terminal: null,
-    issue_url: "https://github.com/tc/people-hub/issues/7",
-    pr_url: null,
-    retryable: true,
-  };
-
-  it("offers retry only on a run stuck item, and reads the list again after it", async () => {
-    lists = [[offline, runStuck], [offline]];
-    await renderApp(<AttentionList />);
-    const retry = await screen.findByRole("button", { name: "Retry" });
-    expect(screen.getAllByRole("button", { name: "Retry" })).toHaveLength(1);
-    fireEvent.click(retry);
-    await waitFor(() => expect(screen.queryByText(runStuck.what)).toBeNull());
-    expect(requests).toContainEqual({ url: "/api/attention/run_stuck%3Atc__people-hub__7__1/retry", method: "POST" });
-  });
-
-  it("offers no retry on a run stuck item that stopped on its issue text, and keeps its issue link", async () => {
-    const onText: AttentionItem = {
-      ...runStuck,
-      what: "The factory's run of tc/people-hub#7 is stuck: the issue text was changed during the build by someone who is not an instructor",
-      retryable: false,
-    };
-    lists = [[onText]];
-    await renderApp(<AttentionList />);
-    expect(await screen.findByText(onText.what)).toBeTruthy();
-    expect(screen.getByRole("link", { name: "Issue" })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
-  });
-
-  it("disables retry while its request is pending and enables it again after", async () => {
-    lists = [[runStuck]];
-    let answer!: (response: Response) => void;
-    retryAnswer = () => new Promise<Response>((resolve) => (answer = resolve));
-    await renderApp(<AttentionList />);
-    const retry = await screen.findByRole("button", { name: "Retry" });
-    expect((retry as HTMLButtonElement).disabled).toBe(false);
-    fireEvent.click(retry);
-    await waitFor(() => expect((screen.getByRole("button", { name: "Retry" }) as HTMLButtonElement).disabled).toBe(true));
-    await act(async () => answer(json(409, { error: "no longer stuck" })));
-    await waitFor(() => expect((screen.getByRole("button", { name: "Retry" }) as HTMLButtonElement).disabled).toBe(false));
-  });
-
-  it("says why a retry was refused under the item", async () => {
-    lists = [[runStuck]];
-    retryAnswer = () => json(409, { error: "issue #7 of tc/people-hub no longer carries factory:stuck, so nothing was changed" });
-    await renderApp(<AttentionList />);
-    fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
-    expect((await screen.findByRole("alert")).textContent).toContain("no longer carries factory:stuck");
-    expect(screen.getByText(runStuck.what)).toBeTruthy();
-  });
-
-  const backOnReady = "Back on factory:ready. The factory claims it on its next pass.";
-
-  it("says the run is back on factory:ready after a retry, and offers no retry again until the item leaves the list", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    lists = [[runStuck]];
-    await renderApp(<AttentionList />);
-    fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
-    const said = await screen.findByText(backOnReady);
-    expect(said.closest("li")!.textContent).toContain(runStuck.what);
-    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
-    expect(screen.getByRole("link", { name: "Issue" })).toBeTruthy();
-    expect(screen.queryByRole("alert")).toBeNull();
-    const before = reads();
-    await act(() => vi.advanceTimersByTimeAsync(ATTENTION_EVERY + 100));
-    await waitFor(() => expect(reads()).toBeGreaterThan(before));
-    expect(screen.getByText(backOnReady)).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
-  });
-
-  it("offers retry again on an item that left the list after its retry and came back", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    lists = [[offline, runStuck], [offline, runStuck]];
-    await renderApp(<AttentionList />);
-    fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
-    expect(await screen.findByText(backOnReady)).toBeTruthy();
-    lists = [[offline], [offline, runStuck]];
-    await act(() => vi.advanceTimersByTimeAsync(ATTENTION_EVERY + 100));
-    await waitFor(() => expect(screen.queryByText(runStuck.what)).toBeNull());
-    await act(() => vi.advanceTimersByTimeAsync(ATTENTION_EVERY + 100));
-    expect(await screen.findByRole("button", { name: "Retry" })).toBeTruthy();
-    expect(screen.queryByText(backOnReady)).toBeNull();
-  });
-
-  it("says a grouped run is back on factory:ready under its own line only", async () => {
-    const one = { ...runStuck, id: "run_stuck:tc__people-hub__1__1", what: "The factory's run of tc/people-hub#1 is stuck: make check fails on main" };
-    lists = [[one, runStuck]];
-    await renderApp(<AttentionList />);
-    const card = await screen.findByRole("listitem", { name: "2 runs stuck" });
-    const line = (what: string) => within(card).getByRole("button", { name: what }).closest("li")!;
-    fireEvent.click(within(line(runStuck.what)).getByRole("button", { name: "Retry" }));
-    const said = await within(card).findByText(backOnReady);
-    expect(line(runStuck.what).contains(said)).toBe(true);
-    expect(within(line(runStuck.what)).queryByRole("button", { name: "Retry" })).toBeNull();
-    expect(within(line(one.what)).getByRole("button", { name: "Retry" })).toBeTruthy();
-    expect(within(card).getAllByText(backOnReady)).toHaveLength(1);
-  });
-
-  it("does not say the run is back on factory:ready when its retry was refused", async () => {
-    lists = [[runStuck]];
-    retryAnswer = () => json(409, { error: "no longer stuck" });
-    await renderApp(<AttentionList />);
-    fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
-    expect(await screen.findByRole("alert")).toBeTruthy();
-    expect(screen.queryByText(backOnReady)).toBeNull();
-    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
-  });
-
   it("offers close terminal only on a setup failed item, and reads the list again after it", async () => {
     lists = [[offline, setupFailed], [offline]];
-    await renderApp(<AttentionList />);
+    await renderApp(<Alerts />);
     const close = await screen.findByRole("button", { name: "Close terminal" });
     expect(screen.getAllByRole("button", { name: "Close terminal" })).toHaveLength(1);
     fireEvent.click(close);
@@ -323,7 +161,7 @@ describe("AttentionList", () => {
   it("says why closing a setup terminal failed", async () => {
     lists = [[setupFailed]];
     closeAnswer = () => json(503, { error: "trilogy-mac is offline" });
-    await renderApp(<AttentionList />);
+    await renderApp(<Alerts />);
     fireEvent.click(await screen.findByRole("button", { name: "Close terminal" }));
     expect((await screen.findByRole("alert")).textContent).toContain("trilogy-mac is offline");
     expect(screen.getByText(setupFailed.what)).toBeTruthy();
@@ -331,57 +169,22 @@ describe("AttentionList", () => {
 
   it("offers no close on a setup failed item without a terminal", async () => {
     lists = [[{ ...setupFailed, terminal: null }]];
-    await renderApp(<AttentionList />);
+    await renderApp(<Alerts />);
     await screen.findByText(setupFailed.what);
     expect(screen.queryByRole("button", { name: "Close terminal" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Dismiss" })).toBeNull();
     expect(requests.filter((request) => request.method === "POST")).toEqual([]);
   });
 
-  it("folds to its count and opens again", async () => {
-    lists = [[offline]];
-    await renderApp(<AttentionList />);
-    const toggle = await screen.findByRole("button", { name: /1 needs attention/ });
-    fireEvent.click(toggle);
-    expect(toggle.getAttribute("aria-expanded")).toBe("false");
-    expect(screen.queryByText(offline.what)).toBeNull();
-    fireEvent.click(toggle);
-    expect(screen.getByText(offline.what)).toBeTruthy();
-  });
-
-  it("starts folded when told to, and opens to its items", async () => {
-    lists = [[offline]];
-    await renderApp(<AttentionList folded />);
-    const toggle = await screen.findByRole("button", { name: /1 needs attention/ });
-    expect(toggle.getAttribute("aria-expanded")).toBe("false");
-    expect(screen.queryByText(offline.what)).toBeNull();
-    fireEvent.click(toggle);
-    expect(screen.getByText(offline.what)).toBeTruthy();
-  });
-
-  it("starts folded again when the list empties and then fills, as the waiting list does", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    lists = [[offline], [], [offline]];
-    await renderApp(<AttentionList folded />);
-    fireEvent.click(await screen.findByRole("button", { name: /1 needs attention/ }));
-    expect(screen.getByText(offline.what)).toBeTruthy();
-    await act(() => vi.advanceTimersByTimeAsync(ATTENTION_EVERY + 100));
-    await waitFor(() => expect(screen.queryByRole("region", { name: "Needs attention" })).toBeNull());
-    await act(() => vi.advanceTimersByTimeAsync(ATTENTION_EVERY + 100));
-    const toggle = await screen.findByRole("button", { name: /1 needs attention/ });
-    expect(toggle.getAttribute("aria-expanded")).toBe("false");
-    expect(screen.queryByText(offline.what)).toBeNull();
-  });
-
   it("shows an item of a kind this build does not know by its kind", async () => {
     lists = [[{ ...offline, id: "lease_lost:p1", kind: "lease_lost", terminal: null }]];
-    await renderApp(<AttentionList />);
+    await renderApp(<Alerts />);
     expect(await screen.findByText("lease_lost")).toBeTruthy();
   });
 
   const stuck = (issue: number): AttentionItem => ({
-    id: `run_stuck:tc__people-hub__${issue}__1`,
-    kind: "run_stuck",
+    id: `gate_infra:tc__people-hub__${issue}__1`,
+    kind: "gate_infra",
     machine: "m1",
     machine_name: "trilogy-mac",
     what: `The factory's run of tc/people-hub#${issue} is stuck: make check fails on main\nReportingEdgeTest > totals ${issue}`,
@@ -396,7 +199,7 @@ describe("AttentionList", () => {
 
   it("links a run stuck item to its issue, its pull request and its terminal, in that order", async () => {
     lists = [[{ ...stuck(7), issue_url: issue(7), pr_url: pull(70), terminal: "t7" }]];
-    await renderApp(<AttentionList />);
+    await renderApp(<Alerts />);
     const links = await screen.findAllByRole("link");
     expect(links.map((link) => link.textContent)).toEqual(["Issue", "Pull request", "Open terminal"]);
     expect(links[0].getAttribute("href")).toBe(issue(7));
@@ -410,7 +213,7 @@ describe("AttentionList", () => {
 
   it("shows only the Issue link when the item has no pull request or terminal", async () => {
     lists = [[{ ...stuck(7), issue_url: issue(7) }]];
-    await renderApp(<AttentionList />);
+    await renderApp(<Alerts />);
     expect((await screen.findByRole("link", { name: "Issue" })).getAttribute("href")).toBe(issue(7));
     expect(screen.queryByRole("link", { name: "Pull request" })).toBeNull();
     expect(screen.queryByRole("link", { name: "Open terminal" })).toBeNull();
@@ -418,8 +221,8 @@ describe("AttentionList", () => {
 
   it("shows a grouped run's Pull request link when it is the only link the run has", async () => {
     lists = [[{ ...stuck(1), pr_url: pull(10) }, stuck(2)]];
-    await renderApp(<AttentionList />);
-    const card = await screen.findByRole("listitem", { name: "2 runs stuck" });
+    await renderApp(<Alerts />);
+    const card = await screen.findByRole("listitem", { name: "2 gates could not run" });
     expect(within(card).getAllByRole("link").map((link) => link.getAttribute("href"))).toEqual([pull(10)]);
     expect(within(card).getByRole("link", { name: "Pull request" })).toBeTruthy();
   });
@@ -431,8 +234,8 @@ describe("AttentionList", () => {
         { ...stuck(2), issue_url: issue(2) },
       ],
     ];
-    await renderApp(<AttentionList />);
-    const card = await screen.findByRole("listitem", { name: "2 runs stuck" });
+    await renderApp(<Alerts />);
+    const card = await screen.findByRole("listitem", { name: "2 gates could not run" });
     expect(within(card).getAllByRole("link", { name: "Issue" }).map((link) => link.getAttribute("href"))).toEqual([issue(1), issue(2)]);
     expect(within(card).getAllByRole("link", { name: "Pull request" }).map((link) => link.getAttribute("href"))).toEqual([pull(10)]);
   });
@@ -440,10 +243,9 @@ describe("AttentionList", () => {
   it("collapses items of one kind and todo into one card that counts them and says their todo once", async () => {
     const items = [stuck(1), stuck(2), stuck(3)];
     lists = [[offline, ...items]];
-    await renderApp(<AttentionList />);
-    const list = await screen.findByRole("region", { name: "Needs attention" });
-    expect(within(list).getByRole("button", { name: /4 need attention/ })).toBeTruthy();
-    const card = within(list).getByRole("listitem", { name: "3 runs stuck" });
+    await renderApp(<Alerts />);
+    const list = await screen.findByRole("region", { name: "Fleet alerts" });
+    const card = within(list).getByRole("listitem", { name: "3 gates could not run" });
     expect(within(card).getAllByText(items[0].todo)).toHaveLength(1);
     expect(within(card).getAllByText("trilogy-mac")).toHaveLength(1);
     for (const item of items) {
@@ -451,12 +253,11 @@ describe("AttentionList", () => {
       expect(within(card).queryByText(/ReportingEdgeTest/)).toBeNull();
     }
     expect(within(list).getByText(offline.what)).toBeTruthy();
-    expect(within(list).getByText("Machine offline")).toBeTruthy();
   });
 
   it("shows a grouped item's full what when its line is opened", async () => {
     lists = [[stuck(1), stuck(2)]];
-    await renderApp(<AttentionList />);
+    await renderApp(<Alerts />);
     const line = await screen.findByRole("button", { name: stuck(2).what.split("\n")[0] });
     expect(line.getAttribute("aria-expanded")).toBe("false");
     fireEvent.click(line);
@@ -471,8 +272,8 @@ describe("AttentionList", () => {
       what: `The factory's run of tc/people-hub#${issue} is stuck: the session stopped and said it was stuck\n\nI built issue #${issue}, but make check fails on this machine.\nMore.`,
     });
     lists = [[said(1), said(2)]];
-    await renderApp(<AttentionList />);
-    const card = await screen.findByRole("listitem", { name: "2 runs stuck" });
+    await renderApp(<Alerts />);
+    const card = await screen.findByRole("listitem", { name: "2 gates could not run" });
     const line = within(card).getByRole("button", { name: "The factory's run of tc/people-hub#2 is stuck: I built issue #2, but make check fails on this machine." });
     expect(within(card).getByRole("button", { name: "The factory's run of tc/people-hub#1 is stuck: I built issue #1, but make check fails on this machine." })).toBeTruthy();
     expect(within(card).queryByText(/said it was stuck/)).toBeNull();
@@ -485,7 +286,7 @@ describe("AttentionList", () => {
     const one = { ...stuck(1), id: "foreign_claim:p__1", kind: "foreign_claim", what: "Issue #1 is claimed", todo: "Move it out of factory:ready" };
     const two = { ...one, id: "foreign_claim:p__2", what: "Issue #2 is claimed", machine: "m3", machine_name: "build-box" };
     lists = [[one, two]];
-    await renderApp(<AttentionList />);
+    await renderApp(<Alerts />);
     const card = await screen.findByRole("listitem", { name: "2 foreign claims" });
     expect(within(card).getByText("trilogy-mac")).toBeTruthy();
     expect(within(card).getByText("build-box")).toBeTruthy();
@@ -506,52 +307,22 @@ describe("AttentionList", () => {
     const errors = vi.spyOn(console, "error").mockImplementation(() => {});
     const other = stuck(2);
     lists = [[atTimeLimit(1), other, atTimeLimit(3)]];
-    await renderApp(<AttentionList />);
-    const list = await screen.findByRole("region", { name: "Needs attention" });
-    expect(within(list).getByRole("button", { name: /3 need attention/ })).toBeTruthy();
+    await renderApp(<Alerts />);
+    const list = await screen.findByRole("region", { name: "Fleet alerts" });
     const cards = within(list).getAllByRole("listitem").filter((li) => li.parentElement?.parentElement === list);
     expect(cards).toHaveLength(2);
-    const timed = within(list).getByRole("listitem", { name: "2 runs stuck" });
+    const timed = within(list).getByRole("listitem", { name: "2 gates could not run" });
     expect(cards[0]).toBe(timed);
     expect(within(timed).getAllByText(timeLimitTodo)).toHaveLength(1);
     expect(within(timed).queryByText(other.todo)).toBeNull();
     for (const issue of [1, 3]) expect(within(timed).getByRole("button", { name: atTimeLimit(issue).what })).toBeTruthy();
-    expect(within(cards[1]).getByText("Run stuck")).toBeTruthy();
+    expect(within(cards[1]).getByText("Gate could not run")).toBeTruthy();
     expect(within(cards[1]).getByText(/tc\/people-hub#2 is stuck: make check fails on main/)).toBeTruthy();
     expect(within(cards[1]).queryByText(timeLimitTodo)).toBeNull();
     expect(within(list).getAllByText(timeLimitTodo)).toHaveLength(1);
     expect(within(list).getAllByText(other.todo)).toHaveLength(1);
     expect(errors).not.toHaveBeenCalled();
     errors.mockRestore();
-  });
-
-  it("keeps each grouped item's terminal and close button", async () => {
-    const other = { ...setupFailed, id: "setup_failed:w2", what: "The setup of /fix-login on trilogy-mac failed", terminal: "t8" };
-    lists = [[setupFailed, other], [other]];
-    await renderApp(<AttentionList />);
-    const card = await screen.findByRole("listitem", { name: "2 setups failed" });
-    expect(within(card).getAllByRole("link", { name: "Open terminal" }).map((link) => link.getAttribute("href"))).toEqual([
-      "/terminals/t9",
-      "/terminals/t8",
-    ]);
-    fireEvent.click(within(card).getAllByRole("button", { name: "Close terminal" })[0]);
-    await waitFor(() => expect(requests).toContainEqual({ url: "/api/terminals/t9/close", method: "POST" }));
-  });
-
-  it("says why a grouped item's dismissal failed on that item's line, and keeps both lines", async () => {
-    const other = { ...overwritten, id: "setting_overwritten:project:p2", what: "Two sides of a split both edited the project docs; the edit made on this-mac was replaced" };
-    lists = [[overwritten, other]];
-    dismissAnswer = (url) =>
-      url.includes("p2") ? json(503, { error: "no link to m3, the acting coordinator, is open, so the edit was not sent" }) : new Response(null, { status: 204 });
-    await renderApp(<AttentionList />);
-    const card = await screen.findByRole("listitem", { name: "2 settings overwritten" });
-    const line = (what: string) => within(card).getByRole("button", { name: what }).closest("li")!;
-    fireEvent.click(within(line(other.what)).getByRole("button", { name: "Dismiss" }));
-    const alert = await within(card).findByRole("alert");
-    expect(screen.getAllByRole("alert")).toHaveLength(1);
-    expect(alert.textContent).toContain("no link to m3");
-    expect(line(other.what).contains(alert)).toBe(true);
-    expect(line(overwritten.what).contains(alert)).toBe(false);
   });
 
   it("keeps a what's line breaks, alone or opened in a group", async () => {
@@ -562,27 +333,22 @@ describe("AttentionList", () => {
       what: `Issue #${issue} is claimed\nby another-factory`,
     });
     lists = [[stuck(1), claim(1), claim(2)]];
-    await renderApp(<AttentionList />);
+    await renderApp(<Alerts />);
     const alone = await screen.findByText(/ReportingEdgeTest > totals 1/);
     expect(alone.className).toContain("whitespace-pre-line");
     fireEvent.click(screen.getByRole("button", { name: "Issue #2 is claimed" }));
     expect(screen.getByText(/Issue #2 is claimed\s+by another-factory/).className).toContain("whitespace-pre-line");
   });
 
-  it("names a run stuck item", async () => {
+  it("names a gate could not run item", async () => {
     const one = { ...stuck(1), what: "The factory's run of tc/people-hub#1 is stuck: make check fails on main" };
     lists = [[one]];
-    await renderApp(<AttentionList />);
-    expect(await screen.findByText("Run stuck")).toBeTruthy();
+    await renderApp(<Alerts />);
+    expect(await screen.findByText("Gate could not run")).toBeTruthy();
     expect(screen.getByText(one.what)).toBeTruthy();
     expect(screen.getByText(one.todo)).toBeTruthy();
   });
 
-  it("names a placement waiting item", async () => {
-    lists = [[{ ...offline, id: "placement_waiting:r1", kind: "placement_waiting", terminal: null }]];
-    await renderApp(<AttentionList />);
-    expect(await screen.findByText("Placement waiting")).toBeTruthy();
-  });
 });
 
 /** The hook and the group, wired as the board wires them. */
@@ -693,5 +459,27 @@ describe("Fleet alerts", () => {
     await renderApp(<Alerts />);
     const group = await screen.findByRole("region", { name: "Fleet alerts" });
     expect(group.textContent).toContain("Could not check what needs attention: the store cannot be read. It tries again every 10 seconds.");
+  });
+});
+
+/** Says what `useFleetAlerts` decides is present. */
+function Present() {
+  return <p>{String(useFleetAlerts().present)}</p>;
+}
+
+describe("useFleetAlerts present", () => {
+  it("is true for an item, false for none or only the kinds left out, and true for a failed first read", async () => {
+    lists = [[{ ...offline, id: "run_stuck:r", kind: "run_stuck" }]];
+    const { unmount } = await renderApp(<Present />);
+    await waitFor(() => expect(reads()).toBe(1));
+    expect(screen.getByText("false")).toBeTruthy();
+    unmount();
+    lists = [[offline]];
+    const second = await renderApp(<Present />);
+    expect(await screen.findByText("true")).toBeTruthy();
+    second.unmount();
+    vi.stubGlobal("fetch", vi.fn(async () => json(500, { error: "the store cannot be read" })));
+    await renderApp(<Present />);
+    expect(await screen.findByText("true")).toBeTruthy();
   });
 });
