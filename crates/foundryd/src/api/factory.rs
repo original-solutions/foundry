@@ -1102,6 +1102,8 @@ async fn project_factory(
             "send either login or logins, not both: name the logins in logins".to_owned(),
         ));
     }
+    // What a client on the previous release sends: the whole setting with `login` alone.
+    let login_only = edit.logins.is_none() && edit.login.is_some();
     let mut named: Vec<String> = Vec::new();
     for login in edit.logins.into_iter().flatten().chain(edit.login) {
         let login = login.trim();
@@ -1135,7 +1137,19 @@ async fn project_factory(
             if edit.on && !held_on && !on_github(&held_project.repo) {
                 return Err(refused_url());
             }
-            named
+            // A `login`-only edit naming the stored first login keeps the stored list, so a
+            // client on the previous release that toggles the pause does not cut it to one.
+            let stored = settings
+                .project_factory
+                .get(&project)
+                .map(|factory| &factory.logins)
+                .filter(|stored| {
+                    login_only
+                        && stored
+                            .first()
+                            .is_some_and(|first| first.eq_ignore_ascii_case(&named[0]))
+                });
+            stored.cloned().unwrap_or(named)
         }
         _ if !edit.on => Vec::new(),
         _ => {
@@ -2520,6 +2534,51 @@ mod view_tests {
         assert_eq!(
             answer["factory"]["logins"],
             json!(["tomkaczocha", "rawphp", "other-bot"])
+        );
+    }
+
+    /// A client on the previous release (a browser tab left open across a deploy) sends the
+    /// whole setting with `login` alone. Naming the stored first login, it keeps the stored
+    /// list; naming another, it is that one login.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_login_only_edit_naming_the_stored_first_login_keeps_the_stored_list() {
+        let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
+        let alone = &fleet[0];
+        let (status, answer) = alone
+            .post(
+                &project_path(),
+                Some(json!({ "on": true, "paused": false, "logins": ["tomkaczocha", "rawphp"] })),
+            )
+            .await;
+        assert_eq!(status, 200, "{answer}");
+        let (status, answer) = alone
+            .post(
+                &project_path(),
+                Some(json!({ "on": true, "paused": true, "login": "TomKaczocha" })),
+            )
+            .await;
+        assert_eq!(status, 200, "{answer}");
+        let kept = ProjectFactory {
+            on: true,
+            logins: vec!["tomkaczocha".into(), "rawphp".into()],
+            paused: true,
+            ..Default::default()
+        };
+        assert_eq!(factory_of(alone), Some(kept));
+        assert_eq!(
+            answer["factory"]["logins"],
+            json!(["tomkaczocha", "rawphp"])
+        );
+        let (status, answer) = alone
+            .post(
+                &project_path(),
+                Some(json!({ "on": true, "paused": true, "login": "rawphp" })),
+            )
+            .await;
+        assert_eq!(status, 200, "{answer}");
+        assert_eq!(
+            factory_of(alone).map(|factory| factory.logins),
+            Some(vec!["rawphp".to_owned()])
         );
     }
 

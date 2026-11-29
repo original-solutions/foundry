@@ -12,12 +12,12 @@ import { diff, type Field, type Refusal } from "./reviewDiff";
 import { ReviewBar, useLeaveGuard } from "./ReviewBar";
 import { Page, Row, type PageProps } from "./SettingsPage";
 
-/** What each project's rows hold, as `{id}:on`, `{id}:login` (the logins as one field), `{id}:paused` and `{id}:priority`, so edits and changes are keyed alike. */
+/** What each project's rows hold, as `{id}:on`, `{id}:logins` (the logins as one text field), `{id}:paused` and `{id}:priority`, so edits and changes are keyed alike. */
 type Values = Record<string, boolean | string>;
 type Edits = Partial<Values>;
 
 const keyOn = (id: string) => `${id}:on`;
-const keyLogin = (id: string) => `${id}:login`;
+const keyLogins = (id: string) => `${id}:logins`;
 const keyPaused = (id: string) => `${id}:paused`;
 const keyPriority = (id: string) => `${id}:priority`;
 
@@ -29,7 +29,7 @@ const PRIORITIES: { value: Priority; label: string }[] = [
 
 /** One project's setting as the flat values the bar compares; the logins are compared as the list they parse to, so spacing and separators do not count. */
 function flat(id: string, f: ProjectFactory): Values {
-  return { [keyOn(id)]: f.on, [keyLogin(id)]: showLogins(f.logins), [keyPaused(id)]: f.paused, [keyPriority(id)]: f.priority ?? "normal" };
+  return { [keyOn(id)]: f.on, [keyLogins(id)]: showLogins(f.logins), [keyPaused(id)]: f.paused, [keyPriority(id)]: f.priority ?? "normal" };
 }
 
 /** The fields the bar lists for `projects`: each project's switch, logins, pause and priority. */
@@ -37,7 +37,7 @@ function fieldsOf(projects: Project[]): Field<Values>[] {
   const onOff = (v: boolean | string) => (v ? "on" : "off");
   return projects.flatMap((p) => [
     { key: keyOn(p.id), label: `${p.name} factory`, show: onOff },
-    { key: keyLogin(p.id), label: `${p.name} logins`, show: (v: boolean | string) => (v === "" ? "(none)" : String(v)) },
+    { key: keyLogins(p.id), label: `${p.name} logins`, show: (v: boolean | string) => (v === "" ? "(none)" : String(v)) },
     { key: keyPaused(p.id), label: `${p.name} pause claims`, show: onOff },
     { key: keyPriority(p.id), label: `${p.name} priority`, show: (v: boolean | string) => PRIORITIES.find((o) => o.value === v)?.label ?? String(v) },
   ]);
@@ -158,7 +158,8 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
   }
   const values = { ...now, ...edits } as Values;
   // A logins field is compared as its parsed list, so spacing and separators do not count as an edit.
-  const trimmed = (v: Values): Values => Object.fromEntries(Object.entries(v).map(([k, x]) => [k, typeof x === "string" ? (k.endsWith(":login") ? showLogins(parseLogins(x)) : x.trim()) : x]));
+  const loginsKeys = new Set(projects.map((p) => keyLogins(p.id)));
+  const trimmed = (v: Values): Values => Object.fromEntries(Object.entries(v).map(([k, x]) => [k, typeof x === "string" ? (loginsKeys.has(k) ? showLogins(parseLogins(x)) : x.trim()) : x]));
   const changes = diff(trimmed(now), trimmed(values), fields);
   const moved = new Set(diff({ ...now, ...from } as Values, now, fields).map((c) => c.key));
   const stale = changes.map((c) => c.key).filter((key) => moved.has(key));
@@ -185,7 +186,7 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
       changed.map((p) =>
         saveProjectFactory(
           p.id,
-          { on: Boolean(values[keyOn(p.id)]), paused: Boolean(values[keyPaused(p.id)]), logins: parseLogins(String(values[keyLogin(p.id)])) },
+          { on: Boolean(values[keyOn(p.id)]), paused: Boolean(values[keyPaused(p.id)]), logins: parseLogins(String(values[keyLogins(p.id)])) },
           // Only a priority that differs from the saved one is sent; otherwise the stored one stays.
           changes.some((c) => c.key === keyPriority(p.id)) ? (String(values[keyPriority(p.id)]) as Priority) : undefined,
         ),
@@ -197,11 +198,11 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
     let gone: Edits = {};
     results.forEach((result, i) => {
       const p = changed[i];
-      const keys = [keyOn(p.id), keyLogin(p.id), keyPaused(p.id), keyPriority(p.id)];
+      const keys = [keyOn(p.id), keyLogins(p.id), keyPaused(p.id), keyPriority(p.id)];
       if (result.status === "rejected") {
         // The daemon names no field; the logins are what a factory is most often refused for.
         const edited = keys.filter((key) => key in sent);
-        const key = edited.includes(keyLogin(p.id)) ? keyLogin(p.id) : (edited[0] ?? keyOn(p.id));
+        const key = edited.includes(keyLogins(p.id)) ? keyLogins(p.id) : (edited[0] ?? keyOn(p.id));
         const message = result.reason instanceof Error ? result.reason.message : "The factory setting was not saved.";
         nextRefused[p.id] = { key, message };
         refusals.push({ key, message });
@@ -283,13 +284,13 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
                 </Row>
                 <Row
                   label="GitHub logins"
-                  help="The factory acts as the first login in this list that the coordinator holds a token for; the others stand in when it holds none for the earlier ones. Separate them with commas or spaces. Blank takes the coordinator's default."
+                  help="The factory claims issues as the first login in this list that the coordinator holds a token for, and its sessions run with that login's token; the others stand in when it holds none for the earlier ones. Where the coordinator holds the GitHub App of the repo's owner and the App is installed on the repo, the factory's own GitHub calls go through the App instead. Separate logins with commas or spaces. Blank takes the coordinator's default."
                   htmlFor={`${id}-${p.id}-login`}
-                  changed={isChanged(keyLogin(p.id))}
-                  stale={isStale(keyLogin(p.id))}
+                  changed={isChanged(keyLogins(p.id))}
+                  stale={isStale(keyLogins(p.id))}
                   note={
                     <>
-                      {noteFor(keyLogin(p.id))}
+                      {noteFor(keyLogins(p.id))}
                       {saved.on && saved.logins.map((login) => <CoverageLine key={login} login={login} state={state} machines={machines} />)}
                     </>
                   }
@@ -300,8 +301,8 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
                     autoComplete="off"
                     spellCheck={false}
                     placeholder="the coordinator's default"
-                    value={String(values[keyLogin(p.id)])}
-                    onChange={(e) => set(p.id, keyLogin(p.id), e.target.value)}
+                    value={String(values[keyLogins(p.id)])}
+                    onChange={(e) => set(p.id, keyLogins(p.id), e.target.value)}
                     className={`${field} font-mono`}
                   />
                 </Row>

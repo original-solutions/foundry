@@ -517,6 +517,9 @@ impl<H: Host> Factory<H> {
                             match host.acting_login(&watched.logins) {
                                 Ok(Some(login)) => watched.login = login,
                                 // None held: the first login stays, and the status names it.
+                                // Where the App reaches the repo the project still runs: the
+                                // session reads the login's token on its own machine, which
+                                // placing picks among those that hold the login.
                                 Ok(None) => {}
                                 Err(error) => {
                                     tracing::warn!(project = %watched.project, "factory: the tokens could not be read: {error}");
@@ -1147,7 +1150,7 @@ impl Credential {
     /// otherwise.
     pub(crate) fn label(&self) -> String {
         match self {
-            Self::App { owner, .. } => format!("app:{}", owner.to_ascii_lowercase()),
+            Self::App { owner, .. } => Trackers::app_label(owner),
             Self::Login { login, .. } => login.clone(),
         }
     }
@@ -1277,15 +1280,31 @@ impl Trackers {
         } else {
             self.reaches(repo, now)
         };
-        let read = match reach {
-            Ok(true) => self.app_tokens.token(owner).map(Some),
-            Ok(false) => Ok(None),
-            Err(error) => Err(error),
-        };
-        match read {
+        match reach {
+            Ok(true) => self.app_token(owner, now),
+            Ok(false) => {
+                self.mint_went_well(owner);
+                None
+            }
+            Err(error) => {
+                self.mint_failed(owner, &error, now);
+                None
+            }
+        }
+    }
+
+    /// The App held for `owner` with an installation token now: the one mint path the pass
+    /// ([`Self::app_credential`]) and the lease's git calls ([`Self::git_token`]) share. `None`
+    /// while a mint for `owner` backs off ([`MINT_BACKOFF`]) or when this mint fails, which is
+    /// noted as [`Self::mint_failed`] says; a mint that goes well clears that.
+    fn app_token(&self, owner: &str, now: Duration) -> Option<Credential> {
+        if self.mint_backs_off(owner, now) {
+            return None;
+        }
+        match self.app_tokens.token(owner) {
             Ok(held) => {
                 self.mint_went_well(owner);
-                held.map(|held| Credential::App {
+                Some(Credential::App {
                     owner: owner.to_owned(),
                     token: held.token,
                 })
@@ -1324,7 +1343,8 @@ impl Trackers {
         Ok(reached)
     }
 
-    /// The name of the budget the App held for `owner` counts in.
+    /// The name of the budget the App held for `owner` counts in and its calls go by,
+    /// `app:<owner lower-cased>`: the one place it is built.
     fn app_label(owner: &str) -> String {
         format!("app:{}", owner.to_ascii_lowercase())
     }
@@ -1410,25 +1430,7 @@ impl Trackers {
         let chose = lock(&self.chosen).get(&repo.to_ascii_lowercase()).cloned();
         let served = match chose {
             None => return self.credential(repo, logins).map(given),
-            Some(Chose::App { owner }) => {
-                if self.mint_backs_off(&owner, self.clock.now()) {
-                    None
-                } else {
-                    match self.app_tokens.token(&owner) {
-                        Ok(held) => {
-                            self.mint_went_well(&owner);
-                            Some(Credential::App {
-                                owner,
-                                token: held.token,
-                            })
-                        }
-                        Err(error) => {
-                            self.mint_failed(&owner, &error, self.clock.now());
-                            None
-                        }
-                    }
-                }
-            }
+            Some(Chose::App { owner }) => self.app_token(&owner, self.clock.now()),
             // Served only while the project still lists the login: a list that changed is
             // decided afresh.
             Some(Chose::Login { login }) => {
@@ -4778,6 +4780,26 @@ mod tests {
             let shown = format!("{credential:?}");
             assert!(!shown.contains("ghs_"), "{shown}");
             assert!(!shown.contains(LOGIN_TOKEN), "{shown}");
+        }
+
+        /// The coordinator need not hold a token for any of the project's logins where the App
+        /// reaches the repo: the pass and the lease run as the App, and the run's session reads
+        /// the acting login's token on the machine it is placed on, which placing picks among
+        /// the machines that hold that login.
+        #[test]
+        fn an_app_that_reaches_the_repo_serves_a_project_none_of_whose_logins_holds_a_token_here() {
+            let rig = Rig::new(true, true);
+            let logins = names(&["tomkaczocha"]);
+            assert_eq!(
+                first_login_with_token(&*rig.secrets, &logins).unwrap(),
+                None
+            );
+            rig.call(REPO, &["tomkaczocha"]).unwrap();
+            assert_eq!(rig.ran_with(), ["ghs_1"]);
+            assert_eq!(counted(&rig, "app:original-solutions"), 1);
+            let (label, token) = rig.trackers.git_token(REPO, &logins).unwrap();
+            assert_eq!(label, "app:original-solutions");
+            assert_eq!(token, "ghs_1");
         }
 
         #[test]

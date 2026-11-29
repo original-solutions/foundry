@@ -57,6 +57,13 @@ describe("saveProjectFactory", () => {
     expect(calls[0].body).toEqual({ on: true, paused: false, logins: ["tomkaczocha", "rawphp"] });
   });
 
+  it("reads an answer with no logins field, as a coordinator on the previous release gives a blank turn-on, as its one login", async () => {
+    mockFetch(json(200, { factory: { on: true, login: "fac-default", paused: false } }), json(200, { factory: { on: false, login: "", paused: false } }), json(200, { factory: { on: true, login: HIDDEN, paused: false } }));
+    expect(await saveProjectFactory("p1", { on: true, logins: [], paused: false })).toEqual({ on: true, logins: ["fac-default"], login: "fac-default", paused: false });
+    expect(await saveProjectFactory("p1", { on: false, logins: [], paused: false })).toEqual({ on: false, logins: [], login: "", paused: false });
+    expect(await saveProjectFactory("p1", { on: true, logins: ["bot"], paused: false })).toEqual({ on: true, logins: ["bot"], login: "bot", paused: false });
+  });
+
   it("throws the daemon's refusal", async () => {
     mockFetch(json(422, { error: "only https://github.com repos are in scope" }));
     await expect(saveProjectFactory("p1", { on: true, logins: [], paused: false })).rejects.toThrow("only https://github.com repos are in scope");

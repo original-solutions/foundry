@@ -563,5 +563,7 @@ export async function saveFactorySettings(settings: FactorySettings): Promise<Fa
 export async function setProjectFactory(project: string, factory: { on: boolean; paused: boolean; logins?: string[]; priority?: Priority }): Promise<ProjectFactory> {
   const { status, json } = await post(`/api/projects/${project}/factory`, factory);
   if (status !== 200) throw refused(status, json);
-  return json.factory as ProjectFactory;
+  // A coordinator on the previous release answers a blank turn-on with `login` alone: that is the one login.
+  const answer = json.factory as Omit<ProjectFactory, "logins"> & { logins?: string[] };
+  return { ...answer, logins: answer.logins ?? (answer.login ? [answer.login] : []) };
 }
