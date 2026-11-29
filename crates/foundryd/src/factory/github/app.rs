@@ -827,6 +827,30 @@ mod tests {
     }
 
     #[test]
+    fn the_bot_read_once_stands_when_github_fails_after() {
+        let wall = Wall::at(NOW);
+        let answered = AtomicU64::new(0);
+        let github = Arc::new(FakeGitHub::new(move |call, _| {
+            assert_eq!(call, "GET /app");
+            if answered.fetch_add(1, Ordering::SeqCst) == 0 {
+                ok(200, SLUG)
+            } else {
+                Err("GitHub did not answer".into())
+            }
+        }));
+        let tokens = minter(holding(&["original-solutions"]), github.clone(), &wall);
+        for _ in 0..3 {
+            assert_eq!(
+                tokens.bot("original-solutions").unwrap(),
+                "original-solutions-foundry[bot]"
+            );
+        }
+        // The slug is kept from the one read: GitHub is not asked again, so its failures after
+        // that cannot make the factory its login alone.
+        assert_eq!(github.calls(), ["GET /app"]);
+    }
+
+    #[test]
     fn the_bot_of_an_owner_with_no_app_or_an_app_github_refuses_is_a_failure() {
         let wall = Wall::at(NOW);
         let github = Arc::new(github(&wall));

@@ -1625,7 +1625,9 @@ pub fn is_factory(
 
 /// Whose label approves an issue and whose edit or rename leaves its text approved: a human
 /// instructor ([`is_human_instructor`]), or the project's GitHub App bot `bot`, which is the
-/// factory itself. Any other App, one named like an instructor among them, is neither.
+/// factory itself. Any other App, one named like an instructor among them, is neither. Issue
+/// #454 asks for the bot's label to approve; who may act as the bot is #455's (the switch onto
+/// the App).
 fn approves(actor: Option<&Actor>, instructors: &[String], bot: Option<&str>) -> bool {
     is_human_instructor(actor, instructors)
         || actor
@@ -1853,8 +1855,18 @@ fn judge_chosen_label(
         }
         TextVerdict::Unchanged => Approval::Approved {
             labeled_at,
-            labeled_by: applied_by.login.clone(),
+            labeled_by: approver(applied_by, instructors, bot),
         },
+    }
+}
+
+/// Who the approval names for `actor`, whose label [`approves`]: an instructor by their login,
+/// and the project's App bot as `bot` (`<slug>[bot]`), never as the bare slug GraphQL gives,
+/// which a person's login could also be.
+fn approver(actor: &Actor, instructors: &[String], bot: Option<&str>) -> String {
+    match bot {
+        Some(bot) if !is_human_instructor(Some(actor), instructors) => bot.to_owned(),
+        _ => actor.login.clone(),
     }
 }
 
@@ -6839,7 +6851,7 @@ mod tests {
         );
         assert_eq!(
             approval_as(&answer, &["tom"], Some(APP_BOT)),
-            approved(LABELED, APP_SLUG)
+            approved(LABELED, APP_BOT)
         );
         // With no App held, the bot's label is refused, as on base.
         assert_eq!(

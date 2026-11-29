@@ -1088,6 +1088,11 @@ impl Trackers {
 
 /// The factory's bot on each repo owner's projects, as the minter answers it, with each owner
 /// whose App cannot be read remembered, so its failure is logged once and not at every pass.
+/// The minter keeps an App's slug from its first good read
+/// ([`AppTokens::bot`](github::app::AppTokens::bot)), so once an owner's bot is known, GitHub
+/// failing after cannot make the factory its login alone there: only a failed read of the App
+/// from the secret store, or a new App, can. Until a read goes well, every pass reads again,
+/// with no backoff: #455 (the switch onto the App) decides that.
 #[derive(Debug, Default)]
 pub(crate) struct Bots {
     /// The owners whose last read failed, logged when it did.

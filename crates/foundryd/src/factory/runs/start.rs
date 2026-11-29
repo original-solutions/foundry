@@ -199,7 +199,8 @@ pub fn claim(ctx: &RunContext<'_>, issue: u64, target: Target) -> Result<ClaimOu
     let run = RunId::new(repo, issue, ctx.ledger.next_attempt(repo, issue)?)
         .map_err(RunError::Invalid)?;
     // Before the claim, so a crash after it cannot leave an older run stranded in front of the
-    // new one. An instructor applied the label again, which is what began this attempt.
+    // new one. An instructor (or the project's App bot) applied the label again, which is what
+    // began this attempt.
     finish_older_runs(ctx, issue, run.attempt(), applied_by)?;
     // Recorded before anything is written on GitHub: a claim done again carries on.
     record_approval(ctx, &run, &labeled_at, applied_by, CauseStep::Start)?;
@@ -243,8 +244,8 @@ pub fn claim(ctx: &RunContext<'_>, issue: u64, target: Target) -> Result<ClaimOu
 }
 
 /// The first line of an attempt's ledger, the `approved <labeled_at>` step: what the attempt was
-/// approved on, for the text checks that come later, with the instructor whose label it was
-/// (`actor` on the cause) when the approval names one.
+/// approved on, for the text checks that come later, with the instructor whose label it was, or
+/// the project's App bot as `<slug>[bot]` (`actor` on the cause), when the approval names one.
 pub fn record_approval(
     ctx: &RunContext<'_>,
     run: &RunId,
@@ -2048,11 +2049,21 @@ mod tests {
             let by_the_bot = || with_the_bot(&approval_answer(LABELED_AT, APP_SLUG, &[]));
             let mut rig = Rig::new();
             rig.project.bot = Some(APP_BOT.into());
+            rig.step(&run_id(1), &format!("approved {LABELED_AT}"));
+            rig.moved(&run_id(1), State::Ready, State::Triage);
             rig.sim.set_approval(by_the_bot());
             assert!(matches!(
                 claim_it(&rig).unwrap(),
                 ClaimOutcome::Claimed { .. }
             ));
+            // The ledger names the bot as `<slug>[bot]`, never the bare slug GraphQL gives,
+            // which a person's login could also be: on the approval, and on the older run the
+            // new attempt finished.
+            let events = rig.events(&run_id(2));
+            assert_eq!(events[0].cause.as_ref().unwrap()["actor"], APP_BOT);
+            let finished = rig.events(&run_id(1)).pop().unwrap().cause.unwrap();
+            assert_eq!(finished["reason"], "new-attempt-started");
+            assert_eq!(finished["actor"], APP_BOT);
 
             let rig = Rig::new();
             rig.sim.set_approval(by_the_bot());
@@ -3384,6 +3395,10 @@ mod tests {
                 let run = taken_over(&rig, elsewhere());
                 rig.sim.set_approval(by_the_bot());
                 assert_eq!(pass(&rig, &run), StartStep::Waiting(Wait::Workspace));
+                // The approval the takeover records names the bot as `<slug>[bot]`.
+                let approved = rig.events(&run)[0].cause.clone().unwrap();
+                assert_eq!(approved["reason"], "approved");
+                assert_eq!(approved["actor"], "original-solutions-foundry[bot]");
 
                 // With no App held for the owner, the bot is nobody, as on base.
                 let rig = Rig::new();
