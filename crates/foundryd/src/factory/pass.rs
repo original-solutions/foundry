@@ -2536,9 +2536,12 @@ pub(crate) mod testing {
             match (word(0), word(1)) {
                 (Some("issue"), Some("list")) => {
                     let label = Self::flag_values(args, "--label").pop().unwrap_or_default();
+                    // Newest first, as `gh issue list` lists them, so no claim order the pass
+                    // owes comes from the fake's.
                     let rows: Vec<Value> = state
                         .issues
                         .iter()
+                        .rev()
                         .filter(|(_, issue)| !issue.closed && issue.labels.contains(&label))
                         .map(|(n, issue)| Self::issue_json(*n, issue))
                         .collect();
@@ -4054,10 +4057,37 @@ mod tests {
         }
 
         #[test]
+        fn a_high_issue_whose_older_run_is_gating_waits_for_it_and_the_oldest_other_is_claimed() {
+            let mut rig = rig_with_seven_labelled(PRIORITY_HIGH);
+            // The gating run holds a slot of its own: one more is left for the claim.
+            rig.fleet_settings(|f| f.max_runs = 2);
+            let run = rig.run_in(7, 1, State::Building);
+            rig.ledger
+                .write(
+                    &run,
+                    &Event::StepChanged {
+                        step: format!("gate-requested 1 1 {SHA} {SHA} {}", builder_machine()),
+                    },
+                    &Cause::new(CauseStep::Gate, "test"),
+                )
+                .unwrap();
+            let report = rig.pass();
+            assert_eq!(rig.claimed_issues(), vec![5]);
+            assert_eq!(waiting_reason(&report, 7).as_deref(), Some(GATE_RUNNING));
+        }
+
+        #[test]
         fn the_label_matches_in_any_case() {
             let mut rig = rig_with_seven_labelled("Priority:High");
             rig.pass();
             assert_eq!(rig.claimed_issues(), vec![7]);
+        }
+
+        #[test]
+        fn the_label_matches_only_as_the_whole_name() {
+            let mut rig = rig_with_seven_labelled("priority:higher");
+            rig.pass();
+            assert_eq!(rig.claimed_issues(), vec![5]);
         }
 
         #[test]
