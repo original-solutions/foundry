@@ -216,6 +216,18 @@ describe("Board", () => {
     await waitFor(() => expect(within(card("far away")).getByText(/can.t be read from here/i)).toBeDefined());
   });
 
+  it("offers a new session or shell on a workspace of this machine that has no terminals, so its card is not a dead end", async () => {
+    answers["/api/workspaces/w9/pr"] = () => json(200, { branch: "empty-one", pushed: false, unpushed: 0, pr: null, unreachable: false } satisfies Shipping);
+    answers["/api/workspaces/w9/changes"] = () => json(200, { base: "main", commits: [], files: [] });
+    await show(fleet([...records(), workspace(ME, "w9", "empty one")], settings()), vi.fn(), {}, true);
+    const empty = card("empty one");
+    expect(within(empty).getByText(/No terminals/)).toBeDefined();
+    expect(await within(empty).findByRole("button", { name: "New session in empty one" })).toBeDefined();
+    expect(within(empty).getByRole("button", { name: "New shell in empty one" })).toBeDefined();
+    // A card with terminals keeps its rows and gets neither.
+    expect(within(card("fix login")).queryByRole("button", { name: /^New (session|shell) in/ })).toBeNull();
+  });
+
   it("opens a workspace's changes from its card", async () => {
     const onChanges = vi.fn();
     await show(fleet(records(), settings()), onChanges, {}, true);

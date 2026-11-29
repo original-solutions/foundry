@@ -408,7 +408,22 @@ function WorkspaceCard({ card, showMachine, onChanges, arrived = false }: { card
           </li>
         ))}
         {rows.length > shown.length && <li className="px-2 py-1 text-xs text-neutral-500">+{rows.length - shown.length} more</li>}
-        {rows.length === 0 && <li className="px-2 py-1 text-xs text-neutral-500">No terminals</li>}
+        {rows.length === 0 && (
+          <li className="flex flex-wrap items-baseline gap-x-3 px-2 py-1 text-xs text-neutral-500">
+            No terminals
+            {/* An empty workspace of this machine says what can start in it, as its menu does. */}
+            {terminals?.here === machine.id && (
+              <>
+                <button type="button" aria-label={`New session in ${workspace.name}`} onClick={() => terminals.onNewSession(workspace.id, workspace.name)} className="text-sky-400 hover:text-sky-300">
+                  New session
+                </button>
+                <button type="button" aria-label={`New shell in ${workspace.name}`} onClick={() => terminals.shell(workspace.id)} className="text-sky-400 hover:text-sky-300">
+                  New shell
+                </button>
+              </>
+            )}
+          </li>
+        )}
       </ul>
       {terminals?.here === machine.id ? (
         <>
