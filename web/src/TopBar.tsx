@@ -36,9 +36,9 @@ export function TopBar({ machines, factory, onJump, onCreate }: { machines: Mach
   const here = (current: boolean) => (current ? ("page" as const) : undefined);
   return (
     <header className="flex shrink-0 items-center gap-1 border-b border-neutral-800 bg-neutral-900 px-3 py-2 text-neutral-100">
-      <Link to="/" className="flex shrink-0 items-center gap-1.5 rounded pr-2 text-lg font-semibold">
+      <Link to="/" aria-label="Foundry" className="flex shrink-0 items-center gap-1.5 rounded pr-2 text-lg font-semibold">
         <Mark className="size-3.5 shrink-0 text-emerald-400" />
-        <span>Foundry</span>
+        <span className="hidden md:inline">Foundry</span>
       </Link>
       <nav aria-label="Foundry" className="contents">
         <Link to="/" aria-current={here(onBoard)} className={`${destination} ${on(onBoard)}`}>
