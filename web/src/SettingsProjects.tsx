@@ -251,7 +251,7 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
         };
         const shown = (key: string) => {
           const v = now[key];
-          return typeof v === "boolean" ? (v ? "on" : "off") : v === "" ? "(none)" : String(v);
+          return fields.find((f) => f.key === key)?.show?.(v) ?? String(v);
         };
         return (
           <section key={p.id} id={`project-${p.id}`} aria-label={p.name} className="mt-5 rounded-lg border border-neutral-800 px-3 pt-3">
