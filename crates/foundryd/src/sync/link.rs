@@ -957,12 +957,15 @@ mod tests {
         let accept = tokio::spawn(async move { accepting.accept(theirs).await });
         until("B never heard A", || b.online().contains(&a_id)).await;
 
+        let written = Arc::new(Mutex::new(Vec::new()));
+        let writing = written.clone();
         let held = hold_store(
             &a_store,
             OFFLINE_AFTER + Duration::from_secs(2),
             move |store| {
                 for _ in 0..3 {
-                    workspace_record(store, a_id);
+                    let record = workspace_record(store, a_id);
+                    writing.lock().unwrap().push(record.version());
                 }
             },
         )
@@ -992,7 +995,8 @@ mod tests {
             .iter()
             .map(AnyRecord::version)
             .collect();
-        assert!(versions.is_sorted(), "{versions:?}");
+        let written = written.lock().unwrap().clone();
+        assert_eq!(versions, written, "B holds other versions than A wrote");
         dial.abort();
         accept.abort();
     }
@@ -1039,7 +1043,7 @@ mod tests {
     #[tokio::test]
     async fn a_link_in_the_lowest_protocol_sends_empty_records_while_its_round_waits_on_the_store()
     {
-        let (_data, _me, store, peers) = node();
+        let (_data, me, store, peers) = node();
         let a_id = MachineId::random();
         let (ours, mut theirs) = Conn::pair();
         let accept = tokio::spawn(async move { peers.accept(ours).await });
@@ -1051,7 +1055,19 @@ mod tests {
         ));
 
         let held_for = Duration::from_millis(3500);
-        let held = hold_store(&store, held_for + Duration::from_millis(500), |_| {}).await;
+        let written = Arc::new(Mutex::new(Vec::new()));
+        let writing = written.clone();
+        let held = hold_store(
+            &store,
+            held_for + Duration::from_millis(500),
+            move |store| {
+                for _ in 0..3 {
+                    let record = workspace_record(store, me);
+                    writing.lock().unwrap().push(record.version());
+                }
+            },
+        )
+        .await;
         let start = Instant::now();
         let mut last = start;
         let mut beats = 0;
@@ -1073,9 +1089,67 @@ mod tests {
         }
         assert!(last.elapsed() <= TICK * 2, "no heartbeat at the end");
         assert!(beats >= 3, "{beats} heartbeats in {held_for:?}");
-        accept.abort();
         tokio::task::spawn_blocking(move || held.join().unwrap())
             .await
             .unwrap();
+
+        let written = written.lock().unwrap().clone();
+        let mut seen: Vec<u64> = Vec::new();
+        let deadline = Instant::now() + WAIT;
+        while seen.len() < written.len() {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let Ok(Some(text)) = timeout(left, theirs.recv.recv()).await else {
+                break;
+            };
+            if let PeerMessage::Records { records, .. } = serde_json::from_str(&text).unwrap() {
+                seen.extend(records.iter().map(AnyRecord::version));
+            }
+        }
+        assert_eq!(seen, written, "the records on the wire");
+        assert!(seen.is_sorted_by(|a, b| a < b), "{seen:?}");
+        accept.abort();
+    }
+
+    #[tokio::test]
+    async fn the_first_settings_go_before_any_heartbeat_when_the_store_is_slow_at_link_open() {
+        use crate::coordinator::Coordinator;
+
+        let (_data, me, store, peers) = node();
+        let peer = MachineId::random();
+        let coordinator = Arc::new(Coordinator::new(me, store.clone(), peers.clone()));
+        peers.coordinate(coordinator.clone());
+        let (ours, mut theirs) = Conn::pair();
+        let dialing = peers.clone();
+        let dial = tokio::spawn(async move {
+            run(&dialing.inner, ours, Some(peer), None).await;
+        });
+        let first = timeout(WAIT, theirs.recv.recv()).await.unwrap().unwrap();
+        assert!(matches!(
+            serde_json::from_str(&first),
+            Ok(PeerMessage::Hello { .. })
+        ));
+
+        let held_for = Duration::from_secs(3);
+        let held = hold_store(&store, held_for, |_| {}).await;
+        theirs.send.send(hello_as(peer, PROTOCOL)).await.unwrap();
+        let during = timeout(held_for - Duration::from_millis(500), theirs.recv.recv()).await;
+        assert!(
+            during.is_err(),
+            "a message arrived while the store was held: {during:?}"
+        );
+        tokio::task::spawn_blocking(move || held.join().unwrap())
+            .await
+            .unwrap();
+
+        let next = timeout(WAIT, theirs.recv.recv()).await.unwrap().unwrap();
+        assert!(
+            matches!(
+                serde_json::from_str(&next),
+                Ok(PeerMessage::Settings { .. })
+            ),
+            "the first message after the hello was not the settings: {next}"
+        );
+        dial.abort();
+        drop(coordinator);
     }
 }
