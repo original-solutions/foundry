@@ -2128,18 +2128,6 @@ mod tests {
                 .count()
         }
 
-        fn issue_reads(rig: &Rig) -> usize {
-            rig.sim
-                .calls()
-                .iter()
-                .filter(|call| {
-                    call.first().is_some_and(|a| a == "issue")
-                        && call.get(1).is_some_and(|a| a == "view")
-                        && call.iter().any(|a| a.contains("title"))
-                })
-                .count()
-        }
-
         fn steps_starting(rig: &Rig, run: &RunId, prefix: &str) -> Vec<String> {
             rig.steps(run)
                 .into_iter()
@@ -2533,7 +2521,7 @@ mod tests {
                 rig.sim.set_approval(stranger_edited());
                 rig.sim.set_closed(true);
                 assert!(matches!(pass(&rig, &run), ReconcileStep::Stopped { .. }));
-                assert_eq!(issue_reads(&rig), 0);
+                assert_eq!(issue_reads(&rig.sim.calls()), 0);
             }
         }
 
@@ -3345,10 +3333,10 @@ mod tests {
                 assert_eq!(rig.events(&run).len(), events);
                 // The fleet no longer shows it: nothing is asked and the issue is not read.
                 rig.view = StoreView::builder().online(rig.machine).build();
-                let reads = issue_reads(&rig);
+                let reads = issue_reads(&rig.sim.calls());
                 assert_eq!(pass(&rig, &run), ReconcileStep::Unchanged);
                 assert_eq!(archives(&rig), 1);
-                assert_eq!(issue_reads(&rig), reads);
+                assert_eq!(issue_reads(&rig.sim.calls()), reads);
             }
 
             #[test]

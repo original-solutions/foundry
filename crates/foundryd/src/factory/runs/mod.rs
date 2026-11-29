@@ -1938,16 +1938,34 @@ pub(crate) mod testing {
         })
     }
 
+    /// Whether `args` are a `gh issue view` call: of issue `issue` when one is named.
+    fn issue_view(args: &[String], issue: Option<u64>) -> bool {
+        args.first().is_some_and(|w| w == "issue")
+            && args.get(1).is_some_and(|w| w == "view")
+            && issue.is_none_or(|issue| args.get(2).is_some_and(|w| *w == issue.to_string()))
+    }
+
+    /// Whether `args` read a whole issue (`read::issue`), not only its labels.
+    pub fn whole_issue_read(args: &[String]) -> bool {
+        issue_view(args, None) && args.iter().any(|arg| arg.starts_with("number,title,"))
+    }
+
     /// The `gh issue view` calls made of issue `issue`.
     pub fn issue_views(calls: &[Vec<String>], issue: u64) -> usize {
         calls
             .iter()
-            .filter(|args| {
-                args.first().is_some_and(|w| w == "issue")
-                    && args.get(1).is_some_and(|w| w == "view")
-                    && args.get(2).is_some_and(|w| *w == issue.to_string())
-            })
+            .filter(|args| issue_view(args, Some(issue)))
             .count()
+    }
+
+    /// The `gh issue view` calls made, of any issue.
+    pub fn any_issue_views(calls: &[Vec<String>]) -> usize {
+        calls.iter().filter(|args| issue_view(args, None)).count()
+    }
+
+    /// The reads of a whole issue made, of any issue: not the reads of only its labels.
+    pub fn issue_reads(calls: &[Vec<String>]) -> usize {
+        calls.iter().filter(|args| whole_issue_read(args)).count()
     }
 
     /// The `gh pr view` calls made.

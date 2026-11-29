@@ -1331,19 +1331,6 @@ mod tests {
         assert_eq!(rig.sim.writes(), Vec::<String>::new());
     }
 
-    /// How many times the whole issue was read (not just its labels, which the label moves read).
-    fn issue_reads(rig: &Rig) -> usize {
-        rig.sim
-            .calls()
-            .iter()
-            .filter(|call| {
-                call.first().map(String::as_str) == Some("issue")
-                    && call.get(1).map(String::as_str) == Some("view")
-                    && !call.iter().any(|arg| arg == "labels")
-            })
-            .count()
-    }
-
     /// The run went stuck under `code`, as the stuck path of every step records it.
     #[track_caller]
     fn assert_stuck(
@@ -2707,7 +2694,7 @@ mod tests {
             assert_eq!(pass(&rig, &run), BuildStep::NeedsInfo);
             // Nothing is written on GitHub: the label stays `factory:needs-info`.
             no_writes(&rig);
-            assert_eq!(issue_reads(&rig), 1);
+            assert_eq!(issue_reads(&rig.sim.calls()), 1);
             assert_eq!(calls(&rig), vec![ended_workspace(), archived()]);
             assert_eq!(names_after(&rig, &run, before), ["finished"]);
             assert_eq!(last_event(&rig, &run).data["outcome"], "needs-info");
@@ -2741,7 +2728,7 @@ mod tests {
             rig.sim.set_assignees(&[]);
             assert_eq!(pass(&rig, &run), BuildStep::NeedsInfo);
             no_writes(&rig);
-            assert_eq!(issue_reads(&rig), 1);
+            assert_eq!(issue_reads(&rig.sim.calls()), 1);
             assert_eq!(last_event(&rig, &run).data["outcome"], "needs-info");
         }
 
@@ -2761,7 +2748,7 @@ mod tests {
                 rig.sim.set_assignees(assignees);
                 assert_eq!(pass(&rig, &run), BuildStep::NeedsInfo, "{labels:?}");
                 no_writes(&rig);
-                assert_eq!(issue_reads(&rig), 1, "{labels:?} {assignees:?}");
+                assert_eq!(issue_reads(&rig.sim.calls()), 1, "{labels:?} {assignees:?}");
                 assert_eq!(last_event(&rig, &run).data["outcome"], "needs-info");
             }
         }
@@ -2796,7 +2783,7 @@ mod tests {
             rig.snapshot = Some(snapshot_holding(&["factory:building"], &[LOGIN], UPDATED));
             assert_eq!(pass(&rig, &run), BuildStep::NeedsInfo);
             no_writes(&rig);
-            assert_eq!(issue_reads(&rig), 1);
+            assert_eq!(issue_reads(&rig.sim.calls()), 1);
             assert_eq!(last_event(&rig, &run).data["outcome"], "needs-info");
         }
 
@@ -2811,7 +2798,7 @@ mod tests {
             rig.snapshot = Some(snapshot_holding(&["factory:building"], &[LOGIN], UPDATED));
             assert_eq!(pass(&rig, &run), BuildStep::NeedsInfo);
             no_writes(&rig);
-            assert_eq!(issue_reads(&rig), 1);
+            assert_eq!(issue_reads(&rig.sim.calls()), 1);
         }
 
         #[test]
@@ -4502,7 +4489,7 @@ mod tests {
             within.sim.set_closed(true);
             clock_to(&within_cell, 1);
             assert_eq!(limit(&within, &run, &within_cell), LimitStep::Within);
-            assert_eq!(issue_reads(&within), 0);
+            assert_eq!(issue_reads(&within.sim.calls()), 0);
 
             let (no_pr, run, no_pr_cell) = timed_built();
             no_pr.sim.set_closed(true);
@@ -4512,7 +4499,7 @@ mod tests {
                 LimitStep::Stopped { .. }
             ));
             // The issue itself is not read: no pull request was reported.
-            assert_eq!(issue_reads(&no_pr), 0);
+            assert_eq!(issue_reads(&no_pr.sim.calls()), 0);
         }
     }
 

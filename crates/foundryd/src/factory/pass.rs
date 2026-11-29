@@ -3825,6 +3825,7 @@ mod tests {
 
     mod blockers_kept_between_passes {
         use super::*;
+        use crate::factory::runs::testing::any_issue_views;
 
         const DEPENDS_ON_2: &str = "Do it.\n\n## Depends on\n\n#2\n";
 
@@ -3840,14 +3841,6 @@ mod tests {
                             || *a == format!("repos/{REPO}/issues/2")
                     })
                 })
-                .count()
-        }
-
-        fn issue_views(rig: &Rig) -> usize {
-            rig.hub
-                .calls()
-                .iter()
-                .filter(|args| args.len() > 1 && args[0] == "issue" && args[1] == "view")
                 .count()
         }
 
@@ -3868,7 +3861,12 @@ mod tests {
                 waiting_reason(&report, 5).is_some_and(|r| r.contains("Depends on")),
                 "{report:?}"
             );
-            assert_eq!(issue_views(&rig), 0, "{:?}", rig.hub.calls());
+            assert_eq!(
+                any_issue_views(&rig.hub.calls()),
+                0,
+                "{:?}",
+                rig.hub.calls()
+            );
             assert!(rig.claimed_issues().is_empty());
         }
 
@@ -3902,7 +3900,7 @@ mod tests {
             let report = rig.pass();
             assert_eq!(blocker_reads(&rig), 3 * first);
             assert!(waiting_reason(&report, 5).is_some_and(|r| r.contains("Depends on")));
-            assert_eq!(issue_views(&rig), 0);
+            assert_eq!(any_issue_views(&rig.hub.calls()), 0);
         }
 
         /// Issue 5 waits on #2, then #2 closes and `move_on` lets the kept verdict lapse: the next
@@ -6867,6 +6865,7 @@ mod tests {
         use super::*;
         use crate::factory::github::gh::testing::{WALL0, calls_in, limit, limiting_gh};
         use crate::factory::github::{Budget, Budgets, Gh, Tracker, budget_of};
+        use crate::factory::runs::testing::whole_issue_read;
 
         const TOKEN: &str = "ghp_madeUpToken1234567890abcdefABCDEF";
 
@@ -6919,13 +6918,6 @@ mod tests {
 
         fn graphql_calls(args: &[String]) -> bool {
             budget_of(args) == Budget::Graphql
-        }
-
-        /// The first call a claim makes, reading the whole issue (`read::issue`).
-        fn issue_reads(args: &[String]) -> bool {
-            args.first().map(String::as_str) == Some("issue")
-                && args.get(1).map(String::as_str) == Some("view")
-                && args.iter().any(|arg| arg.starts_with("number,title,"))
         }
 
         /// Ten passes inside a pause that `start` began: one warning between them, no `the pass
@@ -6984,7 +6976,7 @@ mod tests {
         #[test]
         fn a_refusal_inside_a_claim_ends_the_pass_with_one_warning() {
             let dir = tempfile::tempdir().unwrap();
-            let (rig, gh) = rig_on_gh(dir.path(), issue_reads);
+            let (rig, gh) = rig_on_gh(dir.path(), whole_issue_read);
             rig.hub.ready(5);
             limit(dir.path(), "graphql", true);
             // The snapshot's search goes through; the claim's read of the issue is refused in
