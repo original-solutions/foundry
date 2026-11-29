@@ -278,7 +278,8 @@ async fn send_settings(
 /// refuses, or a factory message this build cannot read, the link takes no more factory records
 /// from the peer, so the store keeps a prefix of them, but it goes on taking everything else
 /// and counting the peer as heard. It ends [`RETRY_REFUSED`] later all the same, so the next
-/// link's hello asks again for the factory records past that prefix.
+/// link's hello asks again for the factory records past that prefix, or, while a catch-up from
+/// zero has not run to its end ([`factory::from_zero`]), for all of them again.
 ///
 /// On a link whose hello asked the peer for its factory records from zero (`catching`), the
 /// first factory message taken in full that holds the peer's record at the end the peer's hello
@@ -553,25 +554,19 @@ async fn hello(
 /// This machine's hello in `protocol`: the P1 versions it holds, and the factory versions when
 /// the protocol carries factory records. A dialing end says hello in this build's protocol
 /// before it knows the peer's, so an older peer is sent factory versions it does not read.
-/// With `from_zero`, the factory versions name none of that peer's, so it is sent every one it
+/// With `ask_all_of`, the factory versions name none of that peer's, so it is sent every one it
 /// owns ([`factory::from_zero`]).
 async fn own_hello(
     inner: &Inner,
     protocol: u16,
-    from_zero: Option<MachineId>,
+    ask_all_of: Option<MachineId>,
 ) -> Option<PeerMessage> {
     match on_store(&inner.store, |store| store.versions()).await {
         Ok(versions) => Some(PeerMessage::Hello {
             protocol,
             machine: inner.me,
             versions,
-            factory_versions: {
-                let mut held = factory::versions(inner, protocol).await;
-                if let Some(peer) = from_zero {
-                    held.remove(&peer);
-                }
-                held
-            },
+            factory_versions: factory::versions(inner, protocol, ask_all_of).await,
         }),
         Err(error) => {
             tracing::warn!("sync: cannot read the versions held: {error}");

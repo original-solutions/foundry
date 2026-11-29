@@ -1976,6 +1976,9 @@ async fn a_machine_holding_a_factory_row_it_cannot_read_says_hello_with_its_real
         Applied::Stored
     );
     spoil_owner(&x, third, of_third.version);
+    // Each caught up on the other from zero before, so their hellos ask from the cursor.
+    lock(&x.store).factory_caught_up(y_id, PROTOCOL).unwrap();
+    lock(&y.store).factory_caught_up(x_id, PROTOCOL).unwrap();
 
     // x dials y through the test, which passes every message on and reads both ways.
     let mut x_end = loop {

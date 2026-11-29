@@ -180,13 +180,13 @@ fn run_event(json: &str) -> Result<RunEvent, StoreError> {
 }
 
 /// Where this machine stands with one peer in asking it for its factory records from zero
-/// (`sync::factory`). Neither number goes down: a link on a lower protocol leaves both.
+/// (`sync::factory`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CatchUp {
-    /// The highest protocol a link to the peer has spoken, of those noted; 0 with none.
-    pub spoke: u16,
+    /// The protocol the last link to the peer spoke, of those noted; none before the first.
+    pub spoke: Option<u16>,
     /// The highest protocol of a link on which a catch-up of the peer's factory records from
-    /// zero ran to its end, if one has.
+    /// zero ran to its end, if one has. It never goes down.
     pub done: Option<u16>,
 }
 
@@ -224,29 +224,30 @@ impl Store {
         // a damaged file, read as the lowest the column can mean.
         let protocol = |value: i64| u16::try_from(value).unwrap_or(0);
         Ok(held.map_or_else(CatchUp::default, |(spoke, done)| CatchUp {
-            spoke: protocol(spoke),
+            spoke: Some(protocol(spoke)),
             done: done.map(protocol),
         }))
     }
 
-    /// Notes that a link to `peer` spoke `protocol`, unless one already spoke as high.
+    /// Notes that the last link to `peer` spoke `protocol`.
     pub fn note_factory_link(&mut self, peer: MachineId, protocol: u16) -> Result<(), StoreError> {
         self.conn
             .prepare_cached(
                 "INSERT INTO factory_catch_up (peer, spoke) VALUES (?1, ?2)
-                 ON CONFLICT (peer) DO UPDATE SET spoke = MAX(spoke, excluded.spoke)",
+                 ON CONFLICT (peer) DO UPDATE SET spoke = excluded.spoke",
             )?
             .execute(params![peer.to_string(), protocol])?;
         Ok(())
     }
 
     /// Notes that a catch-up of `peer`'s factory records from zero ran to its end on a link in
-    /// `protocol`, which that link spoke, unless one already ran on a link as high.
+    /// `protocol`, which is then the last link noted. One already noted on a link as high
+    /// stays.
     pub fn factory_caught_up(&mut self, peer: MachineId, protocol: u16) -> Result<(), StoreError> {
         self.conn
             .prepare_cached(
                 "INSERT INTO factory_catch_up (peer, spoke, done) VALUES (?1, ?2, ?2)
-                 ON CONFLICT (peer) DO UPDATE SET spoke = MAX(spoke, excluded.spoke),
+                 ON CONFLICT (peer) DO UPDATE SET spoke = excluded.spoke,
                      done = MAX(COALESCE(done, 0), excluded.done)",
             )?
             .execute(params![peer.to_string(), protocol])?;

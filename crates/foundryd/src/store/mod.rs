@@ -80,8 +80,8 @@ const MIGRATIONS: &[&str] = &[
          ON records (json_extract(record, '$.body.terminal'), version) WHERE kind = 'session';
      CREATE INDEX records_session_by_workspace
          ON records (json_extract(record, '$.body.workspace'), version) WHERE kind = 'session';",
-    // 4: per peer, the highest protocol a link to it has spoken and the highest on which a
-    // catch-up of its factory records from zero ran to its end (`factory::CatchUp`).
+    // 4: per peer, the protocol the last link to it spoke and the highest on which a catch-up
+    // of its factory records from zero ran to its end (`factory::CatchUp`).
     "CREATE TABLE factory_catch_up (
          peer TEXT NOT NULL PRIMARY KEY,
          spoke INTEGER NOT NULL,

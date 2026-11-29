@@ -83,13 +83,24 @@ pub(super) fn is_message(text: &str) -> bool {
 /// The highest factory version this machine holds per owner, for its hello in protocol
 /// `speak`. None for a protocol that carries no factory record. A store that cannot be read
 /// gives none, with a warning: the peer then sends every factory record it owns again, and
-/// each copy already held changes nothing, but P1's records still sync.
-pub(super) async fn versions(inner: &Inner, speak: u16) -> BTreeMap<MachineId, u64> {
+/// each copy already held changes nothing, but P1's records still sync. With `ask_all_of`,
+/// a hello that asks that peer for its factory records from zero ([`from_zero`]), it names none
+/// of that peer's.
+pub(super) async fn versions(
+    inner: &Inner,
+    speak: u16,
+    ask_all_of: Option<MachineId>,
+) -> BTreeMap<MachineId, u64> {
     if !carried(speak) {
         return BTreeMap::new();
     }
     match on_store(&inner.store, |store| store.factory_versions()).await {
-        Ok(versions) => versions,
+        Ok(mut versions) => {
+            if let Some(peer) = ask_all_of {
+                versions.remove(&peer);
+            }
+            versions
+        }
         Err(error) => {
             tracing::warn!("sync: cannot read the factory versions held: {error}");
             BTreeMap::new()
@@ -99,22 +110,30 @@ pub(super) async fn versions(inner: &Inner, speak: u16) -> BTreeMap<MachineId, u
 
 /// The protocol from which a link asks a peer, once, for its factory records from zero: the
 /// latest that brought a kind of factory record a link in an older protocol holds back.
+///
+/// A catch-up ends at the version the peer's hello names for itself, the highest it holds of
+/// any kind. A protocol that brings a later such kind must also say when a catch-up on a link
+/// that holds the peer's newest record back has ended, or that catch-up never ends.
 pub(super) const CATCH_UP_SINCE: u16 = HOSTS_SINCE;
 
 /// Whether this machine's hello to `peer` asks it for its factory records from zero, on a link
 /// in protocol `speak`, or with `None` on a link this machine dialed, whose hello goes before
 /// the peer's protocol is known.
 ///
-/// On a link in [`CATCH_UP_SINCE`] or later it does until a catch-up from zero has run to its
-/// end on one. A dialing end does only once a link to `peer` has spoken [`CATCH_UP_SINCE`] or
-/// later, so a peer on an older build is not sent for everything on each link; the link `peer`
-/// dials, which this end answers knowing its protocol, catches up the first time. When the store
-/// cannot say, the hello asks from the cursor, with a warning, and the next link asks again.
+/// It does until a catch-up from zero has run to its end on a link in [`CATCH_UP_SINCE`] or
+/// later. Until then, a link known to speak [`CATCH_UP_SINCE`] or later always asks. A dialing
+/// end asks when no link to `peer` has been noted ([`spoke`]), so the first link catches up
+/// whichever end dialed it, or when the last one spoke [`CATCH_UP_SINCE`] or later: a peer on an
+/// older build is sent for everything at most once, on the first link, and not on each. When
+/// the store cannot say, the hello asks from the cursor, with a warning, and the next link asks
+/// again.
 pub(super) async fn from_zero(inner: &Inner, peer: MachineId, speak: Option<u16>) -> bool {
     match on_store(&inner.store, move |store| store.factory_catch_up(peer)).await {
         Ok(held) => {
-            speak.unwrap_or(held.spoke) >= CATCH_UP_SINCE
-                && held.done.is_none_or(|done| done < CATCH_UP_SINCE)
+            held.done.is_none_or(|done| done < CATCH_UP_SINCE)
+                && speak
+                    .or(held.spoke)
+                    .is_none_or(|speak| speak >= CATCH_UP_SINCE)
         }
         Err(error) => {
             tracing::warn!(
@@ -126,19 +145,19 @@ pub(super) async fn from_zero(inner: &Inner, peer: MachineId, speak: Option<u16>
     }
 }
 
-/// Notes that a link to `peer` speaks `speak`, so the next link this machine dials to it knows
-/// whether to ask from zero ([`from_zero`]). Only a protocol of [`CATCH_UP_SINCE`] or later is
-/// noted, since only those change it. A note that cannot be written is a warning: the next
-/// dialed link then asks from the cursor, and the link `peer` dials still catches up.
+/// Notes that the link to `peer` speaks `speak`, so the next link this machine dials to it knows
+/// whether to ask from zero ([`from_zero`]). The store is written only when that changes what
+/// it holds. A note that cannot be written is a warning: the next dialed link then goes by the
+/// last link noted.
 pub(super) async fn spoke(inner: &Inner, peer: MachineId, speak: u16) {
-    if speak < CATCH_UP_SINCE {
-        return;
-    }
-    if let Err(error) = on_store(&inner.store, move |store| {
+    let noted = on_store(&inner.store, move |store| {
+        if store.factory_catch_up(peer)?.spoke == Some(speak) {
+            return Ok(());
+        }
         store.note_factory_link(peer, speak)
     })
-    .await
-    {
+    .await;
+    if let Err(error) = noted {
         tracing::warn!("sync: cannot note that the link to {peer} speaks {speak}: {error}");
     }
 }
