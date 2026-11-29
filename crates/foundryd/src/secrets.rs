@@ -724,9 +724,9 @@ const PEM_LINE: usize = 64;
 
 /// The words of a PEM armour's label (`-----BEGIN RSA PRIVATE KEY-----` and its kin), which are
 /// no part of a key's body. None is as long as a multiple of four characters, so no line of a
-/// key wrapped at such a width can be one. A key wrapped at another width may end on a short
-/// line equal to one; that line is then left out of the body forms, which miss at most its
-/// three characters.
+/// key wrapped at such a width can be one. A key wrapped at a width that is no multiple of four
+/// may hold a line equal to one; such a line, nine characters at most, is then left out of the
+/// body forms.
 const ARMOUR_WORDS: [&str; 10] = [
     "BEGIN",
     "END",
