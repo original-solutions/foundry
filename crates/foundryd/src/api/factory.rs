@@ -1138,12 +1138,13 @@ async fn project_factory(
             if !on_github(&held_project.repo) {
                 return Err(refused_url());
             }
-            // Read here and not through `secrets::github_default`, which takes a store that
-            // cannot be read for one with no default.
+            // Read through `secrets::try_github_default` and not `secrets::github_default`: it
+            // tells a store that cannot be read (503) apart from one with no default (422),
+            // which `github_default` takes for the same thing.
             let secrets = view.secrets.clone();
-            match blocking(move || secrets.get(secrets::GITHUB_DEFAULT)).await? {
-                Ok(Some(login)) if secrets::is_login(&login) => login,
-                Ok(_) => {
+            match blocking(move || secrets::try_github_default(&*secrets)).await? {
+                Ok(Some(login)) => login,
+                Ok(None) => {
                     // #376 names the settings page here; its control to store a token is #377.
                     return Err(unprocessable(
                         "no login was named and the coordinator names no default login: name \
@@ -2486,6 +2487,29 @@ mod view_tests {
         );
         assert_eq!(factory_of(coordinator), None);
         assert_eq!(factory_of(other), None);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn turning_on_with_no_login_where_the_coordinators_default_is_no_login_is_refused() {
+        let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
+        let alone = &fleet[0];
+        // What is stored is no login: the same answer as no default at all.
+        alone.secrets.set(GITHUB_DEFAULT, "not a/login").unwrap();
+        let (status, answer) = alone
+            .post(
+                &project_path(),
+                Some(json!({ "on": true, "paused": false })),
+            )
+            .await;
+        assert_eq!(status, 422, "{answer}");
+        assert!(
+            answer["error"]
+                .as_str()
+                .unwrap()
+                .contains("the coordinator names no default login"),
+            "{answer}"
+        );
+        assert_eq!(factory_of(alone), None);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
