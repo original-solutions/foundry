@@ -1,0 +1,85 @@
+import { fireEvent, screen, within } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+import type { AnyRecord } from "./api";
+import { fleet } from "./fleet";
+import { PhoneNav } from "./PhoneNav";
+import { factoryStatuses, ME, OTHER, sample, session, settings, terminal, workspace } from "./test-fixtures";
+import { renderApp } from "./test-utils";
+
+const two = settings({
+  machines: [
+    { id: ME, name: "studio", address: "" },
+    { id: OTHER, name: "laptop", address: "" },
+  ],
+});
+const calm = [sample(ME, 1), sample(OTHER, 1)];
+const asking: AnyRecord[] = [...calm, workspace(ME, "w1", "fix login"), terminal(ME, "t1", "w1"), session(ME, "s1", "w1", "t1", "waiting_for_you")];
+
+async function show(records: AnyRecord[], over: { online?: string[]; factory?: ReturnType<typeof factoryStatuses>; path?: string } = {}) {
+  const onMenu = vi.fn();
+  await renderApp(<PhoneNav machines={fleet(records, two, {}, over.online)} factory={over.factory} onMenu={onMenu} />, over.path);
+  return { onMenu, bar: () => within(screen.getByRole("navigation", { name: "Home" })) };
+}
+
+describe("PhoneNav", () => {
+  it("is a bar below md with the three places as links and Workspaces as a button", async () => {
+    const { bar } = await show(calm);
+    expect(screen.getByRole("navigation", { name: "Home" }).className.split(" ")).toContain("md:hidden");
+    expect(bar().getAllByRole("link").map((l) => [l.textContent, l.getAttribute("href")])).toEqual([
+      ["Board", "/"],
+      ["Factory", "/factory"],
+      ["Machines", "/machines"],
+    ]);
+    expect(bar().getByRole("button", { name: "Workspaces" }).getAttribute("aria-controls")).toBe("sidebar");
+  });
+
+  it("opens the workspaces from Workspaces", async () => {
+    const { bar, onMenu } = await show(calm);
+    fireEvent.click(bar().getByRole("button", { name: "Workspaces" }));
+    expect(onMenu).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ["/", "Board"],
+    ["/shipping", "Board"],
+    ["/timeline", "Board"],
+    ["/factory", "Factory"],
+    ["/machines", "Machines"],
+  ])("on %s marks %s as the current tab", async (path, current) => {
+    const { bar } = await show(calm, { path });
+    for (const name of ["Board", "Factory", "Machines"]) expect(bar().getByRole("link", { name }).getAttribute("aria-current")).toBe(name === current ? "page" : null);
+    expect(bar().getByRole("button", { name: "Workspaces" }).getAttribute("aria-current")).toBeNull();
+  });
+
+  it("counts what needs you on Board, in amber, with words", async () => {
+    const { bar } = await show(asking);
+    const link = bar().getByRole("link", { name: "Board, 1 needs you" });
+    expect(link.querySelector(".bg-amber-400")?.textContent).toBe("1");
+  });
+
+  it("shows no count while nothing needs you", async () => {
+    const { bar } = await show(calm);
+    expect(bar().getByRole("link", { name: "Board" }).querySelector(".bg-amber-400")).toBeNull();
+  });
+
+  it("counts the held-up runs on Factory, with words", async () => {
+    const { bar } = await show(calm, { factory: factoryStatuses() });
+    const link = bar().getByRole("link", { name: "Factory, 1 held up" });
+    expect(link.textContent).toContain("1");
+  });
+
+  it("shows no Factory count while no run is held up", async () => {
+    const { bar } = await show(calm, { factory: { p1: { ...factoryStatuses().p1, held_up: [] } } });
+    expect(bar().getByRole("link", { name: "Factory" })).toBeDefined();
+  });
+
+  it("marks Machines with a red dot, with words, while a machine is offline", async () => {
+    const { bar } = await show(calm, { online: [ME] });
+    expect(bar().getByRole("link", { name: "Machines, 1 offline" }).querySelector(".bg-red-400")).not.toBeNull();
+  });
+
+  it("shows no dot while every machine is online", async () => {
+    const { bar } = await show(calm, { online: [ME, OTHER] });
+    expect(bar().getByRole("link", { name: "Machines" }).querySelector(".bg-red-400")).toBeNull();
+  });
+});
