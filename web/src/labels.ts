@@ -28,7 +28,7 @@ export const words = {
   noChanges: "No changes yet",
   unreadable: "Its changes can't be read from here",
   changes: "What this workspace changed since it left its base branch",
-  archive: "Archive: see what stays and what stops, then stop its terminals and remove its worktree. The branch stays.",
+  archive: "Archive: stop its terminals and remove its worktree, asking first when anything still runs. The branch stays.",
 };
 
 /** What could not be done and why, as one sentence: "Could not start a shell: workspace not found." */

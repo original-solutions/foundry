@@ -341,6 +341,7 @@ function Layout() {
         <SplitEnded.Provider value={setTaskWarning}>
           <TerminalActions
             machines={machines}
+            stale={stale}
             current={terminalId}
             onOpen={(id) => {
               setDrawer(false);
