@@ -238,21 +238,37 @@ impl Sessions {
 }
 
 impl Inner {
-    /// The secrets this daemon holds in memory: every live session's hook token and what it
-    /// was given, its gateway key and, on a factory session, `GH_TOKEN`.
-    /// [`crate::secrets::hide_known`] does not know the tokens, and not a given value the store
-    /// has since let go of.
-    pub(super) fn memory_secrets(&self) -> Vec<String> {
+    /// Every live session's hook token and what it was given: its gateway key and, on a
+    /// factory session, `GH_TOKEN`.
+    fn live_secrets(&self) -> Vec<String> {
         lock(&self.live)
             .values()
             .flat_map(|live| std::iter::once(live.token.clone()).chain(live.given.clone()))
             .collect()
     }
 
+    /// Every secret to hide in text this daemon keeps without reading the store through
+    /// [`crate::secrets::hide_known`]: [`Inner::live_secrets`] and what the store's
+    /// [`Secrets::hidden`] names, which is every value it holds, every value a live session was
+    /// given and every value this process replaced. When the store cannot be read this logs
+    /// that, never a value, and gives the rest.
+    pub(super) fn memory_secrets(&self) -> Vec<String> {
+        let mut secrets = self.live_secrets();
+        if let Some(store) = self.secrets.get() {
+            match store.hidden() {
+                Ok(hidden) => secrets.extend(hidden),
+                Err(error) => {
+                    tracing::warn!(%error, "sessions: the secret store could not be read to hide its values");
+                }
+            }
+        }
+        secrets
+    }
+
     /// What hides secrets in what is written to disk, as of now.
     pub(super) fn hider(&self) -> Hider {
         Hider {
-            memory: self.memory_secrets(),
+            memory: self.live_secrets(),
             secrets: self.secrets.get().cloned(),
         }
     }
