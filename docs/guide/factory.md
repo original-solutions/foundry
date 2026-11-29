@@ -44,7 +44,7 @@ The factory calls GitHub with one credential for each project, and picks it agai
 
 Store an App's key as [Set up the factory](../install.md#a-github-app-key) describes. When the App's GitHub limit is spent, the factory does not fall back to a login: its passes wait on the App's pause, as [When GitHub's limit is spent](#when-githubs-limit-is-spent) describes.
 
-Pull requests and comments the factory makes with the App show on GitHub as `original-solutions-foundry[bot]`, not as a person. A label the App's bot applies counts as the factory's own. Sessions do not use the App: a run's session still pushes and comments with the token of the acting login.
+The factory's comments, label moves and ready-for-review marks made with the App show on GitHub as the App's bot, `<slug>[bot]`, such as `original-solutions-foundry[bot]`, not as a person. A label the App's bot applies counts as the factory's own. Sessions do not use the App: a run's session opens the run's pull request, pushes and comments with the token of the acting login, so that pull request shows as the login.
 
 To see which credential a project uses, read the **GitHub credential** line in the Factory view or the project's line in `foundryd status`.
 
@@ -71,7 +71,7 @@ Each project has a section under the settings, with its name, a **Factory settin
 - `Idle: …`: the factory is not working, and says why, for example that GitHub failed several passes in a row.
 - `Idle here: studio holds the lease at generation 3`: the machine you are on is not the one running it.
 - `Idle: this coordinator holds no token for site-bot`: the machine that should run it has no token for the project's login. Add the token as [Set up the factory](../install.md#github-tokens-and-the-default-login) describes, or on the machine's page in Settings, as [What a machine keeps](settings.md#what-a-machine-keeps) describes.
-- `GitHub credential: app original-solutions-foundry` or `GitHub credential: login docs-bot`: the credential the project's newest pass called GitHub with, as [Which GitHub credential a project uses](#which-github-credential-a-project-uses) describes. It reads `none` before the first pass, and when the coordinator holds no usable credential. `foundryd status` prints the same on a line for each project whose factory is on, such as `docs-site  factory: app original-solutions-foundry`.
+- `GitHub credential: app original-solutions-foundry` or `GitHub credential: login docs-bot`: the credential the project's newest pass called GitHub with, as [Which GitHub credential a project uses](#which-github-credential-a-project-uses) describes. It reads `none` before the first pass, when the coordinator holds no usable credential, and when the machine holding the lease runs an older Foundry that does not report it. `foundryd status` prints the same on a line for each project whose factory is on, such as `docs-site  factory: app original-solutions-foundry`.
 - `No status yet`: the factory has not reported yet.
 - `This repo sets factory.owner, which Foundry ignores: the lease decides which machine acts.`: the repo's `.dw/config.yml` names an owner machine. Foundry does not use it.
 

@@ -147,13 +147,13 @@ A token is kept only on the machine that holds it. One stored from the Settings 
 
 ### A GitHub App key
 
-Where the org has a GitHub App installed on its repos, the factory calls GitHub as the App instead of a login. [Which GitHub credential a project uses](guide/factory.md#which-github-credential-a-project-uses) says how it chooses. Store the App's ID and its private key for the repo owner, on the coordinator:
+Where the org has a GitHub App installed on its repos, the factory calls GitHub as the App instead of a login. [Which GitHub credential a project uses](guide/factory.md#which-github-credential-a-project-uses) says how it chooses. Store the App's ID and its private key for the repo owner on the coordinator and on every machine that can be coordinator, as for the default login:
 
 ```sh
 { echo <app id>; cat <key>.pem; } | foundryd secret set github-app:<owner>
 ```
 
-The App ID is the first line and the PEM key follows it. No restart is needed. To check that it took, run `foundryd status`: the project's line reads `<project>  factory: app <slug>` after its next pass. A line that still reads `login <login>` means the App is not installed on that repo, or its key could not be used.
+The App ID is the first line and the PEM key follows it. No restart is needed. To check that it took, run `foundryd status`: the project's line reads `<project>  factory: app <slug>` after its next pass. A line that still reads `login <login>` means the App is not installed on that repo, its key could not be used, or the machine holding the lease holds no App for the owner.
 
 ### The `factory-build` skill
 
