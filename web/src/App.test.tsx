@@ -2864,7 +2864,9 @@ describe("App", () => {
       await open(path, live);
       const bar = screen.getByRole("navigation", { name: "Home" });
       expect(bar.className.split(" ")).toContain("md:hidden");
-      expect(document.querySelector("main")!.lastElementChild).toBe(bar);
+      // In its own frozen wrapper, so it greys with the fleet it counts.
+      expect(document.querySelector("main")!.lastElementChild).toBe(bar.parentElement);
+      expect(bar.closest("[data-fleet]")).toBe(bar.parentElement);
     });
 
     it("mounts no phone bar over an open terminal", async () => {
