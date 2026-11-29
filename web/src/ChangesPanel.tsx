@@ -207,7 +207,7 @@ function Sheet({ workspace, file, onClose, notes, onNotes }: SheetProps) {
                 </span>
                 {data && data.files.length > 0 && <Summary changes={data} />}
                 {data && data.files.length > 0 && <Progress {...progress(data.files, viewed)} />}
-                <span className="text-neutral-600">Updates live</span>
+                {!error && <span className="text-neutral-600">Updates live</span>}
                 {files.length > 0 && (
                   <span className="hidden text-neutral-600 md:inline">
                     <Key>j</Key> <Key>k</Key> files · <Key>v</Key> viewed · click a line number to comment for Claude

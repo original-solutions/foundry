@@ -325,6 +325,7 @@ function Layout() {
     onCreate: () => openCreate(),
     onKeys: () => setKeysOpen(true),
     sidebar: narrow ? undefined : { rail, flip: flipRail },
+    changes: terminalId && located ? { workspace: located.workspace.name, open: () => openChanges(located.workspace.id) } : undefined,
   });
 
   // Never had the daemon's state: say so, rather than show an empty fleet.
