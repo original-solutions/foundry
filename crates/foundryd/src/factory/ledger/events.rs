@@ -675,6 +675,37 @@ mod tests {
     }
 
     #[test]
+    fn a_check_read_on_an_attempt_gated_in_ci_keeps_its_result_and_link_and_any_other_read_has_neither()
+     {
+        let ci = Event::ChecksRead {
+            sha: "abc".into(),
+            checks: vec![CheckRead {
+                name: "gate".into(),
+                state: "passed".into(),
+                conclusion: Some("success".into()),
+                url: Some("https://github.com/o/r/actions/runs/1".into()),
+            }],
+        };
+        assert_eq!(
+            serde_json::to_string(&ci).unwrap(),
+            r#"{"event":"checks_read","data":{"sha":"abc","checks":[{"name":"gate","state":"passed","conclusion":"success","url":"https://github.com/o/r/actions/runs/1"}]}}"#
+        );
+        let (name, data) = ci.parts();
+        assert_eq!(Event::from_parts(name, &data), Some(ci));
+        let plain = Event::from_parts(
+            names::CHECKS_READ,
+            &json!({"sha": "abc", "checks": [{"name": "gate", "state": "passed"}]}),
+        );
+        let Some(Event::ChecksRead { checks, .. }) = plain else {
+            panic!("a checks_read");
+        };
+        assert_eq!(
+            (checks[0].conclusion.clone(), checks[0].url.clone()),
+            (None, None)
+        );
+    }
+
+    #[test]
     fn every_event_reads_back_from_its_name_and_data_as_itself() {
         for (event, _) in samples() {
             let (name, data) = event.parts();

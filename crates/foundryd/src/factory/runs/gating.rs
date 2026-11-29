@@ -2834,12 +2834,29 @@ mod tests {
         cross_repository: bool,
     }
 
+    /// One check run GitHub shows on a commit: its name, status and conclusion, the app that
+    /// made it and the link to it.
+    #[derive(Clone)]
+    struct HubRun {
+        name: String,
+        status: String,
+        conclusion: Option<String>,
+        app: u64,
+        url: Option<String>,
+    }
+
     #[derive(Default)]
     struct HubState {
         pulls: BTreeMap<u64, HubPull>,
-        checks: BTreeMap<String, Vec<(String, String, Option<String>)>>,
+        checks: BTreeMap<String, Vec<HubRun>>,
         tips: BTreeMap<String, String>,
         files: BTreeMap<String, String>,
+        /// The files pull request #12 changes, as (path, path before a rename).
+        changed: Vec<(String, Option<String>)>,
+        /// The head pull request #12 moves to once its changed files have been read.
+        head_after_files: Option<String>,
+        /// The base pull request #12 is retargeted to once its changed files have been read.
+        base_after_files: Option<String>,
         failures: Vec<(String, usize)>,
         reads: Vec<String>,
     }
@@ -2908,11 +2925,46 @@ mod tests {
             self.lock().checks.insert(
                 sha.into(),
                 runs.iter()
-                    .map(|(name, status, conclusion)| {
-                        ((*name).into(), (*status).into(), conclusion.map(Into::into))
+                    .map(|(name, status, conclusion)| HubRun {
+                        name: (*name).into(),
+                        status: (*status).into(),
+                        conclusion: conclusion.map(Into::into),
+                        app: crate::factory::github::read::ACTIONS_APP_ID,
+                        url: None,
                     })
                     .collect(),
             );
+        }
+
+        /// The check runs on `sha`, each made by the app named, with a link to its run.
+        fn set_runs(&self, sha: &str, runs: &[(&str, &str, Option<&str>, u64)]) {
+            self.lock().checks.insert(
+                sha.into(),
+                runs.iter()
+                    .map(|(name, status, conclusion, app)| HubRun {
+                        name: (*name).into(),
+                        status: (*status).into(),
+                        conclusion: conclusion.map(Into::into),
+                        app: *app,
+                        url: Some(run_url(name, *app)),
+                    })
+                    .collect(),
+            );
+        }
+
+        fn set_changed(&self, files: &[(&str, Option<&str>)]) {
+            self.lock().changed = files
+                .iter()
+                .map(|(path, before)| ((*path).into(), before.map(Into::into)))
+                .collect();
+        }
+
+        fn set_head_after_files(&self, head: &str) {
+            self.lock().head_after_files = Some(head.into());
+        }
+
+        fn set_base_after_files(&self, base: &str) {
+            self.lock().base_after_files = Some(base.into());
         }
 
         fn set_file(&self, sha: &str, text: &str) {
@@ -3016,19 +3068,47 @@ mod tests {
                         .nth(1)
                         .and_then(|rest| rest.split('/').next())
                         .unwrap_or_default();
+                    // GitHub answers an `app_id` filter with that app's runs alone.
+                    let app: Option<u64> = path
+                        .split("app_id=")
+                        .nth(1)
+                        .and_then(|rest| rest.split('&').next())
+                        .and_then(|id| id.parse().ok());
                     let runs: Vec<Value> = state
                         .checks
                         .get(sha)
                         .map(|runs| {
                             runs.iter()
-                                .map(|(name, status, conclusion)| {
-                                    json!({"name": name, "status": status,
-                                        "conclusion": conclusion, "html_url": null})
+                                .filter(|run| app.is_none_or(|app| run.app == app))
+                                .map(|run| {
+                                    json!({"name": run.name, "status": run.status,
+                                        "conclusion": run.conclusion, "html_url": run.url,
+                                        "app_id": run.app})
                                 })
                                 .collect()
                         })
                         .unwrap_or_default();
                     Ok(Value::Array(runs).to_string())
+                }
+                (Some("api"), Some(path)) if path.contains("/pulls/12/files") => {
+                    let files: Vec<Value> = state
+                        .changed
+                        .iter()
+                        .map(
+                            |(path, before)| json!({"filename": path, "previous_filename": before}),
+                        )
+                        .collect();
+                    let (head, base) =
+                        (state.head_after_files.take(), state.base_after_files.take());
+                    if let Some(pull) = state.pulls.get_mut(&12) {
+                        if let Some(head) = head {
+                            pull.head = head;
+                        }
+                        if let Some(base) = base {
+                            pull.base = base;
+                        }
+                    }
+                    Ok(Value::Array(files).to_string())
                 }
                 (Some("api"), Some(path)) if path.contains("/git/ref/heads/") => {
                     let branch = path.split("/git/ref/heads/").nth(1).unwrap_or_default();
@@ -3061,6 +3141,11 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The link GitHub gives the run of check `name` that `app` made.
+    fn run_url(name: &str, app: u64) -> String {
+        format!("https://github.com/{REPO}/actions/runs/{app}/job/{name}")
     }
 
     // ----- the fleet and the run -----
@@ -9029,6 +9114,737 @@ mod tests {
             assert_eq!(readies, 2, "each attempt's pass marks it ready");
             assert!(!hub.lock().pulls[&12].draft);
             assert_eq!(rig.sim.labels(), ["factory:pr-open"]);
+        }
+    }
+
+    // ----- the CI gate (#423): a project with `gate_in_ci` -----
+
+    mod ci_gate {
+        use super::*;
+        use crate::factory::github::read::{ACTIONS_APP_ID, MAX_LISTED_FILES};
+
+        const OTHER_APP: u64 = 99;
+        const ACTIONS: u64 = ACTIONS_APP_ID;
+
+        /// The project gates in CI on the checks `lint` and `test`.
+        fn in_ci(rig: &mut Rig) {
+            rig.config.gate_in_ci = true;
+            rig.config.required_checks = vec!["lint".into(), "test".into()];
+        }
+
+        /// `built`, gated in CI, the pull request changing `src/lib.rs` alone.
+        fn ci_built() -> (Rig, RunId, Arc<Hub>) {
+            let (mut rig, run, hub) = built();
+            in_ci(&mut rig);
+            hub.set_changed(&[("src/lib.rs", None)]);
+            (rig, run, hub)
+        }
+
+        /// Both checks passed on `sha`, by the Actions app.
+        fn green(hub: &Hub, sha: &str) {
+            hub.set_runs(
+                sha,
+                &[
+                    ("lint", "completed", Some("success"), ACTIONS),
+                    ("test", "completed", Some("success"), ACTIONS),
+                ],
+            );
+        }
+
+        /// `lint` passed and `test` still runs on `sha`.
+        fn busy(hub: &Hub, sha: &str) {
+            hub.set_runs(
+                sha,
+                &[
+                    ("lint", "completed", Some("success"), ACTIONS),
+                    ("test", "in_progress", None, ACTIONS),
+                ],
+            );
+        }
+
+        /// `lint` passed and `test` ended `conclusion` on `sha`.
+        fn test_ended(hub: &Hub, sha: &str, conclusion: &str) {
+            hub.set_runs(
+                sha,
+                &[
+                    ("lint", "completed", Some("success"), ACTIONS),
+                    ("test", "completed", Some(conclusion), ACTIONS),
+                ],
+            );
+        }
+
+        fn passed(name: &str) -> CheckStatus {
+            CheckStatus {
+                name: name.into(),
+                state: CheckState::Passed,
+                conclusion: "success".into(),
+                url: Some(run_url(name, ACTIONS)),
+            }
+        }
+
+        fn ci_comment(sha: &str, attempt: u32) -> String {
+            gate::ci_results_comment(&[passed("lint"), passed("test")], attempt, sha)
+        }
+
+        fn conflict_message() -> messages::Message {
+            messages::gate_failed(
+                &GateFailure::Conflict {
+                    base: "main".into(),
+                    paths: vec![],
+                },
+                BODY_PATH,
+            )
+        }
+
+        fn waits(rig: &Rig, run: &RunId) -> Vec<String> {
+            rig.steps(run)
+                .into_iter()
+                .filter(|step| step.starts_with(CI_WAITING))
+                .collect()
+        }
+
+        fn wait_of(attempt: u32, sha: &str) -> String {
+            format!("{CI_WAITING}{attempt} {sha} 1 0 main")
+        }
+
+        /// One pass with no gate slot free, which a CI-gated attempt never needs.
+        fn go_without_a_slot(rig: &Rig, run: &RunId) -> GateStep {
+            let mut none = Slots {
+                runs_free: 1,
+                gates_free: 0,
+            };
+            advance(&rig.ctx(), run, &shared(), &mut none).unwrap()
+        }
+
+        fn go_after(rig: &Rig, run: &RunId, minutes: u64) -> Result<GateStep, RunError> {
+            rig.clock.advance(Duration::from_secs(minutes * 60));
+            try_go(rig, run)
+        }
+
+        fn file_reads(hub: &Hub) -> usize {
+            hub.reads()
+                .iter()
+                .filter(|read| read.contains("/files"))
+                .count()
+        }
+
+        /// The pass places a local gate for attempt 1 on `HEAD`, and no CI wait is recorded.
+        #[track_caller]
+        fn gated_locally(rig: &mut Rig, run: &RunId) {
+            rig.worker.on_create(Ok(gate_ws(1)));
+            assert_eq!(go(rig, run), GateStep::Running);
+            assert_eq!(creates(rig), 1);
+            assert!(has_step(rig, run, &format!("{GATE_REQUESTED}1 1 {HEAD}")));
+            assert_eq!(waits(rig, run), Vec::<String>::new());
+        }
+
+        fn comments_holding(rig: &Rig, needle: &str) -> Vec<String> {
+            rig.sim
+                .comments()
+                .into_iter()
+                .filter(|comment| comment.contains(needle))
+                .collect()
+        }
+
+        // Choosing the gate.
+
+        #[test]
+        fn a_default_branch_pr_that_leaves_github_alone_waits_for_its_checks_with_no_workspace_or_slot()
+         {
+            let (rig, run, hub) = ci_built();
+            busy(&hub, HEAD);
+            assert_eq!(go_without_a_slot(&rig, &run), GateStep::ChecksPending);
+            assert_eq!(waits(&rig, &run), [wait_of(1, HEAD)]);
+            assert_eq!(creates(&rig), 0);
+            assert!(!gate_running(&rig.events(&run)));
+            assert!(!has_step(&rig, &run, "gate-passed "));
+            assert_eq!(rig.sim.labels(), ["factory:building"]);
+            assert!(hub.lock().pulls[&12].draft);
+            green(&hub, HEAD);
+            assert_eq!(go_without_a_slot(&rig, &run), GateStep::Passed { pr: 12 });
+            assert_eq!(creates(&rig), 0);
+            assert!(
+                !host_calls(&rig)
+                    .iter()
+                    .any(|call| matches!(call, HostCall::Rest { .. }))
+            );
+            assert_eq!(calls(&rig), vec![end_of_build(), archive_of(workspace())]);
+            assert_eq!(rig.sim.labels(), ["factory:pr-open"]);
+            assert!(!hub.lock().pulls[&12].draft);
+            assert!(has_step(&rig, &run, &format!("{GATE_PASSED} {HEAD} 2")));
+        }
+
+        #[test]
+        fn checks_that_have_all_passed_make_the_pr_ready_in_one_pass_and_the_slot_is_given_back() {
+            let (rig, run, hub) = ci_built();
+            green(&hub, HEAD);
+            let mut slots = open_slots();
+            assert_eq!(
+                advance(&rig.ctx(), &run, &shared(), &mut slots).unwrap(),
+                GateStep::Passed { pr: 12 }
+            );
+            assert_eq!(slots.gates_free, 1, "no gate slot was taken");
+            assert_eq!(creates(&rig), 0);
+            assert_eq!(rig.sim.labels(), ["factory:pr-open"]);
+            let writes = rig.sim.writes();
+            assert!(
+                written_at(&writes, "pr ready 12") < written_at(&writes, "pr comment 12"),
+                "{writes:?}"
+            );
+            assert!(
+                written_at(&writes, "pr comment 12") < written_at(&writes, "factory:pr-open"),
+                "{writes:?}"
+            );
+        }
+
+        #[test]
+        fn a_pr_that_changes_anything_under_github_is_gated_locally() {
+            let cases: [&[(&str, Option<&str>)]; 3] = [
+                &[(".github/workflows/check.yml", None)],
+                &[(".github", None)],
+                &[("src/lib.rs", None), (".github/CODEOWNERS", None)],
+            ];
+            for changed in cases {
+                let (mut rig, run, hub) = ci_built();
+                hub.set_changed(changed);
+                green(&hub, HEAD);
+                gated_locally(&mut rig, &run);
+            }
+        }
+
+        #[test]
+        fn a_rename_out_of_github_is_gated_locally_by_its_old_path() {
+            let (mut rig, run, hub) = ci_built();
+            hub.set_changed(&[("ci/check.yml", Some(".github/workflows/check.yml"))]);
+            green(&hub, HEAD);
+            gated_locally(&mut rig, &run);
+        }
+
+        #[test]
+        fn a_path_that_only_looks_like_github_is_not_guarded() {
+            let (rig, run, hub) = ci_built();
+            hub.set_changed(&[
+                (".githubx/notes.md", None),
+                ("docs/.github/workflows/x.yml", None),
+                ("src/new.rs", Some(".github-old/x")),
+            ]);
+            green(&hub, HEAD);
+            assert_eq!(go(&rig, &run), GateStep::Passed { pr: 12 });
+            assert_eq!(creates(&rig), 0);
+        }
+
+        #[test]
+        fn a_pr_whose_base_is_not_the_default_branch_is_gated_locally_without_reading_its_files() {
+            let (mut rig, run, hub) = built_launch(Rig::new(), Some(BRANCH), None, Some("release"));
+            in_ci(&mut rig);
+            hub.edit(12, |pull| pull.base = "release".into());
+            hub.set_tip("release", BASE_TIP);
+            green(&hub, HEAD);
+            gated_locally(&mut rig, &run);
+            assert_eq!(file_reads(&hub), 0);
+        }
+
+        #[test]
+        fn a_file_list_github_may_have_cut_short_is_gated_locally() {
+            let (mut rig, run, hub) = ci_built();
+            let names: Vec<String> = (0..MAX_LISTED_FILES)
+                .map(|n| format!("src/f{n}.rs"))
+                .collect();
+            let files: Vec<(&str, Option<&str>)> =
+                names.iter().map(|name| (name.as_str(), None)).collect();
+            hub.set_changed(&files);
+            green(&hub, HEAD);
+            gated_locally(&mut rig, &run);
+        }
+
+        #[test]
+        fn a_head_that_moves_between_the_two_head_reads_records_nothing_and_the_next_pass_decides_again()
+         {
+            let (rig, run, hub) = ci_built();
+            green(&hub, MOVED);
+            hub.set_head_after_files(MOVED);
+            let before = rig.events(&run).len();
+            assert_eq!(go(&rig, &run), GateStep::NotReady);
+            assert_eq!(rig.events(&run).len(), before);
+            no_writes(&rig);
+            assert_eq!(creates(&rig), 0);
+            assert_eq!(go(&rig, &run), GateStep::Passed { pr: 12 });
+            assert_eq!(waits(&rig, &run), [wait_of(1, MOVED)]);
+            assert_eq!(file_reads(&hub), 2);
+        }
+
+        #[test]
+        fn a_base_that_changes_between_the_two_reads_records_nothing() {
+            let (rig, run, hub) = ci_built();
+            green(&hub, HEAD);
+            hub.set_base_after_files("release");
+            let before = rig.events(&run).len();
+            assert_eq!(go(&rig, &run), GateStep::NotReady);
+            assert_eq!(rig.events(&run).len(), before);
+            no_writes(&rig);
+            assert_eq!(creates(&rig), 0);
+        }
+
+        #[test]
+        fn a_changed_files_read_that_fails_places_and_records_nothing_and_the_next_pass_asks_again()
+        {
+            let (rig, run, hub) = ci_built();
+            green(&hub, HEAD);
+            hub.fail("/files", 1);
+            let before = rig.events(&run).len();
+            assert!(matches!(try_go(&rig, &run), Err(RunError::Tracker(_))));
+            assert_eq!(rig.events(&run).len(), before);
+            assert_eq!(creates(&rig), 0);
+            assert_eq!(go(&rig, &run), GateStep::Passed { pr: 12 });
+            assert_eq!(file_reads(&hub), 2);
+        }
+
+        #[test]
+        fn a_read_of_the_default_branch_that_fails_records_nothing_and_reads_no_files() {
+            let (rig, run, hub) = ci_built();
+            green(&hub, HEAD);
+            // The first `api repos/<repo>` read of the pass is the default branch's.
+            hub.fail(&format!("api repos/{REPO}"), 1);
+            let before = rig.events(&run).len();
+            assert!(matches!(try_go(&rig, &run), Err(RunError::Tracker(_))));
+            assert_eq!(rig.events(&run).len(), before);
+            assert_eq!(file_reads(&hub), 0);
+            assert_eq!(go(&rig, &run), GateStep::Passed { pr: 12 });
+        }
+
+        // Waiting for CI.
+
+        #[test]
+        fn a_pr_closed_or_merged_while_it_waits_ends_the_run_with_no_pass_and_no_pr_open_label() {
+            for state in ["CLOSED", "MERGED"] {
+                let (rig, run, hub) = ci_built();
+                busy(&hub, HEAD);
+                assert_eq!(go(&rig, &run), GateStep::ChecksPending, "{state}");
+                hub.set_state(state);
+                green(&hub, HEAD);
+                assert_eq!(go(&rig, &run), GateStep::Ended, "{state}");
+                assert!(rig.finished(&run));
+                assert!(!has_step(&rig, &run, "gate-passed "), "{state}");
+                assert!(!rig.sim.labels().contains(&"factory:pr-open".to_string()));
+                assert!(!rig.sim.writes().iter().any(|w| w.contains("pr ready 12")));
+                let last = rig.events(&run).pop().unwrap();
+                assert_eq!(last.data["pr_end"], state.to_lowercase());
+            }
+        }
+
+        #[test]
+        fn a_pr_github_says_conflicts_after_the_first_pass_is_sent_back_on_the_next() {
+            let (rig, run, hub) = ci_built();
+            busy(&hub, HEAD);
+            assert_eq!(go(&rig, &run), GateStep::ChecksPending);
+            hub.set_mergeable("CONFLICTING");
+            assert_eq!(go(&rig, &run), GateStep::SentBack { attempt: 1 });
+            assert_eq!(sends(&rig), vec![sent(1, conflict_message())]);
+            assert_eq!(event_count(&rig, &run, "gate_sent_back"), 1);
+            assert_eq!(creates(&rig), 0);
+        }
+
+        #[test]
+        fn an_unknown_mergeable_state_with_every_check_passed_passes() {
+            let (rig, run, hub) = ci_built();
+            hub.set_mergeable("UNKNOWN");
+            busy(&hub, HEAD);
+            assert_eq!(go(&rig, &run), GateStep::ChecksPending);
+            green(&hub, HEAD);
+            assert_eq!(go(&rig, &run), GateStep::Passed { pr: 12 });
+        }
+
+        #[test]
+        fn a_check_that_failed_was_cancelled_timed_out_or_was_neutral_is_sent_back_and_spends_a_retry()
+         {
+            for conclusion in ["failure", "cancelled", "timed_out", "neutral"] {
+                let (mut rig, run, hub) = ci_built();
+                busy(&hub, HEAD);
+                assert_eq!(go(&rig, &run), GateStep::ChecksPending, "{conclusion}");
+                test_ended(&hub, HEAD, conclusion);
+                assert_eq!(
+                    go(&rig, &run),
+                    GateStep::SentBack { attempt: 1 },
+                    "{conclusion}"
+                );
+                let failed = FailedCheck {
+                    name: "test".into(),
+                    conclusion: conclusion.into(),
+                    url: Some(run_url("test", ACTIONS)),
+                };
+                assert_eq!(
+                    sends(&rig),
+                    vec![sent(1, messages::check_failed(HEAD, &[failed], BODY_PATH))],
+                    "{conclusion}"
+                );
+                assert_eq!(event_count(&rig, &run, "gate_sent_back"), 1);
+                assert_eq!(rig.sim.labels(), ["factory:building"]);
+                // The fix is gated again as attempt 2, in CI.
+                hub.set_head(MOVED);
+                green(&hub, MOVED);
+                reported_again(&mut rig, &run, &hub, 2);
+                assert_eq!(go(&rig, &run), GateStep::Passed { pr: 12 }, "{conclusion}");
+                assert_eq!(waits(&rig, &run).last(), Some(&wait_of(2, MOVED)));
+            }
+        }
+
+        #[test]
+        fn a_failed_check_with_no_retry_left_is_stuck() {
+            let (mut rig, run, hub) = ci_built();
+            rig.config.limits.gate_retries = 0;
+            test_ended(&hub, HEAD, "failure");
+            let step = go(&rig, &run);
+            assert_stuck(
+                &rig,
+                &run,
+                &step,
+                "checks-retries-used-up",
+                "the required checks failed after 1 attempt",
+            );
+            assert_eq!(sends(&rig), vec![]);
+        }
+
+        #[test]
+        fn only_a_github_actions_success_passes_a_check_and_another_apps_failure_fails_none() {
+            let (rig, run, hub) = ci_built();
+            // Another app's success stands for no Actions run: `test` is missing.
+            hub.set_runs(
+                HEAD,
+                &[
+                    ("lint", "completed", Some("success"), ACTIONS),
+                    ("test", "completed", Some("success"), OTHER_APP),
+                ],
+            );
+            assert_eq!(go(&rig, &run), GateStep::ChecksPending);
+            // Another app's failure beside an Actions success fails nothing.
+            hub.set_runs(
+                HEAD,
+                &[
+                    ("lint", "completed", Some("success"), ACTIONS),
+                    ("test", "completed", Some("success"), ACTIONS),
+                    ("test", "completed", Some("failure"), OTHER_APP),
+                ],
+            );
+            assert_eq!(go(&rig, &run), GateStep::Passed { pr: 12 });
+            assert_eq!(sends(&rig), vec![]);
+        }
+
+        #[test]
+        fn a_cancelled_run_on_an_old_head_after_a_push_spends_no_retry_and_the_new_head_is_chosen_again()
+         {
+            let (mut rig, run, hub) = ci_built();
+            rig.config.limits.gate_retries = 1;
+            busy(&hub, HEAD);
+            assert_eq!(go(&rig, &run), GateStep::ChecksPending);
+            // A push: check.yml cancels the old head's runs.
+            test_ended(&hub, HEAD, "cancelled");
+            hub.set_head(MOVED);
+            busy(&hub, MOVED);
+            assert_eq!(go(&rig, &run), GateStep::NotReady);
+            assert_eq!(sends(&rig), vec![]);
+            assert_eq!(event_count(&rig, &run, "gate_sent_back"), 0);
+            assert!(has_step(&rig, &run, &format!("{GATE_HEAD_MOVED}1 {MOVED}")));
+            assert_eq!(go(&rig, &run), GateStep::ChecksPending);
+            assert_eq!(waits(&rig, &run), [wait_of(1, HEAD), wait_of(2, MOVED)]);
+            assert_eq!(file_reads(&hub), 2, "its changed files are read again");
+            green(&hub, MOVED);
+            assert_eq!(go(&rig, &run), GateStep::Passed { pr: 12 });
+            assert_eq!(
+                comments_holding(&rig, "**Factory gate: passed**"),
+                [ci_comment(MOVED, 2)]
+            );
+        }
+
+        #[test]
+        fn a_new_head_that_changes_github_while_it_waits_is_gated_locally() {
+            let (rig, run, hub) = ci_built();
+            busy(&hub, HEAD);
+            assert_eq!(go(&rig, &run), GateStep::ChecksPending);
+            hub.set_head(MOVED);
+            hub.set_changed(&[(".github/workflows/check.yml", None)]);
+            assert_eq!(go(&rig, &run), GateStep::NotReady);
+            rig.worker.on_create(Ok(gate_ws(1)));
+            assert_eq!(go(&rig, &run), GateStep::Running);
+            assert!(has_step(
+                &rig,
+                &run,
+                &format!("{GATE_REQUESTED}2 1 {MOVED}")
+            ));
+        }
+
+        #[test]
+        fn a_base_that_changes_while_it_waits_goes_through_the_binding_check() {
+            let (rig, run, hub) = ci_built();
+            busy(&hub, HEAD);
+            assert_eq!(go(&rig, &run), GateStep::ChecksPending);
+            hub.edit(12, |pull| pull.base = "release".into());
+            green(&hub, HEAD);
+            let step = go(&rig, &run);
+            assert_stuck(
+                &rig,
+                &run,
+                &step,
+                "pr-not-bound",
+                "the session reported PR #12 but its base is not the base branch main",
+            );
+            assert!(!has_step(&rig, &run, "gate-passed "));
+        }
+
+        #[test]
+        fn checks_still_pending_at_checks_minutes_are_stuck_timed_out() {
+            let (rig, run, hub) = ci_built();
+            busy(&hub, HEAD);
+            assert_eq!(go(&rig, &run), GateStep::ChecksPending);
+            assert_eq!(go_after(&rig, &run, 29).unwrap(), GateStep::ChecksPending);
+            let step = go_after(&rig, &run, 2).unwrap();
+            assert_stuck(
+                &rig,
+                &run,
+                &step,
+                "checks-timed-out",
+                "the required checks did not finish within 30 minutes",
+            );
+            assert!(!rig.sim.writes().iter().any(|w| w.contains("pr ready 12")));
+        }
+
+        #[test]
+        fn a_skipped_check_counts_as_missing_and_is_stuck_at_the_deadline() {
+            let (rig, run, hub) = ci_built();
+            test_ended(&hub, HEAD, "skipped");
+            assert_eq!(go(&rig, &run), GateStep::ChecksPending);
+            let step = go_after(&rig, &run, 31).unwrap();
+            assert_stuck(
+                &rig,
+                &run,
+                &step,
+                "checks-timed-out",
+                "a required check was not reported within 30 minutes",
+            );
+        }
+
+        #[test]
+        fn reads_that_keep_failing_through_the_wait_decide_nothing_and_end_stuck_at_the_deadline() {
+            for (needle, public) in [
+                (
+                    "check-runs",
+                    "the required checks could not be read within 30 minutes",
+                ),
+                (
+                    "pr view",
+                    "the pull request could not be read within 30 minutes",
+                ),
+            ] {
+                let (rig, run, hub) = ci_built();
+                busy(&hub, HEAD);
+                assert_eq!(go(&rig, &run), GateStep::ChecksPending, "{needle}");
+                green(&hub, HEAD);
+                hub.fail(needle, 1000);
+                let before = rig.events(&run).len();
+                assert!(
+                    matches!(go_after(&rig, &run, 10), Err(RunError::Tracker(_))),
+                    "{needle}"
+                );
+                assert_eq!(rig.events(&run).len(), before, "{needle}");
+                assert!(
+                    matches!(go_after(&rig, &run, 19), Err(RunError::Tracker(_))),
+                    "{needle}"
+                );
+                let step = go_after(&rig, &run, 2).unwrap();
+                assert_stuck(&rig, &run, &step, "checks-timed-out", public);
+                assert!(!has_step(&rig, &run, "gate-passed "));
+            }
+        }
+
+        #[test]
+        fn a_takeover_restarts_the_wait_from_the_step_and_never_ends_it_early() {
+            let (mut rig, run, hub) = ci_built();
+            busy(&hub, HEAD);
+            assert_eq!(go(&rig, &run), GateStep::ChecksPending);
+            assert_eq!(go_after(&rig, &run, 20).unwrap(), GateStep::ChecksPending);
+            rig.guard = Box::new(AlwaysHeld(2));
+            assert_eq!(go_after(&rig, &run, 20).unwrap(), GateStep::ChecksPending);
+            assert_eq!(
+                waits(&rig, &run).len(),
+                1,
+                "the resumed run carries on waiting"
+            );
+            assert!(has_step(&rig, &run, "checks-waiting 2 "));
+            assert_eq!(go_after(&rig, &run, 29).unwrap(), GateStep::ChecksPending);
+            assert!(matches!(
+                go_after(&rig, &run, 2).unwrap(),
+                GateStep::Stuck { .. }
+            ));
+            assert_eq!(creates(&rig), 0);
+        }
+
+        #[test]
+        fn a_failed_check_waits_while_the_session_works_and_records_nothing() {
+            let (mut rig, run, hub) = ci_built();
+            busy(&hub, HEAD);
+            assert_eq!(go(&rig, &run), GateStep::ChecksPending);
+            test_ended(&hub, HEAD, "failure");
+            show(&mut rig, &run, SessionState::Finished, 1, &[]);
+            let before = rig.events(&run).len();
+            assert_eq!(go(&rig, &run), GateStep::NotReady);
+            assert_eq!(rig.events(&run).len(), before);
+            show(&mut rig, &run, SessionState::Idle, 1, &[]);
+            assert_eq!(go(&rig, &run), GateStep::SentBack { attempt: 1 });
+        }
+
+        // What the pass leaves.
+
+        #[test]
+        fn the_results_comment_lists_each_required_check_with_its_result_and_link() {
+            let (rig, run, hub) = ci_built();
+            green(&hub, HEAD);
+            assert_eq!(go(&rig, &run), GateStep::Passed { pr: 12 });
+            let comments = comments_holding(&rig, "**Factory gate: passed**");
+            assert_eq!(comments, [ci_comment(HEAD, 1)]);
+            let comment = &comments[0];
+            assert!(comment.contains(&run_url("lint", ACTIONS)), "{comment}");
+            assert!(comment.contains(&run_url("test", ACTIONS)), "{comment}");
+            assert!(!comment.contains("fresh checkout"), "{comment}");
+        }
+
+        #[test]
+        fn the_results_comment_is_the_same_when_a_pass_after_a_restart_posts_it() {
+            let mut cut_after_the_read = 0;
+            for checks in 1..=24 {
+                let (mut rig, run, hub) = ci_built();
+                green(&hub, HEAD);
+                rig.guard = Box::new(HeldFor::new(checks));
+                let first = try_go(&rig, &run);
+                let posted = !comments_holding(&rig, "**Factory gate: passed**").is_empty();
+                if first.is_err() && event_count(&rig, &run, "checks_read") == 1 && !posted {
+                    cut_after_the_read += 1;
+                    // GitHub shows other runs now: the comment is the recorded read's.
+                    hub.set_runs(
+                        HEAD,
+                        &[
+                            ("lint", "completed", Some("success"), OTHER_APP),
+                            ("test", "completed", Some("failure"), ACTIONS),
+                        ],
+                    );
+                    rig.guard = Box::new(AlwaysHeld(1));
+                    assert_eq!(go(&rig, &run), GateStep::Passed { pr: 12 }, "{checks}");
+                    assert_eq!(
+                        comments_holding(&rig, "**Factory gate: passed**"),
+                        [ci_comment(HEAD, 1)],
+                        "{checks}"
+                    );
+                }
+            }
+            assert!(
+                cut_after_the_read > 0,
+                "a cut fell after the read was recorded"
+            );
+        }
+
+        #[test]
+        fn a_ci_attempt_is_recorded_as_a_gate_attempt_that_passed_or_failed() {
+            let (rig, run, hub) = ci_built();
+            test_ended(&hub, HEAD, "failure");
+            assert_eq!(go(&rig, &run), GateStep::SentBack { attempt: 1 });
+            let lines = |rig: &Rig| -> Vec<Value> {
+                rig.events(&run)
+                    .into_iter()
+                    .filter(|event| event.event == "gate_command")
+                    .map(|event| event.data)
+                    .collect()
+            };
+            let failed = lines(&rig);
+            assert_eq!(failed.len(), 1);
+            assert_eq!(failed[0]["attempt"], 1);
+            assert_ne!(failed[0]["exit_code"], 0);
+            assert_eq!(event_count(&rig, &run, "gate_finished"), 1);
+            let (rig, run, hub) = ci_built();
+            green(&hub, HEAD);
+            assert_eq!(go(&rig, &run), GateStep::Passed { pr: 12 });
+            let ok = lines(&rig);
+            assert_eq!(ok.len(), 2);
+            assert!(
+                ok.iter()
+                    .all(|line| line["exit_code"] == 0 && line["attempt"] == 1)
+            );
+            assert_eq!(event_count(&rig, &run, "gate_finished"), 1);
+            let read = rig
+                .events(&run)
+                .into_iter()
+                .find(|event| event.event == "checks_read")
+                .expect("the read that decided the pass");
+            assert_eq!(read.data["sha"], HEAD);
+            assert_eq!(
+                read.data["checks"][0],
+                json!({"name": "lint", "state": "passed", "conclusion": "success",
+                    "url": run_url("lint", ACTIONS)})
+            );
+        }
+
+        #[test]
+        fn a_feedback_round_chooses_the_gate_for_its_new_head_the_same_way() {
+            let (mut rig, run, hub) = ci_built();
+            green(&hub, HEAD);
+            assert_eq!(go(&rig, &run), GateStep::Passed { pr: 12 });
+            rig.moved(&run, State::PrOpen, State::Building);
+            rig.sim.set_labels(&["factory:building"]);
+            rig.worker.on_start_session(Ok(session()));
+            rig.ctx()
+                .start_session(
+                    workspace(),
+                    FactoryStart {
+                        project: project_id(),
+                        login: LOGIN.into(),
+                        model: "opus".into(),
+                        effort: "high".into(),
+                    },
+                    messages::reminder(),
+                )
+                .unwrap();
+            hub.set_head(MOVED);
+            reported_again(&mut rig, &run, &hub, 2);
+            busy(&hub, MOVED);
+            assert_eq!(go(&rig, &run), GateStep::ChecksPending);
+            assert_eq!(waits(&rig, &run).last(), Some(&wait_of(2, MOVED)));
+            green(&hub, MOVED);
+            assert_eq!(go(&rig, &run), GateStep::Passed { pr: 12 });
+            assert_eq!(creates(&rig), 0);
+            // A round whose head changes `.github/` is gated locally.
+            rig.moved(&run, State::PrOpen, State::Building);
+            rig.sim.set_labels(&["factory:building"]);
+            rig.worker.on_start_session(Ok(session()));
+            rig.ctx()
+                .start_session(
+                    workspace(),
+                    FactoryStart {
+                        project: project_id(),
+                        login: LOGIN.into(),
+                        model: "opus".into(),
+                        effort: "high".into(),
+                    },
+                    messages::reminder(),
+                )
+                .unwrap();
+            hub.set_head(HEAD);
+            hub.set_changed(&[(".github/workflows/check.yml", None)]);
+            reported_again(&mut rig, &run, &hub, 3);
+            rig.worker.on_create(Ok(gate_ws(1)));
+            assert_eq!(go(&rig, &run), GateStep::Running);
+            assert!(has_step(&rig, &run, &format!("{GATE_REQUESTED}3 1 {HEAD}")));
+        }
+
+        #[test]
+        fn a_project_without_gate_in_ci_reads_no_files_and_no_default_branch() {
+            let (mut rig, run, hub) = built();
+            rig.config.required_checks = vec!["lint".into()];
+            hub.set_changed(&[("src/lib.rs", None)]);
+            rig.worker.on_create(Ok(gate_ws(1)));
+            assert_eq!(go(&rig, &run), GateStep::Running);
+            assert_eq!(file_reads(&hub), 0);
+            assert!(
+                !hub.reads()
+                    .iter()
+                    .any(|read| read == &format!("api repos/{REPO}"))
+            );
         }
     }
 }

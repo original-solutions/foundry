@@ -2463,6 +2463,46 @@ mod tests {
         }
 
         #[test]
+        fn does_not_charge_the_wait_of_an_attempt_gated_in_ci() {
+            let seen = seen_of(&plus(
+                &building_to_pr(),
+                vec![step(12 * MINUTE, &format!("{CI_WAITING}1 {HEAD} 1 0 main"))],
+            ));
+            assert_eq!(seen.worked_ms, 12 * MINUTE);
+            assert_eq!(seen.working_since, None);
+        }
+
+        #[test]
+        fn a_ci_wait_step_that_breaks_the_rules_holds_nothing() {
+            for text in [
+                format!("{CI_WAITING}1 {HEAD} 1 0"),
+                format!("{CI_WAITING}1 not-a-commit 1 0 main"),
+                format!("{CI_WAITING}x {HEAD} 1 0 main"),
+                format!("{CI_WAITING}1 {HEAD} 1 0 main extra"),
+            ] {
+                let seen = seen_of(&plus(&building_to_pr(), vec![step(12 * MINUTE, &text)]));
+                assert_eq!(seen.working_since, Some(0), "{text}");
+            }
+        }
+
+        #[test]
+        fn the_ci_wait_step_reads_as_its_attempt_commit_clock_and_base() {
+            assert_eq!(
+                parse_ci_waiting(&format!(
+                    "{CI_WAITING}3 {} 2 600000 main",
+                    HEAD.to_uppercase()
+                )),
+                Some(CiWaiting {
+                    attempt: 3,
+                    sha: HEAD.into(),
+                    since: (2, 600_000),
+                    base: "main".into(),
+                })
+            );
+            assert_eq!(parse_ci_waiting(&format!("gate-passed {HEAD} 1")), None);
+        }
+
+        #[test]
         fn does_not_charge_a_gate_that_is_still_running() {
             let seen = seen_of(&plus(&building_to_pr(), vec![checkout(12 * MINUTE)]));
             assert_eq!(seen.worked_ms, 12 * MINUTE);
