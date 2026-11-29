@@ -211,7 +211,6 @@ fn lock(home: &Path) -> Result<Flock<File>, DaemonError> {
     })
 }
 
-/// Builds every module, starts them and waits for a signal or for one to end.
 /// The one store every holder shares, `inner` kept: it remembers what a set replaces and what
 /// live sessions were given, so that stays hidden. Wrapped once, and every holder gets this
 /// `Arc`, so no holder reads or changes `inner` behind it.
@@ -219,6 +218,7 @@ fn shared_store<S: Secrets + 'static>(inner: S) -> Arc<dyn Secrets> {
     Arc::new(secrets::Kept::new(inner))
 }
 
+/// Builds every module, starts them and waits for a signal or for one to end.
 async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
     let store = Arc::new(Mutex::new(Store::open(home.join("store.sqlite"))?));
     // SIGTERM and SIGINT are not watched until startup is done, so until then they stop the
