@@ -38,7 +38,6 @@ pub mod start;
 pub mod stop;
 
 use std::collections::BTreeMap;
-use std::ops::Deref;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -166,12 +165,11 @@ struct Kept {
     pull_request: Option<Duration>,
 }
 
-/// One read of a run's issue: the issue's `updatedAt` in the snapshot it was read beside, the
-/// instructors it judged by, and when, on the clock.
+/// One read of a run's issue: the issue's `updatedAt` in the snapshot it was read beside, and
+/// when, on the clock.
 #[derive(Debug)]
 struct Read {
     updated_at: String,
-    instructors: Vec<String>,
     at: Duration,
 }
 
@@ -180,20 +178,17 @@ struct Read {
 pub(super) type TextAnswer = Option<(&'static str, &'static str)>;
 
 impl Read {
-    fn new(updated_at: &str, instructors: &[String], at: Duration) -> Self {
+    fn new(updated_at: &str, at: Duration) -> Self {
         Self {
             updated_at: updated_at.to_owned(),
-            instructors: instructors.to_vec(),
             at,
         }
     }
 
-    /// Whether this read still answers for an issue whose `updatedAt` is `updated_at`, judged by
-    /// `instructors`, at `now`.
-    fn holds(&self, updated_at: &str, instructors: &[String], now: Duration) -> bool {
-        self.updated_at == updated_at
-            && self.instructors == instructors
-            && now.saturating_sub(self.at) < RUN_READS_BACKSTOP
+    /// Whether this read still answers for an issue whose `updatedAt` is `updated_at`, at `now`:
+    /// only a move of `updatedAt` or [`RUN_READS_BACKSTOP`] has it read again.
+    fn holds(&self, updated_at: &str, now: Duration) -> bool {
+        self.updated_at == updated_at && now.saturating_sub(self.at) < RUN_READS_BACKSTOP
     }
 }
 
@@ -203,54 +198,39 @@ impl RunReads {
         self.runs.retain(|run, _| keep(run));
     }
 
-    /// `text_stop`'s kept answer for `run`, when it was read beside the same `updated_at` by
-    /// the same `instructors`, less than [`RUN_READS_BACKSTOP`] before `now`.
+    /// `text_stop`'s kept answer for `run`, when it was read beside the same `updated_at`,
+    /// less than [`RUN_READS_BACKSTOP`] before `now`.
     pub(super) fn text_stop(
         &self,
         run: &RunId,
         updated_at: &str,
-        instructors: &[String],
         now: Duration,
     ) -> Option<TextAnswer> {
         let (read, answer) = self.runs.get(run)?.text_stop.as_ref()?;
-        read.holds(updated_at, instructors, now).then_some(*answer)
+        read.holds(updated_at, now).then_some(*answer)
     }
 
     pub(super) fn keep_text_stop(
         &mut self,
         run: &RunId,
         updated_at: &str,
-        instructors: &[String],
         now: Duration,
         answer: TextAnswer,
     ) {
         self.runs.entry(run.clone()).or_default().text_stop =
-            Some((Read::new(updated_at, instructors, now), answer));
+            Some((Read::new(updated_at, now), answer));
     }
 
     /// Whether `run`'s last `activity_since` read, which found nothing new, still answers.
-    pub(super) fn activity_holds(
-        &self,
-        run: &RunId,
-        updated_at: &str,
-        instructors: &[String],
-        now: Duration,
-    ) -> bool {
+    pub(super) fn activity_holds(&self, run: &RunId, updated_at: &str, now: Duration) -> bool {
         self.runs
             .get(run)
             .and_then(|kept| kept.activity.as_ref())
-            .is_some_and(|read| read.holds(updated_at, instructors, now))
+            .is_some_and(|read| read.holds(updated_at, now))
     }
 
-    pub(super) fn keep_activity(
-        &mut self,
-        run: &RunId,
-        updated_at: &str,
-        instructors: &[String],
-        now: Duration,
-    ) {
-        self.runs.entry(run.clone()).or_default().activity =
-            Some(Read::new(updated_at, instructors, now));
+    pub(super) fn keep_activity(&mut self, run: &RunId, updated_at: &str, now: Duration) {
+        self.runs.entry(run.clone()).or_default().activity = Some(Read::new(updated_at, now));
     }
 
     /// Whether `run`'s pull request was last read and found open less than `every` before
@@ -1251,14 +1231,14 @@ pub fn closed_issue(
         return Ok((Closing::Open, None));
     }
     let detail = issue_detail(ctx, run.issue())?;
-    let closing = moved_on_by_closing(ctx, seen, detail.closed)?;
+    let closing = moved_on_by_closing(ctx, seen, detail.read().closed)?;
     Ok((closing, Some(detail)))
 }
 
 /// A run's issue as a step has it, saying where it came from: built from the pass's snapshot,
 /// or read live. A detail from the snapshot, whose search can trail a write (the factory's own
-/// among them), is good for reading; a write or a stop judged on the issue's labels, assignees
-/// or state takes a live one from [`Issue::live`].
+/// among them), is good for reading ([`Issue::read`]); a write or a stop judged on the issue's
+/// labels, assignees or state takes a live one from [`Issue::live`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Issue {
     detail: IssueDetail,
@@ -1271,20 +1251,22 @@ impl Issue {
         self.snapped
     }
 
+    /// The detail, to read: never the ground for a write or a stop, which takes [`Issue::live`].
+    pub fn read(&self) -> &IssueDetail {
+        &self.detail
+    }
+
+    /// The detail, to read, given up: as [`Issue::read`].
+    pub fn into_read(self) -> IssueDetail {
+        self.detail
+    }
+
     /// The issue read live: this detail when it was, else a fresh read.
     pub fn live(self, ctx: &RunContext<'_>) -> Result<IssueDetail, RunError> {
         if self.snapped {
             return Ok(ctx.tracker.issue(ctx.repo(), self.detail.number)?);
         }
         Ok(self.detail)
-    }
-}
-
-impl Deref for Issue {
-    type Target = IssueDetail;
-
-    fn deref(&self) -> &IssueDetail {
-        &self.detail
     }
 }
 
@@ -4096,7 +4078,7 @@ mod tests {
             let seen = rig.ctx().seen(&run).unwrap();
             let (closing, detail) = closed_issue(&rig.ctx(), &run, &seen).unwrap();
             assert_eq!(closing, Closing::PersonsMove);
-            assert_eq!(detail.unwrap().number, ISSUE);
+            assert_eq!(detail.unwrap().read().number, ISSUE);
         }
 
         /// The snapshot holds the issue: it is open, and its detail is the snapshot's, with no
@@ -4116,7 +4098,7 @@ mod tests {
             let seen = rig.ctx().seen(&run).unwrap();
             let (closing, detail) = closed_issue(&rig.ctx(), &run, &seen).unwrap();
             assert_eq!(closing, Closing::Open);
-            let detail = detail.unwrap();
+            let detail = detail.unwrap().into_read();
             assert_eq!(detail.number, ISSUE);
             assert_eq!(detail.title, "Make it faster");
             assert_eq!(detail.body, "Do the thing.");
@@ -4139,7 +4121,7 @@ mod tests {
             let seen = rig.ctx().seen(&run).unwrap();
             let (closing, detail) = closed_issue(&rig.ctx(), &run, &seen).unwrap();
             assert_eq!(closing, Closing::PersonsMove);
-            assert!(detail.unwrap().closed);
+            assert!(detail.unwrap().read().closed);
             assert_eq!(issue_views(&rig.sim.calls()), 1);
         }
 
@@ -4158,7 +4140,7 @@ mod tests {
                 rig.snapshot = Some(snapshot_holding(labels, &[LOGIN], UPDATED));
                 let seen = rig.ctx().seen(&run).unwrap();
                 let (_, detail) = closed_issue(&rig.ctx(), &run, &seen).unwrap();
-                assert_eq!(detail.unwrap().state, None, "{labels:?}");
+                assert_eq!(detail.unwrap().read().state, None, "{labels:?}");
             }
         }
 

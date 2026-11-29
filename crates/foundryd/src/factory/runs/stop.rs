@@ -631,7 +631,7 @@ fn pr_open(
     // once, since its merge may be what closed it.
     let kept = ctx.snapshot.is_some() && ctx.reads().pull_request_holds(run, now, PR_EVERY);
     let closed = if kept {
-        let closed = issue_detail(ctx, run.issue())?.closed;
+        let closed = issue_detail(ctx, run.issue())?.read().closed;
         if !closed {
             return Ok(ReconcileStep::Unchanged);
         }
@@ -652,7 +652,7 @@ fn pr_open(
     ctx.reads().keep_pull_request(run, now);
     let closed = match closed {
         Some(closed) => closed,
-        None => issue_detail(ctx, run.issue())?.closed,
+        None => issue_detail(ctx, run.issue())?.read().closed,
     };
     if closed {
         return abandoned(ctx, run, events, seen);
@@ -710,7 +710,7 @@ fn building(
         return Err(RunError::Invalid(format!("run {run}'s issue was not read")));
     };
     // A move of the factory's own, begun and not finished, is not a person's.
-    if !committed(seen) || persons_move(ctx, &issue).is_none() {
+    if !committed(seen) || persons_move(ctx, issue.read()).is_none() {
         return Ok(ReconcileStep::Unchanged);
     }
     // A person's move is judged on a live read: the snapshot's search can trail a write, the
