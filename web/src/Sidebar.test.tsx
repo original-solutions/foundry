@@ -55,11 +55,11 @@ afterEach(() => {
 });
 
 describe("Sidebar", () => {
-  it("puts a gear link to Settings beside the theme button in the header", async () => {
+  it("puts the Settings link beside the theme button in the header", async () => {
     await renderApp(<Sidebar machines={machines()} {...props} />);
-    const gear = screen.getByRole("link", { name: "Settings" });
-    expect(gear.getAttribute("href")).toBe("/settings");
-    expect(gear.parentElement).toBe(screen.getByRole("button", { name: /theme/ }).parentElement);
+    const link = screen.getByRole("link", { name: "Settings" });
+    expect(link.getAttribute("href")).toBe("/settings");
+    expect(link.parentElement).toBe(screen.getByRole("button", { name: /theme/ }).parentElement);
   });
 
   it("marks each workspace with its project's face, so a long list reads by project", async () => {
@@ -178,7 +178,7 @@ describe("Sidebar", () => {
     const view = machines();
     const noop = () => {};
     await renderApp(
-      <TerminalActions machines={view} onOpen={noop} onBeside={noop} onSteps={noop} onChanges={noop} onFind={noop} onNewSession={onNewSession}>
+      <TerminalActions machines={view} stale={false} onOpen={noop} onBeside={noop} onSteps={noop} onChanges={noop} onFind={noop} onNewSession={onNewSession}>
         <Sidebar machines={view} {...props} />
       </TerminalActions>,
     );
@@ -213,7 +213,7 @@ describe("Sidebar", () => {
     );
     const noop = () => {};
     await renderApp(
-      <TerminalActions machines={view} onOpen={noop} onBeside={noop} onSteps={noop} onChanges={noop} onFind={noop} onNewSession={noop}>
+      <TerminalActions machines={view} stale={false} onOpen={noop} onBeside={noop} onSteps={noop} onChanges={noop} onFind={noop} onNewSession={noop}>
         <Sidebar machines={view} {...props} />
       </TerminalActions>,
     );
@@ -1030,7 +1030,7 @@ describe("renaming a session", () => {
   /** The workspace's group in a sidebar with terminal t1 open, inside the terminals' actions. */
   async function sidebar(machines = view()) {
     await renderApp(
-      <TerminalActions machines={machines} onOpen={noop} onBeside={noop} onSteps={noop} onChanges={noop} onFind={noop} onNewSession={noop}>
+      <TerminalActions machines={machines} stale={false} onOpen={noop} onBeside={noop} onSteps={noop} onChanges={noop} onFind={noop} onNewSession={noop}>
         <Sidebar machines={machines} {...props} selected="t1" />
       </TerminalActions>,
     );

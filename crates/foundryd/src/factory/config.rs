@@ -69,6 +69,10 @@ pub struct ProjectConfig {
     pub provision: Vec<String>,
     pub gate: Vec<String>,
     pub required_checks: Vec<String>,
+    /// `factory.gate_in_ci`: false when absent, and `true` needs a non-empty `required_checks`.
+    /// It is loaded and checked only. No gate decision reads it until the CI gate (#423) does,
+    /// so setting it changes nothing yet.
+    pub gate_in_ci: bool,
     pub limits: Limits,
     /// Whether `factory.owner` is set. The value is not kept.
     pub owner_set: bool,
@@ -262,6 +266,24 @@ impl Checker {
             },
         };
 
+        let gate_in_ci = match factory {
+            None => None,
+            Some(f) => match get(f, "gate_in_ci") {
+                None => Some(false),
+                Some(Value::Bool(flag)) => Some(*flag),
+                Some(_) => {
+                    self.err("factory.gate_in_ci", "must be true or false");
+                    None
+                }
+            },
+        };
+        if gate_in_ci == Some(true) && required_checks.as_ref().is_some_and(Vec::is_empty) {
+            self.err(
+                "factory.gate_in_ci",
+                "needs a non-empty `factory.required_checks`",
+            );
+        }
+
         let found = self.child(factory, "factory", "limits");
         let limits_map = self.mapping(found, "factory.limits");
         let limits = self.limits(limits_map, "factory.limits");
@@ -284,6 +306,7 @@ impl Checker {
             provision: provision?,
             gate: gate?,
             required_checks: required_checks?,
+            gate_in_ci: gate_in_ci?,
             limits: limits?,
             owner_set: owner_set?,
         })
@@ -450,6 +473,7 @@ factory:
                 assert!(c.required_checks.is_empty());
                 assert_eq!(c.limits.checks_minutes, 30);
                 assert!(!c.owner_set);
+                assert!(!c.gate_in_ci);
             }
         }
 
@@ -539,6 +563,89 @@ factory:
                 for bad in ["\"soon\"", "0", "-1", "1.5", "[1]", "null", "true"] {
                     let errs = project_err(&edit(PROJECT, |t| set(t, CHECKS_MINUTES, bad)));
                     assert_one(&errs, CHECKS_MINUTES);
+                }
+            }
+        }
+
+        mod the_gate_in_ci {
+            use super::*;
+
+            const FLAG: &str = "factory.gate_in_ci";
+            const CHECKS: &str = "factory.required_checks";
+
+            #[test]
+            fn is_false_when_absent() {
+                assert!(!project(PROJECT).gate_in_ci);
+            }
+
+            #[test]
+            fn is_false_when_set_false() {
+                let c = project(&edit(PROJECT, |t| set(t, FLAG, "false")));
+                assert!(!c.gate_in_ci);
+            }
+
+            #[test]
+            fn is_true_with_required_checks_and_keeps_them() {
+                let c = project(&edit(PROJECT, |t| {
+                    set(t, FLAG, "true");
+                    set(t, CHECKS, "[gate]");
+                }));
+                assert!(c.gate_in_ci);
+                assert_eq!(c.required_checks, strs(&["gate"]));
+            }
+
+            #[test]
+            fn true_without_required_checks_does_not_load() {
+                let absent = project_err(&edit(PROJECT, |t| set(t, FLAG, "true")));
+                assert_one(&absent, FLAG);
+                let empty = project_err(&edit(PROJECT, |t| {
+                    set(t, FLAG, "true");
+                    set(t, CHECKS, "[]");
+                }));
+                assert_one(&empty, FLAG);
+            }
+
+            #[test]
+            fn true_with_invalid_required_checks_reports_only_the_checks() {
+                for bad in ["5", "[gate, \"\"]"] {
+                    let errs = project_err(&edit(PROJECT, |t| {
+                        set(t, FLAG, "true");
+                        set(t, CHECKS, bad);
+                    }));
+                    assert_eq!(errs.len(), 1, "{bad}: {errs:?}");
+                    assert!(
+                        errs[0]
+                            .field
+                            .as_deref()
+                            .is_some_and(|f| f.starts_with(CHECKS)),
+                        "{bad}: {errs:?}"
+                    );
+                }
+            }
+
+            #[test]
+            fn must_be_a_boolean() {
+                for bad in ["\"true\"", "\"yes\"", "1", "null", "[true]"] {
+                    let errs = project_err(&edit(PROJECT, |t| {
+                        set(t, FLAG, bad);
+                        set(t, CHECKS, "[gate]");
+                    }));
+                    assert_one(&errs, FLAG);
+                }
+            }
+
+            #[test]
+            fn does_not_relax_the_gate() {
+                for gate in [None, Some("[]")] {
+                    let errs = project_err(&edit(PROJECT, |t| {
+                        set(t, FLAG, "true");
+                        set(t, CHECKS, "[gate]");
+                        match gate {
+                            Some(v) => set(t, "factory.gate", v),
+                            None => remove(t, "factory.gate"),
+                        }
+                    }));
+                    assert_one(&errs, "factory.gate");
                 }
             }
         }

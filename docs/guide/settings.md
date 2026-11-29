@@ -1,0 +1,131 @@
+# Settings
+
+Settings holds what you can change in Foundry, in one place. Some settings belong to the whole fleet, such as a machine's limits or the factory's model, and every machine sees the change. Others belong to the browser you have open, such as the theme, and change nothing for anyone else.
+
+![Settings open on Factory: the categories on the left with a line of values under each, and the factory's settings on the right](images/settings-overview.png)
+
+## Open Settings
+
+- Click the sliders icon beside the theme switch in the sidebar header, or at the foot of the rail.
+- Press `Cmd+,` on a Mac, `Ctrl+,` elsewhere. It does nothing while you type in a field or in the terminal.
+- In the jump palette, pick **Settings**, or **Settings: Machines** and so on to open one category.
+
+Some links open one category or page directly. The bell opens **Notifications**. The `Release waiting` badge opens **Machines**. A machine's name in the sidebar, and **Settings** on its card in the machines view, open that machine's page. On the Factory view, the line of settings under the head opens **Factory**.
+
+Settings takes the place of the board. **← Board**, at the top of the list, takes you back.
+
+## The categories
+
+The list on the left has two groups:
+
+- **Fleet**: **Factory**, **Projects** and **Machines**. A change here applies to every machine.
+- **This browser**: **Notifications**, **Appearance** and **Keyboard**. A change here stays in this browser.
+
+Under each category, a line shows its current values, so you can check a setting without opening its page. For example, **Projects** reads `2 projects · factory on 0`, **Machines** reads `3 machines · 1 offline`, **Notifications** reads `cards · catch-up`, or `all off` with all three off, and **Appearance** reads `dark`. **Factory** shows the factory's settings on one line. **Keyboard** has no line.
+
+Under **Machines**, each machine has its own entry, marked `offline`, `update ready` or `coordinator` when one of those applies. Click one to open that machine's page.
+
+On a narrow screen the categories are one row that scrolls sideways above the page, without the lines of values or the machine entries. Reach a machine's page from **Machines** there.
+
+## Save your changes
+
+Foundry does not send a fleet setting as you type. Each edit goes into a bar at the foot of the page, as old → new, such as `3 changes · Max sessions none → 3 · Max load per core none → 1.5 · Min free disk (GB) none → 10`. The row you changed is marked at its left edge. Click **Save 3 changes** to send them all, or **Discard** to drop them. If Foundry refuses a change, the reason shows beside it, or beside Save, and the change stays in the bar.
+
+A field you have not touched follows the fleet's settings as they change. If someone else changes a field you are editing, its row says so and gives the new value, and Save reads **Look again**. Press it, check the row, then press Save.
+
+If you try to leave the page, or close the tab, with changes not saved, Foundry asks first: `You have unsaved changes. Leave and lose them?`
+
+This browser's settings save the moment you change them. So do the coordinator order arrows under **Machines**.
+
+## Factory
+
+The settings every project's factory runs with: **Pause claims**, **Model**, **Effort**, **Runs at once**, **Gates at once**, **Poll interval** and **Feedback interval**. [Settings for the whole fleet](factory.md#settings-for-the-whole-fleet) says what each one does.
+
+## Projects
+
+This page has no settings of its own yet. It sends you to the **Projects** dialog, which you open from the task box on the board. That dialog adds and removes projects and turns a project's factory on. See [Projects](getting-started.md#projects) and [Turn a project's factory on](factory.md#turn-a-projects-factory-on).
+
+## Machines
+
+**Settings → Machines** holds what spans the fleet: the coordinator order, **Add machine**, and the install of a waiting release. Each machine's own settings are on its page.
+
+![Settings → Machines with one machine in the coordinator order, the Add machine button and Install the waiting release](images/settings-machines.png)
+
+### Change the coordinator order
+
+**Coordinator order** lists the machines in the order they take the coordinator role. The first machine online in this order coordinates the fleet, and **Coordinator** marks the one that does now. Each name opens the machine's page.
+
+With two or more machines, click a machine's ↑ or ↓ to swap it with its neighbour. The change is sent at once. The arrows wait until the new order shows before they take another move. Each card in the machines view shows its place, such as `Coordinator order 1 of 2`.
+
+### Add a machine
+
+Install `foundryd` on the new machine first, and make sure it is on the same Tailscale network as the fleet. [Add a machine](../install.md#add-a-machine) has the commands.
+
+1. Click **Add machine**.
+2. Type the new machine's Tailscale name, for example `build-box`, or its Tailscale address, and click **Add**.
+3. The dialog shows one command to run on the new machine. Click **Copy** and run it there. The code works once and expires in 10 minutes. Where the browser cannot copy, as on a Tailscale address, **Copy** selects the command instead, and you press `Ctrl+C` or `⌘C`.
+4. The dialog says `Waiting for build-box to join…`, then `build-box joined` once it has. The machine then shows in the coordinator order, and its card in the machines view.
+
+If Tailscale does not know the name, the dialog says so and keeps what you typed. It refuses the same way for a name a machine in the fleet already has, or one that resolves to a machine already in the fleet. Closing the dialog forgets the command. Open it again for a new code.
+
+The new machine shows under its own Tailscale name, which can differ from what you typed. Rename it on its page if you want something else.
+
+### Install a waiting release
+
+Each machine looks for a newer release on its own and keeps it waiting until you install it. While one waits, a badge at the top of the page names it, such as `Release waiting: v0.9.1 on 3 machines`. Click it to come here.
+
+**Install the waiting release** lists each machine with a release waiting, ticked, and the release for it. The machine serving the page reads `this machine, last`. Untick any you want to leave out and click **Install**. Each machine installs its release and restarts, and its terminals keep running. The machine serving the page goes last, so its restart cuts off no other install. Each row then says what became of its install, such as **Restarting** or `Running v0.9.1`, and **Done** puts the list back. **Install** waits while an install is still out, or while the machine serving the page restarts, and says so.
+
+With nothing waiting, the list says `No machine has a release waiting.` [Updates](../install.md#updates) has the rules.
+
+### A machine's page
+
+A machine's page has its name as its title, and these sections, in this order:
+
+- **Update**, only while a release waits on the machine.
+- **In the shared settings**: its name and its limits.
+- **Remove from the fleet**, except on the machine serving the page, and on a machine not in the machine list yet.
+
+![A machine's page with three limits typed and the bar at the foot listing the 3 changes, with Discard and Save 3 changes](images/settings-machine.png)
+
+Under **Update**, the page says `v0.9.1 is ready`, with **Install**, which installs it on this machine alone. On the machine serving the page it first warns that the machine restarts, and that the page reconnects once it is back.
+
+A machine the fleet does not have says so, with a link back to **Settings → Machines**.
+
+### Rename a machine
+
+Type the new name in **Name**, then click **Save 1 change** in the bar. The new name shows on every machine once the fleet has it.
+
+A machine that has not joined the machine list yet cannot be renamed or given limits. The page says so, and its fields are locked.
+
+### Set a machine's limits
+
+Limits keep a machine from taking more work than you want. They apply when Foundry picks the machine for a task. See [Let Foundry choose a machine](machines.md#let-foundry-choose-a-machine).
+
+- **Max sessions**. Foundry skips the machine while it has this many sessions or more.
+- **Max load per core**. Foundry skips it at this load per core or more.
+- **Min free disk (GB)**. Foundry skips it with less free disk than this.
+
+Give all three, then save them from the bar. **Clear limits** empties the fields, and the bar shows that as one change, `Limits … → none`. Foundry refuses a value that does not fit, such as 0 sessions, a load of 0 or a blank field, and the row says why. You can change the limits while the machine is offline, because the fleet's coordinator keeps them.
+
+The machine's card then shows them, such as `At most 3 sessions · load 1.5 per core · 10 GB disk free`, or **No limits**.
+
+### Remove a machine
+
+On the machine's page, click **Remove from fleet**, then **Remove from fleet** again in the dialog. The dialog warns that the machine will be cut off from every machine and cannot join again under its current identity. Its workspaces stay on its own disk.
+
+You cannot remove the machine serving the UI you have open, so its page has no such section. Open the UI of another machine in the fleet to do it. [Remove a machine](../install.md#remove-a-machine) says what happens to the removed machine.
+
+A removal cannot be undone, and for now a removed machine cannot rejoin.
+
+## Notifications
+
+How you hear about a session that finishes its turn or needs you while you are not looking at it: **Cards in the page**, **Desktop alerts** and **Catch-up when you come back**. **Browser permission**, under desktop alerts, says what your browser allows. The tab's title and icon, and what a screen reader hears, are always on. [Notifications](board.md#notifications) says what each one does.
+
+## Appearance
+
+Under **Theme**, pick **Dark** or **Light**. It is the same choice as the theme switch in the sidebar header, so a change in either place shows in the other.
+
+## Keyboard
+
+Every key Foundry answers, by where it works. You cannot change them here. `?` shows the same list in a sheet from anywhere outside a field or the terminal. [Keyboard](sessions.md#keyboard) has the list.

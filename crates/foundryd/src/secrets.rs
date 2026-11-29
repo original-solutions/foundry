@@ -184,11 +184,17 @@ pub fn github_token(secrets: &dyn Secrets, login: &str) -> Result<Option<String>
     secrets.get(&format!("{GITHUB_PREFIX}{login}"))
 }
 
+/// This machine's default GitHub login: `None` when none is stored and when what is stored is
+/// no login, and the store's error when it cannot be read.
+pub fn try_github_default(secrets: &dyn Secrets) -> Result<Option<String>, SecretsError> {
+    Ok(secrets.get(GITHUB_DEFAULT)?.filter(|login| is_login(login)))
+}
+
 /// This machine's default GitHub login: `None` when none is stored, when what is stored is no
 /// login, and when the store cannot be read (which is logged).
 pub fn github_default(secrets: &dyn Secrets) -> Option<String> {
-    match secrets.get(GITHUB_DEFAULT) {
-        Ok(login) => login.filter(|login| is_login(login)),
+    match try_github_default(secrets) {
+        Ok(login) => login,
         Err(error) => {
             tracing::warn!(%error, "the default GitHub login could not be read");
             None
@@ -1967,6 +1973,42 @@ mod tests {
         let (_dir, secrets) = file();
         assert!(set_from(&secrets, GITHUB_DEFAULT, "octocat\n".as_bytes()).is_err());
         assert_eq!(stored(&secrets, GITHUB_DEFAULT), None);
+    }
+
+    /// A store whose every read fails.
+    struct CannotGet;
+    impl Secrets for CannotGet {
+        fn get(&self, _: &str) -> Result<Option<String>, SecretsError> {
+            Err(SecretsError::Unreadable {
+                path: "secrets.json".into(),
+            })
+        }
+        fn set(&self, _: &str, _: &str) -> Result<(), SecretsError> {
+            Ok(())
+        }
+        fn update(&self, _: &str, _: Edit<'_>) -> Result<(), SecretsError> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn try_github_default_gives_the_login_none_for_no_login_and_the_error_of_a_failed_read() {
+        let (_dir, secrets) = file();
+        assert_eq!(try_github_default(&secrets).unwrap(), None);
+        secrets.set(GITHUB_DEFAULT, "octocat").unwrap();
+        assert_eq!(
+            try_github_default(&secrets).unwrap().as_deref(),
+            Some("octocat")
+        );
+        for value in ["bad/name", "", "ghp_a b"] {
+            secrets.set(GITHUB_DEFAULT, value).unwrap();
+            assert_eq!(try_github_default(&secrets).unwrap(), None, "{value:?}");
+        }
+        assert!(matches!(
+            try_github_default(&CannotGet),
+            Err(SecretsError::Unreadable { .. })
+        ));
+        assert_eq!(github_default(&CannotGet), None);
     }
 
     #[test]

@@ -121,7 +121,7 @@ import { SettingsPage } from "./SettingsPage";
  * board: categories on the left in two groups, Fleet (Factory, Projects, Machines) and This browser
  * (Notifications, Appearance, Keyboard), each but Keyboard with a line of its current values (hidden
  * below 720px, where the nav is one row of categories), and the chosen category's page on the right. Changes to shared settings collect in a review bar and are saved
- * together; a browser setting saves as it changes. A gear beside the theme button in the sidebar and
+ * together; a browser setting saves as it changes. The Settings link (three sliders) beside the theme button in the sidebar and
  * the rail, Cmd+, (Ctrl+, off macOS) outside a field or the terminal, and the jump palette's
  * "Settings" and "Settings: {category}" entries all open it.
  *
@@ -341,6 +341,7 @@ function Layout() {
         <SplitEnded.Provider value={setTaskWarning}>
           <TerminalActions
             machines={machines}
+            stale={stale}
             current={terminalId}
             onOpen={(id) => {
               setDrawer(false);

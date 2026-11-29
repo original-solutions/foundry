@@ -4,7 +4,7 @@ import { createContext, Fragment, useContext, useEffect, useRef, useState, type 
 import { closeTerminal, machineQuery, startShell, type Blockers } from "./api";
 import { couldNot } from "./labels";
 import { ArchiveDialog, useArchive } from "./Archive";
-import { ended, endOf } from "./ends";
+import { archivesAtOnce, ended, endOf } from "./ends";
 import { matches, MD } from "./media";
 import { locate, type Located, type MachineView, type WorkspaceView } from "./fleet";
 import { button, dangerButton, Modal } from "./Modal";
@@ -12,6 +12,8 @@ import { StateGlyph, StateLabel } from "./StateGlyph";
 
 interface Actions {
   machines: MachineView[];
+  /** Whether the fleet shown is not the daemon's live word (remembered, or the link is lost): what it shows as ended may not be, so Archive asks first. */
+  stale: boolean;
   /** The terminal with the keyboard. */
   current?: string;
   onOpen: (id: string) => void;
@@ -47,7 +49,7 @@ export interface Context extends Actions {
   clear: (ids: string[]) => void;
   /** Starts a shell in `workspace` and opens it. */
   shell: (workspace: string) => void;
-  /** Asks to archive `workspace`, showing what stays, what is lost and what stops. */
+  /** Archives `workspace` at once when nothing in it runs, else asks, showing what stays, what is lost and what stops. */
   archive: (workspace: string) => void;
 }
 
@@ -102,7 +104,10 @@ export function TerminalActions({ children, ...actions }: Actions & { children: 
     clear: (ids) => clearing.mutate(ids),
     shell: (workspace) => shell.mutate(workspace),
     archive: (workspace) => {
-      if (!archive.archiving(workspace)) ask({ workspace });
+      if (archive.archiving(workspace)) return;
+      const found = actions.machines.flatMap((m) => m.workspaces).find((w) => w.id === workspace);
+      if (found && archivesAtOnce(found, actions.stale)) start(found, false);
+      else ask({ workspace });
     },
     renaming,
     rename: (id, place) => {
@@ -266,7 +271,8 @@ export function actsFor(id: string, at: Context, found: Located, roomy = wide())
       run: () => at.clear(rest),
       group: "end",
     },
-    { key: "archive", label: `Archive ${name}…`, icon: ARCHIVE_ICON, run: () => at.archive(workspace), group: "end" },
+    // The ellipsis says a dialog comes first; with nothing to stop there is none.
+    { key: "archive", label: `Archive ${name}${archivesAtOnce(found.workspace, at.stale) ? "" : "…"}`, icon: ARCHIVE_ICON, run: () => at.archive(workspace), group: "end" },
   ];
   return acts.filter((act): act is Act => !!act);
 }
