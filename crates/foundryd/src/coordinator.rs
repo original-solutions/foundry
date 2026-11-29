@@ -2520,6 +2520,20 @@ mod tests {
     }
 
     #[test]
+    fn a_copy_whose_host_seen_falls_short_of_its_host_stamps_keeps_its_number_on_a_merge() {
+        // Its host edits are implied by the host stamps it holds, as `host_seen` reads them, so
+        // a merge that brings nothing new does not take a new number for the field alone.
+        let mut held = numbered(&base(), &set_host(5), id(A));
+        held.host_seen.clear();
+        let out = merge(&held, &base());
+        assert_eq!(out.seq, held.seq, "{out:?}");
+        assert_eq!(*out.host_seen, [(id(A), 2)].into());
+        // A merge that does bring something new still takes one.
+        let theirs = numbered(&base(), &set_project(9, "nine"), id(B));
+        assert_eq!(merge(&held, &theirs).seq, held.seq + 1);
+    }
+
+    #[test]
     fn a_host_edit_is_not_sent_to_an_acting_machine_on_a_protocol_before_8() {
         let (_dir, coordinator) = alone();
         let dismiss = Edit::Dismiss { setting: VIMS };
