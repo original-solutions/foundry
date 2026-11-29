@@ -132,9 +132,13 @@ impl Store {
         // with one fsync instead of the rollback journal's four. NORMAL would save that fsync,
         // but a power cut could then lose this machine's last own versions, which peers may
         // already hold.
-        conn.execute_batch(
-            "PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA temp_store = MEMORY;",
-        )?;
+        let journal: String =
+            conn.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get(0))?;
+        if !journal.eq_ignore_ascii_case("wal") {
+            // The store still opens, in the journal SQLite kept.
+            tracing::warn!(journal, "the store could not move to the write-ahead log");
+        }
+        conn.execute_batch("PRAGMA synchronous = FULL; PRAGMA temp_store = MEMORY;")?;
         migrate(&mut conn, MIGRATIONS.len())?;
         Ok(Self { conn })
     }
