@@ -305,7 +305,7 @@ mod tests {
     }
 
     #[test]
-    fn a_stop_that_reports_background_work_in_flight_is_its_own_hook() {
+    fn a_stop_that_reports_a_background_agent_at_work_is_its_own_hook() {
         let stop = |tasks: Option<serde_json::Value>| {
             let mut v =
                 serde_json::json!({"hook_event_name": "Stop", "last_assistant_message": "x"});
@@ -314,15 +314,34 @@ mod tests {
             }
             Hook::from_payload(&v)
         };
+        let task = |kind: &str, status: &str| serde_json::json!({"id": "t1", "type": kind, "status": status, "description": "d"});
         // What 2.1.322 sent for a turn that ended with a background shell and agent at work.
         let in_flight = serde_json::json!([
             {"id": "bace0o8xj", "type": "shell", "status": "running", "command": "sleep 20"},
             {"id": "a27d7d6b6", "type": "subagent", "status": "running", "agent_type": "general-purpose"},
         ]);
         assert_eq!(stop(Some(in_flight)), Some(Hook::StopAwaitingBackground));
-        let monitor =
-            serde_json::json!([{"id": "b0e646f30", "type": "monitor", "status": "running"}]);
-        assert_eq!(stop(Some(monitor)), Some(Hook::StopAwaitingBackground));
+        for (kind, status) in [("subagent", "pending"), ("workflow", "running")] {
+            assert_eq!(
+                stop(Some(serde_json::json!([task(kind, status)]))),
+                Some(Hook::StopAwaitingBackground),
+                "{kind} {status}"
+            );
+        }
+        // Work that need never end, and wakes no one when it does, leaves the turn ended: a dev
+        // server, a watcher, a monitor. So does an agent that is not at work.
+        for (kind, status) in [
+            ("shell", "running"),
+            ("monitor", "running"),
+            ("subagent", "paused"),
+            ("subagent", "completed"),
+        ] {
+            assert_eq!(
+                stop(Some(serde_json::json!([task(kind, status)]))),
+                Some(Hook::Stop),
+                "{kind} {status}"
+            );
+        }
         // Nothing in flight, an older Claude Code that sends no list, and a list that is not one.
         for tasks in [
             Some(serde_json::json!([])),

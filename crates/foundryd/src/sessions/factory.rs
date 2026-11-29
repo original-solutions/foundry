@@ -3452,6 +3452,26 @@ exec "$agent" "$@""#;
         }
     }
 
+    /// A dev server left running in the background never ends and wakes no one: the turn that
+    /// started it has ended, and the session is ready for the next prompt.
+    #[tokio::test]
+    async fn a_turn_that_ends_with_only_a_background_shell_running_is_idle() {
+        let f = Fx::new(&format!(
+            "{IDLE}- wait_prompt\n\
+             - hook: {{event: Stop, last_assistant_message: \"The server is up on :3000.\", \
+             background_tasks: [{{id: b1, type: shell, status: running, command: npm run dev}}]}}\n\
+             - wait_input\n"
+        ))
+        .await;
+        let id = f
+            .start_factory(WorkspaceId::random(), ProjectId::random())
+            .await;
+
+        f.until_turn(id, 1, 1).await;
+
+        assert_eq!(f.state(id), Some(SessionState::Idle));
+    }
+
     /// The idle notice no longer reaches this guard, so a second notice that asks does.
     #[tokio::test]
     async fn a_second_question_while_the_session_waits_leaves_the_first_question() {
