@@ -1441,6 +1441,8 @@ mod tests {
         made: Mutex<Vec<(ProjectId, Arc<FakeLease>)>>,
         leases: Mutex<BTreeMap<ProjectId, Arc<FakeLease>>>,
         worker: Arc<FakeWorker>,
+        /// The App bot held for each owner; an owner not here has none.
+        bots: Mutex<BTreeMap<String, String>>,
     }
 
     impl Host for FakeHost {
@@ -1485,8 +1487,8 @@ mod tests {
         fn online(&self) -> BTreeSet<MachineId> {
             [me()].into_iter().collect()
         }
-        fn bot(&self, _: &str) -> Option<String> {
-            None
+        fn bot(&self, owner: &str) -> Option<String> {
+            self.bots.lock().unwrap().get(owner).cloned()
         }
         fn hide(&self) -> Hide {
             Arc::new(|text: &str| text.to_owned())
@@ -1689,6 +1691,7 @@ mod tests {
             made: Mutex::new(Vec::new()),
             leases: Mutex::new(BTreeMap::new()),
             worker: Arc::new(FakeWorker::new()),
+            bots: Mutex::new(BTreeMap::new()),
         });
         host.trackers.lock().unwrap().insert(
             "slow-bot".into(),
@@ -1764,6 +1767,7 @@ mod tests {
             made: Mutex::new(Vec::new()),
             leases: Mutex::new(BTreeMap::new()),
             worker: Arc::new(FakeWorker::new()),
+            bots: Mutex::new(BTreeMap::new()),
         });
         let clock = Arc::new(FakeClock::new());
         let freshness = Arc::new(Freshness::new(clock.clone()));
@@ -1878,6 +1882,7 @@ mod tests {
             made: Mutex::new(Vec::new()),
             leases: Mutex::new(BTreeMap::new()),
             worker: Arc::new(FakeWorker::new()),
+            bots: Mutex::new(BTreeMap::new()),
         });
         host.trackers
             .lock()
@@ -1919,6 +1924,7 @@ mod tests {
             made: Mutex::new(Vec::new()),
             leases: Mutex::new(BTreeMap::new()),
             worker: Arc::new(FakeWorker::new()),
+            bots: Mutex::new(BTreeMap::new()),
         })
     }
 
@@ -2241,21 +2247,26 @@ mod tests {
         assert!(logged.warnings().is_empty(), "{}", logged.text());
     }
 
-    /// A pass's project carries the bot of the App held for its repo's owner.
+    /// A pass's project, the one both a pass and a pass that could not begin run with, carries
+    /// the host's bot for its repo's owner.
     #[test]
-    fn a_passs_project_is_the_watched_login_with_the_bot_of_its_repos_owner() {
+    fn a_passs_project_is_the_watched_login_with_the_hosts_bot_for_its_repos_owner() {
         let watched = Watched {
             project: ProjectId(uuid::Uuid::from_u128(7)),
             repo: "original-solutions/foundry".into(),
             login: "tomkaczocha".into(),
         };
-        let asked = Mutex::new(Vec::new());
-        let project = run_project(&watched, |owner| {
-            asked.lock().unwrap().push(owner.to_owned());
-            Some(format!("{owner}-foundry[bot]"))
-        });
+        let host = fake_host();
+        host.bots.lock().unwrap().insert(
+            "original-solutions".into(),
+            "original-solutions-foundry[bot]".into(),
+        );
+        host.bots
+            .lock()
+            .unwrap()
+            .insert("foundry".into(), "not-the-owner[bot]".into());
         assert_eq!(
-            project,
+            run_project(&*host, &watched),
             runs::RunProject {
                 id: watched.project,
                 repo: "original-solutions/foundry".into(),
@@ -2263,8 +2274,11 @@ mod tests {
                 bot: Some("original-solutions-foundry[bot]".into()),
             }
         );
-        assert_eq!(*asked.lock().unwrap(), ["original-solutions"]);
-        assert_eq!(run_project(&watched, |_| None).bot, None);
+        let elsewhere = Watched {
+            repo: "acme/foundry".into(),
+            ..watched
+        };
+        assert_eq!(run_project(&*host, &elsewhere).bot, None);
     }
 
     #[test]

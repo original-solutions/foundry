@@ -7172,6 +7172,34 @@ mod tests {
                 assert!(rig.finished(&run));
             }
 
+            /// A withdraw whose issue the project's App bot approved again is finished with no
+            /// second explanation, as for an instructor; with no App held the bot's label is a
+            /// stranger's, and the new refusal is explained.
+            #[test]
+            fn a_withdraw_approved_again_by_the_projects_app_bot_says_nothing_more() {
+                use crate::factory::runs::testing::{APP_BOT, APP_SLUG, with_the_bot};
+                let withdrawn = |bot: Option<&str>| {
+                    let (mut rig, run) = workspace_shown();
+                    rig.project.bot = bot.map(str::to_owned);
+                    rig.step(&run, "approval-withdrawn");
+                    rig.sim.set_approval(approval_answer(
+                        LABELED_AT,
+                        "tom",
+                        &[("2026-10-04T10:30:00Z", "mallory")],
+                    ));
+                    rig.sim.fail("--add-label factory:proposed", 1);
+                    assert!(advance(&rig.ctx(), &run).is_err());
+                    assert_eq!(said(&rig, "did not start on this issue"), 1);
+                    rig.sim
+                        .set_approval(with_the_bot(&approval_answer(LABELED_AT, APP_SLUG, &[])));
+                    assert!(matches!(pass(&rig, &run), StartStep::Unapproved { .. }));
+                    assert!(rig.finished(&run));
+                    said(&rig, "did not start on this issue")
+                };
+                assert_eq!(withdrawn(Some(APP_BOT)), 1);
+                assert_eq!(withdrawn(None), 2);
+            }
+
             /// A claim cut short after the label and before the assignee: the next pass assigns
             /// the login, writes the assignee step first, and asks for the workspace.
             #[test]
