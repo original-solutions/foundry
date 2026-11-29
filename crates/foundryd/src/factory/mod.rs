@@ -1716,6 +1716,22 @@ fn lease_source(
     })
 }
 
+/// The `vims` command line signed in with the `vims` secret of `secrets`, timing each call on
+/// `clock`; `None` when no token is held, or a blank one, or the store cannot be read. The
+/// warning for a store that cannot be read names no secret: the error never holds a value.
+fn vims_client(secrets: &dyn Secrets, clock: Arc<dyn Clock>) -> Option<Arc<dyn Vims>> {
+    match secrets.get(crate::secrets::VIMS) {
+        Ok(Some(token)) if !token.trim().is_empty() => {
+            Some(Arc::new(vims::VimsCli::new(token.trim(), clock)))
+        }
+        Ok(_) => None,
+        Err(error) => {
+            tracing::warn!("factory: the Vims token could not be read: {error}");
+            None
+        }
+    }
+}
+
 /// The daemon's [`Host`].
 pub struct Daemon {
     api: Api,
@@ -1788,18 +1804,7 @@ impl Host for Daemon {
     }
 
     fn vims(&self) -> Option<Arc<dyn Vims>> {
-        match self.secrets.get(crate::secrets::VIMS) {
-            Ok(Some(token)) if !token.trim().is_empty() => Some(Arc::new(vims::VimsCli::new(
-                token.trim(),
-                self.clock.clone(),
-            ))),
-            Ok(_) => None,
-            // The words of the error name no secret: the token is never in one.
-            Err(error) => {
-                tracing::warn!("factory: the Vims token could not be read: {error}");
-                None
-            }
-        }
+        vims_client(&*self.secrets, self.clock.clone())
     }
 
     fn online(&self) -> BTreeSet<MachineId> {
@@ -2106,7 +2111,9 @@ mod tests {
         assert!(vims_client(&secrets, clock.clone()).is_none());
         secrets.set(crate::secrets::VIMS, " \n").unwrap();
         assert!(vims_client(&secrets, clock.clone()).is_none());
-        secrets.set(crate::secrets::VIMS, "vims-token-0123456789\n").unwrap();
+        secrets
+            .set(crate::secrets::VIMS, "vims-token-0123456789\n")
+            .unwrap();
         assert!(vims_client(&secrets, clock.clone()).is_some());
         let logged = crate::test_log::Logged::default();
         let _capture = logged.capture();
