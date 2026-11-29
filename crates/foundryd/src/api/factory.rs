@@ -1709,7 +1709,7 @@ mod view_tests {
     fn on() -> Option<ProjectFactory> {
         Some(ProjectFactory {
             on: true,
-            login: "softfac-bot".into(),
+            logins: vec!["softfac-bot".into()],
             paused: false,
             ..Default::default()
         })
@@ -2128,7 +2128,7 @@ mod view_tests {
     async fn turning_a_project_on_again_with_no_login_takes_the_coordinators_default_now() {
         let held = ProjectFactory {
             on: false,
-            login: "old-bot".into(),
+            logins: vec!["old-bot".into()],
             paused: false,
             ..Default::default()
         };
@@ -2147,7 +2147,7 @@ mod view_tests {
         assert_eq!(status, 200, "{answer}");
         let wanted = ProjectFactory {
             on: true,
-            login: "coord-bot".into(),
+            logins: vec!["coord-bot".into()],
             paused: false,
             ..Default::default()
         };
@@ -2302,7 +2302,7 @@ mod view_tests {
             json!(crate::secrets::HIDDEN_UNREADABLE)
         );
         assert_eq!(
-            factory_of(alone).map(|f| f.login),
+            factory_of(alone).map(|f| f.login().to_owned()),
             Some("softfac-bot".into())
         );
 
@@ -2388,7 +2388,7 @@ mod view_tests {
                 factory_of(alone),
                 Some(ProjectFactory {
                     on: false,
-                    login: String::new(),
+                    logins: vec![],
                     paused: true,
                     ..Default::default()
                 })
@@ -2414,7 +2414,7 @@ mod view_tests {
         assert_eq!(status, 200, "{answer}");
         let wanted = ProjectFactory {
             on: true,
-            login: "coord-bot".into(),
+            logins: vec!["coord-bot".into()],
             paused: false,
             ..Default::default()
         };
@@ -2432,7 +2432,7 @@ mod view_tests {
         assert_eq!(status, 200, "{answer}");
         let wanted = ProjectFactory {
             on: true,
-            login: "named-bot".into(),
+            logins: vec!["named-bot".into()],
             paused: true,
             ..Default::default()
         };
@@ -2475,11 +2475,115 @@ mod view_tests {
         assert_eq!(status, 200, "{answer}");
         let wanted = ProjectFactory {
             on: true,
-            login: "coord-bot".into(),
+            logins: vec!["coord-bot".into()],
             paused: false,
             ..Default::default()
         };
         until(|| factory_of(other).as_ref() == Some(&wanted)).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_project_edit_stores_its_logins_in_order_without_duplicates() {
+        let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
+        let alone = &fleet[0];
+        let (status, answer) = alone
+            .post(
+                &project_path(),
+                Some(json!({
+                    "on": true, "paused": false,
+                    "logins": ["tomkaczocha", " rawphp ", "", "TomKaczocha", "rawphp", "other-bot"],
+                })),
+            )
+            .await;
+        assert_eq!(status, 200, "{answer}");
+        let wanted = ProjectFactory {
+            on: true,
+            logins: vec!["tomkaczocha".into(), "rawphp".into(), "other-bot".into()],
+            ..Default::default()
+        };
+        assert_eq!(factory_of(alone), Some(wanted));
+        assert_eq!(answer["factory"]["login"], "tomkaczocha");
+        assert_eq!(
+            answer["factory"]["logins"],
+            json!(["tomkaczocha", "rawphp", "other-bot"])
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_project_edit_with_a_bad_login_in_its_list_writes_nothing() {
+        let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
+        let alone = &fleet[0];
+        let (status, answer) = alone
+            .post(
+                &project_path(),
+                Some(json!({ "on": true, "paused": false, "logins": ["rawphp", "bad/login"] })),
+            )
+            .await;
+        assert_eq!(status, 422, "{answer}");
+        assert!(
+            answer["error"]
+                .as_str()
+                .unwrap()
+                .contains(crate::secrets::LOGIN_RULE),
+            "{answer}"
+        );
+        assert_eq!(factory_of(alone), None);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_project_edit_naming_both_login_and_logins_is_refused() {
+        let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
+        let alone = &fleet[0];
+        let (status, answer) = alone
+            .post(
+                &project_path(),
+                Some(json!({
+                    "on": true, "paused": false, "login": "rawphp", "logins": ["rawphp"],
+                })),
+            )
+            .await;
+        assert_eq!(status, 422, "{answer}");
+        assert!(
+            answer["error"].as_str().unwrap().contains("logins"),
+            "{answer}"
+        );
+        assert_eq!(factory_of(alone), None);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_empty_list_of_logins_names_none() {
+        let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
+        let alone = &fleet[0];
+        alone.secrets.set(GITHUB_DEFAULT, "coord-bot").unwrap();
+        let (status, answer) = alone
+            .post(
+                &project_path(),
+                Some(json!({ "on": true, "paused": false, "logins": [] })),
+            )
+            .await;
+        assert_eq!(status, 200, "{answer}");
+        assert_eq!(
+            factory_of(alone).map(|f| f.logins),
+            Some(vec!["coord-bot".to_owned()])
+        );
+        let (status, answer) = alone
+            .post(
+                &project_path(),
+                Some(json!({ "on": true, "paused": false, "logins": [" "] })),
+            )
+            .await;
+        assert_eq!(status, 422, "{answer}");
+        let (status, answer) = alone
+            .post(
+                &project_path(),
+                Some(json!({ "on": false, "paused": false, "logins": [] })),
+            )
+            .await;
+        assert_eq!(status, 200, "{answer}");
+        assert_eq!(
+            factory_of(alone).map(|f| (f.on, f.logins)),
+            Some((false, vec![]))
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
