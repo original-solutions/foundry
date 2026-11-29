@@ -3310,6 +3310,48 @@ mod tests {
                 assert_eq!(approval_reads(&rig), 1);
             }
 
+            /// The project's GitHub App bot is the factory: a takeover approves a label it
+            /// applied, and its removal of the label is the claim's.
+            #[test]
+            fn a_takeover_approves_on_the_projects_app_bot_as_on_the_factorys_login() {
+                let by_the_bot = || {
+                    let mut nodes = vec![label_event(
+                        "LabeledEvent",
+                        "factory:ready",
+                        LABELED_AT,
+                        "Bot",
+                        "original-solutions-foundry",
+                    )];
+                    for kind in ["UnlabeledEvent", "LabeledEvent"] {
+                        let label = if kind == "UnlabeledEvent" {
+                            "factory:ready"
+                        } else {
+                            "factory:triage"
+                        };
+                        nodes.push(label_event(
+                            kind,
+                            label,
+                            "2026-10-04T10:05:00Z",
+                            "Bot",
+                            "original-solutions-foundry",
+                        ));
+                    }
+                    timeline_of(nodes, &[])
+                };
+                let mut rig = Rig::new();
+                rig.project.bot = Some("original-solutions-foundry[bot]".into());
+                rig.worker.on_create(Ok(ws_id()));
+                let run = taken_over(&rig, elsewhere());
+                rig.sim.set_approval(by_the_bot());
+                assert_eq!(pass(&rig, &run), StartStep::Waiting(Wait::Workspace));
+
+                // With no App held for the owner, the bot is nobody, as on base.
+                let rig = Rig::new();
+                let run = taken_over(&rig, rig.machine);
+                rig.sim.set_approval(by_the_bot());
+                goes_stuck_unapproved(&rig, &run);
+            }
+
             /// An approval history with a malformed timestamp fails the takeover before it
             /// records or does anything, even where the label is a stranger's: the read checks
             /// every timestamp, and a later pass reads it again.
@@ -7532,11 +7574,41 @@ mod tests {
             /// or a host's), matched without case.
             #[test]
             fn an_author_is_the_runs_own_by_the_projects_login_whatever_its_case() {
-                assert!(is_own_pull(Some("SoftFac-Bot"), LOGIN));
-                assert!(is_own_pull(Some(LOGIN), LOGIN));
-                assert!(!is_own_pull(Some("someone"), LOGIN));
-                assert!(!is_own_pull(Some("app/superset-app"), LOGIN));
-                assert!(!is_own_pull(None, LOGIN));
+                assert!(is_own_pull(Some("SoftFac-Bot"), LOGIN, None));
+                assert!(is_own_pull(Some(LOGIN), LOGIN, None));
+                assert!(!is_own_pull(Some("someone"), LOGIN, None));
+                assert!(!is_own_pull(Some("app/superset-app"), LOGIN, None));
+                assert!(!is_own_pull(None, LOGIN, None));
+            }
+
+            /// The project's GitHub App opens a pull request as its bot, which both listings of
+            /// the issue's pull requests name `app/<slug>`.
+            #[test]
+            fn a_pull_request_by_the_projects_app_bot_is_the_runs_own() {
+                const BOT: &str = "original-solutions-foundry[bot]";
+                assert!(is_own_pull(
+                    Some("app/original-solutions-foundry"),
+                    LOGIN,
+                    Some(BOT)
+                ));
+                assert!(is_own_pull(
+                    Some("app/Original-Solutions-Foundry"),
+                    LOGIN,
+                    Some(BOT)
+                ));
+                assert!(is_own_pull(Some(LOGIN), LOGIN, Some(BOT)));
+                // Another App, a person named like the slug, and the bot with no App held.
+                assert!(!is_own_pull(Some("app/superset-app"), LOGIN, Some(BOT)));
+                assert!(!is_own_pull(
+                    Some("original-solutions-foundry"),
+                    LOGIN,
+                    Some(BOT)
+                ));
+                assert!(!is_own_pull(
+                    Some("app/original-solutions-foundry"),
+                    LOGIN,
+                    None
+                ));
             }
 
             /// The runner's `isResumablePull`: in this repo, onto the base, on a branch a command

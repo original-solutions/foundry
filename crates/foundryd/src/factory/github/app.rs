@@ -781,6 +781,54 @@ mod tests {
     }
 
     #[test]
+    fn the_bot_is_the_apps_slug_read_once_and_nothing_is_minted() {
+        let wall = Wall::at(NOW);
+        let github = Arc::new(github(&wall));
+        let tokens = minter(holding(&["original-solutions"]), github.clone(), &wall);
+        assert_eq!(
+            tokens.bot("original-solutions").unwrap(),
+            "original-solutions-foundry[bot]"
+        );
+        assert_eq!(github.calls(), ["GET /app"]);
+        assert_signed_at(&github.bearers()[0], NOW / 1000);
+        // Kept: neither a second read nor a mint reads the App again.
+        assert_eq!(
+            tokens.bot("original-solutions").unwrap(),
+            "original-solutions-foundry[bot]"
+        );
+        let token = tokens.token("original-solutions").unwrap();
+        assert_eq!(token.bot, "original-solutions-foundry[bot]");
+        assert_eq!(github.calls(), ["GET /app", PAGE_ONE, MINT_11]);
+    }
+
+    #[test]
+    fn the_bot_of_an_owner_with_no_app_or_an_app_github_refuses_is_a_failure() {
+        let wall = Wall::at(NOW);
+        let github = Arc::new(github(&wall));
+        let tokens = minter(holding(&["rawphp"]), github.clone(), &wall);
+        let error = tokens.bot("acme").unwrap_err();
+        assert!(matches!(error, MintError::NoApp { .. }), "{error}");
+        assert!(github.calls().is_empty());
+
+        let refusing = Arc::new(FakeGitHub::new(|_, _| ok(401, "{}")));
+        let tokens = minter(holding(&["acme"]), refusing.clone(), &wall);
+        let error = tokens.bot("acme").unwrap_err();
+        assert!(
+            matches!(error, MintError::Refused { status: 401, .. }),
+            "{error}"
+        );
+        names_only(&error, "acme", &[]);
+        // Nothing is kept from a refusal: the next call reads the App again.
+        tokens.bot("acme").unwrap_err();
+        assert_eq!(refusing.calls(), ["GET /app", "GET /app"]);
+
+        let empty = Arc::new(FakeGitHub::new(|_, _| ok(200, r#"{"id":1,"slug":""}"#)));
+        let tokens = minter(holding(&["acme"]), empty, &wall);
+        let error = tokens.bot("acme").unwrap_err();
+        assert!(matches!(error, MintError::Answer { .. }), "{error}");
+    }
+
+    #[test]
     fn the_installation_is_found_by_its_accounts_login_whatever_its_case() {
         let wall = Wall::at(NOW);
         let github = Arc::new(github(&wall));

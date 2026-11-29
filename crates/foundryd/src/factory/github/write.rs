@@ -1245,6 +1245,62 @@ mod tests {
         );
     }
 
+    /// The bot login of the project's GitHub App: how the REST comment listing names it.
+    const APP_BOT: &str = "original-solutions-foundry[bot]";
+
+    #[test]
+    fn a_status_comment_the_projects_app_bot_wrote_is_edited_in_place() {
+        for author in [APP_BOT, "Original-Solutions-Foundry[bot]"] {
+            let listing = format!(
+                "[{{\"id\":10,\"user\":{{\"login\":\"stranger\"}},\"body\":\"x\\n\\n{STATUS_MARKER}\"}},{{\"id\":12,\"user\":{{\"login\":\"{author}\"}},\"body\":\"state: triage\\n\\n{STATUS_MARKER}\"}}]"
+            );
+            let fake = FakeTracker::answering([Answer::ok(listing), Answer::ok("{}")]);
+            plain(&fake)
+                .upsert_status_comment(REPO, 6, "rawphp", Some(APP_BOT), "s")
+                .unwrap();
+            assert_eq!(
+                fake.calls(),
+                vec![
+                    list_comments_call(),
+                    patch_call("12", "s\n\n<!-- softfac:status -->"),
+                ],
+                "{author}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_status_comment_by_another_app_or_by_the_bot_with_no_app_held_is_not_adopted() {
+        let listing = format!(
+            "[{{\"id\":10,\"user\":{{\"login\":\"other-app[bot]\"}},\"body\":\"x\\n\\n{STATUS_MARKER}\"}},{{\"id\":11,\"user\":{{\"login\":\"original-solutions-foundry\"}},\"body\":\"x\\n\\n{STATUS_MARKER}\"}}]"
+        );
+        let fake = FakeTracker::answering([Answer::ok(listing.clone()), Answer::ok("")]);
+        plain(&fake)
+            .upsert_status_comment(REPO, 6, "rawphp", Some(APP_BOT), "s")
+            .unwrap();
+        assert_eq!(
+            fake.calls(),
+            vec![
+                list_comments_call(),
+                comment_call("6", "s\n\n<!-- softfac:status -->"),
+            ]
+        );
+        let bots = format!(
+            "[{{\"id\":12,\"user\":{{\"login\":\"{APP_BOT}\"}},\"body\":\"x\\n\\n{STATUS_MARKER}\"}}]"
+        );
+        let fake = FakeTracker::answering([Answer::ok(bots), Answer::ok("")]);
+        plain(&fake)
+            .upsert_status_comment(REPO, 6, "rawphp", None, "s")
+            .unwrap();
+        assert_eq!(
+            fake.calls(),
+            vec![
+                list_comments_call(),
+                comment_call("6", "s\n\n<!-- softfac:status -->"),
+            ]
+        );
+    }
+
     #[test]
     fn a_status_marker_in_the_middle_of_the_factorys_comment_is_not_adopted() {
         let listing = "[{\"id\":10,\"user\":{\"login\":\"rawphp\"},\"created_at\":\"2026-10-04T10:13:16Z\",\"body\":\"quoting <!-- softfac:status --> and more text\"}]";
@@ -1935,5 +1991,38 @@ mod tests {
             comment(2, Some("rawphp"), "s\n\n<!-- softfac:status -->"),
         ];
         assert_eq!(newest_claim(&comments, "rawphp"), None);
+    }
+
+    #[test]
+    fn a_claim_the_projects_app_bot_posted_is_found() {
+        for author in [APP_BOT, "ORIGINAL-SOLUTIONS-FOUNDRY[bot]"] {
+            let comments = [
+                foundry_claim(5, "rawphp"),
+                runner_claim(6, "rawphp"),
+                foundry_claim(7, author),
+            ];
+            assert_eq!(
+                newest_claim(&comments, "rawphp", Some(APP_BOT)),
+                ours(),
+                "{author}"
+            );
+            // The newest by either is the claim: here the login's, after the bot's.
+            let comments = [foundry_claim(7, author), runner_claim(8, "rawphp")];
+            assert_eq!(
+                newest_claim(&comments, "rawphp", Some(APP_BOT)),
+                Some(Claim::Foreign { comment_id: 8 }),
+                "{author}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_claim_by_another_app_or_by_the_bot_with_no_app_held_is_no_claim() {
+        let comments = [foundry_claim(7, "other-app[bot]")];
+        assert_eq!(newest_claim(&comments, "rawphp", Some(APP_BOT)), None);
+        let comments = [foundry_claim(7, "original-solutions-foundry")];
+        assert_eq!(newest_claim(&comments, "rawphp", Some(APP_BOT)), None);
+        let comments = [foundry_claim(7, APP_BOT)];
+        assert_eq!(newest_claim(&comments, "rawphp", None), None);
     }
 }

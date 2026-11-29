@@ -6691,6 +6691,205 @@ mod tests {
         );
     }
 
+    // ---- the project's GitHub App bot ----
+
+    /// The bot login of the project's GitHub App, as the minter gives it.
+    const APP_BOT: &str = "original-solutions-foundry[bot]";
+    /// Its slug: how GraphQL names it, with `__typename: Bot`.
+    const APP_SLUG: &str = "original-solutions-foundry";
+
+    #[test]
+    fn is_app_bot_matches_each_spelling_github_gives_one_app_and_not_a_user_of_its_slug() {
+        // REST.
+        assert!(is_app_bot(APP_BOT, None, APP_BOT));
+        assert!(is_app_bot("Original-Solutions-Foundry[bot]", None, APP_BOT));
+        // `gh pr list`, and the factory's own listings.
+        assert!(is_app_bot("app/original-solutions-foundry", None, APP_BOT));
+        // GraphQL: the bare slug, told from a person only by `__typename`.
+        assert!(is_app_bot(APP_SLUG, Some("Bot"), APP_BOT));
+        assert!(is_app_bot("ORIGINAL-SOLUTIONS-FOUNDRY", Some("Bot"), APP_BOT));
+        // A person of the slug's login is not the App.
+        assert!(!is_app_bot(APP_SLUG, Some("User"), APP_BOT));
+        assert!(!is_app_bot(APP_SLUG, None, APP_BOT));
+        // Another App, in any spelling, is not the App.
+        assert!(!is_app_bot("other-app[bot]", None, APP_BOT));
+        assert!(!is_app_bot("app/other-app", None, APP_BOT));
+        assert!(!is_app_bot("other-app", Some("Bot"), APP_BOT));
+        assert!(!is_app_bot("original-solutions", Some("Bot"), APP_BOT));
+        assert!(!is_app_bot("app/original-solutions-foundry-2", None, APP_BOT));
+    }
+
+    fn approval_as(answer: &str, who: &[&str], bot: Option<&str>) -> Approval {
+        let fake = FakeTracker::answering([Answer::ok(answer)]);
+        let found = fake.approval(REPO, 6, &names(who), bot).unwrap();
+        assert_eq!(fake.calls(), vec![approval_call()]);
+        found
+    }
+
+    #[test]
+    fn a_label_applied_by_the_projects_app_bot_approves_the_issue() {
+        let answer = events_reply(
+            &[ready_on(LABELED, bot(APP_SLUG))],
+            None,
+            &creation_only("eve"),
+        );
+        assert_eq!(
+            approval_as(&answer, &["tom"], Some(APP_BOT)),
+            approved(LABELED, APP_SLUG)
+        );
+        // With no App held, the bot's label is refused, as on base.
+        assert_eq!(
+            approval_as(&answer, &["tom"], None),
+            refused(by_non_instructor(Some(APP_SLUG), LABELED))
+        );
+    }
+
+    #[test]
+    fn a_body_edit_by_the_projects_app_bot_after_the_label_does_not_refuse_the_issue() {
+        let answer = events_reply(
+            &[ready_on(LABELED, "tom")],
+            Some(e(AFTER, bot(APP_SLUG))),
+            &[e(CREATED, "eve"), e(AFTER, bot(APP_SLUG))],
+        );
+        assert_eq!(
+            approval_as(&answer, &["tom"], Some(APP_BOT)),
+            approved(LABELED, "tom")
+        );
+        assert_eq!(
+            approval_as(&answer, &["tom"], None),
+            refused(edited_after(LABELED))
+        );
+    }
+
+    #[test]
+    fn a_title_rename_by_the_projects_app_bot_after_the_label_does_not_refuse_the_issue() {
+        let answer = events_reply(
+            &[ready_on(LABELED, "tom"), rename_event(AFTER, bot(APP_SLUG))],
+            None,
+            &creation_only("eve"),
+        );
+        assert_eq!(
+            approval_as(&answer, &["tom"], Some(APP_BOT)),
+            approved(LABELED, "tom")
+        );
+        assert_eq!(
+            approval_as(&answer, &["tom"], None),
+            refused(edited_after(LABELED))
+        );
+    }
+
+    #[test]
+    fn a_label_edit_or_rename_by_another_app_is_refused_though_the_projects_app_is_held() {
+        let label = events_reply(
+            &[ready_on(LABELED, bot("other-app"))],
+            None,
+            &creation_only("eve"),
+        );
+        assert_eq!(
+            approval_as(&label, &["tom"], Some(APP_BOT)),
+            refused(by_non_instructor(Some("other-app"), LABELED))
+        );
+        let edit = events_reply(
+            &[ready_on(LABELED, "tom")],
+            Some(e(AFTER, bot("other-app"))),
+            &[e(CREATED, "eve"), e(AFTER, bot("other-app"))],
+        );
+        assert_eq!(
+            approval_as(&edit, &["tom"], Some(APP_BOT)),
+            refused(edited_after(LABELED))
+        );
+        let rename = events_reply(
+            &[ready_on(LABELED, "tom"), rename_event(AFTER, bot("other-app"))],
+            None,
+            &creation_only("eve"),
+        );
+        assert_eq!(
+            approval_as(&rename, &["tom"], Some(APP_BOT)),
+            refused(edited_after(LABELED))
+        );
+    }
+
+    #[test]
+    fn a_bot_actor_named_like_an_instructor_is_refused_though_the_projects_app_is_held() {
+        let label = events_reply(&[ready_on(LABELED, bot("tom"))], None, &creation_only("eve"));
+        assert_eq!(
+            approval_as(&label, &["tom"], Some(APP_BOT)),
+            refused(by_non_instructor(Some("tom"), LABELED))
+        );
+        let edit = events_reply(
+            &[ready_on(LABELED, "tom")],
+            Some(e(AFTER, bot("tom"))),
+            &[e(CREATED, "eve"), e(AFTER, bot("tom"))],
+        );
+        assert_eq!(
+            approval_as(&edit, &["tom"], Some(APP_BOT)),
+            refused(edited_after(LABELED))
+        );
+        let rename = events_reply(
+            &[ready_on(LABELED, "tom"), rename_event(AFTER, bot("tom"))],
+            None,
+            &creation_only("eve"),
+        );
+        assert_eq!(
+            approval_as(&rename, &["tom"], Some(APP_BOT)),
+            refused(edited_after(LABELED))
+        );
+        // A person named like the App's slug is not the App either.
+        let person = events_reply(&[ready_on(LABELED, APP_SLUG)], None, &creation_only("eve"));
+        assert_eq!(
+            approval_as(&person, &["tom"], Some(APP_BOT)),
+            refused(by_non_instructor(Some(APP_SLUG), LABELED))
+        );
+    }
+
+    #[test]
+    fn the_text_check_counts_an_edit_or_rename_by_the_projects_app_bot_as_the_factorys_own() {
+        let answer = events_reply(
+            &[ready_on(LABELED, "tom"), rename_event(AFTER, bot(APP_SLUG))],
+            Some(e(AFTER, bot(APP_SLUG))),
+            &[e(CREATED, "eve"), e(AFTER, bot(APP_SLUG))],
+        );
+        let check = |bot: Option<&str>| {
+            let fake = FakeTracker::answering([Answer::ok(answer.clone())]);
+            let found = fake
+                .text_check(REPO, 6, LABELED, &names(&["tom"]), bot)
+                .unwrap();
+            assert_eq!(fake.calls(), vec![approval_call()]);
+            found
+        };
+        assert_eq!(check(Some(APP_BOT)), TextCheck::Unchanged);
+        assert_eq!(check(None), TextCheck::Changed);
+    }
+
+    #[test]
+    fn a_claims_removal_of_the_label_by_the_projects_app_bot_is_the_claims() {
+        let answer = events_reply(
+            &[
+                ready_on(LABELED, "tom"),
+                ready_off(AFTER, bot(APP_SLUG)),
+                label_event("LabeledEvent", AFTER, bot(APP_SLUG), "factory:triage"),
+            ],
+            None,
+            &creation_only("eve"),
+        );
+        let claimed = |bot: Option<&str>| {
+            let fake = FakeTracker::answering([Answer::ok(answer.clone())]);
+            let found = fake
+                .claimed_approval(REPO, 6, PROJECT, &names(&["tom"]), bot)
+                .unwrap();
+            assert_eq!(fake.calls(), vec![approval_call()]);
+            found
+        };
+        assert_eq!(claimed(Some(APP_BOT)), approved(LABELED, "tom"));
+        // Without the App, a removal by it is somebody else's, as on base.
+        assert_eq!(claimed(None), refused(Refusal::LabelNotFound));
+        // Another App's removal is not the claim's.
+        assert_eq!(
+            claimed(Some("other-app[bot]")),
+            refused(Refusal::LabelNotFound)
+        );
+    }
+
     #[test]
     fn approval_for_a_repo_that_is_not_owner_name_makes_no_call() {
         let fake = FakeTracker::new();
@@ -8653,6 +8852,38 @@ mod tests {
             ],
         ));
         assert_eq!(got, vec![]);
+    }
+
+    #[test]
+    fn a_comment_or_review_by_the_projects_app_bot_without_the_factory_marker_is_not_feedback() {
+        // GraphQL names the App by its slug with `__typename: Bot`; even an instructor list that
+        // named the slug would not make the App an instructor.
+        for login in ["original-solutions-foundry", "original-solutions-foundry[bot]"] {
+            let app = json!({"__typename": "Bot", "login": login});
+            let mut review = review_node(
+                11,
+                "CHANGES_REQUESTED",
+                "please fix the tests",
+                Some("2026-10-04T11:00:00Z"),
+                "rawphp",
+                &[],
+            );
+            review["author"] = app.clone();
+            let mut comment =
+                pr_comment_node(21, "please fix the tests", "2026-10-04T11:00:00Z", "rawphp");
+            comment["author"] = app;
+            let fake = FakeTracker::answering([Answer::ok(feedback_reply(&[review], &[comment]))]);
+            let got = fake
+                .pr_feedback(
+                    REPO,
+                    6,
+                    FB_SINCE,
+                    FB_SINCE,
+                    &names(&["rawphp", "original-solutions-foundry"]),
+                )
+                .unwrap();
+            assert_eq!(got, vec![], "{login}");
+        }
     }
 
     #[test]

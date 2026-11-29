@@ -2063,6 +2063,85 @@ mod tests {
         assert!(Arc::ptr_eq(trackers.clone().app_tokens(), &given));
     }
 
+    fn refused(owner: &str) -> github::app::MintError {
+        github::app::MintError::Refused {
+            owner: owner.into(),
+            call: "reading the App",
+            status: 401,
+        }
+    }
+
+    /// The factory's bot for an owner is the minter's answer, and a failure to read it leaves
+    /// the identity the login alone, logged once for the owner, not once for each pass.
+    #[test]
+    fn a_bot_that_cannot_be_read_is_none_and_logged_once_per_owner() {
+        let logged = crate::test_log::Logged::default();
+        let _capture = logged.capture();
+        let bots = Bots::default();
+        let bot = "original-solutions-foundry[bot]".to_string();
+        assert_eq!(
+            bots.of("original-solutions", Ok(bot.clone())),
+            Some(bot.clone())
+        );
+        assert!(logged.warnings().is_empty(), "{}", logged.text());
+
+        for _ in 0..3 {
+            assert_eq!(bots.of("acme", Err(refused("acme"))), None);
+        }
+        assert_eq!(bots.of("rawphp", Err(refused("rawphp"))), None);
+        let warnings = logged.warnings();
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        assert!(warnings[0].contains("acme"), "{warnings:?}");
+        assert!(warnings[0].contains("HTTP 401"), "{warnings:?}");
+        assert!(warnings[1].contains("rawphp"), "{warnings:?}");
+
+        // Read again, the owner's next failure is logged again.
+        assert_eq!(bots.of("acme", Ok(bot.clone())), Some(bot));
+        assert_eq!(bots.of("acme", Err(refused("acme"))), None);
+        assert_eq!(logged.warnings().len(), 3, "{}", logged.text());
+    }
+
+    /// An owner with no App held is the factory's login alone, as on base: nothing to log.
+    #[test]
+    fn an_owner_with_no_app_held_has_no_bot_and_logs_nothing() {
+        let logged = crate::test_log::Logged::default();
+        let _capture = logged.capture();
+        let bots = Bots::default();
+        for _ in 0..2 {
+            let none = github::app::MintError::NoApp {
+                owner: "acme".into(),
+            };
+            assert_eq!(bots.of("acme", Err(none)), None);
+        }
+        assert!(logged.warnings().is_empty(), "{}", logged.text());
+    }
+
+    /// A pass's project carries the bot of the App held for its repo's owner.
+    #[test]
+    fn a_passs_project_is_the_watched_login_with_the_bot_of_its_repos_owner() {
+        let watched = Watched {
+            project: ProjectId(uuid::Uuid::from_u128(7)),
+            repo: "original-solutions/foundry".into(),
+            login: "tomkaczocha".into(),
+        };
+        let asked = Mutex::new(Vec::new());
+        let project = run_project(&watched, |owner| {
+            asked.lock().unwrap().push(owner.to_owned());
+            Some(format!("{owner}-foundry[bot]"))
+        });
+        assert_eq!(
+            project,
+            runs::RunProject {
+                id: watched.project,
+                repo: "original-solutions/foundry".into(),
+                login: "tomkaczocha".into(),
+                bot: Some("original-solutions-foundry[bot]".into()),
+            }
+        );
+        assert_eq!(*asked.lock().unwrap(), ["original-solutions"]);
+        assert_eq!(run_project(&watched, |_| None).bot, None);
+    }
+
     #[test]
     fn a_token_git_would_refuse_has_no_mark_so_its_lease_is_not_remade_every_scan() {
         let secrets = crate::secrets::MemorySecrets::default();
