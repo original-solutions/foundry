@@ -56,7 +56,7 @@ const destination = "relative hidden items-center gap-1.5 rounded-md px-2.5 py-1
  * to Settings → Machines, where the checklist installs it). Below `md` it keeps the mark and the
  * three buttons: the phone bar (`PhoneNav`) carries the places.
  */
-export function TopBar({ machines, factory, alerts, onJump, onCreate }: { machines: MachineView[]; factory: Record<string, FactoryStatus> | undefined; alerts: { count: number; failed: boolean }; onJump: () => void; onCreate: () => void }) {
+export function TopBar({ machines, factory, alerts, onJump, onCreate }: { machines: MachineView[]; factory: Record<string, FactoryStatus> | undefined; alerts: { count: number; failed: boolean; present: boolean }; onJump: () => void; onCreate: () => void }) {
   const path = useRouterState({ select: (s) => s.location.pathname });
   const marks = navMarks(machines, factory);
   const release = releaseWaiting(machines);
@@ -79,7 +79,7 @@ export function TopBar({ machines, factory, alerts, onJump, onCreate }: { machin
                   <span className="sr-only">, {markWords(place.mark, n)}</span>
                 </>
               )}
-              {place.mark === "needs" && (alerts.count > 0 || alerts.failed) && (
+              {place.mark === "needs" && alerts.present && (
                 <>
                   <span aria-hidden="true" className="size-1.5 rounded-full bg-neutral-400" />
                   <span className="sr-only">{alerts.count > 0 ? `, ${alerts.count} fleet ${alerts.count === 1 ? "alert" : "alerts"}` : ", fleet alerts could not be read"}</span>

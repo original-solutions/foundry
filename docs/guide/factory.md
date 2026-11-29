@@ -98,6 +98,6 @@ A run that is held up, and a factory that cannot work, show on the Factory view;
 - **Run needs info** (Factory view, under Held up). The run asked questions on its issue. Answer them in a comment there.
 - **Gate could not run** (Fleet alerts). A gate of the run could not run at all. Check that a machine holding the project's GitHub login is online, has free disk and can fetch the repo. The factory tries the gate again after 1, 2, 4 and 8 passes.
 - **Foreign claim** (Fleet alerts). An issue in a factory label carries a claim that is not Foundry's. Foundry leaves it alone. Let whatever claimed it finish, or move the issue out of that label.
-- **Factory idle** (Factory view). A project's factory that is on but not working says so on the project's head, such as "Idle: …" with the reason, "Idle: this coordinator holds no token for" the login, or "Idle here:" and the machine that holds the lease. With no token for the login, run `foundryd secret set github:<login>` on the machine.
+- **Factory idle** (Factory view). A project's factory that is on but not working says so on the project's head: "Idle: …" with the reason, or "Idle: this coordinator holds no token for" the login. With no token for the login, run `foundryd secret set github:<login>` on the machine. "Idle here: X holds the lease" is not a fault: another machine runs the factory, as above, and the view does not show when that machine has gone quiet.
 
 These clear themselves once the cause is gone.

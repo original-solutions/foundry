@@ -323,7 +323,7 @@ function Layout() {
   useShortcut("f", terminalId ? () => setFinding((n) => n + 1) : undefined);
   useShortcut("\\", terminalId ? () => (split ? setSplit(undefined) : setJump("beside")) : undefined);
   const fleetAlerts = useFleetAlerts();
-  const alerts = { count: fleetAlerts.items.length, failed: fleetAlerts.error !== null };
+  const alerts = { count: fleetAlerts.items.length, failed: fleetAlerts.error !== null, present: fleetAlerts.present };
   const next = upNext(machines, terminalId);
   const standing = useOpenStanding(terminalId, located !== undefined && needsYouIn(located.glyph, located.workspace.factory));
   useShortcut("j", next ? () => show(next.next.terminal) : undefined);
@@ -410,7 +410,12 @@ function Layout() {
                   <div className="flex max-h-[50dvh] shrink-0 flex-wrap content-start gap-2 overflow-y-auto p-2 empty:hidden">
                     {!lanesShown && next && <NextUp next={next.next} others={next.others} open={standing} />}
                     {firstRun && <WaitingList />}
-                    {firstRun && <FleetAlerts items={fleetAlerts.items} error={fleetAlerts.error} />}
+                    {firstRun && fleetAlerts.present && (
+                      // A row of its own, so its one-line alerts have the width their text takes.
+                      <div className="pointer-events-auto basis-full">
+                        <FleetAlerts {...fleetAlerts} />
+                      </div>
+                    )}
                     {!lanesShown && !firstRun && fleetAlerts.present && (
                       <Link to="/" className="pointer-events-auto flex-none self-start rounded-lg border border-neutral-700 bg-neutral-900 px-3 py-2 text-sm font-medium text-neutral-300 shadow-lg shadow-black/50 hover:bg-neutral-800">
                         {alerts.count === 0 ? "Alerts unread" : `${alerts.count} ${alerts.count === 1 ? "alert" : "alerts"}`}

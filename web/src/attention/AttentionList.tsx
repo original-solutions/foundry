@@ -66,8 +66,8 @@ function Where({ item }: { item: AttentionItem }) {
  * (`byTodo`: items of one kind that say the same thing to do share one). Nothing while there are
  * none and no read failed; a failed first read says so inside the group.
  */
-export function FleetAlerts({ items, error }: { items: AttentionItem[]; error: Error | null }) {
-  if (items.length === 0 && !error) return null;
+export function FleetAlerts({ items, error, present }: { items: AttentionItem[]; error: Error | null; present: boolean }) {
+  if (!present) return null;
   return <Alerts items={items} error={error} />;
 }
 
