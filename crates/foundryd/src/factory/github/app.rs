@@ -28,7 +28,7 @@ use serde::de::DeserializeOwned;
 
 use crate::base64::encode_url;
 use crate::factory::ledger::{WallClock, parse_ts, system_ms};
-use crate::secrets::{self, GithubApp, Secrets, SecretsError};
+use crate::secrets::{self, GithubApp, Secrets};
 
 /// GitHub's REST API, which the daemon's minter calls.
 pub const API: &str = "https://api.github.com";
@@ -244,7 +244,7 @@ pub struct AppTokens {
     secrets: Arc<dyn Secrets>,
     http: Arc<dyn Http>,
     wall: WallClock,
-    /// The token kept for each owner, by the owner's login in lower case.
+    /// The token kept for each owner, by the owner's login as the caller and the store name it.
     held: Mutex<HashMap<String, Held>>,
     /// Each App's slug, by the App's fingerprint: read once for an App, whichever owner holds
     /// it and whether or not the mint that read it went on to fail.
@@ -332,7 +332,7 @@ impl AppTokens {
 
     /// What is kept for `owner`, minted now when nothing usable is kept.
     fn current(&self, owner: &str) -> Result<Held, MintError> {
-        let app = match self.app_of(owner) {
+        let app = match secrets::github_app(&*self.secrets, owner) {
             Ok(Some(app)) => app,
             Ok(None) => {
                 return Err(MintError::NoApp {
@@ -348,7 +348,7 @@ impl AppTokens {
         };
         let mark = fingerprint(&app);
         let now = (self.wall)();
-        let key = owner.to_ascii_lowercase();
+        let key = owner.to_owned();
         let renew_before = u64::try_from(RENEW_BEFORE.as_millis()).unwrap_or(u64::MAX);
         let kept = lock(&self.held)
             .get(&key)
@@ -362,20 +362,6 @@ impl AppTokens {
         let held = self.mint(owner, &app, mark, now)?;
         lock(&self.held).insert(key, held.clone());
         Ok(held)
-    }
-
-    /// The App held for `owner`, found whatever the case of the login it was stored under.
-    fn app_of(&self, owner: &str) -> Result<Option<GithubApp>, SecretsError> {
-        if let Some(app) = secrets::github_app(&*self.secrets, owner)? {
-            return Ok(Some(app));
-        }
-        let stored = secrets::github_app_owners(&*self.secrets)?
-            .into_iter()
-            .find(|held| held.eq_ignore_ascii_case(owner) && held != owner);
-        match stored {
-            Some(held) => secrets::github_app(&*self.secrets, &held),
-            None => Ok(None),
-        }
     }
 
     /// A new token for `owner`'s installation of `app`, whose fingerprint is `mark`, at `now`
@@ -892,7 +878,7 @@ mod tests {
         assert!(tokens.reaches("rawphp/one").unwrap());
         // GitHub lists `RawPHP/Two`: matched whatever the case on either side.
         assert!(tokens.reaches("rawphp/two").unwrap());
-        assert!(tokens.reaches("RAWPHP/TWO").unwrap());
+        assert!(tokens.reaches("rawphp/TWO").unwrap());
         assert!(!tokens.reaches("rawphp/three").unwrap());
         // The listing is read with the installation's token, not the App's JWT, on each call.
         let calls = github.calls.lock().unwrap().clone();

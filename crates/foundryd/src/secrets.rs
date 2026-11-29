@@ -319,9 +319,8 @@ pub fn github_default(secrets: &dyn Secrets) -> Option<String> {
 /// `text` with the gateway keys, the Vims token, every `github:*` token and every `github-app:*`
 /// App this store holds now hidden as `***` (whatever follows the prefix, a login or not), read
 /// at this call so a secret set after the daemon started is hidden too, and then the passwords
-/// of URLs as [`redact`] hides them. An App's private key is hidden whole, as its base64 body
-/// alone, with its line breaks written as `\n` (as JSON and a debug form write them), and each
-/// line of its body of at least [`SPLIT_MIN`] characters on its own ([`app_key_values`]). When
+/// of URLs as [`redact`] hides them. An App's private key is hidden in each of the forms
+/// [`app_key_values`] gives. When
 /// the store cannot be read, none of `text` is shown: [`HIDDEN_UNREADABLE`] is given instead.
 ///
 /// A held value of at least [`SPLIT_MIN`] characters is hidden also when gaps sit inside it,
@@ -675,21 +674,26 @@ fn known_values(secrets: &dyn Secrets) -> Result<Vec<String>, SecretsError> {
 }
 
 /// The forms of a held App's private key [`hide_known`] hides besides the held value itself:
-/// the key from its first line to its last, its base64 body with nothing between its runs, the
-/// key with its line breaks written as `\n`, and each run of the body, and each 64 characters
-/// of it (a PEM line), of at least [`SPLIT_MIN`] characters. The body is what is left of the
-/// key once its armour (`-----BEGIN ...-----`, wherever it sits) is taken out, read as runs
-/// between white space, so a key written on one line is read too. Whatever sits around the
-/// key's characters as gaps (other line breaks, spaces, controls) is matched by
-/// [`hide_values`] already. Read from what is held, whether or not it is an App that loads, so
-/// a hand-edited value is hidden too. One with fewer than [`SPLIT_MIN`] characters of body holds
-/// no key and gives no form: only the held value itself is hidden (across gaps when it is
-/// [`SPLIT_MIN`] characters or more).
+/// the key from its first line to its last, the key with its line breaks written as `\n`, its
+/// base64 body with nothing between its runs, and each run of the body, and each 64 characters
+/// of it (a PEM line), of at least [`SPLIT_MIN`] characters. Whatever sits around the key's
+/// characters as gaps (other line breaks, spaces, controls) is matched by [`hide_values`]
+/// already.
+///
+/// The body is read from the base64 itself, never from the shape of the armour: the key is cut
+/// at white space and at `-`, which standard base64 never holds, and the armour's label words
+/// ([`ARMOUR_WORDS`]) are left out. What is left is every run of base64 however the armour was
+/// written, short of dashes, with too many, on one line with the body, or not at all. Read from
+/// what is held, whether or not it is an App that loads, so a hand-edited value is hidden too.
+/// One with fewer than [`SPLIT_MIN`] characters of body holds no key and gives no form: only the
+/// held value itself is hidden (across gaps when it is [`SPLIT_MIN`] characters or more).
 fn app_key_values(value: &str) -> Vec<String> {
     // A value with no line after the ID holds no key; it is still hidden as held.
     let key = value.split_once('\n').map_or("", |(_, key)| key);
-    let stripped = without_armour(key);
-    let runs: Vec<&str> = stripped.split_whitespace().collect();
+    let runs: Vec<&str> = key
+        .split(|c: char| c.is_whitespace() || c == '-')
+        .filter(|run| !run.is_empty() && !ARMOUR_WORDS.contains(run))
+        .collect();
     let body = runs.concat();
     if body.chars().count() < SPLIT_MIN {
         return Vec::new();
@@ -718,23 +722,21 @@ fn app_key_values(value: &str) -> Vec<String> {
 /// How many base64 characters a PEM line holds (RFC 7468).
 const PEM_LINE: usize = 64;
 
-/// `text` with each PEM armour line in it, from a run of `-` to the next run of `-` and all of
-/// that run, put as a space. An armour opened and never closed loses only its dashes.
-fn without_armour(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(start) = rest.find("-----") {
-        out.push_str(&rest[..start]);
-        out.push(' ');
-        let label = rest[start..].trim_start_matches('-');
-        rest = match label.find("-----") {
-            Some(end) => label[end..].trim_start_matches('-'),
-            None => label,
-        };
-    }
-    out.push_str(rest);
-    out
-}
+/// The words of a PEM armour's label (`-----BEGIN RSA PRIVATE KEY-----` and its kin), which are
+/// no part of a key's body. None is as long as a multiple of four characters, as every line of
+/// base64 is, so none can be one.
+const ARMOUR_WORDS: [&str; 10] = [
+    "BEGIN",
+    "END",
+    "RSA",
+    "EC",
+    "DSA",
+    "OPENSSH",
+    "ENCRYPTED",
+    "PRIVATE",
+    "PUBLIC",
+    "KEY",
+];
 
 /// The secret store this machine uses: the file `secrets.json` in `home`, readable only by the
 /// service user, on every OS.
@@ -3441,7 +3443,8 @@ mod tests {
     }
 
     /// A held value with no base64 body, which only a hand edit could leave, holds no key: it
-    /// adds no form of one, so `hide_known` hides it whole and nothing else.
+    /// adds no form of one, so `hide_known` hides only the held value itself (across gaps, being
+    /// 16 characters or more).
     #[test]
     fn a_held_app_value_with_no_key_body_gives_no_key_form() {
         for value in [
@@ -3458,7 +3461,7 @@ mod tests {
     }
 
     #[test]
-    fn a_held_app_with_no_key_body_leaves_the_armour_in_other_text_alone() {
+    fn a_held_app_with_no_key_body_leaves_armour_not_after_its_id_alone() {
         let text = "app 1 for acme: -----BEGIN RSA PRIVATE KEY----- and -----END RSA PRIVATE KEY----- \
                     in the docs";
         for held in [
