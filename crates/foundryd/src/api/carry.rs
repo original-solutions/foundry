@@ -57,6 +57,15 @@ const BODY_LIMIT: usize = 2 * 1024 * 1024;
 /// over any token, and the body holds a secret, so no more is held in memory than needed.
 pub(super) const SETTINGS_BODY_LIMIT: usize = 4 * 1024;
 
+/// The answer to a body over `limit` bytes, or one that could not be read whole: one sentence
+/// for the carry layer and for the handler it carries to.
+pub(super) fn too_large(limit: usize) -> Response {
+    error(
+        StatusCode::PAYLOAD_TOO_LARGE,
+        format!("the body is over {limit} bytes, or could not be read whole"),
+    )
+}
+
 /// The most bytes of the body of a `POST` to `path` that is carried.
 fn body_limit(path: &str) -> usize {
     match path
@@ -184,10 +193,7 @@ pub(super) async fn carry(State(api): State<Api>, request: Request, next: Next) 
     let (parts, body) = request.into_parts();
     let limit = body_limit(parts.uri.path());
     let Ok(body) = axum::body::to_bytes(body, limit).await else {
-        return error(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            format!("the body is over {limit} bytes, or could not be read whole"),
-        );
+        return too_large(limit);
     };
     let owner = match owner(&api, target, &body).await {
         Ok(Some(owner)) => owner,

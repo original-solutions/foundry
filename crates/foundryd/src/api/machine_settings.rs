@@ -118,10 +118,7 @@ fn refused(held: &Held, id: &str, body: &Bytes) -> Option<Response> {
         ));
     }
     if body.len() > BODY_LIMIT {
-        return Some(error(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            format!("the body is over {BODY_LIMIT} bytes, more than a secret or a login needs"),
-        ));
+        return Some(carry::too_large(BODY_LIMIT));
     }
     None
 }
@@ -136,23 +133,24 @@ async fn store(State(held): State<Arc<Held>>, Path(id): Path<String>, body: Byte
     let Some(secrets) = held.secrets.clone() else {
         return failed("be reached");
     };
+    // The reader's cache is told on the blocking pool as well: a read holds its lock across the
+    // secret store and the gateway.
+    let reader = held.reader.clone();
     let stored = tokio::task::spawn_blocking(move || {
-        store_value(&*secrets, &name, &value).map(|()| (name, value))
+        store_value(&*secrets, &name, &value)?;
+        Ok::<_, StoreError>(name == GATEWAY_MANAGEMENT && reader.stored(&value))
     })
     .await;
     match stored {
-        Ok(Ok((name, value))) => {
-            if name == GATEWAY_MANAGEMENT && held.reader.stored(&value) {
-                Json(serde_json::json!({ "health_check": "next" })).into_response()
-            } else {
-                StatusCode::NO_CONTENT.into_response()
+        Ok(Ok(true)) => Json(serde_json::json!({ "health_check": "next" })).into_response(),
+        Ok(Ok(false)) => StatusCode::NO_CONTENT.into_response(),
+        Ok(Err(why)) => match &why {
+            StoreError::Store(cause) => {
+                tracing::warn!("api: a secret could not be stored: {cause}");
+                error(StatusCode::INTERNAL_SERVER_ERROR, why.to_string())
             }
-        }
-        Ok(Err(StoreError::Store(why))) => {
-            tracing::warn!("api: a secret could not be stored: {why}");
-            failed("store it")
-        }
-        Ok(Err(refused)) => error(StatusCode::BAD_REQUEST, refused.to_string()),
+            _ => error(StatusCode::BAD_REQUEST, why.to_string()),
+        },
         Err(_) => failed("store it"),
     }
 }
