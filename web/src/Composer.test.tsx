@@ -196,6 +196,21 @@ describe("Composer bar on a phone", () => {
     expect(screen.getByRole("radiogroup", { name: "Project" })).toBeDefined();
   });
 
+  it("closes when focus moves to a control outside the bar, even during a press inside it", async () => {
+    const elsewhere = document.body.appendChild(document.createElement("button"));
+    try {
+      await renderApp(<Bar />);
+      fireEvent.focus(barBox());
+      fireEvent.pointerDown(chip("api"));
+
+      fireEvent.blur(barBox(), { relatedTarget: elsewhere });
+
+      expect(screen.queryByRole("radiogroup", { name: "Project" })).toBeNull();
+    } finally {
+      elsewhere.remove();
+    }
+  });
+
   it("closes on a blur to nothing once a press inside has finished with its click", async () => {
     await renderApp(<Bar />);
     fireEvent.focus(barBox());
