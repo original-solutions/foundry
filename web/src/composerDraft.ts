@@ -12,10 +12,13 @@ export interface Draft {
   machine: string;
 }
 
-/** The project added last (`setComposerProject`): a draft made after the add starts on it. */
+/**
+ * A project just added (`setComposerProject`), for a box whose draft did not exist then: the first
+ * box shown after the add starts on it when it has no draft, and the pick ends there.
+ */
 let added = "";
 
-const fresh = (): Draft => ({ task: "", name: "", base: "main", model: "opus", projectId: added, machine: "" });
+const fresh = (): Draft => ({ task: "", name: "", base: "main", model: "opus", projectId: "", machine: "" });
 
 /** The drafts kept, by the task box's id. A draft is replaced, never changed, so a snapshot is stable until it changes. */
 const drafts = new Map<string, Draft>();
@@ -48,7 +51,9 @@ export function useComposerDraft(id: string, initial: Partial<Draft> = {}, keep 
     const given = Object.fromEntries(Object.entries(initial).filter(([, value]) => value !== undefined));
     const some = Object.fromEntries(Object.entries(given).filter(([, value]) => value !== ""));
     // Written during the first render, so that render shows it. Safe to run twice (StrictMode): it
-    // touches only this id's entry and gives the same draft each time.
+    // touches only this id's entry and gives the same draft each time, and the pick is used once.
+    if (added !== "" && !drafts.has(id)) drafts.set(id, { ...fresh(), projectId: added });
+    added = "";
     if (!keep) drafts.set(id, { ...fresh(), ...given });
     else if (Object.keys(some).length > 0) drafts.set(id, { ...read(id), ...some });
     return null;
@@ -63,7 +68,7 @@ export function useComposerDraft(id: string, initial: Partial<Draft> = {}, keep 
 
 /**
  * Picks `projectId` in every draft kept, so a project just added is the one chosen when its box is
- * back, and in every draft made after, for a box not shown since the page loaded.
+ * back, and in the next box shown if it has no draft yet (a page loaded on Settings → Projects).
  */
 export function setComposerProject(projectId: string): void {
   added = projectId;

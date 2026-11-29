@@ -187,6 +187,25 @@ describe("Composer draft", () => {
     expect(taskBox().value).toBe("");
   });
 
+  it("forgets the draft when the box leaves with a split start in flight", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => new Promise<Response>(() => {})),
+    );
+    await renderApp(<Trip initial={[demo]} />);
+    fireEvent.change(taskBox(), { target: { value: "- Fix the footer\n- Tidy the readme" } });
+    fireEvent.click(screen.getByRole("button", { name: "Split into 2 tasks" }));
+    fireEvent.click(screen.getByRole("button", { name: "Start 2" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: /^Start/ }).hasAttribute("disabled")).toBe(true));
+
+    fireEvent.click(screen.getByRole("link", { name: "Settings" }));
+    await waitFor(() => expect(path()).toBe("/settings/projects"));
+    fireEvent.click(screen.getByRole("link", { name: "Back" }));
+    await waitFor(() => expect(path()).toBe("/"));
+
+    expect(taskBox().value).toBe("");
+  });
+
   it("forgets the draft when the box leaves after its workspace was made and its session did not start", async () => {
     mockFetch(json(201, { id: "w9" }), json(500, { error: "the agent did not start" }));
     await renderApp(<Trip initial={[demo]} />);

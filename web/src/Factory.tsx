@@ -270,6 +270,7 @@ function Overview({
                 {line}
               </p>
             ))}
+            {/* docs/guide/factory.md still places these controls here; #391 (after #374) moves that guide text to Settings → Projects. */}
             <p className="mt-2 text-xs">
               <Link
                 to="/settings/$category"

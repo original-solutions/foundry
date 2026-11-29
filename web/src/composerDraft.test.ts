@@ -55,6 +55,33 @@ describe("composerDraft", () => {
     expect(result.current[0].projectId).toBe("p9");
   });
 
+  it("chooses an added project only in the first box shown after the add, not in a draft made after that box started a task", () => {
+    act(() => setComposerProject("p9"));
+    const board = renderHook(() => useComposerDraft("board-task"));
+    expect(board.result.current[0].projectId).toBe("p9");
+    act(() => clearComposerDraft("board-task"));
+    expect(board.result.current[0].projectId).toBe("");
+    board.unmount();
+    expect(renderHook(() => useComposerDraft("launch-task")).result.current[0].projectId).toBe("");
+  });
+
+  it("ends the pick once a box whose draft was kept is shown again, so its next draft is back on the first project", () => {
+    const first = renderHook(() => useComposerDraft("board-task"));
+    act(() => first.result.current[1]({ task: "kept" }));
+    first.unmount();
+    act(() => setComposerProject("p9"));
+    const back = renderHook(() => useComposerDraft("board-task"));
+    expect(back.result.current[0]).toMatchObject({ task: "kept", projectId: "p9" });
+    act(() => clearComposerDraft("board-task"));
+    expect(back.result.current[0].projectId).toBe("");
+  });
+
+  it("opens a box that keeps nothing on what it is given, not on a project just added", () => {
+    act(() => setComposerProject("p9"));
+    const dialog = renderHook(() => useComposerDraft("new-task", {}, false));
+    expect(dialog.result.current[0].projectId).toBe("");
+  });
+
   it("forgets a cleared draft", () => {
     const { result } = renderHook(() => useComposerDraft("task"));
     act(() => result.current[1]({ task: "x", projectId: "p1" }));
