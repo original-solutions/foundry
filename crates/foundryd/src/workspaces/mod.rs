@@ -73,9 +73,8 @@
 //! as its own work cannot be checked from here. An unforced archive given the factory sessions
 //! that run ([`Workspaces::archive_unless_running`]) refuses too while one of them runs in the
 //! workspace, so a build session that sits idle is not closed under the factory. An archive
-//! checks, closes the workspace's
-//! terminals, checks again for what they wrote as they were hung up, removes the worktree and
-//! keeps the branch. A refusal at the first check changes nothing; a refusal at the second
+//! checks, closes the workspace's terminals, checks again for what they wrote as they were hung
+//! up, removes the worktree and keeps the branch. A refusal at the first check changes nothing; a refusal at the second
 //! leaves the terminals closed and the worktree as it is. Only a forced archive passes `--force`
 //! to git. The removal does not wait for the worktree's files to go: its folder is moved to
 //! `<data dir>/removing/<workspace id>`, git forgets the worktree, and the folder is deleted in
@@ -717,6 +716,10 @@ impl Workspaces {
     /// terminals close is refused with [`WorkspaceError::Dirty`] too, and then the terminals are
     /// already closed. The archive finishes even when the caller stops waiting, and holds the
     /// workspace's lifecycle lock throughout, so no [`Workspaces::start_in`] runs beside it.
+    ///
+    /// It knows no sessions, so its unforced form never refuses for a factory session that runs
+    /// in the workspace, and closes it. An archive a person asks for goes through
+    /// [`Workspaces::archive_unless_running`], as the archive route does.
     pub async fn archive(&self, id: WorkspaceId, force: bool) -> Result<(), WorkspaceError> {
         self.archive_unless_running(id, force, |_| Vec::new()).await
     }

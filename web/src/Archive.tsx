@@ -61,7 +61,8 @@ export function useLeaving(workspace: string): boolean {
  * sheet reads them, or the daemon's reason they cannot be. Confirming asks `onArchive` to archive,
  * which runs apart from the dialog. The daemon still decides: when it held the last archive up,
  * the dialog is shown again with what would be lost (`held`), with a folder that is no longer a git
- * worktree said so, and a factory build that runs there said so too, and Archive anyway forces it; when the last archive failed, it says why (`failed`).
+ * worktree said so, and a factory build that runs there said so too, and Archive anyway forces it;
+ * when the last archive failed, it says why (`failed`).
  *
  * For a workspace on another machine than `here`, the one serving the UI, its changes are not read:
  * that read answers only for this machine's workspaces. The dialog says so, still lists the
