@@ -2489,6 +2489,7 @@ mod tests {
                     on: true,
                     login: LOGIN.into(),
                     paused: false,
+                    ..Default::default()
                 },
             );
             Self {

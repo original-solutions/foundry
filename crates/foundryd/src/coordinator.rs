@@ -1652,6 +1652,7 @@ mod tests {
             on: true,
             login: "rawphp".into(),
             paused: false,
+            ..Default::default()
         };
         let project = ProjectId(uuid::Uuid::from_u128(7));
         let held = numbered(
@@ -1697,6 +1698,7 @@ mod tests {
             on: true,
             login: "rawphp".into(),
             paused: false,
+            ..Default::default()
         };
         let set = numbered(&base(), &Edit::SetFactory { settings: fleet(5) }, id(A));
         let set = numbered(
@@ -1748,6 +1750,7 @@ mod tests {
                     on: true,
                     login: "rawphp".into(),
                     paused: false,
+                    ..Default::default()
                 },
             },
             id(A),
@@ -2773,6 +2776,7 @@ mod tests {
             on: true,
             login: "rawphp".into(),
             paused: false,
+            ..Default::default()
         };
         let mut a = base();
         a.factory = Some(fleet.clone());

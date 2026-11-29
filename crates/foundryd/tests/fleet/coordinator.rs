@@ -2603,6 +2603,7 @@ fn set_project_factory(n: u128, login: &str) -> Edit {
             on: true,
             login: login.into(),
             paused: false,
+            ..Default::default()
         },
     }
 }

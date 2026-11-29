@@ -1169,6 +1169,7 @@ async fn project_factory(
         on: edit.on,
         login,
         paused: edit.paused,
+        ..Default::default()
     };
     view.readable().await?;
     view.edit(Edit::SetProjectFactory {
@@ -1704,6 +1705,7 @@ mod view_tests {
             on: true,
             login: "softfac-bot".into(),
             paused: false,
+            ..Default::default()
         })
     }
 
@@ -2122,6 +2124,7 @@ mod view_tests {
             on: false,
             login: "old-bot".into(),
             paused: false,
+            ..Default::default()
         };
         let fleet = fleet(2, &format!("https://github.com/{REPO}"), Some(held)).await;
         let (coordinator, other) = (&fleet[0], &fleet[1]);
@@ -2140,6 +2143,7 @@ mod view_tests {
             on: true,
             login: "coord-bot".into(),
             paused: false,
+            ..Default::default()
         };
         until(|| factory_of(other).as_ref() == Some(&wanted)).await;
     }
@@ -2380,6 +2384,7 @@ mod view_tests {
                     on: false,
                     login: String::new(),
                     paused: true,
+                    ..Default::default()
                 })
             );
         }
@@ -2405,6 +2410,7 @@ mod view_tests {
             on: true,
             login: "coord-bot".into(),
             paused: false,
+            ..Default::default()
         };
         assert_eq!(answer["factory"], serde_json::to_value(&wanted).unwrap());
         until(|| factory_of(other).as_ref() == Some(&wanted)).await;
@@ -2422,6 +2428,7 @@ mod view_tests {
             on: true,
             login: "named-bot".into(),
             paused: true,
+            ..Default::default()
         };
         until(|| factory_of(coordinator).as_ref() == Some(&wanted)).await;
         // A project that is on acts as its login: an edit of it that names none is refused,
@@ -2464,6 +2471,7 @@ mod view_tests {
             on: true,
             login: "coord-bot".into(),
             paused: false,
+            ..Default::default()
         };
         until(|| factory_of(other).as_ref() == Some(&wanted)).await;
     }

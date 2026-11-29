@@ -880,6 +880,7 @@ pub(crate) mod tests {
             on: true,
             login: "rawphp".into(),
             paused: false,
+            ..Default::default()
         }
     }
 
@@ -958,6 +959,7 @@ pub(crate) mod tests {
                 on: false,
                 login: String::new(),
                 paused: false,
+                ..Default::default()
             }
         );
         assert_eq!(

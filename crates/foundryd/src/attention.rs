@@ -1695,11 +1695,13 @@ mod tests {
                     on: true,
                     login: "rawphp".into(),
                     paused: false,
+                    ..Default::default()
                 })),
                 lost: Some(SettingValue::ProjectFactory(ProjectFactory {
                     on: false,
                     login: String::new(),
                     paused: true,
+                    ..Default::default()
                 })),
                 lost_stamp: Stamp { seq: 2, by: me },
             },
@@ -3128,6 +3130,7 @@ mod tests {
                 on: true,
                 login: "octocat".into(),
                 paused: false,
+                ..Default::default()
             },
         );
         settings.priority = vec![me];

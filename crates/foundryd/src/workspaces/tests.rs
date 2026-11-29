@@ -331,6 +331,7 @@ impl Setup {
                 on: true,
                 login: login.into(),
                 paused: false,
+                ..Default::default()
             },
         );
         assert!(store.apply_settings(settings).unwrap());
@@ -5655,6 +5656,7 @@ async fn a_project_whose_factory_is_off_but_has_a_login_works_as_before_and_no_c
                 on: false,
                 login: "rawphp".into(),
                 paused: false,
+                ..Default::default()
             },
         );
         assert!(store.apply_settings(settings).unwrap());

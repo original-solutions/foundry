@@ -1761,6 +1761,7 @@ mod tests {
                 on: true,
                 login: LOGIN.into(),
                 paused: project_paused,
+                ..Default::default()
             },
         }
     }

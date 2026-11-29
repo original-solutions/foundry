@@ -518,8 +518,30 @@ impl Default for FactorySettings {
     }
 }
 
+/// How much of the fleet a project's runs may take beside the others'. A project's share is its
+/// weight: High 4, Normal 2, Low 1.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Priority {
+    High,
+    #[default]
+    Normal,
+    Low,
+}
+
+impl Priority {
+    /// The project's share of the fleet, against the others'.
+    pub fn weight(self) -> u32 {
+        match self {
+            Self::High => 4,
+            Self::Normal => 2,
+            Self::Low => 1,
+        }
+    }
+}
+
 /// One project's factory setting. A field left out reads as its default: off, no login, not
-/// paused.
+/// paused, normal priority.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ProjectFactory {
@@ -529,6 +551,8 @@ pub struct ProjectFactory {
     pub login: String,
     /// Claims are paused for this project.
     pub paused: bool,
+    /// The project's share of the fleet's machines.
+    pub priority: Priority,
 }
 
 #[cfg(test)]
