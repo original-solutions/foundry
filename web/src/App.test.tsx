@@ -1827,6 +1827,21 @@ describe("App", () => {
     expect(calls).toHaveLength(3);
   });
 
+  it("counts a close that never reached the daemon as a failure too, and names the first one", async () => {
+    const lost = Promise.reject(new TypeError("Failed to fetch"));
+    lost.catch(() => {});
+    const calls = mockActions(new Response(null, { status: 204 }), lost, json(500, { error: "the holder is gone" }));
+    await open("/terminals/t1", {
+      ...ended,
+      records: [...ended.records, workspace(ME, "w2", "fix logout"), terminal(ME, "t5", "w2", "exited", { exit_code: 0 })],
+    });
+
+    fireEvent.click(within(screen.getByRole("navigation")).getByRole("button", { name: "Clear 3 ended" }));
+
+    expect((await screen.findByRole("alert")).textContent).toMatch(/^Could not clear 2 of 3 ended terminals: Failed to fetch\./);
+    expect(calls).toHaveLength(3);
+  });
+
   it("clears the ended terminals from the rail's sessions list", async () => {
     const calls = mockActions(new Response(null, { status: 204 }));
     await open("/terminals/t1", ended);

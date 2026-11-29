@@ -168,4 +168,9 @@ describe("closeTerminal", () => {
       expect((error as ApiError).status).toBe(status);
     }
   });
+
+  it("refuses when the close never reaches the daemon", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => Promise.reject(new TypeError("Failed to fetch"))));
+    await expect(closeTerminal("t1")).rejects.toThrow("Failed to fetch");
+  });
 });
