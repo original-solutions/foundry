@@ -1,7 +1,7 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { Fragment, useId, useRef, useState, type FC, type FormEvent, type ReactNode } from "react";
-import type { Project, ProjectFactory } from "./api";
+import type { Priority, Project, ProjectFactory } from "./api";
 import { setComposerProject } from "./composerDraft";
 import { coverage } from "./coverage";
 import { FACTORY_OFF, factoryKey, keepAnswer, stillKept, useProjectFactory, type KeptAnswer } from "./factory";
@@ -12,26 +12,34 @@ import { diff, type Field, type Refusal } from "./reviewDiff";
 import { ReviewBar, useLeaveGuard } from "./ReviewBar";
 import { Page, Row, type PageProps } from "./SettingsPage";
 
-/** What each project's rows hold, as `{id}:on`, `{id}:login` and `{id}:paused`, so edits and changes are keyed alike. */
+/** What each project's rows hold, as `{id}:on`, `{id}:login`, `{id}:paused` and `{id}:priority`, so edits and changes are keyed alike. */
 type Values = Record<string, boolean | string>;
 type Edits = Partial<Values>;
 
 const keyOn = (id: string) => `${id}:on`;
 const keyLogin = (id: string) => `${id}:login`;
 const keyPaused = (id: string) => `${id}:paused`;
+const keyPriority = (id: string) => `${id}:priority`;
+
+const PRIORITIES: { value: Priority; label: string }[] = [
+  { value: "high", label: "High" },
+  { value: "normal", label: "Normal" },
+  { value: "low", label: "Low" },
+];
 
 /** One project's setting as the flat values the bar compares; a login is compared trimmed. */
 function flat(id: string, f: ProjectFactory): Values {
-  return { [keyOn(id)]: f.on, [keyLogin(id)]: f.login, [keyPaused(id)]: f.paused };
+  return { [keyOn(id)]: f.on, [keyLogin(id)]: f.login, [keyPaused(id)]: f.paused, [keyPriority(id)]: f.priority ?? "normal" };
 }
 
-/** The fields the bar lists for `projects`: each project's switch, login and pause. */
+/** The fields the bar lists for `projects`: each project's switch, login, pause and priority. */
 function fieldsOf(projects: Project[]): Field<Values>[] {
   const onOff = (v: boolean | string) => (v ? "on" : "off");
   return projects.flatMap((p) => [
     { key: keyOn(p.id), label: `${p.name} factory`, show: onOff },
     { key: keyLogin(p.id), label: `${p.name} login`, show: (v: boolean | string) => (v === "" ? "(none)" : String(v)) },
     { key: keyPaused(p.id), label: `${p.name} pause claims`, show: onOff },
+    { key: keyPriority(p.id), label: `${p.name} priority`, show: (v: boolean | string) => PRIORITIES.find((o) => o.value === v)?.label ?? String(v) },
   ]);
 }
 
@@ -86,8 +94,8 @@ function CoverageLine({ login, state, machines }: { login: string; state: PagePr
 
 /**
  * Settings → Projects: a block per project (`id="project-{id}"`, which the Factory view links
- * to) with its repo as the settings show it and its factory switch, GitHub login and pause, then
- * the form that adds a project. The three controls collect in the review bar, each as old → new,
+ * to) with its repo as the settings show it and its factory switch, GitHub login, pause and priority, then
+ * the form that adds a project. The controls collect in the review bar, each as old → new,
  * and one Save sends one request per changed project, the whole setting built from the newest
  * value the settings hold for it plus its edits; a refused project stays, with the reason beside
  * its field. Before the daemon's settings arrive the setting is unknown and no control is shown,
@@ -173,7 +181,14 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
     const changed = projects.filter((p) => changes.some((c) => c.key.startsWith(`${p.id}:`)));
     const sent = { ...edits };
     const results = await Promise.allSettled(
-      changed.map((p) => saveProjectFactory(p.id, { on: Boolean(values[keyOn(p.id)]), paused: Boolean(values[keyPaused(p.id)]), login: String(values[keyLogin(p.id)]) })),
+      changed.map((p) =>
+        saveProjectFactory(
+          p.id,
+          { on: Boolean(values[keyOn(p.id)]), paused: Boolean(values[keyPaused(p.id)]), login: String(values[keyLogin(p.id)]) },
+          // Only a priority that differs from the saved one is sent; otherwise the stored one stays.
+          changes.some((c) => c.key === keyPriority(p.id)) ? (String(values[keyPriority(p.id)]) as Priority) : undefined,
+        ),
+      ),
     );
     const refusals: Refusal[] = [];
     const nextRefused: Record<string, { key: string; message: string }> = {};
@@ -181,7 +196,7 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
     let gone: Edits = {};
     results.forEach((result, i) => {
       const p = changed[i];
-      const keys = [keyOn(p.id), keyLogin(p.id), keyPaused(p.id)];
+      const keys = [keyOn(p.id), keyLogin(p.id), keyPaused(p.id), keyPriority(p.id)];
       if (result.status === "rejected") {
         // The daemon names no field; the login is what a factory is most often refused for.
         const edited = keys.filter((key) => key in sent);
@@ -236,7 +251,7 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
         };
         const shown = (key: string) => {
           const v = now[key];
-          return typeof v === "boolean" ? (v ? "on" : "off") : v === "" ? "(none)" : String(v);
+          return fields.find((f) => f.key === key)?.show?.(v) ?? String(v);
         };
         return (
           <section key={p.id} id={`project-${p.id}`} aria-label={p.name} className="mt-5 rounded-lg border border-neutral-800 px-3 pt-3">
@@ -297,6 +312,22 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
                     checked={Boolean(values[keyPaused(p.id)])}
                     onChange={(e) => set(p.id, keyPaused(p.id), e.target.checked)}
                   />
+                </Row>
+                <Row
+                  label="Priority"
+                  help="A free machine goes to the project furthest below its share. High takes about twice Normal's share, and Low about half."
+                  htmlFor={`${id}-${p.id}-priority`}
+                  changed={isChanged(keyPriority(p.id))}
+                  stale={isStale(keyPriority(p.id))}
+                  note={noteFor(keyPriority(p.id))}
+                >
+                  <select id={`${id}-${p.id}-priority`} aria-label={`Priority for ${p.name}`} value={String(values[keyPriority(p.id)])} onChange={(e) => set(p.id, keyPriority(p.id), e.target.value)} className={field}>
+                    {PRIORITIES.map((o) => (
+                      <option key={o.value} value={o.value}>
+                        {o.label}
+                      </option>
+                    ))}
+                  </select>
                 </Row>
               </div>
             ) : (
