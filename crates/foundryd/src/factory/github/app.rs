@@ -304,19 +304,13 @@ impl AppTokens {
     pub fn bot(&self, owner: &str) -> Result<String, MintError> {
         let app = self.app(owner)?;
         let mark = fingerprint(&app);
+        // Looked up before `slug` would, so a kept slug costs no JWT signing.
         let kept = lock(&self.slugs).get(&mark).cloned();
         let slug = match kept {
             Some(slug) => slug,
-            None => {
-                let refused = || MintError::KeyRefused {
-                    owner: owner.to_owned(),
-                };
-                let key = app.key_pair().ok_or_else(refused)?;
-                let jwt = jwt(&key, app.app_id, (self.wall)() / 1000).ok_or_else(refused)?;
-                self.slug(owner, mark, &jwt)?
-            }
+            None => self.slug(owner, mark, &app_jwt(owner, &app, (self.wall)())?)?,
         };
-        Ok(format!("{slug}[bot]"))
+        Ok(bot_login(&slug))
     }
 
     /// Whether the installation of the App held for the owner of `repo`, `<owner>/<name>`,
@@ -397,11 +391,7 @@ impl AppTokens {
     /// A new token for `owner`'s installation of `app`, whose fingerprint is `mark`, at `now`
     /// (Unix epoch milliseconds).
     fn mint(&self, owner: &str, app: &GithubApp, mark: u64, now: u64) -> Result<Held, MintError> {
-        let refused = || MintError::KeyRefused {
-            owner: owner.to_owned(),
-        };
-        let key = app.key_pair().ok_or_else(refused)?;
-        let jwt = jwt(&key, app.app_id, now / 1000).ok_or_else(refused)?;
+        let jwt = app_jwt(owner, app, now)?;
         let slug = self.slug(owner, mark, &jwt)?;
         let installation = self.installation(owner, &jwt)?;
         let call = "minting an installation token";
@@ -421,7 +411,7 @@ impl AppTokens {
             token: AppToken {
                 token: minted.token,
                 expires_at,
-                bot: format!("{slug}[bot]"),
+                bot: bot_login(&slug),
                 installation: installation.id,
             },
         })
@@ -526,6 +516,21 @@ fn fingerprint(app: &GithubApp) -> u64 {
     let mut hasher = DefaultHasher::new();
     app.hash(&mut hasher);
     hasher.finish()
+}
+
+/// The JWT `app`, held for `owner`, signs at `now` (Unix epoch milliseconds), for a call as the
+/// App: refused as [`MintError::KeyRefused`] when its key does not load or sign.
+fn app_jwt(owner: &str, app: &GithubApp, now: u64) -> Result<String, MintError> {
+    let refused = || MintError::KeyRefused {
+        owner: owner.to_owned(),
+    };
+    let key = app.key_pair().ok_or_else(refused)?;
+    jwt(&key, app.app_id, now / 1000).ok_or_else(refused)
+}
+
+/// The bot login GitHub gives the App whose slug is `slug`: `<slug>[bot]`.
+fn bot_login(slug: &str) -> String {
+    format!("{slug}[bot]")
 }
 
 /// A JSON Web Token for the App `app_id`, signed RS256 with `key` at `now` (Unix epoch
@@ -823,6 +828,19 @@ mod tests {
         );
         let token = tokens.token("original-solutions").unwrap();
         assert_eq!(token.bot, "original-solutions-foundry[bot]");
+        assert_eq!(github.calls(), ["GET /app", PAGE_ONE, MINT_11]);
+    }
+
+    #[test]
+    fn the_bot_after_a_mint_reuses_the_slug_the_mint_read() {
+        let wall = Wall::at(NOW);
+        let github = Arc::new(github(&wall));
+        let tokens = minter(holding(&["original-solutions"]), github.clone(), &wall);
+        tokens.token("original-solutions").unwrap();
+        assert_eq!(
+            tokens.bot("original-solutions").unwrap(),
+            "original-solutions-foundry[bot]"
+        );
         assert_eq!(github.calls(), ["GET /app", PAGE_ONE, MINT_11]);
     }
 
