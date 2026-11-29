@@ -2523,6 +2523,40 @@ fn statuses_leave_out_a_row_that_holds_another_kind() {
     );
 }
 
+/// A `host_run` record is keyed by its generation, so one whose generation the store cannot
+/// hold as a number is refused as a status's or a run event's is.
+#[test]
+fn apply_factory_refuses_a_host_run_generation_above_what_the_store_can_hold() {
+    use foundry_proto::factory::{HostRun, HostRunBody, VimsRun};
+
+    let (_dir, mut store) = open();
+    let owner = MachineId::random();
+    let host_run = |version, generation| FactoryRecord {
+        owner,
+        version,
+        body: FactoryBody::HostRun(HostRun {
+            run: run_id("a/b", 1, 1),
+            generation,
+            body: HostRunBody::Vims(VimsRun::default()),
+        }),
+    };
+    let too_large = 1u64 << 63;
+    assert!(matches!(
+        store.apply_factory(&host_run(1, too_large), owner),
+        Err(StoreError::TooLarge {
+            what: "generation",
+            ..
+        })
+    ));
+    assert_eq!(factory_rows(&store), 0);
+    assert_eq!(
+        store
+            .apply_factory(&host_run(2, too_large - 1), owner)
+            .unwrap(),
+        Applied::Stored
+    );
+}
+
 /// A generation is stored inside the record, where the store reads it as a number it can
 /// hold, so a status or run event whose generation it cannot hold is refused as a version
 /// is.
