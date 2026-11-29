@@ -11,9 +11,11 @@ pub const IDLE_MESSAGE: &str = "Claude is waiting for your input";
 const IDLE_KIND: &str = "idle_prompt";
 
 /// The kinds of background work, as a `Stop`'s `background_tasks` names them, that hold a
-/// session at work: Claude Code's own background agents, which end on their own and then wake
-/// the main thread. It holds its idle notice back for these only. A shell or a monitor can run
-/// for the session's life (a dev server, a watcher) and wakes no one.
+/// session at work: background agents that end on their own and then wake the main thread. A
+/// shell or a monitor can run for the session's life (a dev server, a watcher) and wakes no one.
+/// Claude Code also holds its idle notice for a teammate or a cloud session, but not for an idle
+/// teammate or a long-running cloud session, and the `Stop` does not say which one it is, so
+/// neither is counted: one could hold the session at work for good.
 const AGENT_KINDS: [&str; 2] = ["subagent", "workflow"];
 
 /// The statuses of a task in `background_tasks` that is at work.
@@ -350,7 +352,7 @@ mod tests {
             ("monitor", "running"),
             // Claude Code's own ambient work, which ends without telling the main thread.
             ("dream", "running"),
-            ("auto_mode_scan", "running"),
+            ("auto-mode scan", "running"),
             ("subagent", "paused"),
             ("subagent", "completed"),
         ] {
