@@ -1,4 +1,5 @@
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { MachineHeld } from "./api";
 import type { MachineView } from "./fleet";
@@ -38,7 +39,27 @@ function show(over: { machine?: MachineView; held?: MachineHeld; protocols?: Rec
 
 const type = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
 const value = (label: string) => (screen.getByLabelText(label) as HTMLInputElement).value;
+
 const settled = () => new Promise((r) => setTimeout(r, 20));
+const UNCONFIRMED = "Save could not be confirmed. Check laptop's page once it reports again.";
+
+/** Renders the section with protocols the test can change, as the events socket changes them. */
+async function showLockable() {
+  let setProtocols: (p: Record<string, number>) => void = () => {};
+  function Harness() {
+    const [protocols, set] = useState<Record<string, number>>({ [OTHER]: 7 });
+    setProtocols = set;
+    return <MachineKept machine={laptop()} held={held()} protocols={protocols} here={ME} />;
+  }
+  await renderApp(<Harness />);
+  return (p: Record<string, number>) => act(() => setProtocols(p));
+}
+
+function pending504() {
+  let resolve: (r: Response) => void = () => {};
+  vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((r) => (resolve = r))));
+  return () => resolve(json(504, { error: "link dropped" }));
+}
 
 describe("MachineKept", () => {
   it("locks while the machine is offline, with the values as last reported", async () => {
@@ -151,5 +172,31 @@ describe("MachineKept", () => {
     fireEvent.click(screen.getByRole("button", { name: "Set gateway management key" }));
     await screen.findByText("The next health check uses the new key.");
     expect(calls[0].body).toEqual({ name: "gateway-management", value: "m-1" });
+  });
+
+  it("keeps Add token's unconfirmed line when the section locks while the call is out", async () => {
+    const answer = pending504();
+    const lock = await showLockable();
+    type("Login", "octo");
+    type("Token", "ghp_secret");
+    fireEvent.click(screen.getByRole("button", { name: "Add token" }));
+    lock({});
+    expect(screen.getByRole("status").textContent).toContain("laptop is offline");
+    await act(async () => answer());
+    await screen.findByText(UNCONFIRMED);
+    expect(screen.getByRole("status").textContent).toContain("laptop is offline");
+  });
+
+  it("keeps Add token's unconfirmed line when the section locks after the answer", async () => {
+    const answer = pending504();
+    const lock = await showLockable();
+    type("Login", "octo");
+    type("Token", "ghp_secret");
+    fireEvent.click(screen.getByRole("button", { name: "Add token" }));
+    await act(async () => answer());
+    await screen.findByText(UNCONFIRMED);
+    lock({});
+    expect(screen.getByText(UNCONFIRMED)).toBeTruthy();
+    expect(screen.getByText(/laptop is offline/)).toBeTruthy();
   });
 });
