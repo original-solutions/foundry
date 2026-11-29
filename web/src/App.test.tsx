@@ -1261,12 +1261,12 @@ describe("App", () => {
       expect(within(nav).getByRole("link", { name: /^Machines/ }).textContent).toContain("2 machines · 1 offline");
     });
 
-    it("shows a stub for Projects, and the Machines page and a machine's page with their controls", async () => {
+    it("shows the Projects page, and the Machines page and a machine's page with their controls", async () => {
       factoryNow = fleetFactory;
       mockActions();
       const r = await open("/settings/projects", { ...live, settings: settings({ machines: [{ id: ME, name: "studio", address: "127.0.0.1" }] }) });
       expect(await screen.findByRole("heading", { name: "Projects" })).toBeDefined();
-      expect(screen.getByRole("link", { name: "The board" }).getAttribute("href")).toBe("/");
+      expect(screen.getByRole("region", { name: "demo" }).id).toBe("project-p1");
       await r.navigate({ to: "/settings/$category", params: { category: "machines" } });
       expect(await screen.findByRole("heading", { name: "Machines" })).toBeDefined();
       expect(screen.getByRole("list", { name: "Coordinator order" })).toBeDefined();

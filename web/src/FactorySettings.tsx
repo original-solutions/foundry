@@ -1,130 +1,8 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef, useState, type FormEvent } from "react";
-import { HIDDEN, saveFactorySettings, setProjectFactory, type FactorySettings, type Project, type ProjectFactory } from "./api";
-import { checkSettings, factoryKey, type NumericSetting } from "./factory";
-import { button, field, inlineField, primaryButton } from "./Modal";
-
-/** The form's fields as text, so a half-typed number is kept as typed. */
-function texts(s: FactorySettings) {
-  return {
-    paused: s.paused,
-    model: s.model,
-    effort: s.effort,
-    max_runs: String(s.max_runs),
-    max_gates: String(s.max_gates),
-    poll_seconds: String(s.poll_seconds),
-    feedback_seconds: String(s.feedback_seconds),
-  };
-}
-type Texts = ReturnType<typeof texts>;
-
-/** `kept` with each field `follows` picks taken from `next`. */
-function following<T extends object>(kept: T, next: T, follows: (key: keyof T) => boolean): T {
-  const out = { ...kept };
-  for (const key of Object.keys(next) as (keyof T)[]) if (follows(key)) out[key] = next[key];
-  return out;
-}
-
-/** A number as typed; blank or not a number is `NaN`, which the check refuses. */
-const num = (text: string) => (text.trim() === "" ? NaN : Number(text));
-
-/**
- * The fleet's factory settings as a form: pause claims, the model and effort a run's session
- * starts with, how many runs and gates at once, and how often it polls and waits for feedback.
- * Save checks every field against its allowed range first, and says what is wrong in the form
- * without sending; the daemon's own refusal shows there too. Each field follows `settings` as they
- * change, until something is typed in it.
- */
-export function FleetSettings({ settings }: { settings: FactorySettings }) {
-  const client = useQueryClient();
-  const [values, setValues] = useState<Texts>(() => texts(settings));
-  /** The settings the props held last, and the ones the fields were last made clean from (a save's answer may be ahead of the props). */
-  const [seen, setSeen] = useState(settings);
-  const [clean, setClean] = useState(settings);
-  const [problem, setProblem] = useState<string | null>(null);
-  // Settings that changed are shown in every field not being edited, so a save sends those as they
-  // now are; a field being edited keeps what was typed.
-  if (JSON.stringify(seen) !== JSON.stringify(settings)) {
-    const was = texts(clean);
-    const now = texts(settings);
-    const follows = (key: keyof Texts) => values[key] === was[key] || values[key] === now[key];
-    setValues(following(values, now, follows));
-    setClean(following(clean, settings, follows));
-    setSeen(settings);
-  }
-
-  const save = useMutation({
-    mutationFn: ({ next }: { next: FactorySettings; sent: Texts }) => saveFactorySettings(next),
-    onSuccess: (answer, { sent }) => {
-      // What the daemon holds now, so a number typed as "05" does not leave the form changed for good;
-      // but typing since the send is kept, and so is a word the daemon could not show.
-      const saved = { ...answer, model: answer.model === HIDDEN ? sent.model : answer.model, effort: answer.effort === HIDDEN ? sent.effort : answer.effort };
-      setValues((now) => (JSON.stringify(now) === JSON.stringify(sent) ? texts(saved) : now));
-      setClean(saved);
-      return client.invalidateQueries({ queryKey: factoryKey });
-    },
-  });
-
-  const set = <K extends keyof Texts>(key: K, value: Texts[K]) => {
-    setProblem(null);
-    save.reset();
-    setValues((v) => ({ ...v, [key]: value }));
-  };
-
-  const submit = (event: FormEvent) => {
-    event.preventDefault();
-    const next: FactorySettings = {
-      paused: values.paused,
-      model: values.model.trim(),
-      effort: values.effort.trim(),
-      max_runs: num(values.max_runs),
-      max_gates: num(values.max_gates),
-      poll_seconds: num(values.poll_seconds),
-      feedback_seconds: num(values.feedback_seconds),
-    };
-    const wrong = checkSettings(next);
-    setProblem(wrong);
-    if (wrong === null) save.mutate({ next, sent: values });
-  };
-
-  const number = (label: string, key: NumericSetting) => (
-    <label className="block text-xs text-neutral-400">
-      {label}
-      <input type="number" inputMode="numeric" value={values[key]} onChange={(e) => set(key, e.target.value)} className={field} />
-    </label>
-  );
-  const word = (label: string, key: "model" | "effort") => (
-    <label className="block text-xs text-neutral-400">
-      {label}
-      <input autoComplete="off" spellCheck={false} value={values[key]} onChange={(e) => set(key, e.target.value)} className={`${field} font-mono`} />
-    </label>
-  );
-
-  return (
-    <form onSubmit={submit} aria-label="Factory settings" className="grid gap-3 rounded-lg border border-neutral-800 p-3 sm:grid-cols-3">
-      <label className="flex items-center gap-2 self-end text-xs text-neutral-300 sm:col-span-3">
-        <input type="checkbox" checked={values.paused} onChange={(e) => set("paused", e.target.checked)} />
-        Pause claims
-      </label>
-      {word("Model", "model")}
-      {word("Effort", "effort")}
-      {number("Max runs", "max_runs")}
-      {number("Max gates", "max_gates")}
-      {number("Poll seconds", "poll_seconds")}
-      {number("Feedback seconds", "feedback_seconds")}
-      {(problem ?? (save.isError ? save.error.message : null)) && (
-        <p role="alert" className="text-xs text-red-400 sm:col-span-3">
-          {problem ?? save.error?.message}
-        </p>
-      )}
-      <div className="flex justify-end sm:col-span-3">
-        <button type="submit" disabled={save.isPending} className={primaryButton}>
-          Save
-        </button>
-      </div>
-    </form>
-  );
-}
+import { useEffect, useRef, useState } from "react";
+import { HIDDEN, setProjectFactory, type Project, type ProjectFactory } from "./api";
+import { factoryKey } from "./factory";
+import { button, inlineField } from "./Modal";
 
 /** A project's factory setting as a key that does not depend on the order of a JSON object's fields. */
 const keyOf = (f: ProjectFactory) => `${f.on}|${f.paused}|${f.login}`;
@@ -137,6 +15,7 @@ const keyOf = (f: ProjectFactory) => `${f.on}|${f.paused}|${f.login}`;
  * switch and the pause send the saved login, and only Save login sends what is typed. A refusal
  * says why beside the row.
  */
+// Settings → Projects saves the same setting through its review bar with its own rules; #459 gives both one save path.
 export function ProjectFactoryControls({ project, factory }: { project: Project; factory: ProjectFactory }) {
   const client = useQueryClient();
   const [typed, setTyped] = useState<string>();

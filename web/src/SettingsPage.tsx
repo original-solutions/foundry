@@ -1,9 +1,7 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useParams } from "@tanstack/react-router";
-import { useEffect, useRef, type ReactNode } from "react";
-import { factoryOverview } from "./api";
+import type { ReactNode } from "react";
 import type { DesktopStatus } from "./AlertsBell";
-import { factoryKey } from "./factory";
+import { useFactoryOverview } from "./factory";
 import type { FleetState, MachineView } from "./fleet";
 import type { Notify } from "./notify";
 import { SettingsAppearance } from "./SettingsAppearance";
@@ -125,17 +123,9 @@ function Entry({ entry, active, machine }: { entry: NavEntry; active: boolean; m
 export function SettingsPage({ notify, machines, here, state }: PageProps) {
   const { category: named, machine } = useParams({ strict: false });
   const category: Category = machine !== undefined ? "machines" : categoryOf(named);
-  const client = useQueryClient();
   const theme = useTheme();
-  const { data: overview } = useQuery({ queryKey: factoryKey, queryFn: factoryOverview, retry: false });
-
   // The overview follows the events socket, as the Factory view's does: read again when the settings or a status change.
-  const seen = useRef({ statuses: state.factory, seq: state.settings.seq });
-  useEffect(() => {
-    if (seen.current.statuses === state.factory && seen.current.seq === state.settings.seq) return;
-    seen.current = { statuses: state.factory, seq: state.settings.seq };
-    void client.invalidateQueries({ queryKey: factoryKey });
-  }, [client, state.factory, state.settings.seq]);
+  const { data: overview } = useFactoryOverview(state.factory, state.settings.seq);
 
   const groups = navEntries({
     factory: overview?.settings,

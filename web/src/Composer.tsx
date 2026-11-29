@@ -1,7 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { listMachines, type Project } from "./api";
 import { safeBranch, sameBranch } from "./branch";
+import { clearComposerDraft, forgetSentDraft, useComposerDraft, type Draft } from "./composerDraft";
 import { promptOf, sendKey, SparkIcon } from "./FirstPrompt";
 import type { WorkspaceView } from "./fleet";
 import { jumpKey, SearchIcon } from "./JumpPalette";
@@ -148,6 +149,16 @@ function planOf(items: string[], project: Project | undefined, workspaces: Works
  *
  * A task written as a list offers to split: each item then makes its own workspace and session
  * with the same project, base, model and machine, one after another, and none is landed in.
+ *
+ * What is written (task, name, base, model, project and machine) is a draft kept outside the box
+ * (`useComposerDraft`, by `id`), so it survives the box leaving the screen (a trip to Settings)
+ * and the box comes back as it was left. A task starting clears the whole draft (task, name,
+ * project, base, model and machine) when the box goes away: a session started, the page's
+ * `onDone` took it away, or the box left while a start was in flight or after its workspace was
+ * made. A box that stays and resets in place clears only its task and name,
+ * keeping its project, base, model and machine. A box in a dialog passes `keep={false}`: each
+ * opening starts from what it is given. The Projects chip and "Add a project" open the Projects
+ * dialog, and a project added there is the one chosen.
  */
 export function Composer({
   mode,
@@ -159,6 +170,7 @@ export function Composer({
   onJump,
   doneLabel,
   onDone,
+  keep = true,
   initialTask = "",
   initialMachine = "",
 }: {
@@ -177,18 +189,16 @@ export function Composer({
   doneLabel: string;
   /** What that button does; by default it clears the box for the next task. */
   onDone?: () => void;
+  /** Whether the draft is kept while the box is gone; false starts each mount from what it is given. */
+  keep?: boolean;
   /** The task the box opens with. */
   initialTask?: string;
   /** The machine the box opens set to: empty for this machine, `"choose"`, or another machine's id. */
   initialMachine?: string;
 }) {
-  const [task, setTask] = useState(initialTask);
-  const [name, setName] = useState("");
-  const [base, setBase] = useState("main");
-  const [model, setModel] = useState("opus");
-  const [projectId, setProjectId] = useState(projects[0]?.id ?? "");
-  /** The machine picked: empty for this machine. */
-  const [machine, setMachine] = useState(initialMachine);
+  const [draft, change] = useComposerDraft(id, { task: initialTask, machine: initialMachine }, keep);
+  const { task, name, base, model, projectId, machine } = draft;
+  const setTask = (value: string) => change({ task: value });
   const [focused, setFocused] = useState(false);
   /** Whether the Projects dialog is open. */
   const [managing, setManaging] = useState(false);
@@ -224,16 +234,31 @@ export function Composer({
   const trouble = ended && (ended.missed.length > 0 || ended.warned.length > 0) ? ended : undefined;
   // Read only once the box is open: the board's closed bar shows no machine.
   const listed = useQuery({ queryKey: ["machines"], queryFn: listMachines, retry: false, enabled: open });
+  // A box that goes away with a start in flight, or with a workspace made, forgets its draft if it
+  // still holds exactly what was sent: a start's own callbacks do not run once the box is gone, and
+  // the box that comes back must not send it again. A draft changed since (a new task typed) is kept.
+  const sentDraft = useRef<Draft | null>(null);
+  const spent = useRef(false);
+  useEffect(() => {
+    spent.current = busy || made;
+  }, [busy, made]);
+  useEffect(
+    () => () => {
+      if (spent.current && sentDraft.current) forgetSentDraft(id, sentDraft.current);
+    },
+    [id],
+  );
   const others = listed.data ? listed.data.machines.filter((m) => m.id !== listed.data.me) : [];
 
   const submit = () => {
     if (!ready || !project) return;
+    sentDraft.current = draft;
     each.run.reset();
     if (plan) {
       const inputs = plan.map((p) => ({ project: project.id, base: base.trim(), name: p.name, then: p.then, machine: machine || undefined, model: model.trim(), prompt: p.prompt }));
       each.run.mutate(inputs, {
         // Each one shows up on the board as it starts, so nothing is landed in; what did not start stays in the box.
-        onSuccess: ({ missed, warned }) => (missed.length === 0 && warned.length === 0 ? (onDone ?? clear)() : setTask(leftOver(missed))),
+        onSuccess: ({ missed, warned }) => (missed.length > 0 || warned.length > 0 ? change({ task: leftOver(missed) }) : done()),
       });
       return;
     }
@@ -249,16 +274,30 @@ export function Composer({
       },
       {
         // A request that waits is shown in the waiting list; the box is done with it.
-        onSuccess: ({ session, warning }) => (session ? onCreated(session, warning) : (onDone ?? clear)()),
+        onSuccess: ({ session, warning }) => {
+          if (session) {
+            clearComposerDraft(id);
+            onCreated(session, warning);
+          } else done();
+        },
       },
     );
   };
-  const clear = () => {
-    create.reset();
-    each.run.reset();
-    setTask("");
-    setName("");
-    setSplit(false);
+  /**
+   * A task is through. The page's `onDone` takes the box away, so the whole draft goes; without
+   * it the box stays and resets in place, clearing the task and name and keeping its project,
+   * base, model and machine.
+   */
+  const done = () => {
+    if (onDone) {
+      clearComposerDraft(id);
+      onDone();
+    } else {
+      change({ task: "", name: "" });
+      create.reset();
+      each.run.reset();
+      setSplit(false);
+    }
   };
 
   return (
@@ -328,7 +367,7 @@ export function Composer({
                           on ? "border-neutral-300 bg-neutral-100 text-neutral-900" : "border-neutral-700 text-neutral-300 hover:border-neutral-500"
                         }`}
                       >
-                        <input type="radio" name="project" value={p.id} checked={on} onChange={() => setProjectId(p.id)} className="sr-only" />
+                        <input type="radio" name="project" value={p.id} checked={on} onChange={() => change({ projectId: p.id })} className="sr-only" />
                         <ProjectFace project={p.name} />
                         {p.name}
                       </label>
@@ -345,7 +384,7 @@ export function Composer({
               </button>
               <label className="flex items-center gap-1.5">
                 from
-                <input name="base" aria-label="Base" value={base} onChange={(e) => setBase(e.target.value)} style={{ width: `${Math.max(base.length, 4) + 2.5}ch` }} className={inlineField} />
+                <input name="base" aria-label="Base" value={base} onChange={(e) => change({ base: e.target.value })} style={{ width: `${Math.max(base.length, 4) + 2.5}ch` }} className={inlineField} />
               </label>
               <label className="flex items-center gap-1.5">
                 with
@@ -354,7 +393,7 @@ export function Composer({
                   aria-label="Model"
                   list={`${id}-models`}
                   value={model}
-                  onChange={(e) => setModel(e.target.value)}
+                  onChange={(e) => change({ model: e.target.value })}
                   style={{ width: `${Math.max(model.length, 4) + 4}ch` }}
                   className={`${inlineField} [&::-webkit-calendar-picker-indicator]:hidden`}
                 />
@@ -369,7 +408,7 @@ export function Composer({
               ) : (
                 <label className="flex items-center gap-1.5">
                   on
-                  <select name="machine" aria-label="Machine" value={machine} onChange={(e) => setMachine(e.target.value)} className={`${inlineField} font-sans`}>
+                  <select name="machine" aria-label="Machine" value={machine} onChange={(e) => change({ machine: e.target.value })} className={`${inlineField} font-sans`}>
                     <option value="">this machine</option>
                     <option value="choose">let Foundry choose</option>
                     {others.map((m) => (
@@ -409,7 +448,7 @@ export function Composer({
               autoComplete="off"
               spellCheck={false}
               value={name}
-              onChange={(e) => setName(e.target.value)}
+              onChange={(e) => change({ name: e.target.value })}
               placeholder={(name.trim() ? suggested : shown) || "named from the task"}
               className={`${inlineField} w-48 max-w-full font-sans`}
             />
@@ -459,7 +498,7 @@ export function Composer({
                 </p>
               ))}
             </div>
-            <button type="button" onClick={onDone ?? clear} className="text-neutral-300 underline decoration-neutral-600 underline-offset-4 hover:text-neutral-100">
+            <button type="button" onClick={done} className="text-neutral-300 underline decoration-neutral-600 underline-offset-4 hover:text-neutral-100">
               {doneLabel}
             </button>
           </div>
@@ -468,14 +507,14 @@ export function Composer({
           <div role={create.isError ? "alert" : "status"} className={`flex flex-wrap items-center gap-2 px-1 text-sm ${create.isError ? "text-red-400" : "text-amber-300"}`}>
             <span className="min-w-0 flex-1">{create.isError ? create.error?.message : warning}</span>
             {made && (
-              <button type="button" onClick={onDone ?? clear} className="text-neutral-300 underline decoration-neutral-600 underline-offset-4 hover:text-neutral-100">
+              <button type="button" onClick={done} className="text-neutral-300 underline decoration-neutral-600 underline-offset-4 hover:text-neutral-100">
                 {doneLabel}
               </button>
             )}
           </div>
         )}
       </form>
-      <Projects open={managing} onOpenChange={setManaging} projects={projects} onAdded={setProjectId} />
+      <Projects open={managing} onOpenChange={setManaging} projects={projects} onAdded={(added) => change({ projectId: added })} />
     </>
   );
 }
