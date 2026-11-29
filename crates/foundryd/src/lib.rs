@@ -4,6 +4,7 @@ use std::process::ExitCode;
 
 pub mod api;
 pub mod attention;
+pub mod base64;
 pub mod clock;
 pub mod coordinator;
 pub mod daemon;

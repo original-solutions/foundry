@@ -373,15 +373,23 @@ impl RunContext<'_> {
         Ok(self.worker.send(session, message, only_if_prompts)?)
     }
 
-    /// Every factory session of `workspace` ended.
+    /// Every factory session of `workspace` ended. One the fleet shows archived has none left,
+    /// and its owner, which no longer knows it, would refuse the call on every pass.
     pub fn end_sessions(&self, workspace: WorkspaceId) -> Result<(), RunError> {
         self.held()?;
+        if self.view.archived(workspace) {
+            return Ok(());
+        }
         Ok(self.worker.end_sessions(workspace)?)
     }
 
-    /// `workspace` archived, forced.
+    /// `workspace` archived, forced. One the fleet shows archived already is: its owner's
+    /// record says so.
     pub fn archive(&self, workspace: WorkspaceId) -> Result<(), RunError> {
         self.held()?;
+        if self.view.archived(workspace) {
+            return Ok(());
+        }
         Ok(self.worker.archive(workspace)?)
     }
 
@@ -3263,6 +3271,34 @@ mod tests {
         assert!(rig.sim.calls().is_empty());
         assert!(rig.worker.calls().is_empty());
         assert!(rig.worker.host_calls().is_empty());
+    }
+
+    /// A workspace the fleet shows archived has no session left and nothing to archive: ending
+    /// its sessions and archiving it are done with nothing asked of a machine, which no longer
+    /// knows it and would refuse on every pass.
+    #[test]
+    fn an_archived_workspace_is_ended_and_archived_with_nothing_asked() {
+        let mut rig = Rig::new();
+        let workspace = WorkspaceId(uuid::Uuid::from_u128(0xa11));
+        rig.view = StoreView::builder()
+            .workspace(foundry_proto::record::Record {
+                owner: machine(),
+                version: 1,
+                deleted: true,
+                body: foundry_proto::record::Workspace {
+                    id: workspace,
+                    project: project_id(),
+                    name: "fac/8-1".into(),
+                    branch: "fac/8-1".into(),
+                    base: "main".into(),
+                    setup: None,
+                },
+            })
+            .build();
+        let ctx = rig.ctx();
+        assert!(ctx.end_sessions(workspace).is_ok());
+        assert!(ctx.archive(workspace).is_ok());
+        assert!(rig.worker.calls().is_empty());
     }
 
     mod going_stuck {

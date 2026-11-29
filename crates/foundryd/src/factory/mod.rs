@@ -1008,22 +1008,45 @@ impl Worker for NoWorker {
 
 /// What each login's tracker is made from. The daemon makes it once and hands clones to the
 /// factory and to the attention list's retries, so every tracker of a login counts in the one
-/// budget `budgets` holds for it.
+/// budget `budgets` holds for it, and every caller shares the one GitHub App token minter,
+/// whose cache of installation tokens is the daemon's only one ([`github::Gh`] is made per call
+/// and holds none).
 #[derive(Clone)]
 pub struct Trackers {
     secrets: Arc<dyn Secrets>,
     clock: Arc<dyn Clock>,
     budgets: Arc<github::Budgets>,
+    app_tokens: Arc<github::app::AppTokens>,
 }
 
 impl Trackers {
-    /// Trackers that read tokens from `secrets` and count in budgets of their own.
+    /// Trackers that read tokens from `secrets` and count in budgets of their own, with a GitHub
+    /// App token minter of their own that reads Apps from `secrets` and calls GitHub on this
+    /// machine's wall clock.
     pub(crate) fn new(secrets: Arc<dyn Secrets>, clock: Arc<dyn Clock>) -> Self {
+        let app_tokens = Arc::new(github::app::AppTokens::for_daemon(secrets.clone()));
+        Self::with_app_tokens(secrets, clock, app_tokens)
+    }
+
+    /// Trackers as [`Self::new`] makes them, sharing `app_tokens` as their App token minter, such
+    /// as one over a scripted GitHub in a test.
+    pub(crate) fn with_app_tokens(
+        secrets: Arc<dyn Secrets>,
+        clock: Arc<dyn Clock>,
+        app_tokens: Arc<github::app::AppTokens>,
+    ) -> Self {
         Self {
             secrets,
             clock,
             budgets: Arc::default(),
+            app_tokens,
         }
+    }
+
+    /// The daemon's GitHub App token minter, shared by every clone of these trackers. Nothing
+    /// in the factory calls it yet.
+    pub fn app_tokens(&self) -> &Arc<github::app::AppTokens> {
+        &self.app_tokens
     }
 
     /// The tracker for `login` with its token, counting in the login's budget; `None` when no
@@ -2008,6 +2031,36 @@ mod tests {
             trackers.gh("rawphp").unwrap().budget(),
             clone.gh("rawphp").unwrap().budget()
         ));
+    }
+
+    /// The App token minter is made once with the trackers: every clone, the attention list's
+    /// included, reads one cache of tokens, so a token minted for an owner serves every caller
+    /// until it is renewed.
+    #[test]
+    fn every_clone_of_the_trackers_shares_one_app_token_minter() {
+        let trackers = Trackers::new(
+            Arc::new(crate::secrets::MemorySecrets::default()),
+            Arc::new(FakeClock::new()),
+        );
+        let clone = trackers.clone();
+        assert!(Arc::ptr_eq(trackers.app_tokens(), clone.app_tokens()));
+        let other = Trackers::new(
+            Arc::new(crate::secrets::MemorySecrets::default()),
+            Arc::new(FakeClock::new()),
+        );
+        assert!(!Arc::ptr_eq(trackers.app_tokens(), other.app_tokens()));
+    }
+
+    /// Trackers can be given their minter, so a test can put one over a scripted GitHub; every
+    /// clone shares the one given.
+    #[test]
+    fn trackers_given_a_minter_share_that_one() {
+        let secrets: Arc<dyn Secrets> = Arc::new(crate::secrets::MemorySecrets::default());
+        let given = Arc::new(github::app::AppTokens::for_daemon(secrets.clone()));
+        let trackers =
+            Trackers::with_app_tokens(secrets, Arc::new(FakeClock::new()), given.clone());
+        assert!(Arc::ptr_eq(trackers.app_tokens(), &given));
+        assert!(Arc::ptr_eq(trackers.clone().app_tokens(), &given));
     }
 
     #[test]

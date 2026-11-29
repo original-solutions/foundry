@@ -59,6 +59,11 @@ The test asserts each row exactly: these hooks, in this order, and no other of t
 
 An early run left the session idle for three minutes and got a `Notification` after the `Stop`. `next_state` ignores a notification in idle, so it changes nothing.
 
+No hook says the denial was taken, so the test reads the screen after the answer. The words changed between versions, and the test accepts either; it fails when neither shows:
+
+- **2.1.322** shows "⎿ User rejected write to denied.txt". Seen on Linux on 2026-11-29; the check looked for "User rejected" in it until 2.1.332.
+- **2.1.332** shows "⎿ Rejected write to denied.txt", and not "User rejected". Seen on Linux on 2026-11-29, with the `sonnet` model through the gateway. Looking only for "User rejected", the plain test failed at the denial on 2.1.332; with the new words it passes.
+
 ## Gaps this leaves in `sessions`
 
 1. **An interrupted turn posts none of the seven hooks.** There is no `Stop` after Esc, so the session keeps the state it had. The run saw `waiting for you`, because the interrupted `ping` had asked for permission. A tool that asks nothing would leave the session `working`, which turns `stuck` after 10 minutes; that follows from no hook arriving, and the run did not try it. `sessions` needs a rule for this.
