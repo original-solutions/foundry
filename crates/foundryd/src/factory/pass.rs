@@ -2430,6 +2430,10 @@ pub(crate) mod testing {
         pub(crate) late_writes: Vec<String>,
         /// Open draft pull requests by number, with their head branch.
         pub(crate) pulls: BTreeMap<u64, String>,
+        /// The pull requests of `pulls` that are merged.
+        pub(crate) merged: std::collections::BTreeSet<u64>,
+        /// A needle, how many calls holding it were made before the issue closes, and the issue.
+        pub(crate) close_after: Option<(String, usize, u64)>,
         /// The label writes that succeeded, by the repo they named.
         pub(crate) label_writes: BTreeMap<String, u64>,
         /// Whether the snapshot's search answers newest first, as GitHub's need not answer by
@@ -2518,6 +2522,12 @@ pub(crate) mod testing {
             self.lock().failures.push((needle.into(), times));
         }
 
+        /// Closes `issue` once `times` calls holding `needle` were made, as a person closing it
+        /// between two reads of one pass does.
+        pub(crate) fn close_after(&self, needle: &str, times: usize, issue: u64) {
+            self.lock().close_after = Some((needle.into(), times, issue));
+        }
+
         pub(crate) fn calls(&self) -> Vec<Vec<String>> {
             self.lock().calls.clone()
         }
@@ -2573,6 +2583,18 @@ pub(crate) mod testing {
 
         pub(crate) fn answer(&self, args: &[String]) -> Result<String, TrackerError> {
             let mut state = self.lock();
+            if let Some((needle, times, issue)) = state.close_after.clone() {
+                let made = state
+                    .calls
+                    .iter()
+                    .filter(|call| call.join(" ").contains(&needle))
+                    .count();
+                if made >= times
+                    && let Some(issue) = state.issues.get_mut(&issue)
+                {
+                    issue.closed = true;
+                }
+            }
             state.calls.push(args.to_vec());
             if is_write(args) && self.lost.load(Ordering::SeqCst) {
                 state.late_writes.push(args.join(" "));
@@ -2783,10 +2805,11 @@ pub(crate) mod testing {
                         .pulls
                         .get(&n)
                         .ok_or_else(|| Self::other(args, "Could not resolve to a PullRequest"))?;
+                    let merged = state.merged.contains(&n);
                     Ok(json!({
                         "number": n,
-                        "isDraft": true,
-                        "state": "OPEN",
+                        "isDraft": !merged,
+                        "state": if merged { "MERGED" } else { "OPEN" },
                         "headRefName": head,
                         "isCrossRepository": false,
                         "baseRefName": "main",
@@ -10416,6 +10439,98 @@ cat "$d/answer""#,
                 (1 + changes, 1 + changes)
             );
             assert!(total < BOUND, "{total} points: {}", spent(&fleet.budget));
+        }
+    }
+
+    /// What the pass says of a run whose stuck path ended it as `go_stuck_after` found fit
+    /// (#516): the stuck path of a stop asked for by hand, with the issue open, closed by a
+    /// person between the stop's read and the stuck path's, or closed by the run's own merge.
+    mod a_run_the_stuck_path_ends {
+        use super::*;
+
+        /// A building run of issue 5 with a stop asked for, its issue in the pass's snapshot.
+        fn stop_asked_for(rig: &Rig) -> RunId {
+            rig.hub.issue(5, &["factory:building"]);
+            rig.hub.edit(5, |i| i.assignees = vec![LOGIN.into()]);
+            let run = rig.run_in(5, 1, State::Building);
+            rig.ledger
+                .write(
+                    &run,
+                    &Event::StopRequested {
+                        by: "operator".into(),
+                    },
+                    &Cause::new(CauseStep::Start, "test"),
+                )
+                .unwrap();
+            run
+        }
+
+        fn said_once(report: &PassReport, run: &RunId) -> String {
+            let said: Vec<&String> = report
+                .runs
+                .iter()
+                .filter(|(r, _)| r == run)
+                .map(|(_, said)| said)
+                .collect();
+            assert_eq!(said.len(), 1, "{report:?}");
+            said[0].clone()
+        }
+
+        fn outcome_of(rig: &Rig, run: &RunId) -> serde_json::Value {
+            let finished = rig.ledger.read(run).unwrap().pop().unwrap();
+            assert_eq!(finished.event, "finished");
+            finished.data
+        }
+
+        #[test]
+        fn a_run_that_goes_stuck_is_said_to_be_stuck() {
+            let mut rig = Rig::new();
+            let run = stop_asked_for(&rig);
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            assert_eq!(said_once(&report, &run), "stuck: stopped by hand");
+            assert_eq!(outcome_of(&rig, &run)["outcome"], "stuck");
+            assert_eq!(rig.hub.labels(5), ["factory:stuck"]);
+        }
+
+        #[test]
+        fn a_run_whose_issue_a_person_closed_during_the_pass_is_said_to_be_abandoned() {
+            let mut rig = Rig::new();
+            let run = stop_asked_for(&rig);
+            // The stop reads the issue live once, open, and the stuck path reads it again.
+            rig.hub.close_after("issue view 5", 1, 5);
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            assert_eq!(said_once(&report, &run), "stop: Abandoned");
+            let finished = outcome_of(&rig, &run);
+            assert_eq!(finished["outcome"], "stuck");
+            assert!(rig.hub.labels(5).iter().all(|l| l != "factory:stuck"));
+        }
+
+        #[test]
+        fn a_run_whose_own_merge_closed_the_issue_during_the_pass_is_said_to_be_ended() {
+            let mut rig = Rig::new();
+            let run = stop_asked_for(&rig);
+            rig.ledger
+                .write(
+                    &run,
+                    &Event::PrOpened {
+                        pr: 12,
+                        url: format!("https://github.com/{REPO}/pull/12"),
+                    },
+                    &Cause::new(CauseStep::Start, "test"),
+                )
+                .unwrap();
+            {
+                let mut hub = rig.hub.lock();
+                hub.pulls.insert(12, "fac/5-1".into());
+                hub.merged.insert(12);
+            }
+            rig.hub.close_after("issue view 5", 1, 5);
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            assert_eq!(said_once(&report, &run), "stop: Ended");
+            assert_eq!(outcome_of(&rig, &run)["pr_end"], "merged");
         }
     }
 }

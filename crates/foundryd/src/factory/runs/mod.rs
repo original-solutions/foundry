@@ -1605,6 +1605,8 @@ pub(crate) mod testing {
         closing: Vec<Value>,
         branches: BTreeSet<String>,
         failures: Vec<(String, usize)>,
+        /// Once this many calls containing the needle were made, the issue reads closed.
+        close_after: Option<(String, usize)>,
         lost: Vec<(String, usize)>,
         /// Calls containing one of these are refused as an invalid argument, as a branch name
         /// the tracker will not take is.
@@ -1666,6 +1668,7 @@ pub(crate) mod testing {
                     closing: vec![],
                     branches: BTreeSet::new(),
                     failures: vec![],
+                    close_after: None,
                     lost: vec![],
                     refused: vec![],
                     calls: vec![],
@@ -1753,6 +1756,12 @@ pub(crate) mod testing {
         /// Makes the next `times` calls whose arguments contain `needle` fail.
         pub fn fail(&self, needle: &str, times: usize) {
             self.lock().failures.push((needle.into(), times));
+        }
+
+        /// Closes the issue once `times` calls whose arguments contain `needle` were answered, as
+        /// a person closing it between two reads of one pass does.
+        pub fn close_after(&self, needle: &str, times: usize) {
+            self.lock().close_after = Some((needle.into(), times));
         }
 
         /// Makes every call whose arguments contain `needle` fail as an invalid argument.
@@ -1846,6 +1855,16 @@ pub(crate) mod testing {
 
         fn answer_once(&self, args: &[String]) -> Result<String, TrackerError> {
             let mut state = self.lock();
+            if let Some((needle, times)) = &state.close_after {
+                let made = state
+                    .calls
+                    .iter()
+                    .filter(|call| call.join(" ").contains(needle.as_str()))
+                    .count();
+                if made >= *times {
+                    state.closed = true;
+                }
+            }
             state.calls.push(args.to_vec());
             let joined = args.join(" ");
             if let Some(at) = state
@@ -3963,7 +3982,8 @@ mod tests {
             building(&rig, &run);
             rig.moved(&run, State::Building, State::Stuck);
             let mut at = progress(&rig, &run, State::Building);
-            go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
+            let end = go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
+            assert_eq!(end, StuckEnd::Stuck);
             assert!(rig.sim.writes().is_empty());
             assert!(rig.worker.calls().is_empty());
             assert!(rig.finished(&run));
@@ -4010,7 +4030,8 @@ mod tests {
         fn an_open_issue_in_the_snapshot_goes_stuck_after_one_live_read() {
             let (rig, run) = snapped_rig();
             let mut at = progress(&rig, &run, State::Building);
-            go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
+            let end = go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
+            assert_eq!(end, StuckEnd::Stuck);
             assert!(rig.sim.labels().iter().any(|l| l == "factory:stuck"));
             assert!(
                 rig.sim
@@ -4030,7 +4051,8 @@ mod tests {
             own_merge(&rig, &run);
             rig.sim.set_closed(true);
             let mut at = progress(&rig, &run, State::Building);
-            go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
+            let end = go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
+            assert_eq!(end, StuckEnd::Ended);
             assert!(rig.sim.writes().is_empty(), "{:?}", rig.sim.writes());
             let finished = rig.events(&run).pop().unwrap();
             assert_eq!(finished.event, "finished");
@@ -4051,7 +4073,7 @@ mod tests {
                 ran.set(true);
                 Ok(())
             };
-            go_stuck(
+            let end = go_stuck(
                 &rig.ctx(),
                 ISSUE,
                 &mut at,
@@ -4060,6 +4082,7 @@ mod tests {
                 Some(&after_stop),
             )
             .unwrap();
+            assert_eq!(end, StuckEnd::Abandoned);
             assert!(!ran.get(), "after_stop ran");
             assert!(rig.sim.writes().is_empty(), "{:?}", rig.sim.writes());
             let finished = rig.events(&run).pop().unwrap();

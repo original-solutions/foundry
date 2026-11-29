@@ -4953,6 +4953,40 @@ mod tests {
             assert_eq!(world.count(), count);
         }
 
+        /// The snapshot holds the issue open and the stuck path's live read finds a person
+        /// closed it: the round's refused start abandons the run, and the step says so.
+        #[test]
+        fn a_refused_start_of_a_round_on_an_issue_a_person_closed_abandons_the_run() {
+            let mut world = World::reviewed();
+            world.rig.worker.on_create(Ok(fresh()));
+            world
+                .rig
+                .worker
+                .on_start_session(Err(WorkerError::Failed("no such model".into())));
+            assert!(matches!(world.go(), FeedbackStep::Decided { .. }));
+            assert_eq!(world.go(), FeedbackStep::Preparing(Wait::Workspace));
+            world.rig.view = round_view();
+            world.rig.sim.set_closed(true);
+            world.rig.snapshot = Some(snapshot_holding(&["factory:building"], &[LOGIN], UPDATED));
+            assert_eq!(world.go(), FeedbackStep::Abandoned);
+            assert!(world.rig.finished(&world.run));
+            assert!(world.rig.sim.writes().is_empty());
+        }
+
+        /// The same for a stuck decision of the round that the ledger holds.
+        #[test]
+        fn a_stuck_decision_of_a_round_on_an_issue_a_person_closed_abandons_the_run() {
+            let mut world = a_round_in_setup();
+            world.rig.step(
+                &world.run,
+                "stuck-stop {\"code\":\"text-changed-during-build\",\"stop\":{\"reason\":\"said so\"}}",
+            );
+            world.rig.sim.set_closed(true);
+            world.rig.snapshot = Some(snapshot_holding(&["factory:building"], &[LOGIN], UPDATED));
+            assert_eq!(world.go(), FeedbackStep::Abandoned);
+            assert!(world.rig.finished(&world.run));
+        }
+
         #[test]
         fn a_text_stop_of_a_round_cut_after_the_move_to_stuck_is_finished_by_the_next_pass() {
             let world = a_round_in_setup();

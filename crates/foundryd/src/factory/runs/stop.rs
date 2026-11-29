@@ -1768,6 +1768,22 @@ mod tests {
             assert_eq!(stuck_comments(&rig), 1);
         }
 
+        /// The stop's own read finds the issue open, so the stuck path is reached with a stuck
+        /// decision already begun; its live read finds the issue closed by a person.
+        #[test]
+        fn a_stuck_decision_begun_on_an_issue_a_person_closed_abandons_the_run() {
+            let (mut rig, run) = requested();
+            rig.step(
+                &run,
+                "stuck-stop {\"code\":\"session-stuck\",\"stop\":{\"reason\":\"said so\"}}",
+            );
+            rig.sim.set_closed(true);
+            rig.snapshot = Some(snapshot_holding(&["factory:building"], &[LOGIN], UPDATED));
+            assert_eq!(pass(&rig, &run), StopStep::Abandoned);
+            assert!(rig.finished(&run));
+            assert!(rig.sim.writes().is_empty());
+        }
+
         #[test]
         fn is_left_to_gating_while_the_gate_holds_the_run() {
             let (rig, run) = requested();
@@ -2504,6 +2520,36 @@ mod tests {
                 rig.sim.set_pull(12, pull("CLOSED"));
                 assert!(matches!(pass(&rig, &run), ReconcileStep::Stopped { .. }));
                 assert_eq!(rig.sim.labels(), vec!["factory:stuck"]);
+            }
+
+            /// The snapshot holds the issue open and the stuck path's live read finds a person
+            /// closed it: the step is the run's abandonment, not a stop.
+            #[test]
+            fn abandons_a_run_whose_issue_a_person_closed_the_snapshot_still_holds() {
+                let (mut rig, run) = building_run();
+                rig.write(&run, pr_opened());
+                rig.sim.set_approval(stranger_edited());
+                rig.sim.set_closed(true);
+                rig.sim.set_pull(12, pull("CLOSED"));
+                rig.snapshot = Some(snapshot_holding(&["factory:building"], &[LOGIN], UPDATED));
+                assert_eq!(pass(&rig, &run), ReconcileStep::Abandoned);
+                assert!(rig.finished(&run));
+                assert!(rig.sim.writes().is_empty());
+            }
+
+            /// The same for a stuck decision of this step's own that the ledger holds.
+            #[test]
+            fn abandons_a_run_with_a_stuck_decision_begun_whose_issue_a_person_closed() {
+                let (mut rig, run) = building_run();
+                rig.step(
+                    &run,
+                    "stuck-stop {\"code\":\"text-changed-during-build\",\"stop\":{\"reason\":\"said so\"}}",
+                );
+                rig.sim.set_closed(true);
+                rig.snapshot = Some(snapshot_holding(&["factory:building"], &[LOGIN], UPDATED));
+                assert_eq!(pass(&rig, &run), ReconcileStep::Abandoned);
+                assert!(rig.finished(&run));
+                assert!(rig.sim.writes().is_empty());
             }
 
             #[test]

@@ -2795,6 +2795,19 @@ mod tests {
             assert!(rig.finished(&run));
         }
 
+        /// The snapshot holds the issue open and the stuck path's live read finds a person
+        /// closed it: the step is the run's abandonment, not a stuck run.
+        #[test]
+        fn a_resume_cap_of_zero_on_an_issue_a_person_closed_abandons_the_run() {
+            let (mut rig, run) = interrupted();
+            rig.config.limits.interruption_resumes = 0;
+            rig.sim.set_closed(true);
+            rig.snapshot = Some(snapshot_holding(&["factory:building"], &[LOGIN], UPDATED));
+            assert_eq!(pass(&rig, &run), ResumeStep::Abandoned);
+            assert!(rig.finished(&run));
+            assert!(rig.sim.writes().is_empty());
+        }
+
         /// The runner's case: "used up sends a thread that is gone to stuck as thread-gone".
         #[test]
         fn used_up_sends_a_thread_that_is_gone_to_stuck_as_thread_gone() {
@@ -6054,6 +6067,20 @@ mod tests {
 
         // testing-17: a decision of another step is finished by resume only while a resume is
         // owed, since building skips such a run.
+
+        #[test]
+        fn a_foreign_stuck_decision_of_a_run_whose_issue_a_person_closed_abandons_the_run() {
+            let (mut rig, run) = archived_and_waiting_for_a_machine();
+            rig.step(
+                &run,
+                "stuck-stop {\"code\":\"time-limit\",\"stop\":{\"reason\":\"the run ran past limits.minutes\"}}",
+            );
+            rig.sim.set_closed(true);
+            rig.snapshot = Some(snapshot_holding(&["factory:building"], &[LOGIN], UPDATED));
+            assert_eq!(pass(&rig, &run), ResumeStep::Abandoned);
+            assert!(rig.finished(&run));
+            assert!(rig.sim.writes().is_empty());
+        }
 
         #[test]
         fn a_foreign_stuck_decision_is_finished_while_a_resume_is_owed() {

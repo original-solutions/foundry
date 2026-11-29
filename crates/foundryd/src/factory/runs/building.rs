@@ -2847,6 +2847,40 @@ mod tests {
     mod advance_stuck {
         use super::*;
 
+        /// The snapshot holds the issue open and the live read in the stuck path finds it
+        /// closed by a person: the run is abandoned, and the step says so.
+        #[test]
+        fn a_session_that_said_stuck_on_an_issue_a_person_closed_abandons_the_run() {
+            let (mut rig, run) = built();
+            end_turn(&mut rig, 1, "FACTORY-STOP: stuck");
+            rig.sim.set_closed(true);
+            rig.snapshot = Some(snapshot_holding(&["factory:building"], &[LOGIN], UPDATED));
+            assert_eq!(pass(&rig, &run), BuildStep::Abandoned);
+            no_writes(&rig);
+            assert_eq!(
+                cause_of_last(&rig, &run),
+                ("advance".into(), "issue-closed".into())
+            );
+        }
+
+        /// The same for a stuck decision the ledger holds already.
+        #[test]
+        fn a_stuck_decision_in_the_ledger_on_an_issue_a_person_closed_abandons_the_run() {
+            let (mut rig, run) = built();
+            rig.write(
+                &run,
+                Event::Stuck {
+                    reason: "gave up".into(),
+                    branch: None,
+                    commits_ahead: None,
+                },
+            );
+            rig.sim.set_closed(true);
+            rig.snapshot = Some(snapshot_holding(&["factory:building"], &[LOGIN], UPDATED));
+            assert_eq!(pass(&rig, &run), BuildStep::Abandoned);
+            no_writes(&rig);
+        }
+
         #[test]
         fn carries_out_a_decision_already_in_the_ledger_without_asking_the_worker_or_posting_again()
         {
@@ -4493,6 +4527,21 @@ mod tests {
                 limit(&rig, &run, &cell),
                 LimitStep::Stopped { .. }
             ));
+        }
+
+        /// The pre-check reads a person's close as no own merge, and the stuck path's live read
+        /// ends the run as abandoned, which the step says.
+        #[test]
+        fn the_time_limit_abandons_a_run_past_its_limit_whose_issue_a_person_closed() {
+            let (mut rig, run, cell) = timed_built();
+            sent_back_after_a_pull_request(&rig, &run);
+            rig.sim.set_closed(true);
+            rig.sim
+                .set_pull(12, pull("CLOSED", false, BRANCH, "main", false));
+            rig.snapshot = Some(snapshot_holding(&["factory:building"], &[LOGIN], UPDATED));
+            clock_to(&cell, LIMIT_MS + 1);
+            assert_eq!(limit(&rig, &run, &cell), LimitStep::Abandoned);
+            no_writes(&rig);
         }
 
         #[test]

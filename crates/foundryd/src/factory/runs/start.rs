@@ -3496,6 +3496,23 @@ mod tests {
                 assert!(!rig.finished(&run));
             }
 
+            /// The issue reads open when the pass starts and closed, by a person, when the stuck
+            /// path reads it live: the run is abandoned, and the step says so.
+            #[test]
+            fn an_approval_the_factory_cannot_confirm_on_an_issue_closed_during_the_pass_abandons_the_run()
+             {
+                let mut rig = Rig::new();
+                let run = taken_over(&rig, rig.machine);
+                rig.sim
+                    .set_approval(approval_answer(LABELED_AT, "mallory", &[]));
+                rig.snapshot = Some(snapshot_holding(&["factory:triage"], &[LOGIN], UPDATED));
+                let seen = issue_views(&rig.sim.calls(), ISSUE);
+                rig.sim.close_after("issue view", seen + 1);
+                assert_eq!(pass(&rig, &run), StartStep::Abandoned);
+                assert!(rig.finished(&run));
+                assert!(rig.sim.writes().is_empty());
+            }
+
             #[test]
             fn a_label_the_claim_removed_that_a_stranger_applied_goes_stuck() {
                 let rig = Rig::new();
@@ -4287,6 +4304,31 @@ mod tests {
                 let reason = stuck.data["reason"].as_str().unwrap();
                 assert!(reason.contains("no such skill factory-build"));
                 assert_eq!(rig.sim.labels(), vec!["factory:stuck"]);
+            }
+
+            /// The issue reads open when the pass starts and closed, by a person, when the stuck
+            /// path reads it live: a refused launch abandons the run.
+            #[test]
+            fn a_refused_launch_on_an_issue_closed_during_the_pass_abandons_the_run() {
+                let rig = Rig::new();
+                rig.worker.on_create(Ok(ws_id()));
+                rig.worker.on_start_session(Err(WorkerError::Failed(
+                    "no such skill factory-build".into(),
+                )));
+                let run = match claim(&rig.ctx(), ISSUE, Target::Machine(rig.machine)).unwrap() {
+                    ClaimOutcome::Claimed { run } => run,
+                    other => panic!("{other:?}"),
+                };
+                let mut rig = rig;
+                pass(&rig, &run);
+                show_workspace(&mut rig);
+                rig.snapshot = Some(snapshot_holding(&["factory:triage"], &[LOGIN], UPDATED));
+                let seen = issue_views(&rig.sim.calls(), ISSUE);
+                rig.sim.close_after("issue view", seen + 1);
+                let writes = rig.sim.writes();
+                assert_eq!(pass(&rig, &run), StartStep::Abandoned);
+                assert!(rig.finished(&run));
+                assert_eq!(rig.sim.writes(), writes);
             }
 
             /// A launch-failed stuck path cut short after its decision is finished by the next
@@ -5972,6 +6014,64 @@ mod tests {
                         .count(),
                     2
                 );
+            }
+
+            /// The issue reads open when the pass starts and closed, by a person, when the stuck
+            /// path reads it live: the stuck decision of the ledger ends the run abandoned.
+            #[test]
+            fn a_stuck_line_on_an_issue_a_person_closes_during_the_pass_abandons_the_run() {
+                let (mut rig, run) = started();
+                rig.write(
+                    &run,
+                    Event::Stuck {
+                        reason: "the earlier reason".into(),
+                        branch: None,
+                        commits_ahead: None,
+                    },
+                );
+                rig.snapshot = Some(snapshot_holding(&["factory:building"], &[LOGIN], UPDATED));
+                let seen = issue_views(&rig.sim.calls(), ISSUE);
+                rig.sim.close_after("issue view", seen + 1);
+                assert_eq!(pass(&rig, &run), StartStep::Abandoned);
+                assert!(rig.finished(&run));
+                assert!(rig.sim.writes().is_empty());
+            }
+
+            /// The same where the run's own merged pull request closed the issue.
+            #[test]
+            fn a_stuck_line_on_an_issue_the_runs_own_merge_closes_during_the_pass_ends_the_run() {
+                let (mut rig, run) = started();
+                rig.write(
+                    &run,
+                    Event::PrOpened {
+                        pr: 12,
+                        url: format!("https://github.com/{REPO}/pull/12"),
+                    },
+                );
+                rig.sim.set_pull(
+                    12,
+                    SimPull {
+                        state: "MERGED",
+                        draft: false,
+                        head: "fac/8-1".into(),
+                        base: "main".into(),
+                        cross: false,
+                    },
+                );
+                rig.write(
+                    &run,
+                    Event::Stuck {
+                        reason: "the earlier reason".into(),
+                        branch: None,
+                        commits_ahead: None,
+                    },
+                );
+                rig.snapshot = Some(snapshot_holding(&["factory:building"], &[LOGIN], UPDATED));
+                let seen = issue_views(&rig.sim.calls(), ISSUE);
+                rig.sim.close_after("issue view", seen + 1);
+                assert_eq!(pass(&rig, &run), StartStep::Ended);
+                assert!(rig.finished(&run));
+                assert!(rig.sim.writes().is_empty());
             }
 
             /// The runner's case "a thread T3 no longer knows is stopped at the worktree the
