@@ -647,9 +647,23 @@ fn factory_items(
         let quiet = quiet
             .get(&project.id)
             .is_some_and(|quiet| *quiet >= IDLE_AFTER);
-        if let Some(item) = idle(fleet, project.id, &project.name, believed, quiet, acting) {
-            items.push(item);
-        }
+        // A project the factory builds on neither host nor fleet is idle at once, whatever its
+        // status says: the reason is in the settings, not in a status that may not be written.
+        let item = match crate::factory::both_on_reason(&fleet.settings, project.id) {
+            Some(reason) => Some(fleet.item(
+                Kind::FactoryIdle,
+                project.id,
+                acting,
+                format!(
+                    "The factory of {} is idle: {}",
+                    project.name,
+                    redact(&reason)
+                ),
+                "Turn one of the two switches off".to_owned(),
+            )),
+            None => idle(fleet, project.id, &project.name, believed, quiet, acting),
+        };
+        items.extend(item);
         let Some((writer, status)) = believed else {
             continue;
         };
@@ -779,15 +793,6 @@ fn idle(
             }
         }
         Some((writer, status)) => {
-            if status.not_holding.is_none()
-                && let Some(reason) = &status.idle
-            {
-                return item(
-                    writer,
-                    format!("The factory of {name} is idle: {}", redact(reason)),
-                    "Fix what it names; the factory starts again on its next pass".to_owned(),
-                );
-            }
             if let Some(NotHolding::NoToken { login }) = &status.not_holding {
                 let on = fleet.name(writer);
                 return item(
