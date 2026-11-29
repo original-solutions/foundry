@@ -730,14 +730,15 @@ fn issue(run: &RunId) -> String {
 
 /// What to do about a run that stopped for `reason`, read before [`redact`]: a time limit leaves
 /// a branch the next attempt continues from while the issue text is unedited, and a session that
-/// waits for a person can be answered where it waits. Issue #398 gives each text word for word.
+/// waited for a person is answered on the issue, since the stuck path has ended it and the
+/// factory's comment may carry no question. Issues #398 and #417 give each text word for word.
 fn run_stuck_todo(reason: &str) -> &'static str {
     if reason.starts_with(TIME_LIMIT) {
         "Check how far the run's branch got. To continue from it, move the issue to \
          factory:ready without editing the issue text"
     } else if reason.starts_with(SESSION_WAITING) {
-        "Open the session to see what it is waiting for. Answer it there to finish by hand, or \
-         fix the cause and move the issue out of factory:stuck"
+        "Read the factory's last comment on the issue, answer it there or fix the cause, then \
+         move the issue out of factory:stuck"
     } else {
         "Read the factory's last comment on the issue, fix the cause, then move the issue out of \
          factory:stuck"
