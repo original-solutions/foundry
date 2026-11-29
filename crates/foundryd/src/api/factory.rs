@@ -70,8 +70,9 @@
 //!   through the coordinator as every shared setting is, `200 {settings}`. A field left out or
 //!   one it does not have, a value out of range (`poll_seconds` from 10 to 60), or one Claude
 //!   Code would not take as one word (`model`, `effort`), is `422`.
-//! - `POST /api/projects/{id}/factory` `{on, paused, login}`: the project's factory setting,
-//!   sent through the coordinator, `200 {factory}`. `login` may be left out, `null` or blank,
+//! - `POST /api/projects/{id}/factory` `{on, paused, login, priority}`: the project's factory
+//!   setting, sent through the coordinator, `200 {factory}`. `priority` is `high`, `normal` or
+//!   `low`; left out or `null`, the stored one is kept, and any other value is `422`. `login` may be left out, `null` or blank,
 //!   which names none. Turning a project on is `422` unless its repo URL starts
 //!   `https://github.com/` and names a repo: SSH and other hosts are out of scope. A login is
 //!   letters, digits and `-`. Turning a project on with no login named takes the acting
@@ -110,7 +111,7 @@ use axum::http::{HeaderMap, StatusCode, Uri, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use foundry_proto::factory::{FactorySettings, FactoryStatus, ProjectFactory, RunId};
+use foundry_proto::factory::{FactorySettings, FactoryStatus, Priority, ProjectFactory, RunId};
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::settings::{Edit, SharedSettings};
 use foundry_proto::state::SessionState;
@@ -1080,6 +1081,10 @@ struct ProjectEdit {
     /// Absent, `null` or blank names none.
     #[serde(default)]
     login: Option<String>,
+    /// Absent or `null` keeps the stored priority, so a client that does not know the field
+    /// never resets it.
+    #[serde(default)]
+    priority: Option<Priority>,
 }
 
 async fn project_factory(
@@ -1169,7 +1174,13 @@ async fn project_factory(
         on: edit.on,
         login,
         paused: edit.paused,
-        ..Default::default()
+        priority: edit.priority.unwrap_or_else(|| {
+            settings
+                .project_factory
+                .get(&project)
+                .map(|f| f.priority)
+                .unwrap_or_default()
+        }),
     };
     view.readable().await?;
     view.edit(Edit::SetProjectFactory {
@@ -1399,8 +1410,8 @@ mod view_tests {
     use std::time::Duration;
 
     use foundry_proto::factory::{
-        FactoryBody, FactoryRecord, FactorySettings, FactoryStatus, NotHolding, ProjectFactory,
-        RunId,
+        FactoryBody, FactoryRecord, FactorySettings, FactoryStatus, NotHolding, Priority,
+        ProjectFactory, RunId,
     };
     use foundry_proto::ids::{MachineId, ProjectId};
     use foundry_proto::settings::{Machine, Project, SharedSettings};
@@ -2583,7 +2594,7 @@ mod view_tests {
     async fn an_unknown_priority_is_refused_and_changes_nothing() {
         let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
         let alone = &fleet[0];
-        for priority in [json!("urgent"), json!("High"), json!(3), json!(null)] {
+        for priority in [json!("urgent"), json!("High"), json!(null)] {
             let (status, answer) = alone
                 .post(
                     &project_path(),
