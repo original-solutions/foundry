@@ -515,14 +515,13 @@ struct Placing {
     /// The owner and the version of that session's record, as the pass's view shows it.
     record: Option<(MachineId, u64)>,
     state: Option<State>,
-    /// How many placements its events record: its claim, and each machine a resume or a
-    /// feedback round picked for it.
+    /// How many placements its events record: its claim, each machine the claim moved to, and
+    /// each machine a resume or a feedback round picked for it.
     placements: usize,
-    /// The newest of them was a round's machine that was given up before its session started.
+    /// The newest of them was a machine given up before its session started.
     given_up: bool,
-    /// The machine of its newest placement while that placement's session has not started:
-    /// its claim's, or a round's that was not given up, while the run is not stuck or waiting
-    /// for questions.
+    /// The machine of its newest placement while that placement's session has not started and
+    /// it was not given up ([`Pass::placed`]).
     placed: Option<MachineId>,
 }
 
@@ -1477,46 +1476,73 @@ fn launched(
     (count, newest)
 }
 
-/// How many placements `events` record (the claim, and each machine a resume or a feedback
-/// round picked), whether the newest was a round's machine given up, and that round's machine
-/// while it waits for its session: neither given up nor followed by a launch.
-fn placements(events: &[foundry_proto::factory::RunEvent]) -> (usize, bool, Option<MachineId>) {
+/// What `events` record of a run's placements: how many (its claim, each machine the claim
+/// moved to, and each machine a resume or a feedback round picked), whether the newest was given
+/// up before its session started, and the newest's machine while it waits for its session
+/// (neither given up nor followed by a launch), with whether it is the claim's.
+///
+/// Keep in step with the readers of the same steps: `progress::read_progress` (the claim's
+/// machine), `resume::moved_to` (`claim-moved`), `resume::read_round` and the feedback round
+/// reader (`resume-machine`, `feedback-machine` and their given-up steps).
+fn placements(
+    events: &[foundry_proto::factory::RunEvent],
+) -> (usize, bool, Option<(MachineId, bool)>) {
+    /// What one event says of the run's placement.
+    enum Said {
+        /// A placement on the machine, if its id reads, and whether it is the claim's.
+        Placed(Option<MachineId>, bool),
+        GivenUp,
+        Launched,
+    }
+    let gave_up = [
+        resume::CLAIM_GIVEN_UP,
+        resume::MACHINE_GIVEN_UP,
+        feedback::MACHINE_GIVEN_UP,
+    ];
     let mut count = 0;
     let mut given_up = false;
-    let mut round = None;
-    let rounds = [
-        (resume::MACHINE, resume::MACHINE_GIVEN_UP),
-        (feedback::MACHINE, feedback::MACHINE_GIVEN_UP),
-    ];
+    let mut waiting = None;
     for event in events {
-        if event.event == names::SESSION_LAUNCHED {
-            given_up = false;
-            round = None;
-            continue;
-        }
-        if event.event == "claimed" {
-            count += 1;
-            given_up = false;
-            continue;
-        }
-        if event.event != names::STEP_CHANGED {
-            continue;
-        }
-        let Some(step) = event.data.get("step").and_then(serde_json::Value::as_str) else {
-            continue;
+        let text = |key: &str| event.data.get(key).and_then(serde_json::Value::as_str);
+        let said = match (event.event.as_str(), text("step")) {
+            (names::SESSION_LAUNCHED, _) => Said::Launched,
+            ("claimed", _) => Said::Placed(text("machine").and_then(machine_id), true),
+            (names::STEP_CHANGED, Some(step)) => {
+                if let Some(machine) = step.strip_prefix(resume::CLAIM_MOVED) {
+                    Said::Placed(machine_id(machine), true)
+                } else if let Some(rest) = step
+                    .strip_prefix(resume::MACHINE)
+                    .or_else(|| step.strip_prefix(feedback::MACHINE))
+                {
+                    Said::Placed(
+                        rest.split_once(' ').and_then(|(_, id)| machine_id(id)),
+                        false,
+                    )
+                } else if gave_up.iter().any(|prefix| step.starts_with(prefix)) {
+                    Said::GivenUp
+                } else {
+                    continue;
+                }
+            }
+            _ => continue,
         };
-        for (machine, gave_up) in rounds {
-            if let Some(rest) = step.strip_prefix(machine) {
+        match said {
+            Said::Placed(machine, claim) => {
                 count += 1;
                 given_up = false;
-                round = rest.split_once(' ').and_then(|(_, id)| machine_id(id));
-            } else if step.starts_with(gave_up) {
+                waiting = machine.map(|machine| (machine, claim));
+            }
+            Said::GivenUp => {
                 given_up = true;
-                round = None;
+                waiting = None;
+            }
+            Said::Launched => {
+                given_up = false;
+                waiting = None;
             }
         }
     }
-    (count, given_up, round)
+    (count, given_up, waiting)
 }
 
 /// One unfinished run with what its events say.
@@ -1610,27 +1636,26 @@ impl<'a, 'w> Pass<'a, 'w> {
         Ok(())
     }
 
-    /// The runs placed on a machine whose session has not started, with that machine.
-    fn placed_runs(known: &[Known]) -> Vec<(RunId, MachineId)> {
-        known
-            .iter()
-            .filter(|k| {
-                k.info.confirmed
-                    && !k.info.session
-                    && matches!(k.info.state, None | Some(State::Triage))
-            })
-            .filter_map(|k| {
-                let machine = k.seen.machine.as_deref().and_then(machine_id)?;
-                Some((k.info.id.clone(), machine))
-            })
-            .collect()
+    /// The machine `k` is placed on whose session has not started, of `waiting`, its newest
+    /// placement's: a claim's while the run is confirmed, in `triage` and no launch was sent for
+    /// it; a round's while the run is not stuck or waiting for questions, which makes no session
+    /// until a person moves it on.
+    fn placed(k: &Known, waiting: Option<(MachineId, bool)>) -> Option<MachineId> {
+        let (machine, claim) = waiting?;
+        let placed = if claim {
+            k.info.confirmed
+                && !k.info.session
+                && matches!(k.info.state, None | Some(State::Triage))
+        } else {
+            !matches!(k.info.state, Some(State::Stuck | State::NeedsInfo))
+        };
+        placed.then_some(machine)
     }
 
     /// What this project's runs hold of the fleet, by their events, with the records of their
     /// sessions that `view` shows.
     fn holding(known: &[Known], view: Option<&dyn FleetView>) -> Held {
         let infos: Vec<RunInfo> = known.iter().map(|k| k.info.clone()).collect();
-        let placed: BTreeMap<RunId, MachineId> = Self::placed_runs(known).into_iter().collect();
         Held {
             runs: count(infos.iter().filter(|info| holds_slot(info)).count()),
             gates: count(
@@ -1643,7 +1668,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                 .iter()
                 .map(|k| {
                     let (launches, session) = launched(&k.events);
-                    let (placements, given_up, round) = placements(&k.events);
+                    let (placements, given_up, waiting) = placements(&k.events);
                     let record = session.zip(view).and_then(|((workspace, id), view)| {
                         let record = view.session_of(workspace)?;
                         (record.body.id == id).then_some((record.owner, record.version))
@@ -1656,13 +1681,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                         state: k.info.state,
                         placements,
                         given_up,
-                        // A run stopped stuck or for questions makes no session until a person
-                        // moves it on.
-                        placed: round
-                            .filter(|_| {
-                                !matches!(k.info.state, Some(State::Stuck | State::NeedsInfo))
-                            })
-                            .or_else(|| placed.get(&k.info.id).copied()),
+                        placed: Self::placed(k, waiting),
                     }
                 })
                 .collect(),
@@ -10352,6 +10371,118 @@ mod tests {
         #[test]
         fn a_pass_that_panics_after_its_claim_picked_a_machine_leaves_it_free() {
             a_pass_that_ends_after_its_claim_picked(true);
+        }
+
+        /// A run of 5 claimed on a machine that has been unreachable for 15 minutes, its build
+        /// workspace asked for and never answered, so the resume step moves the claim.
+        fn claimed_on_a_machine_long_gone(x: &Rig) -> (RunId, StoreView) {
+            let gone = MachineId(uuid::Uuid::from_u128(0x7a1));
+            let run = RunId::new(REPO, 5, 1).unwrap();
+            let cause = Cause::new(CauseStep::Start, "test");
+            let step = |step: &str| Event::StepChanged { step: step.into() };
+            for event in [
+                step(&format!("approved {LABELED_AT}")),
+                Event::Claimed {
+                    machine: gone.to_string(),
+                    github_user: LOGIN.into(),
+                },
+                Event::StateChanged {
+                    from: State::Ready,
+                    to: State::Triage,
+                },
+                step("launch-model opus"),
+                step("workspace-requested fac/5-1"),
+            ] {
+                x.ledger.write(&run, &event, &cause).unwrap();
+            }
+            x.hub.issue(5, &["factory:triage"]);
+            x.hub.edit(5, |issue| issue.assignees = vec![LOGIN.into()]);
+            let view = builder_of(1, 0, false)
+                .unreachable(gone, Duration::from_secs(15 * 60))
+                .build();
+            (run, view)
+        }
+
+        /// The claim moves to the builder, whose workspace is still being set up: the
+        /// builder is held for it against the other project's pass, and in a book seeded after
+        /// a restart.
+        #[test]
+        fn a_claim_moved_to_the_builder_holds_it_against_another_project_s_pass() {
+            let (mut x, mut y) = two_projects(1);
+            let (run, view) = claimed_on_a_machine_long_gone(&x);
+            x.view = view.clone();
+            let ours = x.pass();
+            assert!(
+                x.ledger.read(&run).unwrap().iter().any(|event| {
+                    event.data["step"]
+                        .as_str()
+                        .is_some_and(|step| step.starts_with(resume::CLAIM_MOVED))
+                }),
+                "the claim moved: {ours:?}"
+            );
+            y.view = view.clone();
+            y.hub.ready(7);
+            let theirs = y.pass();
+            assert!(y.claimed_issues().is_empty(), "{theirs:?}");
+            let reason = no_machine(&theirs, 7);
+            assert!(
+                reason.contains("builder: sessions 1 at limit 1"),
+                "{reason}"
+            );
+            let restarted = Arc::new(Book::default());
+            seed(&restarted, &x.ledger, project_id(), REPO).unwrap();
+            let (_, mut after) = two_projects(1);
+            after.book = restarted;
+            after.view = view;
+            after.hub.ready(7);
+            let theirs = after.pass();
+            assert!(after.claimed_issues().is_empty(), "{theirs:?}");
+        }
+
+        /// What `placements` reads of run 5's ledger after `steps` are written to it.
+        fn placements_after(steps: &[String]) -> (usize, bool, Option<(MachineId, bool)>) {
+            let (x, _) = two_projects(1);
+            let (run, _) = claimed_on_a_machine_long_gone(&x);
+            let cause = Cause::new(CauseStep::Forward, "test");
+            for step in steps {
+                x.ledger
+                    .write(&run, &Event::StepChanged { step: step.clone() }, &cause)
+                    .unwrap();
+            }
+            placements(&x.ledger.read(&run).unwrap())
+        }
+
+        #[test]
+        fn the_newest_placement_decides_the_machine_and_a_given_up_one_names_none() {
+            let gone = MachineId(uuid::Uuid::from_u128(0x7a1));
+            let b = builder_machine();
+            assert_eq!(placements_after(&[]), (1, false, Some((gone, true))));
+            assert_eq!(
+                placements_after(&[format!("{}{b}", resume::CLAIM_MOVED)]),
+                (2, false, Some((b, true)))
+            );
+            assert_eq!(
+                placements_after(&[
+                    format!("{}{b}", resume::CLAIM_MOVED),
+                    format!("{}{b}", resume::CLAIM_GIVEN_UP),
+                ]),
+                (2, true, None)
+            );
+            assert_eq!(
+                placements_after(&[
+                    format!("{}1 {b}", resume::MACHINE),
+                    format!("{}1 {b}", resume::MACHINE_GIVEN_UP),
+                ]),
+                (2, true, None)
+            );
+            assert_eq!(
+                placements_after(&[
+                    format!("{}1 {b}", feedback::MACHINE),
+                    format!("{}1 {b}", feedback::MACHINE_GIVEN_UP),
+                    format!("{}1 {gone}", feedback::MACHINE),
+                ]),
+                (3, false, Some((gone, false)))
+            );
         }
 
         /// The daemon restarts after a claim placed a run on the builder and before its session
