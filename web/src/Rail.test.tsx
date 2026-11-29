@@ -147,12 +147,12 @@ describe("Rail", () => {
     expect(screen.getByRole("link", { name: "The factory" }).getAttribute("href")).toBe("/factory");
   });
 
-  it("puts a gear link to Settings beside the theme button, at the foot", async () => {
+  it("puts the Settings link beside the theme button, at the foot", async () => {
     await renderApp(<Rail machines={machines()} {...handlers()} />);
-    const gear = screen.getByRole("link", { name: "Settings" });
-    expect(gear.getAttribute("href")).toBe("/settings");
+    const link = screen.getByRole("link", { name: "Settings" });
+    expect(link.getAttribute("href")).toBe("/settings");
     const theme = screen.getByRole("button", { name: /theme/ });
-    expect(gear.parentElement).toBe(theme.parentElement);
+    expect(link.parentElement).toBe(theme.parentElement);
   });
 
   it("expands to the full list, jumps and starts a task from its buttons", async () => {
