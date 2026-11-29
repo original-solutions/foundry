@@ -2,7 +2,7 @@
 
 The board is the home of Foundry once any workspace exists. It shows every workspace as a card, with what each session is doing and what the workspace has changed. The sidebar beside it lists the same workspaces and terminals, and stays with you when you open a terminal.
 
-![The board grouped by attention: a task line, the counts, and workspace cards in Needs you, Working and Quiet](images/board-attention.png)
+![The board grouped by attention: the strip to what needs you, the task line, the counts, and workspace cards in Needs you, Working and Quiet](images/board-attention.png)
 
 To get back to the board from anywhere, click **Foundry** at the top of the sidebar, or the mark at the top of the rail.
 
@@ -112,14 +112,14 @@ The sidebar is the same fleet as a list. It sits at the left on a wide screen. F
 
 - **Foundry** goes to the board.
 - The buttons in the header are, in order, the factory icon (opens the Factory view), **Collapse sidebar**, a theme switch, **Settings** (three sliders), the bell for notifications, **Jump to** and **New task**. **Collapse sidebar** shows only on a wide screen. `Cmd+,` (`Ctrl+,` on Windows and Linux) opens Settings too, except in a text field or a terminal.
-- Each machine has a status dot, its name, and its status. Click the name to open the machine's page in Settings, with its name, limits and waiting release. Under it, a load bar and one line of numbers, such as "2.88/core · 8.1 GB mem · 59.8 GB disk · 4 sessions". Point at the line for fuller numbers. The bar turns amber at 0.7 load per core and red at 1.
-- Under the numbers, when there is something to sweep, the machine's sweep line. **Clear N ended** clears every terminal that ended in any of its workspaces, as each workspace's own **Clear N ended** does. **Archive N empty** archives every workspace with no terminals left, except one a factory run still holds, and, until the factory's status has arrived, any of a project whose factory is on. It does not ask first, and it never forces: a workspace with uncommitted or unpushed work is kept, and the line says how many were kept. The button reads **Archiving N…** while it runs, and each card being archived says so too. Branches stay. While the page shows the fleet this browser remembered, or the link to the daemon is lost, both buttons wait for the daemon's word.
+- Each machine has a status dot, its name, and its status. Click the name to open the machine's page in [Settings](settings.md), with its name, limits and waiting release. Under it, a load bar and one line of numbers, such as "2.88/core · 8.1 GB mem · 59.8 GB disk · 4 sessions". Point at the line for fuller numbers. The bar turns amber at 0.7 load per core and red at 1.
+- Under the numbers, when there is something to sweep, the machine's sweep line. **Clear N ended** clears every terminal that ended in any of its workspaces, as each workspace's own **Clear N ended** does. **Archive N empty** archives every workspace with no terminals left, except one a live factory run still builds in (a held-up run's, stuck or needing answers on its issue, is swept: its next attempt starts a new workspace from what is on `origin`, its pull request, its branch or the base, never from the old worktree), and, until the factory's status has arrived, any of a project whose factory is on. It does not ask first, and it never forces: a workspace with uncommitted or unpushed work is kept, and the line says how many were kept. The button reads **Archiving N…** while it runs, and each card being archived says so too. Branches stay. While the page shows the fleet this browser remembered, or the link to the daemon is lost, both buttons wait for the daemon's word.
 - Under a machine, its workspaces. **Fold all** at the right of the machine line folds every workspace, and then reads **Unfold all**.
 - **Keyboard** at the bottom lists every key the app answers. `?` opens it too.
 
 ### Folding
 
-A folded workspace is one row: its project's face, its name and a strip of state glyphs, most urgent first. The strip shows six, then "+N". Click a glyph to open that terminal. Click the face or the name to unfold.
+A folded workspace shows its project's face, its name and a strip of state glyphs, most urgent first. The strip shows six, then "+N". Click a glyph to open that terminal. Click the face or the name to unfold.
 
 Under its name, a folded workspace shows its project, then where its work stands, such as "Draft PR #307 · Checks running", "Building", "Pushed · No PR yet" or "PR #9 merged", the pull request a link to it on GitHub. An unfolded workspace ends that line with its branch, or its commit when it has no branch, unless the branch is the workspace's own name, as a factory task's is. Under that line come its terminals, one line each: the state glyph, the name, then what the session is doing right now, such as "Edit src/auth/redirect.ts" or the question it asks you, or, with nothing in flight, its title (the name you gave it, or its first prompt), and last the state label. While the step shows, point at the row to read the title.
 
@@ -127,7 +127,7 @@ A thin bar hangs from each workspace's face to its bottom, folded or not, so you
 
 The workspace you are in unfolds by itself and folds again when you leave. One you unfolded yourself stays open. Which are open is kept in this browser.
 
-![The sidebar with two workspaces unfolded and the actions of one shown](images/board-sidebar.png)
+![The sidebar: the header's buttons, the machine line, two workspaces unfolded with the actions of one shown, and two folded](images/board-sidebar.png)
 
 ### A workspace's actions
 
@@ -200,7 +200,7 @@ Type a few words. A row matches when it holds every word, in any of its workspac
 
 You do not have to watch the board. Foundry tells you once when a session finishes its turn, and once when one needs you. A session needs you when it is waiting for you, stuck after ten minutes with no output, or failed. A session in a live factory run never needs you, since the factory tends it. It raises no toast or alert when it waits, is stuck or failed, the tab does not count it, and the **While you were away** card shows it as the board does. You are still told when it finishes its turn. If its run is then held up, a session in it that already waits, is stuck or failed needs you, and you are told then. You get no toast for a terminal that is on screen.
 
-The bell in the sidebar header and at the foot of the rail opens **Settings → Notifications**, where you choose how the news reaches you. A change there takes effect at once.
+The bell in the sidebar header and at the foot of the rail opens [**Settings → Notifications**](settings.md), where you choose how the news reaches you. A change there takes effect at once.
 
 - **Cards in the page.** On by default. While you are at Foundry, a toast slides in at the top right, with what Claude said or is doing.
 - **Desktop alerts.** Off by default. When Foundry is in the background, you get a desktop alert instead of a toast. Turning it on asks your browser for permission. A click on the alert opens that session. Returning to the page clears the alerts. If your browser blocks them, the switch is disabled and says to allow notifications in the site settings. **Browser permission**, under the switch, says what your browser allows: allowed, blocked, not asked yet or not supported.
@@ -214,13 +214,13 @@ The tab always carries the news. Its title counts what needs you first, such as 
 
 A toast shows the workspace, the session and what happened, then what Claude said or what it is doing. **Open** goes to its terminal.
 
-![A toast for a session that needs you, with its message and an Open button, under the attention card](images/board-toast.png)
+![A toast at the top right for a session that needs you, with its question and an Open button](images/board-toast.png)
 
 If the session is **Ready** and on this machine, the toast also has a reply box. Type and press `Enter`, and your reply goes into the session as if you typed it in its terminal, without leaving where you are.
 
 ![A toast for a session that finished its turn, with a reply box and Open](images/sessions-toast.png)
 
-A toast for a finished turn goes away after 12 seconds, unless the pointer or the keyboard is on it, or you started a reply. A toast for a session that needs you stays until the session moves on. The X button, or `Esc` with the toast focused, closes it. A toast also leaves once you open the terminal or the session moves on.
+Up to three toasts show at once, the newest on top. A toast for a finished turn goes away after 12 seconds, unless the pointer or the keyboard is on it, or you started a reply. A toast for a session that needs you stays until the session moves on. The X button, or `Esc` with the toast focused, closes it. A toast also leaves once you open the terminal or the session moves on.
 
 ### The catch-up
 
@@ -232,15 +232,15 @@ A session that asks you something, is stuck or failed leads from the amber strip
 
 Some things need a person and are not a session's question. They gather in a card at the top of the page, folded to a count such as "1 needs attention", beside the strip. It takes its own room above the board, the machines, the factory or an open terminal, so it never covers a button. Click the header to unfold it, and again to fold it.
 
-Each item has a title, the machine it is about, what happened, and what to do. Items with a terminal have **Open terminal**. The titles are Machine offline, Setup failed, Gateway unhealthy, Disk low, Placement waiting, Setting overwritten and Update refused. [The factory](factory.md) adds five more: Run stuck (a run is stuck), Run needs info (a run asked questions on its issue), Gate could not run (a run's gate could not run at all), Foreign claim (an issue is in a factory label under a claim that is not Foundry's) and Factory idle (a project's factory is on but idle, or has gone 10 minutes without word from the machine that holds it). They clear themselves when the cause is gone. An item of a kind this version of Foundry has no title for shows its raw kind instead. Only **Setting overwritten** has a **Dismiss** button. **Setup failed** has **Close terminal**: its setup terminal has already exited, so closing it clears the item and stops nothing. Like **Clear**, it does not ask first, and the setup output goes with the terminal, so read it before you close.
+Each item has a title, the machine it is about, what happened, and what to do. Items with a terminal have **Open terminal**. An item about a factory run also links to its **Issue** and, once the run has reported one, its **Pull request**. The titles are Machine offline, Setup failed, Gateway unhealthy, Disk low, Placement waiting, Setting overwritten and Update refused. [The factory](factory.md) adds five more: Run stuck (a run is stuck), Run needs info (a run asked questions on its issue), Gate could not run (a run's gate could not run at all), Foreign claim (an issue is in a factory label under a claim that is not Foundry's) and Factory idle (a project's factory is on but idle, or has gone 10 minutes without word from the machine that holds it). They clear themselves when the cause is gone. An item of a kind this version of Foundry has no title for shows its raw kind instead. Only **Setting overwritten** has a **Dismiss** button. **Setup failed** has **Close terminal**: its setup terminal has already exited, so closing it clears the item and stops nothing. Like **Clear**, it does not ask first, and the setup output goes with the terminal, so read it before you close.
 
-Items of one kind share a card. Its title counts them, as in "16 runs stuck", and it says what to do once, and the machine once when they are all on one. Each item then gets a line with the first line of what happened. Hover over a line to read all of it, or click it to open it there, with its own todo when the items' todos differ. A line keeps its own **Open terminal**, **Dismiss** or **Close terminal**. The folded count still counts items, not cards.
+Items of one kind that say the same thing to do share a card. A run stuck at its time limit and one stuck on a failed gate say different things, so each gets a card of its own. A shared card's title counts its items, as in "16 runs stuck". It says what to do once, and names the machine once when they are all on one. Each item then gets a line with the first line of what happened. Hover over a line to read all of it, or click it to open it there. A line keeps its own links and buttons. The folded count still counts items, not cards.
 
 A second card under it, "N waiting for a machine", lists the tasks you asked Foundry to place that no machine can take yet. [Let Foundry choose a machine](machines.md#let-foundry-choose-a-machine) explains it.
 
 ## Theme
 
-The sun or moon button in the sidebar header, at the foot of the rail, and on the connection error page switches between dark and light. **Settings → Appearance** sets the same choice, and each shows a change made in the other at once. Dark is the default. The choice is kept in this browser.
+The sun or moon button in the sidebar header, at the foot of the rail, and on the connection error page switches between dark and light. [**Settings → Appearance**](settings.md) sets the same choice, and each shows a change made in the other at once. Dark is the default. The choice is kept in this browser.
 
 ## When the connection drops
 
@@ -257,7 +257,7 @@ If the page has never heard from the daemon and remembers nothing, it fills with
 
 On a phone, the board is the home and the sidebar is a drawer.
 
-![The board on a phone: the attention card, a one-line summary, the task box, and the bottom bar](images/board-narrow.png)
+![The board on a phone: the strip to what needs you, a one-line summary, the task box, and the bottom bar](images/board-narrow.png)
 
 - A line above the task box sums the fleet, such as "2 need you · 2 working · 1 quiet".
 - A bar at the bottom has **Board**, **Timeline**, **Machines** and **Workspaces**. The first three do what the switch does. **Board** carries a badge with how many workspaces need you. **Workspaces** opens the sidebar as a drawer, and the close button or `Esc` shuts it.

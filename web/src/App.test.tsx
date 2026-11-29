@@ -1794,8 +1794,8 @@ describe("App", () => {
     );
   });
 
-  it("leaves a factory run's workspace with no terminals out of the machine's sweep, live or held up", async () => {
-    const calls = mockActions(new Response(null, { status: 204 }));
+  it("leaves a live factory run's workspace with no terminals out of the machine's sweep, and sweeps a held-up run's", async () => {
+    const calls = mockActions(new Response(null, { status: 204 }), new Response(null, { status: 204 }));
     await open("/terminals/t1", {
       ...live,
       records: [...live.records, workspace(ME, "w2", "fac 162"), workspace(ME, "w3", "fac 170"), workspace(ME, "w4", "fix signup")],
@@ -1804,9 +1804,10 @@ describe("App", () => {
     act(() => sockets("/api/events").at(-1)!.deliver(JSON.stringify({ type: "factory_status", protocol: 5, status })));
     const sidebar = screen.getByRole("navigation");
 
-    fireEvent.click(await within(sidebar).findByRole("button", { name: "Archive 1 empty" }));
+    fireEvent.click(await within(sidebar).findByRole("button", { name: "Archive 2 empty" }));
 
-    await waitFor(() => expect(calls.map((c) => c.url)).toEqual(["/api/workspaces/w4/archive"]));
+    await waitFor(() => expect(calls.map((c) => c.url).sort()).toEqual(["/api/workspaces/w3/archive", "/api/workspaces/w4/archive"]));
+    expect(calls.map((c) => c.body)).toEqual([{ force: false }, { force: false }]);
   });
 
   it("leaves a workspace of a project whose factory is on out of the sweep until the project's factory status is known", async () => {
@@ -1991,6 +1992,131 @@ describe("App", () => {
     expect((await screen.findByRole("status")).textContent).toMatch(/Archived fix login/);
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(calls.map((c) => c.body)).toEqual([{ force: false }, { force: true }]);
+  });
+
+  it("archives a workspace with nothing running at once, with no dialog, and asks only when the daemon holds it up", async () => {
+    const calls = mockActions(
+      new Response(null, { status: 204 }),
+      json(409, { error: "workspace has unsaved work", uncommitted: ["src/c.rs"], unpushed: [], submodules: [] }),
+    );
+    await open("/", {
+      ...live,
+      records: [...live.records, workspace(ME, "w2", "done here"), terminal(ME, "t3", "w2", "exited", { exit_code: 0 }), workspace(ME, "w3", "half done")],
+    });
+
+    fireEvent.click(within(screen.getByRole("article", { name: "done here" })).getByRole("button", { name: "Archive done here" }));
+    expect((await screen.findByRole("status")).textContent).toMatch(/Archived done here/);
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    fireEvent.click(within(screen.getByRole("article", { name: "half done" })).getByRole("button", { name: "Archive half done" }));
+    const dialog = await screen.findByRole("dialog", { name: "Archive half done?" });
+    expect(within(dialog).getByRole("region", { name: "Archiving now would lose this work" }).textContent).toContain("src/c.rs");
+    expect(calls).toEqual([
+      { url: "/api/workspaces/w2/archive", method: "POST", body: { force: false } },
+      { url: "/api/workspaces/w3/archive", method: "POST", body: { force: false } },
+    ]);
+  });
+
+  it("still asks before archiving a live factory run's workspace with nothing running, since the factory builds in it", async () => {
+    const calls = mockActions();
+    await open("/", { ...live, records: [...live.records, workspace(ME, "w2", "fac 162")] });
+    const status = factoryStatus("p1", { "original-solutions__foundry__162__1": ["w2"] }).p1;
+    act(() => sockets("/api/events").at(-1)!.deliver(JSON.stringify({ type: "factory_status", protocol: 5, status })));
+
+    fireEvent.click(await within(screen.getByRole("article", { name: "fac 162" })).findByRole("button", { name: "Archive fac 162" }));
+
+    expect(await screen.findByRole("dialog", { name: "Archive fac 162?" })).toBeDefined();
+    expect(calls).toEqual([]);
+  });
+
+  it("still asks before archiving an empty workspace of a project whose factory is on until its factory status is known", async () => {
+    const calls = mockActions(new Response(null, { status: 204 }));
+    await open("/", {
+      ...live,
+      records: [...live.records, workspace(ME, "w2", "fac 162")],
+      settings: settings({ projects: [{ id: "p1", name: "demo", repo: "/tmp/demo.git" }], project_factory: { p1: { on: true, login: "bot", paused: false } } }),
+    });
+
+    fireEvent.click(within(screen.getByRole("article", { name: "fac 162" })).getByRole("button", { name: "Archive fac 162" }));
+    const dialog = await screen.findByRole("dialog", { name: "Archive fac 162?" });
+    expect(calls).toEqual([]);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+
+    // Once p1's status says no run holds w2, it archives at once like any other.
+    act(() => sockets("/api/events").at(-1)!.deliver(JSON.stringify({ type: "factory_status", protocol: 5, status: factoryStatus("p1", {}).p1 })));
+    fireEvent.click(within(screen.getByRole("article", { name: "fac 162" })).getByRole("button", { name: "Archive fac 162" }));
+    expect((await screen.findByRole("status")).textContent).toMatch(/Archived fac 162/);
+    expect(calls).toEqual([{ url: "/api/workspaces/w2/archive", method: "POST", body: { force: false } }]);
+  });
+
+  it("still asks before archiving a workspace with nothing running while the link to the daemon is lost", async () => {
+    const calls = mockActions();
+    await open("/", { ...live, records: [...live.records, workspace(ME, "w2", "done here")] });
+
+    act(() => sockets("/api/events").at(-1)!.end(1006));
+    fireEvent.click(within(screen.getByRole("article", { name: "done here" })).getByRole("button", { name: "Archive done here" }));
+
+    expect(await screen.findByRole("dialog", { name: "Archive done here?" })).toBeDefined();
+    expect(calls).toEqual([]);
+  });
+
+  it("still asks before archiving a workspace with nothing running in a remembered fleet, until the daemon's state arrives", async () => {
+    const calls = mockActions();
+    const remembered = [...live.records, workspace(ME, "w2", "done here")];
+    keep({ records: remembered, settings: live.settings, synced: true, held: {}, protocols: {} }, Date.now() - 180_000);
+    await before("/");
+
+    fireEvent.click(within(screen.getByRole("article", { name: "done here" })).getByRole("button", { name: "Archive done here" }));
+
+    expect(await screen.findByRole("dialog", { name: "Archive done here?" })).toBeDefined();
+    expect(calls).toEqual([]);
+  });
+
+  it("still asks before archiving a workspace where one terminal has ended and another still runs", async () => {
+    const calls = mockActions();
+    await open("/", {
+      ...live,
+      records: [...live.records, workspace(ME, "w2", "half run"), terminal(ME, "t3", "w2", "exited", { exit_code: 0 }), terminal(ME, "t4", "w2", "running")],
+    });
+
+    fireEvent.click(within(screen.getByRole("article", { name: "half run" })).getByRole("button", { name: "Archive half run" }));
+
+    expect(await screen.findByRole("dialog", { name: "Archive half run?" })).toBeDefined();
+    expect(calls).toEqual([]);
+  });
+
+  it("archives a held-up factory run's workspace with nothing running at once, unforced", async () => {
+    const calls = mockActions(new Response(null, { status: 204 }));
+    await open("/", { ...live, records: [...live.records, workspace(ME, "w2", "fac 170")] });
+    const status = factoryStatus("p1", {}, { "original-solutions__foundry__170__1": { kind: "stuck", workspaces: ["w2"] } }).p1;
+    act(() => sockets("/api/events").at(-1)!.deliver(JSON.stringify({ type: "factory_status", protocol: 5, status })));
+
+    fireEvent.click(await within(screen.getByRole("article", { name: "fac 170" })).findByRole("button", { name: "Archive fac 170" }));
+
+    expect((await screen.findByRole("status")).textContent).toMatch(/Archived fac 170/);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(calls).toEqual([{ url: "/api/workspaces/w2/archive", method: "POST", body: { force: false } }]);
+  });
+
+  it("opens the dialog with the reason when an archive that started without it fails", async () => {
+    mockActions(json(500, { error: "disk on fire" }));
+    await open("/", { ...live, records: [...live.records, workspace(ME, "w2", "done here")] });
+
+    fireEvent.click(within(screen.getByRole("article", { name: "done here" })).getByRole("button", { name: "Archive done here" }));
+
+    const dialog = await screen.findByRole("dialog", { name: "Archive done here?" });
+    expect((await within(dialog).findByRole("alert")).textContent).toBe("Could not archive done here: disk on fire.");
+  });
+
+  it("names Archive without an ellipsis in the menu when it will not ask first", async () => {
+    mockActions();
+    await open("/", { ...live, records: [...live.records, workspace(ME, "w2", "done here"), terminal(ME, "t3", "w2", "exited", { exit_code: 0 })] });
+
+    fireEvent.contextMenu(within(screen.getByRole("navigation", { name: "Workspaces" })).getByRole("link", { name: /^shell Ended/ }));
+
+    const items = within(await screen.findByRole("menu")).getAllByRole("menuitem").map((item) => item.textContent);
+    expect(items).toContain("Archive done here");
+    expect(items).not.toContain("Archive done here…");
   });
 
   it("does nothing when Archive is chosen again for a workspace that is still archiving", async () => {

@@ -8,7 +8,7 @@ import { startShell } from "./api";
 import { useArchive, useLeaving } from "./Archive";
 import { couldNot, words } from "./labels";
 import { loadUnfolded, saveUnfolded } from "./fold";
-import { branchOf, byUrgency, machineNumbers, machineStats, rows, type MachineView, type Row, type WorkspaceView } from "./fleet";
+import { branchOf, byUrgency, factoryLetsGo, machineNumbers, machineStats, rows, type MachineView, type Row, type WorkspaceView } from "./fleet";
 import { FactoryIcon, FactoryMark } from "./FactoryMark";
 import { glyphFill, glyphText, StateGlyph, StateLabel } from "./StateGlyph";
 import { ended } from "./ends";
@@ -271,13 +271,9 @@ export function Sidebar({ machines, onCreate, selected, onNavigate, onClose, onJ
   );
 }
 
-/**
- * The workspaces of `machine` its sweep archives: those with no terminals left that no factory run
- * holds. A run's workspace can be empty between its sessions, and the factory still builds in it;
- * while its project's status is not known yet (`statusUnknown`), whether a run holds it is not known either.
- */
+/** The workspaces of `machine` its sweep archives: those with no terminals left that the factory lets go (`factoryLetsGo`). */
 function sweepable(machine: MachineView): string[] {
-  return machine.workspaces.filter((w) => rows(w).length === 0 && !w.factory && !w.statusUnknown).map((w) => w.id);
+  return machine.workspaces.filter((w) => rows(w).length === 0 && factoryLetsGo(w)).map((w) => w.id);
 }
 
 /**
