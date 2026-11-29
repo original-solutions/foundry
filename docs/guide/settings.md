@@ -12,7 +12,7 @@ Settings holds what you can change in Foundry, in one place. Some settings belon
 
 Some links open one category or page directly. While a release waits, the sliders icon carries a blue dot and opens **Machines**. A machine's name in the sidebar, and **Settings** on its card in the machines view, open that machine's page. On the Factory view, the line of settings under the head opens **Factory**, and each project's **Factory settings** opens that project in **Projects**.
 
-Settings takes the place of the board, under the top bar. **Board** or **Foundry** in the top bar takes you back.
+Settings takes the place of the board, under the top bar. **Board** or **Foundry** in the top bar takes you back. On a phone, **Board** is in the bottom bar.
 
 ## The categories
 
