@@ -1,0 +1,24 @@
+import type { MachineView } from "./fleet";
+
+/** The protocol version from which a machine takes secrets and a default login from a peer (the daemon's `MACHINE_SETTINGS_SINCE`). */
+export const MACHINE_SETTINGS_SINCE = 7;
+
+/** What the page may change on one machine: the shared settings always, what the machine keeps only while it can take it. */
+export interface Access {
+  shared: { editable: true };
+  kept: { editable: boolean; reason?: "offline" | "older" };
+}
+
+/**
+ * What can be changed on `machine` from the page `here` serves. The serving machine is always
+ * editable; another machine with no protocol entry is offline, and one below
+ * `MACHINE_SETTINGS_SINCE` is older.
+ */
+export function machineAccess(machine: MachineView, protocols: Record<string, number>, here: string | undefined): Access {
+  const shared = { editable: true } as const;
+  if (machine.id === here) return { shared, kept: { editable: true } };
+  const protocol = protocols[machine.id];
+  if (protocol === undefined) return { shared, kept: { editable: false, reason: "offline" } };
+  if (protocol < MACHINE_SETTINGS_SINCE) return { shared, kept: { editable: false, reason: "older" } };
+  return { shared, kept: { editable: true } };
+}
