@@ -1,12 +1,13 @@
 //! The tracker through `gh`, each call ended within 30 seconds.
 //!
-//! [`Gh`] runs `gh` with the login's token in `GH_TOKEN`, in the child's environment only: the
+//! [`Gh`] runs `gh` with the project's credential's token (a login's or the App's) in `GH_TOKEN`, in the child's environment only: the
 //! token is never an argument, a log line or an error. A call still running 30 seconds after it
 //! started, on the factory's clock, is killed with everything it started and is
 //! [`TrackerError::Timeout`]. [`finish`] reads how a call ended, for the real `gh` and for the
 //! fake alike.
 //!
-//! Every call is counted per login in a [`LoginBudget`] the login's trackers share. The first
+//! Every call is counted per credential (a login, or `app:<owner>`) in a [`LoginBudget`] its
+//! trackers share. The first
 //! call after an hour on the clock logs one line with the hour's counts and starts them again.
 //!
 //! A budget that GitHub says is spent is paused for the login: [`Gh`] refuses that budget's

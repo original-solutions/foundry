@@ -1272,8 +1272,9 @@ impl Inner {
     }
 
     /// The token for the first of `logins` this machine holds a usable token for, the login the
-    /// factory acts as, or why it has none: with none held the first login is named, as the
-    /// refusal for it.
+    /// factory acts as (the answer of the machine that asks, which is the run's machine and
+    /// may differ from the coordinator's), or why it has none: with none held the first login
+    /// is named, as the refusal for it.
     async fn auth(&self, logins: Vec<String>) -> Result<GitAuth, WorkspaceError> {
         let first = logins.first().cloned().unwrap_or_default();
         let Some(secrets) = self.secrets.clone() else {

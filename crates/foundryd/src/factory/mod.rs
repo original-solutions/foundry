@@ -121,7 +121,7 @@ pub struct Watched {
 }
 
 impl Watched {
-    /// The URL the lease fetches and pushes, over https so the login's token answers for it.
+    /// The URL the lease fetches and pushes, over https so the project's credential (a login, or `app:<owner>`) answers for it.
     pub fn remote_url(&self) -> String {
         format!("https://github.com/{}.git", self.repo)
     }
@@ -1095,10 +1095,10 @@ impl Worker for NoWorker {
 /// A project's credential is chosen by [`Self::credential`], the one function the tracker
 /// ([`Self::tracker`]) and the lease's git calls ([`Self::git_token`]) share: the App held for
 /// the repo's owner when its installation reaches the repo, else the first of the project's
-/// logins that holds a usable token. The choice never looks at a budget, so a pass that ends
-/// on the App's budget being spent or paused does not fall back to a login: the App's limit is
-/// the project's limit. What the installation reaches is kept for [`REACH_KEPT`] per repo, and a
-/// failed mint is not tried again for [`MINT_BACKOFF`].
+/// logins that holds a usable token. The choice reads a budget only to keep the App: a pass
+/// that ends on the App's budget being spent or paused does not fall back to a login, and the
+/// App's limit is the project's limit. What the installation reaches is kept for
+/// [`REACH_KEPT`] per repo, and a failed mint is not tried again for [`MINT_BACKOFF`].
 #[derive(Clone)]
 pub struct Trackers {
     secrets: Arc<dyn Secrets>,
@@ -1260,10 +1260,9 @@ impl Trackers {
     ///
     /// A mint that failed in the last [`MINT_BACKOFF`] is not tried again. A spent App is never
     /// replaced by a login: with its budget paused and the App the repo's remembered choice,
-    /// the repo is taken as reached without asking GitHub, and a listing of the installation's
-    /// repositories that GitHub refuses (403 or 429, which with a working installation token is
-    /// its rate limit) spends the App's budget and keeps the App when it can give a token, so
-    /// the pass ends on the App's pause.
+    /// the repo is taken as reached without asking GitHub, so the pass ends on the App's pause.
+    /// A listing of the installation's repositories that GitHub refuses (403 or 429) changes
+    /// nothing kept and pauses nothing: see [`Self::reaches`].
     fn app_credential(&self, repo: &str, owner: &str) -> Option<Credential> {
         let now = self.clock.now();
         if self.mint_backs_off(owner, now) {
@@ -1281,14 +1280,6 @@ impl Trackers {
         let read = match reach {
             Ok(true) => self.app_tokens.token(owner).map(Some),
             Ok(false) => Ok(None),
-            Err(github::app::MintError::Refused {
-                call: LISTING,
-                status: 403 | 429,
-                ..
-            }) => {
-                self.spend_app_budget(owner, now);
-                self.app_tokens.token(owner).map(Some)
-            }
             Err(error) => Err(error),
         };
         match read {
@@ -1306,8 +1297,10 @@ impl Trackers {
         }
     }
 
-    /// Whether the installation reaches `repo`: the answer kept for it, else the minter's, kept
-    /// when it is one.
+    /// Whether the installation reaches `repo`: the answer kept for it while it is fresh, else
+    /// the minter's, kept when it is one. A listing refused with 403 or 429 changes nothing
+    /// kept: the last answer kept for the repo stands whatever its age, and with none it is the
+    /// refusal, a failed mint.
     fn reaches(&self, repo: &str, now: Duration) -> Result<bool, github::app::MintError> {
         let key = repo.to_ascii_lowercase();
         if let Some((reached, at)) = lock(&self.reached).get(&key).copied()
@@ -1315,7 +1308,24 @@ impl Trackers {
         {
             return Ok(reached);
         }
-        let reached = self.app_tokens.reaches(repo)?;
+        let reached = match self.app_tokens.reaches(repo) {
+            Ok(reached) => reached,
+            // A refused listing (403 or 429) changes nothing kept and pauses nothing: the last
+            // answer kept for the repo stands, whatever its age, and with none it is an error.
+            Err(
+                error @ github::app::MintError::Refused {
+                    call: LISTING,
+                    status: 403 | 429,
+                    ..
+                },
+            ) => {
+                return match lock(&self.reached).get(&key).copied() {
+                    Some((reached, _)) => Ok(reached),
+                    None => Err(error),
+                };
+            }
+            Err(error) => return Err(error),
+        };
         lock(&self.reached).insert(key, (reached, now));
         Ok(reached)
     }
@@ -1332,25 +1342,6 @@ impl Trackers {
             .spent_until
             .values()
             .any(|spent| now < spent.until)
-    }
-
-    /// Records the App's REST budget as spent at `now`: the installation's listing was refused
-    /// for its rate limit. The line for a pause that starts is logged once, as a call's is.
-    fn spend_app_budget(&self, owner: &str, now: Duration) {
-        let label = Self::app_label(owner);
-        let budget = self.budgets.of(&label);
-        let line = lock(&budget).settle(
-            &label,
-            now,
-            (self.wall)(),
-            github::Budget::Rest,
-            github::gh::CallEnd::Spent,
-        );
-        match line {
-            Some(github::gh::PauseLine::Started(line)) => tracing::warn!("{line}"),
-            Some(github::gh::PauseLine::Reset(line)) => tracing::info!("{line}"),
-            None => {}
-        }
     }
 
     fn mint_went_well(&self, owner: &str) {
@@ -1564,7 +1555,8 @@ fn usable_token(
 /// The first of `logins` this machine holds a usable token for ([`usable_token`]): the login a
 /// project's factory acts as. The one rule every reader of "the project's login" shares: the
 /// factory's acting login, a workspace's fetch, a retry and a credential. `None` when it holds
-/// none.
+/// none. The answer is evaluated on the machine that asks: the coordinator for the acting
+/// login, the run's machine for its workspace, and the two may differ.
 pub(crate) fn first_login_with_token(
     secrets: &dyn Secrets,
     logins: &[String],
