@@ -14,12 +14,12 @@ const item = "relative flex flex-col items-center gap-1 pt-2 pb-1.5 text-[11px] 
  * runs are held up) and the machines (with a dot while one is offline), each a link whose page is
  * marked, and the workspaces, which open as a drawer.
  */
-export function PhoneNav({ machines, factory, onMenu }: { machines: MachineView[]; factory: Record<string, FactoryStatus> | undefined; onMenu: () => void }) {
+export function PhoneNav({ machines, factory, stale, onMenu }: { machines: MachineView[]; factory: Record<string, FactoryStatus> | undefined; stale?: boolean; onMenu: () => void }) {
   const path = useRouterState({ select: (s) => s.location.pathname });
   const { needs, held, offline } = navMarks(machines, factory);
   const onBoard = lensOf(path) !== undefined;
   return (
-    <nav aria-label="Home" className="grid shrink-0 grid-cols-4 border-t border-neutral-800 bg-neutral-900 pb-[env(safe-area-inset-bottom)] md:hidden">
+    <nav aria-label="Home" data-fleet data-stale={stale || undefined} className="grid shrink-0 grid-cols-4 border-t border-neutral-800 bg-neutral-900 pb-[env(safe-area-inset-bottom)] md:hidden">
       <Tab to="/" name="Board" on={onBoard} icon={<BoardIcon />} count={needs} tone="bg-amber-400 text-neutral-950" words={`${needs} ${needs === 1 ? "needs" : "need"} you`} />
       <Tab to="/factory" name="Factory" on={path === "/factory"} icon={<FactoryIcon className="size-3.5" />} count={held} tone="bg-neutral-700 text-neutral-200" words={`${held} held up`} />
       <Tab to="/machines" name="Machines" on={path === "/machines"} icon={<MachinesIcon />} dot={offline > 0} words={`${offline} offline`} />

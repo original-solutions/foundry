@@ -487,9 +487,7 @@ function Layout() {
                     </div>
                   </div>
                   {!terminalId && (
-                    <div {...frozen} className="contents">
-                      <PhoneNav machines={machines} factory={state.factory} onMenu={() => setDrawer(true)} />
-                    </div>
+                    <PhoneNav machines={machines} factory={state.factory} stale={stale} onMenu={() => setDrawer(true)} />
                   )}
                 </main>
                 {stepsOpen && stepsOf && (
