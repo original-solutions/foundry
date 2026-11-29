@@ -708,7 +708,7 @@ impl Inner {
         self.load_behind(None).await;
     }
 
-    /// This machine's sessions that are not deleted, have not failed and, when finished, still
+    /// This machine's sessions that are not deleted and, when finished or failed, still
     /// have a file, each with its terminal's exit code when the terminal is gone or has
     /// exited, and this machine's newest version. One store call reads them all, so an exit
     /// recorded after it is above that version, and a follower reading from there does not
@@ -721,14 +721,25 @@ impl Inner {
             return Err(busy().into());
         }
         let (me, dir) = (self.me, self.dir.clone());
+        // A start under way has its given file before its record.
+        let starting: Vec<SessionId> = lock(&self.live).keys().copied().collect();
         self.on_store(move |store| {
             let cursor = store.versions()?.get(&me).copied().unwrap_or(0);
             let mut open = Vec::new();
-            for record in store.sessions_of(me)? {
+            let sessions = store.sessions_of(me)?;
+            remove_orphan_given(
+                &dir,
+                sessions
+                    .iter()
+                    .map(|record| record.body.id)
+                    .chain(starting.iter().copied()),
+            );
+            for record in sessions {
                 let done = match record.body.state {
-                    SessionState::Failed => true,
                     // Its exit was applied once its files are gone: `event` removes them then.
-                    SessionState::Finished => {
+                    // A daemon that stopped between a failure's record and that removal left
+                    // them, and its given file holds a key: the exit is applied again.
+                    SessionState::Failed | SessionState::Finished => {
                         let (settings, curl, given) = files(&dir, record.body.id);
                         !settings.exists() && !curl.exists() && !given.exists()
                     }
@@ -1370,6 +1381,29 @@ fn files(dir: &Path, id: SessionId) -> (PathBuf, PathBuf, PathBuf) {
     )
 }
 
+/// Removes each `*.given` file in `dir` whose session id is not one of `known`. A start writes
+/// the file before its first record, so a daemon that stopped between the two left one that no
+/// record names and nothing else would remove.
+fn remove_orphan_given(dir: &Path, known: impl Iterator<Item = SessionId>) {
+    let known: std::collections::HashSet<String> = known.map(|id| id.to_string()).collect();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(id) = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.strip_suffix(".given"))
+        else {
+            continue;
+        };
+        if !known.contains(id) {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
 /// Whether `error` is the store being busy, which passes, rather than one that comes back on
 /// every read.
 fn is_busy(error: &StoreError) -> bool {
@@ -1640,7 +1674,11 @@ mod adopt_tests {
 
         sessions.adopt().await;
 
-        assert_eq!(record(&sessions, id), Some(before), "still failed, as it was");
+        assert_eq!(
+            record(&sessions, id),
+            Some(before),
+            "still failed, as it was"
+        );
         assert!(files_gone(&sessions, id));
         assert!(!lock(&sessions.inner.live).contains_key(&id));
     }
