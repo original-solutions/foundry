@@ -2008,6 +2008,7 @@ pub(crate) mod testing {
                         on: true,
                         login: LOGIN.into(),
                         paused: false,
+                        ..Default::default()
                     },
                 },
                 machine: MachineId(uuid::Uuid::from_u128(0x2)),

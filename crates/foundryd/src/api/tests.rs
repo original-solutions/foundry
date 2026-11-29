@@ -2801,6 +2801,7 @@ async fn a_factory_project_whose_login_has_no_usable_token_here_is_unprocessable
                 on: true,
                 login: "octocat".into(),
                 paused: false,
+                ..Default::default()
             },
         );
         assert!(store.apply_settings(settings).unwrap());
