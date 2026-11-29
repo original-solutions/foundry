@@ -8,7 +8,7 @@ import { branchOf, type FactoryRun, type SessionView } from "./fleet";
 import { couldNot, plural } from "./labels";
 import { anchor, onLine, type Anchor, type Note } from "./notes";
 import { lineName, NoteBox, NoteRow, SendBar } from "./LineNotes";
-import { button } from "./Modal";
+import { button, useReturnFocus } from "./Modal";
 import { paint } from "./paint";
 import { pollEvery } from "./poll";
 import { ShipLine } from "./Shipping";
@@ -105,6 +105,7 @@ interface SheetProps {
 }
 
 function Sheet({ workspace, file, onClose, notes, onNotes }: SheetProps) {
+  const focus = useReturnFocus();
   const { data, error, isPending } = useQuery({ ...changesQuery(workspace.id), refetchInterval: pollEvery(CHANGES_EVERY, true), retry: false });
   const body = useRef<HTMLDivElement>(null);
   const [viewed, setViewed] = useState<Viewed>(() => loadViewed(workspace.id));
@@ -181,6 +182,7 @@ function Sheet({ workspace, file, onClose, notes, onNotes }: SheetProps) {
     <>
       <Dialog.Overlay className="fixed inset-0 z-40 bg-black/50" />
       <Dialog.Content
+        {...focus}
         onKeyDown={keys}
         onEscapeKeyDown={(e) => {
           if (!editing) return;
