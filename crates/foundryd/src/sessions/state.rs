@@ -348,6 +348,9 @@ mod tests {
         for (kind, status) in [
             ("shell", "running"),
             ("monitor", "running"),
+            // Claude Code's own ambient work, which ends without telling the main thread.
+            ("dream", "running"),
+            ("auto_mode_scan", "running"),
             ("subagent", "paused"),
             ("subagent", "completed"),
         ] {
