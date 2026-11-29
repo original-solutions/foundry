@@ -3056,3 +3056,37 @@ fn bulk_reads_fail_naming_the_key_on_an_unreadable_row_or_another_kind() {
     assert!(matches!(error, StoreError::Sqlite(_)), "{error}");
     assert!(error.to_string().contains(&machine.to_string()), "{error}");
 }
+
+/// `host_runs` answers the newest record (the highest generation) of each run of the repo, from
+/// whichever machine wrote it, folding the repo's case and leaving other repos' runs out.
+#[test]
+fn host_runs_gives_the_newest_generation_of_each_run_of_the_repo_only() {
+    use foundry_proto::factory::{HostRun, HostRunBody, VimsRun};
+
+    let (_dir, mut store) = open();
+    let (one, two) = (MachineId::random(), MachineId::random());
+    let mut put = |owner, version, run: &RunId, generation| {
+        let record = FactoryRecord {
+            owner,
+            version,
+            body: FactoryBody::HostRun(HostRun {
+                run: run.clone(),
+                generation,
+                body: HostRunBody::Vims(VimsRun::default()),
+            }),
+        };
+        assert_eq!(store.apply_factory(&record, owner).unwrap(), Applied::Stored);
+    };
+    let (a, b) = (run_id("Acme/Widgets", 1, 1), run_id("acme/widgets", 2, 1));
+    put(one, 1, &a, 3);
+    put(two, 1, &a, 7);
+    put(one, 2, &a, 5);
+    put(one, 3, &b, 2);
+    put(one, 4, &run_id("acme/other", 1, 1), 9);
+    put(one, 5, &run_id("acme/widgets__more", 1, 1), 9);
+    let found = store.host_runs("ACME/widgets").unwrap();
+    let found: Vec<(RunId, u64)> = found.into_iter().map(|h| (h.run, h.generation)).collect();
+    assert_eq!(found, vec![(a, 7), (b, 2)]);
+    assert!(store.host_runs("acme/none").unwrap().is_empty());
+    assert!(store.host_runs("not a repo").unwrap().is_empty());
+}
