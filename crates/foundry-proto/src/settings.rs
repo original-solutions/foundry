@@ -423,6 +423,9 @@ pub struct Limits {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::factory::{
+        HostKind, HostOptions, HostSettings, ProjectHost, VimsOptions, VimsSettings,
+    };
     use crate::{assert_round_trip, parse_error};
 
     pub(crate) fn settings() -> SharedSettings {
@@ -492,6 +495,9 @@ pub(crate) mod tests {
             factory: None,
             project_factory: BTreeMap::new(),
             factory_seen: Box::default(),
+            host: BTreeMap::new(),
+            project_host: BTreeMap::new(),
+            host_seen: Box::default(),
         }
     }
 
@@ -1271,6 +1277,509 @@ pub(crate) mod tests {
         assert_eq!(read.numbered, settings.numbered);
         assert_eq!(read.stamps.len(), 3);
         assert_eq!(read.overwritten.len(), 1);
+    }
+
+    // Host settings (P2c, protocol 8).
+
+    pub(crate) fn vims_settings() -> HostSettings {
+        HostSettings::Vims(VimsSettings {
+            owners: vec!["Trilogy-Care".into(), "original-solutions".into()],
+            login: "rawphp".into(),
+            vcpu_limit: 12,
+        })
+    }
+
+    pub(crate) fn project_host() -> ProjectHost {
+        ProjectHost {
+            on: true,
+            paused: false,
+            login: "tomkaczocha".into(),
+            options: HostOptions::Vims(VimsOptions {
+                template: "tc-supplier-portal-v2".into(),
+                gate_template: "tc-supplier-portal-v2-gate".into(),
+            }),
+        }
+    }
+
+    /// [`settings_with_factory`] with both host keys set, stamped and overwritten, and a host
+    /// `seen` of their own.
+    pub(crate) fn settings_with_hosts() -> SharedSettings {
+        let mut settings = settings_with_factory();
+        let project = settings.projects[0].id;
+        let (mac, vps) = (settings.machines[0].id, settings.machines[1].id);
+        settings.host.insert(HostKind::Vims, vims_settings());
+        settings.project_host.insert(project, project_host());
+        for (key, seq) in [
+            (StampKey::Setting(SettingKey::Host(HostKind::Vims)), 47),
+            (StampKey::Setting(SettingKey::ProjectHost(project)), 48),
+            (StampKey::Overwritten(SettingKey::Host(HostKind::Vims)), 49),
+            (StampKey::Overwritten(SettingKey::ProjectHost(project)), 50),
+        ] {
+            settings.stamps.insert(key, Stamp { seq, by: mac });
+        }
+        settings.overwritten.insert(
+            SettingKey::Host(HostKind::Vims),
+            Overwritten {
+                kept: Some(SettingValue::Host(vims_settings())),
+                lost: Some(SettingValue::Host(HostSettings::Vims(
+                    VimsSettings::default(),
+                ))),
+                lost_stamp: Stamp { seq: 40, by: vps },
+            },
+        );
+        settings.overwritten.insert(
+            SettingKey::ProjectHost(project),
+            Overwritten {
+                kept: None,
+                lost: Some(SettingValue::ProjectHost(project_host())),
+                lost_stamp: Stamp { seq: 39, by: vps },
+            },
+        );
+        *settings.host_seen = [(mac, 50), (vps, 40)].into();
+        settings.seq = 50;
+        settings
+    }
+
+    #[test]
+    fn host_settings_have_the_spec_defaults() {
+        let defaults = VimsSettings::default();
+        assert_eq!(
+            defaults,
+            VimsSettings {
+                owners: vec!["Trilogy-Care".into()],
+                login: "tomkaczocha".into(),
+                vcpu_limit: 8,
+            }
+        );
+        assert_eq!(
+            serde_json::from_str::<HostSettings>(r#"{"kind":"vims"}"#).unwrap(),
+            HostSettings::Vims(defaults.clone())
+        );
+        assert_eq!(
+            serde_json::from_str::<HostSettings>(r#"{"kind":"vims","vcpu_limit":4}"#).unwrap(),
+            HostSettings::Vims(VimsSettings {
+                vcpu_limit: 4,
+                ..defaults
+            })
+        );
+        // A project's host setting needs its kind; everything else reads as off and blank.
+        assert_eq!(
+            serde_json::from_str::<ProjectHost>(r#"{"kind":"vims"}"#).unwrap(),
+            ProjectHost {
+                on: false,
+                paused: false,
+                login: String::new(),
+                options: HostOptions::Vims(VimsOptions::default()),
+            }
+        );
+        parse_error::<ProjectHost>(r#"{"on":true}"#);
+        parse_error::<HostSettings>(r#"{"owners":[]}"#);
+        // A host this build does not know is refused, not read as another.
+        parse_error::<ProjectHost>(r#"{"kind":"kubernetes"}"#);
+        parse_error::<HostSettings>(r#"{"kind":"kubernetes"}"#);
+    }
+
+    #[test]
+    fn host_settings_name_their_kind_and_are_written_flat() {
+        assert_eq!(vims_settings().kind(), HostKind::Vims);
+        assert_eq!(project_host().kind(), HostKind::Vims);
+        assert_round_trip(&vims_settings());
+        assert_round_trip(&project_host());
+        assert_eq!(
+            serde_json::to_value(vims_settings()).unwrap(),
+            serde_json::json!({
+                "kind": "vims",
+                "owners": ["Trilogy-Care", "original-solutions"],
+                "login": "rawphp",
+                "vcpu_limit": 12,
+            })
+        );
+        assert_eq!(
+            serde_json::to_value(project_host()).unwrap(),
+            serde_json::json!({
+                "kind": "vims",
+                "on": true,
+                "paused": false,
+                "login": "tomkaczocha",
+                "template": "tc-supplier-portal-v2",
+                "gate_template": "tc-supplier-portal-v2-gate",
+            })
+        );
+    }
+
+    #[test]
+    fn a_blank_vims_template_means_none() {
+        let named = VimsOptions {
+            template: "portal".into(),
+            gate_template: "portal-gate".into(),
+        };
+        assert_eq!(named.template(), Some("portal"));
+        assert_eq!(named.gate_template(), Some("portal-gate"));
+        for blank in ["", "  ", "\t"] {
+            let options = VimsOptions {
+                template: blank.into(),
+                gate_template: blank.into(),
+            };
+            assert_eq!(options.template(), None, "{blank:?}");
+            assert_eq!(options.gate_template(), None, "{blank:?}");
+        }
+    }
+
+    #[test]
+    fn a_host_setting_key_is_written_as_text_and_read_back() {
+        let project = ProjectId::random();
+        let keys = [
+            (SettingKey::Host(HostKind::Vims), "host:vims".to_owned()),
+            (SettingKey::ProjectHost(project), format!("host:{project}")),
+        ];
+        for (key, text) in keys {
+            assert_eq!(key.to_string(), text);
+            assert_eq!(text.parse::<SettingKey>().unwrap(), key);
+            assert_round_trip(&key);
+            assert!(key.is_host(), "{key}");
+            assert!(!key.is_factory(), "{key}");
+            let stamp_key = StampKey::Setting(key.clone());
+            assert_eq!(text.parse::<StampKey>().unwrap(), stamp_key);
+            assert_round_trip(&stamp_key);
+            let item = StampKey::Overwritten(key);
+            assert_eq!(
+                format!("overwritten:{text}").parse::<StampKey>().unwrap(),
+                item
+            );
+            assert_round_trip(&item);
+        }
+        for key in [
+            SettingKey::Machine(MachineId::random()),
+            SettingKey::Priority,
+            SettingKey::Project(project),
+            SettingKey::Limits(MachineId::random()),
+            SettingKey::Factory,
+            SettingKey::ProjectFactory(project),
+        ] {
+            assert!(!key.is_host(), "{key}");
+        }
+    }
+
+    #[test]
+    fn a_host_setting_key_that_names_neither_a_kind_nor_a_project_is_refused() {
+        for text in [
+            "host:",
+            "host:not-a-kind-or-id",
+            "host:x:y",
+            "host:Vims",
+            "host:vims:x",
+            "host",
+            "hosts",
+        ] {
+            assert!(text.parse::<SettingKey>().is_err(), "{text}");
+            parse_error::<SettingKey>(&format!("\"{text}\""));
+        }
+    }
+
+    #[test]
+    fn each_key_needs_the_protocol_that_first_carries_it() {
+        use crate::messages::{EDITS_SINCE, FACTORY_SINCE, HOSTS_SINCE};
+        let project = ProjectId::random();
+        let machine = MachineId::random();
+        for key in [
+            SettingKey::Machine(machine),
+            SettingKey::Priority,
+            SettingKey::Project(project),
+            SettingKey::Limits(machine),
+        ] {
+            assert_eq!(key.since(), EDITS_SINCE, "{key}");
+        }
+        for key in [SettingKey::Factory, SettingKey::ProjectFactory(project)] {
+            assert_eq!(key.since(), FACTORY_SINCE, "{key}");
+        }
+        for key in [
+            SettingKey::Host(HostKind::Vims),
+            SettingKey::ProjectHost(project),
+        ] {
+            assert_eq!(key.since(), HOSTS_SINCE, "{key}");
+        }
+    }
+
+    #[test]
+    fn each_host_edit_names_its_setting_and_the_value_it_leaves() {
+        let project = ProjectId::random();
+        let edits = [
+            (
+                Edit::SetHost {
+                    settings: vims_settings(),
+                },
+                StampKey::Setting(SettingKey::Host(HostKind::Vims)),
+                Some(SettingValue::Host(vims_settings())),
+            ),
+            (
+                Edit::SetProjectHost {
+                    project,
+                    host: project_host(),
+                },
+                StampKey::Setting(SettingKey::ProjectHost(project)),
+                Some(SettingValue::ProjectHost(project_host())),
+            ),
+            (
+                Edit::Dismiss {
+                    setting: SettingKey::ProjectHost(project),
+                },
+                StampKey::Overwritten(SettingKey::ProjectHost(project)),
+                None,
+            ),
+        ];
+        for (edit, key, value) in edits {
+            assert_eq!(edit.key(), key, "{edit:?}");
+            assert_eq!(edit.value(), value, "{edit:?}");
+            assert_round_trip(&edit);
+        }
+        let json = format!(
+            r#"{{"kind":"set_project_host","project":"{project}","host":{{"kind":"vims","on":true,"login":"tomkaczocha","template":"tc-supplier-portal-v2","gate_template":"tc-supplier-portal-v2-gate"}}}}"#
+        );
+        assert_eq!(
+            serde_json::from_str::<Edit>(&json).unwrap(),
+            Edit::SetProjectHost {
+                project,
+                host: project_host(),
+            }
+        );
+        assert_eq!(
+            serde_json::from_str::<Edit>(r#"{"kind":"set_host","settings":{"kind":"vims"}}"#)
+                .unwrap(),
+            Edit::SetHost {
+                settings: HostSettings::Vims(VimsSettings::default()),
+            }
+        );
+    }
+
+    #[test]
+    fn shared_settings_hold_the_host_keys_by_name() {
+        let settings = settings_with_hosts();
+        assert_round_trip(&settings);
+        let project = settings.projects[0].id;
+        let mac = settings.machines[0].id;
+        let json = serde_json::to_value(&settings).unwrap();
+        assert_eq!(json["host"]["vims"]["vcpu_limit"], 12, "{json}");
+        assert_eq!(
+            json["project_host"][project.to_string()]["template"],
+            "tc-supplier-portal-v2"
+        );
+        assert_eq!(json["stamps"]["host:vims"]["seq"], 47);
+        assert_eq!(json["stamps"][format!("host:{project}")]["seq"], 48);
+        assert_eq!(json["overwritten"]["host:vims"]["kept"]["setting"], "host");
+        assert_eq!(
+            json["overwritten"][format!("host:{project}")]["lost"]["setting"],
+            "project_host"
+        );
+        assert_eq!(json["host_seen"][mac.to_string()], 50, "{json}");
+        // The factory `seen` is a map of its own, as is `seen`.
+        assert!(json.get("factory_seen").is_none(), "{json}");
+    }
+
+    #[test]
+    fn settings_without_hosts_parse_with_none_and_are_written_without_them() {
+        let settings = settings_with_factory();
+        let json = serde_json::to_value(&settings).unwrap();
+        for field in ["host", "project_host", "host_seen"] {
+            assert!(json.get(field).is_none(), "{field}: {json}");
+        }
+        let read: SharedSettings = serde_json::from_value(json).unwrap();
+        assert!(read.host.is_empty() && read.project_host.is_empty());
+        assert!(read.host_seen.is_empty());
+        assert_eq!(read, settings);
+    }
+
+    #[test]
+    fn a_copy_for_protocol_8_is_the_whole_copy() {
+        let settings = settings_with_hosts();
+        assert_eq!(settings.for_protocol(8), settings);
+        assert_eq!(settings.for_protocol(9), settings);
+    }
+
+    #[test]
+    fn a_copy_before_protocol_8_drops_the_host_keys_their_stamps_their_items_and_their_seen() {
+        let settings = settings_with_hosts();
+        for protocol in [5, 6, 7] {
+            let copy = settings.for_protocol(protocol);
+            assert!(copy.host.is_empty(), "protocol {protocol}");
+            assert!(copy.project_host.is_empty(), "protocol {protocol}");
+            assert!(copy.host_seen.is_empty(), "protocol {protocol}");
+            assert!(copy.stamps.keys().all(|key| !key.setting().is_host()));
+            assert!(copy.overwritten.keys().all(|key| !key.is_host()));
+            // The factory keys and everything else are as they were.
+            assert_eq!(
+                copy,
+                settings_with_factory_and(&settings),
+                "protocol {protocol}"
+            );
+        }
+        for protocol in [1, 2, 3, 4] {
+            let copy = settings.for_protocol(protocol);
+            assert!(copy.host.is_empty() && copy.project_host.is_empty());
+            assert!(copy.host_seen.is_empty());
+            assert_eq!(copy.factory, None);
+            assert!(
+                copy.stamps
+                    .keys()
+                    .all(|key| { !key.setting().is_host() && !key.setting().is_factory() })
+            );
+        }
+
+        /// `settings` with none of its host keys.
+        fn settings_with_factory_and(settings: &SharedSettings) -> SharedSettings {
+            let mut settings = settings.clone();
+            settings.host.clear();
+            settings.project_host.clear();
+            settings.host_seen.clear();
+            settings.stamps.retain(|key, _| {
+                !matches!(
+                    key,
+                    StampKey::Setting(SettingKey::Host(_) | SettingKey::ProjectHost(_))
+                        | StampKey::Overwritten(SettingKey::Host(_) | SettingKey::ProjectHost(_))
+                )
+            });
+            settings
+                .overwritten
+                .retain(|key, _| !matches!(key, SettingKey::Host(_) | SettingKey::ProjectHost(_)));
+            settings
+        }
+    }
+
+    #[test]
+    fn a_copy_for_protocol_7_parses_with_the_protocol_7_settings_parser() {
+        let settings = settings_with_hosts();
+        // The whole copy does not: protocol 7 refuses a key it does not know.
+        let whole = serde_json::to_string(&settings).unwrap();
+        assert!(serde_json::from_str::<v7::SharedSettings>(&whole).is_err());
+
+        let copy = serde_json::to_string(&settings.for_protocol(7)).unwrap();
+        let read: v7::SharedSettings = serde_json::from_str(&copy).expect(&copy);
+        assert_eq!(read.seq, settings.seq);
+        assert_eq!(read.factory, settings.factory);
+        assert_eq!(read.project_factory, settings.project_factory);
+        assert_eq!(read.seen, settings.seen);
+        assert_eq!(read.stamps.len(), 7);
+        assert_eq!(read.overwritten.len(), 3);
+    }
+
+    /// The shared settings parser as it stood at `PROTOCOL = 7`, copied, so a copy made for a
+    /// peer on protocol 7 is checked against what that peer runs.
+    mod v7 {
+        // Copied as it stood: the test reads only some of what it parses.
+        #![allow(dead_code)]
+
+        use std::collections::BTreeMap;
+        use std::str::FromStr;
+
+        use serde::{Deserialize, Deserializer};
+
+        use crate::factory::{FactorySettings, ProjectFactory};
+        use crate::ids::{MachineId, ProjectId};
+        use crate::settings::{EditId, Limits, Machine, Project, Stamp};
+
+        #[derive(Debug, Deserialize)]
+        pub struct SharedSettings {
+            pub seq: u64,
+            pub machines: Vec<Machine>,
+            pub priority: Vec<MachineId>,
+            pub projects: Vec<Project>,
+            pub limits: BTreeMap<MachineId, Limits>,
+            #[serde(default)]
+            pub stamps: BTreeMap<StampKey, Stamp>,
+            #[serde(default)]
+            pub seen: BTreeMap<MachineId, u64>,
+            #[serde(default)]
+            pub overwritten: BTreeMap<SettingKey, Overwritten>,
+            #[serde(default)]
+            pub numbered: BTreeMap<EditId, Stamp>,
+            #[serde(default)]
+            pub factory: Option<FactorySettings>,
+            #[serde(default)]
+            pub project_factory: BTreeMap<ProjectId, ProjectFactory>,
+            #[serde(default)]
+            pub factory_seen: Box<BTreeMap<MachineId, u64>>,
+        }
+
+        #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub enum SettingKey {
+            Machine(MachineId),
+            Priority,
+            Project(ProjectId),
+            Limits(MachineId),
+            Factory,
+            ProjectFactory(ProjectId),
+        }
+
+        #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub enum StampKey {
+            Setting(SettingKey),
+            Overwritten(SettingKey),
+        }
+
+        impl FromStr for SettingKey {
+            type Err = String;
+
+            fn from_str(text: &str) -> Result<Self, Self::Err> {
+                let refused = || format!("`{text}` names no setting");
+                let id = |rest: &str| rest.parse::<uuid::Uuid>().map_err(|_| refused());
+                match text {
+                    "priority" => return Ok(Self::Priority),
+                    "factory" => return Ok(Self::Factory),
+                    _ => {}
+                }
+                let (kind, rest) = text.split_once(':').ok_or_else(refused)?;
+                match kind {
+                    "machine" => Ok(Self::Machine(MachineId(id(rest)?))),
+                    "project" => Ok(Self::Project(ProjectId(id(rest)?))),
+                    "limits" => Ok(Self::Limits(MachineId(id(rest)?))),
+                    "factory" => Ok(Self::ProjectFactory(ProjectId(id(rest)?))),
+                    _ => Err(refused()),
+                }
+            }
+        }
+
+        impl FromStr for StampKey {
+            type Err = String;
+
+            fn from_str(text: &str) -> Result<Self, Self::Err> {
+                match text.strip_prefix("overwritten:") {
+                    Some(rest) => rest.parse().map(Self::Overwritten),
+                    None => text.parse().map(Self::Setting),
+                }
+            }
+        }
+
+        macro_rules! from_text {
+            ($key:ty) => {
+                impl<'de> Deserialize<'de> for $key {
+                    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                        String::deserialize(d)?
+                            .parse()
+                            .map_err(serde::de::Error::custom)
+                    }
+                }
+            };
+        }
+
+        from_text!(SettingKey);
+        from_text!(StampKey);
+
+        #[derive(Debug, Deserialize)]
+        #[serde(tag = "setting", content = "value", rename_all = "snake_case")]
+        pub enum SettingValue {
+            Machine(Machine),
+            Priority(Vec<MachineId>),
+            Project(Project),
+            Limits(Limits),
+            Factory(FactorySettings),
+            ProjectFactory(ProjectFactory),
+        }
+
+        #[derive(Debug, Deserialize)]
+        pub struct Overwritten {
+            pub kept: Option<SettingValue>,
+            pub lost: Option<SettingValue>,
+            pub lost_stamp: Stamp,
+        }
     }
 
     /// The shared settings parser as it stood at `PROTOCOL = 4`, copied, so a copy made for a

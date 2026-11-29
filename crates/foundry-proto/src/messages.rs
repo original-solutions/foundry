@@ -299,7 +299,7 @@ mod tests {
     fn factory_records_are_carried_from_protocol_5_and_this_build_speaks_the_newest_protocol() {
         assert_eq!(FACTORY_SINCE, ANSWERS_SINCE + 1);
         assert_eq!(FACTORY_SINCE, 5);
-        assert_eq!(PROTOCOL, MACHINE_SETTINGS_SINCE);
+        assert_eq!(PROTOCOL, HOSTS_SINCE);
     }
 
     #[test]
@@ -312,6 +312,13 @@ mod tests {
     fn machine_settings_calls_are_carried_from_protocol_7_the_protocol_after_updates() {
         assert_eq!(MACHINE_SETTINGS_SINCE, UPDATES_SINCE + 1);
         assert_eq!(MACHINE_SETTINGS_SINCE, 7);
+    }
+
+    #[test]
+    fn hosts_are_carried_from_protocol_8_the_protocol_after_machine_settings() {
+        assert_eq!(HOSTS_SINCE, MACHINE_SETTINGS_SINCE + 1);
+        assert_eq!(HOSTS_SINCE, 8);
+        assert_eq!(PROTOCOL, 8);
     }
 
     #[test]
