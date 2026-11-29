@@ -3581,6 +3581,44 @@ mod tests {
             assert_eq!(issue_views(&rig), 0);
         }
 
+        /// Issue 5 waits on #2, then #2 closes and `move_on` lets the kept verdict lapse: the next
+        /// pass reads again, finds nothing open, claims 5 and keeps no blocked verdict for it.
+        fn a_lapsed_verdict_releases_it_once_its_blocker_closes(move_on: impl FnOnce(&mut Rig)) {
+            let mut rig = rig_waiting_on_its_text();
+            let report = rig.pass();
+            assert!(waiting_reason(&report, 5).is_some_and(|r| r.contains("Depends on")));
+
+            rig.hub.edit(2, |i| i.closed = true);
+            move_on(&mut rig);
+            let report = rig.pass();
+            assert_eq!(rig.claimed_issues(), vec![5], "{report:?}");
+            assert_eq!(waiting_reason(&report, 5), None, "{report:?}");
+            assert!(
+                rig.memo
+                    .blockers
+                    .get(&5)
+                    .is_none_or(|kept| kept.blocked.is_none()),
+                "{:?}",
+                rig.memo.blockers
+            );
+        }
+
+        #[test]
+        fn a_blocked_issue_is_claimed_once_its_blocker_closes_and_five_minutes_pass() {
+            a_lapsed_verdict_releases_it_once_its_blocker_closes(|rig| {
+                rig.clock.advance(Duration::from_secs(301));
+            });
+        }
+
+        #[test]
+        fn a_blocked_issue_is_claimed_once_its_blocker_closes_and_it_changes() {
+            a_lapsed_verdict_releases_it_once_its_blocker_closes(|rig| {
+                rig.hub
+                    .edit(5, |i| i.updated_at = "2026-10-04T10:30:00Z".into());
+                rig.clock.advance(SNAPSHOT_EVERY);
+            });
+        }
+
         #[test]
         fn a_kept_clear_verdict_is_read_again_live_before_the_claim() {
             let mut rig = Rig::new();
