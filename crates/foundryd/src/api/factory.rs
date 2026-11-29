@@ -2490,6 +2490,29 @@ mod view_tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn turning_on_with_no_login_where_the_coordinators_default_is_no_login_is_refused() {
+        let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
+        let alone = &fleet[0];
+        // What is stored is no login: the same answer as no default at all.
+        alone.secrets.set(GITHUB_DEFAULT, "not a/login").unwrap();
+        let (status, answer) = alone
+            .post(
+                &project_path(),
+                Some(json!({ "on": true, "paused": false })),
+            )
+            .await;
+        assert_eq!(status, 422, "{answer}");
+        assert!(
+            answer["error"]
+                .as_str()
+                .unwrap()
+                .contains("the coordinator names no default login"),
+            "{answer}"
+        );
+        assert_eq!(factory_of(alone), None);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_project_edit_that_is_not_what_the_route_takes_is_refused() {
         let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
         let alone = &fleet[0];
