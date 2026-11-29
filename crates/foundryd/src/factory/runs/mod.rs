@@ -177,11 +177,13 @@ struct Read {
 /// `None` while the text stands.
 type TextAnswer = Option<(&'static str, &'static str)>;
 
-/// One `text_stop` read, with the approval whose edits since it judged.
+/// One `text_stop` read, with the approval whose edits since it judged and the instructors
+/// whose edits it let stand.
 #[derive(Debug)]
 struct TextRead {
     read: Read,
     approved_at: String,
+    instructors: Vec<String>,
     answer: TextAnswer,
 }
 
@@ -198,17 +200,22 @@ impl RunReads {
         self.runs.retain(|run, _| keep(run));
     }
 
-    /// `text_stop`'s kept answer for `run`, when it was read on `approved_at` beside the same
-    /// `updated_at`, less than [`RUN_READS_BACKSTOP`] before `now`.
+    /// `text_stop`'s kept answer for `run`, when it was read on `approved_at` and the same
+    /// `instructors` beside the same `updated_at`, less than [`RUN_READS_BACKSTOP`] before
+    /// `now`.
     pub(super) fn text_stop(
         &self,
         run: &RunId,
         updated_at: &str,
         approved_at: &str,
+        instructors: &[String],
         now: Duration,
     ) -> Option<TextAnswer> {
         let kept = self.runs.get(run)?.text_stop.as_ref()?;
-        (kept.approved_at == approved_at && kept.read.holds(updated_at, now)).then_some(kept.answer)
+        (kept.approved_at == approved_at
+            && kept.instructors == instructors
+            && kept.read.holds(updated_at, now))
+        .then_some(kept.answer)
     }
 
     pub(super) fn keep_text_stop(
@@ -216,6 +223,7 @@ impl RunReads {
         run: &RunId,
         updated_at: &str,
         approved_at: &str,
+        instructors: &[String],
         now: Duration,
         answer: TextAnswer,
     ) {
@@ -226,6 +234,7 @@ impl RunReads {
         self.runs.entry(run.clone()).or_default().text_stop = Some(TextRead {
             read,
             approved_at: approved_at.to_owned(),
+            instructors: instructors.to_vec(),
             answer,
         });
     }
@@ -1251,7 +1260,8 @@ pub fn issue_detail(ctx: &RunContext<'_>, issue: u64) -> Result<IssueDetail, Run
     let Some(snapped) = ctx.snapped(issue) else {
         return Ok(ctx.tracker.issue(ctx.repo(), issue)?);
     };
-    // The state of the one `factory:*` label, as a live read gives it.
+    // The state of the one `factory:*` label, by the rule `read::issue` gives a live read (a
+    // change to that rule is a change here too): none for several or none.
     let factory: Vec<&String> = snapped
         .labels
         .iter()

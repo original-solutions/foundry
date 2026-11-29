@@ -81,7 +81,9 @@
 //!    the run, its session ended and its workspace kept; a run that reported a pull request
 //!    whose merge closed the issue is skipped (`pr-merged`) for `advance` to end. Then the
 //!    issue itself, one read (none while the snapshot holds it): a person's close abandons the run, the run's own merge ends it,
-//!    and otherwise the label and the assignee are judged (see below).
+//!    and otherwise the label and the assignee are judged (see below): a person's move the
+//!    snapshot shows is judged again on a live read before the run is stopped, since the
+//!    snapshot's search can trail a write.
 //!
 //! The end of a run (a merged or closed pull request, a closed issue) winds its workspaces up
 //! BEFORE the run is finished, because the ledger takes no line after: the session is ended
@@ -188,9 +190,10 @@ use super::progress::{
 use super::resume;
 use super::{
     Closing, Progress, RunContext, RunError, Stop, StuckStop, abandon, closed_issue, end_own_merge,
-    end_run, go_stuck, issue_detail, progress_from, recorded_reason, workspace_id,
+    end_run, go_stuck, issue_detail, moved_on_by_closing, progress_from, recorded_reason,
+    workspace_id,
 };
-use crate::factory::github::TrackerError;
+use crate::factory::github::{IssueDetail, TrackerError};
 use crate::factory::ledger::Ledger;
 use crate::factory::ledger::events::{Cause, CauseStep, Event};
 use crate::factory::lifecycle::State;
@@ -700,39 +703,75 @@ fn building(
         return stuck(ctx, run, events, seen, code, reason);
     }
     let (closing, detail) = closed_issue(ctx, run, seen)?;
-    match closing {
-        Closing::PersonsMove => return abandoned(ctx, run, events, seen),
-        Closing::OwnMerge(pull) => {
-            if let Wound::Waiting(workspaces) = wind_up(ctx, run, events, seen, CauseStep::Watch)? {
-                return Ok(ReconcileStep::Waiting { workspaces });
-            }
-            end_own_merge(ctx, run, &without_session(seen), CauseStep::Watch, &pull)?;
-            return Ok(ReconcileStep::Ended);
-        }
-        Closing::Open => {}
+    if let Some(step) = closed_step(ctx, run, events, seen, closing)? {
+        return Ok(step);
     }
-    let Some(detail) = detail else {
+    let Some(mut detail) = detail else {
         return Err(RunError::Invalid(format!("run {run}'s issue was not read")));
     };
     // A move of the factory's own, begun and not finished, is not a person's.
     if !committed(seen) {
         return Ok(ReconcileStep::Unchanged);
     }
+    // The snapshot's labels and assignees come from a search that can trail a write, the
+    // factory's own move to `factory:building` among them: a person's move it shows is judged
+    // on a live read of the issue, never on the snapshot alone.
+    if persons_move(ctx, &detail).is_some() && ctx.snapped(run.issue()).is_some() {
+        detail = ctx.tracker.issue(ctx.repo(), run.issue())?;
+        let closing = moved_on_by_closing(ctx, seen, detail.closed)?;
+        if let Some(step) = closed_step(ctx, run, events, seen, closing)? {
+            return Ok(step);
+        }
+    }
+    match persons_move(ctx, &detail) {
+        Some((code, reason)) => stuck(ctx, run, events, seen, code, reason),
+        None => Ok(ReconcileStep::Unchanged),
+    }
+}
+
+/// What a closed issue does to a building run: a person's close abandons it, and its own
+/// merge ends it. `None` for an open issue.
+fn closed_step(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    events: &[RunEvent],
+    seen: &Seen,
+    closing: Closing,
+) -> Result<Option<ReconcileStep>, RunError> {
+    match closing {
+        Closing::PersonsMove => abandoned(ctx, run, events, seen).map(Some),
+        Closing::OwnMerge(pull) => {
+            if let Wound::Waiting(workspaces) = wind_up(ctx, run, events, seen, CauseStep::Watch)? {
+                return Ok(Some(ReconcileStep::Waiting { workspaces }));
+            }
+            end_own_merge(ctx, run, &without_session(seen), CauseStep::Watch, &pull)?;
+            Ok(Some(ReconcileStep::Ended))
+        }
+        Closing::Open => Ok(None),
+    }
+}
+
+/// The stuck path a person's move on a building run's open issue sends it down, as its code
+/// and reason: `factory:building` removed, or someone other than the login assigned.
+fn persons_move(
+    ctx: &RunContext<'_>,
+    detail: &IssueDetail,
+) -> Option<(&'static str, &'static str)> {
     if !detail
         .labels
         .iter()
         .any(|label| label == State::Building.label())
     {
-        return stuck(ctx, run, events, seen, LABEL_CODE, LABEL_REMOVED);
+        return Some((LABEL_CODE, LABEL_REMOVED));
     }
     if detail
         .assignees
         .iter()
         .any(|assignee| !assignee.eq_ignore_ascii_case(&ctx.project.login))
     {
-        return stuck(ctx, run, events, seen, ASSIGNEE_CODE, ASSIGNEE_CHANGED);
+        return Some((ASSIGNEE_CODE, ASSIGNEE_CHANGED));
     }
-    Ok(ReconcileStep::Unchanged)
+    None
 }
 
 /// Whether no transition of the factory's own is in flight for a building run: no questions
@@ -2847,7 +2886,8 @@ mod tests {
                 rig.sim.set_labels(&[]);
                 rig.snapshot = Some(snapshot_holding(&["bug"], &[LOGIN], UPDATED));
                 stopped(&rig, &run, LABEL_REMOVED);
-                assert_eq!(issue_views(&rig.sim.calls()), 1);
+                // The live read that judged it, and the stuck path's own, as with no snapshot.
+                assert_eq!(issue_views(&rig.sim.calls()), 2);
             }
 
             /// An assignee the snapshot and the live read agree on stops the run as before.

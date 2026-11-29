@@ -216,7 +216,10 @@ pub fn advance(ctx: &RunContext<'_>, run: &RunId) -> Result<BuildStep, RunError>
     // `state_changed` is the commit marker: a run in `needs-info` has had every write done, and
     // a person may have changed the issue since, so it is ended and nothing is written on GitHub.
     if at.state == State::NeedsInfo {
-        release_old_claim(ctx, issue, detail.as_ref())?;
+        // The release writes on what it reads: a detail from the snapshot, whose search can
+        // trail a write, is read again live.
+        let read = detail.as_ref().filter(|_| ctx.snapped(issue).is_none());
+        release_old_claim(ctx, issue, read)?;
         end_needs_info(ctx, &at)?;
         return Ok(BuildStep::NeedsInfo);
     }

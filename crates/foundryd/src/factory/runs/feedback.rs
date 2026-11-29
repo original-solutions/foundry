@@ -505,15 +505,16 @@ pub fn forward(ctx: &RunContext<'_>, run: &RunId) -> Result<ForwardStep, RunErro
     // nothing new saw it, nothing new has come.
     let watched = ctx.snapped(issue).map(|snapped| snapped.updated_at.clone());
     let now = ctx.clock.now();
+    let done = |comments, body_edit, held_back| ForwardStep {
+        comments,
+        body_edit,
+        skipped: None,
+        held_back,
+    };
     if let Some(updated_at) = &watched
         && ctx.reads().activity_holds(run, updated_at, now)
     {
-        return Ok(ForwardStep {
-            comments: 0,
-            body_edit: false,
-            skipped: None,
-            held_back: false,
-        });
+        return Ok(done(0, false, false));
     }
     let since = format!("{}Z", &crate::factory::ledger::format_ts(first.ms)[..19]);
     let activity =
@@ -537,12 +538,6 @@ pub fn forward(ctx: &RunContext<'_>, run: &RunId) -> Result<ForwardStep, RunErro
             .into_iter()
             .chain(drops.iter().map(|dropped| drop_notice(ctx, issue, dropped)))
             .collect()
-    };
-    let done = |comments, body_edit, held_back| ForwardStep {
-        comments,
-        body_edit,
-        skipped: None,
-        held_back,
     };
     if comments.is_empty() && body_edit.is_none() {
         tell_issue(ctx, run, &notices(Vec::new()))?;
