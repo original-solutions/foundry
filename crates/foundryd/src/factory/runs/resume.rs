@@ -6,7 +6,8 @@
 //!
 //! A session whose process ended before a result line (it is gone from the fleet, or it
 //! finished or failed and its newest turn is not a `FACTORY-DONE`), or whose machine has been
-//! unreachable for 15 minutes ([`UNREACHABLE_FOR`]), is an interruption. [`advance`] is one pass
+//! unreachable for 15 minutes ([`UNREACHABLE_FOR`]), is an interruption, unless it never got
+//! going (no prompt and no turn: see "Where it differs" below). [`advance`] is one pass
 //! over a run and never waits on a worker:
 //!
 //! 1. The first pass decides. With the cap used (`limits.interruption_resumes`) the run goes
@@ -111,7 +112,9 @@
 //!   0 with no prompt) never got going (#484). Its first turn is asked of the worker once: one
 //!   it answers was written and is waited for, as above. Any other answer, an error included,
 //!   sends the run stuck at once in that pass (`session-failed-at-launch`), with no resume
-//!   spent, so a probe that never decides cannot leave the run to `limits.minutes`. The public
+//!   spent, so a probe that never decides cannot leave the run to `limits.minutes`. Nothing
+//!   more is asked of the session's machine (no sessions ended, since the session has ended), as
+//!   for `turn-unreadable`, so an owner that refuses calls cannot hold the run either. The public
 //!   reason names the session by the first block of its id, which a comment does not hide as
 //!   a token; the ledger's `stuck` line holds the whole id. A session's terminal output is not
 //!   kept, so there is none to quote. One that died within its first turn before its prompt's
@@ -1175,6 +1178,7 @@ fn finish_own_stuck(
             .map(|record| record.body.id.to_string()),
         _ if decision.code == STUCK_MACHINE
             || decision.code == STUCK_TURN
+            || decision.code == STUCK_AT_LAUNCH
             || old_machine_gone(ctx, run, events, seen) =>
         {
             None
@@ -1585,8 +1589,11 @@ fn decide(
         return stuck(ctx, run, at, code, stop);
     }
     // A session that never got going is no interruption to resume: the run is a person's at
-    // once, with no resume spent. Its workspace is kept, as any stuck run's is.
+    // once, with no resume spent. The session has ended, so nothing more is asked of its
+    // machine, which may refuse calls as it refused the probe. Its workspace is kept, as any
+    // stuck run's is.
     if matches!(ended, Ended::AtLaunch { .. }) {
+        at.worktree = None;
         return stuck(ctx, run, at, code, stop);
     }
     if used >= ctx.config.limits.interruption_resumes {
