@@ -9707,6 +9707,22 @@ mod tests {
     }
 
     #[test]
+    fn snapshot_of_exactly_ten_pages_with_none_left_is_not_cut() {
+        let fake = FakeTracker::new();
+        for n in 0..SNAPSHOT_PAGES as u64 {
+            let next = (n + 1 < SNAPSHOT_PAGES as u64).then(|| format!("c{n}"));
+            fake.then(Answer::ok(search_page(
+                vec![search_node(n, &["factory:ready"])],
+                next.as_deref(),
+            )));
+        }
+        let read = snapshot(&fake, REPO, at(0)).unwrap();
+        assert_eq!(fake.calls().len(), SNAPSHOT_PAGES);
+        assert!(!read.cut);
+        assert_eq!(read.issues.len(), SNAPSHOT_PAGES);
+    }
+
+    #[test]
     fn snapshot_with_a_page_that_says_more_but_names_no_cursor_is_a_parse_error() {
         let fake = FakeTracker::answering([Answer::ok(
             json!({"data": {

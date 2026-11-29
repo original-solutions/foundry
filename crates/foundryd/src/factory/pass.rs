@@ -1692,7 +1692,9 @@ impl<'a, 'w> Pass<'a, 'w> {
         }
         self.see_finished(&unfinished)?;
         // A run that finished stuck or needs-info waits for a person while its issue keeps that
-        // label, when it is the issue's newest run. The label is read only when such a run is.
+        // label, when it is the issue's newest run, by the snapshot's listing of the label. A run
+        // that went stuck in this very pass shows from the next one, which reads the snapshot again
+        // since that run's label write moved the count.
         let mut newest: BTreeMap<u64, &RunId> = BTreeMap::new();
         for run in self.memo.finished.keys().chain(&unfinished) {
             let slot = newest.entry(run.issue()).or_insert(run);
@@ -4597,6 +4599,10 @@ mod tests {
                 self.0.gh(args)
             }
 
+            fn label_writes(&self, repo: &str) -> u64 {
+                self.0.label_writes(repo)
+            }
+
             fn pr_feedback(
                 &self,
                 _repo: &str,
@@ -5939,7 +5945,7 @@ mod tests {
         /// With no run finished stuck or needs-info, nothing past the snapshot is read for
         /// either label, and no issue is listed by its label.
         #[test]
-        fn with_no_held_up_run_neither_label_is_read() {
+        fn with_no_held_up_run_nothing_past_the_snapshot_is_read() {
             let mut rig = Rig::new();
             rig.hub.issue(5, &["factory:stuck"]);
             rig.hub.issue(6, &["factory:needs-info"]);
@@ -6190,6 +6196,10 @@ mod tests {
                 self.inner.gh(args)
             }
 
+            fn label_writes(&self, repo: &str) -> u64 {
+                self.inner.label_writes(repo)
+            }
+
             fn pull_request(
                 &self,
                 _: &str,
@@ -6407,6 +6417,10 @@ mod tests {
         impl Tracker for StatusFails {
             fn gh(&self, args: &[String]) -> Result<String, TrackerError> {
                 self.0.gh(args)
+            }
+
+            fn label_writes(&self, repo: &str) -> u64 {
+                self.0.label_writes(repo)
             }
         }
 
@@ -6682,6 +6696,10 @@ mod tests {
                     panic!("an answer of a shape nobody expected");
                 }
                 self.hub.gh(args)
+            }
+
+            fn label_writes(&self, repo: &str) -> u64 {
+                self.hub.label_writes(repo)
             }
         }
 
@@ -7004,6 +7022,10 @@ mod tests {
                     });
                 }
                 self.hub.gh(args)
+            }
+
+            fn label_writes(&self, repo: &str) -> u64 {
+                self.hub.label_writes(repo)
             }
         }
 
