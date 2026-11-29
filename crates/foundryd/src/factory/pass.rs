@@ -83,10 +83,14 @@
 //! claim's, a resume's or a feedback round's, is made under the same lock, counting every run
 //! the book holds on each machine, and the book holds the run there from that moment
 //! ([`Booking`]), so two passes never both take a machine's last session either. The run is
-//! held until its claim makes no run, it finishes or stops stuck or for questions before the
-//! session it was placed for is launched, or the pick's own view of the fleet holds a sample of
-//! the machine newer than the record of that session: the machine writes its records in order
-//! and each sample counts its live sessions, so that sample counts the session.
+//! held until its claim makes no run, or, before the session it was placed for is launched, its
+//! ledger records no placement since the pick (the step ended before it wrote the machine), the
+//! round's machine is given up, or the run finishes or stops stuck or for questions; or until
+//! the pick's own view of the fleet holds a sample of the machine newer than the record of that
+//! session: the machine writes its records in order and each sample counts its live sessions,
+//! so that sample counts the session. The ledger names the machine of every placement whose
+//! session has not launched, a claim's or a round's, so a book seeded after a restart holds
+//! those again.
 //!
 //! The book also decides who has the stronger claim to the next run. A project's score is
 //! `(runs + 1) / weight`, where `runs` is what it holds across the fleet and the weight comes
@@ -511,7 +515,13 @@ struct Placing {
     /// The owner and the version of that session's record, as the pass's view shows it.
     record: Option<(MachineId, u64)>,
     state: Option<State>,
-    /// The machine its claim placed it on, while its session has not started.
+    /// How many placements its events record: its claim, and each machine a resume or a
+    /// feedback round picked for it.
+    placements: usize,
+    /// The newest of them was a round's machine that was given up before its session started.
+    given_up: bool,
+    /// The machine of its newest placement while that placement's session has not started:
+    /// its claim's, or a round's that was not given up.
     placed: Option<MachineId>,
 }
 
@@ -520,12 +530,15 @@ struct Placing {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Hold {
     machine: MachineId,
-    /// `None` until the step that placed it names its run.
+    /// The run it was picked for; `None` for a claim's pick until the claim has made its run.
     run: Option<RunId>,
     /// The sessions the run had launched when it was placed: the next is the one placed here.
     launches: usize,
     /// The run's state when it was placed.
     state: Option<State>,
+    /// The placements the run's events recorded when it was picked: the pick is recorded once
+    /// they record more.
+    placements: usize,
     /// Once the ledger shows that session launched: its workspace and its id.
     session: Option<(WorkspaceId, SessionId)>,
     /// Once a view shows that session's record: its version, or 0 when another machine owns
@@ -541,6 +554,7 @@ impl Hold {
             run: None,
             launches: 0,
             state: None,
+            placements: 0,
             session: None,
             session_at: None,
         }
@@ -589,11 +603,35 @@ impl Hold {
     }
 }
 
-/// The book as the [`placing::Shares`] of one pass's picks: each pick counts every hold, and
-/// what it picks is held for the ticket's project, under the book's lock.
+/// The book as the [`placing::Shares`] of one step's picks: each pick counts every hold, and
+/// what it picks is held for the ticket's project, under the book's lock, in the name of the
+/// step's run. A claim's step has no run yet: its hold is named once the claim has made one
+/// ([`Book::claimed`]).
 struct Booking<'a> {
     book: &'a Book,
     ticket: Ticket,
+    step: Option<Step>,
+}
+
+/// The run a step of the pass works, as the pass's read of its ledger shows it.
+#[derive(Clone, Debug)]
+struct Step {
+    run: RunId,
+    launches: usize,
+    placements: usize,
+    state: Option<State>,
+}
+
+impl Step {
+    fn of(k: &Known) -> Self {
+        let (launches, _) = launched(&k.events);
+        Step {
+            run: k.info.id.clone(),
+            launches,
+            placements: placements(&k.events).0,
+            state: k.info.state,
+        }
+    }
 }
 
 impl placing::Shares for Booking<'_> {
@@ -610,11 +648,23 @@ impl placing::Shares for Booking<'_> {
             && state.current(self.ticket)
             && let Some(machine) = picked
         {
-            state
-                .holds
-                .entry(self.ticket.project)
-                .or_default()
-                .push(Hold::picked(machine));
+            let holds = state.holds.entry(self.ticket.project).or_default();
+            let Some(step) = &self.step else {
+                holds.push(Hold::picked(machine));
+                return;
+            };
+            // A run has one placement waiting for its launch at most: this pick replaces an
+            // earlier one of the run that has not launched.
+            holds.retain(|hold| {
+                hold.run.as_ref() != Some(&step.run) || hold.launches != step.launches
+            });
+            holds.push(Hold {
+                run: Some(step.run.clone()),
+                launches: step.launches,
+                state: step.state,
+                placements: step.placements,
+                ..Hold::picked(machine)
+            });
         }
     }
 }
@@ -637,11 +687,14 @@ impl BookState {
             .fold(0u32, |sum, held| sum.saturating_add(of(held)))
     }
 
-    /// `project`'s holds follow `held`, what its ledger shows. A run finished, or one that
-    /// stopped stuck or for questions before the session it was placed for launched, is held no
-    /// more. One whose session the ledger shows launched now is noted with it, and with its
-    /// record when the pass's view shows that. A run its claim placed that no hold names is
-    /// held. A hold whose step is under way, with no run named, is kept.
+    /// `project`'s holds follow `held`, what its ledger shows. A run finished is held no more,
+    /// and so is one whose session it was placed for has not launched when the ledger records
+    /// no placement since the pick (the step that picked ended before it wrote the machine),
+    /// the newest placement was given up, or the run stopped stuck or for questions. One whose
+    /// session the ledger shows launched now is noted with it, and with its record when the
+    /// pass's view shows that. A run the ledger shows placed, by its claim or by a round, that
+    /// no hold waiting for that launch names is held. A hold whose claim is under way, with no
+    /// run named, is kept.
     fn follow(&mut self, project: ProjectId, held: &Held) {
         let holds = self.holds.entry(project).or_default();
         holds.retain_mut(|hold| {
@@ -663,6 +716,9 @@ impl BookState {
                 }
                 return true;
             }
+            if now.placements <= hold.placements || now.given_up {
+                return false;
+            }
             now.state == hold.state || !matches!(now.state, Some(State::Stuck | State::NeedsInfo))
         });
         for now in &held.placing {
@@ -673,6 +729,7 @@ impl BookState {
                     run: Some(now.run.clone()),
                     launches: now.launches,
                     state: now.state,
+                    placements: now.placements.saturating_sub(1),
                     ..Hold::picked(machine)
                 });
             }
@@ -762,37 +819,21 @@ impl Book {
         }
     }
 
-    /// The step of the ticket's pass that placed what no hold names yet was `run`'s, which had
-    /// launched `launches` sessions and was in `state` as it began: its holds name the run. A run
-    /// has one placement waiting for its launch at most, so only the newest is kept, and every
-    /// earlier one of the run not launched yet is let go.
-    fn placed(&self, ticket: Ticket, run: &RunId, launches: usize, state: Option<State>) {
+    /// The claim under way of the ticket's project made `run`, which its hold now names: the
+    /// one hold of the project with no run named, as a pass makes one claim at a time.
+    fn claimed(&self, ticket: Ticket, run: &RunId) {
         let mut book = self.lock();
         if !book.current(ticket) {
             return;
         }
-        let holds = book.holds.entry(ticket.project).or_default();
-        let Some(newest) = holds.iter().rposition(|hold| hold.run.is_none()) else {
-            return;
-        };
-        let mut i = 0;
-        holds.retain(|hold| {
-            let keep = i == newest
-                || (hold.run.is_some()
-                    && (hold.run.as_ref() != Some(run) || hold.session.is_some()));
-            i += 1;
-            keep
-        });
-        if let Some(hold) = holds.iter_mut().find(|hold| hold.run.is_none()) {
+        if let Some(hold) = book
+            .holds
+            .get_mut(&ticket.project)
+            .and_then(|holds| holds.iter_mut().find(|hold| hold.run.is_none()))
+        {
             hold.run = Some(run.clone());
-            hold.launches = launches;
-            hold.state = state;
+            hold.state = Some(State::Triage);
         }
-    }
-
-    /// The claim under way of the ticket's project made `run`, which its hold now names.
-    fn claimed(&self, ticket: Ticket, run: &RunId) {
-        self.placed(ticket, run, 0, Some(State::Triage));
     }
 
     /// The claim under way of the ticket's project made no run: its machine is held no more.
@@ -1435,6 +1476,48 @@ fn launched(
     (count, newest)
 }
 
+/// How many placements `events` record (the claim, and each machine a resume or a feedback
+/// round picked), whether the newest was a round's machine given up, and that round's machine
+/// while it waits for its session: neither given up nor followed by a launch.
+fn placements(events: &[foundry_proto::factory::RunEvent]) -> (usize, bool, Option<MachineId>) {
+    let mut count = 0;
+    let mut given_up = false;
+    let mut round = None;
+    let rounds = [
+        (resume::MACHINE, resume::MACHINE_GIVEN_UP),
+        (feedback::MACHINE, feedback::MACHINE_GIVEN_UP),
+    ];
+    for event in events {
+        if event.event == names::SESSION_LAUNCHED {
+            given_up = false;
+            round = None;
+            continue;
+        }
+        if event.event == "claimed" {
+            count += 1;
+            given_up = false;
+            continue;
+        }
+        if event.event != names::STEP_CHANGED {
+            continue;
+        }
+        let Some(step) = event.data.get("step").and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        for (machine, gave_up) in rounds {
+            if let Some(rest) = step.strip_prefix(machine) {
+                count += 1;
+                given_up = false;
+                round = rest.split_once(' ').and_then(|(_, id)| machine_id(id));
+            } else if step.starts_with(gave_up) {
+                given_up = true;
+                round = None;
+            }
+        }
+    }
+    (count, given_up, round)
+}
+
 /// One unfinished run with what its events say.
 struct Known {
     info: RunInfo,
@@ -1514,11 +1597,11 @@ impl<'a, 'w> Pass<'a, 'w> {
     }
 
     /// The book holds what the ledger now says this project's runs hold, and holds the machine
-    /// of each run the ledger shows placed. Called wherever a step may have recorded a run that
-    /// holds a slot with no slot taken for it (a claim carried on, a claim that failed after it
-    /// recorded), so that the count every project's pass claims against is the ledger's. A run
-    /// the book holds whose session has started since stays held until its machine's samples
-    /// count that session.
+    /// of each run the ledger shows placed, by its claim or by a round. Called wherever a step
+    /// may have recorded a run that holds a slot with no slot taken for it (a claim carried on,
+    /// a claim that failed after it recorded), so that the count every project's pass claims
+    /// against is the ledger's. A run the book holds whose session has started since stays held
+    /// until its machine's samples count that session.
     fn recount(&mut self) -> Result<(), Ended> {
         let known = self.known()?;
         let held = Self::holding(&known, Some(self.world.view));
@@ -1559,6 +1642,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                 .iter()
                 .map(|k| {
                     let (launches, session) = launched(&k.events);
+                    let (placements, given_up, round) = placements(&k.events);
                     let record = session.zip(view).and_then(|((workspace, id), view)| {
                         let record = view.session_of(workspace)?;
                         (record.body.id == id).then_some((record.owner, record.version))
@@ -1569,7 +1653,9 @@ impl<'a, 'w> Pass<'a, 'w> {
                         session,
                         record,
                         state: k.info.state,
-                        placed: placed.get(&k.info.id).copied(),
+                        placements,
+                        given_up,
+                        placed: round.or_else(|| placed.get(&k.info.id).copied()),
                     }
                 })
                 .collect(),
@@ -1584,12 +1670,13 @@ impl<'a, 'w> Pass<'a, 'w> {
         let held = Self::holding(&known, Some(world.view));
         let ticket = self.ticket;
         // Every pick of the pass, a claim's, a resume's or a feedback round's, counts what the
-        // book holds of every project's runs, and is held there, under the book's lock.
-        let booking = Booking {
+        // book holds of every project's runs, and is held there, under the book's lock, in the
+        // name of the step's run.
+        let booking = |step: Option<Step>| Booking {
             book: world.book,
             ticket,
+            step,
         };
-        let mut reserved = Reserved::sharing(&booking);
         // A project stopped since the pass checked its lease: nothing more is changed.
         if !world.book.begin(ticket, held) {
             return Err(Ended::Lost);
@@ -1661,10 +1748,8 @@ impl<'a, 'w> Pass<'a, 'w> {
                 later.push(k);
                 continue;
             }
-            let worked = self.work_run(k, &mut reserved);
-            world
-                .book
-                .placed(ticket, run, launched(&k.events).0, k.info.state);
+            let step = booking(Some(Step::of(k)));
+            let worked = self.work_run(k, &mut Reserved::sharing(&step));
             let said = match worked {
                 Ok(said) => said,
                 Err(error) => ending(error)?,
@@ -1676,10 +1761,8 @@ impl<'a, 'w> Pass<'a, 'w> {
         }
 
         for k in later {
-            let fed = self.feedback(k, &mut reserved);
-            world
-                .book
-                .placed(ticket, &k.info.id, launched(&k.events).0, k.info.state);
+            let step = booking(Some(Step::of(k)));
+            let fed = self.feedback(k, &mut Reserved::sharing(&step));
             let said = match fed {
                 Ok(said) => said,
                 Err(error) => ending(error)?,
@@ -1688,7 +1771,8 @@ impl<'a, 'w> Pass<'a, 'w> {
         }
 
         // 6. The claims.
-        self.claims(&known, &mut reserved)?;
+        let claims = booking(None);
+        self.claims(&known, &mut Reserved::sharing(&claims))?;
 
         // 7. The sweeps: orphans for a machine heard from again, and finished runs.
         self.sweep()?;
@@ -5953,6 +6037,7 @@ mod tests {
             let booking = Booking {
                 book: &book,
                 ticket,
+                step: None,
             };
             let fleet = fleet();
             let shared = SharedSettings::default();
@@ -5964,6 +6049,75 @@ mod tests {
                 "the stale pass held nothing"
             );
             assert_eq!(book.runs_free(3), 3);
+        }
+
+        /// A round of run 5, which has launched one session and recorded one placement,
+        /// picks a machine of `fleet()` through the book, and the machine picked is answered.
+        fn round_picked(book: &Book, ticket: Ticket) -> MachineId {
+            let step = Booking {
+                book,
+                ticket,
+                step: Some(Step {
+                    run: RunId::new(REPO, 5, 1).unwrap(),
+                    launches: 1,
+                    placements: 1,
+                    state: Some(State::PrOpen),
+                }),
+            };
+            let picked = placing::place_run(
+                &fleet(),
+                &SharedSettings::default(),
+                LOGIN,
+                &mut Reserved::sharing(&step),
+            );
+            match picked {
+                Ok(Target::Machine(machine)) => machine,
+                other => panic!("{other:?}"),
+            }
+        }
+
+        /// What the ledger of run 5 says after `round_picked`: the round recorded its machine
+        /// as a second placement, and, with `given_up`, gave it up before its session started.
+        fn round_recorded(machine: MachineId, given_up: bool) -> Held {
+            Held {
+                placing: vec![Placing {
+                    run: RunId::new(REPO, 5, 1).unwrap(),
+                    launches: 1,
+                    session: None,
+                    record: None,
+                    state: Some(State::PrOpen),
+                    placements: 2,
+                    given_up,
+                    placed: (!given_up).then_some(machine),
+                }],
+                ..Held::default()
+            }
+        }
+
+        #[test]
+        fn a_round_s_machine_given_up_before_its_session_started_is_held_no_more() {
+            let book = Book::default();
+            let ticket = book.ticket(project_id());
+            assert!(book.begin(ticket, Held::default()));
+            let machine = round_picked(&book, ticket);
+            book.update(ticket, round_recorded(machine, false));
+            assert_eq!(
+                book.lock().counted(&fleet()).get(&machine),
+                Some(&1),
+                "the recorded pick is held"
+            );
+            book.update(ticket, round_recorded(machine, true));
+            assert!(book.lock().counted(&fleet()).is_empty());
+        }
+
+        #[test]
+        fn a_round_s_second_pick_replaces_its_first() {
+            let book = Book::default();
+            let ticket = book.ticket(project_id());
+            assert!(book.begin(ticket, Held::default()));
+            round_picked(&book, ticket);
+            let machine = round_picked(&book, ticket);
+            assert_eq!(book.lock().counted(&fleet()).get(&machine), Some(&1));
         }
 
         #[test]
@@ -8961,6 +9115,128 @@ mod tests {
             assert_eq!(other.claimed_issues(), vec![7], "{theirs:?}");
         }
 
+        /// As `a_feedback_round_holds_its_machine_until_a_sample_shows_its_session`: the run of
+        /// `in_pr_open` on a builder that takes two sessions and runs one, beside another
+        /// project of the same login on `book`.
+        fn round_beside_another(book: &Arc<Book>) -> (Rig, Rig, RunId) {
+            let mut rig = Rig::new();
+            rig.fleet_settings(|f| f.max_runs = 3);
+            rig.shared.limits.insert(builder_machine(), limits(2));
+            rig.shared.project_factory.insert(
+                other_project(),
+                ProjectFactory {
+                    on: true,
+                    logins: vec![LOGIN.into()],
+                    ..Default::default()
+                },
+            );
+            rig.view = builder_running_one(3, None);
+            let run = in_pr_open(&rig);
+            let mut other = Rig::new();
+            other.project.id = other_project();
+            other.shared = rig.shared.clone();
+            other.book = book.clone();
+            other.view = builder_running_one(3, None);
+            other.hub.ready(7);
+            (rig, other, run)
+        }
+
+        /// Every write of a run event of issue 3 whose record holds `text` fails from now on.
+        fn fail_writes_of_3_holding(rig: &Rig, text: &str) {
+            let conn = rusqlite::Connection::open(rig._dir.path().join("foundry.db")).unwrap();
+            conn.execute_batch(&format!(
+                "CREATE TRIGGER fail_3 BEFORE INSERT ON factory_records \
+                 WHEN NEW.kind = 'run_event' AND NEW.id LIKE 'rawphp__softfac__3__%' \
+                 AND NEW.record LIKE '%{text}%' \
+                 BEGIN SELECT RAISE(ABORT, 'the write failed'); END;"
+            ))
+            .unwrap();
+        }
+
+        /// Holds the lease until the book holds a machine for this project, then loses it.
+        struct LostOncePicked {
+            book: Arc<Book>,
+        }
+
+        impl Guard for LostOncePicked {
+            fn check(&self) -> Result<u64, LeaseLost> {
+                if self
+                    .book
+                    .lock()
+                    .holds
+                    .get(&project_id())
+                    .is_some_and(|holds| !holds.is_empty())
+                {
+                    Err(LeaseLost {
+                        reason: "the test's guard lost the lease once a machine was picked".into(),
+                    })
+                } else {
+                    Ok(1)
+                }
+            }
+        }
+
+        /// The round picks the builder, and its step fails before the round records the
+        /// machine: nothing will make that session, so the builder is not held for it.
+        #[test]
+        fn a_round_whose_step_fails_before_it_records_its_machine_holds_nothing() {
+            let book = Arc::new(Book::default());
+            let (mut rig, mut other, run) = round_beside_another(&book);
+            fail_writes_of_3_holding(&rig, feedback::MACHINE);
+            let report = pass_finding(&mut rig, &book, vec![review()]);
+            assert!(
+                report
+                    .runs
+                    .iter()
+                    .any(|(r, said)| *r == run && said.starts_with("error: ")),
+                "{report:?}"
+            );
+            assert!(
+                !rig.ledger.read(&run).unwrap().iter().any(|event| {
+                    event.data["step"]
+                        .as_str()
+                        .is_some_and(|step| step.starts_with(feedback::MACHINE))
+                }),
+                "the round recorded no machine"
+            );
+            let theirs = other.pass();
+            assert_eq!(other.claimed_issues(), vec![7], "{theirs:?}");
+        }
+
+        /// The round picks the builder, and its pass loses the lease before the round records
+        /// the machine: the builder is not held for it.
+        #[test]
+        fn a_round_whose_pass_loses_the_lease_before_it_records_its_machine_holds_nothing() {
+            let book = Arc::new(Book::default());
+            let (mut rig, mut other, _) = round_beside_another(&book);
+            rig.guard = Box::new(LostOncePicked { book: book.clone() });
+            let report = pass_finding(&mut rig, &book, vec![review()]);
+            assert!(report.lease_lost, "{report:?}");
+            let theirs = other.pass();
+            assert_eq!(other.claimed_issues(), vec![7], "{theirs:?}");
+        }
+
+        /// The daemon restarts after a round was placed on the builder and before its session
+        /// started: the book seeded from the ledger holds the builder for the round.
+        #[test]
+        fn a_round_placed_before_a_restart_holds_its_machine_once_the_book_is_seeded() {
+            let book = Arc::new(Book::default());
+            let (mut rig, _, _) = round_beside_another(&book);
+            let report = pass_finding(&mut rig, &book, vec![review()]);
+            assert_eq!(report.failed, None, "{report:?}");
+            let restarted = Arc::new(Book::default());
+            seed(&restarted, &rig.ledger, project_id(), REPO).unwrap();
+            let (_, mut other, _) = round_beside_another(&restarted);
+            let theirs = other.pass();
+            assert!(other.claimed_issues().is_empty(), "{theirs:?}");
+            let reason = waiting_reason(&theirs, 7).unwrap_or_default();
+            assert!(
+                reason.starts_with("no machine can take it now")
+                    && reason.contains("builder: sessions 2 at limit 2"),
+                "{reason}"
+            );
+        }
+
         #[test]
         fn feedback_that_is_found_with_a_slot_free_starts_its_round_and_the_run_holds_the_slot() {
             let mut rig = Rig::new();
@@ -9889,6 +10165,106 @@ mod tests {
             let theirs = theirs.expect("the other project's pass ran during the claim");
             assert_eq!(ours.failed, None, "{ours:?}");
             assert_eq!(x.claimed_issues(), vec![5], "{ours:?}");
+            assert!(y.claimed_issues().is_empty(), "{theirs:?}");
+            let reason = no_machine(&theirs, 7);
+            assert!(
+                reason.contains("builder: sessions 1 at limit 1"),
+                "{reason}"
+            );
+        }
+
+        /// The hub as a tracker whose every call fails, or, with `panics`, panics, once `book`
+        /// holds a machine for this project: a claim that picked the builder ends there.
+        struct FailsOncePicked {
+            hub: Arc<Hub>,
+            book: Arc<Book>,
+            panics: bool,
+        }
+
+        impl Tracker for FailsOncePicked {
+            fn gh(&self, args: &[String]) -> Result<String, TrackerError> {
+                let picked = self
+                    .book
+                    .lock()
+                    .holds
+                    .get(&project_id())
+                    .is_some_and(|holds| !holds.is_empty());
+                if !picked {
+                    return self.hub.gh(args);
+                }
+                assert!(
+                    !self.panics,
+                    "the test's tracker panics once a machine is picked"
+                );
+                Err(TrackerError::Timeout {
+                    command: "the test's tracker".into(),
+                    seconds: 1,
+                })
+            }
+
+            fn label_writes(&self, repo: &str) -> u64 {
+                self.hub.label_writes(repo)
+            }
+        }
+
+        impl Commenting for FailsOncePicked {
+            fn hide(&self, text: &str) -> String {
+                text.to_owned()
+            }
+        }
+
+        /// X's pass ends, failed or panicked, after its claim of 5 picked the builder and
+        /// before it recorded a run: nothing is placed there, and the other project claims it.
+        fn a_pass_that_ends_after_its_claim_picked(panics: bool) {
+            let (mut x, mut y) = two_projects(1);
+            x.view = builder_at(1, 0, false);
+            y.view = builder_at(1, 0, false);
+            x.hub.ready(5);
+            y.hub.ready(7);
+            let tracker = FailsOncePicked {
+                hub: x.hub.clone(),
+                book: x.book.clone(),
+                panics,
+            };
+            let ours = pass_over(&mut x, &tracker);
+            assert!(ours.failed.is_some(), "{ours:?}");
+            assert!(
+                x.ledger
+                    .read(&RunId::new(REPO, 5, 1).unwrap())
+                    .is_ok_and(|events| events.iter().all(|e| e.event != "claimed")),
+                "the claim recorded no run: {ours:?}"
+            );
+            let theirs = y.pass();
+            assert_eq!(y.claimed_issues(), vec![7], "{theirs:?}");
+        }
+
+        #[test]
+        fn a_pass_that_fails_after_its_claim_picked_a_machine_leaves_it_free() {
+            a_pass_that_ends_after_its_claim_picked(false);
+        }
+
+        #[test]
+        fn a_pass_that_panics_after_its_claim_picked_a_machine_leaves_it_free() {
+            a_pass_that_ends_after_its_claim_picked(true);
+        }
+
+        /// The daemon restarts after a claim placed a run on the builder and before its session
+        /// started, and the other project's pass runs before this one's: the book seeded from
+        /// the ledger holds the builder for the run.
+        #[test]
+        fn a_claim_placed_before_a_restart_holds_its_machine_once_the_book_is_seeded() {
+            let (mut x, _) = two_projects(1);
+            x.view = builder_at(1, 0, false);
+            x.hub.ready(5);
+            let ours = x.pass();
+            assert_eq!(x.claimed_issues(), vec![5], "{ours:?}");
+            let restarted = Arc::new(Book::default());
+            seed(&restarted, &x.ledger, project_id(), REPO).unwrap();
+            let (_, mut y) = two_projects(1);
+            y.book = restarted;
+            y.view = builder_at(1, 0, false);
+            y.hub.ready(7);
+            let theirs = y.pass();
             assert!(y.claimed_issues().is_empty(), "{theirs:?}");
             let reason = no_machine(&theirs, 7);
             assert!(

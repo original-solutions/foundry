@@ -14,13 +14,12 @@
 //! [`Kept`] for a stronger waiting project, and passes those over.
 //!
 //! [`place_run`] and [`place_claim`] keep to every limit, the session limit included, and count
-//! each machine they picked earlier in the same pass one session fuller, as the spec's shared
-//! settings say of a pass that claims more than one issue, and so too each run the caller holds
-//! on a machine with [`Reserved::hold`]. A [`Reserved`] made with [`Reserved::sharing`] counts
-//! what a [`Shares`] holds instead, the runs every project's pass placed, and picks under its
-//! lock, so two passes never both take a machine's last session. [`place_gate`] keeps to the
-//! load and disk limits only: a gate has no session. Neither sends anything; the caller makes
-//! the workspace.
+//! each machine they picked earlier with the same [`Reserved`] one session fuller, as the spec's
+//! shared settings say of a pass that claims more than one issue. A [`Reserved`] made with
+//! [`Reserved::sharing`] counts what a [`Shares`] holds instead, the runs every project's pass
+//! placed, and picks under its lock, so two passes never both take a machine's last session.
+//! [`place_gate`] keeps to the load and disk limits only: a gate has no session. Neither sends
+//! anything; the caller makes the workspace.
 //!
 //! [`slots`] counts what is free of the fleet's `max_runs` and `max_gates`.
 
@@ -35,9 +34,8 @@ use crate::factory::ledger::list::{RunInfo, holds_slot};
 use crate::factory::worker::{FleetView, Target};
 use crate::placement;
 
-/// The runs placed or held on each machine, each counting its machine one session fuller for
-/// every later pick: those [`place_run`] and [`place_claim`] picked, and those the caller held
-/// with [`Reserved::hold`]. A new pass starts with a new one.
+/// The runs placed on each machine, each counting its machine one session fuller for every
+/// later pick: those [`place_run`] and [`place_claim`] picked with this one.
 ///
 /// A machine's samples count a run's session only once it has started, after its workspace's
 /// setup, which can take minutes and so outlast the pass that placed it. A `Reserved` made with
@@ -87,10 +85,14 @@ impl<'a> Reserved<'a> {
         }
     }
 
-    /// Counts `machine` one session fuller for every later [`place_run`]: a run is placed there
-    /// whose session its samples do not count yet. A sharing `Reserved` counts its [`Shares`]
-    /// alone.
-    pub fn hold(&mut self, machine: MachineId) {
+    /// Counts `machine` one session fuller for every later [`place_run`] with this one: a run
+    /// is placed there whose session its samples do not count yet. Only a `Reserved` that does
+    /// not share is counted this way: a sharing one counts its [`Shares`] alone.
+    fn hold(&mut self, machine: MachineId) {
+        debug_assert!(
+            self.sharing.is_none(),
+            "a sharing Reserved holds in its Shares"
+        );
         *self.held.entry(machine).or_insert(0) += 1;
     }
 
@@ -129,6 +131,9 @@ impl<'a> Reserved<'a> {
     }
 }
 
+/// A clone counts the same sessions as the original but holds nothing: a pick made with it
+/// reserves no machine, in the original or in its [`Shares`]. It exists for the dry-run pick
+/// of `runs::feedback`'s check that a round could start.
 impl Clone for Reserved<'_> {
     fn clone(&self) -> Self {
         Reserved {
@@ -150,12 +155,14 @@ impl std::fmt::Debug for Reserved<'_> {
     }
 }
 
+#[cfg(test)]
 impl PartialEq for Reserved<'_> {
     fn eq(&self, other: &Self) -> bool {
         self.held == other.held && self.sharing.is_some() == other.sharing.is_some()
     }
 }
 
+#[cfg(test)]
 impl Eq for Reserved<'_> {}
 
 /// The version of `machine`'s newest sample in `view`, or `None` when it has none or that sample
