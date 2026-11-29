@@ -2,7 +2,7 @@
 
 Product: Foundry, a dark software factory that also runs manual sessions.
 
-Status: draft 2026-11-28, second version. The first version (#405) cached the label listings and added a webhook relay, a peer cache route and incremental refresh. A council review ([#405 comment](https://github.com/original-solutions/foundry/pull/405#issuecomment-7239215311)) measured the spend and found that listings are the smaller part. This version replaces it. It is built in part: gh calls counted (#408), one search per project a minute (#410), a spent login pausing until reset (#411), blockers from the snapshot body (#412), a building or pr-open run reading its issue from the snapshot (#413), and the busy-hour test and the docs (#414) are built; #463 is still open. The plan comes after this is approved, and the work is then built as factory issues from that plan.
+Status: draft 2026-11-28, second version. The first version (#405) cached the label listings and added a webhook relay, a peer cache route and incremental refresh. A council review ([#405 comment](https://github.com/original-solutions/foundry/pull/405#issuecomment-7239215311)) measured the spend and found that listings are the smaller part. This version replaces it. It is built: gh calls counted (#408), one search per project a minute (#410), a spent login pausing until reset (#411), blockers from the snapshot body (#412), a building or pr-open run reading its issue from the snapshot (#413), the busy-hour test and the docs (#414), and a claim checking its live issue body for open blockers (#463, via #496). The plan comes after this is approved, and the work is then built as factory issues from that plan.
 
 ## Why
 
