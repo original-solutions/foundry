@@ -16,6 +16,7 @@ pub mod answer;
 pub mod cli;
 pub mod fake;
 pub mod keys;
+pub mod rules;
 
 use std::fmt;
 

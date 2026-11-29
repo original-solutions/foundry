@@ -1132,4 +1132,28 @@ mod tests {
         assert_eq!(operation.id, "op_1");
         assert_eq!(operation.workspace.as_deref(), Some("wsp_7"));
     }
+
+    #[test]
+    fn a_signed_in_client_with_no_token_does_not_run_and_says_how_to_set_one() {
+        let secrets = Arc::new(crate::secrets::MemorySecrets::default());
+        let vims = SignedIn::new(secrets, Arc::new(SystemClock));
+        let error = vims.call(&Call::new("github")).unwrap_err();
+        let VimsError::NotRun { reason, .. } = &error else {
+            panic!("{error:?}");
+        };
+        assert!(reason.contains("foundryd secret set vims"), "{reason}");
+    }
+
+    #[test]
+    fn a_signed_in_client_reads_the_token_for_each_call_and_never_shows_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = fake_vims(dir.path(), "echo \"{\\\"login\\\":\\\"$FOUNDRY_VIMS_TOKEN\\\"}\"");
+        let secrets = Arc::new(crate::secrets::MemorySecrets::default());
+        let vims = SignedIn::new(secrets.clone(), Arc::new(SystemClock)).with_program(&program);
+        assert!(vims.call(&Call::new("github")).is_err());
+        secrets.set(crate::secrets::VIMS, TOKEN).unwrap();
+        let answer = vims.call(&Call::new("github")).unwrap();
+        assert!(answer.contains("***"), "{answer}");
+        assert!(!format!("{vims:?}").contains(TOKEN));
+    }
 }
