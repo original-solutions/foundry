@@ -10,7 +10,7 @@ use crate::record::AnyRecord;
 use crate::settings::{Edit, EditId, Outcome, SharedSettings};
 
 /// The protocol number this build speaks.
-pub const PROTOCOL: u16 = 7;
+pub const PROTOCOL: u16 = 8;
 
 /// The first protocol whose links carry the shared settings and edits. A link in an older
 /// protocol carries neither: a machine on it has no coordinator, and refuses a message whose
@@ -42,6 +42,13 @@ pub const UPDATES_SINCE: u16 = 6;
 /// `POST /api/machines/{id}/github/default`. A machine sends those calls only on a link in it
 /// or later: an older peer has no such route and would answer `400`.
 pub const MACHINE_SETTINGS_SINCE: u16 = 7;
+
+/// The first protocol whose links carry a project's host setting and a host's fleet settings
+/// (`host:<project>` and `host:<kind>`) and `host_run` factory records. A machine sends none of
+/// them on a link in an older protocol: such a peer refuses a settings key and a record kind it
+/// does not know. Its settings copy goes through [`SharedSettings::for_protocol`], and a copy it
+/// sends back leaves the host settings held as they are.
+pub const HOSTS_SINCE: u16 = 8;
 
 /// A message between two machines' daemons, tagged by `type`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

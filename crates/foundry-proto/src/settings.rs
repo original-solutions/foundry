@@ -1,8 +1,9 @@
 //! Shared settings, their sequence number, and the stamps that say which edit set each one.
 //!
 //! A setting is one first-level entry: one machine, the priority order, one project, one
-//! machine's limits, the fleet's factory settings, one project's factory setting, each named by
-//! a [`SettingKey`], or the "setting overwritten" item about one of those. The acting coordinator numbers every edit and stamps what it changed with a
+//! machine's limits, the fleet's factory settings, one project's factory setting, one host's
+//! fleet settings, one project's host setting, each named by a [`SettingKey`], or the "setting
+//! overwritten" item about one of those. The acting coordinator numbers every edit and stamps what it changed with a
 //! [`Stamp`], kept under a [`StampKey`]; a removed setting keeps its stamp, so a merge does not
 //! bring it back.
 
@@ -12,7 +13,7 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::factory::{FactorySettings, ProjectFactory};
+use crate::factory::{FactorySettings, HostKind, HostSettings, ProjectFactory, ProjectHost};
 use crate::ids::{MachineId, ProjectId};
 
 /// Settings every machine shares, changed only through the acting coordinator.
@@ -58,6 +59,23 @@ pub struct SharedSettings {
     /// other peer messages are held to.
     #[serde(default, skip_serializing_if = "is_unseen")]
     pub factory_seen: Box<BTreeMap<MachineId, u64>>,
+    /// Each host's fleet settings, by host kind. Never sent to a peer before
+    /// [`HOSTS_SINCE`](crate::messages::HOSTS_SINCE), and not written when empty, so a copy
+    /// without them is written as it was before them.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub host: BTreeMap<HostKind, HostSettings>,
+    /// Each project's host setting, by project.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub project_host: BTreeMap<ProjectId, ProjectHost>,
+    /// The highest number each coordinator gave a host edit that this copy includes: the host
+    /// counterpart of `factory_seen`, for the same reason. A machine before
+    /// [`HOSTS_SINCE`](crate::messages::HOSTS_SINCE) passes `seen` and the factory `seen` on
+    /// without the host edits they count, so this, with the host stamps the copy holds, says
+    /// which host edits a copy includes. Raised only by numbering a host edit and by a copy from
+    /// a peer on [`HOSTS_SINCE`](crate::messages::HOSTS_SINCE) or later; never sent to a peer
+    /// before it, and not written when empty. Boxed, as the factory `seen` is.
+    #[serde(default, skip_serializing_if = "is_unseen")]
+    pub host_seen: Box<BTreeMap<MachineId, u64>>,
 }
 
 fn is_unseen(seen: &BTreeMap<MachineId, u64>) -> bool {
@@ -74,11 +92,12 @@ impl SharedSettings {
             .find(|p| p.name.trim().to_lowercase() == wanted)
     }
 
-    /// A copy for a peer that speaks `protocol`. A peer before
-    /// [`FACTORY_SINCE`](crate::messages::FACTORY_SINCE) refuses a setting key it does not
-    /// know, so its copy has no factory setting, no stamp of one or of its item, no
-    /// "setting overwritten" item about one, and no factory `seen`. Every other setting is as
-    /// it is here.
+    /// A copy for a peer that speaks `protocol`. A peer refuses a setting key it does not
+    /// know, so a copy for one before [`FACTORY_SINCE`](crate::messages::FACTORY_SINCE) has no
+    /// factory setting, no stamp of one or of its item, no "setting overwritten" item about one,
+    /// and no factory `seen`; and a copy for one before
+    /// [`HOSTS_SINCE`](crate::messages::HOSTS_SINCE) has none of those of a host setting, and no
+    /// host `seen`. Every other setting is as it is here.
     pub fn for_protocol(&self, protocol: u16) -> SharedSettings {
         let mut copy = self.clone();
         if protocol < crate::messages::FACTORY_SINCE {
@@ -87,6 +106,13 @@ impl SharedSettings {
             copy.stamps.retain(|key, _| !key.setting().is_factory());
             copy.overwritten.retain(|key, _| !key.is_factory());
             copy.factory_seen.clear();
+        }
+        if protocol < crate::messages::HOSTS_SINCE {
+            copy.host.clear();
+            copy.project_host.clear();
+            copy.stamps.retain(|key, _| !key.setting().is_host());
+            copy.overwritten.retain(|key, _| !key.is_host());
+            copy.host_seen.clear();
         }
         copy
     }
@@ -132,7 +158,7 @@ fn is_false(value: &bool) -> bool {
 }
 
 /// One first-level setting. Written as text: `machine:<id>`, `priority`, `project:<id>`,
-/// `limits:<id>`, `factory` or `factory:<project id>`.
+/// `limits:<id>`, `factory`, `factory:<project id>`, `host:<kind>` or `host:<project id>`.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum SettingKey {
     Machine(MachineId),
@@ -143,6 +169,10 @@ pub enum SettingKey {
     Factory,
     /// One project's factory setting.
     ProjectFactory(ProjectId),
+    /// One host's fleet settings.
+    Host(HostKind),
+    /// One project's host setting.
+    ProjectHost(ProjectId),
 }
 
 impl SettingKey {
@@ -150,6 +180,23 @@ impl SettingKey {
     /// [`FACTORY_SINCE`](crate::messages::FACTORY_SINCE) cannot read.
     pub fn is_factory(&self) -> bool {
         matches!(self, Self::Factory | Self::ProjectFactory(_))
+    }
+
+    /// True for a host key, which a peer before [`HOSTS_SINCE`](crate::messages::HOSTS_SINCE)
+    /// cannot read.
+    pub fn is_host(&self) -> bool {
+        matches!(self, Self::Host(_) | Self::ProjectHost(_))
+    }
+
+    /// The first protocol whose links carry this setting.
+    pub fn since(&self) -> u16 {
+        if self.is_host() {
+            crate::messages::HOSTS_SINCE
+        } else if self.is_factory() {
+            crate::messages::FACTORY_SINCE
+        } else {
+            crate::messages::EDITS_SINCE
+        }
     }
 }
 
@@ -179,6 +226,8 @@ impl fmt::Display for SettingKey {
             Self::Limits(id) => write!(f, "limits:{id}"),
             Self::Factory => f.write_str("factory"),
             Self::ProjectFactory(id) => write!(f, "factory:{id}"),
+            Self::Host(kind) => write!(f, "host:{kind}"),
+            Self::ProjectHost(id) => write!(f, "host:{id}"),
         }
     }
 }
@@ -200,6 +249,11 @@ impl FromStr for SettingKey {
             "project" => Ok(Self::Project(ProjectId(id(rest)?))),
             "limits" => Ok(Self::Limits(MachineId(id(rest)?))),
             "factory" => Ok(Self::ProjectFactory(ProjectId(id(rest)?))),
+            // A kind's name is never a UUID, so the two cannot be mistaken for each other.
+            "host" => match rest.parse::<HostKind>() {
+                Ok(kind) => Ok(Self::Host(kind)),
+                Err(_) => Ok(Self::ProjectHost(ProjectId(id(rest)?))),
+            },
             _ => Err(refused()),
         }
     }
@@ -294,6 +348,8 @@ pub enum SettingValue {
     Limits(Limits),
     Factory(FactorySettings),
     ProjectFactory(ProjectFactory),
+    Host(HostSettings),
+    ProjectHost(ProjectHost),
 }
 
 /// Two sides of a split both edited a setting: the value that holds and the one it replaced.
@@ -347,6 +403,15 @@ pub enum Edit {
         project: ProjectId,
         factory: ProjectFactory,
     },
+    /// Sets one host's fleet settings: the host its settings name.
+    SetHost {
+        settings: HostSettings,
+    },
+    /// Sets one project's host setting.
+    SetProjectHost {
+        project: ProjectId,
+        host: ProjectHost,
+    },
 }
 
 impl Edit {
@@ -364,6 +429,8 @@ impl Edit {
             Self::Dismiss { setting } => return StampKey::Overwritten(setting.clone()),
             Self::SetFactory { .. } => SettingKey::Factory,
             Self::SetProjectFactory { project, .. } => SettingKey::ProjectFactory(*project),
+            Self::SetHost { settings } => SettingKey::Host(settings.kind()),
+            Self::SetProjectHost { project, .. } => SettingKey::ProjectHost(*project),
         };
         StampKey::Setting(setting)
     }
@@ -379,6 +446,8 @@ impl Edit {
             Self::SetProjectFactory { factory, .. } => {
                 Some(SettingValue::ProjectFactory(factory.clone()))
             }
+            Self::SetHost { settings } => Some(SettingValue::Host(settings.clone())),
+            Self::SetProjectHost { host, .. } => Some(SettingValue::ProjectHost(host.clone())),
             Self::RemoveMachine { .. }
             | Self::RemoveProject { .. }
             | Self::RemoveLimits { .. }
