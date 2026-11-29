@@ -233,6 +233,61 @@ describe("Factory", () => {
     }
   });
 
+  describe("a factory idle item", () => {
+    const quiet = {
+      id: "factory_idle:p1",
+      kind: "factory_idle",
+      machine: OTHER,
+      machine_name: "laptop",
+      what: "The factory of foundry has had no word for 10 minutes from laptop, which holds its lease at generation 4",
+      todo: "Check that the acting coordinator is on, speaks protocol 5 and can reach GitHub",
+      terminal: null,
+      issue_url: null,
+      pr_url: null,
+    };
+    const heldBy = { p1: status({ holds: false, generation: 4, not_holding: { kind: "held_by", machine: OTHER, generation: 4 } }) };
+
+    /** `show`, with the attention list answering `items`. */
+    async function showWith(items: unknown[], entry: Parameters<typeof overview>[0], statuses?: Record<string, FactoryStatus>) {
+      const calls = mockFetch(json(200, overview(entry)));
+      const inner = globalThis.fetch;
+      vi.stubGlobal("fetch", (url: string, init?: RequestInit) => (url === "/api/attention" ? Promise.resolve(json(200, { items })) : inner(url, init)));
+      await renderApp(<Factory statuses={statuses} settings={shared} machines={machines} onChanges={() => {}} />);
+      return { calls, project: await screen.findByRole("region", { name: "foundry" }) };
+    }
+
+    it("shows what happened and what to do on its project, beside a lease holder that has gone quiet", async () => {
+      const { project } = await showWith([quiet], { status: null }, heldBy);
+      expect(within(project).getByText(/Idle here: laptop holds the lease at generation 4/)).toBeDefined();
+      expect(await within(project).findByText(quiet.what)).toBeDefined();
+      expect(within(project).getByText(quiet.todo)).toBeDefined();
+    });
+
+    it("shows nothing of another project's item, or of another kind", async () => {
+      const other = { ...quiet, id: "factory_idle:p2", what: "The factory of docs has had no word" };
+      const offline = { ...quiet, id: "machine_offline:" + OTHER, kind: "machine_offline", what: "laptop has not been heard from for 15 seconds" };
+      const { project } = await showWith([other, offline], { status: null }, heldBy);
+      await waitFor(() => expect(within(project).getByText(/Idle here/)).toBeDefined());
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(within(project).queryByText(other.what)).toBeNull();
+      expect(within(project).queryByText(offline.what)).toBeNull();
+      expect(within(project).queryByText(quiet.todo)).toBeNull();
+    });
+
+    it("shows nothing on a project whose factory is off", async () => {
+      const { project } = await showWith([quiet], { factory: { on: false, logins: [], login: "", paused: false, priority: "normal" }, status: null });
+      await waitFor(() => expect(within(project).getByText("Factory off")).toBeDefined());
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(within(project).queryByText(quiet.what)).toBeNull();
+    });
+
+    it("keeps the command in its todo as code", async () => {
+      const noToken = { ...quiet, what: "The factory of foundry is idle: studio, the acting coordinator, holds no token for the GitHub login bot", todo: "Run `foundryd secret set github:bot` on studio" };
+      const { project } = await showWith([noToken], { status: null }, { p1: status({ holds: false, generation: 0, not_holding: { kind: "no_token", login: "bot" } }) });
+      expect((await within(project).findByText("foundryd secret set github:bot")).tagName).toBe("CODE");
+    });
+  });
+
   it("says a needs-info run waits without the stuck workspace sentence", async () => {
     const waiting = status({ held_up: [{ run: "acme__foundry__9__2", kind: "needs_info", reason: "which database?" }] });
     const { project } = await show(overview({ status: waiting }), { p1: waiting });

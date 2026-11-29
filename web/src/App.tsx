@@ -37,7 +37,7 @@ import { Rail } from "./Rail";
 import { loadRail, saveRail } from "./collapsed";
 import { useMemory } from "./memory";
 import { MD, useMediaQuery } from "./media";
-import { FleetAlerts, useFleetAlerts } from "./attention/AttentionList";
+import { FleetAlerts, useFleetAlerts, type FleetAlertsSummary } from "./attention/AttentionList";
 import { WaitingList } from "./placement/WaitingList";
 import { upNext } from "./needing";
 import { NextUp, useOpenStanding } from "./NextUp";
@@ -323,7 +323,7 @@ function Layout() {
   useShortcut("f", terminalId ? () => setFinding((n) => n + 1) : undefined);
   useShortcut("\\", terminalId ? () => (split ? setSplit(undefined) : setJump("beside")) : undefined);
   const fleetAlerts = useFleetAlerts();
-  const alerts = { count: fleetAlerts.items.length, failed: fleetAlerts.error !== null, present: fleetAlerts.present };
+  const alerts: FleetAlertsSummary = { count: fleetAlerts.items.length, failed: fleetAlerts.error !== null, present: fleetAlerts.present };
   const next = upNext(machines, terminalId);
   const standing = useOpenStanding(terminalId, located !== undefined && needsYouIn(located.glyph, located.workspace.factory));
   useShortcut("j", next ? () => show(next.next.terminal) : undefined);
@@ -418,7 +418,7 @@ function Layout() {
                     )}
                     {!lanesShown && !firstRun && fleetAlerts.present && (
                       <Link to="/" className="pointer-events-auto flex-none self-start rounded-lg border border-neutral-700 bg-neutral-900 px-3 py-2 text-sm font-medium text-neutral-300 shadow-lg shadow-black/50 hover:bg-neutral-800">
-                        {alerts.count === 0 ? "Alerts unread" : `${alerts.count} ${alerts.count === 1 ? "alert" : "alerts"}`}
+                        {alerts.failed ? "Alerts unread" : `${alerts.count} ${alerts.count === 1 ? "alert" : "alerts"}`}
                       </Link>
                     )}
                   </div>

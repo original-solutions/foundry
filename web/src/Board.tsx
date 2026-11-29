@@ -105,9 +105,11 @@ export function Board({
   const offline = machines.filter((m) => m.status === "offline").length;
   const counts = [plural(sessions, "session"), plural(shells, "shell"), plural(workspaces.length, "workspace"), plural(machines.length, "machine"), ...(offline ? [`${offline} offline`] : [])].join(" · ");
   const launch = useCreateWorkspace();
-  const board = lanes(machines);
+  // Every card once, sorted once: the lanes, the needs-you count and the shipping grouping all read it.
+  const all = cards(machines);
+  const board = lanes(machines, all);
   const needs = board.find((l) => l.lane === "needs")?.cards.length ?? 0;
-  const waiting = needing(machines).length;
+  const waiting = needing(machines, board).length;
   const alerts = useFleetAlerts();
   // `lanes` leaves out an empty lane; the Needs-you section stays while the fleet has an alert, or a read of the alerts failed.
   const shown = alerts.present && !board.some((l) => l.lane === "needs") ? [{ lane: "needs" as const, cards: [] as Card[] }, ...board] : board;
@@ -125,7 +127,7 @@ export function Board({
   );
   const here = useTerminalActions()?.here;
   const staged = useStaged(
-    cards(machines),
+    all,
     here,
     lens === "shipping",
     leaving,

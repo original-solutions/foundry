@@ -1,5 +1,5 @@
 import type { Changes } from "./api";
-import { byUrgency, needingRows, needsYouIn, rows, type FactoryRun, type MachineView, type Row, type WorkspaceView } from "./fleet";
+import { byUrgency, needsYouIn, rows, type FactoryRun, type MachineView, type Row, type WorkspaceView } from "./fleet";
 import { addsSteps, needsYou, urgency, type Glyph } from "./labels";
 
 /** Where a workspace sits on the board: it needs a person, it is busy, or nothing is happening. */
@@ -44,11 +44,12 @@ export function cards(machines: MachineView[]): Card[] {
  * person, the ones working, and the quiet rest. A factory run's workspace (`withFactory`) goes by
  * its run, which decides whether it needs you (`laneOf`). A held-up run's workspace none of whose
  * terminals needs you is left out: that run is on the Factory view (`cards` has it). Within a lane
- * the most urgent comes first; ties keep the sidebar's order. Empty lanes are left out.
+ * the most urgent comes first; ties keep the sidebar's order. Empty lanes are left out. A caller
+ * that already holds `cards(machines)` passes it as `all`, so the rows are sorted once.
  */
-export function lanes(machines: MachineView[]): { lane: Lane; cards: Card[] }[] {
-  const placed = cards(machines)
-    .filter((card) => !card.workspace.factory?.held || needingRows(card.workspace).length > 0)
+export function lanes(machines: MachineView[], all: Card[] = cards(machines)): { lane: Lane; cards: Card[] }[] {
+  const placed = all
+    .filter((card) => !card.workspace.factory?.held || card.rows.some((r) => needsYouIn(r.glyph, card.workspace.factory)))
     .map((card) => ({ card, lane: laneOf(card.lead?.glyph, card.workspace.factory) }));
   return (["needs", "working", "quiet"] as const)
     .map((lane) => ({ lane, cards: placed.filter((c) => c.lane === lane).map((c) => c.card).sort((a, b) => rank(a) - rank(b)) }))

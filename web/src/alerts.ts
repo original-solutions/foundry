@@ -44,7 +44,7 @@ export function alertsFor(before: Seen | undefined, machines: MachineView[]): { 
       // project's status is not here yet, with no change of its own, is no news: it stays tended
       // until its project's status arrives, or its factory is turned off and none will. Held up,
       // no longer named, or off, it is raised then. A factory left on whose holder goes quiet
-      // raises a factory_idle item instead, which this UI does not list.
+      // raises a factory_idle item instead, which the Factory view shows on its project.
       const unmarked = was?.tended === true && was.state === s.state && workspace.statusUnknown === true;
       seen.set(s.id, { state: s.state, tended: tended || unmarked });
       if (!before || unmarked) continue;

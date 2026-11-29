@@ -33,7 +33,7 @@ The project's repo must be a `https://github.com/<owner>/<repo>` URL. If it is n
 
 ![Settings → Projects refusing to turn storefront's factory on because its repo is not a GitHub https URL, with the reason beside the switch and in the bar](images/factory-refusal.png)
 
-The repo also needs a `.dw/config.yml` on its default branch. [Turn a project's factory on](../install.md#turn-a-projects-factory-on) lists what it must hold. If the file does not load, the project stays idle and a **Factory idle** item appears on the [attention list](board.md#when-something-needs-you), naming the reason.
+The repo also needs a `.dw/config.yml` on its default branch. [Turn a project's factory on](../install.md#turn-a-projects-factory-on) lists what it must hold. If the file does not load, the project stays idle, and its section on the Factory view says so with the reason (see [What each project shows](#what-each-project-shows)).
 
 ## Which GitHub credential a project uses
 
@@ -72,6 +72,7 @@ Each project has a section under the settings, with its name, a **Factory settin
 - `Idle here: studio holds the lease at generation 3`: the machine you are on is not the one running it.
 - `Idle: this coordinator holds no token for site-bot`: the machine that should run it has no token for the project's login. Add the token as [Set up the factory](../install.md#github-tokens-and-the-default-login) describes, or on the machine's page in Settings, as [What a machine keeps](settings.md#what-a-machine-keeps) describes.
 - `GitHub credential: app original-solutions-foundry` or `GitHub credential: login docs-bot`: the credential the project's newest pass called GitHub with, as [Which GitHub credential a project uses](#which-github-credential-a-project-uses) describes. It reads `none` before the first pass, when the coordinator holds no usable credential, and when the machine holding the lease runs an older Foundry that does not report it. `foundryd status` prints the same on a line for each project whose factory is on, such as `docs-site  factory: app original-solutions-foundry`.
+- A line in amber, such as `The factory of docs-site has had no word for 10 minutes from studio, which holds its lease at generation 3`, then what to do: a **Factory idle** alert stands for the project. It shows the reason the factory is idle, or that the machine holding the lease has gone quiet, and the command to run when there is one.
 - `No status yet`: the factory has not reported yet.
 - `This repo sets factory.owner, which Foundry ignores: the lease decides which machine acts.`: the repo's `.dw/config.yml` names an owner machine. Foundry does not use it.
 
@@ -112,6 +113,6 @@ A run that is held up, and a factory that cannot work, show on the Factory view;
 - **Run needs info** (Factory view, under Held up). The run asked questions on its issue. Answer them in a comment there.
 - **Gate could not run** (Fleet alerts). A gate of the run could not run at all. Check that a machine holding the project's GitHub login is online, has free disk and can fetch the repo. The factory tries the gate again after 1, 2, 4 and 8 passes.
 - **Foreign claim** (Fleet alerts). An issue in a factory label carries a claim that is not Foundry's. Foundry leaves it alone. Let whatever claimed it finish, or move the issue out of that label.
-- **Factory idle** (Factory view). A project's factory that is on but not working says so on the project's head: "Idle: …" with the reason, or "Idle: this coordinator holds no token for" the login. With no token for the login, run `foundryd secret set github:<login>` on the machine. "Idle here: X holds the lease" is not a fault: another machine runs the factory, as above, and the view does not show when that machine has gone quiet.
+- **Factory idle** (Factory view). A project's factory that is on but not working says so on the project's head: "Idle: …" with the reason, or "Idle: this coordinator holds no token for" the login. With no token for the login, run `foundryd secret set github:<login>` on the machine. Under those lines an amber line says what happened and what to do, with that command when there is one. "Idle here: X holds the lease" alone is not a fault: another machine runs the factory, as above. When that machine has sent no word for 10 minutes, the amber line says so and what to check.
 
 These clear themselves once the cause is gone.

@@ -866,6 +866,18 @@ describe("Needs you and the fleet alerts", () => {
     expect(within(needs).getAllByText(/^\d+$/).map((e) => e.textContent)).toEqual(["0", "1"]);
   });
 
+  it("shows the section with only fleet alerts as a list too, with no empty list of workspaces above the group", async () => {
+    localStorage.setItem("foundry.layout", "list");
+    attention = [diskLow];
+    await show(fleet(calm(), settings()));
+    const needs = await screen.findByRole("region", { name: "Needs you" });
+    const group = await within(needs).findByRole("region", { name: "Fleet alerts" });
+    expect(within(group).getByText(diskLow.what)).toBeDefined();
+    const lists = within(needs).getAllByRole("list");
+    expect(lists.length).toBeGreaterThan(0);
+    for (const list of lists) expect(group.contains(list)).toBe(true);
+  });
+
   it("does not show the section when the only listed item is a run the Factory view holds", async () => {
     attention = [{ ...diskLow, id: "run_stuck:r1", kind: "run_stuck" }];
     await show(fleet(calm(), settings()));

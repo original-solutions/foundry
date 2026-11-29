@@ -20,6 +20,12 @@ const useAttention = () =>
     retry: false,
   });
 
+/** The fleet's "factory idle" items, from the same read: the Factory view shows each on its project (`useFleetAlerts` leaves them out). */
+export function useFactoryIdle(): AttentionItem[] {
+  const { data } = useAttention();
+  return (data ?? []).filter((item) => item.kind === "factory_idle");
+}
+
 /** The kinds the Factory view and the waiting list hold, so the fleet's alerts leave them out. */
 const elsewhere: ReadonlySet<string> = new Set<AttentionKind>(["run_stuck", "run_needs_info", "factory_idle", "placement_waiting"]);
 
@@ -35,6 +41,13 @@ export function useFleetAlerts(): { items: AttentionItem[]; error: Error | null;
   const failed = data ? null : error;
   // The one rule for "there are alerts": an item, or a first read that failed, which is never taken for "nothing".
   return { items, error: failed, present: items.length > 0 || failed !== null };
+}
+
+/** What the top bar's dot and the "N alerts" chip say of the fleet's alerts: how many, whether the first read failed, and whether there is either. */
+export interface FleetAlertsSummary {
+  count: number;
+  failed: boolean;
+  present: boolean;
 }
 
 /** The kinds that read as one line: what happened and the machine, with where to go. */
@@ -101,13 +114,16 @@ function Alerts({ items, error }: { items: AttentionItem[]; error: Error | null 
   );
 }
 
-/** One alert on one line: what happened (the first line of it, the whole in its title), its machine, then its link and buttons. */
+/**
+ * One alert on one line: what happened (the first line of it; the whole, then what to do, in its title, so a
+ * command such as `foundryd secret set …` is still there to read), its machine, then its link and buttons.
+ */
 function Alert({ item, acting }: { item: AttentionItem; acting: Acting }) {
   return (
     <li className="px-3 py-2">
       <div className="flex items-baseline gap-2">
         {/* w-0 and flex-1, as a group's line: the text is one unwrapped line and takes what is left. */}
-        <span title={item.what} className="w-0 min-w-0 flex-1 truncate text-neutral-200">
+        <span title={`${item.what}\n\n${item.todo}`} className="w-0 min-w-0 flex-1 truncate text-neutral-200">
           <Ticks text={collapsed(item.what)} />
         </span>
         <span className="shrink-0 text-xs text-neutral-500">{item.machine_name}</span>

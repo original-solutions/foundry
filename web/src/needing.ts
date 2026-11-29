@@ -1,7 +1,7 @@
 import type { Step } from "./api";
 import { needingRows, type MachineView } from "./fleet";
 import type { Glyph } from "./labels";
-import { lanes } from "./lanes";
+import { lanes, type Card, type Lane } from "./lanes";
 
 /** A terminal that needs a person: where it is, what it is called, and what it asks. */
 export interface Needing {
@@ -20,10 +20,11 @@ export interface Needing {
 /**
  * Every terminal in the fleet that needs a person (waiting, stuck or failed, and no live factory
  * run's: `needingRows`), in the order the board shows them: workspace by workspace down its
- * needs-you lane, most urgent first. A held-up run with no such terminal has none.
+ * needs-you lane, most urgent first. A held-up run with no such terminal has none. A caller that
+ * already holds `lanes(machines)` passes it as `board`.
  */
-export function needing(machines: MachineView[]): Needing[] {
-  const needs = lanes(machines).find((l) => l.lane === "needs")?.cards ?? [];
+export function needing(machines: MachineView[], board: { lane: Lane; cards: Card[] }[] = lanes(machines)): Needing[] {
+  const needs = board.find((l) => l.lane === "needs")?.cards ?? [];
   return needs.flatMap((card) =>
     needingRows(card.workspace).map((row) => ({ terminal: row.terminal, workspace: card.workspace.name, name: row.name, glyph: row.glyph, label: row.label, fullLabel: row.fullLabel, now: row.now })),
   );

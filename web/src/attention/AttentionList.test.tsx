@@ -182,13 +182,13 @@ describe("Fleet alerts rows", () => {
     expect(await screen.findByText("lease_lost")).toBeTruthy();
   });
 
-  const stuck = (issue: number): AttentionItem => ({
+  const gate = (issue: number): AttentionItem => ({
     id: `gate_infra:tc__people-hub__${issue}__1`,
     kind: "gate_infra",
     machine: "m1",
     machine_name: "trilogy-mac",
-    what: `The factory's run of tc/people-hub#${issue} is stuck: make check fails on main\nReportingEdgeTest > totals ${issue}`,
-    todo: "Read the factory's last comment on the issue, fix the cause, then move the issue out of factory:stuck",
+    what: `A gate of the factory's run of tc/people-hub#${issue} could not run: fetch failed on main\nReportingEdgeTest > totals ${issue}`,
+    todo: "Check that a machine that holds the project's GitHub login is online with free disk and can fetch the repo",
     terminal: null,
     issue_url: null,
     pr_url: null,
@@ -197,8 +197,8 @@ describe("Fleet alerts rows", () => {
   const issue = (n: number) => `https://github.com/tc/people-hub/issues/${n}`;
   const pull = (n: number) => `https://github.com/tc/people-hub/pull/${n}`;
 
-  it("links a run stuck item to its issue, its pull request and its terminal, in that order", async () => {
-    lists = [[{ ...stuck(7), issue_url: issue(7), pr_url: pull(70), terminal: "t7" }]];
+  it("links a gate could not run item to its issue, its pull request and its terminal, in that order", async () => {
+    lists = [[{ ...gate(7), issue_url: issue(7), pr_url: pull(70), terminal: "t7" }]];
     await renderApp(<Alerts />);
     const links = await screen.findAllByRole("link");
     expect(links.map((link) => link.textContent)).toEqual(["Issue", "Pull request", "Open terminal"]);
@@ -212,26 +212,26 @@ describe("Fleet alerts rows", () => {
   });
 
   it("shows only the Issue link when the item has no pull request or terminal", async () => {
-    lists = [[{ ...stuck(7), issue_url: issue(7) }]];
+    lists = [[{ ...gate(7), issue_url: issue(7) }]];
     await renderApp(<Alerts />);
     expect((await screen.findByRole("link", { name: "Issue" })).getAttribute("href")).toBe(issue(7));
     expect(screen.queryByRole("link", { name: "Pull request" })).toBeNull();
     expect(screen.queryByRole("link", { name: "Open terminal" })).toBeNull();
   });
 
-  it("shows a grouped run's Pull request link when it is the only link the run has", async () => {
-    lists = [[{ ...stuck(1), pr_url: pull(10) }, stuck(2)]];
+  it("shows a grouped item's Pull request link when it is the only link the run has", async () => {
+    lists = [[{ ...gate(1), pr_url: pull(10) }, gate(2)]];
     await renderApp(<Alerts />);
     const card = await screen.findByRole("listitem", { name: "2 gates could not run" });
     expect(within(card).getAllByRole("link").map((link) => link.getAttribute("href"))).toEqual([pull(10)]);
     expect(within(card).getByRole("link", { name: "Pull request" })).toBeTruthy();
   });
 
-  it("shows each grouped run's own links", async () => {
+  it("shows each grouped item's own links", async () => {
     lists = [
       [
-        { ...stuck(1), issue_url: issue(1), pr_url: pull(10) },
-        { ...stuck(2), issue_url: issue(2) },
+        { ...gate(1), issue_url: issue(1), pr_url: pull(10) },
+        { ...gate(2), issue_url: issue(2) },
       ],
     ];
     await renderApp(<Alerts />);
@@ -241,7 +241,7 @@ describe("Fleet alerts rows", () => {
   });
 
   it("collapses items of one kind and todo into one card that counts them and says their todo once", async () => {
-    const items = [stuck(1), stuck(2), stuck(3)];
+    const items = [gate(1), gate(2), gate(3)];
     lists = [[offline, ...items]];
     await renderApp(<Alerts />);
     const list = await screen.findByRole("region", { name: "Fleet alerts" });
@@ -256,9 +256,9 @@ describe("Fleet alerts rows", () => {
   });
 
   it("shows a grouped item's full what when its line is opened", async () => {
-    lists = [[stuck(1), stuck(2)]];
+    lists = [[gate(1), gate(2)]];
     await renderApp(<Alerts />);
-    const line = await screen.findByRole("button", { name: stuck(2).what.split("\n")[0] });
+    const line = await screen.findByRole("button", { name: gate(2).what.split("\n")[0] });
     expect(line.getAttribute("aria-expanded")).toBe("false");
     fireEvent.click(line);
     expect(line.getAttribute("aria-expanded")).toBe("true");
@@ -268,22 +268,22 @@ describe("Fleet alerts rows", () => {
 
   it("collapses a grouped item whose what has a second paragraph to the reason in it, and opens to all of it", async () => {
     const said = (issue: number): AttentionItem => ({
-      ...stuck(issue),
-      what: `The factory's run of tc/people-hub#${issue} is stuck: the session stopped and said it was stuck\n\nI built issue #${issue}, but make check fails on this machine.\nMore.`,
+      ...gate(issue),
+      what: `A gate of the factory's run of tc/people-hub#${issue} could not run: the gate host said why\n\nfetch of #${issue} failed on this machine.\nMore.`,
     });
     lists = [[said(1), said(2)]];
     await renderApp(<Alerts />);
     const card = await screen.findByRole("listitem", { name: "2 gates could not run" });
-    const line = within(card).getByRole("button", { name: "The factory's run of tc/people-hub#2 is stuck: I built issue #2, but make check fails on this machine." });
-    expect(within(card).getByRole("button", { name: "The factory's run of tc/people-hub#1 is stuck: I built issue #1, but make check fails on this machine." })).toBeTruthy();
-    expect(within(card).queryByText(/said it was stuck/)).toBeNull();
+    const line = within(card).getByRole("button", { name: "A gate of the factory's run of tc/people-hub#2 could not run: fetch of #2 failed on this machine." });
+    expect(within(card).getByRole("button", { name: "A gate of the factory's run of tc/people-hub#1 could not run: fetch of #1 failed on this machine." })).toBeTruthy();
+    expect(within(card).queryByText(/the gate host said why/)).toBeNull();
     fireEvent.click(line);
-    expect(within(card).getByText(/said it was stuck\s+I built issue #2, but make check fails on this machine\.\s+More\./)).toBeTruthy();
+    expect(within(card).getByText(/the gate host said why\s+fetch of #2 failed on this machine\.\s+More\./)).toBeTruthy();
     expect(within(card).getAllByText(said(2).todo)).toHaveLength(1);
   });
 
   it("says each grouped item's own machine when they differ, and their shared todo once", async () => {
-    const one = { ...stuck(1), id: "foreign_claim:p__1", kind: "foreign_claim", what: "Issue #1 is claimed", todo: "Move it out of factory:ready" };
+    const one = { ...gate(1), id: "foreign_claim:p__1", kind: "foreign_claim", what: "Issue #1 is claimed", todo: "Move it out of factory:ready" };
     const two = { ...one, id: "foreign_claim:p__2", what: "Issue #2 is claimed", machine: "m3", machine_name: "build-box" };
     lists = [[one, two]];
     await renderApp(<Alerts />);
@@ -295,31 +295,31 @@ describe("Fleet alerts rows", () => {
     expect(within(card).getAllByText(one.todo)).toHaveLength(1);
   });
 
-  const timeLimitTodo = "Check how far the run's branch got. To continue from it, move the issue to factory:ready without editing the issue text";
+  const diskTodo = "Free disk space on the gate machine, then wait for the next try";
 
-  const atTimeLimit = (issue: number): AttentionItem => ({
-    ...stuck(issue),
-    what: `The factory's run of tc/people-hub#${issue} is stuck: the run passed its time limit (180 min worked; last session activity 2 min before the stop)`,
-    todo: timeLimitTodo,
+  const onFullDisk = (issue: number): AttentionItem => ({
+    ...gate(issue),
+    what: `A gate of the factory's run of tc/people-hub#${issue} could not run at all: the gate machine is out of disk`,
+    todo: diskTodo,
   });
 
-  it("puts stuck runs on a card per reason they stopped for, each saying its todo once", async () => {
+  it("puts items of one kind on a card per todo they say, each saying it once", async () => {
     const errors = vi.spyOn(console, "error").mockImplementation(() => {});
-    const other = stuck(2);
-    lists = [[atTimeLimit(1), other, atTimeLimit(3)]];
+    const other = gate(2);
+    lists = [[onFullDisk(1), other, onFullDisk(3)]];
     await renderApp(<Alerts />);
     const list = await screen.findByRole("region", { name: "Fleet alerts" });
     const cards = within(list).getAllByRole("listitem").filter((li) => li.parentElement?.parentElement === list);
     expect(cards).toHaveLength(2);
-    const timed = within(list).getByRole("listitem", { name: "2 gates could not run" });
-    expect(cards[0]).toBe(timed);
-    expect(within(timed).getAllByText(timeLimitTodo)).toHaveLength(1);
-    expect(within(timed).queryByText(other.todo)).toBeNull();
-    for (const issue of [1, 3]) expect(within(timed).getByRole("button", { name: atTimeLimit(issue).what })).toBeTruthy();
+    const disk = within(list).getByRole("listitem", { name: "2 gates could not run" });
+    expect(cards[0]).toBe(disk);
+    expect(within(disk).getAllByText(diskTodo)).toHaveLength(1);
+    expect(within(disk).queryByText(other.todo)).toBeNull();
+    for (const issue of [1, 3]) expect(within(disk).getByRole("button", { name: onFullDisk(issue).what })).toBeTruthy();
     expect(within(cards[1]).getByText("Gate could not run")).toBeTruthy();
-    expect(within(cards[1]).getByText(/tc\/people-hub#2 is stuck: make check fails on main/)).toBeTruthy();
-    expect(within(cards[1]).queryByText(timeLimitTodo)).toBeNull();
-    expect(within(list).getAllByText(timeLimitTodo)).toHaveLength(1);
+    expect(within(cards[1]).getByText(/tc\/people-hub#2 could not run: fetch failed on main/)).toBeTruthy();
+    expect(within(cards[1]).queryByText(diskTodo)).toBeNull();
+    expect(within(list).getAllByText(diskTodo)).toHaveLength(1);
     expect(within(list).getAllByText(other.todo)).toHaveLength(1);
     expect(errors).not.toHaveBeenCalled();
     errors.mockRestore();
@@ -327,12 +327,12 @@ describe("Fleet alerts rows", () => {
 
   it("keeps a what's line breaks, alone or opened in a group", async () => {
     const claim = (issue: number): AttentionItem => ({
-      ...stuck(issue),
+      ...gate(issue),
       id: `foreign_claim:p__${issue}`,
       kind: "foreign_claim",
       what: `Issue #${issue} is claimed\nby another-factory`,
     });
-    lists = [[stuck(1), claim(1), claim(2)]];
+    lists = [[gate(1), claim(1), claim(2)]];
     await renderApp(<Alerts />);
     const alone = await screen.findByText(/ReportingEdgeTest > totals 1/);
     expect(alone.className).toContain("whitespace-pre-line");
@@ -341,7 +341,7 @@ describe("Fleet alerts rows", () => {
   });
 
   it("names a gate could not run item", async () => {
-    const one = { ...stuck(1), what: "The factory's run of tc/people-hub#1 is stuck: make check fails on main" };
+    const one = { ...gate(1), what: "A gate of the factory's run of tc/people-hub#1 could not run: fetch failed on main" };
     lists = [[one]];
     await renderApp(<Alerts />);
     expect(await screen.findByText("Gate could not run")).toBeTruthy();
@@ -398,14 +398,24 @@ describe("Fleet alerts", () => {
     }
   });
 
-  it("cuts a line's what to its first line and keeps the whole in its title", async () => {
+  it("cuts a line's what to its first line and keeps the whole, and what to do, in its title", async () => {
     const what = "Gateway on build-box cannot be checked: no token\nSecond line of detail";
-    lists = [[as("gateway_unhealthy", { what })]];
+    const todo = "Run `foundryd secret set gateway-management` on it";
+    lists = [[as("gateway_unhealthy", { what, todo })]];
     await renderApp(<Alerts />);
     const group = await screen.findByRole("region", { name: "Fleet alerts" });
     const line = within(group).getByText("Gateway on build-box cannot be checked: no token");
-    expect(line.closest("[title]")!.getAttribute("title")).toBe(what);
+    expect(line.closest("[title]")!.getAttribute("title")).toBe(`${what}\n\n${todo}`);
     expect(within(group).queryByText(/Second line of detail/)).toBeNull();
+    expect(within(group).queryByText(/foundryd secret set/)).toBeNull();
+  });
+
+  it("keeps each one-line kind's todo in its line's title", async () => {
+    const items = [offline, as("disk_low"), as("gateway_unhealthy"), as("update_refused"), overwritten, setupFailed];
+    lists = [items];
+    await renderApp(<Alerts />);
+    const group = await screen.findByRole("region", { name: "Fleet alerts" });
+    for (const item of items) expect(within(group).getByText(item.what).closest("[title]")!.getAttribute("title")).toBe(`${item.what}\n\n${item.todo}`);
   });
 
   it("links an update refused item to Settings, Machines", async () => {

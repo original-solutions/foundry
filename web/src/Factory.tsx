@@ -6,6 +6,8 @@ import { credentialText, githubRepo, issueUrl, parseRun, projectLine, tally, use
 import { Intro, Line, LineNote, SettingsFold, STATIONS } from "./FactoryLine";
 import { rows, type MachineView, type WorkspaceView } from "./fleet";
 import { couldNot } from "./labels";
+import { useFactoryIdle } from "./attention/AttentionList";
+import { Ticks } from "./Ticks";
 import { button, dangerButton } from "./Modal";
 
 /** How many finished runs a project shows. */
@@ -254,6 +256,7 @@ function Overview({
 }) {
   const statusOf = (entry: FactoryOverview["projects"][number]) => statuses?.[entry.id] ?? entry.status ?? undefined;
   const on = overview.projects.filter((p) => p.factory.on);
+  const idle = useFactoryIdle();
   return (
     <>
       <div className="mt-5">
@@ -277,6 +280,8 @@ function Overview({
         const status = statusOf(entry);
         const project = settings.projects.find((p) => p.id === entry.id);
         const repo = githubRepo(project?.repo ?? "");
+        // The daemon's "factory idle" item names this project in its id; it is the one word that a lease holder has gone quiet.
+        const stalled = idle.find((item) => item.id === `factory_idle:${entry.id}`);
         return (
           <section key={entry.id} aria-label={entry.name} className="mt-5 rounded-lg border border-neutral-800 p-3">
             <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
@@ -291,6 +296,16 @@ function Overview({
                 {line}
               </p>
             ))}
+            {factory.on && stalled && (
+              <div className="mt-2 text-sm">
+                <p className="text-amber-300">
+                  <Ticks text={stalled.what} />
+                </p>
+                <p className="text-neutral-400">
+                  <Ticks text={stalled.todo} />
+                </p>
+              </div>
+            )}
             {factory.on && <p className="mt-2 text-sm text-neutral-300">{`GitHub credential: ${credentialText(status)}`}</p>}
             {/* docs/guide/factory.md still places these controls here; #391 (after #374) moves that guide text to Settings → Projects. */}
             <p className="mt-2 text-xs">
@@ -316,7 +331,8 @@ function Overview({
  * The Factory view, headed by the line: how many issues stand ready, building, held up and finished
  * across every project that is on (or, with none on, what the factory does and what it needs), and
  * the fleet's settings folded to one line that opens to their form. Then each project: its own
- * line, a link to its switch, login and pause in Settings → Projects, what its lease holder says (or why it is idle), the ready
+ * line, a link to its switch, login and pause in Settings → Projects, what its lease holder says (or why it is idle), a standing
+ * "factory idle" item's what and todo (`useFactoryIdle`: the one word that a holder has gone quiet), the ready
  * queue with each issue's reason, feedback rounds that wait, live runs each with a link to its
  * workspace and a Stop that asks first, runs held up (each with a link to its workspace, "workspace
  * not here" when no machine holds it, and a Changes button that calls `onChanges`, as a board card's

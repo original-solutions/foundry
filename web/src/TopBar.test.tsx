@@ -6,6 +6,7 @@ import { viewLook } from "./Modal";
 import { factoryStatus, factoryStatuses, ME, OTHER, sample, session, settings, terminal, workspace } from "./test-fixtures";
 import { renderApp } from "./test-utils";
 import { TopBar } from "./TopBar";
+import type { FleetAlertsSummary } from "./attention/AttentionList";
 
 const two = settings({
   machines: [
@@ -24,7 +25,7 @@ const calm = [sample(ME, 1), sample(OTHER, 1)];
 const asking: AnyRecord[] = [...calm, workspace(ME, "w1", "fix login"), terminal(ME, "t1", "w1"), session(ME, "s1", "w1", "t1", "waiting_for_you")];
 const askingTwice: AnyRecord[] = [...calm, workspace(ME, "w1", "fix login"), terminal(ME, "t1", "w1"), terminal(ME, "t2", "w1"), session(ME, "s1", "w1", "t1", "waiting_for_you"), session(ME, "s2", "w1", "t2", "waiting_for_you")];
 
-async function show(records: AnyRecord[], over: { online?: string[]; factory?: ReturnType<typeof factoryStatuses>; path?: string; alerts?: { count: number; failed: boolean; present: boolean } } = {}) {
+async function show(records: AnyRecord[], over: { online?: string[]; factory?: ReturnType<typeof factoryStatuses>; path?: string; alerts?: FleetAlertsSummary } = {}) {
   const onJump = vi.fn();
   const onCreate = vi.fn();
   const machines = fleet(records, two, {}, over.online);
