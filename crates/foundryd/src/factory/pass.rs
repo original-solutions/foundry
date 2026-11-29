@@ -9244,6 +9244,223 @@ mod tests {
         }
     }
 
+    mod one_machine_s_session_limit_across_projects {
+        use super::*;
+        use crate::factory::github::{Commenting, Tracker, write};
+
+        /// The hub as a tracker that runs `then` once, as it posts its first claim comment:
+        /// another project's pass that runs while this one's claim is under way.
+        struct Meanwhile<'a> {
+            hub: Arc<Hub>,
+            then: Mutex<Option<Box<dyn FnOnce() + Send + 'a>>>,
+        }
+
+        impl Tracker for Meanwhile<'_> {
+            fn gh(&self, args: &[String]) -> Result<String, TrackerError> {
+                self.hub.gh(args)
+            }
+
+            fn label_writes(&self, repo: &str) -> u64 {
+                self.hub.label_writes(repo)
+            }
+        }
+
+        impl Commenting for Meanwhile<'_> {
+            fn hide(&self, text: &str) -> String {
+                text.to_owned()
+            }
+
+            fn post_claim(
+                &self,
+                repo: &str,
+                issue: u64,
+                run: &RunId,
+                target: &Target,
+            ) -> Result<(), TrackerError> {
+                let then = self.then.lock().unwrap().take();
+                if let Some(then) = then {
+                    then();
+                }
+                write::post_claim(self, repo, issue, run, target)
+            }
+        }
+
+        fn pass_over(rig: &mut Rig, tracker: &dyn Commenting) -> PassReport {
+            let world = World {
+                project: &rig.project,
+                lease: &rig.lease,
+                guard: rig.guard.as_ref(),
+                tracker,
+                worker: &rig.worker,
+                view: &rig.view,
+                ledger: &rig.ledger,
+                store: &rig.store,
+                me: me(),
+                shared: &rig.shared,
+                book: &rig.book,
+                clock: &*rig.clock,
+            };
+            run(&world, &mut rig.memo)
+        }
+
+        /// Two projects on one book, both claiming as `LOGIN`, whose only machine is the
+        /// builder, which takes `sessions`.
+        fn two_projects(sessions: u32) -> (Rig, Rig) {
+            let mut x = Rig::new();
+            x.shared.limits.insert(builder_machine(), limits(sessions));
+            x.shared.project_factory.insert(
+                other_project(),
+                ProjectFactory {
+                    on: true,
+                    login: LOGIN.into(),
+                    ..Default::default()
+                },
+            );
+            let mut y = Rig::new();
+            y.project.id = other_project();
+            y.shared = x.shared.clone();
+            y.book = x.book.clone();
+            (x, y)
+        }
+
+        /// The builder's sample at `version` shows `sessions`, and, with `ready`, the
+        /// workspace of issue 5 is set up, so a run of 5 starts its session in its claim's
+        /// own advance.
+        fn builder_at(version: u64, sessions: u32, ready: bool) -> StoreView {
+            let mut view = StoreView::builder()
+                .online(me())
+                .online(builder_machine())
+                .sample(Record {
+                    version,
+                    ..sample(builder_machine(), sessions)
+                })
+                .held(
+                    builder_machine(),
+                    MachineHeld {
+                        logins: vec![LOGIN.into()],
+                        skill: true,
+                        ..Default::default()
+                    },
+                );
+            if ready {
+                let workspace = WorkspaceId(uuid::Uuid::from_u128(0x77));
+                let terminal = TerminalId(uuid::Uuid::from_u128(0x78));
+                view = view
+                    .workspace(Record {
+                        owner: builder_machine(),
+                        version: 1,
+                        deleted: false,
+                        body: Workspace {
+                            id: workspace,
+                            project: project_id(),
+                            name: "fac/5-1".into(),
+                            branch: "fac/5-1".into(),
+                            base: "main".into(),
+                            setup: Some(terminal),
+                        },
+                    })
+                    .terminal(Record {
+                        owner: builder_machine(),
+                        version: 1,
+                        deleted: false,
+                        body: foundry_proto::record::Terminal {
+                            id: terminal,
+                            workspace,
+                            state: foundry_proto::state::TerminalState::Exited,
+                            exit_code: Some(0),
+                        },
+                    });
+            }
+            view.build()
+        }
+
+        fn no_machine(report: &PassReport, issue: u64) -> String {
+            let reason = waiting_reason(report, issue).unwrap_or_default();
+            assert!(
+                reason.starts_with("no machine can take it now"),
+                "{reason}: {report:?}"
+            );
+            reason
+        }
+
+        /// Both passes run before the builder's next sample, which shows no session: the
+        /// second begins while the first's claim is under way.
+        #[test]
+        fn two_projects_passes_at_once_place_one_run_on_a_machine_with_one_session_free() {
+            let (mut x, mut y) = two_projects(1);
+            x.hub.ready(5);
+            y.hub.ready(7);
+            let mut theirs = None;
+            let tracker = Meanwhile {
+                hub: x.hub.clone(),
+                then: Mutex::new(Some(Box::new(|| theirs = Some(y.pass())))),
+            };
+            let ours = pass_over(&mut x, &tracker);
+            drop(tracker);
+            let theirs = theirs.expect("the other project's pass ran during the claim");
+            assert_eq!(ours.failed, None, "{ours:?}");
+            assert_eq!(x.claimed_issues(), vec![5], "{ours:?}");
+            assert!(y.claimed_issues().is_empty(), "{theirs:?}");
+            let reason = no_machine(&theirs, 7);
+            assert!(
+                reason.contains("builder: sessions 1 at limit 1"),
+                "{reason}"
+            );
+        }
+
+        /// The session of a run claimed on the builder has started, but the builder's samples
+        /// do not show it yet: another project's pass still counts it.
+        #[test]
+        fn a_run_whose_session_started_holds_its_machine_until_its_samples_show_the_session() {
+            let (mut x, mut y) = two_projects(1);
+            x.view = builder_at(3, 0, true);
+            y.view = builder_at(3, 0, false);
+            x.hub.ready(5);
+            let report = x.pass();
+            assert!(
+                report
+                    .runs
+                    .iter()
+                    .any(|(run, said)| run.issue() == 5 && said.contains("session started")),
+                "{report:?}"
+            );
+            y.hub.ready(7);
+            let theirs = y.pass();
+            assert!(y.claimed_issues().is_empty(), "{theirs:?}");
+            let reason = no_machine(&theirs, 7);
+            assert!(
+                reason.contains("builder: sessions 1 at limit 1"),
+                "{reason}"
+            );
+        }
+
+        /// Once the builder's samples show the session, it is counted once, by the samples.
+        #[test]
+        fn a_run_whose_session_the_samples_show_is_not_counted_twice() {
+            let (mut x, mut y) = two_projects(2);
+            x.view = builder_at(3, 0, true);
+            x.hub.ready(5);
+            let report = x.pass();
+            assert!(
+                report
+                    .runs
+                    .iter()
+                    .any(|(run, said)| run.issue() == 5 && said.contains("session started")),
+                "{report:?}"
+            );
+            // The builder samples twice more, each showing the session.
+            for version in [4, 5] {
+                x.view = builder_at(version, 1, true);
+                let report = x.pass();
+                assert_eq!(report.failed, None, "{report:?}");
+            }
+            y.view = builder_at(6, 1, false);
+            y.hub.ready(7);
+            let theirs = y.pass();
+            assert_eq!(y.claimed_issues(), vec![7], "{theirs:?}");
+        }
+    }
+
     mod the_sweep_that_ends_part_way {
         use super::the_sweep_when_the_store_fails::{
             break_store_with, finished, fleet_with, workspace_of,
