@@ -2,7 +2,7 @@ import { fireEvent, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { AnyRecord, MachineSample } from "./api";
 import { fleet } from "./fleet";
-import { factoryStatuses, ME, OTHER, sample, session, settings, terminal, workspace } from "./test-fixtures";
+import { factoryStatus, factoryStatuses, ME, OTHER, sample, session, settings, terminal, workspace } from "./test-fixtures";
 import { renderApp } from "./test-utils";
 import { TopBar } from "./TopBar";
 
@@ -96,10 +96,10 @@ describe("TopBar", () => {
     const records = [...calm, workspace(ME, "w1", "a"), workspace(ME, "w2", "b")];
 
     it("sums the held-up runs over the projects, muted", async () => {
-      const second = { ...factoryStatuses("stuck").p1, project: "p2" };
-      await show(records, { factory: { ...factoryStatuses("stuck"), p2: second } });
-      const link = screen.getByRole("link", { name: "Factory, 2 held up" });
-      expect(link.textContent).toContain("2");
+      const first = factoryStatus("p1", {}, { a: { kind: "stuck" }, b: { kind: "stuck" } });
+      await show(records, { factory: { ...first, ...factoryStatus("p2", {}, { c: { kind: "stuck" } }) } });
+      const link = screen.getByRole("link", { name: "Factory, 3 held up" });
+      expect(link.textContent).toContain("3");
       expect(link.querySelector(".bg-amber-400")).toBeNull();
     });
 
@@ -129,6 +129,13 @@ describe("TopBar", () => {
   });
 
   describe("the release dot", () => {
+    it("leaves out a machine that is not listed", async () => {
+      await show([at(ME, { version: "0.9.0" }), at("machine-4", { version: "0.9.0", update_ready: "v0.9.1" })]);
+      const link = screen.getByRole("link", { name: "Settings" });
+      expect(link.getAttribute("href")).toBe("/settings");
+      expect(link.querySelector(".bg-sky-300")).toBeNull();
+    });
+
     it("is absent, and Settings links to /settings, while no listed machine has a release waiting", async () => {
       await show([at(ME, { version: "0.9.0" }), at(OTHER, { version: "0.9.0" })]);
       const link = screen.getByRole("link", { name: "Settings" });

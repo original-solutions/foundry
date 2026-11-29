@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { AnyRecord } from "./api";
 import { fleet } from "./fleet";
 import { PhoneNav } from "./PhoneNav";
-import { factoryStatuses, ME, OTHER, sample, session, settings, terminal, workspace } from "./test-fixtures";
+import { factoryStatus, factoryStatuses, ME, OTHER, sample, session, settings, terminal, workspace } from "./test-fixtures";
 import { renderApp } from "./test-utils";
 
 const two = settings({
@@ -62,10 +62,11 @@ describe("PhoneNav", () => {
     expect(bar().getByRole("link", { name: "Board" }).querySelector(".bg-amber-400")).toBeNull();
   });
 
-  it("counts the held-up runs on Factory, with words", async () => {
-    const { bar } = await show(calm, { factory: factoryStatuses() });
-    const link = bar().getByRole("link", { name: "Factory, 1 held up" });
-    expect(link.textContent).toContain("1");
+  it("counts the held-up runs on Factory over every project, with words", async () => {
+    const first = factoryStatus("p1", {}, { a: { kind: "stuck" }, b: { kind: "stuck" } });
+    const { bar } = await show(calm, { factory: { ...first, ...factoryStatus("p2", {}, { c: { kind: "stuck" } }) } });
+    const link = bar().getByRole("link", { name: "Factory, 3 held up" });
+    expect(link.textContent).toContain("3");
   });
 
   it("shows no Factory count while no run is held up", async () => {

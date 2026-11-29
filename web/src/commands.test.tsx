@@ -64,7 +64,7 @@ describe("useCommands", () => {
     ["Factory", "/factory"],
     ["Settings", "/settings"],
   ])("goes to %s at %s", async (title, to) => {
-    await renderApp(<Palette screen="terminal" />, "/machines");
+    await renderApp(<Palette screen="terminal" />, "/terminals/x");
     fireEvent.click(await screen.findByRole("button", { name: title }));
     expect((await screen.findByLabelText("path")).textContent).toBe(to);
   });

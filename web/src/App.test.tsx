@@ -1301,6 +1301,8 @@ describe("App", () => {
 
     fireEvent.keyDown(window, { key: "k", metaKey: true });
     palette = await screen.findByRole("dialog", { name: "Jump to" });
+    expect(within(within(palette).getByRole("navigation", { name: "Views" })).getByRole("button", { name: "Shipping" }).getAttribute("aria-current")).toBe("page");
+    expect(within(within(palette).getByRole("navigation", { name: "Views" })).getByRole("button", { name: "Board" }).getAttribute("aria-current")).toBeNull();
     fireEvent.click(within(palette).getByRole("button", { name: "Factory" }));
     await waitFor(() => expect(router.state.location.pathname).toBe("/factory"));
     expect(screen.queryByRole("dialog", { name: "Jump to" })).toBeNull();
