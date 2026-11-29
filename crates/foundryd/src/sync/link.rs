@@ -10,11 +10,14 @@
 //! Past the hellos, sending and reading run side by side, so a send that waits on a slow peer
 //! never stops this end hearing it.
 //!
-//! The heartbeat is an empty records message. A round that sends nothing else ends with one, and
-//! on each tick that passes while a round is still running, because it waits on the store or on
-//! anything else, the link sends one without waiting for room in the queue. A slow store
-//! therefore never makes this machine look offline. The receiving end hears an empty message
-//! without touching its store.
+//! The heartbeat is an empty records message. A round that sends none of this machine's records
+//! sends one, and on each tick that passes while a round is still running, because it waits on
+//! the store or on anything else, the link sends one without waiting for room in the queue. On
+//! an open link past its first settings, a slow store therefore never makes this machine look
+//! offline. The hello, which reads the store, and the first settings still wait on the store
+//! with no heartbeat beside them. The heartbeat shows that the link and the daemon are alive,
+//! not the store, so a store call that never returns leaves this machine online to its peers
+//! while its records stop. The receiving end hears an empty message without touching its store.
 //!
 //! Once a coordinator is set ([`super::Peers::coordinate`]), each end of a link that speaks
 //! [`EDITS_SINCE`] or later sends the shared settings it holds first after the hellos, before
