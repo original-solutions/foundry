@@ -1029,6 +1029,28 @@ mod tests {
     }
 
     #[test]
+    fn retry_stuck_writes_nothing_when_the_text_check_or_the_config_read_fails() {
+        let timeout = TrackerError::Timeout {
+            command: "gh api graphql".into(),
+            seconds: 60,
+        };
+        let refused = TrackerError::Other {
+            kind: OtherKind::Failed,
+            message: "HTTP 500".into(),
+        };
+        let stuck = || FakeTracker::answering([Answer::ok(labels_reply(&["factory:stuck"]))]);
+        let failing_check = TextChecked::new(stuck(), Some(CONFIG), TextCheck::Unchanged)
+            .failing_check(timeout.clone());
+        let failing_tip = TextChecked::new(stuck(), Some(CONFIG), TextCheck::Unchanged)
+            .failing_tip(refused.clone());
+        for (gh, error, checks) in [(failing_check, timeout, 1), (failing_tip, refused, 0)] {
+            assert_eq!(gh.retry_stuck(REPO, 6, APPROVED).unwrap_err(), error);
+            assert_eq!(gh.checked().len(), checks, "{error}");
+            assert_eq!(gh.fake.calls(), vec![view_labels_call()], "{error}");
+        }
+    }
+
+    #[test]
     fn retry_stuck_surfaces_a_failing_edit() {
         let gh = TextChecked::new(
             FakeTracker::answering([

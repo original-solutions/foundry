@@ -376,6 +376,33 @@ pub fn parse(yaml: &str) -> Result<ProjectConfig, ConfigErrors> {
 mod tests {
     use super::*;
 
+    /// `read_at` of a fake GitHub whose config read answers `answer`.
+    fn read_at_answering(
+        answer: crate::factory::github::Answer,
+    ) -> Result<Result<ProjectConfig, String>, TrackerError> {
+        let fake = crate::factory::github::FakeTracker::answering([answer]);
+        let read = read_at(
+            &fake,
+            "o/r",
+            "main",
+            "0123456789abcdef0123456789abcdef01234567",
+        );
+        assert_eq!(fake.calls().len(), 1);
+        read
+    }
+
+    #[test]
+    fn read_at_says_a_missing_config_is_missing_and_gives_any_other_failure_as_an_error() {
+        use crate::factory::github::Answer;
+        let missing = read_at_answering(Answer::fail(1, "HTTP 404: Not Found\n")).unwrap();
+        assert_eq!(
+            missing.unwrap_err(),
+            "the .dw/config.yml on main is missing"
+        );
+        let refused = read_at_answering(Answer::fail(1, "HTTP 500: Server Error\n"));
+        assert!(refused.is_err(), "{refused:?}");
+    }
+
     const PROJECT: &str = "
 tracker:
   backend: do-work-io

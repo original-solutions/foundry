@@ -1116,17 +1116,28 @@ async fn retry(
             );
         }
     };
-    let Some(approved_at) = item.approved_at.clone().filter(|_| item.retryable) else {
+    let Some(approved_at) = item.approved_at.clone() else {
         return error(
             StatusCode::CONFLICT,
             format!(
-                "the run of {} stopped because its issue text could not be shown to be as an \
-                 instructor approved it, so nothing was changed: review the issue text, then \
+                "the factory holds no recorded approval for the run of {}, which a retry checks \
+                 the issue text against, so nothing was changed: review the issue text, then \
                  apply factory:ready on GitHub",
                 issue(&run)
             ),
         );
     };
+    if !item.retryable {
+        return error(
+            StatusCode::CONFLICT,
+            format!(
+                "the factory does not mark the run of {} retryable: it stopped on its issue text \
+                 or its approval, or its stop is not on record, so nothing was changed: review \
+                 the issue text, then apply factory:ready on GitHub",
+                issue(&run)
+            ),
+        );
+    }
     let acting = match attention.coordinator.acting().await {
         Ok(acting) => acting,
         Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
@@ -3912,6 +3923,7 @@ mod tests {
         assert!(list.contains(r#""retryable":false"#), "{list}");
         let (status, body) = served.call("POST", &retry_path(&id)).await;
         assert_eq!(status, 409, "{body}");
+        assert!(body.contains("does not mark the run"), "{body}");
         assert!(body.contains("apply factory:ready"), "{body}");
         assert!(retrier.asked.lock().unwrap().is_empty());
         assert!(tracker.fake.calls().is_empty());
@@ -3953,6 +3965,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_retry_whose_text_check_or_config_read_fails_edits_nothing_and_says_so() {
+        use crate::factory::github::{OtherKind, TrackerError};
+        let stuck = || crate::factory::github::FakeTracker::answering([labels(&["factory:stuck"])]);
+        let timeout = TrackerError::Timeout {
+            command: "gh api graphql".into(),
+            seconds: 60,
+        };
+        let refused = TrackerError::Other {
+            kind: OtherKind::Failed,
+            message: "HTTP 500".into(),
+        };
+        let cases = [
+            (
+                TextChecked::new(stuck(), Some(OCTOCAT_CONFIG), TextCheck::Unchanged)
+                    .failing_check(timeout),
+                504,
+            ),
+            (
+                TextChecked::new(stuck(), Some(OCTOCAT_CONFIG), TextCheck::Unchanged)
+                    .failing_tip(refused),
+                502,
+            ),
+        ];
+        for (tracker, want) in cases {
+            let tracker = Arc::new(tracker);
+            let (served, id) =
+                served_with_a_stuck_run(FakeRetrier::new(Some(tracker.clone()))).await;
+            let (status, body) = served.call("POST", &retry_path(&id)).await;
+            assert_eq!(status, want, "{body}");
+            assert_eq!(tracker.fake.calls().len(), 1, "only the labels were read");
+        }
+    }
+
+    #[tokio::test]
     async fn retrying_with_no_config_to_name_the_instructors_is_a_conflict_and_writes_nothing() {
         let tracker = Arc::new(TextChecked::new(
             crate::factory::github::FakeTracker::answering([labels(&["factory:stuck"])]),
@@ -3978,6 +4024,7 @@ mod tests {
         let (served, id) = served_holding(Some(retrier.clone()), unapproved, |_, _| {}).await;
         let (status, body) = served.call("POST", &retry_path(&id)).await;
         assert_eq!(status, 409, "{body}");
+        assert!(body.contains("no recorded approval"), "{body}");
         assert!(retrier.asked.lock().unwrap().is_empty());
         assert!(tracker.fake.calls().is_empty());
     }

@@ -112,12 +112,14 @@ pub const CONFIG_TIP: &str = "0123456789abcdef0123456789abcdef01234567";
 /// A [`FakeTracker`] for the reads a retry makes beside its `gh` calls: the repo's config at the
 /// tip of its default branch (`main` at [`CONFIG_TIP`]) reads as `config` (`None`: there is no
 /// file), and the text check answers `check`, keeping each check's `since` and instructors.
-/// Every other call goes to `fake`.
+/// [`TextChecked::failing_check`] and [`TextChecked::failing_tip`] make those reads fail
+/// instead. Every other call goes to `fake`.
 #[derive(Debug)]
 pub struct TextChecked {
     pub fake: FakeTracker,
     config: Option<String>,
-    check: TextCheck,
+    check: Result<TextCheck, TrackerError>,
+    tip: Result<String, TrackerError>,
     checked: Mutex<Vec<(String, Vec<String>)>>,
 }
 
@@ -126,9 +128,23 @@ impl TextChecked {
         Self {
             fake,
             config: config.map(str::to_owned),
-            check,
+            check: Ok(check),
+            tip: Ok(CONFIG_TIP.into()),
             checked: Mutex::default(),
         }
+    }
+
+    /// The same, with every text check failing with `error`.
+    pub fn failing_check(mut self, error: TrackerError) -> Self {
+        self.check = Err(error);
+        self
+    }
+
+    /// The same, with the read of the default branch's tip, before the config, failing with
+    /// `error`.
+    pub fn failing_tip(mut self, error: TrackerError) -> Self {
+        self.tip = Err(error);
+        self
     }
 
     /// Each text check's `since` and instructors, in order.
@@ -155,7 +171,7 @@ impl Tracker for TextChecked {
 
     fn branch_tip(&self, _: &str, branch: &str) -> Result<String, TrackerError> {
         assert_eq!(branch, "main");
-        Ok(CONFIG_TIP.into())
+        self.tip.clone()
     }
 
     fn file_at(&self, _: &str, path: &str, sha: &str) -> Result<String, TrackerError> {
@@ -178,7 +194,7 @@ impl Tracker for TextChecked {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push((since.to_owned(), instructors.to_vec()));
-        Ok(self.check)
+        self.check.clone()
     }
 }
 
