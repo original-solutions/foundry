@@ -128,9 +128,13 @@ impl Store {
     /// Opens or creates the database at `path` and brings its schema up to date.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, StoreError> {
         let mut conn = Connection::open(path)?;
-        // synchronous stays at SQLite's FULL: with the rollback journal, NORMAL lets a power
-        // cut corrupt the file.
-        conn.execute_batch("PRAGMA temp_store = MEMORY;")?;
+        // The write-ahead log with synchronous FULL keeps every commit on disk when it returns,
+        // with one fsync instead of the rollback journal's four. NORMAL would save that fsync,
+        // but a power cut could then lose this machine's last own versions, which peers may
+        // already hold.
+        conn.execute_batch(
+            "PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA temp_store = MEMORY;",
+        )?;
         migrate(&mut conn, MIGRATIONS.len())?;
         Ok(Self { conn })
     }
