@@ -45,7 +45,7 @@ use foundry_proto::factory::{FactorySettings, ProjectFactory, RunId};
 use foundry_proto::ids::{ProjectId, SessionId, WorkspaceId};
 
 use super::config::ProjectConfig;
-use super::github::read::gh_pages;
+use super::github::read::{factory_state, gh_pages};
 use super::github::{
     Commenting, IssueDetail, IssueSnapshot, MARKER, PullRequest, SnapshotIssue, TrackerError,
 };
@@ -1317,17 +1317,6 @@ pub fn issue_detail(ctx: &RunContext<'_>, issue: u64) -> Result<Issue, RunError>
             snapped: false,
         });
     };
-    // The state of the one `factory:*` label, by the rule `read::issue` gives a live read (a
-    // change to that rule is a change here too): none for several or none.
-    let factory: Vec<&String> = snapped
-        .labels
-        .iter()
-        .filter(|name| name.starts_with("factory:"))
-        .collect();
-    let state = match factory.as_slice() {
-        [one] => State::from_label(one),
-        _ => None,
-    };
     let detail = IssueDetail {
         number: snapped.number,
         title: snapped.title.clone(),
@@ -1335,7 +1324,7 @@ pub fn issue_detail(ctx: &RunContext<'_>, issue: u64) -> Result<Issue, RunError>
         labels: snapped.labels.clone(),
         assignees: snapped.assignees.clone(),
         author: snapped.author.clone(),
-        state,
+        state: factory_state(&snapped.labels),
         closed: false,
     };
     Ok(Issue {

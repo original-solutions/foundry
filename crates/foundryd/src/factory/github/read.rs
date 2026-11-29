@@ -735,6 +735,19 @@ pub fn snapshot<G: Tracker + ?Sized>(
     })
 }
 
+/// The factory state an issue's labels give: the state of its one `factory:*` label; `None`
+/// when it has none, several, or one no state is named by.
+pub fn factory_state(labels: &[String]) -> Option<State> {
+    let factory: Vec<&String> = labels
+        .iter()
+        .filter(|name| name.starts_with("factory:"))
+        .collect();
+    match factory.as_slice() {
+        [one] => State::from_label(one),
+        _ => None,
+    }
+}
+
 /// One issue with its labels, assignees, body, author and state.
 pub fn issue<G: Tracker + ?Sized>(
     gh: &G,
@@ -752,14 +765,7 @@ pub fn issue<G: Tracker + ?Sized>(
     ];
     let raw: RawIssueView = gh_json(gh, &args, "an object describing an issue")?;
     let labels: Vec<String> = raw.labels.into_iter().map(|l| l.name).collect();
-    let factory: Vec<&String> = labels
-        .iter()
-        .filter(|name| name.starts_with("factory:"))
-        .collect();
-    let state = match factory.as_slice() {
-        [one] => State::from_label(one),
-        _ => None,
-    };
+    let state = factory_state(&labels);
     Ok(IssueDetail {
         number: raw.number,
         title: raw.title,
@@ -3335,6 +3341,23 @@ mod tests {
         let detail = issue(&fake, REPO, 10).unwrap();
         assert!(detail.closed);
         assert_eq!(detail.state, Some(State::Ready));
+    }
+
+    #[test]
+    fn factory_state_is_the_one_factory_label_and_none_for_none_several_or_an_unknown_one() {
+        let labels =
+            |names: &[&str]| -> Vec<String> { names.iter().map(|n| n.to_string()).collect() };
+        assert_eq!(
+            factory_state(&labels(&["bug", "factory:building", "p1"])),
+            Some(State::Building)
+        );
+        assert_eq!(factory_state(&labels(&[])), None);
+        assert_eq!(factory_state(&labels(&["bug"])), None);
+        assert_eq!(
+            factory_state(&labels(&["factory:ready", "factory:building"])),
+            None
+        );
+        assert_eq!(factory_state(&labels(&["factory:unheard-of"])), None);
     }
 
     #[test]
