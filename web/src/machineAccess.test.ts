@@ -25,4 +25,8 @@ describe("machineAccess", () => {
   it("is editable for the machine serving the page with no entry", () => {
     expect(machineAccess(machine(ME), {}, ME).kept).toEqual({ editable: true });
   });
+
+  it("is editable for the machine serving the page on protocol 6", () => {
+    expect(machineAccess(machine(ME), { [ME]: 6 }, ME).kept).toEqual({ editable: true });
+  });
 });
