@@ -13,8 +13,14 @@
 //! A record of a kind that came with a later protocol, a `host_run` from [`HOSTS_SINCE`]
 //! ([`FactoryBody::since`]), goes only on a link in that protocol or later: a link in an older
 //! one is sent every other record, and the cursor moves past the ones held back, and one that
-//! arrives on it is dropped. Catching such a peer up once it speaks the later protocol is not
-//! done here.
+//! arrives on it is dropped. Factory records share one version per owner, so a record held back
+//! is below the version the peer holds once a later one went through, and a cursor never sends
+//! it. So the peer asks for them again ([`from_zero`]): on a link in [`CATCH_UP_SINCE`] or later
+//! its hello names no factory version of that peer's, and is sent every factory record the peer
+//! owns, until one such catch-up from zero has run to its end ([`Catching`]). The store keeps,
+//! per peer, whether one has ([`Store::factory_catch_up`]), so a link that drops part way, or a
+//! restart, loses nothing, and after one has it asks from its cursor again. A record it already
+//! holds is stale, and taking it again writes nothing.
 //!
 //! Sending stops at the highest factory version sent, so a machine's own factory records must
 //! be stored in the order of their versions: a writer takes
@@ -36,14 +42,13 @@
 //! [`Freshness`]: crate::factory::status::Freshness
 //! [`Store::apply_factory`]: crate::store::Store::apply_factory
 //! [`Store::own_next_factory_version`]: crate::store::Store::own_next_factory_version
+//! [`Store::factory_catch_up`]: crate::store::Store::factory_catch_up
 
 use std::collections::BTreeMap;
 
 use foundry_proto::factory::{FactoryBody, FactoryRecord};
 use foundry_proto::ids::MachineId;
-#[cfg(doc)]
-use foundry_proto::messages::HOSTS_SINCE;
-use foundry_proto::messages::{FACTORY_SINCE, PeerMessage};
+use foundry_proto::messages::{FACTORY_SINCE, HOSTS_SINCE, PeerMessage};
 use tokio::sync::mpsc::Sender;
 use tokio::time::Instant;
 
@@ -89,6 +94,96 @@ pub(super) async fn versions(inner: &Inner, speak: u16) -> BTreeMap<MachineId, u
             tracing::warn!("sync: cannot read the factory versions held: {error}");
             BTreeMap::new()
         }
+    }
+}
+
+/// The protocol from which a link asks a peer, once, for its factory records from zero: the
+/// latest that brought a kind of factory record a link in an older protocol holds back.
+pub(super) const CATCH_UP_SINCE: u16 = HOSTS_SINCE;
+
+/// Whether this machine's hello to `peer` asks it for its factory records from zero, on a link
+/// in protocol `speak`, or with `None` on a link this machine dialed, whose hello goes before
+/// the peer's protocol is known.
+///
+/// On a link in [`CATCH_UP_SINCE`] or later it does until a catch-up from zero has run to its
+/// end on one. A dialing end does only once a link to `peer` has spoken [`CATCH_UP_SINCE`] or
+/// later, so a peer on an older build is not sent for everything on each link; the link `peer`
+/// dials, which this end answers knowing its protocol, catches up the first time. When the store
+/// cannot say, the hello asks from the cursor, with a warning, and the next link asks again.
+pub(super) async fn from_zero(inner: &Inner, peer: MachineId, speak: Option<u16>) -> bool {
+    match on_store(&inner.store, move |store| store.factory_catch_up(peer)).await {
+        Ok(held) => {
+            speak.unwrap_or(held.spoke) >= CATCH_UP_SINCE
+                && held.done.is_none_or(|done| done < CATCH_UP_SINCE)
+        }
+        Err(error) => {
+            tracing::warn!(
+                "sync: cannot read whether {peer}'s factory records were caught up from zero, so \
+                 this link asks for them from its cursor: {error}"
+            );
+            false
+        }
+    }
+}
+
+/// Notes that a link to `peer` speaks `speak`, so the next link this machine dials to it knows
+/// whether to ask from zero ([`from_zero`]). Only a protocol of [`CATCH_UP_SINCE`] or later is
+/// noted, since only those change it. A note that cannot be written is a warning: the next
+/// dialed link then asks from the cursor, and the link `peer` dials still catches up.
+pub(super) async fn spoke(inner: &Inner, peer: MachineId, speak: u16) {
+    if speak < CATCH_UP_SINCE {
+        return;
+    }
+    if let Err(error) = on_store(&inner.store, move |store| {
+        store.note_factory_link(peer, speak)
+    })
+    .await
+    {
+        tracing::warn!("sync: cannot note that the link to {peer} speaks {speak}: {error}");
+    }
+}
+
+/// A catch-up from zero of a peer's factory records that has not yet run to its end on this
+/// link.
+pub(super) struct Catching {
+    /// The highest factory version of its own the peer's hello named: the catch-up has run to
+    /// its end once a record of the peer's at that version or above has been taken.
+    end: u64,
+}
+
+impl Catching {
+    /// The catch-up a link in protocol `speak` runs, when this machine's hello asked `peer`
+    /// from zero (`asked`) and the peer's hello named `end`, the highest factory version of its
+    /// own it holds. None on a link in a protocol before [`CATCH_UP_SINCE`], whose catch-up
+    /// holds records back, or when the peer named none of its own: it then has nothing to
+    /// send, or its hello could not read its store, and the next link asks from zero again.
+    pub(super) fn new(asked: bool, speak: u16, end: Option<u64>) -> Option<Self> {
+        let end = end.filter(|&end| end > 0)?;
+        (asked && speak >= CATCH_UP_SINCE).then_some(Self { end })
+    }
+
+    /// Whether a factory message from `peer` that was taken in full, holding `records`, ends
+    /// the catch-up: a record of the peer's at or above the end was in it.
+    pub(super) fn ends_with(&self, peer: MachineId, records: &[FactoryRecord]) -> bool {
+        records
+            .iter()
+            .any(|record| record.owner == peer && record.version >= self.end)
+    }
+}
+
+/// Notes that a catch-up of `peer`'s factory records from zero ran to its end on a link in
+/// `speak`. A note that cannot be written is a warning, and the next link asks from zero again.
+pub(super) async fn caught_up(inner: &Inner, peer: MachineId, speak: u16) {
+    match on_store(&inner.store, move |store| {
+        store.factory_caught_up(peer, speak)
+    })
+    .await
+    {
+        Ok(()) => tracing::info!("sync: caught up on {peer}'s factory records from zero"),
+        Err(error) => tracing::warn!(
+            "sync: cannot note that {peer}'s factory records were caught up from zero, so the \
+             next link asks for them from zero again: {error}"
+        ),
     }
 }
 

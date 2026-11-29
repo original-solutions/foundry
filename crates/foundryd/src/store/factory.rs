@@ -179,6 +179,17 @@ fn run_event(json: &str) -> Result<RunEvent, StoreError> {
     }
 }
 
+/// Where this machine stands with one peer in asking it for its factory records from zero
+/// (`sync::factory`). Neither number goes down: a link on a lower protocol leaves both.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CatchUp {
+    /// The highest protocol a link to the peer has spoken, of those noted; 0 with none.
+    pub spoke: u16,
+    /// The highest protocol of a link on which a catch-up of the peer's factory records from
+    /// zero ran to its end, if one has.
+    pub done: Option<u16>,
+}
+
 impl Store {
     /// Stores `record`, received from machine `from`, when `from` owns it, no other machine
     /// holds its key and its version is higher than the copy held. Same rules as
@@ -197,6 +208,49 @@ impl Store {
             tx.commit()?;
         }
         Ok(applied)
+    }
+
+    /// Where this machine stands with `peer` in asking it for its factory records from zero:
+    /// [`CatchUp::default`] for a peer it has noted nothing of.
+    pub fn factory_catch_up(&self, peer: MachineId) -> Result<CatchUp, StoreError> {
+        let held: Option<(i64, Option<i64>)> = self
+            .conn
+            .prepare_cached("SELECT spoke, done FROM factory_catch_up WHERE peer = ?1")?
+            .query_row(params![peer.to_string()], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .optional()?;
+        // Only the methods below write the table, each a `u16`, so a value that is not one is
+        // a damaged file, read as the lowest the column can mean.
+        let protocol = |value: i64| u16::try_from(value).unwrap_or(0);
+        Ok(held.map_or_else(CatchUp::default, |(spoke, done)| CatchUp {
+            spoke: protocol(spoke),
+            done: done.map(protocol),
+        }))
+    }
+
+    /// Notes that a link to `peer` spoke `protocol`, unless one already spoke as high.
+    pub fn note_factory_link(&mut self, peer: MachineId, protocol: u16) -> Result<(), StoreError> {
+        self.conn
+            .prepare_cached(
+                "INSERT INTO factory_catch_up (peer, spoke) VALUES (?1, ?2)
+                 ON CONFLICT (peer) DO UPDATE SET spoke = MAX(spoke, excluded.spoke)",
+            )?
+            .execute(params![peer.to_string(), protocol])?;
+        Ok(())
+    }
+
+    /// Notes that a catch-up of `peer`'s factory records from zero ran to its end on a link in
+    /// `protocol`, which that link spoke, unless one already ran on a link as high.
+    pub fn factory_caught_up(&mut self, peer: MachineId, protocol: u16) -> Result<(), StoreError> {
+        self.conn
+            .prepare_cached(
+                "INSERT INTO factory_catch_up (peer, spoke, done) VALUES (?1, ?2, ?2)
+                 ON CONFLICT (peer) DO UPDATE SET spoke = MAX(spoke, excluded.spoke),
+                     done = MAX(COALESCE(done, 0), excluded.done)",
+            )?
+            .execute(params![peer.to_string(), protocol])?;
+        Ok(())
     }
 
     /// The version for this machine's next write of a factory record. Each call gives a

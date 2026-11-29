@@ -1414,6 +1414,9 @@ async fn after_a_factory_record_the_store_cannot_take_a_link_takes_no_more_facto
         body: run_event(&run, event),
     };
     let ws = WorkspaceId::random();
+    // The daemon caught up on the peer's factory records from zero before, so its hellos ask
+    // from its cursor.
+    lock(&a.store).factory_caught_up(peer, PROTOCOL).unwrap();
 
     let mut conn = raw_link(&a.peers);
     send(&conn, &hello(PROTOCOL, peer)).await;
@@ -2130,7 +2133,7 @@ async fn a_peer_that_moves_from_protocol_7_to_8_receives_every_host_run_record_i
     )
     .await;
     let sent = factory_records_in(&messages_for(&mut conn, Duration::from_secs(5)).await);
-    assert_eq!(sent, [later.clone()]);
+    assert_eq!(sent, std::slice::from_ref(&later));
     hold(b, a.id, &sent);
     drop(conn);
     assert_eq!(

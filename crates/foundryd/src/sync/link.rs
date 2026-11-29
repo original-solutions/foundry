@@ -34,7 +34,9 @@
 //! their own. An older link carries none, and its P1 catch-up is as it was. It carries no
 //! factory setting either: the settings it sends are the copy for its protocol, and a copy it
 //! receives leaves the factory settings held here as they are
-//! ([`crate::coordinator::keep_factory`]).
+//! ([`crate::coordinator::keep_factory`]). A hello on a link in
+//! [`factory::CATCH_UP_SINCE`] or later asks the peer for its factory records from zero until
+//! one such catch-up has run to its end ([`factory::from_zero`]).
 
 use std::time::Duration;
 
@@ -61,14 +63,15 @@ pub(super) async fn run(
     first: Option<PeerMessage>,
 ) -> String {
     let Conn { send, mut recv } = conn;
-    let open = match hello(inner, &send, &mut recv, dialed, first).await {
+    let mut open = match hello(inner, &send, &mut recv, dialed, first).await {
         Ok(open) => open,
         Err(why) => return why,
     };
     let _opened = inner.opened(open.peer, open.speak, send.clone());
+    let catching = open.catching.take();
     tokio::select! {
         why = sending(inner, &send, &open) => why,
-        why = reading(inner, &mut recv, open.peer, open.speak) => why,
+        why = reading(inner, &mut recv, open.peer, open.speak, catching) => why,
     }
 }
 
@@ -276,11 +279,16 @@ async fn send_settings(
 /// from the peer, so the store keeps a prefix of them, but it goes on taking everything else
 /// and counting the peer as heard. It ends [`RETRY_REFUSED`] later all the same, so the next
 /// link's hello asks again for the factory records past that prefix.
+///
+/// On a link whose hello asked the peer for its factory records from zero (`catching`), the
+/// first factory message taken in full that holds the peer's record at the end the peer's hello
+/// named ends the catch-up, and the store notes it ([`factory::caught_up`]).
 async fn reading(
     inner: &Inner,
     recv: &mut Receiver<String>,
     peer: MachineId,
     speak: u16,
+    mut catching: Option<factory::Catching>,
 ) -> String {
     let mut refused: Option<Instant> = None;
     let mut factory_refused: Option<Instant> = None;
@@ -313,10 +321,18 @@ async fn reading(
         }
         let taken = match serde_json::from_str::<PeerMessage>(&text) {
             Ok(PeerMessage::FactoryRecords { records, .. }) => {
-                if factory_refused.is_none()
-                    && let Err(error) = factory::take(inner, peer, speak, records).await
-                {
-                    factory_refused = Some(refuse_factory(peer, &error));
+                if factory_refused.is_none() {
+                    let ends = catching
+                        .as_ref()
+                        .is_some_and(|catching| catching.ends_with(peer, &records));
+                    match factory::take(inner, peer, speak, records).await {
+                        Ok(()) if ends => {
+                            factory::caught_up(inner, peer, speak).await;
+                            catching = None;
+                        }
+                        Ok(()) => {}
+                        Err(error) => factory_refused = Some(refuse_factory(peer, &error)),
+                    }
                 }
                 Ok(())
             }
@@ -441,6 +457,9 @@ struct Open {
     /// The highest version of this machine's factory records the peer holds: none on a link
     /// that carries no factory record.
     factory_sent: u64,
+    /// The catch-up of the peer's factory records from zero this link runs, if its hello asked
+    /// for one.
+    catching: Option<factory::Catching>,
 }
 
 /// Exchanges hellos, and refuses a peer that is not in the machine list ([`links_with`]), is
@@ -461,8 +480,12 @@ async fn hello(
     first: Option<PeerMessage>,
 ) -> Result<Open, String> {
     const UNREADABLE: &str = "this machine cannot read the versions it holds";
-    if dialed.is_some() {
-        let own = own_hello(inner, PROTOCOL).await.ok_or(UNREADABLE)?;
+    let mut from_zero = false;
+    if let Some(expected) = dialed {
+        from_zero = factory::from_zero(inner, expected, None).await;
+        let own = own_hello(inner, PROTOCOL, from_zero.then_some(expected))
+            .await
+            .ok_or(UNREADABLE)?;
         if !send_message(send, &own).await {
             return Err(CLOSED.to_owned());
         }
@@ -505,11 +528,15 @@ async fn hello(
     }
     let speak = protocol.min(PROTOCOL);
     if dialed.is_none() {
-        let own = own_hello(inner, speak).await.ok_or(UNREADABLE)?;
+        from_zero = factory::from_zero(inner, machine, Some(speak)).await;
+        let own = own_hello(inner, speak, from_zero.then_some(machine))
+            .await
+            .ok_or(UNREADABLE)?;
         if !send_message(send, &own).await {
             return Err(CLOSED.to_owned());
         }
     }
+    factory::spoke(inner, machine, speak).await;
     Ok(Open {
         peer: machine,
         speak,
@@ -519,19 +546,32 @@ async fn hello(
         } else {
             0
         },
+        catching: factory::Catching::new(from_zero, speak, factory_versions.get(&machine).copied()),
     })
 }
 
 /// This machine's hello in `protocol`: the P1 versions it holds, and the factory versions when
 /// the protocol carries factory records. A dialing end says hello in this build's protocol
 /// before it knows the peer's, so an older peer is sent factory versions it does not read.
-async fn own_hello(inner: &Inner, protocol: u16) -> Option<PeerMessage> {
+/// With `from_zero`, the factory versions name none of that peer's, so it is sent every one it
+/// owns ([`factory::from_zero`]).
+async fn own_hello(
+    inner: &Inner,
+    protocol: u16,
+    from_zero: Option<MachineId>,
+) -> Option<PeerMessage> {
     match on_store(&inner.store, |store| store.versions()).await {
         Ok(versions) => Some(PeerMessage::Hello {
             protocol,
             machine: inner.me,
             versions,
-            factory_versions: factory::versions(inner, protocol).await,
+            factory_versions: {
+                let mut held = factory::versions(inner, protocol).await;
+                if let Some(peer) = from_zero {
+                    held.remove(&peer);
+                }
+                held
+            },
         }),
         Err(error) => {
             tracing::warn!("sync: cannot read the versions held: {error}");
@@ -1208,6 +1248,7 @@ mod tests {
             speak: PROTOCOL,
             sent: 0,
             factory_sent: 0,
+            catching: None,
         };
         let (send, mut recv) = tokio::sync::mpsc::channel::<String>(1);
         send.try_send("queued".to_owned()).unwrap();
