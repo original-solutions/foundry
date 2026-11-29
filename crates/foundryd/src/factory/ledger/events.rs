@@ -3,7 +3,9 @@
 //! Ported from the runner's `src/ledger/events.ts`. Each event is a typed value that writes
 //! the runner's `event` and `data`: the same names, the same fields in the same order, `null`
 //! where the runner writes `null`, and a field the runner leaves out when absent left out here
-//! too. The runner's `docs/reference/ledger.md` (softfac's) is the spec of both.
+//! too. The runner's `docs/reference/ledger.md` (softfac's) is the spec of both. One addition is
+//! Foundry's own: a `checks_read` of an attempt gated in CI also carries each check's
+//! `conclusion` and `url` ([`CheckRead`]), after the runner's fields, and no other read does.
 //!
 //! The store keeps an event's `data` and cause as JSON objects whose keys are sorted (the
 //! `run_event` record says so). The runner's key order is [`FIELDS`], [`RESUMED_FROM_FIELDS`],
@@ -53,6 +55,13 @@ pub enum ErrorKind {
 pub struct CheckRead {
     pub name: String,
     pub state: String,
+    /// The run's result as GitHub gave it, on a read of an attempt gated in CI, whose results
+    /// comment lists it. Absent on any other read, and then not written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conclusion: Option<String>,
+    /// The link to the run, on the same reads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
 }
 
 /// The earlier run and branch a launch carried on from.
@@ -672,6 +681,37 @@ mod tests {
         );
         assert_eq!(RESUMED_FROM_FIELDS, ["run", "branch"]);
         assert_eq!(CHECK_FIELDS, ["name", "state"]);
+    }
+
+    #[test]
+    fn a_check_read_on_an_attempt_gated_in_ci_keeps_its_result_and_link_and_any_other_read_has_neither()
+     {
+        let ci = Event::ChecksRead {
+            sha: "abc".into(),
+            checks: vec![CheckRead {
+                name: "gate".into(),
+                state: "passed".into(),
+                conclusion: Some("success".into()),
+                url: Some("https://github.com/o/r/actions/runs/1".into()),
+            }],
+        };
+        assert_eq!(
+            serde_json::to_string(&ci).unwrap(),
+            r#"{"event":"checks_read","data":{"sha":"abc","checks":[{"name":"gate","state":"passed","conclusion":"success","url":"https://github.com/o/r/actions/runs/1"}]}}"#
+        );
+        let (name, data) = ci.parts();
+        assert_eq!(Event::from_parts(name, &data), Some(ci));
+        let plain = Event::from_parts(
+            names::CHECKS_READ,
+            &json!({"sha": "abc", "checks": [{"name": "gate", "state": "passed"}]}),
+        );
+        let Some(Event::ChecksRead { checks, .. }) = plain else {
+            panic!("a checks_read");
+        };
+        assert_eq!(
+            (checks[0].conclusion.clone(), checks[0].url.clone()),
+            (None, None)
+        );
     }
 
     #[test]

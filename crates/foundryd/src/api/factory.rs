@@ -367,9 +367,6 @@ struct Start {
 }
 
 async fn start(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, ApiError> {
-    if let Some(said) = &api.sessions_refused {
-        return Ok(error(StatusCode::SERVICE_UNAVAILABLE, said.clone()));
-    }
     let start: Start = read(body)?;
     one_word("a model", &start.model)?;
     one_word("an effort", &start.effort)?;
@@ -1148,10 +1145,11 @@ async fn project_factory(
             match blocking(move || secrets::try_github_default(&*secrets)).await? {
                 Ok(Some(login)) => login,
                 Ok(None) => {
+                    // #376 names the settings page here; its control to store a token is #377.
                     return Err(unprocessable(
                         "no login was named and the coordinator names no default login: name \
                          the project's login, or set the coordinator's default with `foundryd \
-                         github default <login>`"
+                         github default <login>` or in Settings → Machines → the coordinator"
                             .to_owned(),
                     ));
                 }

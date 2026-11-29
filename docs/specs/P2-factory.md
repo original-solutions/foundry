@@ -134,7 +134,7 @@ A fleet in the middle of an update has machines on both protocols. The factory r
 
 ### Repo config
 
-The coordinator reads `.dw/config.yml` from the project's default branch through `gh api`, as the runner does, and reads it again only when the branch's head moves. It needs no clone. The keys and rules are the runner's: `factory.instructors`, `base`, `provision`, `gate`, `required_checks`, `autonomy` (only `pr`), and `limits` with `minutes`, `gate_retries`, `checks_minutes` and `interruption_resumes`. A file that does not load leaves the project idle with an attention item.
+The coordinator reads `.dw/config.yml` from the project's default branch through `gh api`, as the runner does, and reads it again only when the branch's head moves. It needs no clone. The keys and rules are the runner's: `factory.instructors`, `base`, `provision`, `gate`, `required_checks`, `autonomy` (only `pr`), and `limits` with `minutes`, `gate_retries`, `checks_minutes` and `interruption_resumes`. Foundry adds `gate_in_ci`, false when absent: with it, `required_checks` must be non-empty, and a pull request into the default branch that changes nothing under `.github/`, so not the workflows CI runs, is gated on its GitHub Actions checks alone (`docs/specs/ci-gate.md`). A file that does not load leaves the project idle with an attention item.
 
 ### Shared settings
 
@@ -191,6 +191,7 @@ The newest build, resume or feedback workspace is the run's active one. A run ne
 5. **Gate.** Placement puts a gate workspace on a machine under its load and disk limits that holds the project's login, while a gate slot is free. The worktree is the pull request's head commit with no branch. Its setup (G4) is the command list the coordinator gives: `provision` and then `gate`, both from the default branch's `.dw/config.yml`, so a pull request cannot change what gates it. The setup terminal's exit code is the gate's result. Each `provision` and `gate` command has the runner's limit of 30 minutes. The worker kills one that runs longer, and the gate has failed. The run records the commit it gated. The gate runs the pull request's code, so its terminal gets no token (G5): a gate command that calls `gh` or fetches a private dependency from GitHub fails.
    - On a pass, the run waits for `required_checks` on that same commit, up to `checks_minutes`. A check that fails is sent back to the session at once, as the runner does. When all pass, the pull request is marked ready for review and the label moves to `pr-open`.
    - A head that moved since the gate is gated again before anything is marked ready.
+   - With `gate_in_ci`, an attempt can be gated in CI instead: a pull request whose base is the default branch, that changes nothing under `.github/`, and whose changed files GitHub listed in full (fewer than 3,000), gets no gate workspace and takes no gate slot, and its required checks, from the GitHub Actions app alone, are its gate. Any other pull request is gated as above. `docs/specs/ci-gate.md`, "Choosing the gate" and "An attempt gated in CI", says how.
    - `gate_retries` is one counter per round: every gate after the round's first spends one, whether the gate before it failed or the head moved. A failure sent back and fixed is one gate more, so it spends one, not two. With none left, a failed gate or a moved head makes the run stuck, so a pull request that keeps moving ends.
    - On a fail, the gate's output goes back to the same session as the runner sends it (F12).
    - The gate workspace is archived by force when the gate ends. Its output tail is kept in the run's events.
@@ -238,7 +239,7 @@ The newest build, resume or feedback workspace is the run's active one. A run ne
 
 Kept and synced apart from P1's records (G6). Each is owned by the machine that wrote it, so P1's rule holds: no two machines write the same record.
 
-- **`run_event`.** One per step of a run: run id, event name, data, a timestamp and the lease generation it was written under. The event names and their data are the runner's ledger events, unchanged.
+- **`run_event`.** One per step of a run: run id, event name, data, a timestamp and the lease generation it was written under. The event names and their data are the runner's ledger events, unchanged, but for one addition of Foundry's own: a `checks_read` of an attempt gated in CI also carries each check's `conclusion` and `url`, after the runner's fields.
   - A run's events are ordered by lease generation, then by the writer's factory version. Within one generation only one machine writes, and generations only rise.
   - Output kept in an event (a gate or setup tail) is at most 64 KB.
   - No factory record is deleted in P2, so a machine that updates late receives every run and `foundryd factory export` is complete on any machine. Removing old runs waits until the ledger has a reader of its own.

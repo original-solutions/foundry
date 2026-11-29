@@ -143,7 +143,7 @@ foundryd github default <login>
 
 The default is read once, when a project's factory is turned on while this machine is the acting coordinator. It becomes that project's login. Set it on every machine that can be coordinator.
 
-A token never leaves the machine that holds it. The factory hides every token and gateway key the machine holds from the comments it posts, the messages it sends a session and the events it records.
+A token is kept only on the machine that holds it. One stored from the Settings page passes through the machine serving the page on its way there. The factory hides every token and gateway key the machine holds from the comments it posts, the messages it sends a session and the events it records.
 
 ### The `factory-build` skill
 
