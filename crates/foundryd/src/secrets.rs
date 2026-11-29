@@ -1451,12 +1451,10 @@ impl OldStore for Keychain {
 }
 
 /// A PKCS#1 RSA key made for tests and held by no App, as `secret set github-app:` takes it.
-/// The armour is put together here so the fixture file is no key a scanner reads.
+/// `.github/secret_scanning.yml` names its file, so GitHub's secret scanning passes it over.
 #[cfg(test)]
 pub(crate) fn test_app_pem() -> String {
-    let kind = "RSA PRIVATE KEY";
-    let body = include_str!("factory/github/fixtures/app-key.b64");
-    format!("-----BEGIN {kind}-----\n{body}-----END {kind}-----")
+    include_str!("fixtures/app-key.pem").trim_end().to_owned()
 }
 
 /// The base64 lines of [`test_app_pem`], the armour left out.
@@ -3898,7 +3896,7 @@ mod tests {
     }
 
     #[test]
-    fn storing_an_app_or_a_github_token_says_no_restart_is_needed_and_others_say_restart() {
+    fn storing_an_app_a_token_or_the_gateway_key_needs_no_restart_and_vims_does() {
         for name in ["github-app:acme", "github:octocat", GATEWAY] {
             assert_eq!(
                 stored_message(name),
