@@ -1857,13 +1857,15 @@ fn the_machine_settings_routes_are_served_and_refuse_a_request_from_another_site
     let default = format!("/api/machines/{me}/github/default");
     let key = r#"{"name":"gateway","value":"sk-from-another-site"}"#;
     let login = r#"{"login":"octocat"}"#;
-    // Refused first, so the store shows nothing was kept.
+    // Refused first, so the store shows nothing was kept. As in the join route's test, only a
+    // request the route serves sends a body: a 403 answered before an unread body is read can
+    // reset the connection.
     for (host, origin) in [
         (here.as_str(), Some("http://evil.example")),
         ("evil.example", None),
     ] {
-        assert_eq!(ask(&store, host, origin, key), 403, "{host} {origin:?}");
-        assert_eq!(ask(&default, host, origin, login), 403, "{host} {origin:?}");
+        assert_eq!(ask(&store, host, origin, ""), 403, "{host} {origin:?}");
+        assert_eq!(ask(&default, host, origin, ""), 403, "{host} {origin:?}");
     }
     assert_eq!(secrets.get("gateway").unwrap(), None);
     assert_eq!(secrets.get(GITHUB_DEFAULT).unwrap(), None);
