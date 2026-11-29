@@ -1801,6 +1801,26 @@ mod tests {
         }
 
         #[test]
+        fn a_person_closing_the_issue_abandons_a_run_whose_workspace_is_archived_in_one_pass() {
+            let (mut rig, run) = requested();
+            rig.sim.set_closed(true);
+            let mut archived = workspace_record(rig.machine, ws(), BRANCH);
+            archived.deleted = true;
+            rig.view = StoreView::builder()
+                .online(rig.machine)
+                .workspace(archived)
+                .build();
+            // The owner no longer knows the workspace: an end asked of it is refused.
+            rig.worker
+                .on_end_sessions(Err(crate::factory::worker::WorkerError::Failed(
+                    "no workspace here".into(),
+                )));
+            assert_eq!(pass(&rig, &run), StopStep::Abandoned);
+            assert!(rig.finished(&run));
+            assert!(calls(&rig).is_empty(), "nothing asked of the owner");
+        }
+
+        #[test]
         fn the_runs_own_merged_pull_request_that_closed_the_issue_ends_it() {
             let (rig, run) = requested();
             rig.write(
