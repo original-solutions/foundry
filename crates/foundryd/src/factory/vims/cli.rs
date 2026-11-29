@@ -22,6 +22,7 @@ use super::answer::{self, OpState};
 use super::{Call, Refusal, Vims, VimsError, one_line};
 use crate::clock::Clock;
 use crate::factory::process::{drain, kill_group};
+use crate::secrets::{self, Secrets};
 
 /// How long one `vims` call may run before it is killed.
 pub const LIMIT: Duration = Duration::from_secs(30);
@@ -332,6 +333,63 @@ impl VimsCli {
 impl Vims for VimsCli {
     fn call(&self, call: &Call) -> Result<String, VimsError> {
         finish(call, self.run(call))
+    }
+}
+
+/// The `vims` command line signed in with whatever Vims token the machine holds when each call
+/// is made, so a token set after the daemon started is used, and one removed is no longer.
+pub struct SignedIn {
+    secrets: Arc<dyn Secrets>,
+    clock: Arc<dyn Clock>,
+    program: PathBuf,
+}
+
+impl fmt::Debug for SignedIn {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SignedIn")
+            .field("program", &self.program)
+            .finish_non_exhaustive()
+    }
+}
+
+impl SignedIn {
+    /// The command line that reads the Vims token from `secrets` for each call, timing each call
+    /// on `clock`.
+    pub fn new(secrets: Arc<dyn Secrets>, clock: Arc<dyn Clock>) -> Self {
+        Self {
+            secrets,
+            clock,
+            program: PathBuf::from("vims"),
+        }
+    }
+
+    /// The same client running `program` in place of `vims`, for tests.
+    pub fn with_program(mut self, program: impl Into<PathBuf>) -> Self {
+        self.program = program.into();
+        self
+    }
+}
+
+impl Vims for SignedIn {
+    /// Runs the call with the token the secret store holds now. With none, or when the store
+    /// cannot be read, nothing runs; the error says neither the token nor why the store failed.
+    fn call(&self, call: &Call) -> Result<String, VimsError> {
+        let not_run = |reason: &str| VimsError::NotRun {
+            command: call.text(),
+            reason: reason.into(),
+        };
+        let token = match self.secrets.get(secrets::VIMS) {
+            Ok(Some(token)) if !token.trim().is_empty() => token,
+            Ok(_) => {
+                return Err(not_run(
+                    "this machine holds no Vims token; run `foundryd secret set vims`",
+                ));
+            }
+            Err(_) => return Err(not_run("this machine's Vims token could not be read")),
+        };
+        VimsCli::new(token, self.clock.clone())
+            .with_program(&self.program)
+            .call(call)
     }
 }
 
@@ -1147,7 +1205,10 @@ mod tests {
     #[test]
     fn a_signed_in_client_reads_the_token_for_each_call_and_never_shows_it() {
         let dir = tempfile::tempdir().unwrap();
-        let program = fake_vims(dir.path(), "echo \"{\\\"login\\\":\\\"$FOUNDRY_VIMS_TOKEN\\\"}\"");
+        let program = fake_vims(
+            dir.path(),
+            "echo \"{\\\"login\\\":\\\"$FOUNDRY_VIMS_TOKEN\\\"}\"",
+        );
         let secrets = Arc::new(crate::secrets::MemorySecrets::default());
         let vims = SignedIn::new(secrets.clone(), Arc::new(SystemClock)).with_program(&program);
         assert!(vims.call(&Call::new("github")).is_err());

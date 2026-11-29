@@ -1,3 +1,168 @@
+//! What only Vims decides when a project is turned onto it: whose repos may be built there, the
+//! login its runs act as, and whether the templates exist and check out the project's repo.
+//!
+//! The acting coordinator checks the cheap rules from the settings it holds, then asks Vims once
+//! ([`check_turn_on`]) when all of them pass. Every reason here is a fixed phrase that reads
+//! after a machine's id and names the rule; none carries a setting value, and none carries what
+//! Vims said, which can quote output.
+
+use foundry_proto::factory::{HostKind, HostSettings, VimsSettings};
+use foundry_proto::settings::SharedSettings;
+
+use super::{Vims, VimsError};
+use crate::factory::github_repo;
+
+/// The reason for a host setting of a repo whose owner is not among `host:vims.owners`.
+pub const OWNER_NOT_LISTED: &str =
+    "cannot set a host setting for a repo whose owner is not in host:vims.owners";
+
+/// The reason for an edit of a Vims project's login that is not the stored one.
+pub const LOGIN_EDITED: &str = "cannot edit a Vims project's login directly: turning Vims on \
+                                writes it from host:vims.login";
+
+/// The reason for a turn-on while `host:vims.login` is blank.
+pub const NO_FLEET_LOGIN: &str = "cannot turn vims on while host:vims.login is blank";
+
+/// The reason for a turn-on on a machine that holds no token for `host:vims.login`.
+pub const NO_TOKEN: &str =
+    "cannot turn vims on: this machine holds no github:<login> token for host:vims.login";
+
+/// The reason for a change to `host:vims.owners` that takes out an owner a project with Vims on
+/// still has.
+pub const OWNER_IN_USE: &str =
+    "cannot take an owner out of host:vims.owners while a project of that owner has vims on";
+
+/// The reason for a turn-on on a coordinator that has no Vims client to ask.
+pub const NO_CLIENT: &str = "has no Vims client to ask, so it cannot turn vims on";
+
+/// The reason for a turn-on whose project changed while Vims was asked too many times.
+pub const CHANGED_WHILE_ASKED: &str =
+    "cannot turn vims on: the project changed while Vims was asked; try again";
+
+/// What a turn-on asks of Vims: the repo's owner and repo, the login the project would act as
+/// and the templates it names.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TurnOn {
+    /// The owner of the repo, as its URL spells it.
+    pub owner: String,
+    /// The repo as `owner/name`.
+    pub repo: String,
+    /// `host:vims.login`, the login the project would act as.
+    pub login: String,
+    /// The build template.
+    pub template: String,
+    /// The gate template, when one is named.
+    pub gate_template: Option<String>,
+}
+
+/// Vims's fleet settings as `held` has them, or the defaults when it has none.
+fn settings(held: &SharedSettings) -> VimsSettings {
+    match held.host.get(&HostKind::Vims) {
+        Some(HostSettings::Vims(settings)) => settings.clone(),
+        None => VimsSettings::default(),
+    }
+}
+
+/// The repo owners whose projects may be built on Vims: `host:vims.owners`.
+pub fn owners(held: &SharedSettings) -> Vec<String> {
+    settings(held).owners
+}
+
+/// The login Vims runs act as: `host:vims.login`.
+pub fn fleet_login(held: &SharedSettings) -> String {
+    settings(held).login
+}
+
+/// The owner of the GitHub repo that `url` clones, or `None` for any other repo.
+pub fn owner_of(url: &str) -> Option<String> {
+    let repo = github_repo(url)?;
+    repo.split_once('/').map(|(owner, _)| owner.to_owned())
+}
+
+/// Whether the owner of the repo at `url` is among `host:vims.owners`, compared without case. A
+/// repo that is not on GitHub has no owner, so is never allowed.
+pub fn allowed(held: &SharedSettings, url: &str) -> bool {
+    owner_of(url).is_some_and(|owner| {
+        owners(held)
+            .iter()
+            .any(|listed| listed.trim().eq_ignore_ascii_case(&owner))
+    })
+}
+
+/// Asks Vims whether `ask` may go ahead: `vims github` must name `ask.login` for the owner, and
+/// each template named must exist, not be retired and have the project's repo as a source.
+/// Blocking: it runs `vims`.
+pub fn check_turn_on(vims: &dyn Vims, ask: &TurnOn) -> Result<(), String> {
+    let links = vims.github().map_err(|error| unasked(&error))?;
+    let named = links
+        .login_for(&ask.owner)
+        .is_some_and(|login| login.eq_ignore_ascii_case(&ask.login));
+    if !named {
+        return Err(
+            "cannot turn vims on until Vims names host:vims.login for the repo's organisation"
+                .into(),
+        );
+    }
+    check_template(vims, &ask.template, &ask.repo, "the template")?;
+    if let Some(gate) = &ask.gate_template {
+        check_template(vims, gate, &ask.repo, "the gate template")?;
+    }
+    Ok(())
+}
+
+/// Checks that Vims has `name`, that it is not retired and that `repo` is one of its sources;
+/// `which` says in a reason whether it is the build or the gate template.
+fn check_template(vims: &dyn Vims, name: &str, repo: &str, which: &str) -> Result<(), String> {
+    let template = match vims.template(name) {
+        Ok(template) => template,
+        Err(error)
+            if error
+                .refusal()
+                .is_some_and(|refusal| refusal.code == "NOT_FOUND") =>
+        {
+            return Err(format!(
+                "cannot turn vims on: {which} does not exist on Vims"
+            ));
+        }
+        Err(error) => return Err(unasked(&error)),
+    };
+    if template.retired {
+        return Err(format!("cannot turn vims on: {which} is retired"));
+    }
+    let sourced = template.sources.iter().any(|source| {
+        source
+            .repo
+            .as_deref()
+            .and_then(source_repo)
+            .is_some_and(|source| source.eq_ignore_ascii_case(repo))
+    });
+    if !sourced {
+        return Err(format!(
+            "cannot turn vims on: {which} does not have the project's repo as its source"
+        ));
+    }
+    Ok(())
+}
+
+/// The `owner/name` a template source names: a GitHub URL, or `owner/name` with or without a
+/// `.git` suffix.
+fn source_repo(source: &str) -> Option<String> {
+    if let Some(repo) = github_repo(source) {
+        return Some(repo);
+    }
+    let plain = source.trim().strip_suffix(".git").unwrap_or(source.trim());
+    let (owner, name) = plain.split_once('/')?;
+    (!owner.is_empty() && !name.is_empty() && !name.contains('/'))
+        .then(|| format!("{owner}/{name}"))
+}
+
+/// The reason for a call that gave no answer to decide on. It leaves out the error's text.
+fn unasked(_error: &VimsError) -> String {
+    "cannot turn vims on: Vims could not be asked, so its login and templates are not known; \
+     try again"
+        .into()
+}
+
 #[cfg(test)]
 mod tests {
     use foundry_proto::factory::{HostKind, HostSettings, VimsSettings};
@@ -61,7 +226,9 @@ mod tests {
         let fake = FakeVims::new();
         fake.on(
             "github",
-            Reply::ok(r#"{"installations":[{"account":{"login":"Trilogy-Care"},"login":"someone"}]}"#),
+            Reply::ok(
+                r#"{"installations":[{"account":{"login":"Trilogy-Care"},"login":"someone"}]}"#,
+            ),
         );
         let why = check_turn_on(&fake, &ask()).expect_err("refused");
         assert!(why.contains("host:vims.login"), "{why}");
@@ -75,7 +242,9 @@ mod tests {
         let fake = FakeVims::new();
         fake.on(
             "github",
-            Reply::ok(r#"{"installations":[{"account":{"login":"Other-Org"},"login":"tomkaczocha"}]}"#),
+            Reply::ok(
+                r#"{"installations":[{"account":{"login":"Other-Org"},"login":"tomkaczocha"}]}"#,
+            ),
         );
         let why = check_turn_on(&fake, &ask()).expect_err("refused");
         assert!(why.contains("host:vims.login"), "{why}");
@@ -135,7 +304,10 @@ mod tests {
 
     #[test]
     fn a_vims_that_cannot_be_asked_is_refused_without_its_error_text() {
-        let fake = fake(&[Reply::refused("PRECONDITION_FAILED", "token tok_secret rejected")]);
+        let fake = fake(&[Reply::refused(
+            "PRECONDITION_FAILED",
+            "token tok_secret rejected",
+        )]);
         let why = refusal(&fake, &ask());
         assert!(why.contains("Vims could not be asked"), "{why}");
         assert!(!why.contains("tok_secret"), "{why}");
