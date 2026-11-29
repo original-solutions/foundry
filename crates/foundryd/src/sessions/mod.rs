@@ -798,7 +798,8 @@ impl Inner {
         .ok()
         .flatten();
         // What the session was given, so it stays hidden though the store has since changed.
-        let given = blocking(move || claude::read_given(&given))
+        let secrets = self.secrets.get().cloned();
+        let given = blocking(move || given_or_write(&id, &given, secrets.as_deref()))
             .await
             .unwrap_or_default();
         if let Some(secrets) = self.secrets.get() {
@@ -1379,6 +1380,32 @@ fn files(dir: &Path, id: SessionId) -> (PathBuf, PathBuf, PathBuf) {
         dir.join(format!("{id}.curl")),
         dir.join(format!("{id}.given")),
     )
+}
+
+/// The values a taken-up session `id` was given, from its given file at `path`. A session that
+/// a release before the given file started has none: one is written from the key the store
+/// holds now, which is the key the session started with unless it was replaced since, and the
+/// session's `GH_TOKEN` is left out, since a session's record does not say which login it
+/// acts as. A file that cannot be read is warned of, naming the session and never a value.
+fn given_or_write(id: &SessionId, path: &Path, secrets: Option<&dyn Secrets>) -> Vec<String> {
+    match claude::read_given(path) {
+        Ok(values) => values,
+        Err(claude::GivenError::Unreadable(why)) => {
+            tracing::warn!(session = %id, "the session's given file {why}, so what it was given is not held");
+            Vec::new()
+        }
+        Err(claude::GivenError::Missing) => {
+            let key = match secrets.map(|secrets| secrets.get(GATEWAY)) {
+                Some(Ok(Some(key))) if !key.is_empty() => key,
+                _ => return Vec::new(),
+            };
+            let json = claude::given_json(&key, None);
+            if let Err(error) = claude::write_new_private(path, json.to_string().as_bytes()) {
+                tracing::warn!(session = %id, %error, "the session's given file was not written, so the key it started with may show once replaced");
+            }
+            vec![key]
+        }
+    }
 }
 
 /// Removes each `*.given` file in `dir` whose session id is not one of `known`. A start writes

@@ -154,21 +154,30 @@ pub(super) fn given_json(gateway_key: &str, gh_token: Option<&str>) -> Value {
     given
 }
 
-/// The values in the given file at `path`, empty when it cannot be read or is not what
-/// [`given_json`] writes.
-pub(super) fn read_given(path: &Path) -> Vec<String> {
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return Vec::new();
-    };
+/// Why [`read_given`] gave no values.
+#[derive(Debug)]
+pub(super) enum GivenError {
+    /// There is no file: a session that a release before this one started.
+    Missing,
+    /// The file cannot be read or is not what [`given_json`] writes. Never holds its text.
+    Unreadable(String),
+}
+
+/// The values in the given file at `path`.
+pub(super) fn read_given(path: &Path) -> Result<Vec<String>, GivenError> {
+    let text = std::fs::read_to_string(path).map_err(|error| match error.kind() {
+        std::io::ErrorKind::NotFound => GivenError::Missing,
+        kind => GivenError::Unreadable(format!("cannot be read: {kind}")),
+    })?;
     let Ok(Value::Object(given)) = serde_json::from_str(&text) else {
-        return Vec::new();
+        return Err(GivenError::Unreadable("is not the JSON written".to_owned()));
     };
-    given
+    Ok(given
         .values()
         .filter_map(|value| value.as_str())
         .filter(|value| !value.is_empty())
         .map(str::to_owned)
-        .collect()
+        .collect())
 }
 
 /// Writes `value` to a new file at `path`, readable by this user only, in a folder made
