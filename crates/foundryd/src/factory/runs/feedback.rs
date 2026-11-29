@@ -5601,6 +5601,23 @@ mod tests {
             assert_eq!(activity_reads(&world).len(), 3);
         }
 
+        /// A change of the instructors, as a config push makes, has both reads made again at
+        /// the same `updatedAt`: each judges by who the instructors are.
+        #[test]
+        fn a_change_of_instructors_has_the_text_and_activity_read_again() {
+            let mut world = building_in_the_snapshot(UPDATED);
+            building_pass(&world);
+            world.rig.config.instructors = vec!["tom".into(), "rawphp".into()];
+            world.rig.clock.advance(PASS);
+            building_pass(&world);
+            assert_eq!(graphql_reads(&world.rig.sim.calls()), 2);
+            assert_eq!(activity_reads(&world).len(), 2);
+            world.rig.clock.advance(PASS);
+            building_pass(&world);
+            assert_eq!(graphql_reads(&world.rig.sim.calls()), 2);
+            assert_eq!(activity_reads(&world).len(), 2);
+        }
+
         /// A read that found something to send is not kept: the next pass reads again, so a
         /// second comment is not left waiting for the issue to change.
         #[test]

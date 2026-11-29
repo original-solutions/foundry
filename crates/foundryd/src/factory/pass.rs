@@ -7894,6 +7894,33 @@ mod tests {
             assert_eq!(comment_reads(&rig, 4), 2);
         }
 
+        /// An issue that leaves the listings loses its kept claim: back in them at the same
+        /// `updatedAt`, its comments are read again.
+        #[test]
+        fn an_issue_that_leaves_the_listings_has_its_comments_read_again_when_it_is_back() {
+            let mut rig = Rig::new();
+            rig.hub.issue(4, &["factory:building"]);
+            rig.hub
+                .edit(4, |issue| issue.assignees = vec![LOGIN.into()]);
+            rig.hub.comment_as(
+                4,
+                LOGIN,
+                "Claimed by machine vps.\n\n<!-- softfac:claim vps -->",
+            );
+            rig.pass();
+            assert_eq!(comment_reads(&rig, 4), 1);
+            rig.hub
+                .edit(4, |issue| issue.labels = vec!["factory:pr-open".into()]);
+            rig.clock.advance(SNAPSHOT_EVERY);
+            rig.pass();
+            assert_eq!(comment_reads(&rig, 4), 1);
+            rig.hub
+                .edit(4, |issue| issue.labels = vec!["factory:building".into()]);
+            rig.clock.advance(SNAPSHOT_EVERY);
+            rig.pass();
+            assert_eq!(comment_reads(&rig, 4), 2);
+        }
+
         #[test]
         fn a_building_run_whose_issue_is_in_the_snapshot_reads_no_issue_across_ten_passes() {
             let mut rig = Rig::new();

@@ -2841,6 +2841,8 @@ mod tests {
                 let (rig, run) = building_run();
                 rig.sim.set_labels(&[]);
                 stopped(&rig, &run, LABEL_REMOVED);
+                // The watch's read and the stuck path's own: no read more with no snapshot.
+                assert_eq!(issue_views(&rig.sim.calls()), 2);
             }
 
             #[test]
@@ -2849,6 +2851,7 @@ mod tests {
                 rig.sim.set_assignees(&[LOGIN, "mallory"]);
                 stopped(&rig, &run, ASSIGNEE_CHANGED);
                 assert!(!rig.sim.comments().iter().any(|c| c.contains("mallory")));
+                assert_eq!(issue_views(&rig.sim.calls()), 2);
             }
 
             /// The snapshot still shows the label the factory moved the issue from (its search can
@@ -2911,11 +2914,23 @@ mod tests {
                 rig.sim.set_labels(&[]);
                 rig.sim.set_closed(true);
                 rig.snapshot = Some(snapshot_holding(&["factory:triage"], &[LOGIN], UPDATED));
-                let step = pass(&rig, &run);
-                assert!(
-                    matches!(step, ReconcileStep::Abandoned | ReconcileStep::Ended),
-                    "{step:?}"
-                );
+                assert_eq!(pass(&rig, &run), ReconcileStep::Abandoned);
+                assert!(rig.finished(&run));
+                assert_eq!(stuck_comments(&rig), 0);
+                assert_eq!(issue_views(&rig.sim.calls()), 1);
+            }
+
+            /// The same live read finds the issue closed by the run's own merged pull request:
+            /// the run ends as its own merge, not as a person's close.
+            #[test]
+            fn a_live_read_made_to_judge_a_stop_that_finds_the_runs_own_merge_ends_the_run() {
+                let (mut rig, run) = building_run();
+                rig.write(&run, pr_opened());
+                rig.sim.set_pull(12, pull("MERGED"));
+                rig.sim.set_labels(&[]);
+                rig.sim.set_closed(true);
+                rig.snapshot = Some(snapshot_holding(&["factory:triage"], &[LOGIN], UPDATED));
+                assert_eq!(pass(&rig, &run), ReconcileStep::Ended);
                 assert!(rig.finished(&run));
                 assert_eq!(stuck_comments(&rig), 0);
                 assert_eq!(issue_views(&rig.sim.calls()), 1);

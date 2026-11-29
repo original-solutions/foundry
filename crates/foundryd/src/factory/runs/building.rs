@@ -2806,6 +2806,20 @@ mod tests {
             assert_eq!(last_event(&rig, &run).data["outcome"], "needs-info");
         }
 
+        /// The release's live read finds the issue closed, which the snapshot does not show
+        /// yet: nothing is written on a closed issue.
+        #[test]
+        fn whose_issue_the_release_reads_closed_has_nothing_written() {
+            let (mut rig, run) = waiting_in_needs_info();
+            rig.sim.set_labels(&["factory:building"]);
+            rig.sim.set_assignees(&[LOGIN]);
+            rig.sim.set_closed(true);
+            rig.snapshot = Some(snapshot_holding(&["factory:building"], &[LOGIN], UPDATED));
+            assert_eq!(pass(&rig, &run), BuildStep::NeedsInfo);
+            no_writes(&rig);
+            assert_eq!(issue_reads(&rig), 1);
+        }
+
         #[test]
         fn that_is_ended_is_not_ended_again() {
             let (rig, run) = waiting_in_needs_info();
