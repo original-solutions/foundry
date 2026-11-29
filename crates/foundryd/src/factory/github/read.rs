@@ -4603,46 +4603,42 @@ mod tests {
         }
     }
 
-    fn body_call(issue: &str) -> Vec<String> {
-        args(&["issue", "view", issue, "--repo", REPO, "--json", "body"])
-    }
-
     fn rest_call(repo: &str, issue: &str) -> Vec<String> {
         args(&["api", &format!("repos/{repo}/issues/{issue}")])
     }
 
-    fn body_reply(body: &str) -> String {
-        serde_json::json!({ "body": body }).to_string()
-    }
-
     #[test]
-    fn text_blockers_of_a_body_without_the_section_read_nothing_more() {
-        let fake = FakeTracker::answering([Answer::ok(body_reply("## Cause\nSee #5\n"))]);
-        assert_eq!(text_blockers(&fake, REPO, 14).unwrap(), vec![]);
-        assert_eq!(fake.calls(), vec![body_call("14")]);
-
-        let empty = FakeTracker::answering([Answer::ok("{\"body\":null}")]);
-        assert_eq!(text_blockers(&empty, REPO, 14).unwrap(), vec![]);
+    fn text_blockers_of_a_body_without_the_section_read_nothing() {
+        let fake = FakeTracker::answering([]);
+        assert_eq!(
+            text_blockers(&fake, REPO, 14, "## Cause\nSee #5\n").unwrap(),
+            vec![]
+        );
+        assert_eq!(text_blockers(&fake, REPO, 14, "").unwrap(), vec![]);
+        assert!(fake.calls().is_empty());
     }
 
     #[test]
     fn text_blockers_are_the_named_issues_that_are_not_closed() {
         let fake = FakeTracker::answering([
-            Answer::ok(body_reply(
-                "## Depends on\n#13, acme/widgets#7 and #5\n\n## Fix\n#99\n",
-            )),
             Answer::ok("{\"number\":13,\"state\":\"open\",\"title\":\"t\"}"),
             Answer::ok("{\"number\":7,\"state\":\"closed\"}"),
             Answer::ok("{\"number\":5,\"state\":\"open\"}"),
         ]);
         assert_eq!(
-            text_blockers(&fake, REPO, 14).unwrap(),
+            text_blockers(
+                &fake,
+                REPO,
+                14,
+                "## Depends on\n#13, acme/widgets#7 and #5\n\n## Fix\n#99\n"
+            )
+            .unwrap(),
             vec![open_blocker(13, REPO), open_blocker(5, REPO)]
         );
+        // The body is the caller's: no call reads it.
         assert_eq!(
             fake.calls(),
             vec![
-                body_call("14"),
                 rest_call(REPO, "13"),
                 rest_call("acme/widgets", "7"),
                 rest_call(REPO, "5"),
@@ -4652,23 +4648,22 @@ mod tests {
 
     #[test]
     fn text_blockers_resolved_once_every_named_issue_is_closed() {
-        let fake = FakeTracker::answering([
-            Answer::ok(body_reply("## Depends on\n#13\n")),
-            Answer::ok("{\"state\":\"closed\"}"),
-        ]);
-        assert_eq!(text_blockers(&fake, REPO, 14).unwrap(), vec![]);
+        let fake = FakeTracker::answering([Answer::ok("{\"state\":\"closed\"}")]);
+        assert_eq!(
+            text_blockers(&fake, REPO, 14, "## Depends on\n#13\n").unwrap(),
+            vec![]
+        );
     }
 
     #[test]
     fn only_the_exact_rest_state_closed_resolves_a_named_issue_any_other_still_blocks() {
         let fake = FakeTracker::answering([
-            Answer::ok(body_reply("## Depends on\n#13, #12, #11\n")),
             Answer::ok("{\"state\":\"CLOSED\"}"),
             Answer::ok("{\"state\":\"unknown\"}"),
             Answer::ok("{\"state\":\"closed\"}"),
         ]);
         assert_eq!(
-            text_blockers(&fake, REPO, 14).unwrap(),
+            text_blockers(&fake, REPO, 14, "## Depends on\n#13, #12, #11\n").unwrap(),
             vec![open_blocker(13, REPO), open_blocker(12, REPO)]
         );
     }
@@ -4676,54 +4671,46 @@ mod tests {
     #[test]
     fn a_depends_on_section_naming_more_than_the_cap_is_an_error_before_any_is_read() {
         let refs = |count: usize| {
-            (1..=count)
+            let named = (1..=count)
                 .map(|at| format!("#{at}"))
                 .collect::<Vec<_>>()
-                .join(" ")
+                .join(" ");
+            format!("## Depends on\n{named}\n")
         };
 
-        let over = FakeTracker::answering([Answer::ok(body_reply(&format!(
-            "## Depends on\n{}\n",
-            refs(MAX_DEPENDS_ON + 1)
-        )))]);
-        assert!(is_parse(&text_blockers(&over, REPO, 14).unwrap_err()));
-        assert_eq!(over.calls(), vec![body_call("14")]);
+        let over = FakeTracker::answering([]);
+        let error = text_blockers(&over, REPO, 14, &refs(MAX_DEPENDS_ON + 1)).unwrap_err();
+        assert!(is_parse(&error), "{error}");
+        assert!(error.to_string().contains(&format!("{REPO}#14")), "{error}");
+        assert!(over.calls().is_empty());
 
         let at_cap = FakeTracker::answering(
-            std::iter::once(Answer::ok(body_reply(&format!(
-                "## Depends on\n{}\n",
-                refs(MAX_DEPENDS_ON)
-            ))))
-            .chain((0..MAX_DEPENDS_ON).map(|_| Answer::ok("{\"state\":\"closed\"}"))),
+            (0..MAX_DEPENDS_ON).map(|_| Answer::ok("{\"state\":\"closed\"}")),
         );
-        assert_eq!(text_blockers(&at_cap, REPO, 14).unwrap(), vec![]);
-        assert_eq!(at_cap.calls().len(), MAX_DEPENDS_ON + 1);
+        assert_eq!(
+            text_blockers(&at_cap, REPO, 14, &refs(MAX_DEPENDS_ON)).unwrap(),
+            vec![]
+        );
+        assert_eq!(at_cap.calls().len(), MAX_DEPENDS_ON);
     }
 
     #[test]
     fn a_named_issue_that_cannot_be_read_is_an_error_not_a_resolved_blocker() {
-        let body = body_reply("## Depends on\n#13, #5\n");
+        let body = "## Depends on\n#13, #5\n";
         let missing = FakeTracker::answering([
-            Answer::ok(body.clone()),
             Answer::ok("{\"state\":\"closed\"}"),
             Answer::fail(1, "gh: Not Found (HTTP 404)"),
         ]);
-        let error = text_blockers(&missing, REPO, 14).unwrap_err();
+        let error = text_blockers(&missing, REPO, 14, body).unwrap_err();
         assert!(matches!(error, TrackerError::NotFound { .. }), "{error}");
 
-        let oops = FakeTracker::answering([Answer::ok(body.clone()), Answer::ok("oops")]);
-        assert!(is_parse(&text_blockers(&oops, REPO, 14).unwrap_err()));
-
-        let empty = FakeTracker::answering([Answer::ok(body), Answer::ok("{}")]);
-        assert!(is_parse(&text_blockers(&empty, REPO, 14).unwrap_err()));
-    }
-
-    #[test]
-    fn a_body_that_cannot_be_read_is_an_error() {
-        let failed = FakeTracker::answering([Answer::fail(1, "boom")]);
-        assert!(is_failed(&text_blockers(&failed, REPO, 14).unwrap_err()));
         let oops = FakeTracker::answering([Answer::ok("oops")]);
-        assert!(is_parse(&text_blockers(&oops, REPO, 14).unwrap_err()));
+        assert!(is_parse(&text_blockers(&oops, REPO, 14, body).unwrap_err()));
+
+        let empty = FakeTracker::answering([Answer::ok("{}")]);
+        assert!(is_parse(
+            &text_blockers(&empty, REPO, 14, body).unwrap_err()
+        ));
     }
 
     // Pull requests on a head.

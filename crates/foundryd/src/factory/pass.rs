@@ -1989,6 +1989,8 @@ pub(crate) mod testing {
         pub(crate) linked: Vec<u64>,
         /// Open issues of other repos a dependency link says block it.
         pub(crate) linked_in: Vec<(String, u64)>,
+        /// When GitHub last changed the issue, as the search answers it.
+        pub(crate) updated_at: String,
     }
 
     #[derive(Default)]
@@ -2066,6 +2068,7 @@ pub(crate) mod testing {
                     closed: false,
                     linked: vec![],
                     linked_in: vec![],
+                    updated_at: LABELED_AT.into(),
                 },
             );
             self
@@ -2237,7 +2240,7 @@ pub(crate) mod testing {
                                 "number": n,
                                 "title": issue.title,
                                 "body": issue.body,
-                                "updatedAt": LABELED_AT,
+                                "updatedAt": issue.updated_at,
                                 "author": {"login": "tom"},
                                 "assignees": {"nodes": issue.assignees.iter().map(|l| json!({"login": l})).collect::<Vec<_>>()},
                                 "labels": {"nodes": issue.labels.iter().map(|l| json!({"name": l})).collect::<Vec<_>>()},
@@ -3425,6 +3428,142 @@ mod tests {
         }
     }
 
+    mod blockers_kept_between_passes {
+        use super::*;
+
+        const DEPENDS_ON_2: &str = "Do it.\n\n## Depends on\n\n#2\n";
+
+        /// The calls that read issue 5's blockers: its dependency links, and the state of the
+        /// issue its Depends on names.
+        fn blocker_reads(rig: &Rig) -> usize {
+            rig.hub
+                .calls()
+                .iter()
+                .filter(|args| {
+                    args.iter().any(|a| {
+                        a.contains("issues/5/dependencies")
+                            || *a == format!("repos/{REPO}/issues/2")
+                    })
+                })
+                .count()
+        }
+
+        fn issue_views(rig: &Rig) -> usize {
+            rig.hub
+                .calls()
+                .iter()
+                .filter(|args| args.len() > 1 && args[0] == "issue" && args[1] == "view")
+                .count()
+        }
+
+        /// Issue 5 ready, its Depends on naming the open issue 2.
+        fn rig_waiting_on_its_text() -> Rig {
+            let rig = Rig::new();
+            rig.hub.ready(5);
+            rig.hub.issue(2, &[]);
+            rig.hub.edit(5, |i| i.body = DEPENDS_ON_2.into());
+            rig
+        }
+
+        #[test]
+        fn an_issue_whose_depends_on_names_an_open_issue_waits_with_its_body_from_the_snapshot() {
+            let mut rig = rig_waiting_on_its_text();
+            let report = rig.pass();
+            assert!(
+                waiting_reason(&report, 5).is_some_and(|r| r.contains("Depends on")),
+                "{report:?}"
+            );
+            assert_eq!(issue_views(&rig), 0, "{:?}", rig.hub.calls());
+            assert!(rig.claimed_issues().is_empty());
+        }
+
+        #[test]
+        fn its_blockers_are_read_again_only_after_five_minutes_or_when_it_changes() {
+            let mut rig = rig_waiting_on_its_text();
+            rig.pass();
+            let first = blocker_reads(&rig);
+            assert_eq!(first, 2, "{:?}", rig.hub.calls());
+
+            // Ten passes inside five minutes of the read, the issue unchanged.
+            for _ in 0..10 {
+                rig.clock.advance(Duration::from_secs(29));
+                let report = rig.pass();
+                assert!(
+                    waiting_reason(&report, 5).is_some_and(|r| r.contains("Depends on")),
+                    "{report:?}"
+                );
+            }
+            assert_eq!(blocker_reads(&rig), first);
+
+            // 301 seconds after the read.
+            rig.clock.advance(Duration::from_secs(301 - 290));
+            rig.pass();
+            assert_eq!(blocker_reads(&rig), 2 * first);
+
+            // The issue changed: the next snapshot shows it, and the blockers are read again.
+            rig.hub
+                .edit(5, |i| i.updated_at = "2026-10-04T10:30:00Z".into());
+            rig.clock.advance(SNAPSHOT_EVERY);
+            let report = rig.pass();
+            assert_eq!(blocker_reads(&rig), 3 * first);
+            assert!(waiting_reason(&report, 5).is_some_and(|r| r.contains("Depends on")));
+            assert_eq!(issue_views(&rig), 0);
+        }
+
+        #[test]
+        fn a_kept_clear_verdict_is_read_again_live_before_the_claim() {
+            let mut rig = Rig::new();
+            rig.hub.ready(5);
+            rig.hub.issue(2, &[]);
+            // Nothing blocks it, but no machine can take it: it is read clear and not claimed.
+            rig.view = StoreView::builder().online(me()).build();
+            let report = rig.pass();
+            assert!(
+                waiting_reason(&report, 5).is_some_and(|r| r.contains("no machine")),
+                "{report:?}"
+            );
+
+            // A link blocks it now, and its `updatedAt` has not moved.
+            rig.hub.edit(5, |i| i.linked = vec![2]);
+            rig.view = fleet();
+            rig.clock.advance(Duration::from_secs(30));
+            let report = rig.pass();
+            assert!(rig.claimed_issues().is_empty());
+            assert_eq!(waiting_reason(&report, 5).as_deref(), Some("blocked by #2"));
+
+            // The live read kept what it found: the next pass shows it without a read.
+            let reads = blocker_reads(&rig);
+            rig.clock.advance(Duration::from_secs(30));
+            let report = rig.pass();
+            assert_eq!(blocker_reads(&rig), reads);
+            assert_eq!(waiting_reason(&report, 5).as_deref(), Some("blocked by #2"));
+        }
+
+        #[test]
+        fn with_no_slot_free_no_blocker_is_read() {
+            let mut rig = rig_waiting_on_its_text();
+            rig.fleet_settings(|f| f.max_runs = 0);
+            for _ in 0..3 {
+                let report = rig.pass();
+                assert_eq!(waiting_reason(&report, 5).as_deref(), Some(NO_SLOT));
+                rig.clock.advance(Duration::from_secs(301));
+            }
+            assert_eq!(blocker_reads(&rig), 0);
+        }
+
+        #[test]
+        fn an_issue_that_leaves_the_ready_list_loses_its_kept_verdict() {
+            let mut rig = rig_waiting_on_its_text();
+            rig.pass();
+            assert!(rig.memo.blockers.contains_key(&5));
+            rig.hub
+                .edit(5, |i| i.labels = vec!["factory:needs-info".into()]);
+            rig.clock.advance(SNAPSHOT_EVERY);
+            rig.pass();
+            assert!(!rig.memo.blockers.contains_key(&5));
+        }
+    }
+
     mod issues_labelled_postponed {
         use super::*;
 
@@ -4469,7 +4608,11 @@ mod tests {
             // The plan's rule: a tracker error ends the project's pass, which goes on next pass.
             let mut rig = Rig::new();
             rig.hub.ready(5);
-            rig.hub.fail("--json body", 1);
+            rig.hub.issue(2, &[]);
+            rig.hub.edit(2, |i| i.closed = true);
+            rig.hub
+                .edit(5, |i| i.body = "Do it.\n\n## Depends on\n\n#2\n".into());
+            rig.hub.fail(&format!("api repos/{REPO}/issues/2"), 1);
             let report = rig.pass();
             assert!(report.failed.is_some());
             assert!(rig.claimed_issues().is_empty());
