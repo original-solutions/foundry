@@ -253,7 +253,7 @@ async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
     workspaces.sweep().await?;
 
     // Whether the key is stored is read again at each start: a key stored later, from the
-    // Settings page or `foundryd secret set`, works with no restart.
+    // API or `foundryd secret set`, works with no restart.
     let gateway_url = std::env::var("FOUNDRY_GATEWAY_URL").ok();
     if let Err(missing) = sessions::gateway(gateway_url.clone(), key) {
         tracing::warn!("{}", missing.log);

@@ -540,6 +540,8 @@ impl Inner {
                     claude::settings_json(&curl)
                 };
                 claude::write_settings(&settings, &json)?;
+                // The one file that holds the key, 0600, as #376 and spec S8 ask: an adopting
+                // daemon reads it back to go on hiding what the session was given.
                 claude::write_new_private(&given, given_json.to_string().as_bytes())?;
                 match marked {
                     Some((folder, project, body, hider)) => {

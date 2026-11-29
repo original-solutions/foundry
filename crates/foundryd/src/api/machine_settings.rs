@@ -1,4 +1,4 @@
-//! A machine's secrets and default GitHub login, stored from the UI of any machine. Write-only:
+//! A machine's secrets and default GitHub login, stored through any machine's API. Write-only:
 //! no route reads a value back.
 //!
 //! - `POST /api/machines/{id}/secrets` `{"name": "...", "value": "..."}`: stores a secret in
@@ -137,6 +137,7 @@ async fn store(State(held): State<Arc<Held>>, Path(id): Path<String>, body: Byte
     // secret store and the gateway.
     let reader = held.reader.clone();
     let stored = tokio::task::spawn_blocking(move || {
+        // Any machine's UI may replace a value, as spec P3-settings S7 (Access) allows.
         store_value(&*secrets, &name, &value)?;
         Ok::<_, StoreError>(name == GATEWAY_MANAGEMENT && reader.stored(&value))
     })

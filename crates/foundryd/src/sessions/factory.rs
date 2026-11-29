@@ -1834,8 +1834,15 @@ exec "$agent" "$@""#;
         let typed: String = serde_json::from_str(&value(&seen, "PROMPT=").unwrap()).unwrap();
         assert_eq!(typed, FIRST_LINE);
 
-        // The token is in no file but the session's given file: not under the data dir, not in
-        // Claude Code's state file.
+        // The token is in one file only, this session's given file, which is `0600` and lives
+        // as long as the session: in no other file under the data dir, nor in Claude Code's
+        // state file.
+        let given = f.sessions_dir().join(format!("{id}.given"));
+        assert_eq!(
+            std::fs::metadata(&given).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert!(std::fs::read_to_string(&given).unwrap().contains(TOKEN));
         let mut files = vec![f.config.claude_json.clone()];
         let mut dirs = vec![f.data.path().to_path_buf()];
         while let Some(dir) = dirs.pop() {
@@ -1843,9 +1850,7 @@ exec "$agent" "$@""#;
                 let kind = entry.file_type().unwrap();
                 if kind.is_dir() {
                     dirs.push(entry.path());
-                } else if kind.is_file()
-                    && entry.path().extension().is_none_or(|ext| ext != "given")
-                {
+                } else if kind.is_file() && entry.path() != given {
                     files.push(entry.path());
                 }
             }

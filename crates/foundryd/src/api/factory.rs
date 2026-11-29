@@ -1144,6 +1144,7 @@ async fn project_factory(
             match blocking(move || secrets.get(secrets::GITHUB_DEFAULT)).await? {
                 Ok(Some(login)) if secrets::is_login(&login) => login,
                 Ok(_) => {
+                    // #376 names the settings page here; its control to store a token is #377.
                     return Err(unprocessable(
                         "no login was named and the coordinator names no default login: name \
                          the project's login, or set the coordinator's default with `foundryd \

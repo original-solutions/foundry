@@ -240,7 +240,7 @@ impl Sessions {
 impl Inner {
     /// Every live session's hook token and what it was given: its gateway key and, on a
     /// factory session, `GH_TOKEN`.
-    fn live_secrets(&self) -> Vec<String> {
+    pub(super) fn live_secrets(&self) -> Vec<String> {
         lock(&self.live)
             .values()
             .flat_map(|live| std::iter::once(live.token.clone()).chain(live.given.clone()))

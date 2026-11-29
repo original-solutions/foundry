@@ -11,7 +11,7 @@
 //! set, so a key set with `foundryd secret set` counts from the next read, and after the
 //! gateway refuses it, when it is sent again once it has changed or after [`RETRY_REFUSED`]. A
 //! store that cannot read it (a secrets file others can read, say) is not asked again, so it
-//! never prompts every few seconds, until a key is stored from this machine's page
+//! never prompts every few seconds, until a key is stored through this machine's API
 //! ([`Reader::stored`]) or [`RETRY_UNREADABLE`] has passed, so a key stored with the command line
 //! is read again without a restart. A read of the key
 //! that has not ended within [`READ_EVERY`] (on a disk that does not answer, say) raises the
@@ -380,9 +380,11 @@ impl Source for Reader {
                     "The gateway cannot be checked: the secret {GATEWAY_MANAGEMENT} could not be \
                      read"
                 ),
-                "See the daemon log for why and fix it. The key is read again within 5 minutes, or at \
-                     once when it is stored from this machine's page in Settings \u{2192} Machines"
-                    .to_owned(),
+                format!(
+                    "See the daemon log for why and fix it. The key is read again within 5 \
+                     minutes, or at once when one is stored with `POST /api/machines/{}/secrets`",
+                    fleet.me
+                ),
             ),
             Some(Health::KeyRefused) => (
                 format!(
@@ -933,10 +935,10 @@ mod tests {
         let items = reader.items(&machine.fleet());
         assert!(!one(&items).todo.contains("restart"), "{}", items[0].todo);
         let todo = &items[0].todo;
-        assert!(
-            todo.contains("Settings") && todo.contains("Machines"),
-            "{todo}"
-        );
+        // It names the route that stores a key now, not a page that cannot store one yet.
+        let route = format!("`POST /api/machines/{}/secrets`", machine.fleet().me);
+        assert!(todo.contains(&route), "{todo}");
+        assert!(!todo.contains("Settings"), "{todo}");
         assert!(!todo.contains("again from the command line"), "{todo}");
     }
 

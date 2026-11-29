@@ -1968,8 +1968,11 @@ impl Secrets for GatedStore {
     }
 }
 
+/// A hook is noted from what the daemon holds in memory: every live session's token and what it
+/// was given. It never waits on the secret store, which a hook would otherwise read on every
+/// call.
 #[tokio::test]
-async fn a_hook_whose_caller_stops_waiting_during_a_slow_store_read_is_still_noted_and_applied() {
+async fn a_hook_is_noted_and_applied_while_the_secret_store_is_stalled() {
     let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
     let gate = Arc::new(GatedStore {
         inner: Mutex::new(None),
@@ -1988,14 +1991,16 @@ async fn a_hook_whose_caller_stops_waiting_during_a_slow_store_read_is_still_not
 
     gate.closed.store(true, std::sync::atomic::Ordering::SeqCst);
     let body = r#"{"hook_event_name":"UserPromptSubmit","prompt":"keep me"}"#;
-    let gave_up =
-        tokio::time::timeout(Duration::from_millis(300), loopback_hook(&f, id, body)).await;
-    assert!(gave_up.is_err(), "the hook was answered during the read");
-    release_tx.send(()).unwrap();
-
+    let answered = tokio::time::timeout(Duration::from_secs(10), loopback_hook(&f, id, body)).await;
+    let noted = f.sessions.briefs()[&id].title.clone();
+    // Let any read that did wait go, so nothing is left blocked.
+    gate.closed
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    let _ = release_tx.send(());
+    assert_eq!(
+        answered.expect("the hook waited on the secret store"),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(noted.as_deref(), Some("keep me"));
     f.until_state(id, SessionState::Working).await;
-    until("the brief to name the prompt", || {
-        f.sessions.briefs()[&id].title.as_deref() == Some("keep me")
-    })
-    .await;
 }
