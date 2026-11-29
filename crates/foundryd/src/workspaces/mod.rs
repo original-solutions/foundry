@@ -115,11 +115,11 @@ use std::time::Duration;
 
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::record::{AnyRecord, Record, Workspace};
-use foundry_proto::state::SessionState;
 use serde::{Deserialize, Serialize};
 
 use crate::git_auth::{GitAuth, NoToken};
 use crate::secrets::Secrets;
+use crate::sessions::factory::runs_in;
 use crate::store::{Store, StoreError};
 use crate::terminals::{TerminalError, Terminals};
 
@@ -729,8 +729,8 @@ impl Workspaces {
     /// sessions run in the workspace, and closes and removes nothing. `running` gives the
     /// factory sessions of the workspace's project that run on this machine
     /// ([`Sessions::factory_sessions`](crate::sessions::Sessions::factory_sessions)); of
-    /// them, those whose record is this machine's, is in this workspace and has not finished or
-    /// failed hold it up. It is asked under the workspace's lifecycle lock, which a factory start
+    /// them, those that still run in this workspace ([`runs_in`], which the factory start route
+    /// reads too) hold it up. It is asked under the workspace's lifecycle lock, which a factory start
     /// holds too, so no start lands between the look and the close. A forced archive does not
     /// ask it.
     pub async fn archive_unless_running(
@@ -1559,8 +1559,8 @@ impl Inner {
         Ok(())
     }
 
-    /// Of the factory sessions `running`, those whose record is this machine's, not deleted, in
-    /// workspace `id`, and neither finished nor failed, sorted.
+    /// Of the factory sessions `running`, those that still run in workspace `id` on this machine
+    /// ([`runs_in`]), sorted.
     async fn factory_sessions_in(
         &self,
         id: WorkspaceId,
@@ -1574,16 +1574,8 @@ impl Inner {
             .with_store(move |store| {
                 let mut here = Vec::new();
                 for session in running {
-                    let Some(record) = store.session(session)? else {
-                        continue;
-                    };
-                    if record.owner == me
-                        && !record.deleted
-                        && record.body.workspace == id
-                        && !matches!(
-                            record.body.state,
-                            SessionState::Finished | SessionState::Failed
-                        )
+                    if let Some(record) = store.session(session)?
+                        && runs_in(&record, me, id)
                     {
                         here.push(session);
                     }
