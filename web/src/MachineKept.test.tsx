@@ -98,6 +98,15 @@ describe("MachineKept", () => {
     expect(screen.queryByRole("status")).toBeNull();
   });
 
+  it("takes the token and each key in a password field the browser does not fill", async () => {
+    await show();
+    for (const label of ["Token", "New gateway key", "New gateway management key"]) {
+      const input = screen.getByLabelText(label);
+      expect(input.getAttribute("type")).toBe("password");
+      expect(input.getAttribute("autocomplete")).toBe("new-password");
+    }
+  });
+
   it("sends one request for Add token and clears both fields on success", async () => {
     const calls = mockFetch(new Response(null, { status: 204 }));
     const { client } = await show();
