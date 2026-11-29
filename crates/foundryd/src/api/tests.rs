@@ -4498,16 +4498,34 @@ async fn the_default_login_is_204_when_its_token_is_held_409_when_not_and_400_fo
 async fn a_body_over_4_kib_is_413_with_a_fixed_text_through_the_carry_layer_and_stores_nothing() {
     let daemon = Daemon::new(TURN).await;
     let big = "x".repeat(5000);
+    let mut said = Vec::new();
     for path in [
         daemon.store_path("secrets"),
         daemon.store_path("github/default"),
     ] {
         let body = secret("github:octocat", &big);
         let reply = daemon.settings(&path, &body, false).await;
+        said.push(reply.json()["error"].as_str().unwrap().to_owned());
         assert_eq!(reply.status, 413, "{path}: {}", reply.body);
         assert!(reply.json()["error"].is_string(), "{}", reply.body);
         assert!(!reply.body.contains("xxxx"), "{}", reply.body);
     }
+    // A call carried here is held to the limit by the handler itself.
+    let mut texts = Vec::new();
+    for path in [
+        daemon.store_path("secrets"),
+        daemon.store_path("github/default"),
+    ] {
+        let reply = daemon
+            .settings(&path, &secret("github:octocat", &big), true)
+            .await;
+        assert_eq!(reply.status, 413, "{path}: {}", reply.body);
+        assert!(!reply.body.contains("xxxx"), "{}", reply.body);
+        texts.push(reply.json()["error"].as_str().unwrap().to_owned());
+    }
+    // One sentence, whoever answers it.
+    said.extend(texts);
+    assert!(said.iter().all(|text| text == &said[0]), "{said:?}");
     // Just under the limit is read: refused as a body of the wrong shape, not as too long.
     let reply = daemon
         .settings(&daemon.store_path("secrets"), &" ".repeat(4000), false)
@@ -4557,11 +4575,24 @@ async fn a_management_key_that_clears_the_reader_cache_answers_200_with_a_health
         Some("mgmt-new-0123456789")
     );
 
-    // Another secret never answers a health check.
-    let other = daemon
-        .settings(&path, &secret("gateway", "gw-other-0123456789"), false)
+    // The cache reads the new key and holds it again. Another secret never answers a health
+    // check, whatever it holds.
+    reader.read_once().await;
+    for body in [
+        secret("gateway", "gw-other-0123456789"),
+        secret("github:octocat", TOKEN),
+    ] {
+        let other = daemon.settings(&path, &body, false).await;
+        assert_eq!(other.status, 204, "{}", other.body);
+    }
+    let third = daemon
+        .settings(
+            &path,
+            &secret("gateway-management", "mgmt-third-0123456789"),
+            false,
+        )
         .await;
-    assert_eq!(other.status, 204, "{}", other.body);
+    assert_eq!(third.status, 200, "{}", third.body);
 }
 
 #[tokio::test]
