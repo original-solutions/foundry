@@ -125,7 +125,7 @@ async function show(machines: MachineView[], onChanges = vi.fn(), props: Partial
     // Served by a daemon, as in the app: the board knows its machine and can act on its terminals.
     const noop = () => {};
     return (
-      <TerminalActions machines={machines} onOpen={noop} onBeside={noop} onSteps={noop} onChanges={noop} onFind={noop} onNewSession={noop}>
+      <TerminalActions machines={machines} stale={false} onOpen={noop} onBeside={noop} onSteps={noop} onChanges={noop} onFind={noop} onNewSession={noop}>
         {board}
       </TerminalActions>
     );

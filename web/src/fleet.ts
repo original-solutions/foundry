@@ -351,8 +351,10 @@ export const tendedByFactory = (run: FactoryRun | undefined): boolean => run !==
  * Whether archiving `workspace` without asking first leaves the factory alone: no live run tends
  * it, and its project's factory status has arrived (no `statusUnknown`), so that is known. A live
  * run's workspace can be empty between its sessions while the factory still builds in it; a
- * held-up run's is kept only for a person to look at, and a resume starts a new workspace from the
- * branch. The machine's sweep and a single Archive's no-dialog path both ask here.
+ * held-up run's is kept only for a person to look at, and its next attempt starts a new workspace
+ * from what is on `origin` (factory/runs/start.rs, `resume_from`), never from the old worktree. The
+ * archive is unforced, so uncommitted or unpushed work is kept. The machine's sweep and a single
+ * Archive's no-dialog path (`archivesAtOnce`) both ask here.
  */
 export const factoryLetsGo = (workspace: WorkspaceView): boolean => !tendedByFactory(workspace.factory) && !workspace.statusUnknown;
 
