@@ -107,6 +107,15 @@
 //!   daemon restart keeps it and a takeover or a reset clock starts the count again. Any other
 //!   answer to the same probe, or the fleet showing the session unreachable, clears it
 //!   (`resume-turn-answered <session> <turn>`).
+//! - A session that finished or failed with no prompt and no turn shown (no turn record, or turn
+//!   0 with no prompt) never got going (#484). Its first turn is asked of the worker once: one
+//!   it answers was written and is waited for, as above. Any other answer, an error included,
+//!   sends the run stuck at once in that pass (`session-failed-at-launch`), with no resume
+//!   spent, so a probe that never decides cannot leave the run to `limits.minutes`. The public
+//!   reason names the session by the first block of its id, which a comment does not hide as
+//!   a token; the ledger's `stuck` line holds the whole id. A session's terminal output is not
+//!   kept, so there is none to quote. One that died within its first turn before its prompt's
+//!   record synced reads the same way.
 //! - Before a resumed session starts, the issue text is checked again against the approval the
 //!   ledger recorded, as the runner's `textStop` does: a text changed by someone who is not an
 //!   instructor, or whose edits cannot be judged, ends the run stuck and starts nothing. The
@@ -1225,14 +1234,20 @@ fn ended(
             } else {
                 "finished"
             };
-            // A session that took no prompt and ended no turn never got going: there is no turn
-            // to wait for, so the worker is not asked.
+            // A session shown with no prompt and no turn never got going, unless its first turn
+            // was written and the records have not synced: the worker is asked for it once. One
+            // it answers is waited for. Any other answer decides, an error included, so a call
+            // that never decides cannot hold the run until its time limit.
             if ctx
                 .view
                 .session_turn(session)
                 .is_none_or(|turn| turn.turn == 0 && turn.prompts == 0)
             {
-                return Ok(Some(Ended::AtLaunch { session, what }));
+                ctx.held()?;
+                return Ok(match ctx.worker.turn(session, 1) {
+                    Ok(_) => None,
+                    Err(_) => Some(Ended::AtLaunch { session, what }),
+                });
             }
             // The newest unread turn shown is read; with none shown, the turn after the newest
             // read is asked for, since a turn record syncs apart from its session's and can be
