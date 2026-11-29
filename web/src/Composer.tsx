@@ -261,13 +261,16 @@ export function Composer({
     },
     [id],
   );
-  // While the bar is in use, a press outside the box closes it, even with focus already gone from
-  // it (a tapped chip took it to nothing), and a press inside marks the blur it brings as its own.
+  // While the bar is in use, a press inside the box marks the blur it brings as its own, and a press
+  // outside closes it once focus is already gone from the box (a tapped chip took it to nothing).
+  // With focus still in the box, a press that moves it out blurs the box, and one that leaves it
+  // there (a scroll of the Board) keeps the bar open.
   useEffect(() => {
     if (!bar || !focused) return;
     const down = (event: PointerEvent) => {
-      pressing.current = event.target instanceof Node && Boolean(form.current?.contains(event.target));
-      if (!pressing.current) setFocused(false);
+      const inside = (node: EventTarget | null) => node instanceof Node && Boolean(form.current?.contains(node));
+      pressing.current = inside(event.target);
+      if (!pressing.current && !inside(document.activeElement)) setFocused(false);
     };
     const up = () => {
       pressing.current = false;
