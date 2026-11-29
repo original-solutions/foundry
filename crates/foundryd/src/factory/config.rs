@@ -4,6 +4,8 @@ use std::fmt;
 
 use serde_yaml_ng::{Mapping, Value};
 
+use super::github::{Tracker, TrackerError};
+
 /// Where the coordinator reads a project's config, on the default branch.
 pub const PATH: &str = ".dw/config.yml";
 
@@ -318,6 +320,34 @@ fn fail(errors: Vec<ConfigError>) -> ConfigErrors {
         file: PATH.to_string(),
         errors,
     }
+}
+
+/// The project's config at commit `head` of `branch`, read as the factory's pass reads it.
+/// `Ok(Err(why))` is a file that is missing or does not load; `Err` is a tracker error.
+pub fn read_at<G: Tracker + ?Sized>(
+    tracker: &G,
+    repo: &str,
+    branch: &str,
+    head: &str,
+) -> Result<Result<ProjectConfig, String>, TrackerError> {
+    match tracker.file_at(repo, PATH, head) {
+        Ok(text) => Ok(parse(&text)
+            .map_err(|errors| format!("the {PATH} on {branch} does not load: {errors}"))),
+        Err(TrackerError::NotFound { .. }) => Ok(Err(format!("the {PATH} on {branch} is missing"))),
+        Err(error) => Err(error),
+    }
+}
+
+/// The instructors in `repo`'s config at the tip of its default branch, the config the
+/// factory's pass reads ([`read_at`]). `Ok(Err(why))` is a file that is missing or does not
+/// load; `Err` is a tracker error.
+pub fn instructors<G: Tracker + ?Sized>(
+    tracker: &G,
+    repo: &str,
+) -> Result<Result<Vec<String>, String>, TrackerError> {
+    let branch = tracker.default_branch(repo)?;
+    let head = tracker.branch_tip(repo, &branch)?;
+    Ok(read_at(tracker, repo, &branch, &head)?.map(|config| config.instructors))
 }
 
 /// Parse the text of a project's `.dw/config.yml`, reporting every problem found in one pass.

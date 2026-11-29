@@ -10,7 +10,7 @@ use std::collections::VecDeque;
 use std::sync::{Mutex, PoisonError};
 
 use super::gh::{Answer, command_text, finish};
-use super::{Tracker, TrackerError};
+use super::{TextCheck, Tracker, TrackerError};
 
 /// A tracker that answers from a script and records every call.
 #[derive(Debug, Default)]
@@ -90,6 +90,78 @@ impl Tracker for FakeTracker {
             Answer::NotStarted(format!("no answer scripted for `{}`", command_text(args)))
         });
         finish(args, answer)
+    }
+}
+
+/// The tip [`TextChecked`] gives the default branch, `main`.
+pub const CONFIG_TIP: &str = "0123456789abcdef0123456789abcdef01234567";
+
+/// A [`FakeTracker`] for the reads a retry makes beside its `gh` calls: the repo's config at the
+/// tip of its default branch (`main` at [`CONFIG_TIP`]) reads as `config` (`None`: there is no
+/// file), and the text check answers `check`, keeping each check's `since` and instructors.
+/// Every other call goes to `fake`.
+#[derive(Debug)]
+pub struct TextChecked {
+    pub fake: FakeTracker,
+    config: Option<String>,
+    check: TextCheck,
+    checked: Mutex<Vec<(String, Vec<String>)>>,
+}
+
+impl TextChecked {
+    pub fn new(fake: FakeTracker, config: Option<&str>, check: TextCheck) -> Self {
+        Self {
+            fake,
+            config: config.map(str::to_owned),
+            check,
+            checked: Mutex::default(),
+        }
+    }
+
+    /// Each text check's `since` and instructors, in order.
+    pub fn checked(&self) -> Vec<(String, Vec<String>)> {
+        self.checked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+}
+
+impl Tracker for TextChecked {
+    fn gh(&self, args: &[String]) -> Result<String, TrackerError> {
+        self.fake.gh(args)
+    }
+
+    fn default_branch(&self, _: &str) -> Result<String, TrackerError> {
+        Ok("main".into())
+    }
+
+    fn branch_tip(&self, _: &str, branch: &str) -> Result<String, TrackerError> {
+        assert_eq!(branch, "main");
+        Ok(CONFIG_TIP.into())
+    }
+
+    fn file_at(&self, _: &str, path: &str, sha: &str) -> Result<String, TrackerError> {
+        assert_eq!((path, sha), (".dw/config.yml", CONFIG_TIP));
+        self.config.clone().ok_or(TrackerError::NotFound {
+            command: "gh api".into(),
+            status: 1,
+            stderr: "HTTP 404: Not Found".into(),
+        })
+    }
+
+    fn text_check(
+        &self,
+        _: &str,
+        _: u64,
+        since: &str,
+        instructors: &[String],
+    ) -> Result<TextCheck, TrackerError> {
+        self.checked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((since.to_owned(), instructors.to_vec()));
+        Ok(self.check)
     }
 }
 

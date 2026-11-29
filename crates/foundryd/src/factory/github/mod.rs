@@ -293,10 +293,16 @@ pub trait Tracker: Send + Sync {
         write::set_state(self, repo, issue, state)
     }
 
-    /// Moves a stuck issue to ready: reads its labels and, only when it carries `factory:stuck`,
-    /// makes the one edit that swaps it for `factory:ready`. Writes nothing otherwise.
-    fn retry_stuck(&self, repo: &str, issue: u64) -> Result<Retried, TrackerError> {
-        write::retry_stuck(self, repo, issue)
+    /// Moves a stuck issue to ready: reads its labels and, only when it carries `factory:stuck`
+    /// and its text is still as an instructor approved it at `approved_at`, makes the one edit
+    /// that swaps it for `factory:ready`. Writes nothing otherwise.
+    fn retry_stuck(
+        &self,
+        repo: &str,
+        issue: u64,
+        approved_at: &str,
+    ) -> Result<Retried, TrackerError> {
+        write::retry_stuck(self, repo, issue, approved_at)
     }
 
     /// Assigns `login` to the issue.

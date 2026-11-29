@@ -836,14 +836,7 @@ fn read_config(
     {
         return Ok(config.clone());
     }
-    let config = match tracker.file_at(repo, config::PATH, &head) {
-        Ok(text) => config::parse(&text)
-            .map_err(|errors| format!("the {} on {branch} does not load: {errors}", config::PATH)),
-        Err(TrackerError::NotFound { .. }) => {
-            Err(format!("the {} on {branch} is missing", config::PATH))
-        }
-        Err(error) => return Err(error.into()),
-    };
+    let config = config::read_at(tracker, repo, &branch, &head)?;
     memo.config = Some((head, config.clone()));
     Ok(config)
 }
@@ -1640,6 +1633,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                         pr_url: k.seen.last_pr.as_ref().map(|pr| pr.url.clone()),
                         sessions: sessions_of(&k.seen),
                         retryable: super::runs::retryable(&k.seen),
+                        approved_at: k.seen.approved_at.clone(),
                     });
                 }
                 _ if k.info.unreadable || !k.info.confirmed => {}
@@ -1744,6 +1738,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                             .or_else(|| done.run.pr_url.clone()),
                         sessions: progress.as_ref().map(sessions_of).unwrap_or_default(),
                         retryable: progress.as_ref().is_some_and(super::runs::retryable),
+                        approved_at: progress.as_ref().and_then(|seen| seen.approved_at.clone()),
                     });
                 }
             }
@@ -5449,6 +5444,7 @@ mod tests {
                     pr_url: None,
                     sessions: vec![],
                     retryable: false,
+                    approved_at: Some(LABELED_AT.into()),
                 }]
             );
         }
@@ -5469,6 +5465,7 @@ mod tests {
                     pr_url: None,
                     sessions: vec![],
                     retryable: false,
+                    approved_at: Some(LABELED_AT.into()),
                 }]
             );
         }
@@ -5494,6 +5491,7 @@ mod tests {
                     pr_url: None,
                     sessions: vec![],
                     retryable: false,
+                    approved_at: None,
                 }]
             );
         }
@@ -5631,7 +5629,10 @@ mod tests {
                 let mut rig = Rig::new();
                 let run = stuck_run_reporting(&rig, 5, false, None);
                 decided(&rig, &run, code);
-                assert_eq!(held_of(&mut rig, 5).retryable, retryable, "{code}");
+                let held = held_of(&mut rig, 5);
+                assert_eq!(held.retryable, retryable, "{code}");
+                // The approval a retry checks the issue text against.
+                assert_eq!(held.approved_at.as_deref(), Some(LABELED_AT), "{code}");
             }
         }
 
@@ -6150,6 +6151,7 @@ mod tests {
                     pr_url: None,
                     sessions: vec![],
                     retryable: false,
+                    approved_at: Some(LABELED_AT.into()),
                 }]
             );
         }

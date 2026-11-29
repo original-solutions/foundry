@@ -61,8 +61,11 @@
 //!   project's login, `204` once both labels are edited. Any other item is `409`, as is a run
 //!   whose issue no longer carries `factory:stuck`, which is left as it is, and a run that
 //!   stopped on its issue text or its approval, whose item says it is not `retryable`: a person
-//!   reviews that text and applies `factory:ready` on GitHub. An id that names no item is
-//!   `404`. A coordinator with no usable token for the login is `503`, a GitHub refusal is
+//!   reviews that text and applies `factory:ready` on GitHub. A retry never approves new text:
+//!   before the label edit the coordinator runs the factory's own text check against the run's
+//!   recorded approval and the instructors of the repo's config, and a text that is not as an
+//!   instructor approved it, or a config that does not load, is `409` with nothing written. An id
+//!   that names no item is `404`. A coordinator with no usable token for the login is `503`, a GitHub refusal is
 //!   `502`, and GitHub or the acting coordinator not answering in time `504`; a failed one
 //!   answers with its error, which names no token. An acting coordinator older than this route
 //!   does not carry it and refuses it with `400`, and nothing is written.
@@ -165,8 +168,13 @@ pub struct Item {
     /// The pull request the run reported, when it did.
     pub pr_url: Option<String>,
     /// Whether its run can be retried from it: only a "run stuck" item whose held-up run the
-    /// factory marks retryable, which a run that stopped on its issue text or its approval is not.
+    /// factory marks retryable, which a run that stopped on its issue text or its approval is not,
+    /// and whose approval the factory recorded.
     pub retryable: bool,
+    /// When the approval the run was started on was recorded, which a retry checks the issue
+    /// text against. Not sent.
+    #[serde(skip)]
+    pub approved_at: Option<String>,
 }
 
 /// What every source reads: the records held from every owner, the shared settings, the
@@ -209,6 +217,7 @@ impl Fleet {
             issue_url: None,
             pr_url: None,
             retryable: false,
+            approved_at: None,
         }
     }
 }
@@ -656,7 +665,8 @@ fn factory_items(
                 todo.to_owned(),
             );
             item.issue_url = Some(issue_url(&held.run));
-            item.retryable = kind == Kind::RunStuck && held.retryable;
+            item.retryable = kind == Kind::RunStuck && held.retryable && held.approved_at.is_some();
+            item.approved_at = held.approved_at.clone();
             item.pr_url = held
                 .pr_url
                 .clone()
@@ -1106,7 +1116,7 @@ async fn retry(
             );
         }
     };
-    if !item.retryable {
+    let Some(approved_at) = item.approved_at.clone().filter(|_| item.retryable) else {
         return error(
             StatusCode::CONFLICT,
             format!(
@@ -1116,7 +1126,7 @@ async fn retry(
                 issue(&run)
             ),
         );
-    }
+    };
     let acting = match attention.coordinator.acting().await {
         Ok(acting) => acting,
         Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
@@ -1135,13 +1145,14 @@ async fn retry(
             Err(refused) => crate::api::not_carried(&refused),
         };
     }
-    attention.retry_here(&run).await
+    attention.retry_here(&run, &approved_at).await
 }
 
 impl Attention {
     /// Moves `run`'s issue from stuck to ready as its project's login, on this machine, which
-    /// acts as coordinator.
-    async fn retry_here(&self, run: &RunId) -> Response {
+    /// acts as coordinator, only while its text is as an instructor approved it at
+    /// `approved_at`: a retry never approves new text.
+    async fn retry_here(&self, run: &RunId, approved_at: &str) -> Response {
         let settings = match on_store(&self.store, |store| store.settings()).await {
             Ok(settings) => settings,
             Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
@@ -1165,13 +1176,14 @@ impl Attention {
         let Some(retrier) = self.retrier.clone() else {
             return no_token(self.me, &login);
         };
-        let (repo, issue) = (run.repo().to_owned(), run.issue());
+        let (repo, issue, approved_at) =
+            (run.repo().to_owned(), run.issue(), approved_at.to_owned());
         let retried = tokio::task::spawn_blocking({
             let (retrier, login) = (retrier.clone(), login.clone());
             move || {
                 retrier
                     .tracker(&login)
-                    .map(|tracker| tracker.retry_stuck(&repo, issue))
+                    .map(|tracker| tracker.retry_stuck(&repo, issue, &approved_at))
             }
         })
         .await;
@@ -1182,6 +1194,25 @@ impl Attention {
                 StatusCode::CONFLICT,
                 format!(
                     "issue #{} of {} no longer carries factory:stuck, so nothing was changed",
+                    run.issue(),
+                    run.repo()
+                ),
+            ),
+            Ok(Some(Ok(Retried::TextNotApproved))) => error(
+                StatusCode::CONFLICT,
+                format!(
+                    "the text of issue #{} of {} is not as an instructor approved it, or that \
+                     cannot be told, so nothing was changed: review the issue text, then apply \
+                     factory:ready on GitHub",
+                    run.issue(),
+                    run.repo()
+                ),
+            ),
+            Ok(Some(Ok(Retried::NoInstructors(why)))) => error(
+                StatusCode::CONFLICT,
+                format!(
+                    "{why}, so the text of issue #{} of {} cannot be checked against its approval \
+                     and nothing was changed",
                     run.issue(),
                     run.repo()
                 ),
@@ -1247,6 +1278,8 @@ mod tests {
     use super::*;
     use crate::clock::{Clock, FakeClock};
     use crate::coordinator::CoordinatorError;
+    use crate::factory::github::fake::TextChecked;
+    use crate::factory::lifecycle::approval::TextCheck;
     use crate::factory::status::{Freshness, PassResults, build, not_holding};
     use crate::sync::{Conn, Dialer};
 
@@ -1989,6 +2022,7 @@ mod tests {
             pr_url: None,
             sessions: vec![],
             retryable: true,
+            approved_at: Some(APPROVED.into()),
         }
     }
 
@@ -2081,10 +2115,16 @@ mod tests {
     }
 
     #[test]
-    fn a_run_stuck_item_is_retryable_only_when_the_factory_says_its_run_is() {
+    fn a_run_stuck_item_is_retryable_only_when_the_factory_says_its_run_is_and_recorded_its_approval()
+     {
+        let unapproved = HeldUp {
+            approved_at: None,
+            ..held_up(12, HeldUpKind::Stuck, "no")
+        };
         for (held, retryable) in [
             (held_up(12, HeldUpKind::Stuck, "no"), true),
             (not_retryable(12, HeldUpKind::Stuck), false),
+            (unapproved, false),
         ] {
             let mut world = World::new();
             let project = world.factory_project(true);
@@ -3116,6 +3156,16 @@ mod tests {
             retrier: Option<Arc<dyn Retrier>>,
             settings: impl FnOnce(MachineId, &mut SharedSettings),
         ) -> Self {
+            Self::dialing(retrier, Arc::new(NoDial), settings).await
+        }
+
+        /// A served list whose retries go through `retrier`, when there is one, and whose calls
+        /// to other machines go over the links `dialer` opens.
+        async fn dialing(
+            retrier: Option<Arc<dyn Retrier>>,
+            dialer: Arc<dyn Dialer>,
+            settings: impl FnOnce(MachineId, &mut SharedSettings),
+        ) -> Self {
             let data = tempfile::tempdir().unwrap();
             let me = MachineId::random();
             let mut store = Store::open(data.path().join("foundry.db")).unwrap();
@@ -3124,7 +3174,7 @@ mod tests {
             settings(me, &mut held);
             store.apply_settings(held).unwrap();
             let store = Arc::new(Mutex::new(store));
-            let peers = Peers::new(me, store.clone(), Arc::new(NoDial));
+            let peers = Peers::new(me, store.clone(), dialer);
             let coordinator = Arc::new(Coordinator::new(me, store.clone(), peers.clone()));
             peers.coordinate(coordinator.clone());
             let source = Arc::new(Fixed::default());
@@ -3684,12 +3734,12 @@ mod tests {
     /// GitHub as the login `octocat` through a fake tracker, and a hider that knows one
     /// secret, `s3cret`.
     struct FakeRetrier {
-        tracker: Option<Arc<crate::factory::github::FakeTracker>>,
+        tracker: Option<Arc<TextChecked>>,
         asked: Mutex<Vec<String>>,
     }
 
     impl FakeRetrier {
-        fn new(tracker: Option<Arc<crate::factory::github::FakeTracker>>) -> Arc<Self> {
+        fn new(tracker: Option<Arc<TextChecked>>) -> Arc<Self> {
             Arc::new(Self {
                 tracker,
                 asked: Mutex::default(),
@@ -3709,6 +3759,22 @@ mod tests {
         }
     }
 
+    /// GitHub through `fake` for a repo whose config names `octocat` its only instructor and
+    /// whose issue text is as `octocat` approved it.
+    fn approving(fake: crate::factory::github::FakeTracker) -> Arc<TextChecked> {
+        Arc::new(TextChecked::new(
+            fake,
+            Some(OCTOCAT_CONFIG),
+            TextCheck::Unchanged,
+        ))
+    }
+
+    /// A config whose only instructor is `octocat`, the project's login.
+    const OCTOCAT_CONFIG: &str = "tracker:\n  backend: do-work-io\nfactory:\n  instructors: [octocat]\n  base: main\n  provision: []\n  gate: [make check]\n  limits: { minutes: 90, gate_retries: 2 }\n  autonomy: pr\n";
+
+    /// The approval [`held_up`] runs record.
+    const APPROVED: &str = "2026-11-20T10:00:00Z";
+
     fn labels(names: &[&str]) -> crate::factory::github::Answer {
         let labels: Vec<String> = names
             .iter()
@@ -3725,8 +3791,18 @@ mod tests {
         held: HeldUp,
         more: impl FnOnce(MachineId, &mut SharedSettings),
     ) -> (Served, String) {
+        served_dialing(retrier, Arc::new(NoDial), held, more).await
+    }
+
+    /// [`served_holding`], with calls to other machines over the links `dialer` opens.
+    async fn served_dialing(
+        retrier: Option<Arc<dyn Retrier>>,
+        dialer: Arc<dyn Dialer>,
+        held: HeldUp,
+        more: impl FnOnce(MachineId, &mut SharedSettings),
+    ) -> (Served, String) {
         let project = Arc::new(Mutex::new(None));
-        let served = Served::retrying(retrier, {
+        let served = Served::dialing(retrier, dialer, {
             let project = project.clone();
             move |me, settings| {
                 *project.lock().unwrap() = Some(with_factory_on(me, settings));
@@ -3783,7 +3859,7 @@ mod tests {
     #[tokio::test]
     async fn retrying_a_stuck_run_swaps_its_label_as_the_projects_login_and_answers_204() {
         use crate::factory::github::Answer;
-        let tracker = Arc::new(crate::factory::github::FakeTracker::answering([
+        let tracker = approving(crate::factory::github::FakeTracker::answering([
             labels(&["factory:stuck"]),
             Answer::ok(""),
         ]));
@@ -3792,7 +3868,7 @@ mod tests {
         let (status, body) = served.call("POST", &retry_path(&id)).await;
         assert_eq!(status, 204, "{body}");
         assert_eq!(*retrier.asked.lock().unwrap(), ["octocat"]);
-        let calls = tracker.calls();
+        let calls = tracker.fake.calls();
         assert_eq!(calls.len(), 2, "{calls:?}");
         assert_eq!(calls[0][..3], ["issue", "view", "12"]);
         assert!(calls[0].contains(&"o/foundry".to_owned()), "{calls:?}");
@@ -3810,20 +3886,20 @@ mod tests {
 
     #[tokio::test]
     async fn retrying_a_run_whose_issue_is_no_longer_stuck_is_a_conflict_and_writes_nothing() {
-        let tracker = Arc::new(crate::factory::github::FakeTracker::answering([labels(&[
+        let tracker = approving(crate::factory::github::FakeTracker::answering([labels(&[
             "factory:ready",
         ])]));
         let (served, id) = served_with_a_stuck_run(FakeRetrier::new(Some(tracker.clone()))).await;
         let (status, body) = served.call("POST", &retry_path(&id)).await;
         assert_eq!(status, 409, "{body}");
         assert!(body.contains("factory:stuck"), "{body}");
-        assert_eq!(tracker.calls().len(), 1, "only the labels were read");
+        assert_eq!(tracker.fake.calls().len(), 1, "only the labels were read");
     }
 
     #[tokio::test]
     async fn retrying_a_run_the_factory_says_is_not_retryable_is_a_conflict_and_never_reaches_github()
      {
-        let tracker = Arc::new(crate::factory::github::FakeTracker::new());
+        let tracker = approving(crate::factory::github::FakeTracker::new());
         let retrier = FakeRetrier::new(Some(tracker.clone()));
         let (served, id) = served_holding(
             Some(retrier.clone()),
@@ -3838,30 +3914,95 @@ mod tests {
         assert_eq!(status, 409, "{body}");
         assert!(body.contains("apply factory:ready"), "{body}");
         assert!(retrier.asked.lock().unwrap().is_empty());
-        assert!(tracker.calls().is_empty());
+        assert!(tracker.fake.calls().is_empty());
+    }
+
+    #[tokio::test]
+    async fn retrying_checks_the_issue_text_against_the_runs_approval_and_the_configs_instructors()
+    {
+        use crate::factory::github::Answer;
+        let tracker = approving(crate::factory::github::FakeTracker::answering([
+            labels(&["factory:stuck"]),
+            Answer::ok(""),
+        ]));
+        let (served, id) = served_with_a_stuck_run(FakeRetrier::new(Some(tracker.clone()))).await;
+        let (status, body) = served.call("POST", &retry_path(&id)).await;
+        assert_eq!(status, 204, "{body}");
+        assert_eq!(
+            tracker.checked(),
+            vec![(APPROVED.to_owned(), vec!["octocat".to_owned()])]
+        );
+    }
+
+    #[tokio::test]
+    async fn retrying_a_run_whose_issue_text_is_not_as_approved_is_a_conflict_and_writes_nothing() {
+        for check in [TextCheck::Changed, TextCheck::Unjudged] {
+            let tracker = Arc::new(TextChecked::new(
+                crate::factory::github::FakeTracker::answering([labels(&["factory:stuck"])]),
+                Some(OCTOCAT_CONFIG),
+                check,
+            ));
+            let (served, id) =
+                served_with_a_stuck_run(FakeRetrier::new(Some(tracker.clone()))).await;
+            let (status, body) = served.call("POST", &retry_path(&id)).await;
+            assert_eq!(status, 409, "{check:?}: {body}");
+            assert!(body.contains("not as an instructor approved it"), "{body}");
+            assert!(body.contains("apply factory:ready on GitHub"), "{body}");
+            assert_eq!(tracker.fake.calls().len(), 1, "only the labels were read");
+        }
+    }
+
+    #[tokio::test]
+    async fn retrying_with_no_config_to_name_the_instructors_is_a_conflict_and_writes_nothing() {
+        let tracker = Arc::new(TextChecked::new(
+            crate::factory::github::FakeTracker::answering([labels(&["factory:stuck"])]),
+            None,
+            TextCheck::Unchanged,
+        ));
+        let (served, id) = served_with_a_stuck_run(FakeRetrier::new(Some(tracker.clone()))).await;
+        let (status, body) = served.call("POST", &retry_path(&id)).await;
+        assert_eq!(status, 409, "{body}");
+        assert!(body.contains(".dw/config.yml on main is missing"), "{body}");
+        assert!(tracker.checked().is_empty());
+        assert_eq!(tracker.fake.calls().len(), 1, "only the labels were read");
+    }
+
+    #[tokio::test]
+    async fn retrying_a_run_with_no_recorded_approval_is_a_conflict_and_never_reaches_github() {
+        let tracker = approving(crate::factory::github::FakeTracker::new());
+        let retrier = FakeRetrier::new(Some(tracker.clone()));
+        let unapproved = HeldUp {
+            approved_at: None,
+            ..held_up(12, HeldUpKind::Stuck, "no")
+        };
+        let (served, id) = served_holding(Some(retrier.clone()), unapproved, |_, _| {}).await;
+        let (status, body) = served.call("POST", &retry_path(&id)).await;
+        assert_eq!(status, 409, "{body}");
+        assert!(retrier.asked.lock().unwrap().is_empty());
+        assert!(tracker.fake.calls().is_empty());
     }
 
     #[tokio::test]
     async fn retrying_any_other_kind_of_item_is_a_conflict_and_never_reaches_github() {
-        let tracker = Arc::new(crate::factory::github::FakeTracker::new());
+        let tracker = approving(crate::factory::github::FakeTracker::new());
         let retrier = FakeRetrier::new(Some(tracker.clone()));
         let (served, _) = served_with_a_stuck_run(retrier.clone()).await;
         let id = format!("gateway_unhealthy:{}", served.me);
         let (status, body) = served.call("POST", &retry_path(&id)).await;
         assert_eq!(status, 409, "{body}");
-        assert!(tracker.calls().is_empty());
+        assert!(tracker.fake.calls().is_empty());
         assert!(retrier.asked.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
     async fn retrying_an_item_that_does_not_stand_is_not_found() {
-        let tracker = Arc::new(crate::factory::github::FakeTracker::new());
+        let tracker = approving(crate::factory::github::FakeTracker::new());
         let (served, _) = served_with_a_stuck_run(FakeRetrier::new(Some(tracker.clone()))).await;
         for id in [format!("run_stuck:{}", run(99)), "nonsense".to_owned()] {
             let (status, body) = served.call("POST", &retry_path(&id)).await;
             assert_eq!(status, 404, "{id}: {body}");
         }
-        assert!(tracker.calls().is_empty());
+        assert!(tracker.fake.calls().is_empty());
     }
 
     #[tokio::test]
@@ -3888,7 +4029,7 @@ mod tests {
     #[tokio::test]
     async fn a_github_failure_on_a_retry_is_502_and_hides_the_secrets_in_its_message() {
         use crate::factory::github::Answer;
-        let tracker = Arc::new(crate::factory::github::FakeTracker::answering([
+        let tracker = approving(crate::factory::github::FakeTracker::answering([
             labels(&["factory:stuck"]),
             Answer::fail(1, "HTTP 422 for token s3cret"),
         ]));
@@ -3903,7 +4044,7 @@ mod tests {
     async fn a_retry_gh_does_not_answer_in_time_is_504() {
         use crate::factory::github::Answer;
         for answer in [Answer::TimedOut, Answer::signal_killed()] {
-            let tracker = Arc::new(crate::factory::github::FakeTracker::answering([answer]));
+            let tracker = approving(crate::factory::github::FakeTracker::answering([answer]));
             let (served, id) = served_with_a_stuck_run(FakeRetrier::new(Some(tracker))).await;
             let (status, body) = served.call("POST", &retry_path(&id)).await;
             assert_eq!(status, 504, "{body}");
@@ -3913,7 +4054,7 @@ mod tests {
     #[tokio::test]
     async fn a_retry_for_an_acting_peer_whose_link_is_down_is_503_and_reaches_no_github() {
         let peer = MachineId::random();
-        let tracker = Arc::new(crate::factory::github::FakeTracker::new());
+        let tracker = approving(crate::factory::github::FakeTracker::new());
         let retrier = FakeRetrier::new(Some(tracker.clone()));
         let (served, id) = served_holding(
             Some(retrier),
@@ -3925,13 +4066,81 @@ mod tests {
         let (status, body) = served.call("POST", &retry_path(&id)).await;
         assert_eq!(status, 503, "{body}");
         assert!(body.contains("trilogy-mac"), "{body}");
-        assert!(tracker.calls().is_empty());
+        assert!(tracker.fake.calls().is_empty());
+    }
+
+    /// Dials links whose far end answers the call it carries with `status` and `body`, as the
+    /// acting coordinator's API would, and keeps each carried call's path.
+    struct Answers {
+        status: u16,
+        body: &'static str,
+        paths: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl Dialer for Answers {
+        fn dial(&self, _: &Machine) -> BoxFuture<'static, std::io::Result<Conn>> {
+            let (near, far) = Conn::pair();
+            let (status, body, paths) = (self.status, self.body, self.paths.clone());
+            tokio::spawn(async move {
+                let Conn { send, mut recv } = far;
+                let Some(text) = recv.recv().await else {
+                    return;
+                };
+                if let Ok(PeerMessage::Call { call, .. }) = serde_json::from_str(&text) {
+                    paths.lock().unwrap().push(call.path);
+                }
+                let hex: String = body.bytes().map(|b| format!("{b:02x}")).collect();
+                let answer = serde_json::json!({
+                    "type": "answer",
+                    "status": status,
+                    "body": hex,
+                    "version": 0,
+                });
+                let _ = send.send(answer.to_string()).await;
+            });
+            Box::pin(async { Ok(near) })
+        }
+    }
+
+    #[tokio::test]
+    async fn a_retry_for_an_acting_peer_is_answered_as_the_peer_answers_and_runs_nothing_here() {
+        let refused = r#"{"error":"issue #12 of o/foundry no longer carries factory:stuck, so nothing was changed"}"#;
+        let older = r#"{"error":"a carried call names a route that is not carried"}"#;
+        for (status, body) in [(204, ""), (409, refused), (400, older)] {
+            let peer = MachineId::random();
+            let tracker = approving(crate::factory::github::FakeTracker::new());
+            let retrier = FakeRetrier::new(Some(tracker.clone()));
+            let paths = Arc::new(Mutex::new(Vec::new()));
+            let dialer = Arc::new(Answers {
+                status,
+                body,
+                paths: paths.clone(),
+            });
+            let (served, id) = served_dialing(
+                Some(retrier.clone()),
+                dialer,
+                held_up(12, HeldUpKind::Stuck, "no"),
+                acting_peer(peer),
+            )
+            .await;
+            // The peer's record link stays open, so it is heard and speaks this build's protocol.
+            let numbered = Outcome::Numbered {
+                stamp: Stamp { seq: 2, by: peer },
+            };
+            served.answering(peer, numbered).await;
+            let (got, text) = served.call("POST", &retry_path(&id)).await;
+            assert_eq!(got, status, "{text}");
+            assert_eq!(text, body);
+            assert_eq!(*paths.lock().unwrap(), [retry_path(&id)]);
+            assert!(retrier.asked.lock().unwrap().is_empty(), "{status}");
+            assert!(tracker.fake.calls().is_empty(), "{status}");
+        }
     }
 
     #[tokio::test]
     async fn a_carried_retry_on_a_machine_that_no_longer_acts_is_503_and_not_carried_on() {
         let peer = MachineId::random();
-        let tracker = Arc::new(crate::factory::github::FakeTracker::new());
+        let tracker = approving(crate::factory::github::FakeTracker::new());
         let (served, id) = served_holding(
             Some(FakeRetrier::new(Some(tracker.clone()))),
             held_up(12, HeldUpKind::Stuck, "no"),
@@ -3942,14 +4151,14 @@ mod tests {
         let (status, body) = served.call_carried("POST", &retry_path(&id)).await;
         assert_eq!(status, 503, "{body}");
         assert!(body.contains("no longer acts"), "{body}");
-        assert!(tracker.calls().is_empty());
+        assert!(tracker.fake.calls().is_empty());
     }
 
     #[tokio::test]
     async fn a_retry_writes_as_the_login_of_the_project_whose_factory_is_on_not_another_on_the_repo()
      {
         use crate::factory::github::Answer;
-        let tracker = Arc::new(crate::factory::github::FakeTracker::answering([
+        let tracker = approving(crate::factory::github::FakeTracker::answering([
             labels(&["factory:stuck"]),
             Answer::ok(""),
         ]));
@@ -3979,13 +4188,13 @@ mod tests {
         let (status, body) = served.call("POST", &retry_path(&id)).await;
         assert_eq!(status, 204, "{body}");
         assert_eq!(*retrier.asked.lock().unwrap(), ["octocat"]);
-        assert_eq!(tracker.calls().len(), 2);
+        assert_eq!(tracker.fake.calls().len(), 2);
     }
 
     #[tokio::test]
     async fn a_retry_finds_the_project_whose_url_names_the_runs_repo_in_another_case() {
         use crate::factory::github::Answer;
-        let tracker = Arc::new(crate::factory::github::FakeTracker::answering([
+        let tracker = approving(crate::factory::github::FakeTracker::answering([
             labels(&["factory:stuck"]),
             Answer::ok(""),
         ]));
@@ -4005,7 +4214,7 @@ mod tests {
     #[tokio::test]
     async fn a_retry_of_a_run_whose_repo_no_project_with_its_factory_on_works_is_409_and_asks_no_login()
      {
-        let tracker = Arc::new(crate::factory::github::FakeTracker::new());
+        let tracker = approving(crate::factory::github::FakeTracker::new());
         let retrier = FakeRetrier::new(Some(tracker.clone()));
         let mut held = held_up(12, HeldUpKind::Stuck, "no");
         held.run = RunId::new("o/elsewhere", 12, 1).unwrap();
@@ -4014,7 +4223,7 @@ mod tests {
         assert_eq!(status, 409, "{body}");
         assert!(body.contains("o/elsewhere"), "{body}");
         assert!(retrier.asked.lock().unwrap().is_empty());
-        assert!(tracker.calls().is_empty());
+        assert!(tracker.fake.calls().is_empty());
     }
 
     #[test]
