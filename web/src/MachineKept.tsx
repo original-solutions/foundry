@@ -3,7 +3,7 @@ import { ApiError, type MachineHeld } from "./api";
 import type { MachineView } from "./fleet";
 import { machineAccess } from "./machineAccess";
 import { setDefaultLogin, storeSecret, Unconfirmed } from "./machineSecrets";
-import { button, field, primaryButton } from "./Modal";
+import { button, field, fieldLook, primaryButton } from "./Modal";
 
 const SESSIONS = "Sessions started from now on use the new key. Running sessions keep the old one until they end. Revoke the old key at the gateway.";
 
@@ -252,7 +252,7 @@ function KeyRow({ machine, title, name, flag, editable }: { machine: MachineView
       {editable && (
         <div className="mt-1 flex gap-2">
           <input
-            className={`${field} mt-0`}
+            className={`w-full rounded ${fieldLook} px-2 py-1 text-sm`}
             type="password"
             autoComplete="new-password"
             aria-label={`New ${lower}`}

@@ -107,6 +107,35 @@ describe("MachineKept", () => {
     }
   });
 
+  it("gives a key field no top margin, so it lines up with its button", async () => {
+    await show();
+    for (const label of ["New gateway key", "New gateway management key"]) {
+      expect(screen.getByLabelText(label).className.split(/\s+/).filter((c) => /^m[ty]?-/.test(c))).toEqual([]);
+    }
+  });
+
+  it("files a token under the login as typed without its surrounding spaces", async () => {
+    const calls = mockFetch(new Response(null, { status: 204 }));
+    await show();
+    type("Login", " octo ");
+    type("Token", "ghp_secret");
+    fireEvent.click(screen.getByRole("button", { name: "Add token" }));
+    await screen.findByText("Token stored for octo.");
+    expect(calls).toEqual([{ url: `/api/machines/${OTHER}/secrets`, method: "POST", body: { name: "github:octo", value: "ghp_secret" } }]);
+  });
+
+  it("sends nothing for a login of only spaces", async () => {
+    const calls = mockFetch(new Response(null, { status: 204 }));
+    await show();
+    type("Login", "   ");
+    type("Token", "ghp_secret");
+    const add = screen.getByRole("button", { name: "Add token" }) as HTMLButtonElement;
+    expect(add.disabled).toBe(true);
+    fireEvent.submit(add.closest("form")!);
+    await act(async () => {});
+    expect(calls).toEqual([]);
+  });
+
   it("sends one request for Add token and clears both fields on success", async () => {
     const calls = mockFetch(new Response(null, { status: 204 }));
     const { client } = await show();
@@ -218,6 +247,19 @@ describe("MachineKept", () => {
     await screen.findByText(/Sessions started from now on use the new key\. Running sessions keep the old one until they end\. Revoke the old key at the gateway\./);
     expect(calls[0].body).toEqual({ name: "gateway", value: "k-1" });
     noSecret(client, "k-1");
+  });
+
+  it("clears a refused gateway key, shows the daemon's text and keeps the key out of the page", async () => {
+    const calls = mockFetch(json(400, { error: "the value must be one line" }));
+    const { client } = await show();
+    type("New gateway key", "k-secret");
+    fireEvent.click(screen.getByRole("button", { name: "Replace gateway key" }));
+    await screen.findByText("the value must be one line");
+    expect(calls).toHaveLength(1);
+    expect(screen.queryByText(/Sessions started from now on/)).toBeNull();
+    expect(value("New gateway key")).toBe("");
+    expect(document.body.innerHTML).not.toContain("k-secret");
+    noSecret(client, "k-secret");
   });
 
   it("does not promise a health check when the management key store answers 204", async () => {
