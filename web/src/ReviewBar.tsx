@@ -16,6 +16,92 @@ export function useLeaveGuard(dirty: boolean) {
   });
 }
 
+const without = <T extends object>(from: Partial<T>, keys: readonly (keyof T)[]): Partial<T> => {
+  const out = { ...from };
+  for (const key of keys) delete out[key];
+  return out;
+};
+
+/**
+ * What was typed, by field (only the fields touched), and what the settings held for each edited
+ * field when it was last edited or looked at, to tell that it moved since. Together, so a save
+ * settles both in one step. `out`: the fields a save sent and has not heard back on. `refused`: the
+ * fields a save was just refused for, still to be held against the newest saved values.
+ */
+interface Draft<T> {
+  edits: Partial<T>;
+  from: Partial<T>;
+  out?: (keyof T)[];
+  refused?: (keyof T)[];
+}
+
+/**
+ * The draft a settings page collects for its review bar, over `now`, the newest values the page
+ * has from the settings; `diff` is the page's list of what differs between two sets of them.
+ * Untouched fields follow `now`. A field typed back to exactly what `now` holds is untouched again,
+ * unless its save is out: what the save makes the settings decides whether it is a change.
+ *
+ * `send` marks the fields a save sends as out and returns the call that settles it, given each
+ * field that went through with the value the settings now hold for it. A field that went through
+ * leaves the draft, unless it was typed into since the send: then it stays, measured from that
+ * value. A refused field whose draft is the newest saved value leaves the draft, so it no longer
+ * holds the review bar open; every other edit stays as typed.
+ */
+export function useReviewDraft<T extends object>(now: T, diff: (saved: T, draft: T) => Change[]) {
+  const [draft, setDraft] = useState<Draft<T>>({ edits: {}, from: {} });
+  // Settled here, not when the refusal arrives: this render has the newest saved values.
+  if (draft.refused) {
+    const back = draft.refused.filter((key) => key in draft.edits && draft.edits[key] === now[key]);
+    setDraft({ edits: without(draft.edits, back), from: without(draft.from, back) });
+  }
+  const { edits, from } = draft;
+  const values: T = { ...now, ...edits };
+  /** The edited fields whose saved value moved since they were edited or looked at. */
+  const moved = new Set(diff({ ...now, ...from }, now).map((c) => c.key));
+
+  const set = (patch: Partial<T>) =>
+    setDraft((d) => {
+      const edits = { ...d.edits };
+      const from = { ...d.from };
+      for (const key of Object.keys(patch) as (keyof T)[]) {
+        if (patch[key] === now[key] && !d.out?.includes(key)) {
+          delete edits[key];
+          delete from[key];
+        } else {
+          edits[key] = patch[key];
+          from[key] = now[key];
+        }
+      }
+      return { ...d, edits, from };
+    });
+
+  const discard = () => setDraft({ edits: {}, from: {} });
+
+  /** Takes what the settings hold now as seen for every moved field, so each is marked again only if it moves again. */
+  const look = () => setDraft((d) => ({ ...d, from: { ...d.from, ...Object.fromEntries([...moved].map((key) => [key, now[key as keyof T]])) } }));
+
+  const send = (keys: readonly (keyof T)[]) => {
+    const sending = edits;
+    setDraft((d) => ({ ...d, out: [...keys] }));
+    return (landed: Partial<T>) =>
+      setDraft((d) => {
+        const edits = { ...d.edits };
+        const from = { ...d.from };
+        for (const key of keys) {
+          if (!(key in landed) || !(key in d.edits)) continue;
+          if (d.edits[key] === sending[key]) {
+            delete edits[key];
+            delete from[key];
+          } else from[key] = landed[key];
+        }
+        const refused = keys.filter((key) => !(key in landed));
+        return refused.length > 0 ? { edits, from, refused } : { edits, from };
+      });
+  };
+
+  return { edits, values, moved, set, discard, look, send };
+}
+
 /**
  * The bar at the foot of a settings page that collects the changes to shared settings, each as
  * old → new, until they are saved or discarded: "2 changes · Pause claims off → on · Runs at once
