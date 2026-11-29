@@ -1628,6 +1628,31 @@ pub(super) fn text_stop(
     })
 }
 
+/// [`text_stop`] for a building run's watch, read again only when the issue's `updatedAt` in
+/// the pass's snapshot has moved since the last read, when the approval it judges from has
+/// changed, or when [`RUN_READS_BACKSTOP`](super::RUN_READS_BACKSTOP) has passed; otherwise the
+/// last answer. An issue the snapshot does not hold, and a context with no snapshot, are read
+/// every time, as is a run with no approval (which needs no read).
+pub(super) fn watched_text_stop(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    seen: &Seen,
+) -> Result<Option<(&'static str, &'static str)>, RunError> {
+    let issue = run.issue();
+    let (Some(approved_at), Some(snapped)) = (&seen.approved_at, ctx.snapped(issue)) else {
+        return text_stop(ctx, issue, seen);
+    };
+    let updated_at = snapped.updated_at.clone();
+    let now = ctx.clock.now();
+    if let Some(kept) = ctx.reads().text_stop(run, &updated_at, approved_at, now) {
+        return Ok(kept);
+    }
+    let answer = text_stop(ctx, issue, seen)?;
+    ctx.reads()
+        .keep_text_stop(run, &updated_at, approved_at, now, answer);
+    Ok(answer)
+}
+
 /// The id after a `<name> <id>` intent step: 0 for the bare name an older ledger wrote.
 fn commenting_id(step: &str, name: &str) -> Option<u64> {
     if step == name {

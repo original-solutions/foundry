@@ -40,8 +40,9 @@
 //!   [`request`] that answered `Recorded`.
 //! - Call [`reconcile`] for every run of the project that is not `triage` or `needs-info`,
 //!   before `building::advance` and after `resume::advance` (as the runner calls `watch`
-//!   before `advance`): for a `building` run, a `pr-open` run (every pass: its pull request
-//!   and issue are read), a run whose stuck path this step began, and a finished run, which
+//!   before `advance`): for a `building` run, a `pr-open` run (its pull request read once per
+//!   [`PR_EVERY`] when the context carries a snapshot, and every pass when it does not), a run
+//!   whose stuck path this step began, and a finished run, which
 //!   costs no read of GitHub unless the fleet still shows a workspace of a stuck one. A stuck
 //!   run's issue is read only while a workspace of it is kept, and the pass is to read it no
 //!   more often than the runner's `STUCK_READ_EVERY_MS` (10 minutes): nothing here remembers
@@ -64,17 +65,22 @@
 //!    another step's is its own (`Skipped`, `not-building`).
 //! 3. A `pr-open` run: a pull request merged, closed or gone ends it (`end_run`, as merged or
 //!    closed); an open one with a closed issue abandons it. Nothing else is judged: a person's
-//!    work on a pull request is feedback.
+//!    work on a pull request is feedback. With a snapshot, the issue is open while the snapshot
+//!    holds it, and the pull request, once read open, is not read again for [`PR_EVERY`]: the
+//!    run is `Unchanged` in between, unless its issue has left the snapshot and a live read
+//!    finds it closed, when the pull request is read at once to tell its merge from a person's
+//!    close.
 //! 4. A `building` run, as the runner's `watch`: skipped when a relaunch or resume is decided
 //!    or a feedback round is under way (`feedback::round_pending`: decided, and its session not
 //!    launched, which includes the moment a cut leaves between the round's move and its second
 //!    decision line), with no session, with a stuck decision, a stop, questions posted, the gate holding it or a
-//!    pass recorded. Then the issue text since the approval: changed by someone who is not an
+//!    pass recorded. Then the issue text since the approval (read again only when the issue's
+//!    `updatedAt` in the snapshot moves, or after `RUN_READS_BACKSTOP`): changed by someone who is not an
 //!    instructor (`text-changed-during-build`), a history that cannot be judged
 //!    (`edits-unverifiable`) or no approval on record (`approval-unconfirmed`, no read) stops
 //!    the run, its session ended and its workspace kept; a run that reported a pull request
 //!    whose merge closed the issue is skipped (`pr-merged`) for `advance` to end. Then the
-//!    issue itself, one read: a person's close abandons the run, the run's own merge ends it,
+//!    issue itself, one read (none while the snapshot holds it): a person's close abandons the run, the run's own merge ends it,
 //!    and otherwise the label and the assignee are judged (see below).
 //!
 //! The end of a run (a merged or closed pull request, a closed issue) winds its workspaces up
@@ -168,6 +174,7 @@
 //!   issue with the text unchanged) is this step's, and ends it.
 
 use std::collections::BTreeSet;
+use std::time::Duration;
 
 use foundry_proto::factory::{RunEvent, RunId};
 use foundry_proto::ids::WorkspaceId;
@@ -176,12 +183,12 @@ use super::feedback;
 use super::gating;
 use super::progress::{
     Live, Seen, TEXT_CODE, UNCONFIRMED_CODE, UNVERIFIED_CODE, live_workspaces, pending_relaunch,
-    read_progress, step_text, text_stop,
+    read_progress, step_text, watched_text_stop,
 };
 use super::resume;
 use super::{
     Closing, Progress, RunContext, RunError, Stop, StuckStop, abandon, closed_issue, end_own_merge,
-    end_run, go_stuck, progress_from, recorded_reason, workspace_id,
+    end_run, go_stuck, issue_detail, progress_from, recorded_reason, workspace_id,
 };
 use crate::factory::github::TrackerError;
 use crate::factory::ledger::Ledger;
@@ -189,6 +196,10 @@ use crate::factory::ledger::events::{Cause, CauseStep, Event};
 use crate::factory::lifecycle::State;
 use crate::factory::messages::STOPPED_BY_HAND;
 use crate::factory::worker::{Guard, WorkerError};
+
+/// How long a `pr-open` run's pull request, read open, is not read again: a pull request can
+/// merge or close without moving its issue's `updatedAt`.
+pub const PR_EVERY: Duration = Duration::from_secs(5 * 60);
 
 /// What [`request`] found.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -523,7 +534,7 @@ pub enum ReconcileStep {
 
 /// The codes of the stuck paths this step decides, the runner's `watch` and its own, beside the
 /// text checks' codes ([`TEXT_CODE`], [`UNVERIFIED_CODE`], [`UNCONFIRMED_CODE`]) that
-/// [`text_stop`] answers.
+/// [`text_stop`](super::progress::text_stop) answers.
 const LABEL_CODE: &str = "label-removed";
 const ASSIGNEE_CODE: &str = "assignee-changed";
 /// The codes `feedback` also begins, for the same text checks, while it sets a round up.
@@ -610,6 +621,21 @@ fn pr_open(
             why: "no-pull-request",
         });
     };
+    let now = ctx.clock.now();
+    // With a snapshot, a pull request read open is read again once `PR_EVERY` has passed. In
+    // between, only the issue is asked about, by the snapshot (a live read when it has left
+    // it): an open one leaves the run as it is, and a closed one has the pull request read at
+    // once, since its merge may be what closed it.
+    let kept = ctx.snapshot.is_some() && ctx.reads().pull_request_holds(run, now, PR_EVERY);
+    let closed = if kept {
+        let closed = issue_detail(ctx, run.issue())?.closed;
+        if !closed {
+            return Ok(ReconcileStep::Unchanged);
+        }
+        Some(closed)
+    } else {
+        None
+    };
     let pull = ctx.tracker.pull_request(ctx.repo(), last.pr)?;
     if pull.as_ref().is_none_or(|pull| !pull.open) {
         if let Wound::Waiting(workspaces) = wind_up(ctx, run, events, seen, CauseStep::Watch)? {
@@ -620,7 +646,12 @@ fn pr_open(
         end_run(ctx, &at, &last.url, pull.as_ref(), CauseStep::Watch)?;
         return Ok(ReconcileStep::Ended);
     }
-    if ctx.tracker.issue(ctx.repo(), run.issue())?.closed {
+    ctx.reads().keep_pull_request(run, now);
+    let closed = match closed {
+        Some(closed) => closed,
+        None => issue_detail(ctx, run.issue())?.closed,
+    };
+    if closed {
         return abandoned(ctx, run, events, seen);
     }
     Ok(ReconcileStep::Unchanged)
@@ -657,7 +688,7 @@ fn building(
     if seen.pass.is_some() {
         return skipped("gate-passed");
     }
-    if let Some((code, reason)) = text_stop(ctx, run.issue(), seen)? {
+    if let Some((code, reason)) = watched_text_stop(ctx, run, seen)? {
         // Only a run that has reported a pull request can have been closed by its own merge: no
         // read for any other. `advance` ends that run; a closed issue otherwise changes nothing
         // here.

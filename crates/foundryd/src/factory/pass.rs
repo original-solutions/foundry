@@ -20,6 +20,8 @@
 //!    run of Foundry's holds, is a foreign claim: listed, and left alone. An issue with no claim
 //!    comment of the login and no workspace of a run is neither: it is left alone and not
 //!    listed, since nothing claimed it (a marker in another login's comment counts for nothing).
+//!    The comments of such an issue are read again only once its `updatedAt` in the snapshot
+//!    has moved; until then the claim they last showed is used.
 //! 5. Every run is advanced through tasks 22 to 28, routed as each step's module says the pass
 //!    must ([`work_run`]): a stop asked for first, the gate's runs to the gate, the time limit,
 //!    the resume before the start and the build, the reconcile before the build, the build
@@ -145,7 +147,7 @@
 //!   `a_session_that_reports_its_pull_request_has_its_gate_started_in_the_same_pass`).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use foundry_proto::factory::{
@@ -172,7 +174,7 @@ use super::runs::progress::read_progress;
 use super::runs::resume::{self, ResumeStep};
 use super::runs::start::{self, ClaimOutcome, StartStep};
 use super::runs::stop::{self, ReconcileStep, StopStep};
-use super::runs::{RunContext, RunError, RunProject, RunSettings, run_config};
+use super::runs::{RunContext, RunError, RunProject, RunReads, RunSettings, run_config};
 use super::status::{self, PassResults};
 use super::worker::{FleetView, Guard, Target, Worker, fleet_machine};
 use crate::clock::Clock;
@@ -270,14 +272,29 @@ pub struct Memo {
     /// The project's open `factory:*` issues as the last search that went well read them. Read
     /// again by the first pass with none, with one [`SNAPSHOT_EVERY`] old, or with one the
     /// tracker has made a label write of the repo since. Dropped with the memo when this
-    /// machine stops acting.
-    snapshot: Option<IssueSnapshot>,
+    /// machine stops acting. Shared with each run step's context for the pass.
+    snapshot: Option<Arc<IssueSnapshot>>,
     /// The ready issues last read as blocked, by issue number. A verdict is reused while the
     /// issue's `updatedAt` in the snapshot is the one it was read at, for [`BLOCKERS_EVERY`].
     /// An issue read clear has no entry: it goes on to its claim, which reads it live whatever
     /// a kept verdict says, so a clear one would never be used. An issue that leaves the ready
     /// list loses its entry.
     blockers: BTreeMap<u64, Blockers>,
+    /// What the run steps keep from one pass to the next, by run: each run's context shares
+    /// it. A run that is no longer unfinished loses its entry.
+    reads: Arc<Mutex<RunReads>>,
+    /// The claim the comments of an issue in `triage` or `building` that no run holds last
+    /// showed, by issue number: reused while the issue's `updatedAt` in the snapshot is the one
+    /// they were read at. An issue that leaves both listings loses its entry.
+    claims: BTreeMap<u64, KeptClaim>,
+}
+
+/// An issue's newest claim comment of the login, as one read of its comments found it.
+#[derive(Debug)]
+struct KeptClaim {
+    claim: Option<Claim>,
+    /// The issue's `updatedAt` in the snapshot the read used.
+    updated_at: String,
 }
 
 /// A ready issue's open blockers as one read found them.
@@ -957,12 +974,13 @@ fn known_of(ledger: &Ledger, repo: &str) -> Result<Vec<Known>, StoreError> {
     Ok(known)
 }
 
-/// The context of one run's steps.
+/// The context of one run's steps, with the pass's snapshot and what the steps keep.
 fn context<'c>(
     world: &'c World<'_>,
     ledger: &'c Ledger,
     settings: &'c RunSettings,
     config: &'c ProjectConfig,
+    memo: &Memo,
 ) -> RunContext<'c> {
     RunContext {
         tracker: world.tracker,
@@ -974,12 +992,14 @@ fn context<'c>(
         config,
         settings,
         clock: world.clock,
+        snapshot: memo.snapshot.clone(),
+        reads: memo.reads.clone(),
     }
 }
 
 impl<'a, 'w> Pass<'a, 'w> {
     fn ctx(&self, config: &'a ProjectConfig) -> RunContext<'a> {
-        context(self.world, self.ledger, self.settings, config)
+        context(self.world, self.ledger, self.settings, config, self.memo)
     }
 
     fn note(&mut self, run: &RunId, said: impl Into<String>) {
@@ -1071,13 +1091,21 @@ impl<'a, 'w> Pass<'a, 'w> {
 
         // The issues every listing below reads: one search a minute, or after a label write.
         self.refresh()?;
+        // What the run steps keep is for the unfinished runs only.
+        self.memo
+            .reads
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|run| known.iter().any(|k| k.info.id == *run));
 
         // 3 and 4. The claims on issues in `triage` and `building` that no run of the ledger
         // holds: Foundry's are carried on, another factory's are foreign.
         let mut carry = Vec::new();
+        let mut listed = BTreeSet::new();
         for state in [State::Triage, State::Building] {
             let listing = self.listing(state);
             for issue in listing.items {
+                listed.insert(issue.number);
                 self.titles.insert(issue.number, issue.title.clone());
                 let ours = known.iter().any(|k| {
                     k.info.id.issue() == issue.number && (k.info.confirmed || k.info.unreadable)
@@ -1092,6 +1120,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                 }
             }
         }
+        self.memo.claims.retain(|issue, _| listed.contains(issue));
         let carried = !carry.is_empty();
         for run in carry {
             let ctx = self.ctx(self.config);
@@ -1176,7 +1205,7 @@ impl<'a, 'w> Pass<'a, 'w> {
             }
         };
         if due {
-            self.memo.snapshot = Some(world.tracker.snapshot(repo, now)?);
+            self.memo.snapshot = Some(Arc::new(world.tracker.snapshot(repo, now)?));
         }
         Ok(())
     }
@@ -1196,11 +1225,41 @@ impl<'a, 'w> Pass<'a, 'w> {
     /// Whose claim `issue` carries: a run of Foundry's, named by Foundry's newest claim
     /// comment or, with no claim comment at all, by the fleet's workspace names; another
     /// factory's, or Foundry's at a host; another login's comment is none; or nothing at all.
+    /// The comments are read again only once the issue's `updatedAt` in the snapshot has moved
+    /// since they were last read; until then the claim they showed is used.
     fn found_claim(&mut self, issue: &IssueSummary) -> Result<Found, Ended> {
         let world = self.world;
         let repo = &world.project.repo;
-        let comments = world.tracker.issue_comments(repo, issue.number)?;
-        match newest_claim(&comments, &world.project.login) {
+        let updated_at = self
+            .memo
+            .snapshot
+            .as_ref()
+            .and_then(|snapshot| snapshot.issue(issue.number))
+            .map(|snapped| snapped.updated_at.clone());
+        let kept = self
+            .memo
+            .claims
+            .get(&issue.number)
+            .filter(|kept| updated_at.as_deref() == Some(kept.updated_at.as_str()))
+            .map(|kept| kept.claim.clone());
+        let claim = match kept {
+            Some(claim) => claim,
+            None => {
+                let comments = world.tracker.issue_comments(repo, issue.number)?;
+                let claim = newest_claim(&comments, &world.project.login);
+                if let Some(updated_at) = updated_at {
+                    self.memo.claims.insert(
+                        issue.number,
+                        KeptClaim {
+                            claim: claim.clone(),
+                            updated_at,
+                        },
+                    );
+                }
+                claim
+            }
+        };
+        match claim {
             // A claim at a host is left alone, as before a claim could name one: this build
             // makes no workspace on a host. #360 lifts this.
             Some(Claim::Foundry {
@@ -1251,7 +1310,7 @@ impl<'a, 'w> Pass<'a, 'w> {
         let run = &k.info.id;
         let state = k.info.state;
         let config = run_config(self.config, k.info.base.as_deref());
-        let ctx = context(self.world, self.ledger, self.settings, &config);
+        let ctx = context(self.world, self.ledger, self.settings, &config, self.memo);
         let gate_holds = k.info.pr_reported || k.seen.pass.is_some();
         // A session that may be at work on a machine cut off for 15 minutes is an interruption
         // with its pull request reported too (#367): the resume step has the run, and a gate in
@@ -1370,7 +1429,7 @@ impl<'a, 'w> Pass<'a, 'w> {
     fn feedback(&mut self, k: &Known, reserved: &mut Reserved) -> Result<String, RunError> {
         let run = &k.info.id;
         let config = run_config(self.config, k.info.base.as_deref());
-        let ctx = context(self.world, self.ledger, self.settings, &config);
+        let ctx = context(self.world, self.ledger, self.settings, &config, self.memo);
         if k.info.state == Some(State::PrOpen) {
             match stop::reconcile(&ctx, run)? {
                 ReconcileStep::Unchanged

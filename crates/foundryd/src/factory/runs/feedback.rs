@@ -144,7 +144,12 @@
 //! has no session or no events, is not `building` (a gate pass, a stop asked for, a stuck path
 //! or questions posted, begun or done), or has a gate failure being sent into its session. A
 //! closed issue abandons the run, unless the run's own merge closed it. The activity is asked
-//! for from the run's first line cut to whole seconds, never a moving cursor.
+//! for from the run's first line cut to whole seconds, never a moving cursor. With the pass's
+//! snapshot holding the issue, the issue is open by it, and a read of the activity that found
+//! nothing new is kept: the activity is read again only once the issue's `updatedAt` in the
+//! snapshot has moved, or after [`RUN_READS_BACKSTOP`](super::RUN_READS_BACKSTOP), and until
+//! then the forward finds nothing new. A read that found something to send is not kept, so
+//! what one pass leaves goes in the next.
 //!
 //! One message goes in per pass. The worker types a message only when the session is idle and
 //! its count of prompts is the one it is sent under, and the count is read from a fleet view
@@ -496,6 +501,20 @@ pub fn forward(ctx: &RunContext<'_>, run: &RunId) -> Result<ForwardStep, RunErro
         Closing::OwnMerge(_) => return skip(Skip::PrMerged),
     }
     let issue = run.issue();
+    // The issue's `updatedAt` in the snapshot: while it stays where the last read that found
+    // nothing new saw it, nothing new has come.
+    let watched = ctx.snapped(issue).map(|snapped| snapped.updated_at.clone());
+    let now = ctx.clock.now();
+    if let Some(updated_at) = &watched
+        && ctx.reads().activity_holds(run, updated_at, now)
+    {
+        return Ok(ForwardStep {
+            comments: 0,
+            body_edit: false,
+            skipped: None,
+            held_back: false,
+        });
+    }
     let since = format!("{}Z", &crate::factory::ledger::format_ts(first.ms)[..19]);
     let activity =
         ctx.tracker
@@ -527,6 +546,9 @@ pub fn forward(ctx: &RunContext<'_>, run: &RunId) -> Result<ForwardStep, RunErro
     };
     if comments.is_empty() && body_edit.is_none() {
         tell_issue(ctx, run, &notices(Vec::new()))?;
+        if let Some(updated_at) = &watched {
+            ctx.reads().keep_activity(run, updated_at, now);
+        }
         return Ok(done(0, false, false));
     }
     // Something is to be sent: to a session the fleet shows, and only when it can take a
