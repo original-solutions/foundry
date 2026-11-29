@@ -5527,7 +5527,7 @@ mod tests {
                 building_pass(&world);
                 world.rig.clock.advance(PASS);
             }
-            assert_eq!(issue_views(&world.rig.sim.calls()), 0);
+            assert_eq!(issue_views(&world.rig.sim.calls(), ISSUE), 0);
         }
 
         #[test]
@@ -5538,7 +5538,7 @@ mod tests {
                 reconcile(&world.ctx(), &world.run).unwrap(),
                 ReconcileStep::Unchanged
             );
-            assert_eq!(issue_views(&world.rig.sim.calls()), 1);
+            assert_eq!(issue_views(&world.rig.sim.calls(), ISSUE), 1);
         }
 
         #[test]
@@ -5552,7 +5552,7 @@ mod tests {
                 "{:?}",
                 world.steps()
             );
-            assert_eq!(issue_views(&world.rig.sim.calls()), 1);
+            assert_eq!(issue_views(&world.rig.sim.calls(), ISSUE), 1);
             assert!(world.rig.finished(&world.run));
         }
 
@@ -5587,7 +5587,7 @@ mod tests {
             world.rig.clock.advance(PASS);
             building_pass(&world);
             assert_eq!(reads(&world), (3, 3));
-            assert_eq!(issue_views(&world.rig.sim.calls()), 0);
+            assert_eq!(issue_views(&world.rig.sim.calls(), ISSUE), 0);
         }
 
         #[test]
@@ -5651,6 +5651,27 @@ mod tests {
             assert_eq!(activity_reads(&world).len(), 3);
         }
 
+        /// A read that found something to send to a session that cannot take a message yet is
+        /// not kept: the next pass reads the activity again and sends it.
+        #[test]
+        fn an_activity_read_held_back_is_read_again_next_pass() {
+            let mut world = building_in_the_snapshot(UPDATED);
+            script(
+                &world,
+                vec![bare_comment("101", "tom", "Use serde here.")],
+                None,
+            );
+            world.rig.view = building_view(SessionState::Idle, None);
+            assert!(forward_in(&world).held_back);
+            assert!(world.sends().is_empty());
+            world.rig.view = building_view(SessionState::Idle, Some((1, 1)));
+            allow(&world, 1);
+            world.rig.clock.advance(PASS);
+            assert_eq!(forward_in(&world), outcome(1, false));
+            assert_eq!(forwarded_ids(&world), ["101"]);
+            assert_eq!(activity_reads(&world).len(), 2);
+        }
+
         /// The kept answers of a run are dropped when the memo forgets the run.
         #[test]
         fn a_forgotten_run_is_read_again() {
@@ -5709,7 +5730,7 @@ mod tests {
                 ReconcileStep::Unchanged
             );
             assert_eq!(pull_views(&world.rig.sim.calls()), 2);
-            assert_eq!(issue_views(&world.rig.sim.calls()), 0);
+            assert_eq!(issue_views(&world.rig.sim.calls(), ISSUE), 0);
         }
 
         #[test]
@@ -5743,7 +5764,7 @@ mod tests {
             world.rig.clock.advance(PASS);
             let step = reconcile(&world.ctx(), &world.run).unwrap();
             assert_eq!(step, ReconcileStep::Ended, "{:?}", world.steps());
-            assert_eq!(issue_views(&world.rig.sim.calls()), 1);
+            assert_eq!(issue_views(&world.rig.sim.calls(), ISSUE), 1);
             assert_eq!(pull_views(&world.rig.sim.calls()), 2);
         }
 
@@ -5759,7 +5780,7 @@ mod tests {
                 reconcile(&world.ctx(), &world.run).unwrap(),
                 ReconcileStep::Unchanged
             );
-            assert_eq!(issue_views(&world.rig.sim.calls()), 1);
+            assert_eq!(issue_views(&world.rig.sim.calls(), ISSUE), 1);
             assert_eq!(pull_views(&world.rig.sim.calls()), 1);
         }
 
@@ -5774,7 +5795,7 @@ mod tests {
                 );
                 world.rig.clock.advance(PASS);
             }
-            assert_eq!(issue_views(&world.rig.sim.calls()), 3);
+            assert_eq!(issue_views(&world.rig.sim.calls(), ISSUE), 3);
             assert_eq!(pull_views(&world.rig.sim.calls()), 3);
         }
     }

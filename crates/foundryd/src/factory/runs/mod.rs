@@ -158,17 +158,20 @@ pub struct RunReads {
 #[derive(Debug, Default)]
 struct Kept {
     /// `text_stop`'s last answer.
-    text_stop: Option<(Read, TextAnswer)>,
+    text_stop: Option<KeptRead<TextAnswer>>,
     /// An `activity_since` read of a building run that found nothing new.
-    activity: Option<Read>,
+    activity: Option<KeptRead<()>>,
     /// When a `pr-open` run's pull request was last read and found open, on the clock.
     pull_request: Option<Duration>,
 }
 
-/// One read of a run's issue: the issue's `updatedAt` in the snapshot it was read beside, and
-/// when, on the clock.
+/// What one read about an issue found, kept with the issue's `updatedAt` in the snapshot it was
+/// read beside and when it was read, on the clock. The run steps' kept reads, and the pass's
+/// kept blockers and claims, all answer by it ([`KeptRead::holds`]).
 #[derive(Debug)]
-struct Read {
+pub(crate) struct KeptRead<T> {
+    /// What the read found.
+    pub(crate) found: T,
     updated_at: String,
     at: Duration,
 }
@@ -177,18 +180,19 @@ struct Read {
 /// `None` while the text stands.
 pub(super) type TextAnswer = Option<(&'static str, &'static str)>;
 
-impl Read {
-    fn new(updated_at: &str, at: Duration) -> Self {
+impl<T> KeptRead<T> {
+    pub(crate) fn new(found: T, updated_at: &str, at: Duration) -> Self {
         Self {
+            found,
             updated_at: updated_at.to_owned(),
             at,
         }
     }
 
     /// Whether this read still answers for an issue whose `updatedAt` is `updated_at`, at `now`:
-    /// only a move of `updatedAt` or [`RUN_READS_BACKSTOP`] has it read again.
-    fn holds(&self, updated_at: &str, now: Duration) -> bool {
-        self.updated_at == updated_at && now.saturating_sub(self.at) < RUN_READS_BACKSTOP
+    /// only a move of `updatedAt`, or `every` passing since the read, has it read again.
+    pub(crate) fn holds(&self, updated_at: &str, now: Duration, every: Duration) -> bool {
+        self.updated_at == updated_at && now.saturating_sub(self.at) < every
     }
 }
 
@@ -196,6 +200,12 @@ impl RunReads {
     /// Keeps only the runs `keep` answers true for.
     pub fn retain(&mut self, mut keep: impl FnMut(&RunId) -> bool) {
         self.runs.retain(|run, _| keep(run));
+    }
+
+    /// Whether anything is kept for `run`.
+    #[cfg(test)]
+    pub fn holds_run(&self, run: &RunId) -> bool {
+        self.runs.contains_key(run)
     }
 
     /// `text_stop`'s kept answer for `run`, when it was read beside the same `updated_at`,
@@ -206,8 +216,9 @@ impl RunReads {
         updated_at: &str,
         now: Duration,
     ) -> Option<TextAnswer> {
-        let (read, answer) = self.runs.get(run)?.text_stop.as_ref()?;
-        read.holds(updated_at, now).then_some(*answer)
+        let kept = self.runs.get(run)?.text_stop.as_ref()?;
+        kept.holds(updated_at, now, RUN_READS_BACKSTOP)
+            .then_some(kept.found)
     }
 
     pub(super) fn keep_text_stop(
@@ -218,7 +229,7 @@ impl RunReads {
         answer: TextAnswer,
     ) {
         self.runs.entry(run.clone()).or_default().text_stop =
-            Some((Read::new(updated_at, now), answer));
+            Some(KeptRead::new(answer, updated_at, now));
     }
 
     /// Whether `run`'s last `activity_since` read, which found nothing new, still answers.
@@ -226,11 +237,12 @@ impl RunReads {
         self.runs
             .get(run)
             .and_then(|kept| kept.activity.as_ref())
-            .is_some_and(|read| read.holds(updated_at, now))
+            .is_some_and(|read| read.holds(updated_at, now, RUN_READS_BACKSTOP))
     }
 
     pub(super) fn keep_activity(&mut self, run: &RunId, updated_at: &str, now: Duration) {
-        self.runs.entry(run.clone()).or_default().activity = Some(Read::new(updated_at, now));
+        self.runs.entry(run.clone()).or_default().activity =
+            Some(KeptRead::new((), updated_at, now));
     }
 
     /// Whether `run`'s pull request was last read and found open less than `every` before
@@ -1900,14 +1912,14 @@ pub(crate) mod testing {
         })
     }
 
-    /// The `gh issue view` calls made of [`ISSUE`].
-    pub fn issue_views(calls: &[Vec<String>]) -> usize {
+    /// The `gh issue view` calls made of issue `issue`.
+    pub fn issue_views(calls: &[Vec<String>], issue: u64) -> usize {
         calls
             .iter()
             .filter(|args| {
                 args.first().is_some_and(|w| w == "issue")
                     && args.get(1).is_some_and(|w| w == "view")
-                    && args.get(2).is_some_and(|w| *w == ISSUE.to_string())
+                    && args.get(2).is_some_and(|w| *w == issue.to_string())
             })
             .count()
     }
@@ -4122,7 +4134,7 @@ mod tests {
             let (closing, detail) = closed_issue(&rig.ctx(), &run, &seen).unwrap();
             assert_eq!(closing, Closing::PersonsMove);
             assert!(detail.unwrap().read().closed);
-            assert_eq!(issue_views(&rig.sim.calls()), 1);
+            assert_eq!(issue_views(&rig.sim.calls(), ISSUE), 1);
         }
 
         /// The state of a snapshot entry is its one `factory:*` label's, as a live read gives

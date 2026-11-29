@@ -20,8 +20,9 @@
 //!    run of Foundry's holds, is a foreign claim: listed, and left alone. An issue with no claim
 //!    comment of the login and no workspace of a run is neither: it is left alone and not
 //!    listed, since nothing claimed it (a marker in another login's comment counts for nothing).
-//!    The comments of such an issue are read again only once its `updatedAt` in the snapshot
-//!    has moved; until then the claim they last showed is used.
+//!    The comments of such an issue are read again once its `updatedAt` in the snapshot has
+//!    moved, or after `RUN_READS_BACKSTOP` (30 minutes); until then the claim they last showed
+//!    is used.
 //! 5. Every run is advanced through tasks 22 to 28, routed as each step's module says the pass
 //!    must ([`work_run`]): a stop asked for first, the gate's runs to the gate, the time limit,
 //!    the resume before the start and the build, the reconcile before the build, the build
@@ -174,7 +175,10 @@ use super::runs::progress::read_progress;
 use super::runs::resume::{self, ResumeStep};
 use super::runs::start::{self, ClaimOutcome, StartStep};
 use super::runs::stop::{self, ReconcileStep, StopStep};
-use super::runs::{RunContext, RunError, RunProject, RunReads, RunSettings, run_config};
+use super::runs::{
+    KeptRead, RUN_READS_BACKSTOP, RunContext, RunError, RunProject, RunReads, RunSettings,
+    run_config,
+};
 use super::status::{self, PassResults};
 use super::worker::{FleetView, Guard, Target, Worker, fleet_machine};
 use crate::clock::Clock;
@@ -279,40 +283,15 @@ pub struct Memo {
     /// An issue read clear has no entry: it goes on to its claim, which reads it live whatever
     /// a kept verdict says, so a clear one would never be used. An issue that leaves the ready
     /// list loses its entry.
-    blockers: BTreeMap<u64, Blockers>,
+    blockers: BTreeMap<u64, KeptRead<String>>,
     /// What the run steps keep from one pass to the next, by run: each run's context shares
     /// it. A run that is no longer unfinished loses its entry.
     reads: Arc<Mutex<RunReads>>,
-    /// The claim the comments of an issue in `triage` or `building` that no run holds last
-    /// showed, by issue number: reused while the issue's `updatedAt` in the snapshot is the one
-    /// they were read at. An issue that leaves both listings loses its entry.
-    claims: BTreeMap<u64, KeptClaim>,
-}
-
-/// An issue's newest claim comment of the login, as one read of its comments found it.
-#[derive(Debug)]
-struct KeptClaim {
-    claim: Option<Claim>,
-    /// The issue's `updatedAt` in the snapshot the read used.
-    updated_at: String,
-}
-
-/// A ready issue's open blockers as one read found them.
-#[derive(Debug)]
-struct Blockers {
-    /// What the issue waits for.
-    blocked: String,
-    /// The issue's `updatedAt` in the snapshot the read used.
-    updated_at: String,
-    /// When it was read, on the pass clock.
-    read_at: Duration,
-}
-
-impl Blockers {
-    /// Whether this read still answers for an issue whose `updatedAt` is `updated_at`, at `now`.
-    fn holds(&self, updated_at: &str, now: Duration) -> bool {
-        self.updated_at == updated_at && now.saturating_sub(self.read_at) < BLOCKERS_EVERY
-    }
+    /// The newest claim comment of the login the comments of an issue in `triage` or
+    /// `building` that no run holds last showed, by issue number: reused while the issue's
+    /// `updatedAt` in the snapshot is the one they were read at, for [`RUN_READS_BACKSTOP`]. An
+    /// issue that leaves both listings loses its entry.
+    claims: BTreeMap<u64, KeptRead<Option<Claim>>>,
 }
 
 /// A finished run as the status shows it, with where its `finished` event stands.
@@ -1225,8 +1204,9 @@ impl<'a, 'w> Pass<'a, 'w> {
     /// Whose claim `issue` carries: a run of Foundry's, named by Foundry's newest claim
     /// comment or, with no claim comment at all, by the fleet's workspace names; another
     /// factory's, or Foundry's at a host; another login's comment is none; or nothing at all.
-    /// The comments are read again only once the issue's `updatedAt` in the snapshot has moved
-    /// since they were last read; until then the claim they showed is used.
+    /// The comments are read again once the issue's `updatedAt` in the snapshot has moved since
+    /// they were last read, or [`RUN_READS_BACKSTOP`] after that read; until then the claim they
+    /// showed is used.
     fn found_claim(&mut self, issue: &IssueSummary) -> Result<Found, Ended> {
         let world = self.world;
         let repo = &world.project.repo;
@@ -1236,25 +1216,22 @@ impl<'a, 'w> Pass<'a, 'w> {
             .as_ref()
             .and_then(|snapshot| snapshot.issue(issue.number))
             .map(|snapped| snapped.updated_at.clone());
-        let kept = self
-            .memo
-            .claims
-            .get(&issue.number)
-            .filter(|kept| updated_at.as_deref() == Some(kept.updated_at.as_str()))
-            .map(|kept| kept.claim.clone());
+        let now = world.clock.now();
+        let kept = updated_at.as_deref().and_then(|updated_at| {
+            self.memo
+                .claims
+                .get(&issue.number)
+                .filter(|kept| kept.holds(updated_at, now, RUN_READS_BACKSTOP))
+                .map(|kept| kept.found.clone())
+        });
         let claim = match kept {
             Some(claim) => claim,
             None => {
                 let comments = world.tracker.issue_comments(repo, issue.number)?;
                 let claim = newest_claim(&comments, &world.project.login);
-                if let Some(updated_at) = updated_at {
-                    self.memo.claims.insert(
-                        issue.number,
-                        KeptClaim {
-                            claim: claim.clone(),
-                            updated_at,
-                        },
-                    );
+                if let Some(updated_at) = &updated_at {
+                    let read = KeptRead::new(claim.clone(), updated_at, now);
+                    self.memo.claims.insert(issue.number, read);
                 }
                 claim
             }
@@ -1574,19 +1551,15 @@ impl<'a, 'w> Pass<'a, 'w> {
                 .memo
                 .blockers
                 .get(&n)
-                .filter(|kept| kept.holds(&snapped.updated_at, now))
-                .map(|kept| kept.blocked.clone());
+                .filter(|kept| kept.holds(&snapped.updated_at, now, BLOCKERS_EVERY))
+                .map(|kept| kept.found.clone());
             let blocked = match kept {
                 Some(blocked) => Some(blocked),
                 None => {
                     let blocked = read_blockers(world.tracker, &repo, n, &snapped.body)?;
                     match &blocked {
                         Some(text) => {
-                            let read = Blockers {
-                                blocked: text.clone(),
-                                updated_at: snapped.updated_at.clone(),
-                                read_at: now,
-                            };
+                            let read = KeptRead::new(text.clone(), &snapped.updated_at, now);
                             self.memo.blockers.insert(n, read);
                         }
                         None => {
@@ -7836,9 +7809,10 @@ mod tests {
     }
 
     /// The reads of one issue a pass repeats only when the issue's `updatedAt` in the snapshot
-    /// moves.
+    /// moves, or when their time is up.
     mod reads_on_a_change {
         use super::*;
+        use crate::factory::runs::testing::issue_views;
 
         fn comment_reads(rig: &Rig, issue: u64) -> usize {
             rig.hub
@@ -7851,16 +7825,8 @@ mod tests {
                 .count()
         }
 
-        fn issue_views(rig: &Rig, issue: u64) -> usize {
-            rig.hub
-                .calls()
-                .iter()
-                .filter(|args| args.join(" ").starts_with(&format!("issue view {issue} ")))
-                .count()
-        }
-
         #[test]
-        fn an_unheld_building_issue_has_its_comments_read_again_only_when_it_changes() {
+        fn an_unheld_building_issue_has_its_comments_read_again_when_it_changes() {
             let mut rig = Rig::new();
             rig.hub.issue(4, &["factory:building"]);
             rig.hub
@@ -7888,6 +7854,34 @@ mod tests {
                 .edit(4, |issue| issue.updated_at = "2026-10-04T10:30:00Z".into());
             rig.clock.advance(SNAPSHOT_EVERY);
             assert_eq!(rig.pass().foreign, foreign);
+            assert_eq!(comment_reads(&rig, 4), 2);
+            rig.clock.advance(Duration::from_secs(30));
+            rig.pass();
+            assert_eq!(comment_reads(&rig, 4), 2);
+        }
+
+        /// With the issue unchanged, its kept claim answers for `RUN_READS_BACKSTOP`, as a
+        /// building run's kept reads do (P2d: "`found_claim`'s comment read follows the same
+        /// rule"); then its comments are read again.
+        #[test]
+        fn an_unheld_building_issue_has_its_comments_read_again_after_the_backstop() {
+            let mut rig = Rig::new();
+            rig.hub.issue(4, &["factory:building"]);
+            rig.hub
+                .edit(4, |issue| issue.assignees = vec![LOGIN.into()]);
+            rig.hub.comment_as(
+                4,
+                LOGIN,
+                "Claimed by machine vps.\n\n<!-- softfac:claim vps -->",
+            );
+            rig.pass();
+            assert_eq!(comment_reads(&rig, 4), 1);
+            rig.clock
+                .advance(RUN_READS_BACKSTOP - Duration::from_secs(1));
+            rig.pass();
+            assert_eq!(comment_reads(&rig, 4), 1);
+            rig.clock.advance(Duration::from_secs(1));
+            rig.pass();
             assert_eq!(comment_reads(&rig, 4), 2);
             rig.clock.advance(Duration::from_secs(30));
             rig.pass();
@@ -7932,7 +7926,7 @@ mod tests {
                 assert_eq!(report.failed, None, "{report:?}");
                 rig.clock.advance(Duration::from_secs(30));
             }
-            assert_eq!(issue_views(&rig, 5), 0, "{:?}", rig.hub.calls());
+            assert_eq!(issue_views(&rig.hub.calls(), 5), 0, "{:?}", rig.hub.calls());
         }
 
         #[test]
@@ -7942,14 +7936,14 @@ mod tests {
             rig.hub.edit(5, |i| i.assignees = vec![LOGIN.into()]);
             let run = rig.run_in(5, 1, State::Building);
             rig.pass();
-            assert_eq!(issue_views(&rig, 5), 0);
+            assert_eq!(issue_views(&rig.hub.calls(), 5), 0);
             // Closed on GitHub: the next snapshot no longer holds it, and the live read says
             // it is closed, which abandons the run.
             rig.hub.edit(5, |i| i.closed = true);
             rig.clock.advance(SNAPSHOT_EVERY);
             let report = rig.pass();
             assert_eq!(report.failed, None, "{report:?}");
-            assert_eq!(issue_views(&rig, 5), 1, "{:?}", rig.hub.calls());
+            assert_eq!(issue_views(&rig.hub.calls(), 5), 1, "{:?}", rig.hub.calls());
             assert!(
                 rig.ledger
                     .read(&run)
@@ -7958,6 +7952,95 @@ mod tests {
                     .any(|e| e.event == "finished"),
                 "{report:?}"
             );
+        }
+
+        /// A building run's approval timeline reads (the watch's `text_stop`) and activity
+        /// reads (its forward), as `(timeline, activity)`.
+        fn text_and_activity_reads(rig: &Rig) -> (usize, usize) {
+            let calls = rig.hub.calls();
+            let timeline = calls
+                .iter()
+                .filter(|args| args.iter().any(|a| a.contains("timelineItems")))
+                .count();
+            let activity = calls
+                .iter()
+                .filter(|args| args.iter().any(|a| a.contains("issues/5/comments?since=")))
+                .count();
+            (timeline, activity)
+        }
+
+        /// What a building run's watch and forward keep lives in the pass memo: kept across
+        /// passes while the issue's `updatedAt` stays put, read again once the snapshot shows
+        /// it moved, and forgotten once the run is finished.
+        #[test]
+        fn a_building_runs_text_and_activity_reads_are_kept_across_passes_until_its_issue_changes()
+        {
+            let mut rig = Rig::new();
+            let run = super::following_a_building_run::building_with_report(&mut rig);
+            // Its session's one turn is read already: it idles, and nothing is sent to it.
+            rig.ledger
+                .write(
+                    &run,
+                    &Event::StepChanged {
+                        step: "turn-read 1".into(),
+                    },
+                    &Cause::new(CauseStep::Advance, "test"),
+                )
+                .unwrap();
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            assert_eq!(
+                text_and_activity_reads(&rig),
+                (1, 1),
+                "{:?}",
+                rig.hub.calls()
+            );
+            // Ten passes, the snapshot read again every other one, and nothing changed.
+            for _ in 0..10 {
+                rig.clock.advance(Duration::from_secs(30));
+                let report = rig.pass();
+                assert_eq!(report.failed, None, "{report:?}");
+            }
+            assert_eq!(
+                text_and_activity_reads(&rig),
+                (1, 1),
+                "{:?}",
+                rig.hub.calls()
+            );
+            // The issue changed: once the snapshot shows it, each is read once more.
+            rig.hub
+                .edit(5, |issue| issue.updated_at = "2026-10-04T10:30:00Z".into());
+            rig.clock.advance(SNAPSHOT_EVERY);
+            rig.pass();
+            assert_eq!(
+                text_and_activity_reads(&rig),
+                (2, 2),
+                "{:?}",
+                rig.hub.calls()
+            );
+            rig.clock.advance(Duration::from_secs(30));
+            rig.pass();
+            assert_eq!(
+                text_and_activity_reads(&rig),
+                (2, 2),
+                "{:?}",
+                rig.hub.calls()
+            );
+            assert!(rig.memo.reads.lock().unwrap().holds_run(&run));
+            // Closed: the run is abandoned, and the pass after forgets what it kept.
+            rig.hub.edit(5, |issue| issue.closed = true);
+            rig.clock.advance(SNAPSHOT_EVERY);
+            rig.pass();
+            assert!(
+                rig.ledger
+                    .read(&run)
+                    .unwrap()
+                    .iter()
+                    .any(|e| e.event == "finished")
+            );
+            rig.clock.advance(Duration::from_secs(30));
+            rig.pass();
+            assert!(!rig.memo.reads.lock().unwrap().holds_run(&run));
         }
     }
 

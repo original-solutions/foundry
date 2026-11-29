@@ -2730,7 +2730,7 @@ mod tests {
                 assert_eq!(pass(&rig, &run), ReconcileStep::Abandoned);
                 assert!(rig.finished(&run));
                 assert_eq!(pull_views(&rig.sim.calls()), 2);
-                assert_eq!(issue_views(&rig.sim.calls()), 1);
+                assert_eq!(issue_views(&rig.sim.calls(), ISSUE), 1);
             }
 
             #[test]
@@ -2842,7 +2842,7 @@ mod tests {
                 rig.sim.set_labels(&[]);
                 stopped(&rig, &run, LABEL_REMOVED);
                 // The watch's read and the stuck path's own: no read more with no snapshot.
-                assert_eq!(issue_views(&rig.sim.calls()), 2);
+                assert_eq!(issue_views(&rig.sim.calls(), ISSUE), 2);
             }
 
             #[test]
@@ -2851,7 +2851,7 @@ mod tests {
                 rig.sim.set_assignees(&[LOGIN, "mallory"]);
                 stopped(&rig, &run, ASSIGNEE_CHANGED);
                 assert!(!rig.sim.comments().iter().any(|c| c.contains("mallory")));
-                assert_eq!(issue_views(&rig.sim.calls()), 2);
+                assert_eq!(issue_views(&rig.sim.calls(), ISSUE), 2);
             }
 
             /// The snapshot still shows the label the factory moved the issue from (its search can
@@ -2864,7 +2864,7 @@ mod tests {
                 assert_eq!(pass(&rig, &run), ReconcileStep::Unchanged);
                 assert!(!rig.finished(&run));
                 assert_eq!(rig.sim.labels(), vec!["factory:building"]);
-                assert_eq!(issue_views(&rig.sim.calls()), 1);
+                assert_eq!(issue_views(&rig.sim.calls(), ISSUE), 1);
                 assert!(calls(&rig).is_empty());
             }
 
@@ -2879,7 +2879,7 @@ mod tests {
                 ));
                 assert_eq!(pass(&rig, &run), ReconcileStep::Unchanged);
                 assert!(!rig.finished(&run));
-                assert_eq!(issue_views(&rig.sim.calls()), 1);
+                assert_eq!(issue_views(&rig.sim.calls(), ISSUE), 1);
             }
 
             /// A removed label the snapshot and the live read agree on stops the run as before.
@@ -2890,7 +2890,7 @@ mod tests {
                 rig.snapshot = Some(snapshot_holding(&["bug"], &[LOGIN], UPDATED));
                 stopped(&rig, &run, LABEL_REMOVED);
                 // The live read that judged it, and the stuck path's own, as with no snapshot.
-                assert_eq!(issue_views(&rig.sim.calls()), 2);
+                assert_eq!(issue_views(&rig.sim.calls(), ISSUE), 2);
             }
 
             /// An assignee the snapshot and the live read agree on stops the run as before.
@@ -2917,7 +2917,7 @@ mod tests {
                 assert_eq!(pass(&rig, &run), ReconcileStep::Abandoned);
                 assert!(rig.finished(&run));
                 assert_eq!(stuck_comments(&rig), 0);
-                assert_eq!(issue_views(&rig.sim.calls()), 1);
+                assert_eq!(issue_views(&rig.sim.calls(), ISSUE), 1);
             }
 
             /// The same live read finds the issue closed by the run's own merged pull request:
@@ -2933,7 +2933,7 @@ mod tests {
                 assert_eq!(pass(&rig, &run), ReconcileStep::Ended);
                 assert!(rig.finished(&run));
                 assert_eq!(stuck_comments(&rig), 0);
-                assert_eq!(issue_views(&rig.sim.calls()), 1);
+                assert_eq!(issue_views(&rig.sim.calls(), ISSUE), 1);
             }
 
             /// What a stop of the round's session says: ended in the round's workspace, which is
