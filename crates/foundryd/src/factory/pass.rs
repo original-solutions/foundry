@@ -2248,7 +2248,8 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use foundry_proto::factory::{
-        FactorySettings, FactoryStatus, MachineHeld, NotHolding, ProjectFactory, RunId, SessionTurn,
+        FactorySettings, FactoryStatus, MachineHeld, NotHolding, Priority, ProjectFactory, RunId,
+        SessionTurn,
     };
     use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
     use foundry_proto::record::{MachineSample, Record, Session, Workspace};
@@ -2408,7 +2409,7 @@ mod tests {
         clock: FakeClock,
         project: RunProject,
         shared: SharedSettings,
-        book: Book,
+        book: Arc<Book>,
         memo: Memo,
     }
 
@@ -2514,7 +2515,7 @@ mod tests {
                     login: LOGIN.into(),
                 },
                 shared,
-                book: Book::default(),
+                book: Arc::new(Book::default()),
                 memo: Memo::default(),
             }
         }
@@ -4768,6 +4769,323 @@ mod tests {
             assert!(!idle.is_empty());
             assert!(!idle.contains("s3cr3t"), "{idle}");
         }
+
+        // ----- the score -----
+
+        fn pid(n: u128) -> ProjectId {
+            ProjectId(uuid::Uuid::from_u128(n))
+        }
+
+        fn claimant(n: u128, priority: Priority, runs: u32, granted: Option<u64>) -> Claimant {
+            Claimant {
+                project: pid(n),
+                priority,
+                runs,
+                granted,
+            }
+        }
+
+        #[test]
+        fn a_project_below_its_share_has_the_stronger_claim() {
+            // (runs + 1) * the other's weight against the other's (runs + 1) * its own.
+            let high = claimant(2, Priority::High, 1, Some(1));
+            let normal = claimant(1, Priority::Normal, 1, Some(2));
+            assert!(stronger(&high, &normal), "2/4 against 2/2");
+            assert!(!stronger(&normal, &high));
+            let low = claimant(3, Priority::Low, 0, None);
+            assert!(
+                stronger(&low, &normal),
+                "1/1 against 2/2 ties, fewer runs wins"
+            );
+            assert!(!stronger(&normal, &low));
+        }
+
+        #[test]
+        fn a_tie_goes_to_fewer_runs_then_the_least_recently_granted_then_the_lower_id() {
+            // High with 1 run and Normal with none are level at 1/2.
+            let high = claimant(1, Priority::High, 1, Some(5));
+            let normal = claimant(2, Priority::Normal, 0, Some(9));
+            assert!(stronger(&normal, &high));
+            assert!(!stronger(&high, &normal));
+
+            let never = claimant(2, Priority::Normal, 1, None);
+            let early = claimant(1, Priority::Normal, 1, Some(3));
+            let late = claimant(0, Priority::Normal, 1, Some(4));
+            assert!(stronger(&never, &early), "never granted is the oldest");
+            assert!(stronger(&never, &late));
+            assert!(stronger(&early, &late), "the smaller grant is the older");
+            assert!(!stronger(&late, &early));
+
+            let low_id = claimant(1, Priority::Normal, 1, Some(3));
+            let high_id = claimant(2, Priority::Normal, 1, Some(3));
+            assert!(stronger(&low_id, &high_id));
+            assert!(!stronger(&high_id, &low_id));
+            assert!(!stronger(&low_id, &low_id), "never stronger than itself");
+        }
+
+        #[test]
+        fn the_score_does_not_overflow_at_the_most_runs() {
+            let most = claimant(1, Priority::Low, u32::MAX, None);
+            let none = claimant(2, Priority::High, 0, None);
+            assert!(stronger(&none, &most));
+            assert!(!stronger(&most, &none));
+        }
+
+        fn shared_with(list: &[(u128, Priority)]) -> SharedSettings {
+            let mut shared = SharedSettings::default();
+            for (n, priority) in list {
+                shared.project_factory.insert(
+                    pid(*n),
+                    ProjectFactory {
+                        on: true,
+                        login: format!("login-{n}"),
+                        priority: *priority,
+                        ..Default::default()
+                    },
+                );
+            }
+            shared
+        }
+
+        /// The runs each of `list` holds once `slots` slots were given out one at a time, each
+        /// to the strongest of the projects, which always have work.
+        fn shares(slots: u32, list: &[(u128, Priority)]) -> Vec<u32> {
+            let shared = shared_with(list);
+            let book = Book::default();
+            let tickets: Vec<Ticket> = list.iter().map(|(n, _)| book.ticket(pid(*n))).collect();
+            for ticket in &tickets {
+                book.begin(*ticket, held(0)).unwrap();
+            }
+            for _ in 0..slots {
+                let at = strongest(&book, &shared, list);
+                assert!(book.take_claim(tickets[at], slots));
+            }
+            let state = book.lock();
+            list.iter()
+                .map(|(n, _)| state.held.get(&pid(*n)).map_or(0, |h| h.runs))
+                .collect()
+        }
+
+        /// The index in `list` of the project with the strongest claim now.
+        fn strongest(book: &Book, shared: &SharedSettings, list: &[(u128, Priority)]) -> usize {
+            let state = book.lock();
+            let all: Vec<Claimant> = list
+                .iter()
+                .map(|(n, _)| state.claimant(pid(*n), shared))
+                .collect();
+            let mut best = 0;
+            for at in 1..all.len() {
+                if stronger(&all[at], &all[best]) {
+                    best = at;
+                }
+            }
+            best
+        }
+
+        #[test]
+        fn high_normal_and_low_share_slots_four_to_two_to_one() {
+            use Priority::{High, Low, Normal};
+            let list = [(1, High), (2, Normal), (3, Low)];
+            assert_eq!(shares(3, &list), vec![2, 1, 0]);
+            assert_eq!(shares(5, &list), vec![3, 1, 1]);
+            assert_eq!(shares(6, &list), vec![3, 2, 1]);
+            assert_eq!(shares(10, &list), vec![6, 3, 1]);
+        }
+
+        #[test]
+        fn a_low_project_with_the_lowest_id_does_not_take_the_first_slot_from_high() {
+            use Priority::{High, Low, Normal};
+            assert_eq!(
+                shares(1, &[(1, Low), (2, High), (3, Normal)]),
+                vec![0, 1, 0]
+            );
+        }
+
+        #[test]
+        fn high_two_normals_and_low_share_slots() {
+            use Priority::{High, Low, Normal};
+            let list = [(1, High), (2, Normal), (3, Normal), (4, Low)];
+            assert_eq!(shares(6, &list), vec![3, 1, 1, 1]);
+            assert_eq!(shares(10, &list), vec![5, 2, 2, 1]);
+            let list = [(4, Low), (3, Normal), (2, Normal), (1, High)];
+            assert_eq!(shares(6, &list), vec![1, 1, 1, 3]);
+            assert_eq!(shares(10, &list), vec![1, 2, 2, 5]);
+        }
+
+        #[test]
+        fn four_normals_on_six_slots_give_two_of_them_two_runs_and_two_of_them_one() {
+            use Priority::Normal;
+            let mut runs = shares(6, &[(1, Normal), (2, Normal), (3, Normal), (4, Normal)]);
+            runs.sort_unstable();
+            assert_eq!(runs, vec![1, 1, 2, 2]);
+        }
+
+        #[test]
+        fn the_extra_slot_of_two_normals_alternates_between_them() {
+            use Priority::Normal;
+            let list = [(1, Normal), (2, Normal)];
+            let shared = shared_with(&list);
+            let book = Book::default();
+            let tickets = [book.ticket(pid(1)), book.ticket(pid(2))];
+            for ticket in tickets {
+                book.begin(ticket, held(0)).unwrap();
+            }
+            let runs = |n: u128| book.lock().held[&pid(n)].runs;
+            for _ in 0..3 {
+                let at = strongest(&book, &shared, &list);
+                assert!(book.take_claim(tickets[at], 3));
+            }
+            assert_eq!((runs(1), runs(2)), (2, 1));
+            let mut extra = vec![];
+            for _ in 0..6 {
+                // The project with two runs finishes one, and the slot is claimed again.
+                let two = if runs(1) == 2 { 0 } else { 1 };
+                book.give_run(tickets[two]);
+                let at = strongest(&book, &shared, &list);
+                assert!(book.take_claim(tickets[at], 3));
+                extra.push(at);
+                assert_eq!(runs(1) + runs(2), 3);
+            }
+            assert_eq!(extra, vec![1, 0, 1, 0, 1, 0], "{extra:?}");
+        }
+
+        #[test]
+        fn a_claim_stamps_the_grant_and_a_plain_run_does_not() {
+            let book = Book::default();
+            let a = book.ticket(pid(1));
+            book.begin(a, held(0)).unwrap();
+            assert!(book.take_run(a, 5));
+            assert_eq!(book.lock().granted.get(&pid(1)), None);
+            assert!(book.take_claim(a, 5));
+            assert_eq!(book.lock().granted.get(&pid(1)), Some(&1));
+            assert!(book.take_claim(a, 5));
+            assert_eq!(book.lock().granted.get(&pid(1)), Some(&2));
+            // A claim refused for the limit stamps nothing.
+            assert!(!book.take_claim(a, 3));
+            assert_eq!(book.lock().granted.get(&pid(1)), Some(&2));
+            assert_eq!(book.lock().held[&pid(1)].runs, 3);
+        }
+
+        // ----- waiting -----
+
+        /// X (id 1) with the runs it holds, Y (id 2) waiting from pass 7, both Normal.
+        fn x_and_a_waiting_y(x_runs: u32) -> (Book, Ticket, Ticket, SharedSettings) {
+            let book = Book::default();
+            let x = book.ticket(pid(1));
+            let y = book.ticket(pid(2));
+            book.begin(x, held(x_runs)).unwrap();
+            book.begin(y, held(0)).unwrap();
+            book.wait(y, 7, "rawphp", "why");
+            let shared = shared_with(&[(1, Priority::Normal), (2, Priority::Normal)]);
+            (book, x, y, shared)
+        }
+
+        fn names(book: &Book, ticket: Ticket, shared: &SharedSettings) -> Vec<(String, String)> {
+            book.stronger_waiting(ticket, shared)
+        }
+
+        #[test]
+        fn a_waiting_project_is_named_to_a_rival_it_is_stronger_than() {
+            let (book, x, y, shared) = x_and_a_waiting_y(2);
+            assert_eq!(
+                names(&book, x, &shared),
+                vec![("rawphp".to_owned(), "why".to_owned())]
+            );
+            assert!(names(&book, y, &shared).is_empty(), "never itself");
+            assert_eq!(book.waiting_pass(pid(2)), Some(7));
+        }
+
+        #[test]
+        fn a_waiting_project_that_is_not_stronger_is_not_named() {
+            // X holds nothing and Y nothing: a tie goes to the lower id, X.
+            let (book, x, _, shared) = x_and_a_waiting_y(0);
+            assert!(names(&book, x, &shared).is_empty());
+        }
+
+        #[test]
+        fn a_priority_decides_who_is_named() {
+            // Both hold nothing: a tie goes to X, the lower id, unless Y is High.
+            let (book, x, _, mut shared) = x_and_a_waiting_y(0);
+            shared.project_factory.get_mut(&pid(2)).unwrap().priority = Priority::Low;
+            assert_eq!(names(&book, x, &shared).len(), 0);
+            shared.project_factory.get_mut(&pid(2)).unwrap().priority = Priority::High;
+            assert_eq!(names(&book, x, &shared).len(), 1);
+        }
+
+        #[test]
+        fn a_project_stops_waiting_when_it_says_so_is_forgotten_or_has_a_stale_ticket() {
+            let (book, x, y, shared) = x_and_a_waiting_y(2);
+            book.stop_waiting(y);
+            assert_eq!(book.waiting_pass(pid(2)), None);
+            assert!(names(&book, x, &shared).is_empty());
+
+            book.wait(y, 8, "rawphp", "why");
+            assert_eq!(book.waiting_pass(pid(2)), Some(8));
+            book.forget(pid(2));
+            assert_eq!(book.waiting_pass(pid(2)), None);
+            // The ticket is stale now: it neither sets nor clears a mark.
+            book.wait(y, 9, "rawphp", "why");
+            assert_eq!(book.waiting_pass(pid(2)), None);
+            let fresh = book.ticket(pid(2));
+            book.wait(fresh, 10, "rawphp", "why");
+            book.stop_waiting(y);
+            assert_eq!(
+                book.waiting_pass(pid(2)),
+                Some(10),
+                "a stale stop does nothing"
+            );
+            // A stale ticket asks of nobody.
+            assert!(names(&book, y, &shared).is_empty());
+        }
+
+        #[test]
+        fn forgetting_a_project_drops_its_grant_and_what_others_saw_of_it() {
+            let (book, x, y, _) = x_and_a_waiting_y(2);
+            assert!(book.take_claim(y, 9));
+            book.passed(x);
+            assert!(book.lock().granted.contains_key(&pid(2)));
+            book.forget(pid(2));
+            let state = book.lock();
+            assert!(!state.granted.contains_key(&pid(2)));
+            assert!(state.seen.values().all(|seen| !seen.contains_key(&pid(2))));
+            drop(state);
+            book.forget(pid(1));
+            assert!(book.lock().seen.is_empty());
+        }
+
+        #[test]
+        fn a_mark_that_stays_the_same_across_two_passes_of_a_rival_stops_counting() {
+            let (book, x, y, shared) = x_and_a_waiting_y(2);
+            assert_eq!(names(&book, x, &shared).len(), 1);
+            book.passed(x);
+            assert_eq!(names(&book, x, &shared).len(), 1, "one pass is not enough");
+            book.passed(x);
+            assert!(
+                names(&book, x, &shared).is_empty(),
+                "two passes of one mark"
+            );
+            // Y's next pass sets a new mark, which counts again.
+            book.wait(y, 8, "rawphp", "why");
+            assert_eq!(names(&book, x, &shared).len(), 1);
+            book.passed(x);
+            assert_eq!(names(&book, x, &shared).len(), 1);
+            book.passed(x);
+            assert!(names(&book, x, &shared).is_empty());
+        }
+
+        #[test]
+        fn an_expired_mark_is_ignored_by_the_rival_that_saw_it_and_not_by_another() {
+            let (book, x, _, mut shared) = x_and_a_waiting_y(2);
+            let z = book.ticket(pid(3));
+            book.begin(z, held(2)).unwrap();
+            shared
+                .project_factory
+                .insert(pid(3), shared.project_factory[&pid(1)].clone());
+            book.passed(x);
+            book.passed(x);
+            assert!(names(&book, x, &shared).is_empty());
+            assert_eq!(names(&book, z, &shared).len(), 1);
+        }
     }
     mod the_book_and_the_lease {
         use super::*;
@@ -4839,6 +5157,305 @@ mod tests {
                 None,
                 "one failed pass since the not-holding one"
             );
+        }
+    }
+
+    mod sharing_the_fleet {
+        use super::*;
+
+        const RIVAL: &str = "rawphp";
+
+        fn held(runs: u32) -> Held {
+            Held {
+                runs,
+                gates: 0,
+                placed: vec![],
+            }
+        }
+
+        fn on(login: &str, priority: Priority) -> ProjectFactory {
+            ProjectFactory {
+                on: true,
+                login: login.into(),
+                priority,
+                ..Default::default()
+            }
+        }
+
+        /// The builder holds `logins`, and is the only machine.
+        fn builder_holding(rig: &mut Rig, logins: &[&str]) {
+            rig.view = StoreView::builder()
+                .online(me())
+                .online(builder_machine())
+                .sample(sample(builder_machine(), 0))
+                .held(
+                    builder_machine(),
+                    MachineHeld {
+                        logins: logins.iter().map(|l| (*l).to_owned()).collect(),
+                        skill: true,
+                        ..Default::default()
+                    },
+                )
+                .build();
+        }
+
+        /// `project` holds `runs` in the book and waits since its pass `pass`, as `name`.
+        fn waits(rig: &mut Rig, project: ProjectId, priority: Priority, runs: u32, name: &str) {
+            rig.shared
+                .project_factory
+                .insert(project, on(RIVAL, priority));
+            rig.book.seed(project, held(runs));
+            let ticket = rig.book.ticket(project);
+            rig.book.wait(ticket, 7, RIVAL, name);
+        }
+
+        /// A second project's rig on the same book, claiming as `LOGIN`.
+        fn rival_rig(x: &Rig) -> Rig {
+            let mut y = Rig::new();
+            y.project.id = other_project();
+            y.shared
+                .project_factory
+                .insert(other_project(), on(LOGIN, Priority::Normal));
+            y.book = x.book.clone();
+            y
+        }
+
+        #[test]
+        fn a_claim_leaves_the_machine_a_waiting_project_can_use_and_that_project_claims_it() {
+            let mut x = Rig::new();
+            for n in [3, 4] {
+                x.run_in(n, 1, State::Building);
+                x.hub.issue(n, &["factory:building"]);
+            }
+            x.hub.ready(9);
+            x.shared
+                .project_factory
+                .insert(other_project(), on(LOGIN, Priority::Normal));
+            let mut y = rival_rig(&x);
+            y.hub.ready(5);
+            // Y holds none and waits for a machine; X holds two, with a slot free.
+            let ticket = x.book.ticket(other_project());
+            x.book.begin(ticket, held(0)).unwrap();
+            x.book.wait(ticket, 1, LOGIN, "Y");
+
+            let report = x.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            assert!(x.claimed_issues().is_empty(), "{:?}", x.claimed_issues());
+            assert_eq!(
+                waiting_reason(&report, 9).as_deref(),
+                Some("waiting behind Y")
+            );
+            assert_eq!(x.book.runs_free(3), 1, "the slot is still free for Y");
+            assert!(x.book.waiting_pass(project_id()).is_some());
+
+            let report = y.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            assert_eq!(y.claimed_issues(), vec![5]);
+            assert_eq!(x.book.runs_free(3), 0);
+        }
+
+        #[test]
+        fn a_machine_that_holds_only_the_claimers_login_is_free_to_it_whoever_waits() {
+            let mut x = Rig::new();
+            x.hub.ready(9);
+            waits(&mut x, other_project(), Priority::High, 0, "Y");
+            builder_holding(&mut x, &[LOGIN]);
+            let report = x.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            assert_eq!(x.claimed_issues(), vec![9]);
+        }
+
+        #[test]
+        fn a_mark_that_stops_changing_holds_a_project_back_for_two_of_its_passes() {
+            let mut x = Rig::new();
+            x.hub.ready(9);
+            waits(&mut x, other_project(), Priority::High, 0, "Y");
+            builder_holding(&mut x, &[LOGIN, RIVAL]);
+            for _ in 0..2 {
+                let report = x.pass();
+                assert_eq!(
+                    waiting_reason(&report, 9).as_deref(),
+                    Some("waiting behind Y")
+                );
+                assert!(x.claimed_issues().is_empty());
+            }
+            let report = x.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            assert_eq!(x.claimed_issues(), vec![9], "the mark no longer holds it");
+        }
+
+        #[test]
+        fn a_mark_that_is_set_again_holds_a_project_back_again() {
+            let mut x = Rig::new();
+            x.hub.ready(9);
+            waits(&mut x, other_project(), Priority::High, 0, "Y");
+            builder_holding(&mut x, &[LOGIN, RIVAL]);
+            x.pass();
+            x.pass();
+            let ticket = x.book.ticket(other_project());
+            x.book.wait(ticket, 8, RIVAL, "Y");
+            let report = x.pass();
+            assert_eq!(
+                waiting_reason(&report, 9).as_deref(),
+                Some("waiting behind Y")
+            );
+            assert!(x.claimed_issues().is_empty());
+        }
+
+        #[test]
+        fn every_project_that_is_waited_behind_is_named() {
+            let mut x = Rig::new();
+            x.hub.ready(9);
+            waits(&mut x, other_project(), Priority::High, 0, "Y");
+            waits(
+                &mut x,
+                ProjectId(uuid::Uuid::from_u128(0x7003)),
+                Priority::High,
+                0,
+                "Z",
+            );
+            builder_holding(&mut x, &[LOGIN, RIVAL]);
+            let report = x.pass();
+            assert_eq!(
+                waiting_reason(&report, 9).as_deref(),
+                Some("waiting behind Y, Z")
+            );
+        }
+
+        #[test]
+        fn a_machine_refused_for_another_reason_puts_the_kept_for_in_the_list() {
+            let mut x = Rig::new();
+            x.hub.ready(9);
+            x.hub.ready(10);
+            waits(&mut x, other_project(), Priority::High, 0, "Y");
+            let second = MachineId(uuid::Uuid::from_u128(0x3));
+            x.shared.machines.push(Machine {
+                id: second,
+                name: "second".into(),
+                address: String::new(),
+                key: String::new(),
+            });
+            x.shared.limits.insert(second, limits(1));
+            let held_by = |logins: &[&str]| MachineHeld {
+                logins: logins.iter().map(|l| (*l).to_owned()).collect(),
+                skill: true,
+                ..Default::default()
+            };
+            x.view = StoreView::builder()
+                .online(me())
+                .online(builder_machine())
+                .online(second)
+                .sample(sample(builder_machine(), 0))
+                .sample(sample(second, 1))
+                .held(builder_machine(), held_by(&[LOGIN, RIVAL]))
+                .held(second, held_by(&[LOGIN]))
+                .build();
+            let report = x.pass();
+            let reason =
+                "no machine can take it now: builder: kept for Y; second: sessions 1 at limit 1";
+            assert_eq!(waiting_reason(&report, 9).as_deref(), Some(reason));
+            assert_eq!(waiting_reason(&report, 10).as_deref(), Some(reason));
+            assert!(x.claimed_issues().is_empty());
+        }
+
+        #[test]
+        fn a_project_with_a_ready_issue_left_for_a_slot_or_a_machine_is_waiting() {
+            let mut slot = Rig::new();
+            slot.fleet_settings(|f| f.max_runs = 1);
+            slot.book.seed(other_project(), held(1));
+            slot.hub.ready(5);
+            slot.pass();
+            assert!(slot.book.waiting_pass(project_id()).is_some());
+
+            let mut machine = Rig::new();
+            machine.view = StoreView::builder().online(me()).build();
+            machine.hub.ready(5);
+            machine.pass();
+            assert!(machine.book.waiting_pass(project_id()).is_some());
+        }
+
+        #[test]
+        fn a_project_that_claims_all_it_has_is_not_waiting() {
+            let mut x = Rig::new();
+            x.hub.ready(5);
+            let ticket = x.book.ticket(project_id());
+            x.book.wait(ticket, 1, LOGIN, "X");
+            x.pass();
+            assert_eq!(x.claimed_issues(), vec![5]);
+            assert_eq!(x.book.waiting_pass(project_id()), None);
+        }
+
+        #[test]
+        fn a_paused_project_and_a_paused_fleet_are_never_waiting() {
+            for fleet in [false, true] {
+                let mut x = Rig::new();
+                x.hub.ready(5);
+                if fleet {
+                    x.fleet_settings(|f| f.paused = true);
+                } else {
+                    x.project_settings(|p| p.paused = true);
+                }
+                let ticket = x.book.ticket(project_id());
+                x.book.wait(ticket, 1, LOGIN, "X");
+                let report = x.pass();
+                assert!(x.claimed_issues().is_empty());
+                assert!(waiting_reason(&report, 5).is_some(), "{report:?}");
+                assert_eq!(x.book.waiting_pass(project_id()), None, "fleet {fleet}");
+            }
+        }
+
+        #[test]
+        fn a_project_whose_ready_issues_are_all_blocked_is_never_waiting() {
+            let mut x = Rig::new();
+            x.hub.issue(4, &[]);
+            x.hub.ready(5);
+            x.hub.edit(5, |issue| issue.linked = vec![4]);
+            let ticket = x.book.ticket(project_id());
+            x.book.wait(ticket, 1, LOGIN, "X");
+            x.pass();
+            assert!(x.claimed_issues().is_empty());
+            assert_eq!(x.book.waiting_pass(project_id()), None);
+        }
+
+        #[test]
+        fn a_postponed_issue_does_not_make_a_project_wait() {
+            let mut x = Rig::new();
+            x.hub.issue(5, &["factory:ready", "postponed"]);
+            x.pass();
+            assert_eq!(x.book.waiting_pass(project_id()), None);
+        }
+
+        #[test]
+        fn a_pass_that_does_not_hold_the_lease_stops_waiting() {
+            for lease in [
+                LeaseState::NoToken,
+                LeaseState::HeldBy {
+                    machine: builder_machine(),
+                    generation: 4,
+                },
+            ] {
+                let mut x = Rig::new();
+                x.hub.ready(5);
+                let ticket = x.book.ticket(project_id());
+                x.book.wait(ticket, 1, LOGIN, "X");
+                x.lease = lease;
+                x.guard = Box::new(Lost);
+                x.pass();
+                assert_eq!(x.book.waiting_pass(project_id()), None);
+            }
+        }
+
+        #[test]
+        fn with_every_project_normal_and_nobody_waiting_a_claim_is_as_it_was() {
+            let mut x = Rig::new();
+            x.hub.ready(5);
+            x.hub.ready(6);
+            x.shared
+                .project_factory
+                .insert(other_project(), on(LOGIN, Priority::Normal));
+            x.book.seed(other_project(), held(1));
+            x.pass();
+            assert_eq!(x.claimed_issues(), vec![5, 6]);
         }
     }
 
