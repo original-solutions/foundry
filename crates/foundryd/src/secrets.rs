@@ -3322,6 +3322,33 @@ mod tests {
         }
     }
 
+    /// A held App's key forms keep the work linear in the text, as any value does: each form
+    /// is one more value, never a cost that grows with the text.
+    #[test]
+    fn hide_known_reads_64_kb_with_an_app_held_in_bounded_work() {
+        let held = format!("5972789\n{}", test_app_pem());
+        let mut values = vec![TOKEN.to_owned()];
+        values.extend(hidden_forms("github-app:acme", held));
+        // Each line of the key and each 64 characters of its body, the key, the key with its
+        // breaks written as `\n`, its body and the value as held: no more forms than that.
+        let lines = test_app_key_lines();
+        let forms_max = 2 * lines.len() + 4;
+        assert!(values.len() <= forms_max + 1, "{} forms", values.len() - 1);
+        let line = &lines[3];
+        for unit in [" ", "\n", "\u{1b}[", "a", "MIIE", &line[..20]] {
+            let mut text = String::new();
+            while text.len() < 64 * 1024 - 100 {
+                text.push_str(unit);
+            }
+            text.push_str(&format!("\n{line}\n"));
+            let mut work = 0;
+            let hidden = hide_values(&text, &values, &mut work);
+            assert!(hidden.ends_with("\n***\n"), "{unit:?}");
+            let bound = 8 * text.chars().count() * (forms_max + 2);
+            assert!(work <= bound, "{unit:?}: {work} steps");
+        }
+    }
+
     /// The steps `hide_values` takes on `text`, and the most places of matched characters
     /// that each value's [`Split`] holds at once, summed over the values.
     fn work_and_held(text: &str, values: &[String]) -> (usize, usize) {
