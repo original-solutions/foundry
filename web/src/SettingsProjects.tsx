@@ -12,7 +12,7 @@ import { diff, type Field, type Refusal } from "./reviewDiff";
 import { ReviewBar, useLeaveGuard } from "./ReviewBar";
 import { Page, Row, type PageProps } from "./SettingsPage";
 
-/** What each project's rows hold, as `{id}:on`, `{id}:login`, `{id}:paused` and `{id}:priority`, so edits and changes are keyed alike. */
+/** What each project's rows hold, as `{id}:on`, `{id}:login` (the logins as one field), `{id}:paused` and `{id}:priority`, so edits and changes are keyed alike. */
 type Values = Record<string, boolean | string>;
 type Edits = Partial<Values>;
 
@@ -27,12 +27,12 @@ const PRIORITIES: { value: Priority; label: string }[] = [
   { value: "low", label: "Low" },
 ];
 
-/** One project's setting as the flat values the bar compares; a login is compared trimmed. */
+/** One project's setting as the flat values the bar compares; the logins are compared as the list they parse to, so spacing and separators do not count. */
 function flat(id: string, f: ProjectFactory): Values {
   return { [keyOn(id)]: f.on, [keyLogin(id)]: showLogins(f.logins), [keyPaused(id)]: f.paused, [keyPriority(id)]: f.priority ?? "normal" };
 }
 
-/** The fields the bar lists for `projects`: each project's switch, login, pause and priority. */
+/** The fields the bar lists for `projects`: each project's switch, logins, pause and priority. */
 function fieldsOf(projects: Project[]): Field<Values>[] {
   const onOff = (v: boolean | string) => (v ? "on" : "off");
   return projects.flatMap((p) => [
@@ -94,13 +94,13 @@ function CoverageLine({ login, state, machines }: { login: string; state: PagePr
 
 /**
  * Settings → Projects: a block per project (`id="project-{id}"`, which the Factory view links
- * to) with its repo as the settings show it and its factory switch, GitHub login, pause and priority, then
+ * to) with its repo as the settings show it and its factory switch, GitHub logins (an ordered list), pause and priority, then
  * the form that adds a project. The controls collect in the review bar, each as old → new,
  * and one Save sends one request per changed project, the whole setting built from the newest
  * value the settings hold for it plus its edits; a refused project stays, with the reason beside
  * its field. Before the daemon's settings arrive the setting is unknown and no control is shown,
- * since a change built from a guess would overwrite it. Under a login of a project whose factory
- * is on, a line says which machines hold it (the saved login, until a changed one is saved).
+ * since a change built from a guess would overwrite it. Under the logins of a project whose factory
+ * is on, a line for each says which machines hold it (the saved logins, until a changed list is saved).
  * Remove, which asks once more, and Add send at once, outside the bar: Add keeps what was typed
  * on a refusal and sends again under the same id until the typing changes, and a project added is
  * picked in the task box.
@@ -199,7 +199,7 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
       const p = changed[i];
       const keys = [keyOn(p.id), keyLogin(p.id), keyPaused(p.id), keyPriority(p.id)];
       if (result.status === "rejected") {
-        // The daemon names no field; the login is what a factory is most often refused for.
+        // The daemon names no field; the logins are what a factory is most often refused for.
         const edited = keys.filter((key) => key in sent);
         const key = edited.includes(keyLogin(p.id)) ? keyLogin(p.id) : (edited[0] ?? keyOn(p.id));
         const message = result.reason instanceof Error ? result.reason.message : "The factory setting was not saved.";
@@ -283,7 +283,7 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
                 </Row>
                 <Row
                   label="GitHub logins"
-                  help="The logins its claims and pull requests act as, in order, separated by commas or spaces. Blank takes the coordinator's default."
+                  help="The factory acts as the first login in this list that the coordinator holds a token for; the others stand in when it holds none for the earlier ones. Separate them with commas or spaces. Blank takes the coordinator's default."
                   htmlFor={`${id}-${p.id}-login`}
                   changed={isChanged(keyLogin(p.id))}
                   stale={isStale(keyLogin(p.id))}

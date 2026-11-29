@@ -559,8 +559,8 @@ export async function saveFactorySettings(settings: FactorySettings): Promise<Fa
   return json.settings as FactorySettings;
 }
 
-/** Saves a project's factory setting, whole; no logins (or an empty list) names none, and a priority left out keeps the stored one. Gives the setting as the daemon holds it, with the login the coordinator picked when none was named. */
-export async function setProjectFactory(project: string, factory: { on: boolean; paused: boolean; logins: string[] | null; priority?: Priority }): Promise<ProjectFactory> {
+/** Saves a project's factory setting, whole; no `logins` field names none (a coordinator on the previous release refuses a field it does not know, so none is sent rather than an empty list or null), and a priority left out keeps the stored one. Gives the setting as the daemon holds it, with the login the coordinator picked when none was named. */
+export async function setProjectFactory(project: string, factory: { on: boolean; paused: boolean; logins?: string[]; priority?: Priority }): Promise<ProjectFactory> {
   const { status, json } = await post(`/api/projects/${project}/factory`, factory);
   if (status !== 200) throw refused(status, json);
   return json.factory as ProjectFactory;

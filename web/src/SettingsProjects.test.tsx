@@ -297,7 +297,7 @@ describe("SettingsProjects", () => {
       expect(input("GitHub logins for demo").value).toBe("tomkaczocha, rawphp");
       // One coverage line per saved login.
       const lines = within(block("demo")).getAllByTestId("coverage");
-      expect(lines.map((l) => l.textContent)).toEqual(["tomkaczocha · held on personal-mac · not on studio-mini", "rawphp · not on personal-mac · held on studio-mini"]);
+      expect(lines.map((l) => l.textContent)).toEqual(["tomkaczocha · held on personal-mac · not on studio-mini", "rawphp · held on studio-mini · not on personal-mac"]);
 
       // Spacing and separators alone are no change.
       type("GitHub logins for demo", "tomkaczocha,rawphp");

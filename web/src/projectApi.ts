@@ -37,15 +37,17 @@ export const showLogins = (logins: string[]): string => logins.join(", ");
 export const sameLogins = (a: string[], b: string[]): boolean => a.length === b.length && a.every((login, i) => login === b[i]);
 
 /**
- * Saves a project's whole factory setting, with each login trimmed, blanks dropped and none sent as
- * null, which takes the coordinator's default; the setting the daemon answers it holds. The daemon
+ * Saves a project's whole factory setting, with each login trimmed and blanks dropped. No login at
+ * all is sent as no `logins` field, which takes the coordinator's default: a turn-on that names none
+ * is carried to the coordinator as it was sent, and one on the previous release refuses a field it
+ * does not know. The setting the daemon answers it holds. The daemon
  * hides only strings, when its secret store cannot be read: the switch and pause it answers are
  * what it holds, and a hidden login is given as the one sent at its position, none when none was. A priority is sent only
  * when `priority` is given, so a save that leaves it out keeps the stored one.
  */
 export async function saveProjectFactory(id: string, factory: FactoryEdit, priority?: Priority): Promise<ProjectFactory> {
   const logins = factory.logins.map((login) => login.trim()).filter((login) => login !== "");
-  const answer = await setProjectFactory(id, { on: factory.on, paused: factory.paused, logins: logins.length === 0 ? null : logins, ...(priority === undefined ? {} : { priority }) });
+  const answer = await setProjectFactory(id, { on: factory.on, paused: factory.paused, ...(logins.length === 0 ? {} : { logins }), ...(priority === undefined ? {} : { priority }) });
   if (!answer.logins.includes(HIDDEN) && answer.login !== HIDDEN) return answer;
   const shown = answer.logins.map((login, i) => (login === HIDDEN ? (logins[i] ?? "") : login)).filter((login) => login !== "");
   return { ...answer, logins: shown, login: shown[0] ?? "" };

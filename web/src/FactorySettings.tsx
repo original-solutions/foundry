@@ -7,8 +7,9 @@ import { parseLogins, sameLogins, saveProjectFactory, showLogins, type FactoryEd
 
 /**
  * One project's factory setting beside its row: a switch, the GitHub logins it acts as in order, as
- * one text field separated by commas or spaces (blank takes the coordinator's default when turned
- * on) with a Save logins button once the typed list differs, and a pause for its claims. Each change
+ * one text field separated by commas or spaces (the factory acts as the first the coordinator holds a
+ * token for, the others standing in when it holds none for the earlier ones; blank takes the
+ * coordinator's default when turned on) with a Save logins button once the typed list differs, and a pause for its claims. Each change
  * sends the whole setting, built from the daemon's answer to the last change until the settings
  * catch up over the events socket; the switch and the pause send the saved logins, and only Save
  * logins sends what is typed. A refusal
