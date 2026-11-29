@@ -800,6 +800,8 @@ mod tests {
         let tokens = minter(holding(&["original-solutions"]), github.clone(), &wall);
         let error = tokens.token("Original-Solutions").unwrap_err();
         assert!(matches!(error, MintError::NoApp { .. }), "{error}");
+        let error = tokens.reaches("Original-Solutions/foundry").unwrap_err();
+        assert!(matches!(error, MintError::NoApp { .. }), "{error}");
         assert!(github.calls().is_empty());
     }
 
