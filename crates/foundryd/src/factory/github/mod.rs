@@ -226,9 +226,15 @@ pub trait Tracker: Send + Sync {
         read::open_blockers(self, repo, issue)
     }
 
-    /// The issues the body's `## Depends on` section names that are not closed.
-    fn text_blockers(&self, repo: &str, issue: u64) -> Result<Vec<Blocker>, TrackerError> {
-        read::text_blockers(self, repo, issue)
+    /// The issues the `## Depends on` section of `body`, issue `issue`'s body, names that are
+    /// not closed.
+    fn text_blockers(
+        &self,
+        repo: &str,
+        issue: u64,
+        body: &str,
+    ) -> Result<Vec<Blocker>, TrackerError> {
+        read::text_blockers(self, repo, issue, body)
     }
 
     /// What the instructors wrote on the issue after `since`: comments and a body edit.
