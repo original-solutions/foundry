@@ -1,3 +1,65 @@
+//! The Foundry ids of a Vims workspace, its session and its setup terminal (P2c, "What P2
+//! gains", Ids).
+//!
+//! A Vims workspace has no Foundry record of its own, so its [`WorkspaceId`] is worked out from
+//! its `create` key: a version 5 UUID, in one namespace fixed here, of the key without its
+//! attempt number. A create tried again under the next attempt so keeps its id, and a new lease
+//! holder works the same id out. The session's id is the same with the word `session`, and the
+//! setup's terminal, which only `FleetView::terminal` and `Worker::tail` ask for, the same with
+//! the word `setup`.
+
+use foundry_proto::factory::RunId;
+use foundry_proto::ids::{SessionId, TerminalId, WorkspaceId};
+use ring::digest;
+use uuid::Uuid;
+
+use super::{Role, Step, key};
+
+/// The namespace of every id here. Fixed: changing it would change every workspace's id.
+pub const NAMESPACE: Uuid = Uuid::from_u128(0x1a7e4730_aa83_460c_b0a2_3c6654bfc402);
+
+/// The version 5 UUID of `name` in `namespace`: the first 16 bytes of the SHA-1 of the
+/// namespace's bytes then the name's. Built with `ring`, so the crate needs no other feature.
+pub fn v5(namespace: &Uuid, name: &str) -> Uuid {
+    let mut hash = digest::Context::new(&digest::SHA1_FOR_LEGACY_USE_ONLY);
+    hash.update(namespace.as_bytes());
+    hash.update(name.as_bytes());
+    let sum = hash.finish();
+    let mut bytes = [0u8; 16];
+    bytes.copy_from_slice(&sum.as_ref()[..16]);
+    uuid::Builder::from_sha1_bytes(bytes).into_uuid()
+}
+
+/// The `create` key of the workspace of `role` in `run` without its attempt number, made from
+/// [`key`] so the two cannot drift apart.
+pub fn create_key_base(run: &RunId, role: Role) -> String {
+    let full = key(run, role, &Step::Create, 1);
+    let (base, _attempt) = full.rsplit_once('/').expect("a key ends with /<attempt>");
+    base.to_owned()
+}
+
+/// The Foundry id of the workspace of `role` in `run`.
+pub fn workspace_id(run: &RunId, role: Role) -> WorkspaceId {
+    WorkspaceId(v5(&NAMESPACE, &create_key_base(run, role)))
+}
+
+/// The Foundry id of the session of the workspace of `role` in `run`.
+pub fn session_id(run: &RunId, role: Role) -> SessionId {
+    SessionId(v5(
+        &NAMESPACE,
+        &format!("{} session", create_key_base(run, role)),
+    ))
+}
+
+/// The id the workspace's setup answers to as a terminal, so the run reads the setup as it
+/// reads a fleet workspace's.
+pub fn setup_terminal(run: &RunId, role: Role) -> TerminalId {
+    TerminalId(v5(
+        &NAMESPACE,
+        &format!("{} setup", create_key_base(run, role)),
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use foundry_proto::factory::RunId;

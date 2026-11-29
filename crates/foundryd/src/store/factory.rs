@@ -407,6 +407,48 @@ impl Store {
         Ok(runs.into_iter().collect())
     }
 
+    /// The newest `host_run` record (the highest lease generation) of each run of `repo`
+    /// (`owner/name`, in any case), from whichever machine wrote it, in run order. A repo that
+    /// is not a legal one has none. A record is keyed `<run>/<generation>`, so the rows are
+    /// found by the same key range as [`Store::runs_of`], and the repo of each run is still
+    /// checked. A row this build cannot read is an error, never skipped: the record is the
+    /// only note of what was sent to the host.
+    pub fn host_runs(&self, repo: &str) -> Result<Vec<HostRun>, StoreError> {
+        let Ok(probe) = RunId::new(repo, 0, 0) else {
+            return Ok(Vec::new());
+        };
+        let repo = probe.repo();
+        let prefix = probe.to_string();
+        let prefix = &prefix[..prefix.len() - "0__0".len()];
+        let from = prefix.to_owned();
+        let to = format!("{}`", &prefix[..prefix.len() - 1]);
+        let mut query = self.conn.prepare_cached(
+            "SELECT id, record FROM factory_records
+             WHERE kind = 'host_run' AND id >= ?1 AND id < ?2",
+        )?;
+        let rows = query.query_map(params![from, to], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        let mut newest: BTreeMap<RunId, HostRun> = BTreeMap::new();
+        for row in rows {
+            let (id, json) = row?;
+            let host = match decode_row("host_run", &id, &json)? {
+                FactoryBody::HostRun(host) => host,
+                other => return Err(wrong_kind_of("host_run", &id, &other)),
+            };
+            if host.run.repo() != repo {
+                continue;
+            }
+            match newest.get(&host.run) {
+                Some(held) if held.generation >= host.generation => {}
+                _ => {
+                    newest.insert(host.run.clone(), host);
+                }
+            }
+        }
+        Ok(newest.into_values().collect())
+    }
+
     /// How many SELECTs the factory reads of this thread (`session_turn`, `held`,
     /// `session_turns`, `helds`) have run so far, for tests that show a read's query count
     /// does not grow with the fleet.

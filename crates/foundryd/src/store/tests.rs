@@ -3075,7 +3075,10 @@ fn host_runs_gives_the_newest_generation_of_each_run_of_the_repo_only() {
                 body: HostRunBody::Vims(VimsRun::default()),
             }),
         };
-        assert_eq!(store.apply_factory(&record, owner).unwrap(), Applied::Stored);
+        assert_eq!(
+            store.apply_factory(&record, owner).unwrap(),
+            Applied::Stored
+        );
     };
     let (a, b) = (run_id("Acme/Widgets", 1, 1), run_id("acme/widgets", 2, 1));
     put(one, 1, &a, 3);
