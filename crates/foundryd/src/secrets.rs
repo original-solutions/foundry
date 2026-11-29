@@ -723,8 +723,10 @@ fn app_key_values(value: &str) -> Vec<String> {
 const PEM_LINE: usize = 64;
 
 /// The words of a PEM armour's label (`-----BEGIN RSA PRIVATE KEY-----` and its kin), which are
-/// no part of a key's body. None is as long as a multiple of four characters, as every line of
-/// base64 is, so none can be one.
+/// no part of a key's body. None is as long as a multiple of four characters, so no line of a
+/// key wrapped at such a width can be one. A key wrapped at another width may end on a short
+/// line equal to one; that line is then left out of the body forms, which miss at most its
+/// three characters.
 const ARMOUR_WORDS: [&str; 10] = [
     "BEGIN",
     "END",
@@ -3443,8 +3445,8 @@ mod tests {
     }
 
     /// A held value with no base64 body, which only a hand edit could leave, holds no key: it
-    /// adds no form of one, so `hide_known` hides only the held value itself (across gaps, being
-    /// 16 characters or more).
+    /// adds no form of one, so `hide_known` hides only the held value itself (across gaps when
+    /// it is 16 characters or more).
     #[test]
     fn a_held_app_value_with_no_key_body_gives_no_key_form() {
         for value in [

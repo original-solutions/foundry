@@ -292,7 +292,9 @@ impl AppTokens {
 
     /// An installation token for `owner`'s installation of the App held for `owner`: the kept
     /// one while it has more than [`RENEW_BEFORE`] to run and the store holds the same App,
-    /// else a new one. Blocks on GitHub while it mints.
+    /// else a new one. `owner` is named as the store names it (`github-app:<owner>`); only the
+    /// installation's account is matched to it whatever its case. Blocks on GitHub while it
+    /// mints.
     pub fn token(&self, owner: &str) -> Result<AppToken, MintError> {
         Ok(self.current(owner)?.token)
     }
@@ -300,8 +302,9 @@ impl AppTokens {
     /// Whether the installation of the App held for the owner of `repo`, `<owner>/<name>`,
     /// reaches it: yes when the installation is on all the owner's repos, and when it is on
     /// selected ones, yes only if `GET /installation/repositories`, read page by page with the
-    /// installation's token at this call, lists it. Names are matched whatever their case. A
-    /// `repo` with no `/` is reached by none.
+    /// installation's token at this call, lists it. The owner is named as the store names it,
+    /// as for [`Self::token`]; the repo's full name is matched to the listing whatever its case.
+    /// A `repo` with no `/` is reached by none.
     pub fn reaches(&self, repo: &str) -> Result<bool, MintError> {
         let Some((owner, _)) = repo.split_once('/') else {
             return Ok(false);
