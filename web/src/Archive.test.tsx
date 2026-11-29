@@ -79,7 +79,7 @@ async function show({ onClose = vi.fn(), onArchive = vi.fn(), machine = studio, 
 /** The same dialog for "fix login" on another machine, attic. */
 const showElsewhere = (shown: Shown = {}) => show({ ...shown, machine: attic, here: ME });
 
-const unsaved: Blockers = { uncommitted: ["src/a.rs"], unpushed: ["abc123 wip"], submodules: ["vendor/x"], detached: false };
+const unsaved: Blockers = { uncommitted: ["src/a.rs"], unpushed: ["abc123 wip"], submodules: ["vendor/x"], detached: false, factorySessions: [] };
 const reads = (calls: Call[]) => calls.filter((c) => c.url.endsWith("/changes"));
 
 describe("ArchiveDialog", () => {
@@ -187,7 +187,7 @@ describe("ArchiveDialog", () => {
   it("says why it cannot check a workspace whose folder is no longer a git worktree, and still lists its unpushed commits", async () => {
     const onArchive = vi.fn();
     stub(() => json(200, changes));
-    const dialog = await show({ onArchive, held: { uncommitted: [], unpushed: ["abc123 wip"], submodules: [], detached: true } });
+    const dialog = await show({ onArchive, held: { uncommitted: [], unpushed: ["abc123 wip"], submodules: [], detached: true, factorySessions: [] } });
 
     const held = within(dialog).getByRole("region", { name: "Archiving now would lose this work" });
     expect(held.textContent).toContain("Its folder is no longer a git worktree, so what is in it can't be checked. Archive anyway deletes the folder; branch fix-login stays.");
@@ -208,7 +208,22 @@ describe("ArchiveDialog", () => {
     expect(held.textContent).toContain("abc123 wip");
     expect(held.textContent).toContain("vendor/x");
     expect(held.textContent).not.toMatch(/no longer a git worktree/);
+    expect(held.textContent).not.toMatch(/factory build/);
     expect(within(dialog).queryByRole("button", { name: "Archive" })).toBeNull();
+    expect(within(dialog).getByRole("button", { name: "Archive anyway" }).className).toBe(dangerButton);
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Archive anyway" }));
+
+    expect(onArchive).toHaveBeenCalledWith(true);
+  });
+
+  it("says a factory build runs in the workspace when one held the archive up, and archives anyway with force", async () => {
+    const onArchive = vi.fn();
+    stub(() => json(200, changes));
+    const dialog = await show({ onArchive, held: { uncommitted: [], unpushed: [], submodules: [], detached: false, factorySessions: ["s9"] } });
+
+    const held = within(dialog).getByRole("region", { name: "Archiving now would lose this work" });
+    expect(held.textContent).toContain("A factory build is running here. Archiving ends it.");
     expect(within(dialog).getByRole("button", { name: "Archive anyway" }).className).toBe(dangerButton);
 
     fireEvent.click(within(dialog).getByRole("button", { name: "Archive anyway" }));

@@ -203,6 +203,8 @@ export interface Blockers {
   submodules: string[];
   /** Its folder is no longer a git worktree of its project, so what is in it could not be checked. */
   detached: boolean;
+  /** The factory sessions that still run in it, which archiving anyway ends. Empty from an owner that does not name them. */
+  factorySessions: string[];
 }
 
 /**
@@ -363,7 +365,13 @@ export async function archiveWorkspace(workspace: string, force: boolean): Promi
   if (status === 204) return null;
   if (status === 409) {
     const list = (value: unknown) => (Array.isArray(value) ? value.map(String) : []);
-    return { uncommitted: list(json.uncommitted), unpushed: list(json.unpushed), submodules: list(json.submodules), detached: json.detached === true };
+    return {
+      uncommitted: list(json.uncommitted),
+      unpushed: list(json.unpushed),
+      submodules: list(json.submodules),
+      detached: json.detached === true,
+      factorySessions: list(json.factory_sessions),
+    };
   }
   throw refused(status, json);
 }

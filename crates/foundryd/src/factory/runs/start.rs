@@ -26,6 +26,8 @@
 //!   older claim comment is on it (a cut-short claim or the runner's own is not the newest
 //!   claim of a `ready` issue that matters); [`advance`] reads the claim comment of a run that
 //!   has no events, which is the takeover the spec names.
+//! - [`claim`] also reads the live body's `## Depends on` and skips an issue that names an open
+//!   issue, so an edit made after the pass's snapshot is not claimed past.
 //! - Claims paused is a setting, not a file in a data directory (`claims.ts`).
 //! - There is no T3 project to look up, no host or cloud launch message and no cooldown
 //!   fallback of the model: the session starts on the fleet's model and effort. A gate lock
@@ -67,7 +69,7 @@ use crate::factory::lifecycle::{
     Action, Event as LifecycleEvent, InvalidTransition, State, transition,
 };
 use crate::factory::messages::{self, CUT_SHORT_COMMENT, Message, ResumeFrom};
-use crate::factory::pass::POSTPONED;
+use crate::factory::pass::{FROM_TEXT, POSTPONED, blocked_by};
 use crate::factory::text;
 use crate::factory::worker::{CreateWorkspace, Target, WorkerError};
 use crate::sessions::factory::{BODY_PATH, FactoryStart, SendRefused};
@@ -178,6 +180,14 @@ pub fn claim(ctx: &RunContext<'_>, issue: u64, target: Target) -> Result<ClaimOu
                 "issue #{issue} is already assigned to {}",
                 detail.assignees.join(", ")
             ),
+        });
+    }
+    // The live body's `## Depends on`, not the pass's snapshot's, which can be older: an edit
+    // that added a blocker since is not claimed past. No extra call is made for the body.
+    let blockers = ctx.tracker.text_blockers(repo, issue, &detail.body)?;
+    if !blockers.is_empty() {
+        return Ok(ClaimOutcome::Skipped {
+            reason: blocked_by(repo, &blockers, FROM_TEXT),
         });
     }
     // Before the claim: nothing is written for an issue that is not approved except the
@@ -1941,7 +1951,10 @@ mod tests {
     }
 
     mod a_fresh_ready_issue {
+        use std::sync::Arc;
+
         use super::*;
+        use crate::factory::github::Hiding;
 
         /// The claim's half of the runner's case "claims, launches the session and moves the
         /// issue to building" (the whole case is in `the_launch`): the comment first, then the
@@ -2274,6 +2287,151 @@ mod tests {
             ));
             assert!(rig.sim.writes().is_empty());
             assert!(rig.ledger.issue_runs(REPO, ISSUE).unwrap().is_empty());
+        }
+
+        /// A tracker that answers the state read of each issue a `## Depends on` section names,
+        /// which the simulator does not, and hands every other call to the simulator.
+        struct Issues {
+            sim: Arc<Sim>,
+            /// `(repo, number, state)` of the issues it knows.
+            known: Vec<(&'static str, u64, &'static str)>,
+            /// The state reads it answered.
+            reads: std::sync::Mutex<Vec<String>>,
+            /// Every issue read it saw, known or not.
+            attempts: std::sync::Mutex<Vec<String>>,
+        }
+
+        impl Tracker for Issues {
+            fn gh(&self, args: &[String]) -> Result<String, crate::factory::github::TrackerError> {
+                let args_ref: Vec<&str> = args.iter().map(String::as_str).collect();
+                if let ["api", path] = args_ref.as_slice() {
+                    let is_issue_read = path.strip_prefix("repos/").is_some_and(|rest| {
+                        rest.rsplit_once("/issues/").is_some_and(|(_, n)| {
+                            !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())
+                        })
+                    });
+                    if is_issue_read {
+                        self.attempts.lock().unwrap().push((*path).to_string());
+                    }
+                    for (repo, number, state) in &self.known {
+                        if *path == format!("repos/{repo}/issues/{number}") {
+                            self.reads.lock().unwrap().push((*path).to_string());
+                            return Ok(format!("{{\"state\":\"{state}\"}}"));
+                        }
+                    }
+                }
+                self.sim.gh(args)
+            }
+        }
+
+        /// A rig whose live body is `body` and whose other issues are `known`.
+        fn rig_with_body(
+            body: &str,
+            known: Vec<(&'static str, u64, &'static str)>,
+        ) -> (Rig, Arc<Issues>) {
+            let mut rig = Rig::new();
+            rig.sim.set_body(body);
+            let issues = Arc::new(Issues {
+                sim: rig.sim.clone(),
+                known,
+                reads: Default::default(),
+                attempts: Default::default(),
+            });
+            rig.tracker = Hiding::new(issues.clone(), Arc::new(|t: &str| t.to_string()));
+            (rig, issues)
+        }
+
+        fn skipped_for(rig: &Rig, reason: &str) {
+            assert_eq!(
+                claim_it(rig).unwrap(),
+                ClaimOutcome::Skipped {
+                    reason: reason.into()
+                }
+            );
+            assert!(rig.sim.writes().is_empty());
+            assert!(rig.ledger.issue_runs(REPO, ISSUE).unwrap().is_empty());
+        }
+
+        /// The body was edited after the pass's snapshot to add a blocker that is still open:
+        /// the claim reads the live body and skips.
+        #[test]
+        fn a_live_body_that_names_an_open_blocker_is_not_claimed() {
+            let (rig, _) =
+                rig_with_body("Do it.\n\n## Depends on\n- #9\n", vec![(REPO, 9, "open")]);
+            skipped_for(&rig, "blocked by #9 (from Depends on, add the GitHub link)");
+        }
+
+        /// A blocker in another repo is named with its repo.
+        #[test]
+        fn a_live_body_that_names_an_open_blocker_in_another_repo_is_not_claimed() {
+            let (rig, _) = rig_with_body(
+                "## Depends on\n- other/repo#3\n",
+                vec![("other/repo", 3, "open")],
+            );
+            skipped_for(
+                &rig,
+                "blocked by other/repo#3 (from Depends on, add the GitHub link)",
+            );
+        }
+
+        /// Only the blockers that are still open are named, in the order the body names them.
+        #[test]
+        fn a_live_body_with_two_open_and_one_closed_blocker_names_only_the_open_ones() {
+            let (rig, _) = rig_with_body(
+                "## Depends on\n- #4\n- #6\n- #9\n",
+                vec![(REPO, 4, "open"), (REPO, 6, "closed"), (REPO, 9, "open")],
+            );
+            skipped_for(
+                &rig,
+                "blocked by #4 (from Depends on, add the GitHub link), #9 (from Depends on, add the GitHub link)",
+            );
+        }
+
+        /// A blocker whose state cannot be read fails the claim: nothing is written or run.
+        #[test]
+        fn a_live_body_whose_blocker_cannot_be_read_is_not_claimed() {
+            let (rig, _) = rig_with_body("## Depends on\n- #9\n", vec![]);
+            assert!(claim_it(&rig).is_err());
+            assert!(rig.sim.writes().is_empty());
+            assert!(rig.ledger.issue_runs(REPO, ISSUE).unwrap().is_empty());
+        }
+
+        /// The blocker is judged before approval: an unapproved issue with an open blocker is
+        /// skipped, with no refusal comment and no relabel.
+        #[test]
+        fn a_live_body_with_an_open_blocker_is_skipped_before_approval_is_judged() {
+            let (rig, _) = rig_with_body("## Depends on\n- #9\n", vec![(REPO, 9, "open")]);
+            rig.sim
+                .set_approval(approval_answer(LABELED_AT, "mallory", &[]));
+            skipped_for(&rig, "blocked by #9 (from Depends on, add the GitHub link)");
+        }
+
+        /// The closed check comes before the blocker check.
+        #[test]
+        fn a_closed_issue_whose_live_body_names_an_open_blocker_is_skipped_as_closed() {
+            let (rig, _) = rig_with_body("## Depends on\n- #9\n", vec![(REPO, 9, "open")]);
+            rig.sim.set_closed(true);
+            skipped_for(&rig, "issue #8 is closed");
+        }
+
+        #[test]
+        fn a_live_body_whose_blocker_is_closed_is_claimed() {
+            let (rig, _) = rig_with_body("## Depends on\n- #9\n", vec![(REPO, 9, "closed")]);
+            assert!(matches!(
+                claim_it(&rig).unwrap(),
+                ClaimOutcome::Claimed { .. }
+            ));
+        }
+
+        #[test]
+        fn a_live_body_with_no_depends_on_is_claimed_and_reads_no_other_issue() {
+            let (rig, issues) = rig_with_body("Do it.\n", vec![]);
+            assert!(matches!(
+                claim_it(&rig).unwrap(),
+                ClaimOutcome::Claimed { .. }
+            ));
+            assert!(issues.reads.lock().unwrap().is_empty());
+            assert!(issues.attempts.lock().unwrap().is_empty());
         }
 
         #[test]
