@@ -209,10 +209,21 @@ export const HIDDEN = "[hidden: the secret store could not be read]";
 export class ApiError extends Error {
   /** The HTTP status the daemon answered with, when it answered. */
   readonly status?: number;
-  constructor(message: string, status?: number) {
+  /** The kind of refusal, where the daemon names one for a client to act on. */
+  readonly reason?: string;
+  constructor(message: string, status?: number, reason?: string) {
     super(message);
     this.status = status;
+    this.reason = reason;
   }
+}
+
+/**
+ * Whether `error` is the daemon saying git could not fetch the project's repo (`reason:
+ * "git_fetch"`): its address or this machine's access to it, which no task can fix.
+ */
+export function cannotFetch(error: unknown): boolean {
+  return error instanceof ApiError && error.reason === "git_fetch";
 }
 
 export async function post(path: string, body?: unknown): Promise<{ status: number; json: Record<string, unknown> }> {
@@ -237,7 +248,7 @@ async function answered(response: Response): Promise<{ status: number; json: Rec
 }
 
 export function refused(status: number, json: Record<string, unknown>): ApiError {
-  return new ApiError(typeof json.error === "string" ? json.error : `request failed (${status})`, status);
+  return new ApiError(typeof json.error === "string" ? json.error : `request failed (${status})`, status, typeof json.reason === "string" ? json.reason : undefined);
 }
 
 /** Reads `path`: its JSON body, or the daemon's refusal as an `ApiError` with its status. */

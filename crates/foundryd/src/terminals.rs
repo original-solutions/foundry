@@ -598,7 +598,9 @@ impl Entry {
     }
 
     /// Writes `requests` and reads until the holder gives `answer`. A refusal, a broken
-    /// connection or no answer within [`ANSWER_WITHIN`] is an error.
+    /// connection or no answer within [`ANSWER_WITHIN`] is an error. A holder that refuses one
+    /// request closes the connection, maybe before the rest are written; its refusal, still
+    /// there to read, is then the error, not the failed write.
     async fn ask(
         &self,
         stream: &mut UnixStream,
@@ -607,7 +609,12 @@ impl Entry {
     ) -> Result<(), TerminalError> {
         let answered = tokio::time::timeout(ANSWER_WITHIN, async {
             for request in requests {
-                protocol::write_request(stream, request).await?;
+                if let Err(e) = protocol::write_request(stream, request).await {
+                    return match refusal_left(stream).await {
+                        Some(reason) => Ok(Some(reason)),
+                        None => Err(e),
+                    };
+                }
             }
             loop {
                 match (protocol::read_reply(stream).await?, answer) {
@@ -634,6 +641,17 @@ impl Entry {
                 source,
             }),
             Err(_) => Err(TerminalError::holder(self.id, no_answer())),
+        }
+    }
+}
+
+/// The refusal among the replies left on a connection whose write failed, read until it ends.
+async fn refusal_left(stream: &mut UnixStream) -> Option<String> {
+    loop {
+        match protocol::read_reply(stream).await {
+            Ok(Some(Reply::Refused(reason))) => return Some(reason),
+            Ok(Some(_)) => {}
+            Ok(None) | Err(_) => return None,
         }
     }
 }
@@ -1559,6 +1577,153 @@ mod tests {
         assert_eq!(&live[..], b"live");
         assert_eq!((*r, reason.as_str()), (id, "input too large"));
         holder.abort();
+    }
+
+    /// A live terminal with no watcher, served by a stand-in bound to its socket, so every
+    /// connection to the listener is one the test makes.
+    fn live_on_a_stand_in(
+        setup: &Setup,
+        terminals: &Terminals,
+    ) -> (TerminalId, tokio::net::UnixListener) {
+        let id = TerminalId::random();
+        terminals.inner.insert(
+            Terminal {
+                id,
+                workspace: WorkspaceId::random(),
+                state: TerminalState::Running,
+                exit_code: None,
+            },
+            setup.socket(id),
+        );
+        let socket = setup.socket(id);
+        std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
+        (id, tokio::net::UnixListener::bind(&socket).unwrap())
+    }
+
+    /// A holder that refuses and closes the connection while the client is still writing its
+    /// input gives the client its refusal, not the broken pipe the write ended with.
+    #[tokio::test]
+    async fn a_refusal_the_holder_sends_as_it_hangs_up_mid_write_is_the_error() {
+        let setup = Setup::new();
+        let (terminals, _) = setup.daemon();
+        let (id, listener) = live_on_a_stand_in(&setup, &terminals);
+        // Refuses once the client has started writing, and closes the connection with the rest
+        // of the input unread, so the client's write cannot finish.
+        let holder = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut len = [0u8; 4];
+            tokio::io::AsyncReadExt::read_exact(&mut stream, &mut len)
+                .await
+                .unwrap();
+            tokio::io::AsyncWriteExt::write_all(
+                &mut stream,
+                &Reply::Refused("input refused".into()).encode(),
+            )
+            .await
+            .unwrap();
+        });
+
+        let flood = Bytes::from(vec![b'x'; MAX_PENDING_INPUT + 1]);
+        let error = terminals.input(id, flood).await.unwrap_err();
+        assert!(
+            matches!(
+                &error,
+                TerminalError::Refused { id: r, reason } if *r == id && reason == "input refused"
+            ),
+            "{error:?}"
+        );
+        holder.await.unwrap();
+    }
+
+    /// The real holder reads a whole request before it refuses it, so the write that breaks is
+    /// a later one, as the status request after refused input is. The refusal is still the
+    /// error, read past the replies the holder sent before it.
+    #[tokio::test]
+    async fn a_refusal_read_past_earlier_replies_is_the_error_when_a_later_write_breaks() {
+        let setup = Setup::new();
+        let (terminals, _) = setup.daemon();
+        let (id, listener) = live_on_a_stand_in(&setup, &terminals);
+        // Reads the first request whole, answers a status, refuses, and closes with the second
+        // request, too large for the socket's buffers, unread.
+        let holder = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            assert!(matches!(
+                protocol::read_request(&mut stream).await,
+                Ok(Some(Request::Input(_)))
+            ));
+            for reply in [
+                Reply::Status(ChildStatus::Running),
+                Reply::Refused("input refused".into()),
+            ] {
+                tokio::io::AsyncWriteExt::write_all(&mut stream, &reply.encode())
+                    .await
+                    .unwrap();
+            }
+        });
+
+        let entry = terminals.inner.entry(id).unwrap();
+        let mut stream = entry.connect().await.unwrap();
+        let small = Request::Input(Bytes::from_static(b"a"));
+        let flood = Request::Input(Bytes::from(vec![b'x'; MAX_PENDING_INPUT]));
+        let error = entry
+            .ask(&mut stream, &[&small, &flood], Answer::Status)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(
+                &error,
+                TerminalError::Refused { id: r, reason } if *r == id && reason == "input refused"
+            ),
+            "{error:?}"
+        );
+        holder.await.unwrap();
+    }
+
+    /// A holder that closes the connection mid-write with no refusal leaves the input an
+    /// error, not taken; the next input opens a new connection and reaches the holder.
+    #[tokio::test]
+    async fn a_holder_that_hangs_up_mid_write_with_no_refusal_is_an_error_and_the_next_input_reconnects()
+     {
+        let setup = Setup::new();
+        let (terminals, _) = setup.daemon();
+        let (id, listener) = live_on_a_stand_in(&setup, &terminals);
+        let holder = tokio::spawn(async move {
+            // Closes once the client has started writing, with nothing sent.
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut len = [0u8; 4];
+            tokio::io::AsyncReadExt::read_exact(&mut stream, &mut len)
+                .await
+                .unwrap();
+            drop(stream);
+            // Takes the next input and its status request, and answers the status.
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let input = protocol::read_request(&mut stream).await.unwrap();
+            assert_eq!(input, Some(Request::Input(Bytes::from_static(b"abc"))));
+            let status = protocol::read_request(&mut stream).await.unwrap();
+            assert_eq!(status, Some(Request::Status));
+            tokio::io::AsyncWriteExt::write_all(
+                &mut stream,
+                &Reply::Status(ChildStatus::Running).encode(),
+            )
+            .await
+            .unwrap();
+            stream
+        });
+
+        let flood = Bytes::from(vec![b'x'; MAX_PENDING_INPUT + 1]);
+        let error = terminals.input(id, flood).await.unwrap_err();
+        assert!(
+            matches!(
+                &error,
+                TerminalError::Holder { id: h, source: protocol::Error::Io(_) } if *h == id
+            ),
+            "{error:?}"
+        );
+        terminals
+            .input(id, Bytes::from_static(b"abc"))
+            .await
+            .unwrap();
+        holder.await.unwrap();
     }
 
     /// A holder that reports it could not learn the child's exit code (`UNKNOWN_EXIT`) leaves

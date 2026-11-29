@@ -6297,6 +6297,30 @@ mod tests {
     mod gate_a_closed_issue {
         use super::*;
 
+        /// An issue the snapshot holds is open, as #413 has it: the gate asks nothing about the
+        /// close and goes on.
+        #[test]
+        fn held_by_the_snapshot_is_open_with_no_read() {
+            let (mut rig, run, _hub) = built();
+            rig.sim.set_closed(true);
+            rig.snapshot = Some(snapshot_holding(&["factory:building"], &[LOGIN], UPDATED));
+            assert_ne!(go(&rig, &run), GateStep::Abandoned);
+            assert!(!rig.finished(&run));
+            assert_eq!(issue_views(&rig.sim.calls(), ISSUE), 0);
+        }
+
+        /// An issue that has left the snapshot is read live, and a close abandons the run as
+        /// before.
+        #[test]
+        fn that_left_the_snapshot_is_read_live_and_abandons_the_run() {
+            let (mut rig, run, _hub) = built();
+            rig.sim.set_closed(true);
+            rig.snapshot = Some(snapshot_without_the_issue());
+            assert_eq!(go(&rig, &run), GateStep::Abandoned);
+            assert!(rig.finished(&run));
+            assert_eq!(issue_views(&rig.sim.calls(), ISSUE), 1);
+        }
+
         #[test]
         fn ends_the_run_writes_nothing_on_github_runs_no_command_and_archives_once() {
             let (rig, run, _hub) = built();

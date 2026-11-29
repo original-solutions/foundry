@@ -14,6 +14,7 @@ import type { Glyph } from "./labels";
 import { LinkPeek, type Peeked } from "./LinkPeek";
 import { linksIn, rowText, type Found } from "./links";
 import { Backoff, socketUrl } from "./socket";
+import { useTerminalActions } from "./TerminalMenu";
 
 /** How long a pane tries a terminal it has never attached before it says the terminal is not here. */
 const NOT_HERE_AFTER = 10_000;
@@ -100,7 +101,9 @@ export const TerminalPane = memo(function TerminalPane({
   const host = useRef<HTMLDivElement>(null);
   const shown = useRef<{ term: Terminal; fit: FitAddon } | null>(null);
   const termNow = useCallback(() => shown.current?.term, []);
-  const [status, setStatus] = useState<string | null>(null);
+  /** What the footer says, and whether it says the terminal ended, which offers Clear beside it. */
+  const [status, setStatus] = useState<{ text: string; ended?: true } | null>(null);
+  const actions = useTerminalActions();
   const runningNow = useRef(running);
   useEffect(() => {
     runningNow.current = running;
@@ -180,7 +183,7 @@ export const TerminalPane = memo(function TerminalPane({
     /** True, with the status saying so, once the synced state says the terminal is not running. */
     const gone = () => {
       if (runningNow.current !== false) return false;
-      setStatus("This terminal is no longer running");
+      setStatus({ text: "This terminal is no longer running" });
       return true;
     };
     const again = (wait: number) => {
@@ -205,7 +208,7 @@ export const TerminalPane = memo(function TerminalPane({
         if (typeof event.data === "string") {
           try {
             const message = JSON.parse(event.data) as { type?: string; error?: string };
-            if (message.type === "error") setStatus(message.error ?? "error");
+            if (message.type === "error") setStatus({ text: message.error ?? "error" });
           } catch {
             // Not a control frame.
           }
@@ -219,13 +222,13 @@ export const TerminalPane = memo(function TerminalPane({
       };
       ws.onclose = (event) => {
         if (stopped) return;
-        if (opened && event.code === 1000) return setStatus("Ended");
-        if (opened && event.code === 1011) return setStatus(event.reason || "The terminal ended with an error");
+        if (opened && event.code === 1000) return setStatus({ text: "Ended", ended: true });
+        if (opened && event.code === 1011) return setStatus({ text: event.reason || "The terminal ended with an error" });
         if (opened && Date.now() - openedAt >= STEADY_AFTER) backoff.reset();
         missedSince ??= Date.now();
-        if (attached) setStatus("Disconnected; reconnecting");
-        else if (Date.now() - missedSince < NOT_HERE_AFTER) setStatus("Not attached yet; trying again");
-        else setStatus("This terminal is not available here; trying again");
+        if (attached) setStatus({ text: "Disconnected; reconnecting" });
+        else if (Date.now() - missedSince < NOT_HERE_AFTER) setStatus({ text: "Not attached yet; trying again" });
+        else setStatus({ text: "This terminal is not available here; trying again" });
         again(backoff.next());
       };
     };
@@ -355,7 +358,17 @@ export const TerminalPane = memo(function TerminalPane({
           </button>
         </div>
       )}
-      {status && <div className="border-t border-neutral-800 px-3 py-1 text-xs text-amber-400">{status}</div>}
+      {status && (
+        <div className="flex items-center gap-3 border-t border-neutral-800 px-3 py-1 text-xs text-amber-400">
+          <span className="min-w-0 flex-1 truncate">{status.text}</span>
+          {/* What to do with a terminal that ended, beside the word that says it did, as its menu's Clear does. */}
+          {status.ended && actions && (
+            <button type="button" title="Remove this ended terminal and its final screen" onClick={() => actions.clear([id])} className="text-neutral-300 underline decoration-neutral-600 underline-offset-4 hover:text-neutral-100">
+              Clear
+            </button>
+          )}
+        </div>
+      )}
     </div>
   );
 });

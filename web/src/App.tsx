@@ -184,6 +184,14 @@ function Layout() {
   const [finding, setFinding] = useState(0);
   /** The workspace whose changes are open. */
   const [changesOf, setChangesOf] = useState<{ workspace: string; file?: string }>();
+  // A workspace's changes belong to the page they were opened on: moving to another address,
+  // Back included, closes them, so they never cover a page they were not opened over.
+  const pathname = useRouterState({ select: (s) => s.location.pathname });
+  const [changesAt, setChangesAt] = useState(pathname);
+  if (changesAt !== pathname) {
+    setChangesAt(pathname);
+    if (changesOf) setChangesOf(undefined);
+  }
   /** The workspace a new session is being asked for from a terminal's actions. */
   const [sessionIn, setSessionIn] = useState<{ id: string; name: string }>();
   /** The session of a workspace just made, until it shows up and is opened. */
@@ -317,6 +325,7 @@ function Layout() {
     onCreate: () => openCreate(),
     onKeys: () => setKeysOpen(true),
     sidebar: narrow ? undefined : { rail, flip: flipRail },
+    changes: terminalId && located ? { workspace: located.workspace.name, open: () => openChanges(located.workspace.id) } : undefined,
   });
 
   // Never had the daemon's state: say so, rather than show an empty fleet.

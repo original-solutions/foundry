@@ -150,6 +150,13 @@ describe("Timeline", () => {
     expect(screen.getByText("1 turn · 10m 0s of agent work · 20m 0s waiting on you · 1 tool call · 1 question")).toBeDefined();
     expect(barsOf(/opus · fix login/)[0].getAttribute("aria-label")).toBe("“migrate the theme”, 1 command · 1 question, running for 30m 0s, waiting on you for 20m 0s");
     expect(lane(/opus · fix login/).textContent).toContain("Needs you for 20m");
+    // In a narrow name column the workspace's name gives way, never the wait it is there to show.
+    const wait = within(lane(/opus · fix login/)).getByText(/for 20m/).parentElement!;
+    const workspace = within(lane(/opus · fix login/)).getByText("fix login", { selector: ".truncate" });
+    expect(workspace.classList.contains("shrink-[100]")).toBe(true);
+    expect(wait.classList.contains("shrink-[100]")).toBe(false);
+    // Where the name column is wide, the state and its wait never give way at all.
+    expect(wait.classList.contains("lg:shrink-0")).toBe(true);
 
     const you = lane(/^Waiting on you$/);
     expect(you.textContent).toContain("20m 0s in the last hour · 1 now");
