@@ -851,8 +851,8 @@ fn value_text(fleet: &Fleet, value: Option<&SettingValue>) -> String {
         ),
         Some(SettingValue::ProjectFactory(factory)) => {
             let mut text = if factory.on { "on" } else { "off" }.to_owned();
-            if !factory.first_login().is_empty() {
-                text.push_str(&format!(" as {}", factory.first_login()));
+            if !factory.logins.is_empty() {
+                text.push_str(&format!(" as {}", factory.logins.join(", ")));
             }
             if factory.paused {
                 text.push_str(", claims paused");

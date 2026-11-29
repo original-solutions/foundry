@@ -473,7 +473,7 @@ impl AppTokens {
     }
 
     /// GitHub's answer to one call, read as `T`: a status outside 2xx is
-    /// [`MintError::Refused`], and a body that is no `T` is [`MintError::Answer`].
+    /// [`MintError::Refused`] (or [`MintError::RateLimited`] for a rate limit), and a body that is no `T` is [`MintError::Answer`].
     fn read<T: DeserializeOwned>(
         &self,
         owner: &str,
@@ -501,10 +501,23 @@ impl AppTokens {
                 },
             })?;
         if !(200..300).contains(&reply.status) {
-            return Err(MintError::Refused {
-                owner: owner.to_owned(),
-                call,
-                status: reply.status,
+            let owner = owner.to_owned();
+            let status = reply.status;
+            // Only a rate limit is one: a 429, or a 403 whose body says so.
+            let limited = status == 429
+                || (status == 403 && reply.body.to_ascii_lowercase().contains("rate limit"));
+            return Err(if limited {
+                MintError::RateLimited {
+                    owner,
+                    call,
+                    status,
+                }
+            } else {
+                MintError::Refused {
+                    owner,
+                    call,
+                    status,
+                }
             });
         }
         serde_json::from_str(&reply.body).map_err(|_| MintError::Answer {

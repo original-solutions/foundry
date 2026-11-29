@@ -1259,21 +1259,21 @@ impl Trackers {
     /// The App held for `owner` with a token now, when its installation reaches `repo`.
     ///
     /// A mint that failed in the last [`MINT_BACKOFF`] is not tried again. A spent App is never
-    /// replaced by a login: with its budget paused and the App the repo's remembered choice,
-    /// the repo is taken as reached without asking GitHub, so the pass ends on the App's pause.
-    /// A listing of the installation's repositories that GitHub refuses (403 or 429) changes
-    /// nothing kept and pauses nothing: see [`Self::reaches`].
+    /// replaced by a login: with its budget paused no repo of the owner is listed, and the
+    /// answer kept for the repo (else reached) stands, so the pass ends on the App's pause.
+    /// A listing that GitHub's rate limit refuses is no failed mint and backs nothing off: see
+    /// [`Self::reaches`].
     fn app_credential(&self, repo: &str, owner: &str) -> Option<Credential> {
         let now = self.clock.now();
         if self.mint_backs_off(owner, now) {
             return None;
         }
-        let was_app = matches!(
-            lock(&self.chosen).get(&repo.to_ascii_lowercase()),
-            Some(Chose::App { .. })
-        );
-        let reach = if was_app && self.app_paused(owner, now) {
-            Ok(true)
+        let reach = if self.app_paused(owner, now) {
+            // No listing is made for any repo of the owner while the App's budget is paused:
+            // the answer kept for the repo, whatever its age, else reached.
+            Ok(lock(&self.reached)
+                .get(&repo.to_ascii_lowercase())
+                .is_none_or(|(reached, _)| *reached))
         } else {
             self.reaches(repo, now)
         };
@@ -1298,9 +1298,9 @@ impl Trackers {
     }
 
     /// Whether the installation reaches `repo`: the answer kept for it while it is fresh, else
-    /// the minter's, kept when it is one. A listing refused with 403 or 429 changes nothing
-    /// kept: the last answer kept for the repo stands whatever its age, and with none it is the
-    /// refusal, a failed mint.
+    /// the minter's, kept when it is one. A listing that is rate limited keeps the last answer
+    /// for the repo whatever its age, and with none takes the repo as reached; either is kept
+    /// as of now. Any other refusal is the minter's error, a failed mint.
     fn reaches(&self, repo: &str, now: Duration) -> Result<bool, github::app::MintError> {
         let key = repo.to_ascii_lowercase();
         if let Some((reached, at)) = lock(&self.reached).get(&key).copied()
@@ -1310,19 +1310,13 @@ impl Trackers {
         }
         let reached = match self.app_tokens.reaches(repo) {
             Ok(reached) => reached,
-            // A refused listing (403 or 429) changes nothing kept and pauses nothing: the last
-            // answer kept for the repo stands, whatever its age, and with none it is an error.
-            Err(
-                error @ github::app::MintError::Refused {
-                    call: LISTING,
-                    status: 403 | 429,
-                    ..
-                },
-            ) => {
-                return match lock(&self.reached).get(&key).copied() {
-                    Some((reached, _)) => Ok(reached),
-                    None => Err(error),
-                };
+            // A rate-limited listing is no failed mint and backs nothing off: the last answer
+            // kept for the repo stands, whatever its age, and with none the repo is taken as
+            // reached. Either is kept as of now, so the listing is tried again after
+            // `REACH_KEPT`.
+            Err(github::app::MintError::RateLimited { call: LISTING, .. }) => {
+                let kept = lock(&self.reached).get(&key).map(|(reached, _)| *reached);
+                kept.unwrap_or(true)
             }
             Err(error) => return Err(error),
         };
@@ -1554,8 +1548,8 @@ fn usable_token(
 
 /// The first of `logins` this machine holds a usable token for ([`usable_token`]): the login a
 /// project's factory acts as. The one rule every reader of "the project's login" shares: the
-/// factory's acting login, a workspace's fetch, a retry and a credential. `None` when it holds
-/// none. The answer is evaluated on the machine that asks: the coordinator for the acting
+/// factory's acting login, a workspace's fetch and a credential (a retry walks the logins through
+/// its retrier's trackers). `None` when it holds none. The answer is evaluated on the machine that asks: the coordinator for the acting
 /// login, the run's machine for its workspace, and the two may differ.
 pub(crate) fn first_login_with_token(
     secrets: &dyn Secrets,
@@ -4941,7 +4935,7 @@ mod tests {
             rig.github.includes.store(reaches, Ordering::SeqCst);
             rig.call(REPO, &["rawphp"]).unwrap();
             assert_eq!(count(&rig.github.listed), 1);
-            rig.github.listing.store(status, Ordering::SeqCst);
+            listing_answers(&rig, status, RATE_LIMITED);
             rig.clock.advance(REACH_KEPT);
             rig.call(REPO, &["rawphp"]).unwrap();
             assert_eq!(count(&rig.github.listed), 2);
@@ -4979,7 +4973,8 @@ mod tests {
             no_pause_was_recorded(&rig);
         }
 
-        const RATE_LIMITED: &str = r#"{"message":"API rate limit exceeded for installation ID 11."}"#;
+        const RATE_LIMITED: &str =
+            r#"{"message":"API rate limit exceeded for installation ID 11."}"#;
         const SUSPENDED: &str = r#"{"message":"This installation has been suspended"}"#;
 
         fn listing_answers(rig: &Rig, status: u16, body: &str) {
@@ -5108,7 +5103,9 @@ mod tests {
             assert_ne!(label, "rawphp");
             let warnings = logged.warnings();
             assert!(
-                warnings.iter().all(|w| !w.contains("no token could be minted")),
+                warnings
+                    .iter()
+                    .all(|w| !w.contains("no token could be minted")),
                 "{warnings:?}"
             );
         }
