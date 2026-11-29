@@ -5018,6 +5018,15 @@ mod tests {
 
         // ----- the score -----
 
+        /// A claim that is made: its slot taken and its grant stamped.
+        fn claim_slot(book: &Book, ticket: Ticket, max: u32) -> bool {
+            let taken = book.take_run(ticket, max);
+            if taken {
+                book.grant(ticket);
+            }
+            taken
+        }
+
         fn pid(n: u128) -> ProjectId {
             ProjectId(uuid::Uuid::from_u128(n))
         }
@@ -5104,7 +5113,7 @@ mod tests {
             }
             for _ in 0..slots {
                 let at = strongest(&book, &shared, list);
-                assert!(book.take_claim(tickets[at], slots));
+                assert!(claim_slot(&book, tickets[at], slots));
             }
             let state = book.lock();
             list.iter()
@@ -5179,7 +5188,7 @@ mod tests {
             let runs = |n: u128| book.lock().held[&pid(n)].runs;
             for _ in 0..3 {
                 let at = strongest(&book, &shared, &list);
-                assert!(book.take_claim(tickets[at], 3));
+                assert!(claim_slot(&book, tickets[at], 3));
             }
             assert_eq!((runs(1), runs(2)), (2, 1));
             let mut extra = vec![];
@@ -5188,7 +5197,7 @@ mod tests {
                 let two = if runs(1) == 2 { 0 } else { 1 };
                 book.give_run(tickets[two]);
                 let at = strongest(&book, &shared, &list);
-                assert!(book.take_claim(tickets[at], 3));
+                assert!(claim_slot(&book, tickets[at], 3));
                 extra.push(at);
                 assert_eq!(runs(1) + runs(2), 3);
             }
@@ -5196,20 +5205,20 @@ mod tests {
         }
 
         #[test]
-        fn a_claim_stamps_the_grant_and_a_plain_run_does_not() {
+        fn a_grant_stamps_the_project_and_taking_a_slot_does_not() {
             let book = Book::default();
             let a = book.ticket(pid(1));
             book.begin(a, held(0)).unwrap();
             assert!(book.take_run(a, 5));
             assert_eq!(book.lock().granted.get(&pid(1)), None);
-            assert!(book.take_claim(a, 5));
+            book.grant(a);
             assert_eq!(book.lock().granted.get(&pid(1)), Some(&1));
-            assert!(book.take_claim(a, 5));
+            book.grant(a);
             assert_eq!(book.lock().granted.get(&pid(1)), Some(&2));
-            // A claim refused for the limit stamps nothing.
-            assert!(!book.take_claim(a, 3));
-            assert_eq!(book.lock().granted.get(&pid(1)), Some(&2));
-            assert_eq!(book.lock().held[&pid(1)].runs, 3);
+            // A stale ticket stamps nothing.
+            book.forget(pid(1));
+            book.grant(a);
+            assert_eq!(book.lock().granted.get(&pid(1)), None);
         }
 
         // ----- waiting -----
@@ -5287,7 +5296,7 @@ mod tests {
         #[test]
         fn forgetting_a_project_drops_its_grant_and_what_others_saw_of_it() {
             let (book, x, y, _) = x_and_a_waiting_y(2);
-            assert!(book.take_claim(y, 9));
+            assert!(claim_slot(&book, y, 9));
             book.passed(x);
             assert!(book.lock().granted.contains_key(&pid(2)));
             book.forget(pid(2));
@@ -5466,11 +5475,38 @@ mod tests {
             y
         }
 
+        /// `project`'s name in `rig`'s settings.
+        fn named(rig: &mut Rig, project: ProjectId, name: &str) {
+            rig.shared.projects.push(foundry_proto::settings::Project {
+                id: project,
+                name: name.into(),
+                repo: REPO.into(),
+            });
+        }
+
+        /// The pass number of the status `rig`'s pass of `project` wrote last.
+        fn status_pass(rig: &Rig, project: ProjectId) -> u64 {
+            rig.store
+                .lock()
+                .unwrap()
+                .statuses(project)
+                .unwrap()
+                .into_iter()
+                .find(|(writer, _)| *writer == me())
+                .map(|(_, status)| status.pass)
+                .expect("a status")
+        }
+
+        fn granted(rig: &Rig, project: ProjectId) -> Option<u64> {
+            rig.book.lock().granted.get(&project).copied()
+        }
+
         #[test]
-        fn a_claim_leaves_the_machine_a_waiting_project_can_use_and_that_project_claims_it() {
+        fn a_run_that_finishes_frees_a_slot_the_waiting_project_claims_and_the_finisher_does_not() {
             let mut x = Rig::new();
-            for n in [3, 4] {
-                x.run_in(n, 1, State::Building);
+            let mut runs = Vec::new();
+            for n in [3, 4, 5] {
+                runs.push(x.run_in(n, 1, State::Building));
                 x.hub.issue(n, &["factory:building"]);
             }
             x.hub.ready(9);
@@ -5479,11 +5515,27 @@ mod tests {
                 .insert(other_project(), on(LOGIN, Priority::Normal));
             let mut y = rival_rig(&x);
             y.hub.ready(5);
-            // Y holds none and waits for a machine; X holds two, with a slot free.
-            let ticket = x.book.ticket(other_project());
-            x.book.begin(ticket, held(0)).unwrap();
-            x.book.wait(ticket, 1, LOGIN, "Y");
+            // The fleet is full: X waits for a slot, and so does Y.
+            x.pass();
+            let report = y.pass();
+            assert!(y.claimed_issues().is_empty(), "{report:?}");
+            assert!(y.book.waiting_pass(other_project()).is_some());
 
+            // A run of X finishes, which frees a slot.
+            x.ledger
+                .write(
+                    &runs[2],
+                    &Event::Finished {
+                        outcome: crate::factory::ledger::events::Outcome::PrOpen,
+                        total_ms: 0,
+                        gate_attempts: 0,
+                        review_cycles: None,
+                        pr_url: None,
+                        pr_end: None,
+                    },
+                    &Cause::new(CauseStep::Start, "test"),
+                )
+                .unwrap();
             let report = x.pass();
             assert_eq!(report.failed, None, "{report:?}");
             assert!(x.claimed_issues().is_empty(), "{:?}", x.claimed_issues());
@@ -5492,12 +5544,124 @@ mod tests {
                 Some("waiting behind Y")
             );
             assert_eq!(x.book.runs_free(3), 1, "the slot is still free for Y");
-            assert!(x.book.waiting_pass(project_id()).is_some());
 
             let report = y.pass();
             assert_eq!(report.failed, None, "{report:?}");
             assert_eq!(y.claimed_issues(), vec![5]);
             assert_eq!(x.book.runs_free(3), 0);
+        }
+
+        #[test]
+        fn a_claim_that_placement_refuses_stamps_no_grant_and_one_that_is_made_does() {
+            let mut x = Rig::new();
+            x.hub.ready(5);
+            x.view = StoreView::builder().online(me()).build();
+            x.pass();
+            assert!(x.claimed_issues().is_empty());
+            assert_eq!(
+                granted(&x, project_id()),
+                None,
+                "a refused claim is no grant"
+            );
+            builder_holding(&mut x, &[LOGIN]);
+            x.pass();
+            assert_eq!(x.claimed_issues(), vec![5]);
+            assert_eq!(granted(&x, project_id()), Some(1));
+        }
+
+        #[test]
+        fn a_claim_that_reuses_its_own_triage_slot_is_not_held_back_for_a_waiting_project() {
+            let mut x = Rig::new();
+            x.fleet_settings(|f| f.max_runs = 1);
+            x.hub.ready(5);
+            x.run_in(5, 1, State::Triage);
+            waits(&mut x, other_project(), Priority::High, 0, "Y");
+            builder_holding(&mut x, &[LOGIN, RIVAL]);
+            let report = x.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            let reason = waiting_reason(&report, 5).unwrap_or_default();
+            assert!(
+                !reason.contains("waiting behind") && !reason.contains("kept for"),
+                "{report:?}"
+            );
+        }
+
+        #[test]
+        fn a_ready_issue_whose_claim_is_skipped_makes_the_project_wait() {
+            let mut x = Rig::new();
+            x.hub.ready(5);
+            x.hub
+                .edit(5, |issue| issue.assignees = vec!["someone".into()]);
+            let report = x.pass();
+            assert!(x.claimed_issues().is_empty());
+            assert!(
+                waiting_reason(&report, 5).is_some_and(|r| r.contains("already assigned")),
+                "{report:?}"
+            );
+            assert_eq!(
+                x.book.waiting_pass(project_id()),
+                Some(status_pass(&x, project_id()))
+            );
+        }
+
+        #[test]
+        fn the_pass_asks_again_before_each_claim_since_its_own_runs_grow() {
+            // X, the lower id, ties Y at nothing held and may claim; with one held it may not.
+            let mut x = Rig::new();
+            x.hub.ready(9);
+            x.hub.ready(10);
+            waits(&mut x, other_project(), Priority::Normal, 0, "Y");
+            builder_holding(&mut x, &[LOGIN, RIVAL]);
+            let report = x.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            assert_eq!(x.claimed_issues(), vec![9]);
+            assert_eq!(
+                waiting_reason(&report, 10).as_deref(),
+                Some("waiting behind Y")
+            );
+        }
+
+        #[test]
+        fn a_waiting_project_is_named_by_its_name_and_its_mark_is_its_passs_number() {
+            let mut x = Rig::new();
+            for n in [3, 4] {
+                x.run_in(n, 1, State::Building);
+                x.hub.issue(n, &["factory:building"]);
+            }
+            x.hub.ready(9);
+            named(&mut x, project_id(), "Xname");
+            x.shared
+                .project_factory
+                .insert(other_project(), on(LOGIN, Priority::Normal));
+            let mut y = rival_rig(&x);
+            named(&mut y, other_project(), "Yname");
+            y.fleet_settings(|f| f.max_runs = 0);
+            y.hub.ready(5);
+
+            y.pass();
+            let first = y.book.waiting_pass(other_project());
+            assert_eq!(first, Some(status_pass(&y, other_project())));
+            y.pass();
+            let second = y.book.waiting_pass(other_project());
+            assert_eq!(second, Some(status_pass(&y, other_project())));
+            assert!(second > first, "{first:?} {second:?}");
+
+            let report = x.pass();
+            assert_eq!(
+                waiting_reason(&report, 9).as_deref(),
+                Some("waiting behind Yname")
+            );
+            assert_eq!(
+                x.book.waiting_pass(project_id()),
+                Some(status_pass(&x, project_id()))
+            );
+            assert_eq!(x.book.lock().waiting[&project_id()].name, "Xname");
+            // A project the settings do not name is waiting as its repo.
+            let mut z = Rig::new();
+            z.hub.ready(5);
+            z.fleet_settings(|f| f.max_runs = 0);
+            z.pass();
+            assert_eq!(z.book.lock().waiting[&project_id()].name, REPO);
         }
 
         #[test]

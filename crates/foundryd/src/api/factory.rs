@@ -2594,20 +2594,39 @@ mod view_tests {
     async fn an_unknown_priority_is_refused_and_changes_nothing() {
         let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
         let alone = &fleet[0];
-        for priority in [json!("urgent"), json!("High"), json!(null)] {
+        let (status, answer) = alone
+            .post(
+                &project_path(),
+                Some(json!({ "on": false, "paused": true, "priority": "high" })),
+            )
+            .await;
+        assert_eq!(status, 200, "{answer}");
+        let stored = ProjectFactory {
+            paused: true,
+            priority: Priority::High,
+            ..Default::default()
+        };
+        until(|| factory_of(alone).as_ref() == Some(&stored)).await;
+        for priority in [json!("urgent"), json!("High")] {
             let (status, answer) = alone
                 .post(
                     &project_path(),
                     Some(json!({ "on": false, "paused": false, "priority": priority })),
                 )
                 .await;
-            let expected = if priority.is_null() { 200 } else { 422 };
-            assert_eq!(status, expected, "{priority}: {answer}");
+            assert_eq!(status, 422, "{priority}: {answer}");
         }
-        assert_eq!(
-            factory_of(alone).map(|f| f.priority),
-            Some(Priority::Normal)
-        );
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(factory_of(alone), Some(stored.clone()));
+        // A null priority names none, so the stored one is kept.
+        let (status, answer) = alone
+            .post(
+                &project_path(),
+                Some(json!({ "on": false, "paused": true, "priority": null })),
+            )
+            .await;
+        assert_eq!(status, 200, "{answer}");
+        assert_eq!(answer["factory"]["priority"], "high");
     }
 
     // ----- POST /api/factory/settings -----

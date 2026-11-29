@@ -1074,7 +1074,7 @@ mod tests {
         let keep = [kept("other", "alpha")];
         let mut reserved = Reserved::default();
         assert_eq!(
-            place_claim(&view, &settings, LOGIN, &mut reserved, &keep),
+            place_claim(&view, &settings, LOGIN, &mut reserved, &keep).map_err(|r| r.reasons),
             Ok(Target::Machine(vps))
         );
         // Both kept: each is refused with the project it is kept for, in the samples' order.
@@ -1089,7 +1089,7 @@ mod tests {
         let keep = [kept("other", "alpha"), kept("third", "beta")];
         let mut reserved = Reserved::default();
         assert_eq!(
-            place_claim(&both, &settings, LOGIN, &mut reserved, &keep),
+            place_claim(&both, &settings, LOGIN, &mut reserved, &keep).map_err(|r| r.reasons),
             Err(vec![
                 "mac: kept for alpha, beta".to_owned(),
                 "vps: kept for alpha".to_owned()
@@ -1098,13 +1098,13 @@ mod tests {
         assert_eq!(reserved, Reserved::default());
         // Nothing kept is today's pick.
         assert_eq!(
-            place_claim(&both, &settings, LOGIN, &mut reserved, &[]),
+            place_claim(&both, &settings, LOGIN, &mut reserved, &[]).map_err(|r| r.reasons),
             place_run(&both, &settings, LOGIN, &mut Reserved::default())
         );
     }
 
     #[test]
-    fn a_kept_machine_that_is_over_a_limit_gives_its_limit_and_not_kept_for() {
+    fn a_kept_machine_is_refused_as_kept_whether_or_not_it_is_over_a_limit() {
         let (mac, vps, settings) = two();
         let view = StoreView::builder()
             .sample(sample(mac, 4, 0.1))
@@ -1115,12 +1115,87 @@ mod tests {
             .online(vps)
             .build();
         let keep = [kept("other", "alpha")];
+        let refused =
+            place_claim(&view, &settings, LOGIN, &mut Reserved::default(), &keep).unwrap_err();
         assert_eq!(
-            place_claim(&view, &settings, LOGIN, &mut Reserved::default(), &keep),
-            Err(vec![
-                "mac: sessions 4 at limit 4".to_owned(),
+            refused.reasons,
+            vec![
+                "mac: kept for alpha".to_owned(),
                 "vps: kept for alpha".to_owned()
-            ])
+            ]
+        );
+        // Named once, though kept on two machines, and every refusal was a kept one.
+        assert_eq!(refused.kept_for, vec!["alpha".to_owned()]);
+        assert!(refused.all_kept);
+    }
+
+    #[test]
+    fn a_machine_with_no_token_keeps_that_reason_and_is_not_kept_for() {
+        let (mac, vps, settings) = two();
+        let view = StoreView::builder()
+            .sample(sample(mac, 0, 0.1))
+            .sample(sample(vps, 0, 0.5))
+            .held(mac, holds(&["other"], true))
+            .held(vps, holds(&[LOGIN, "other"], true))
+            .online(mac)
+            .online(vps)
+            .build();
+        let keep = [kept("other", "alpha")];
+        let refused =
+            place_claim(&view, &settings, LOGIN, &mut Reserved::default(), &keep).unwrap_err();
+        assert_eq!(
+            refused.reasons,
+            vec![
+                "mac: no token for rawphp".to_owned(),
+                "vps: kept for alpha".to_owned()
+            ]
+        );
+        assert_eq!(refused.kept_for, vec!["alpha".to_owned()]);
+        assert!(!refused.all_kept, "one refusal was for something else");
+    }
+
+    #[test]
+    fn a_refusal_with_nothing_kept_is_not_all_kept() {
+        let (mac, _, settings) = two();
+        let view = StoreView::builder().sample(sample(mac, 0, 0.1)).build();
+        let refused =
+            place_claim(&view, &settings, LOGIN, &mut Reserved::default(), &[]).unwrap_err();
+        assert!(refused.kept_for.is_empty());
+        assert!(!refused.all_kept);
+        let none = StoreView::builder().build();
+        let refused =
+            place_claim(&none, &settings, LOGIN, &mut Reserved::default(), &[]).unwrap_err();
+        assert!(refused.reasons.is_empty());
+        assert!(
+            !refused.all_kept,
+            "no refusal at all is not every refusal kept"
+        );
+    }
+
+    #[test]
+    fn a_login_of_a_project_whose_factory_is_off_does_not_make_a_machine_wider() {
+        let (mac, vps, settings) = two();
+        let mut settings = with_factories(settings, &["tomkaczocha"]);
+        settings.project_factory.insert(
+            foundry_proto::ids::ProjectId(uuid::Uuid::from_u128(99)),
+            foundry_proto::factory::ProjectFactory {
+                on: false,
+                login: "rawphp".to_owned(),
+                ..Default::default()
+            },
+        );
+        // Both are as narrow as each other for a run, so the lower load decides.
+        let view = StoreView::builder()
+            .sample(sample(mac, 1, 0.6))
+            .sample(sample(vps, 0, 0.1))
+            .held(mac, holds(&["tomkaczocha"], true))
+            .held(vps, holds(&["tomkaczocha", "rawphp"], true))
+            .online(mac)
+            .online(vps)
+            .build();
+        assert_eq!(
+            place_run(&view, &settings, "tomkaczocha", &mut Reserved::default()),
+            Ok(Target::Machine(vps))
         );
     }
 }
