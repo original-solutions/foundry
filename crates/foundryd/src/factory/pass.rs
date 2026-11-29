@@ -73,7 +73,14 @@
 //! the slots its runs hold and the machines it placed runs on whose sessions the machines'
 //! samples do not count yet. A claim, a gate and a feedback round take their slot in the book,
 //! under its lock, only while the fleet's count is under its limit, and give it back when they
-//! did not spend it, so two passes never both take the last slot.
+//! did not spend it, so two passes never both take the last slot. A claim picks its machine
+//! under the same lock, counting every run the book holds on each machine, and the book holds
+//! the run there from that moment ([`Book::place_claim`]), so two passes never both take a
+//! machine's last session either. The run is held until its claim fails, its run is given up,
+//! or the machine sends its second sample after a pass that began found the run's session
+//! launched, as P1's placement counts a create. A resumed session or a feedback round is
+//! counted by the other projects' passes from the end of the step that placed it to the end of
+//! its pass.
 //!
 //! The book also decides who has the stronger claim to the next run. A project's score is
 //! `(runs + 1) / weight`, where `runs` is what it holds across the fleet and the weight comes
@@ -370,11 +377,12 @@ pub struct PassReport {
 /// each pass ([`Book::begin`], [`Book::finish`]), and raised in between, under the book's lock,
 /// by each slot a claim, a gate or a feedback round takes ([`Book::take_run`],
 /// [`Book::take_gate`]): a slot is taken only while the whole fleet's count is under its
-/// limit, so two projects' passes never both take the last one. A project's entry is seeded
-/// from its ledger when the service starts it ([`seed`]), so its runs count before its first
-/// pass has begun. A pass holds a [`Ticket`]; once its project is forgotten (turned off, or
-/// this machine stops acting) or seeded again (started again) the ticket is stale and nothing
-/// it does changes the book.
+/// limit, so two projects' passes never both take the last one. The book also holds each run a
+/// pass placed on a machine whose samples may not count its session yet, which every project's
+/// placement counts. A project's entry is seeded from its ledger when the service starts it
+/// ([`seed`]), so its runs count before its first pass has begun. A pass holds a [`Ticket`];
+/// once its project is forgotten (turned off, or this machine stops acting) or seeded again
+/// (started again) the ticket is stale and nothing it does changes the book.
 #[derive(Debug, Default)]
 pub struct Book {
     state: Mutex<BookState>,
@@ -383,6 +391,11 @@ pub struct Book {
 #[derive(Debug, Default)]
 struct BookState {
     held: BTreeMap<ProjectId, Held>,
+    /// The runs each project's passes placed whose sessions the machines' samples may not count.
+    holds: BTreeMap<ProjectId, Vec<Hold>>,
+    /// The machines the pass under way of each project placed a resumed session or a feedback
+    /// round on, until that pass ends.
+    passing: BTreeMap<ProjectId, Vec<MachineId>>,
     /// Raised by every [`Book::forget`], so a pass begun before it changes nothing after it.
     epochs: BTreeMap<ProjectId, u64>,
     /// How many claims [`Book::grant`] has counted, ever. Each grant stamps its project with
@@ -437,13 +450,39 @@ pub(super) fn stronger(a: &Claimant, b: &Claimant) -> bool {
     claim_order(a, b).is_lt()
 }
 
-/// What one project holds of the fleet.
+/// What one project holds of the fleet, as its ledger shows it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Held {
     runs: u32,
     gates: u32,
-    /// The machines the project placed runs on whose sessions have not started.
-    placed: Vec<MachineId>,
+    /// The runs placed on a machine whose session has not started, each with that machine.
+    placed: Vec<(RunId, MachineId)>,
+    /// The runs whose session may be running.
+    started: Vec<RunId>,
+}
+
+/// A run the book counts one session on its machine, as the machine's samples may not count it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Hold {
+    machine: MachineId,
+    /// `None` while the claim that picked the machine is under way.
+    run: Option<RunId>,
+    /// Once a pass began and found the run's session launched: the version of the machine's
+    /// newest sample that pass read. The hold ends at the second sample newer.
+    after: Option<u64>,
+    /// One sample newer than the first `after` has been seen, and `after` is now its version.
+    rearmed: bool,
+}
+
+impl Hold {
+    fn new(machine: MachineId, run: Option<RunId>) -> Self {
+        Hold {
+            machine,
+            run,
+            after: None,
+            rearmed: false,
+        }
+    }
 }
 
 /// One pass's hold on its project's entry in the [`Book`].
@@ -462,6 +501,85 @@ impl BookState {
         self.held
             .values()
             .fold(0u32, |sum, held| sum.saturating_add(of(held)))
+    }
+
+    /// `project`'s holds follow `held`, what its ledger shows: a run placed is held on the
+    /// machine the ledger names; a run whose session may be running stays held, and, with the
+    /// `view` a pass read as it began, from its newest sample of the machine on; any other run
+    /// is given up or finished, and held no more. A hold whose claim is under way is kept.
+    fn follow(&mut self, project: ProjectId, held: &Held, view: Option<&dyn FleetView>) {
+        let holds = self.holds.entry(project).or_default();
+        holds.retain_mut(|hold| {
+            let Some(run) = &hold.run else {
+                return true;
+            };
+            if let Some((_, machine)) = held.placed.iter().find(|(placed, _)| placed == run) {
+                hold.machine = *machine;
+                true
+            } else if held.started.contains(run) {
+                if hold.after.is_none()
+                    && let Some(view) = view
+                {
+                    hold.after = Some(placing::sampled(view, hold.machine).unwrap_or(0));
+                }
+                true
+            } else {
+                false
+            }
+        });
+        for (run, machine) in &held.placed {
+            if !holds.iter().any(|hold| hold.run.as_ref() == Some(run)) {
+                holds.push(Hold::new(*machine, Some(run.clone())));
+            }
+        }
+    }
+
+    /// A pass of `project` begins or ends: no claim of it is under way, and what its last pass
+    /// placed of resumed sessions and feedback rounds is no longer counted.
+    fn between_passes(&mut self, project: ProjectId) {
+        if let Some(holds) = self.holds.get_mut(&project) {
+            holds.retain(|hold| hold.run.is_some());
+        }
+        self.passing.remove(&project);
+    }
+
+    /// Ends each hold whose machine has sent its second sample since the hold's `after`; on the
+    /// first, notes it.
+    fn age(&mut self, view: &dyn FleetView) {
+        for holds in self.holds.values_mut() {
+            holds.retain_mut(|hold| {
+                let Some(after) = hold.after else {
+                    return true;
+                };
+                match placing::sampled(view, hold.machine) {
+                    Some(newest) if newest > after => {
+                        if hold.rearmed {
+                            return false;
+                        }
+                        hold.after = Some(newest);
+                        hold.rearmed = true;
+                        true
+                    }
+                    _ => true,
+                }
+            });
+        }
+    }
+
+    /// The machine of every hold, and of what every pass under way but `project`'s placed,
+    /// once for each run.
+    fn counted(&self, project: ProjectId) -> Vec<MachineId> {
+        let passing = self
+            .passing
+            .iter()
+            .filter(|(p, _)| **p != project)
+            .flat_map(|(_, machines)| machines.iter().copied());
+        self.holds
+            .values()
+            .flatten()
+            .map(|hold| hold.machine)
+            .chain(passing)
+            .collect()
     }
 
     /// `project`'s claim to the next run, with the priority `shared` gives it.
@@ -488,30 +606,112 @@ impl Book {
         Ticket { project, epoch }
     }
 
-    /// The ticket's pass begins, its project holding `held`: its entry is set, and the
-    /// machines every other project placed runs on are answered. `None` for a stale ticket,
-    /// which writes nothing.
-    fn begin(&self, ticket: Ticket, held: Held) -> Option<Vec<MachineId>> {
+    /// The ticket's pass begins, its project holding `held`, with the fleet it read in `view`:
+    /// its entry is set, its holds follow `held`, and every hold is aged by `view`. `false` for a
+    /// stale ticket, which writes nothing.
+    fn begin(&self, ticket: Ticket, held: Held, view: &dyn FleetView) -> bool {
         let mut state = self.lock();
         if !state.current(ticket) {
-            return None;
+            return false;
         }
+        state.between_passes(ticket.project);
+        state.follow(ticket.project, &held, Some(view));
         state.held.insert(ticket.project, held);
-        Some(
-            state
-                .held
-                .iter()
-                .filter(|(p, _)| **p != ticket.project)
-                .flat_map(|(_, held)| held.placed.iter().copied())
-                .collect(),
-        )
+        state.age(view);
+        true
     }
 
     /// The pass ends, its project holding `held`.
     fn finish(&self, ticket: Ticket, held: Held) {
         let mut state = self.lock();
         if state.current(ticket) {
+            state.between_passes(ticket.project);
+            state.follow(ticket.project, &held, None);
             state.held.insert(ticket.project, held);
+        }
+    }
+
+    /// Partway through the pass, its project holds `held`, which its ledger shows now.
+    fn update(&self, ticket: Ticket, held: Held) {
+        let mut state = self.lock();
+        if state.current(ticket) {
+            state.follow(ticket.project, &held, None);
+            state.held.insert(ticket.project, held);
+        }
+    }
+
+    /// The machine a claim of the ticket's project goes to: [`placing::place_claim`]'s pick
+    /// with `reserved`, and every run the book holds, counted, the holds first aged by `view`.
+    /// The run is held on the machine picked under the same lock, so no other project's pass
+    /// can pick that machine's last session before it counts, until [`Book::claimed`] names
+    /// its run or [`Book::unclaimed`] lets it go. A stale ticket's pick holds nothing.
+    fn place_claim(
+        &self,
+        ticket: Ticket,
+        view: &dyn FleetView,
+        shared: &SharedSettings,
+        login: &str,
+        reserved: &Reserved,
+        kept: &[placing::Kept],
+    ) -> Result<Target, placing::Refused> {
+        let mut state = self.lock();
+        state.age(view);
+        let mut counting = reserved.clone();
+        counting.share(state.counted(ticket.project));
+        let target = placing::place_claim(view, shared, login, &mut counting, kept)?;
+        if state.current(ticket)
+            && let Target::Machine(machine) = target
+        {
+            state
+                .holds
+                .entry(ticket.project)
+                .or_default()
+                .push(Hold::new(machine, None));
+        }
+        Ok(target)
+    }
+
+    /// The claim under way of the ticket's project made `run`, which its hold now names.
+    fn claimed(&self, ticket: Ticket, run: &RunId) {
+        let mut state = self.lock();
+        if !state.current(ticket) {
+            return;
+        }
+        let holds = state.holds.entry(ticket.project).or_default();
+        let named = holds.iter().any(|hold| hold.run.as_ref() == Some(run));
+        if named {
+            holds.retain(|hold| hold.run.is_some());
+        } else if let Some(hold) = holds.iter_mut().find(|hold| hold.run.is_none()) {
+            hold.run = Some(run.clone());
+        }
+    }
+
+    /// The claim under way of the ticket's project made no run: its machine is held no more.
+    fn unclaimed(&self, ticket: Ticket) {
+        let mut state = self.lock();
+        if state.current(ticket)
+            && let Some(holds) = state.holds.get_mut(&ticket.project)
+        {
+            holds.retain(|hold| hold.run.is_some());
+        }
+    }
+
+    /// What a step of the ticket's pass that may place counts besides its own: the machine of
+    /// every run the book holds, once for each, the holds first aged by `view`.
+    fn shared(&self, ticket: Ticket, view: &dyn FleetView) -> Vec<MachineId> {
+        let mut state = self.lock();
+        state.age(view);
+        state.counted(ticket.project)
+    }
+
+    /// The ticket's pass placed what `reserved` holds, which every other project's pass counts
+    /// until this pass ends.
+    fn share(&self, ticket: Ticket, reserved: &Reserved) {
+        let mut state = self.lock();
+        if state.current(ticket) {
+            state
+                .passing
+                .insert(ticket.project, reserved.held().collect());
         }
     }
 
@@ -656,25 +856,14 @@ impl Book {
         }
     }
 
-    /// A run of the ticket's project was placed on `machine` this pass.
-    fn place(&self, ticket: Ticket, machine: MachineId) {
-        let mut state = self.lock();
-        if state.current(ticket) {
-            state
-                .held
-                .entry(ticket.project)
-                .or_default()
-                .placed
-                .push(machine);
-        }
-    }
-
     /// The project is about to run here, or to run again: its entry is `held`, what its ledger
     /// holds, and a pass begun before this changes nothing after it. Its runs count against
     /// the fleet's limit from now, before its first pass reaches [`Book::begin`], which is the
     /// count every other project's pass claims against.
     fn seed(&self, project: ProjectId, held: Held) {
         let mut state = self.lock();
+        state.between_passes(project);
+        state.follow(project, &held, None);
         state.held.insert(project, held);
         let epoch = state.epochs.entry(project).or_insert(0);
         *epoch = epoch.saturating_add(1);
@@ -685,6 +874,8 @@ impl Book {
     pub fn forget(&self, project: ProjectId) {
         let mut state = self.lock();
         state.held.remove(&project);
+        state.holds.remove(&project);
+        state.passing.remove(&project);
         state.waiting.remove(&project);
         state.granted.remove(&project);
         state.seen.remove(&project);
@@ -867,8 +1058,6 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
         memo,
         titles: BTreeMap::new(),
         ticket,
-        others: Vec::new(),
-        counted: BTreeSet::new(),
     };
     match one.go() {
         Ok(()) => {
@@ -895,7 +1084,9 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
         Err(Ended::Failed(error)) => {
             // A step that failed may have recorded a run that holds a slot: the book is set
             // from the ledger before the next pass, so that no other project's pass claims it.
-            let _ = one.recount(&mut Reserved::default());
+            if let Ok(known) = one.known() {
+                world.book.finish(ticket, Pass::holding(&known));
+            }
             let Pass { report, memo, .. } = one;
             failed(world, memo, report, pass, error)
         }
@@ -1097,11 +1288,6 @@ struct Pass<'a, 'w> {
     titles: BTreeMap<u64, String>,
     /// The pass's hold on the book, taken before the lease was checked.
     ticket: Ticket,
-    /// The machines other projects placed runs on, whose sessions have not started.
-    others: Vec<MachineId>,
-    /// The runs whose machine `reserved` already counts this pass: those the ledger showed
-    /// placed when the pass began, and each one the pass placed itself.
-    counted: BTreeSet<RunId>,
 }
 
 /// Why no machine can take a claim: `waiting behind <names>` when every machine was kept for a
@@ -1200,23 +1386,21 @@ impl<'a, 'w> Pass<'a, 'w> {
         Ok(known_of(self.ledger, &self.world.project.repo)?)
     }
 
-    /// The book holds what the ledger now says this project's runs hold, and `reserved` gains
-    /// the machine of each run the ledger shows placed that it does not count yet. Called
-    /// wherever a step may have recorded a run that holds a slot with no slot taken for it (a
-    /// claim carried on, a claim that failed after it recorded), so that the count every
-    /// project's pass claims against is the ledger's. It only adds: a reservation the pass made
-    /// stays, though the ledger no longer shows its run placed (its session has started, or a
-    /// feedback round or a resume took it past `triage`), because the machine's samples do not
-    /// count that session yet.
-    fn recount(&mut self, reserved: &mut Reserved) -> Result<(), Ended> {
+    /// The book holds what the ledger now says this project's runs hold, and holds the machine
+    /// of each run the ledger shows placed. Called wherever a step may have recorded a run that
+    /// holds a slot with no slot taken for it (a claim carried on, a claim that failed after it
+    /// recorded), so that the count every project's pass claims against is the ledger's. A run
+    /// the book holds whose session has started since stays held, because the machine's samples
+    /// do not count that session yet.
+    fn recount(&mut self) -> Result<(), Ended> {
         let known = self.known()?;
-        for (run, machine) in Self::placed_runs(&known) {
-            if self.counted.insert(run) {
-                reserved.hold(machine);
-            }
-        }
-        self.world.book.finish(self.ticket, Self::holding(&known));
+        self.world.book.update(self.ticket, Self::holding(&known));
         Ok(())
+    }
+
+    /// `reserved` counts what the book holds now, for a step that may place.
+    fn counting(&self, reserved: &mut Reserved) {
+        reserved.share(self.world.book.shared(self.ticket, self.world.view));
     }
 
     /// The runs placed on a machine whose session has not started, with that machine.
@@ -1246,9 +1430,11 @@ impl<'a, 'w> Pass<'a, 'w> {
                     .filter(|k| gating::gate_running(&k.events))
                     .count(),
             ),
-            placed: Self::placed_runs(known)
-                .into_iter()
-                .map(|(_, machine)| machine)
+            placed: Self::placed_runs(known),
+            started: known
+                .iter()
+                .filter(|k| k.info.session)
+                .map(|k| k.info.id.clone())
                 .collect(),
         }
     }
@@ -1259,20 +1445,14 @@ impl<'a, 'w> Pass<'a, 'w> {
         // The fleet's slots: this project's runs hold what their events say, and every other
         // project's entry in the book holds theirs.
         let held = Self::holding(&known);
+        // What this pass placed of resumed sessions and feedback rounds; the book holds the
+        // rest, and every step that places counts both.
         let mut reserved = Reserved::default();
-        for (run, machine) in Self::placed_runs(&known) {
-            self.counted.insert(run);
-            reserved.hold(machine);
-        }
         let ticket = self.ticket;
         // A project stopped since the pass checked its lease: nothing more is changed.
-        let Some(others) = world.book.begin(ticket, held) else {
+        if !world.book.begin(ticket, held, world.view) {
             return Err(Ended::Lost);
-        };
-        for machine in &others {
-            reserved.hold(*machine);
         }
-        self.others = others;
 
         // The issues every listing below reads: one search a minute, or after a label write.
         self.refresh()?;
@@ -1309,7 +1489,7 @@ impl<'a, 'w> Pass<'a, 'w> {
         if carried {
             // A run carried on holds a slot and its machine from here, though no slot was
             // taken for it: the claims below must read it.
-            self.recount(&mut reserved)?;
+            self.recount()?;
         }
 
         // 5. Every run, then the feedback steps, before the claims as the issue orders them.
@@ -1331,7 +1511,10 @@ impl<'a, 'w> Pass<'a, 'w> {
                 later.push(k);
                 continue;
             }
-            let said = match self.work_run(k, &mut reserved) {
+            self.counting(&mut reserved);
+            let worked = self.work_run(k, &mut reserved);
+            world.book.share(ticket, &reserved);
+            let said = match worked {
                 Ok(said) => said,
                 Err(error) => ending(error)?,
             };
@@ -1342,7 +1525,10 @@ impl<'a, 'w> Pass<'a, 'w> {
         }
 
         for k in later {
-            let said = match self.feedback(k, &mut reserved) {
+            self.counting(&mut reserved);
+            let fed = self.feedback(k, &mut reserved);
+            world.book.share(ticket, &reserved);
+            let said = match fed {
                 Ok(said) => said,
                 Err(error) => ending(error)?,
             };
@@ -1350,7 +1536,7 @@ impl<'a, 'w> Pass<'a, 'w> {
         }
 
         // 6. The claims.
-        self.claims(&known, &mut reserved)?;
+        self.claims(&known, &reserved)?;
 
         // 7. The sweeps: orphans for a machine heard from again, and finished runs.
         self.sweep()?;
@@ -1496,9 +1682,8 @@ impl<'a, 'w> Pass<'a, 'w> {
                         &world.project.login,
                         reserved,
                     ) {
+                        // Its machine is reserved now, whatever the ledger shows of it later.
                         Ok(target) => {
-                            // Its machine is reserved now, whatever the ledger shows of it later.
-                            self.counted.insert(run.clone());
                             Ok(format!("resume: {:?}", resume::placed(&ctx, run, target)?))
                         }
                         Err(reasons) => Ok(format!(
@@ -1627,7 +1812,7 @@ impl<'a, 'w> Pass<'a, 'w> {
 
     /// Step 6: ready issues claimed, oldest first, while a slot is free and placement has a
     /// machine.
-    fn claims(&mut self, known: &[Known], reserved: &mut Reserved) -> Result<(), Ended> {
+    fn claims(&mut self, known: &[Known], reserved: &Reserved) -> Result<(), Ended> {
         let book = self.world.book;
         let ticket = self.ticket();
         let max = self.settings.fleet.max_runs;
@@ -1801,7 +1986,6 @@ impl<'a, 'w> Pass<'a, 'w> {
                     book.give_run(ticket);
                 }
             };
-            let before = reserved.clone();
             let kept: Vec<placing::Kept> = stronger
                 .iter()
                 .map(|(login, name)| placing::Kept {
@@ -1809,7 +1993,10 @@ impl<'a, 'w> Pass<'a, 'w> {
                     name: name.clone(),
                 })
                 .collect();
-            let target = match placing::place_claim(
+            // Picked and held under the book's lock: another project's pass may have placed a
+            // run on the machine since this one began.
+            let target = match book.place_claim(
+                ticket,
                 world.view,
                 world.shared,
                 &world.project.login,
@@ -1831,12 +2018,12 @@ impl<'a, 'w> Pass<'a, 'w> {
             let outcome = match start::claim(&ctx, n, target) {
                 Ok(outcome) => outcome,
                 Err(error) => {
-                    *reserved = before;
+                    book.unclaimed(ticket);
                     give_back(book);
                     // The claim may have recorded its run before it failed: that run holds its
                     // slot and its machine, whatever the error. If the ledger cannot be read,
                     // the pass ends below or the next one counts it again.
-                    let _ = self.recount(reserved);
+                    let _ = self.recount();
                     let said = ending(error)?;
                     wait(self, said);
                     continue;
@@ -1846,18 +2033,14 @@ impl<'a, 'w> Pass<'a, 'w> {
                 ClaimOutcome::Claimed { run } => {
                     book.grant(ticket);
                     self.report.claimed.push(run.clone());
-                    // Its machine is reserved now, whatever the ledger shows of it later.
-                    self.counted.insert(run.clone());
+                    // Its machine is held now, whatever the ledger shows of it later.
+                    book.claimed(ticket, &run);
                     // Placement answers a machine of the fleet: a host is refused as the fleet
                     // worker refuses one.
                     let ctx = self.ctx(self.config);
-                    let started =
-                        fleet_machine(target)
-                            .map_err(RunError::from)
-                            .and_then(|machine| {
-                                book.place(ticket, machine);
-                                start::advance(&ctx, &run)
-                            });
+                    let started = fleet_machine(target)
+                        .map_err(RunError::from)
+                        .and_then(|_| start::advance(&ctx, &run));
                     let said = match started {
                         Ok(step) => match step {
                             StartStep::Started { .. } => "claimed, session started".to_owned(),
@@ -1868,12 +2051,12 @@ impl<'a, 'w> Pass<'a, 'w> {
                     self.note(&run, said);
                 }
                 ClaimOutcome::Skipped { reason } => {
-                    *reserved = before;
+                    book.unclaimed(ticket);
                     give_back(book);
                     wait(self, reason);
                 }
                 ClaimOutcome::Refused { .. } | ClaimOutcome::Abandoned { .. } => {
-                    *reserved = before;
+                    book.unclaimed(ticket);
                     give_back(book);
                 }
             }
@@ -3378,14 +3561,16 @@ mod tests {
             let mut rig = Rig::new();
             rig.fleet_settings(|f| f.max_runs = 1);
             let other = rig.book.ticket(other_project());
-            rig.book.begin(
+            assert!(rig.book.begin(
                 other,
                 Held {
                     runs: 1,
                     gates: 0,
                     placed: vec![],
+                    started: vec![],
                 },
-            );
+                &StoreView::default(),
+            ));
             rig.hub.ready(5);
             let report = rig.pass();
             assert!(rig.claimed_issues().is_empty());
@@ -4509,6 +4694,7 @@ mod tests {
                     runs: 0,
                     gates: others,
                     placed: vec![],
+                    started: vec![],
                 },
             );
             let run = building_with_report(&mut rig);
@@ -4542,24 +4728,26 @@ mod tests {
             let book = Book::default();
             let a = book.ticket(project_id());
             let b = book.ticket(other_project());
-            book.begin(
+            assert!(book.begin(
                 a,
                 Held {
                     runs: 0,
                     gates: 0,
                     placed: vec![],
+                    started: vec![],
                 },
-            )
-            .unwrap();
-            book.begin(
+                &StoreView::default(),
+            ));
+            assert!(book.begin(
                 b,
                 Held {
                     runs: 0,
                     gates: 1,
                     placed: vec![],
+                    started: vec![],
                 },
-            )
-            .unwrap();
+                &StoreView::default(),
+            ));
             assert!(book.take_gate(a, 2));
             assert!(!book.take_gate(b, 2), "the fleet holds 2 of 2");
             assert!(!book.take_gate(a, 2), "nor the project that took the last");
@@ -5349,6 +5537,7 @@ mod tests {
                 runs,
                 gates: 0,
                 placed: vec![],
+                started: vec![],
             }
         }
 
@@ -5357,8 +5546,8 @@ mod tests {
             let book = Book::default();
             let a = book.ticket(project_id());
             let b = book.ticket(other_project());
-            book.begin(a, held(1)).unwrap();
-            book.begin(b, held(1)).unwrap();
+            assert!(book.begin(a, held(1), &StoreView::default()));
+            assert!(book.begin(b, held(1), &StoreView::default()));
             assert!(book.take_run(a, 3));
             assert!(!book.take_run(b, 3), "the fleet holds 3 of 3");
             book.give_run(a);
@@ -5369,13 +5558,29 @@ mod tests {
         fn a_pass_of_a_project_forgotten_since_it_began_changes_nothing() {
             let book = Book::default();
             let ticket = book.ticket(project_id());
-            book.begin(ticket, held(1)).unwrap();
+            assert!(book.begin(ticket, held(1), &StoreView::default()));
             book.forget(project_id());
             book.finish(ticket, held(3));
             assert!(!book.take_run(ticket, 3));
-            book.place(ticket, builder_machine());
-            let others = book.begin(book.ticket(other_project()), held(0)).unwrap();
-            assert!(others.is_empty());
+            let mut reserved = Reserved::default();
+            reserved.hold(builder_machine());
+            book.share(ticket, &reserved);
+            let fleet = fleet();
+            assert!(
+                book.place_claim(
+                    ticket,
+                    &fleet,
+                    &SharedSettings::default(),
+                    LOGIN,
+                    &reserved,
+                    &[]
+                )
+                .is_ok()
+            );
+            book.claimed(ticket, &RunId::new(REPO, 5, 1).unwrap());
+            let other = book.ticket(other_project());
+            assert!(book.begin(other, held(0), &StoreView::default()));
+            assert!(book.shared(other, &StoreView::default()).is_empty());
             assert_eq!(book.runs_free(3), 3);
         }
 
@@ -5384,7 +5589,7 @@ mod tests {
             let book = Book::default();
             let ticket = book.ticket(project_id());
             book.forget(project_id());
-            assert!(book.begin(ticket, held(3)).is_none());
+            assert!(!book.begin(ticket, held(3), &StoreView::default()));
             assert_eq!(book.runs_free(3), 3);
         }
 
@@ -5563,7 +5768,7 @@ mod tests {
             let book = Book::default();
             let tickets: Vec<Ticket> = list.iter().map(|(n, _)| book.ticket(pid(*n))).collect();
             for ticket in &tickets {
-                book.begin(*ticket, held(0)).unwrap();
+                assert!(book.begin(*ticket, held(0), &StoreView::default()));
             }
             for _ in 0..slots {
                 let at = strongest(&book, &shared, list);
@@ -5637,7 +5842,7 @@ mod tests {
             let book = Book::default();
             let tickets = [book.ticket(pid(1)), book.ticket(pid(2))];
             for ticket in tickets {
-                book.begin(ticket, held(0)).unwrap();
+                assert!(book.begin(ticket, held(0), &StoreView::default()));
             }
             let runs = |n: u128| book.lock().held[&pid(n)].runs;
             for _ in 0..3 {
@@ -5662,7 +5867,7 @@ mod tests {
         fn a_grant_stamps_the_project_and_taking_a_slot_does_not() {
             let book = Book::default();
             let a = book.ticket(pid(1));
-            book.begin(a, held(0)).unwrap();
+            assert!(book.begin(a, held(0), &StoreView::default()));
             assert!(book.take_run(a, 5));
             assert_eq!(book.lock().granted.get(&pid(1)), None);
             book.grant(a);
@@ -5682,8 +5887,8 @@ mod tests {
             let book = Book::default();
             let x = book.ticket(pid(1));
             let y = book.ticket(pid(2));
-            book.begin(x, held(x_runs)).unwrap();
-            book.begin(y, held(0)).unwrap();
+            assert!(book.begin(x, held(x_runs), &StoreView::default()));
+            assert!(book.begin(y, held(0), &StoreView::default()));
             book.wait(y, 7, "rawphp", "why");
             let shared = shared_with(&[(1, Priority::Normal), (2, Priority::Normal)]);
             (book, x, y, shared)
@@ -5786,7 +5991,7 @@ mod tests {
         fn an_expired_mark_is_ignored_by_the_rival_that_saw_it_and_not_by_another() {
             let (book, x, _, mut shared) = x_and_a_waiting_y(2);
             let z = book.ticket(pid(3));
-            book.begin(z, held(2)).unwrap();
+            assert!(book.begin(z, held(2), &StoreView::default()));
             shared
                 .project_factory
                 .insert(pid(3), shared.project_factory[&pid(1)].clone());
@@ -5879,6 +6084,7 @@ mod tests {
                 runs,
                 gates: 0,
                 placed: vec![],
+                started: vec![],
             }
         }
 
@@ -8293,14 +8499,16 @@ mod tests {
             in_pr_open(&rig);
             let book = Arc::new(Book::default());
             let other = book.ticket(other_project());
-            book.begin(
+            assert!(book.begin(
                 other,
                 Held {
                     runs: 1,
                     gates: 0,
                     placed: vec![],
+                    started: vec![],
                 },
-            );
+                &StoreView::default(),
+            ));
             let report = pass_finding(&mut rig, &book, vec![review()]);
             assert_eq!(report.failed, None, "{report:?}");
             let waiting = &rig.status().feedback_waiting;
