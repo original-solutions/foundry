@@ -883,12 +883,24 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
     let ledger = world.ledger.at(generation);
     let settings = RunSettings {
         fleet: world.shared.factory.clone().unwrap_or_default(),
-        project: world
-            .shared
-            .project_factory
-            .get(&project)
-            .cloned()
-            .unwrap_or_default(),
+        // A project on a host is paused by its host setting, where a fleet project is paused by
+        // its factory setting.
+        project: match world.project.host {
+            Some(_) => foundry_proto::factory::ProjectFactory {
+                paused: world
+                    .shared
+                    .project_host
+                    .get(&project)
+                    .is_some_and(|host| host.paused),
+                ..Default::default()
+            },
+            None => world
+                .shared
+                .project_factory
+                .get(&project)
+                .cloned()
+                .unwrap_or_default(),
+        },
     };
     let mut one = Pass {
         world,
@@ -1757,6 +1769,17 @@ impl<'a, 'w> Pass<'a, 'w> {
             }
             if let Some(pause) = paused {
                 wait(self, pause.reason().into());
+                continue;
+            }
+            // A project on a host claims only while the host answers: its workspace is made
+            // there, and a claim now would only wait on it (a part of #364's rules).
+            if let Some(kind) = world.project.host
+                && !world.view.online(Target::Host(kind))
+            {
+                wait(
+                    self,
+                    format!("host {kind} does not answer, so nothing is claimed"),
+                );
                 continue;
             }
             if stale {
