@@ -6597,8 +6597,10 @@ mod tests {
     }
 
     /// #484: a session that ends before it takes its launch never got going. The run goes stuck
-    /// in the pass that sees it, under its own code, with no turn asked of the worker and no
-    /// resume spent; a session that took its launch keeps the interruption's handling.
+    /// in the pass that sees it, under its own code, with no resume spent. The worker is asked
+    /// for the session's first turn once, so a first turn written whose record has not synced
+    /// is waited for; any other answer decides. A session that took its launch keeps the
+    /// interruption's handling.
     mod a_session_that_fails_at_launch {
         use super::*;
 
@@ -6617,53 +6619,121 @@ mod tests {
             (rig, run)
         }
 
+        /// What the worker may answer for turn 1 of a session that never got going: the turn
+        /// was never written, or a call that decides nothing, as the incident's probe did.
+        fn no_first_turn() -> [WorkerError; 3] {
+            [
+                WorkerError::NotWritten("turn 1 will not be written".into()),
+                WorkerError::Failed("the owner runs an older Foundry".into()),
+                WorkerError::Unreachable("timed out".into()),
+            ]
+        }
+
+        /// The worker's calls for a turn of the build session.
+        fn probes(rig: &Rig) -> Vec<Call> {
+            rig.worker
+                .calls()
+                .into_iter()
+                .filter(|call| matches!(call, Call::Turn { .. }))
+                .collect()
+        }
+
+        /// The `stuck` line of `run`: its cause's code and its recorded reason.
+        fn stuck_line(rig: &Rig, run: &RunId) -> (Value, String) {
+            let stuck = rig
+                .events(run)
+                .into_iter()
+                .find(|e| e.event == "stuck")
+                .unwrap();
+            let recorded = stuck.data["reason"].as_str().unwrap().to_owned();
+            (stuck.cause.unwrap()["reason"].clone(), recorded)
+        }
+
         #[test]
-        fn goes_stuck_in_one_pass_naming_the_session_and_asks_the_worker_for_no_turn() {
+        fn goes_stuck_in_one_pass_naming_the_session_whatever_the_probe_of_turn_1_answers() {
             for state in [SessionState::Failed, SessionState::Finished] {
+                let what = if state == SessionState::Failed {
+                    "failed"
+                } else {
+                    "finished"
+                };
                 for turn in [None, Some(turn_of(session(), old(), 0, 0))] {
-                    let (rig, run) = ended_at_launch(state, turn.clone());
-                    let reason = messages::session_failed_at_launch(&session());
-                    assert_eq!(
-                        pass(&rig, &run),
-                        ResumeStep::Stuck {
-                            reason: reason.clone()
-                        },
-                        "{state:?} {turn:?}"
-                    );
-                    assert!(
-                        !rig.worker
-                            .calls()
-                            .iter()
-                            .any(|call| matches!(call, Call::Turn { .. })),
-                        "{:?}",
-                        rig.worker.calls()
-                    );
-                    assert!(interruptions(&rig, &run).is_empty());
-                    assert!(rig.finished(&run));
-                    assert_eq!(rig.sim.labels(), vec!["factory:stuck"]);
-                    let stuck = rig
-                        .events(&run)
-                        .into_iter()
-                        .find(|e| e.event == "stuck")
-                        .unwrap();
-                    assert_eq!(stuck.cause.unwrap()["reason"], STUCK_AT_LAUNCH);
-                    let recorded = stuck.data["reason"].as_str().unwrap().to_owned();
-                    assert!(recorded.contains(SESSION), "{recorded}");
-                    assert!(recorded.contains("failed when it launched"), "{recorded}");
-                    assert!(!recorded.contains(messages::TIME_LIMIT), "{recorded}");
-                    let comment = the_stuck_comment(&rig);
-                    assert!(comment.contains(&reason), "{comment}");
-                    // Its sessions are ended and its workspace kept, as any stuck run's.
-                    assert!(archive_calls(&rig).is_empty());
-                    assert!(
-                        rig.worker
-                            .calls()
-                            .contains(&Call::EndSessions { workspace: old() }),
-                        "{:?}",
-                        rig.worker.calls()
-                    );
+                    for answer in no_first_turn() {
+                        let case = format!("{state:?} {turn:?} {answer:?}");
+                        let (rig, run) = ended_at_launch(state, turn.clone());
+                        rig.worker.on_turn(Err(answer));
+                        let reason = messages::session_failed_at_launch(&session());
+                        assert_eq!(
+                            pass(&rig, &run),
+                            ResumeStep::Stuck {
+                                reason: reason.clone()
+                            },
+                            "{case}"
+                        );
+                        assert_eq!(probes(&rig), vec![probe(1)], "{case}");
+                        assert!(interruptions(&rig, &run).is_empty(), "{case}");
+                        assert!(rig.finished(&run), "{case}");
+                        assert_eq!(rig.sim.labels(), vec!["factory:stuck"], "{case}");
+                        let (code, recorded) = stuck_line(&rig, &run);
+                        assert_eq!(code, STUCK_AT_LAUNCH, "{case}");
+                        assert!(recorded.contains(SESSION), "{recorded}");
+                        assert!(recorded.contains("failed when it launched"), "{recorded}");
+                        assert!(recorded.contains(&format!("ended as {what}")), "{recorded}");
+                        assert!(!recorded.contains(messages::TIME_LIMIT), "{recorded}");
+                        let comment = the_stuck_comment(&rig);
+                        assert!(comment.contains(&reason), "{comment}");
+                        // Its sessions are ended and its workspace kept, as any stuck run's.
+                        assert!(archive_calls(&rig).is_empty(), "{case}");
+                        assert!(
+                            rig.worker
+                                .calls()
+                                .contains(&Call::EndSessions { workspace: old() }),
+                            "{case}: {:?}",
+                            rig.worker.calls()
+                        );
+                    }
                 }
             }
+        }
+
+        /// The session took its launch and wrote its first turn, and neither record has
+        /// synced: the turn is waited for, and nothing is decided or written.
+        #[test]
+        fn a_first_turn_the_worker_has_written_is_waited_for() {
+            for turn in [None, Some(turn_of(session(), old(), 0, 0))] {
+                let (rig, run) = ended_at_launch(SessionState::Failed, turn);
+                say(&rig, DONE_MESSAGE);
+                let before = event_count(&rig, &run);
+                assert!(is_skipped(&pass(&rig, &run)));
+                assert_eq!(event_count(&rig, &run), before);
+                assert_eq!(probes(&rig), vec![probe(1)]);
+                assert!(!rig.finished(&run));
+            }
+        }
+
+        /// The comment's post fails after the decision: the next pass finishes the stuck path
+        /// from the ledger with the same words, and the stuck line still names the whole id.
+        #[test]
+        fn a_stuck_path_cut_short_after_its_decision_is_finished() {
+            let (rig, run) = ended_at_launch(SessionState::Failed, None);
+            never_written(&rig);
+            rig.sim.fail("could not finish this issue", 1);
+            assert!(advance(&rig.ctx(), &run).is_err());
+            assert!(
+                rig.steps(&run)
+                    .iter()
+                    .any(|step| step.starts_with("stuck-stop")),
+                "{:?}",
+                rig.steps(&run)
+            );
+            assert!(!rig.finished(&run));
+            let reason = messages::session_failed_at_launch(&session());
+            assert_eq!(pass(&rig, &run), ResumeStep::Stuck { reason });
+            assert!(rig.finished(&run));
+            assert_eq!(rig.sim.labels(), vec!["factory:stuck"]);
+            let (code, recorded) = stuck_line(&rig, &run);
+            assert_eq!(code, STUCK_AT_LAUNCH);
+            assert!(recorded.contains(SESSION), "{recorded}");
         }
 
         #[test]
