@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Changes, HeldUp } from "./api";
-import { glance, lanes, topFiles } from "./lanes";
+import { cards, glance, lanes, topFiles } from "./lanes";
 import { factoryRuns, fleet, QUIET, withFactory } from "./fleet";
 import { factoryStatus, ME, OTHER, sample, session, settings, terminal, workspace } from "./test-fixtures";
 
@@ -154,6 +154,18 @@ describe("lanes of factory runs", () => {
     const card = result[0].cards.find((c) => c.workspace.id === "w1");
     expect(result[0].lane).toBe("needs");
     expect(card?.rows.map((r) => r.label)).toEqual(["Stuck"]);
+  });
+
+  it("leaves a held-up run with nothing to answer off the lanes, though cards still has it", () => {
+    const held = withFactory(board, factoryStatus("p1", {}, { "o__r__170__1": { kind: "stuck", workspaces: ["w2"] } }));
+    expect(named(lanes(held)).flatMap(([, names]) => names as string[])).not.toContain("fac/170-1");
+    expect(cards(held).map((c) => c.workspace.name)).toEqual(["fac/162-1", "fac/170-1", "by hand"]);
+    expect(cards(held).find((c) => c.workspace.id === "w2")?.lead?.terminal).toBe("t2");
+  });
+
+  it("puts a held-up run's workspace under needs you when one of its terminals waits", () => {
+    const asks = fleet([sample(ME, 1), workspace(ME, "w1", "fac/162-1"), terminal(ME, "t1", "w1"), session(ME, "s1", "w1", "t1", "waiting_for_you")], settings({ machines: [] }));
+    expect(named(lanes(withFactory(asks, factoryStatus("p1", {}, { "o__r__162__1": { kind: "needs_info", workspaces: ["w1"] } }))))).toEqual([["needs", ["fac/162-1"]]]);
   });
 
   it("keeps a live run's session that waits for an answer out of needs you", () => {

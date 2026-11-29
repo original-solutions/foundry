@@ -158,9 +158,9 @@ describe("Timeline", () => {
     // Where the name column is wide, the state and its wait never give way at all.
     expect(wait.classList.contains("lg:shrink-0")).toBe(true);
 
-    const you = lane(/^Waiting on you$/);
+    const you = lane(/^Time waited$/);
     expect(you.textContent).toContain("20m 0s in the last hour · 1 now");
-    fireEvent.click(within(you).getByRole("button", { name: "Waiting on you: open opus in fix login, waiting longest, 20m 0s" }));
+    fireEvent.click(within(you).getByRole("button", { name: "Time waited: open opus in fix login, waiting longest, 20m 0s" }));
     expect(onSteps).toHaveBeenCalledWith("t1");
   });
 
@@ -171,7 +171,7 @@ describe("Timeline", () => {
     expect(screen.getByText("1 turn · 7m 0s of agent work · 8m 0s waiting on you · 1 tool call · 1 question")).toBeDefined();
     expect(barsOf(/opus · fix login/)[0].getAttribute("aria-label")).toBe("“migrate the theme”, 1 question · 1 command, took 15m 0s, 40m ago, waited on you 8m 0s");
     // Nobody waits now, so the row only tells.
-    const you = lane(/^Waiting on you$/);
+    const you = lane(/^Time waited$/);
     expect(you.textContent).toContain("8m 0s in the last hour");
     expect(within(you).queryByRole("button")).toBeNull();
   });
@@ -179,7 +179,7 @@ describe("Timeline", () => {
   it("has no waiting row while no turn waited on you in the window", async () => {
     show();
     await waitFor(() => expect(screen.getAllByRole("group")).toHaveLength(1));
-    expect(screen.queryByRole("group", { name: /^Waiting on you$/ })).toBeNull();
+    expect(screen.queryByRole("group", { name: /^Time waited$/ })).toBeNull();
   });
 
   it("opens a turn's terminal with its steps", async () => {

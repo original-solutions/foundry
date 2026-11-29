@@ -727,14 +727,14 @@ describe("The task bar", () => {
 
 /** Project p1's believed status: run 162 builds in w1, run 170 is held up in w2. */
 describe("Board and the factory", () => {
-  const factoryRecords = (): AnyRecord[] => [
+  const factoryRecords = (second: SessionState = "finished"): AnyRecord[] => [
     sample(ME, 1),
     workspace(ME, "w1", "fac 162"),
     terminal(ME, "t1", "w1"),
     session(ME, "s1", "w1", "t1", "stuck"),
     workspace(ME, "w2", "fac 170"),
     terminal(ME, "t2", "w2"),
-    session(ME, "s2", "w2", "t2", "finished"),
+    session(ME, "s2", "w2", "t2", second),
     onCommit(ME, "w3", "far away"),
   ];
   beforeEach(() => {
@@ -755,19 +755,25 @@ describe("Board and the factory", () => {
     expect(within(run).queryByRole("link", { name: /^factory/ })).toBeNull();
   });
 
-  it("keeps a factory session P1 marks stuck under working, quiet 10+ min, and a held-up run's card under needs you", async () => {
+  it("keeps a factory session P1 marks stuck under working, quiet 10+ min, and leaves a held-up run with nothing to answer off the lanes", async () => {
     await show(withFactory(fleet(factoryRecords(), settings()), factoryStatuses()));
     const working = screen.getByRole("region", { name: "Working" });
     expect(within(within(working).getByRole("article", { name: "fac 162" })).getByText("Quiet 10+ min")).toBeDefined();
-    expect(within(screen.getByRole("region", { name: "Needs you" })).getByRole("article", { name: "fac 170" })).toBeDefined();
+    expect(screen.queryByRole("article", { name: "fac 170" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Needs you" })).toBeNull();
+  });
+
+  it("still shows a held-up run with nothing to answer on the Shipping lens", async () => {
+    await show(withFactory(fleet(factoryRecords(), settings()), factoryStatuses()), vi.fn(), {}, true, "/shipping");
+    expect(await screen.findByRole("article", { name: "fac 170" })).toBeDefined();
+    expect(screen.getByRole("article", { name: "fac 162" })).toBeDefined();
   });
 
   describe("a held-up run's stage", () => {
     const reason = "gate red: make check fails on main, see the gate log";
     const stuck = () => factoryStatus("p1", { "original-solutions__foundry__162__1": ["w1"] }, { "original-solutions__foundry__170__1": { kind: "stuck", workspaces: ["w2"], reason } });
-
-    it("says what the run is stuck on where its card names its ended session's state, with the whole reason on hover", async () => {
-      await show(withFactory(fleet(factoryRecords(), settings()), stuck()));
+    it("says what the run is stuck on where its card names its failed session's state, with the whole reason on hover", async () => {
+      await show(withFactory(fleet(factoryRecords("failed"), settings()), stuck()));
       const label = within(card("fac 170")).getByText("Stuck · gate red: make check…");
       expect(label.getAttribute("title")).toBe(`Stuck · ${reason}`);
       expect(within(card("fac 170")).queryByText("Ended")).toBeNull();
@@ -775,16 +781,20 @@ describe("Board and the factory", () => {
 
     it("says it on the line's lead terminal and its glyph in the list too", async () => {
       localStorage.setItem("foundry.layout", "list");
-      await show(withFactory(fleet(factoryRecords(), settings()), stuck()));
+      await show(withFactory(fleet(factoryRecords("failed"), settings()), stuck()));
       const label = within(card("fac 170")).getByText("Stuck · gate red: make check…");
       expect(label.getAttribute("title")).toBe(`Stuck · ${reason}`);
       expect(within(card("fac 170")).getByRole("link", { name: `opus Stuck · ${reason}` })).toBeDefined();
     });
   });
 
-  it("moves a needs-info run's card under needs you too", async () => {
-    await show(withFactory(fleet(factoryRecords(), settings()), factoryStatuses("needs_info")));
-    expect(within(screen.getByRole("region", { name: "Needs you" })).getByRole("article", { name: "fac 170" })).toBeDefined();
+  it("puts a needs-info run's card under needs you when its terminal waits, and counts terminals, not cards", async () => {
+    const records = [...factoryRecords("waiting_for_you"), terminal(ME, "t9", "w2"), session(ME, "s9", "w2", "t9", "waiting_for_you")];
+    await show(withFactory(fleet(records, settings()), factoryStatuses("needs_info")));
+    const needs = screen.getByRole("region", { name: "Needs you" });
+    expect(within(needs).getByRole("article", { name: "fac 170" })).toBeDefined();
+    expect(within(needs).getByText("2")).toBeDefined();
+    expect(within(screen.getByRole("region", { name: "Working" })).getByText("1")).toBeDefined();
   });
 
   it("marks a factory run's line and shows a commit's line by its commit in the list too", async () => {

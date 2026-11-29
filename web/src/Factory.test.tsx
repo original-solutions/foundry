@@ -1,4 +1,4 @@
-import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FactoryOverview, FactorySettings, FactoryStatus, FinishedRun, ProjectFactory } from "./api";
@@ -90,9 +90,9 @@ function overview(entry: { status?: FactoryStatus | null; factory?: ProjectFacto
   };
 }
 
-async function show(over: FactoryOverview, statuses?: Record<string, FactoryStatus>, extra: Response[] = []) {
+async function show(over: FactoryOverview, statuses?: Record<string, FactoryStatus>, extra: Response[] = [], onChanges: (workspace: string) => void = () => {}) {
   const calls = mockFetch(json(200, over), ...extra);
-  await renderApp(<Factory statuses={statuses} settings={shared} machines={machines} />);
+  await renderApp(<Factory statuses={statuses} settings={shared} machines={machines} onChanges={onChanges} />);
   return { calls, project: await screen.findByRole("region", { name: "foundry" }) };
 }
 
@@ -157,6 +157,31 @@ describe("Factory", () => {
     expect(within(project).getByText("workspace not here yet")).toBeDefined();
   });
 
+  describe("a held-up run's workspace", () => {
+    const held = (workspaces?: string[]) => status({ held_up: [{ run: "acme__foundry__9__2", kind: "stuck", reason: "the gate failed", workspaces }] });
+    const row = (project: HTMLElement) => within(within(project).getByRole("list", { name: "Held up" })).getByRole("listitem");
+
+    it("links to a terminal of the newest workspace some machine holds, and opens its changes", async () => {
+      const onChanges = vi.fn();
+      const stuck = held(["w1", "gone"]);
+      const { project } = await show(overview({ status: stuck }), { p1: stuck }, [], onChanges);
+      const link = within(row(project)).getByRole("link", { name: "fac/12-1" });
+      expect(link.getAttribute("href")).toMatch(/^\/terminals\/t[12]$/);
+      fireEvent.click(within(row(project)).getByRole("button", { name: "Changes in fac/12-1" }));
+      expect(onChanges).toHaveBeenCalledWith("w1");
+    });
+
+    it("says the workspace is not here, with no Changes button, when no machine holds it or the status names none", async () => {
+      for (const workspaces of [["gone"], [], undefined]) {
+        const stuck = held(workspaces);
+        const { project } = await show(overview({ status: stuck }), { p1: stuck });
+        expect(within(row(project)).getByText("workspace not here")).toBeDefined();
+        expect(within(row(project)).queryByRole("button", { name: /^Changes/ })).toBeNull();
+        cleanup();
+      }
+    });
+  });
+
   it("links a run with no session of its own to the first terminal its workspace lists", async () => {
     const live = status({ runs: [{ run: RUN, title: "t", step: "s", machine: ME, gate_retries_used: 0, minutes_used: 0, workspaces: ["w1"], sessions: [] }] });
     const { project } = await show(overview({ status: live }), { p1: live });
@@ -204,13 +229,13 @@ describe("Factory", () => {
 
   it("shows the alert when the overview is refused", async () => {
     mockFetch(json(500, { error: "the store cannot be read" }));
-    await renderApp(<Factory statuses={undefined} settings={shared} machines={machines} />);
+    await renderApp(<Factory statuses={undefined} settings={shared} machines={machines} onChanges={() => {}} />);
     expect((await screen.findByRole("alert")).textContent).toContain("the store cannot be read");
   });
 
   it("says what could not be read, not only the daemon's or the browser's bare words", async () => {
     mockFetch(json(500, { error: "disk full" }));
-    await renderApp(<Factory statuses={undefined} settings={shared} machines={machines} />);
+    await renderApp(<Factory statuses={undefined} settings={shared} machines={machines} onChanges={() => {}} />);
     expect((await screen.findByRole("alert")).textContent).toBe("Could not read the factory: disk full.");
   });
 
@@ -250,7 +275,7 @@ describe("Factory", () => {
       const [props, setProps] = useState<Props>({ seq: 1 });
       set = setProps;
       const withSeq: SharedSettings = { ...shared, seq: props.seq };
-      return <Factory statuses={props.statuses} settings={withSeq} machines={machines} />;
+      return <Factory statuses={props.statuses} settings={withSeq} machines={machines} onChanges={() => {}} />;
     }
     const reads = (calls: { url: string; method: string }[]) => calls.filter((c) => c.url === "/api/factory" && c.method === "GET").length;
     const believed = (extra: Partial<FactoryStatus> = {}) => status({ pass: 3, generation: 7, ...extra });
@@ -277,7 +302,7 @@ describe("Factory", () => {
         const [, setN] = useState(0);
         bump = () => setN((x) => x + 1);
         // A fresh machines array and settings object on every render, with the same statuses and seq.
-        return <Factory statuses={same} settings={{ ...shared, seq: 1 }} machines={[...machines]} />;
+        return <Factory statuses={same} settings={{ ...shared, seq: 1 }} machines={[...machines]} onChanges={() => {}} />;
       }
       await renderApp(<Quiet />);
       await screen.findByRole("region", { name: "foundry" });
@@ -313,7 +338,7 @@ describe("Factory", () => {
 
   it("shows an empty state for a fleet with no projects, that says to add one in Settings → Projects", async () => {
     mockFetch(json(200, { settings: fleetSettings, projects: [] }));
-    await renderApp(<Factory statuses={undefined} settings={shared} machines={machines} />);
+    await renderApp(<Factory statuses={undefined} settings={shared} machines={machines} onChanges={() => {}} />);
     const empty = await screen.findByText(/No projects yet\. Add one in/);
     expect(empty.textContent).toBe("No projects yet. Add one in Settings → Projects, then turn its factory on there.");
     expect(within(empty).getByRole("link", { name: "Settings → Projects" }).getAttribute("href")).toBe("/settings/projects");

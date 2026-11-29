@@ -48,16 +48,17 @@ describe("needing and the factory", () => {
     session(ME, "s2", "w2", "t2", "finished"),
   ];
 
-  it("leads to a held-up run's card by its most urgent terminal, though none of its terminals needs you, and skips a live run's", () => {
+  it("has no entry for a held-up run none of whose terminals needs you, and skips a live run's", () => {
     const run = withFactory(fleet(records, settings()), factoryStatus("p1", { o__r__162__1: ["w1"] }, { o__r__170__1: { kind: "stuck", workspaces: ["w2"] } }));
-    expect(needing(run).map((n) => [n.workspace, n.terminal])).toEqual([["fac 170", "t2"]]);
+    expect(needing(run)).toEqual([]);
   });
 
-  it("says what the held-up run is stuck on, not that its session ended, with the whole reason beside it", () => {
+  it("says what the held-up run is stuck on, not that its session failed, with the whole reason beside it", () => {
     const reason = "gate red: make check fails on main, see the gate log";
-    const run = withFactory(fleet(records, settings()), factoryStatus("p1", {}, { o__r__170__1: { kind: "stuck", workspaces: ["w2"], reason } }));
-    const held = needing(run).find((n) => n.terminal === "t2");
-    expect(held && [held.label, held.fullLabel]).toEqual(["Stuck · gate red: make check…", `Stuck · ${reason}`]);
+    const failed = [...records.slice(0, 3), session(ME, "s1", "w1", "t1", "failed")];
+    const run = withFactory(fleet(failed, settings()), factoryStatus("p1", {}, { o__r__162__1: { kind: "stuck", workspaces: ["w1"], reason } }));
+    const held = needing(run).find((n) => n.terminal === "t1");
+    expect(held && [held.label, held.fullLabel]).toEqual(["Stuck · gate red: make check…", `Failed — Stuck · ${reason}`]);
   });
 });
 
