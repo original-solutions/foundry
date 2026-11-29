@@ -23,10 +23,11 @@ Each run marks its temporary folder as trusted in your `~/.claude.json` (or `$CL
 | `source` | `SessionStart` | `clear` or `resume` empties the session's brief: its title, its current step and what Claude said |
 | `prompt` | `UserPromptSubmit` | the brief's current step, and its title when it is the first prompt that is not a slash command |
 | `tool_name`, `tool_input`, `cwd` | `PreToolUse` | the brief's current step: the tool and what it acts on, from `tool_input`'s `command`, `pattern`, `url`, `query`, `description`, `file_path`, `notebook_path` or `path`, with a path shown from `cwd` |
-| `message` | `Notification` | the brief's current step. In a factory session that the notification makes wait, also `question.txt` in the session's folder |
-| `last_assistant_message` | `Stop` | what the brief says Claude said. In a factory session, also the turn file, `turns/<n>.txt` in the session's folder |
+| `notification_type`, `message` | `Notification` | whether it is Claude Code's idle notice: `notification_type` `idle_prompt`, or `message` "Claude is waiting for your input". The idle notice asks nothing: it changes no state and writes no `question.txt`. Any other notification makes a starting, working or stuck session wait for you. `message` is also the brief's current step, and in a factory session that the notification makes wait, `question.txt` in the session's folder |
+| `background_tasks[].type`, `background_tasks[].status` | `Stop` | whether the turn ended or only paused while its background work runs. An entry of `type` `subagent` or `workflow` whose `status` is `running` or `pending` is a background agent at work: Claude Code wakes the main thread when it ends, so the session stays working. Any other entry, such as a `shell` or `monitor` left running, does not hold the session, nor does a list that is empty or absent |
+| `last_assistant_message` | `Stop` | what the brief says Claude said. In a factory session, also the turn file, `turns/<n>.txt` in the session's folder, also when the session stays working. A turn whose last non-blank line starts with `FACTORY-DONE` or `FACTORY-STOP` makes the session idle whatever `background_tasks` lists |
 
-The session comes from the URL the hook posts to, `/hooks/<session>`, not from the body. Nothing else in the body is read. Only `hook_event_name` and `reason` change the session's state. The brief (`sessions/brief.rs`) is kept in memory for the UI and never written to a record. The factory's files are written by `sessions/turns.rs`.
+The session comes from the URL the hook posts to, `/hooks/<session>`, not from the body. Nothing else in the body is read. Only `hook_event_name`, `SessionEnd`'s `reason`, `Notification`'s `notification_type` and `message`, and `Stop`'s `background_tasks` and `last_assistant_message` change the session's state: `Hook::from_payload` in `sessions/state.rs` reads them. The brief (`sessions/brief.rs`) is kept in memory for the UI and never written to a record. The factory's files are written by `sessions/turns.rs`.
 
 ## The hooks as they arrived
 
@@ -39,25 +40,25 @@ Every field each hook carried on 2.1.322. Only the fields above are read; the re
 | `PreToolUse` | `cwd`, `effort`, `hook_event_name`, `permission_mode`, `prompt_id`, `session_id`, `tool_input`, `tool_name`, `tool_use_id`, `transcript_path` |
 | `PostToolUse` | the `PreToolUse` fields, plus `duration_ms` and `tool_response` |
 | `Notification` | `cwd`, `hook_event_name`, `message`, `notification_type`, `prompt_id`, `session_id`, `transcript_path`. For a permission dialog, `notification_type` is `permission_prompt` and `message` is "Claude needs your permission" |
-| `Stop` | `background_tasks`, `cwd`, `effort`, `hook_event_name`, `last_assistant_message`, `permission_mode`, `prompt_id`, `session_crons`, `session_id`, `stop_hook_active`, `transcript_path` |
+| `Stop` | `background_tasks`, `cwd`, `effort`, `hook_event_name`, `last_assistant_message`, `permission_mode`, `prompt_id`, `session_crons`, `session_id`, `stop_hook_active`, `transcript_path`. `background_tasks` is an array on every `Stop`, empty when nothing is in flight, and the test asserts it is an array on each one and that `sessions` reads each `Stop` of its turns as a plain `Stop` and each permission dialog's `Notification` as one that asks. In a probe of 2.1.322 (#504), a turn that ended with a background shell and agent at work listed `{"id": …, "type": "shell", "status": "running", "command": …}` and `{"id": …, "type": "subagent", "status": "running", "agent_type": …}` |
 | `SessionEnd` | `cwd`, `hook_event_name`, `prompt_id`, `reason` (`prompt_input_exit` after `/exit`), `session_id`, `transcript_path` |
 
 ## Which hooks arrive after each step
 
-The hooks are the seven `sessions` registers; the test sees no others. The state is what `next_state` makes of them, in order, from `starting`.
+The hooks are the seven `sessions` registers; the test sees no others. The state is what `next_state` makes of them, in order, from `starting`. A `Stop` is not always idle: one whose `background_tasks` lists a background agent at work leaves the session working, unless its turn ends on a result line. The test's turns start no background work, so each `Stop` below makes the session idle.
 
 The test asserts each row exactly: these hooks, in this order, and no other of the seven by the end of the step. A step that ends on a key press waits 15 seconds after it before it checks.
 
 | Step | Hooks, in order | State after |
 |---|---|---|
 | Start in a fresh folder | `SessionStart` | idle |
-| A shell command the default mode runs without asking (`echo`) | `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Stop` | idle |
-| A write, permission answered yes | `UserPromptSubmit`, `PreToolUse`, `Notification`, `PostToolUse`, `Stop` | idle |
+| A shell command the default mode runs without asking (`echo`) | `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Stop` | idle: the `Stop` lists no background agent at work |
+| A write, permission answered yes | `UserPromptSubmit`, `PreToolUse`, `Notification`, `PostToolUse`, `Stop` | idle: the `Stop` lists no background agent at work |
 | A write, permission denied with "No" | `UserPromptSubmit`, `PreToolUse`, `Notification`, then none of the seven in the 15 seconds after the answer | waiting for you |
 | Esc while a shell command runs (`ping`, answered yes) | `UserPromptSubmit`, `PreToolUse`, `Notification`, then none of the seven in the 15 seconds after Esc | waiting for you |
 | `/exit` | `SessionEnd`, then the process exits 0 | finished |
 
-An early run left the session idle for three minutes and got a `Notification` after the `Stop`. `next_state` ignores a notification in idle, so it changes nothing.
+An early run left the session idle for three minutes and got a `Notification` after the `Stop`. That is Claude Code's idle notice: `notification_type` `idle_prompt` and `message` "Claude is waiting for your input". Claude Code sends it about a minute after a turn ends, once no background agent of the session is at work. `sessions` reads it as `Hook::IdleNotice`, which changes no state, whatever the state, and writes no `question.txt`. The permission dialogs' `Notification`s in the rows above are not idle notices: their `notification_type` is `permission_prompt`, so they make the session wait for you.
 
 No hook says the denial was taken, so the test reads the screen after the answer. The words changed between versions, and the test accepts either; it fails when neither shows:
 
@@ -100,11 +101,12 @@ The test writes the settings file and curl config with the daemon's own function
 
 `a_factory_session_starts_unasked_and_keeps_its_whole_reply` starts a factory session the way the factory does, through the daemon's own `Sessions::start_factory`: the holder, the factory settings file, `--dangerously-skip-permissions` and `--effort low`, a made-up token for the login in the environment, and the first message typed as a line that names a private body file in the session's folder. Claude Code runs under `env` with `CLAUDE_CONFIG_DIR` set to a fresh folder, so no user settings and no earlier acceptance of the bypass mode can keep the confirmation away, and with every inherited `CLAUDE*` variable unset. The body asks for a reply of 150 lines, `line N of the foundry contract reply` for N from 1 to 149 and `FACTORY-STOP: stuck` last.
 
-It checks three things:
+It checks four things:
 
 - **No confirmation.** `SessionStart` arrives and the screen never shows "Bypass Permissions mode", or "New MCP server found" (see "The MCP server prompt"). Without `skipDangerousModePermissionPrompt: true` in the settings file, the confirmation holds `SessionStart` back and the test fails at the start (spec check 1).
 - **The typed line arrives exactly.** `UserPromptSubmit` reports the line with the body file's path in it, character for character (spec check 6). The body file holds the body, and the line stays under 800 characters, so Claude Code does not take it as a paste.
 - **The turn file is the whole reply.** `turns/1.txt` in the session's folder, and `Sessions::turn_text` for turn 1, equal the `Stop` hook's `last_assistant_message`, which equals the transcript's last assistant text. Every one of the 149 numbered lines is in it, in order, and its last line is the result line (spec check 2).
+- **The `Stop` lists its background work.** The `Stop` hook carries `background_tasks` as an array, which `sessions` reads to tell a turn that ended from one whose background agent still works.
 
 The daemon's factory start refuses a machine whose own git setup would answer github.com before the askpass. Such a machine cannot run factory sessions, and the test fails there at the start, naming what it found.
 
