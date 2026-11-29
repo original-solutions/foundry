@@ -10283,6 +10283,13 @@ mod tests {
                         "{checks}"
                     );
                 }
+                if first.is_err() {
+                    rig.guard = Box::new(AlwaysHeld(1));
+                    green(&hub, HEAD);
+                    let _ = go(&rig, &run);
+                }
+                assert_eq!(event_count(&rig, &run, "gate_command"), 2, "{checks}");
+                assert_eq!(event_count(&rig, &run, "gate_finished"), 1, "{checks}");
             }
             assert!(
                 cut_after_the_read > 0,
@@ -10411,32 +10418,53 @@ mod tests {
                 if !keep_checks {
                     rig.config.required_checks = vec![];
                 }
-                green(&hub, HEAD);
+                // Another app's run counts on a local gate, as without the key.
+                hub.set_runs(
+                    HEAD,
+                    &[
+                        ("lint", "completed", Some("success"), ACTIONS),
+                        ("test", "completed", Some("success"), OTHER_APP),
+                    ],
+                );
                 rig.worker.on_create(Ok(gate_ws(1)));
                 assert_eq!(go(&rig, &run), GateStep::Running, "{keep_checks}");
                 assert!(has_step(&rig, &run, &format!("{GATE_REQUESTED}1 1 {HEAD}")));
                 assert!(!has_step(&rig, &run, "gate-passed "));
                 assert!(!rig.sim.writes().iter().any(|w| w.contains("pr ready 12")));
+                // Attempt 1 is a local gate now, read and reported as one.
+                show(&mut rig, &run, SessionState::Idle, 1, &[exited(1, 0)]);
+                rig.worker.on_tail(Ok(PASS_TAIL.into()));
+                assert_eq!(go(&rig, &run), GateStep::Passed { pr: 12 }, "{keep_checks}");
+                let comments = comments_holding(&rig, "**Factory gate: passed**");
+                assert_eq!(comments.len(), 1, "{keep_checks}");
+                assert!(comments[0].contains("fresh checkout"), "{}", comments[0]);
+                for read in rig
+                    .events(&run)
+                    .into_iter()
+                    .filter(|event| event.event == "checks_read")
+                {
+                    assert!(read.data["checks"][0].get("url").is_none(), "{keep_checks}");
+                }
             }
         }
 
         #[test]
-        fn an_empty_changed_file_list_is_gated_locally() {
-            let (mut rig, run, hub) = ci_built();
+        fn an_empty_changed_file_list_is_gated_in_ci_as_the_issue_says() {
+            let (rig, run, hub) = ci_built();
             hub.set_changed(&[]);
             green(&hub, HEAD);
-            gated_locally(&mut rig, &run);
+            assert_eq!(go(&rig, &run), GateStep::Passed { pr: 12 });
+            assert_eq!(creates(&rig), 0);
         }
 
         #[test]
-        fn a_queued_attempt_chosen_locally_reads_its_files_once_while_its_head_and_base_stand() {
+        fn a_queued_attempt_chosen_locally_records_nothing_and_is_chosen_again_on_a_new_head() {
             let (rig, run, hub) = ci_built();
             hub.set_changed(&[(".github/workflows/check.yml", None)]);
+            let before = rig.events(&run).len();
             assert_eq!(go_without_a_slot(&rig, &run), GateStep::Queued);
-            assert_eq!(go_without_a_slot(&rig, &run), GateStep::Queued);
-            assert_eq!(file_reads(&hub), 1);
-            assert!(has_step(&rig, &run, &format!("{GATE_LOCAL}1 {HEAD} main")));
-            // A new head is chosen again.
+            assert_eq!(rig.events(&run).len(), before);
+            // A new head is chosen again, and needs no slot in CI.
             hub.set_head(MOVED);
             hub.set_changed(&[("src/lib.rs", None)]);
             green(&hub, MOVED);
@@ -10610,6 +10638,51 @@ mod tests {
                 sends(&rig),
                 vec![sent(1, messages::check_failed(HEAD, &[failed], BODY_PATH))]
             );
+        }
+
+        // Review cycle 2.
+
+        #[test]
+        fn a_push_mid_read_after_a_ci_pass_on_record_wins_over_the_old_heads_cancelled_run() {
+            for ready in [false, true] {
+                let (rig, run, hub) = ci_built();
+                busy(&hub, HEAD);
+                assert_eq!(go(&rig, &run), GateStep::ChecksPending);
+                // A pass that recorded `gate-passed` and was cut before its read.
+                for name in ["lint", "test"] {
+                    rig.write(
+                        &run,
+                        Event::GateCommand {
+                            attempt: 1,
+                            command: format!("required check {name}"),
+                            exit_code: 0,
+                            duration_ms: 0,
+                        },
+                    );
+                }
+                rig.write(
+                    &run,
+                    Event::GateFinished {
+                        attempt: 1,
+                        total_ms: 0,
+                    },
+                );
+                rig.ctx()
+                    .record_step(
+                        &run,
+                        &format!("{GATE_PASSED} {HEAD} 2"),
+                        &Cause::new(CauseStep::Gate, GATE_PASSED).attempt(1),
+                    )
+                    .unwrap();
+                hub.set_draft(!ready);
+                test_ended(&hub, HEAD, "cancelled");
+                hub.set_head_after_checks(MOVED);
+                assert_eq!(go(&rig, &run), GateStep::NotReady, "{ready}");
+                assert_eq!(sends(&rig), vec![], "{ready}");
+                assert_eq!(event_count(&rig, &run, "gate_sent_back"), 0);
+                assert!(has_step(&rig, &run, &format!("{GATE_HEAD_MOVED}1 {MOVED}")));
+                assert!(hub.lock().pulls[&12].draft, "{ready}");
+            }
         }
     }
 }
