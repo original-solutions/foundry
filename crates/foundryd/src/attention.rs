@@ -2050,13 +2050,53 @@ mod tests {
                 lost_stamp: Stamp { seq: 2, by: me },
             },
         );
+        let gone = ProjectId::random();
+        world.settings.overwritten.insert(
+            SettingKey::ProjectHost(gone),
+            Overwritten {
+                kept: None,
+                lost: Some(SettingValue::ProjectHost(ProjectHost {
+                    on: false,
+                    paused: false,
+                    login: String::new(),
+                    options: HostOptions::Vims(VimsOptions::default()),
+                })),
+                lost_stamp: Stamp { seq: 2, by: me },
+            },
+        );
+        world.settings.overwritten.insert(
+            SettingKey::Host(HostKind::Vims),
+            Overwritten {
+                kept: Some(SettingValue::Host(HostSettings::Vims(VimsSettings {
+                    owners: vec!["Trilogy-Care".into(), "rawphp".into()],
+                    ..VimsSettings::default()
+                }))),
+                lost: Some(SettingValue::Host(HostSettings::Vims(VimsSettings {
+                    owners: vec![],
+                    login: String::new(),
+                    vcpu_limit: 8,
+                }))),
+                lost_stamp: Stamp { seq: 2, by: peer },
+            },
+        );
         let items = world.of(Kind::SettingOverwritten);
-        assert_eq!(items.len(), 2, "{items:?}");
+        assert_eq!(items.len(), 3, "{items:?}");
+        let unknown = items
+            .iter()
+            .find(|i| i.id.ends_with(&format!("host:{gone}")))
+            .unwrap();
+        assert!(
+            unknown
+                .what
+                .contains("edited the host of a project: kept removed; replaced vims off"),
+            "{}",
+            unknown.what
+        );
         let fleet = items.iter().find(|i| i.id.ends_with(":host:vims")).unwrap();
         assert!(
             fleet.what.contains(
                 "edited the vims host settings: kept owners Trilogy-Care, rawphp, as \
-                 tomkaczocha, 8 vCPU; replaced owners Trilogy-Care, as tomkaczocha, 8 vCPU"
+                 tomkaczocha, 8 vCPU; replaced no owners, 8 vCPU"
             ),
             "{}",
             fleet.what

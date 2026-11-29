@@ -3141,6 +3141,40 @@ async fn a_host_edit_is_refused_with_the_reason_while_the_acting_machine_speaks_
     factory.abort();
 }
 
+/// A host edit a protocol 8 peer forwards is refused with the reason while the acting machine
+/// speaks protocol 7, and never sent to it.
+#[tokio::test(start_paused = true)]
+async fn a_forwarded_host_edit_is_refused_with_the_reason_while_the_acting_machine_speaks_protocol_7()
+ {
+    let (older, peer) = (MachineId::random(), MachineId::random());
+    let fleet = Fleet::start_coordinated_with(1, &[older, peer]);
+    let daemon = &fleet.daemons[0];
+    let theirs = ordered_by(&daemon.settings(), older, vec![older, daemon.id, peer]);
+    let (older_conn, older_said) = recorded(raw_link_speaking(daemon, older, BEFORE_HOSTS).await);
+    say(&older_conn, &settings_speaking(&theirs, BEFORE_HOSTS)).await;
+    let _older_beat = beating(older_conn);
+    let (conn, said) = recorded(raw_link(daemon, peer).await);
+    say(&conn, &settings_message(theirs)).await;
+    let _beat = beating(conn.clone());
+    acting_becomes(&daemon.coordinator(), older, WAIT).await;
+
+    let id = EditId::random();
+    say(&conn, &edit_with(id, set_host(4))).await;
+    let (answered, outcome) = the_answer(&said).await;
+    assert_eq!(answered, id);
+    let Outcome::Refused { reason, .. } = outcome else {
+        panic!("{outcome:?}");
+    };
+    assert!(reason.contains(&older.to_string()), "{reason}");
+    assert!(reason.contains("protocol 7"), "{reason}");
+    assert!(reason.contains("host setting"), "{reason}");
+    assert!(
+        reason.contains(&format!("protocol {HOSTS_SINCE}")),
+        "{reason}"
+    );
+    assert!(edits_sent(&older_said).is_empty());
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_factory_edit_is_refused_with_the_reason_while_the_acting_machine_speaks_protocol_4() {
     let older = MachineId::random();
