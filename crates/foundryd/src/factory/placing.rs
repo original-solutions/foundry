@@ -41,11 +41,13 @@ use crate::placement;
 ///
 /// A machine's samples count a run's session only once it has started, after its workspace's
 /// setup, which can take minutes and so outlast the pass that placed it. A `Reserved` made with
-/// [`Reserved::sharing`] counts and holds in a [`Shares`] that every project's pass reads, so a
-/// run placed by an earlier pass, or by another project's, still keeps the machine's limit.
+/// [`Reserved::sharing`] counts and holds in a [`Shares`] that every project's pass reads, and
+/// nowhere else, so a run placed by an earlier pass, or by another project's, still keeps the
+/// machine's limit.
 ///
 /// A clone counts what the original counts and holds nothing: a pick made with it to see
-/// whether a machine could take a run reserves nothing anywhere.
+/// whether a machine could take a run reserves nothing anywhere. The feedback step's check that
+/// a round could start (`runs::feedback`) picks with a clone for that reason.
 #[derive(Default)]
 pub struct Reserved<'a> {
     held: BTreeMap<MachineId, u32>,
@@ -65,14 +67,14 @@ pub type Count<'a> = dyn Fn(MachineId) -> u32 + 'a;
 /// What every project's pass shares of the runs placed whose sessions the machines' samples may
 /// not count yet.
 pub trait Shares: Sync {
-    /// Calls `choose` once, under the lock that every pick of every pass takes, with how many runs
-    /// are held on each machine as `view` shows the fleet. When `hold`, the machine `choose`
+    /// Calls `pick` once, under the lock that every pick of every pass takes, with how many runs
+    /// are held on each machine as `view` shows the fleet. When `hold`, the machine `pick`
     /// answers is held from then on for the caller.
     fn choose(
         &self,
         view: &dyn FleetView,
         hold: bool,
-        choose: &mut dyn FnMut(&Count<'_>) -> Option<MachineId>,
+        pick: &mut dyn FnMut(&Count<'_>) -> Option<MachineId>,
     );
 }
 
@@ -86,7 +88,8 @@ impl<'a> Reserved<'a> {
     }
 
     /// Counts `machine` one session fuller for every later [`place_run`]: a run is placed there
-    /// whose session its samples do not count yet.
+    /// whose session its samples do not count yet. A sharing `Reserved` counts its [`Shares`]
+    /// alone.
     pub fn hold(&mut self, machine: MachineId) {
         *self.held.entry(machine).or_insert(0) += 1;
     }
@@ -96,34 +99,31 @@ impl<'a> Reserved<'a> {
         self.held.get(&machine).copied().unwrap_or(0)
     }
 
-    /// `choose`'s pick, given how many runs are held on each machine: those this one holds, and
-    /// those its [`Shares`] holds, under its lock. The machine picked is held.
+    /// What `pick` picks, given how many runs are held on each machine: those this one holds,
+    /// or, when it shares, those its [`Shares`] holds, under its lock. The machine picked is
+    /// held.
     fn choose<E>(
         &mut self,
         view: &dyn FleetView,
-        choose: impl FnOnce(&dyn Fn(MachineId) -> u32) -> Result<MachineId, E>,
+        pick: impl FnOnce(&Count<'_>) -> Result<MachineId, E>,
     ) -> Result<MachineId, E> {
         let Some(sharing) = self.sharing else {
-            let machine = choose(&|machine| self.on(machine))?;
+            let machine = pick(&|machine| self.on(machine))?;
             self.hold(machine);
             return Ok(machine);
         };
-        let mut choose = Some(choose);
+        let mut pick = Some(pick);
         let mut answer = None;
-        let own = &self.held;
-        sharing.by.choose(view, sharing.holds, &mut |shared| {
-            let choose = choose.take()?;
-            let picked = choose(&|machine| {
-                shared(machine).saturating_add(own.get(&machine).copied().unwrap_or(0))
-            });
+        sharing.by.choose(view, sharing.holds, &mut |counts| {
+            let picked = pick.take()?(counts);
             let machine = picked.as_ref().ok().copied();
             answer = Some(picked);
             machine
         });
-        match (answer, choose) {
+        match (answer, pick) {
             (Some(picked), _) => picked,
-            // A `Shares` that never called back: the pick is made on what this one holds.
-            (None, Some(choose)) => choose(&|machine| own.get(&machine).copied().unwrap_or(0)),
+            // A `Shares` that never called back: the pick is made on nothing held.
+            (None, Some(pick)) => pick(&|_| 0),
             (None, None) => unreachable!("a pick that was made answered"),
         }
     }
@@ -279,7 +279,7 @@ fn pick(
     view: &dyn FleetView,
     settings: &SharedSettings,
     login: &str,
-    on: &dyn Fn(MachineId) -> u32,
+    on: &Count<'_>,
     limits: &BTreeMap<MachineId, Limits>,
     kept: &[Kept],
     narrow: bool,

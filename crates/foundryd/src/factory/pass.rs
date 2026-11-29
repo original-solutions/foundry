@@ -84,10 +84,9 @@
 //! the book holds on each machine, and the book holds the run there from that moment
 //! ([`Booking`]), so two passes never both take a machine's last session either. The run is
 //! held until its claim makes no run, it finishes or stops stuck or for questions before the
-//! launch it was placed for, or the pick's own view of the fleet holds a sample of the machine
-//! newer than every record this machine held from it once the ledger showed that launch: the
-//! machine writes its samples in order, counting its live sessions, so that sample counts the
-//! session.
+//! session it was placed for is launched, or the pick's own view of the fleet holds a sample of
+//! the machine newer than the record of that session: the machine writes its records in order
+//! and each sample counts its live sessions, so that sample counts the session.
 //!
 //! The book also decides who has the stronger claim to the next run. A project's score is
 //! `(runs + 1) / weight`, where `runs` is what it holds across the fleet and the weight comes
@@ -214,7 +213,7 @@ use super::placing::{self, Reserved, Slots};
 use super::runs::building::{self, BuildStep, LimitStep};
 use super::runs::feedback::{self, FeedbackStep};
 use super::runs::gating::{self, GateStep};
-use super::runs::progress::{LAUNCH_SENDING, LAUNCH_SENDING_RESUMED, read_progress};
+use super::runs::progress::read_progress;
 use super::runs::resume::{self, ResumeStep};
 use super::runs::start::{self, ClaimOutcome, StartStep};
 use super::runs::stop::{self, ReconcileStep, StopStep};
@@ -488,8 +487,6 @@ struct Held {
     gates: u32,
     /// What the ledger says of each unfinished run, for the holds of its runs on machines.
     placing: Vec<Placing>,
-    /// The newest version this machine held from each machine as the ledger was read.
-    seen: BTreeMap<MachineId, u64>,
 }
 
 impl Held {
@@ -507,8 +504,12 @@ impl Held {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Placing {
     run: RunId,
-    /// How many launches its events record sending.
+    /// How many sessions its events record launched.
     launches: usize,
+    /// The workspace and the session of the newest of them.
+    session: Option<(WorkspaceId, SessionId)>,
+    /// The owner and the version of that session's record, as the pass's view shows it.
+    record: Option<(MachineId, u64)>,
     state: Option<State>,
     /// The machine its claim placed it on, while its session has not started.
     placed: Option<MachineId>,
@@ -521,13 +522,15 @@ struct Hold {
     machine: MachineId,
     /// `None` until the step that placed it names its run.
     run: Option<RunId>,
-    /// The run's launches when it was placed: the next is the session placed here.
+    /// The sessions the run had launched when it was placed: the next is the one placed here.
     launches: usize,
     /// The run's state when it was placed.
     state: Option<State>,
-    /// Once the ledger shows that launch: the newest version this machine held from the run's
-    /// machine then. A sample newer than it was written after the session started, and counts it.
-    launched: Option<u64>,
+    /// Once the ledger shows that session launched: its workspace and its id.
+    session: Option<(WorkspaceId, SessionId)>,
+    /// Once a view shows that session's record: its version, or 0 when another machine owns
+    /// it. A sample of the machine newer than it counts the session.
+    session_at: Option<u64>,
 }
 
 impl Hold {
@@ -538,15 +541,36 @@ impl Hold {
             run: None,
             launches: 0,
             state: None,
-            launched: None,
+            session: None,
+            session_at: None,
+        }
+    }
+
+    /// Notes its session's record, by its owner and version.
+    fn noted(&mut self, (owner, version): (MachineId, u64)) {
+        self.session_at = Some(if owner == self.machine { version } else { 0 });
+    }
+
+    /// Notes its session's record when `view` shows it.
+    fn note(&mut self, view: &dyn FleetView) {
+        if self.session_at.is_some() {
+            return;
+        }
+        let Some((workspace, id)) = self.session else {
+            return;
+        };
+        if let Some(record) = view.session_of(workspace)
+            && record.body.id == id
+        {
+            self.noted((record.owner, record.version));
         }
     }
 
     /// Whether a pick that reads `view` counts it: until `view` holds a sample of the machine
-    /// newer than its launch.
+    /// newer than its session's record.
     fn counts(&self, view: &dyn FleetView) -> bool {
-        match (self.launched, placing::sampled(view, self.machine)) {
-            (Some(launched), Some(newest)) => newest <= launched,
+        match (self.session_at, placing::sampled(view, self.machine)) {
+            (Some(at), Some(newest)) => newest <= at,
             _ => true,
         }
     }
@@ -601,10 +625,10 @@ impl BookState {
     }
 
     /// `project`'s holds follow `held`, what its ledger shows. A run finished, or one that
-    /// stopped stuck or for questions before the launch it was placed for, is held no more. One
-    /// whose launch the ledger shows now is noted launched, with the newest version `held` saw
-    /// from its machine. A run its claim placed that no hold names is held. A hold whose step is
-    /// under way, with no run named, is kept.
+    /// stopped stuck or for questions before the session it was placed for launched, is held no
+    /// more. One whose session the ledger shows launched now is noted with it, and with its
+    /// record when the pass's view shows that. A run its claim placed that no hold names is
+    /// held. A hold whose step is under way, with no run named, is kept.
     fn follow(&mut self, project: ProjectId, held: &Held) {
         let holds = self.holds.entry(project).or_default();
         holds.retain_mut(|hold| {
@@ -615,8 +639,14 @@ impl BookState {
                 return false;
             };
             if now.launches > hold.launches {
-                if hold.launched.is_none() {
-                    hold.launched = Some(held.seen.get(&hold.machine).copied().unwrap_or(0));
+                if hold.session.is_none() {
+                    hold.session = now.session;
+                }
+                if hold.session_at.is_none()
+                    && hold.session == now.session
+                    && let Some(record) = now.record
+                {
+                    hold.noted(record);
                 }
                 return true;
             }
@@ -627,11 +657,10 @@ impl BookState {
                 && !holds.iter().any(|hold| hold.run.as_ref() == Some(&now.run))
             {
                 holds.push(Hold {
-                    machine,
                     run: Some(now.run.clone()),
                     launches: now.launches,
                     state: now.state,
-                    launched: None,
+                    ..Hold::picked(machine)
                 });
             }
         }
@@ -645,9 +674,13 @@ impl BookState {
         }
     }
 
-    /// How many holds each machine has that a pick reading `view` counts.
-    fn counted(&self, view: &dyn FleetView) -> BTreeMap<MachineId, u32> {
+    /// How many holds each machine has that a pick reading `view` counts, each hold first noting
+    /// its session's record when `view` shows it.
+    fn counted(&mut self, view: &dyn FleetView) -> BTreeMap<MachineId, u32> {
         let mut on = BTreeMap::new();
+        for hold in self.holds.values_mut().flatten() {
+            hold.note(view);
+        }
         for hold in self
             .holds
             .values()
@@ -717,7 +750,7 @@ impl Book {
     }
 
     /// The step of the ticket's pass that placed what no hold names yet was `run`'s, which had
-    /// sent `launches` launches and was in `state` as it began: its holds name the run. A run
+    /// launched `launches` sessions and was in `state` as it began: its holds name the run. A run
     /// has one placement waiting for its launch at most, so only the newest is kept, and every
     /// earlier one of the run not launched yet is let go.
     fn placed(&self, ticket: Ticket, run: &RunId, launches: usize, state: Option<State>) {
@@ -733,7 +766,7 @@ impl Book {
         holds.retain(|hold| {
             let keep = i == newest
                 || (hold.run.is_some()
-                    && (hold.run.as_ref() != Some(run) || hold.launched.is_some()));
+                    && (hold.run.as_ref() != Some(run) || hold.session.is_some()));
             i += 1;
             keep
         });
@@ -1012,7 +1045,7 @@ pub fn run(world: &World<'_>, memo: &mut Memo) -> PassReport {
             if let Ok(known) = known_of(world.ledger, &world.project.repo) {
                 world
                     .book
-                    .finish(ticket, Pass::holding(&known, seen_now(world)));
+                    .finish(ticket, Pass::holding(&known, Some(world.view)));
             }
             // The panic's own text is left out: it may quote what a call answered.
             failed(
@@ -1120,13 +1153,13 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
             report
         }
         Err(Ended::Lost) => {
-            // What the pass placed stays held as its ledger shows it, and a launch it sent is
-            // noted, so the hold ends with the machine's next sample even if no pass of this
-            // project begins again here.
+            // What the pass placed stays held as its ledger shows it, and a session it launched
+            // is noted, so the hold ends once a sample shows it even if no pass of this project
+            // begins again here.
             if let Ok(known) = one.known() {
                 world
                     .book
-                    .finish(ticket, Pass::holding(&known, seen_now(world)));
+                    .finish(ticket, Pass::holding(&known, Some(world.view)));
             }
             let mut report = one.report;
             report.lease_lost = true;
@@ -1140,7 +1173,7 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
             if let Ok(known) = one.known() {
                 world
                     .book
-                    .finish(ticket, Pass::holding(&known, seen_now(world)));
+                    .finish(ticket, Pass::holding(&known, Some(world.view)));
             }
             let Pass { report, memo, .. } = one;
             failed(world, memo, report, pass, error)
@@ -1367,30 +1400,26 @@ fn count(n: usize) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
 }
 
-/// The newest version this machine holds from each machine now, from its store, or from the
-/// pass's view when that is newer. A store that cannot be read answers the view's alone.
-fn seen_now(world: &World<'_>) -> BTreeMap<MachineId, u64> {
-    let mut seen = world
-        .store
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .versions()
-        .unwrap_or_default();
-    for sample in world.view.samples() {
-        let newest = seen.entry(sample.owner).or_insert(0);
-        *newest = (*newest).max(sample.version);
+/// How many sessions `events` record launched, with the workspace and the id of the newest.
+fn launched(
+    events: &[foundry_proto::factory::RunEvent],
+) -> (usize, Option<(WorkspaceId, SessionId)>) {
+    let mut count = 0;
+    let mut newest = None;
+    for event in events.iter().filter(|e| e.event == names::SESSION_LAUNCHED) {
+        count += 1;
+        let id = |key: &str| {
+            event
+                .data
+                .get(key)
+                .and_then(serde_json::Value::as_str)
+                .and_then(|text| text.parse::<uuid::Uuid>().ok())
+        };
+        newest = id("worktree")
+            .zip(id("thread_id"))
+            .map(|(workspace, session)| (WorkspaceId(workspace), SessionId(session)));
     }
-    seen
-}
-
-/// How many launches `events` record sending, the first and each resumed one.
-fn launches(events: &[foundry_proto::factory::RunEvent]) -> usize {
-    events
-        .iter()
-        .filter(|event| event.event == names::STEP_CHANGED)
-        .filter_map(|event| event.data.get("step").and_then(serde_json::Value::as_str))
-        .filter(|step| *step == LAUNCH_SENDING || step.starts_with(LAUNCH_SENDING_RESUMED))
-        .count()
+    (count, newest)
 }
 
 /// One unfinished run with what its events say.
@@ -1410,7 +1439,7 @@ pub fn seed(
     project: ProjectId,
     repo: &str,
 ) -> Result<(), StoreError> {
-    let held = Pass::holding(&known_of(ledger, repo)?, BTreeMap::new());
+    let held = Pass::holding(&known_of(ledger, repo)?, None);
     book.seed(project, held);
     Ok(())
 }
@@ -1479,7 +1508,7 @@ impl<'a, 'w> Pass<'a, 'w> {
     /// count that session.
     fn recount(&mut self) -> Result<(), Ended> {
         let known = self.known()?;
-        let held = Self::holding(&known, seen_now(self.world));
+        let held = Self::holding(&known, Some(self.world.view));
         self.world.book.update(self.ticket, held);
         Ok(())
     }
@@ -1500,9 +1529,9 @@ impl<'a, 'w> Pass<'a, 'w> {
             .collect()
     }
 
-    /// What this project's runs hold of the fleet, by their events, with `seen`, the newest
-    /// version held from each machine as `known` was read.
-    fn holding(known: &[Known], seen: BTreeMap<MachineId, u64>) -> Held {
+    /// What this project's runs hold of the fleet, by their events, with the records of their
+    /// sessions that `view` shows.
+    fn holding(known: &[Known], view: Option<&dyn FleetView>) -> Held {
         let infos: Vec<RunInfo> = known.iter().map(|k| k.info.clone()).collect();
         let placed: BTreeMap<RunId, MachineId> = Self::placed_runs(known).into_iter().collect();
         Held {
@@ -1515,14 +1544,22 @@ impl<'a, 'w> Pass<'a, 'w> {
             ),
             placing: known
                 .iter()
-                .map(|k| Placing {
-                    run: k.info.id.clone(),
-                    launches: launches(&k.events),
-                    state: k.info.state,
-                    placed: placed.get(&k.info.id).copied(),
+                .map(|k| {
+                    let (launches, session) = launched(&k.events);
+                    let record = session.zip(view).and_then(|((workspace, id), view)| {
+                        let record = view.session_of(workspace)?;
+                        (record.body.id == id).then_some((record.owner, record.version))
+                    });
+                    Placing {
+                        run: k.info.id.clone(),
+                        launches,
+                        session,
+                        record,
+                        state: k.info.state,
+                        placed: placed.get(&k.info.id).copied(),
+                    }
                 })
                 .collect(),
-            seen,
         }
     }
 
@@ -1531,7 +1568,7 @@ impl<'a, 'w> Pass<'a, 'w> {
         let known = self.known()?;
         // The fleet's slots: this project's runs hold what their events say, and every other
         // project's entry in the book holds theirs.
-        let held = Self::holding(&known, seen_now(world));
+        let held = Self::holding(&known, Some(world.view));
         let ticket = self.ticket;
         // Every pick of the pass, a claim's, a resume's or a feedback round's, counts what the
         // book holds of every project's runs, and is held there, under the book's lock.
@@ -1614,7 +1651,7 @@ impl<'a, 'w> Pass<'a, 'w> {
             let worked = self.work_run(k, &mut reserved);
             world
                 .book
-                .placed(ticket, run, launches(&k.events), k.info.state);
+                .placed(ticket, run, launched(&k.events).0, k.info.state);
             let said = match worked {
                 Ok(said) => said,
                 Err(error) => ending(error)?,
@@ -1629,7 +1666,7 @@ impl<'a, 'w> Pass<'a, 'w> {
             let fed = self.feedback(k, &mut reserved);
             world
                 .book
-                .placed(ticket, &k.info.id, launches(&k.events), k.info.state);
+                .placed(ticket, &k.info.id, launched(&k.events).0, k.info.state);
             let said = match fed {
                 Ok(said) => said,
                 Err(error) => ending(error)?,
@@ -1648,7 +1685,7 @@ impl<'a, 'w> Pass<'a, 'w> {
         let after = self.results_of()?;
         world
             .book
-            .finish(ticket, Self::holding(&after, seen_now(world)));
+            .finish(ticket, Self::holding(&after, Some(world.view)));
         // The pass ran to its end: the marks of the other projects are seen once more.
         world.book.passed(ticket);
         Ok(())
