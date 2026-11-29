@@ -5786,7 +5786,47 @@ mod tests {
         }
 
         #[test]
-        fn a_machine_no_limit_lets_through_still_holds_back_a_claim_that_reuses_its_own_slot() {
+        fn a_refusal_of_a_claim_that_reuses_its_own_slot_does_not_replace_the_reason_kept_for_later_issues()
+         {
+            // The one machine is kept for Y and full. Issue 4 waits behind Y; issue 5, which
+            // nothing is kept from, is refused for the limit; issue 6 still waits behind Y.
+            let mut x = Rig::new();
+            for n in [4, 5, 6] {
+                x.hub.ready(n);
+            }
+            x.run_in(5, 1, State::Triage);
+            waits(&mut x, other_project(), Priority::High, 0, "Y");
+            x.view = StoreView::builder()
+                .online(me())
+                .online(builder_machine())
+                .sample(sample(builder_machine(), 8))
+                .held(
+                    builder_machine(),
+                    MachineHeld {
+                        logins: vec![LOGIN.into(), RIVAL.into()],
+                        skill: true,
+                        ..Default::default()
+                    },
+                )
+                .build();
+            let report = x.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            assert!(x.claimed_issues().is_empty(), "{report:?}");
+            assert!(
+                waiting_reason(&report, 5).is_some_and(|r| r.contains("no machine")),
+                "{report:?}"
+            );
+            for n in [4, 6] {
+                assert_eq!(
+                    waiting_reason(&report, n).as_deref(),
+                    Some("waiting behind Y"),
+                    "{report:?}"
+                );
+            }
+        }
+
+        #[test]
+        fn a_claim_that_reuses_its_own_slot_is_not_claimed_when_no_machine_passes_the_limits() {
             let mut x = Rig::new();
             x.hub.ready(4);
             x.hub.ready(5);
