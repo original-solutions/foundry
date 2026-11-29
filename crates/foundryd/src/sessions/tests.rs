@@ -1854,3 +1854,62 @@ fn the_said_text_says_what_is_missing_in_plain_words() {
         missing.said
     );
 }
+
+/// A store that notes which thread answered `hidden`.
+struct ThreadSpy {
+    inner: Arc<Kept<Arc<MemorySecrets>>>,
+    hidden_on: Mutex<Vec<std::thread::ThreadId>>,
+}
+
+impl Secrets for ThreadSpy {
+    fn get(&self, name: &str) -> Result<Option<String>, SecretsError> {
+        self.inner.get(name)
+    }
+    fn set(&self, name: &str, value: &str) -> Result<(), SecretsError> {
+        self.inner.set(name, value)
+    }
+    fn update(&self, name: &str, edit: crate::secrets::Edit<'_>) -> Result<(), SecretsError> {
+        self.inner.update(name, edit)
+    }
+    fn names(&self) -> Result<Vec<String>, SecretsError> {
+        self.inner.names()
+    }
+    fn entries(&self) -> Result<std::collections::BTreeMap<String, String>, SecretsError> {
+        self.inner.entries()
+    }
+    fn hidden(&self) -> Result<Vec<String>, SecretsError> {
+        lock(&self.hidden_on).push(std::thread::current().id());
+        self.inner.hidden()
+    }
+}
+
+#[tokio::test]
+async fn a_rename_reads_the_store_off_the_runtime() {
+    // The test runtime has one thread, the one this test runs on: a read on it is a read on
+    // the runtime, which the module keeps to the blocking pool.
+    let mut f = Fixture::new("- wait_input\n").await;
+    let spy = Arc::new(ThreadSpy {
+        inner: f.secrets.clone(),
+        hidden_on: Mutex::new(Vec::new()),
+    });
+    f.sessions = Sessions::new(
+        f.me,
+        f.store.clone(),
+        f.terminals.clone(),
+        f.data.path(),
+        f.sessions.inner.config.clone(),
+    )
+    .with_secrets(spy.clone());
+
+    f.sessions
+        .rename(SessionId::random(), "a name")
+        .await
+        .unwrap();
+
+    let reads = lock(&spy.hidden_on).clone();
+    assert!(!reads.is_empty(), "the store was not asked what to hide");
+    assert!(
+        !reads.contains(&std::thread::current().id()),
+        "the store was read on the runtime's thread"
+    );
+}
