@@ -32,6 +32,19 @@ const overviewChanges = (client: QueryClient, over: Partial<FactorySettings>) =>
     await new Promise((resolve) => setTimeout(resolve, 0));
   });
 
+/** Shows the page with its save held until the test answers it. */
+async function showHeld() {
+  let answer: (r: Response) => void = () => {};
+  const pending = new Promise<Response>((resolve) => (answer = resolve));
+  mockFetch(json(200, overview()));
+  const fetchMock = globalThis.fetch as unknown as ReturnType<typeof vi.fn<(url: string, init?: RequestInit) => Promise<Response>>>;
+  const first = fetchMock.getMockImplementation()!;
+  fetchMock.mockImplementation(async (url: string, init?: RequestInit) => (init?.method === "POST" ? pending : first(url, init)));
+  const view = await renderApp(<SettingsFactory {...pageProps()} />);
+  await screen.findByLabelText("Max runs");
+  return { answer: (r: Response) => act(async () => answer(r)), client: view.client as QueryClient };
+}
+
 describe("SettingsFactory", () => {
   it("shows today's fields from the overview, and no review bar until the first edit", async () => {
     await show();
@@ -334,5 +347,46 @@ describe("SettingsFactory", () => {
     });
     expect((screen.getByLabelText("Max runs") as HTMLInputElement).value).toBe("3");
     expect(bar()?.textContent).toContain("Runs at once 4 → 3");
+  });
+
+  it("drops a field typed back to its saved value when its save is refused, and keeps the other edit", async () => {
+    const { answer, client } = await showHeld();
+    type("Max runs", "4");
+    type("Max gates", "5");
+    fireEvent.click(screen.getByRole("button", { name: "Save 2 changes" }));
+    type("Max runs", "3");
+    await answer(json(409, { error: "the coordinator holds the settings" }));
+    await waitFor(() => expect(bar()?.textContent).toContain("the coordinator holds the settings"));
+    expect(bar()?.textContent).toContain("Gates at once 2 → 5");
+
+    await overviewChanges(client, { max_runs: 6 });
+    expect((screen.getByLabelText("Max runs") as HTMLInputElement).value).toBe("6");
+    expect(bar()?.textContent).not.toContain("Runs at once");
+    expect(bar()?.textContent).toContain("Gates at once 2 → 5");
+  });
+
+  it("drops a field typed to the newest saved value when its save is refused, though it was typed before that value arrived", async () => {
+    const { answer, client } = await showHeld();
+    type("Max runs", "4");
+    fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
+    type("Max runs", "5");
+    await overviewChanges(client, { max_runs: 5 });
+    await answer(json(409, { error: "the coordinator holds the settings" }));
+
+    await overviewChanges(client, { max_runs: 6 });
+    expect((screen.getByLabelText("Max runs") as HTMLInputElement).value).toBe("6");
+    expect(bar()).toBeNull();
+  });
+
+  it("keeps a field typed back to the value it started from when its save is refused after the overview moved", async () => {
+    const { answer, client } = await showHeld();
+    type("Max runs", "4");
+    fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
+    type("Max runs", "3");
+    await overviewChanges(client, { max_runs: 5 });
+    await answer(json(409, { error: "the coordinator holds the settings" }));
+
+    expect((screen.getByLabelText("Max runs") as HTMLInputElement).value).toBe("3");
+    expect(bar()?.textContent).toContain("Runs at once 5 → 3");
   });
 });
