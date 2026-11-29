@@ -128,11 +128,27 @@ impl Store {
     /// Opens or creates the database at `path` and brings its schema up to date.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, StoreError> {
         let mut conn = Connection::open(path)?;
-        // synchronous stays at SQLite's FULL: with the rollback journal, NORMAL lets a power
-        // cut corrupt the file.
-        conn.execute_batch("PRAGMA temp_store = MEMORY;")?;
+        // The write-ahead log with synchronous FULL keeps every commit on disk when it returns,
+        // with one fsync instead of the rollback journal's four. NORMAL would save that fsync,
+        // but a power cut could then lose this machine's last own versions, which peers may
+        // already hold.
+        let journal: String =
+            conn.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get(0))?;
+        if !journal.eq_ignore_ascii_case("wal") {
+            // The store still opens, in the journal SQLite kept.
+            tracing::warn!(journal, "the store could not move to the write-ahead log");
+        }
+        conn.execute_batch("PRAGMA synchronous = FULL; PRAGMA temp_store = MEMORY;")?;
         migrate(&mut conn, MIGRATIONS.len())?;
         Ok(Self { conn })
+    }
+
+    /// While `on`, every write fails and reads still work: how a test makes the store refuse
+    /// a write. A read-only data folder no longer does, because the write-ahead log's files
+    /// stay open beside the store.
+    #[cfg(test)]
+    pub(crate) fn refuse_writes(&self, on: bool) {
+        self.conn.pragma_update(None, "query_only", on).unwrap();
     }
 
     /// Stores `record`, received from machine `from`, when `from` owns it and its version is

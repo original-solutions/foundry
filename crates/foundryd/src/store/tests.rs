@@ -646,6 +646,123 @@ fn migrations_run_on_every_earlier_schema_and_keep_what_it_held() {
 }
 
 #[test]
+fn a_store_opens_in_the_write_ahead_log_with_full_sync() {
+    let logged = crate::test_log::Logged::default();
+    let capture = logged.capture();
+    let (_dir, store) = open();
+    drop(capture);
+    let journal: String = store
+        .conn
+        .pragma_query_value(None, "journal_mode", |row| row.get(0))
+        .unwrap();
+    let synchronous: i64 = store
+        .conn
+        .pragma_query_value(None, "synchronous", |row| row.get(0))
+        .unwrap();
+    assert_eq!(journal, "wal");
+    assert_eq!(synchronous, 2);
+    assert_eq!(logged.text(), "", "nothing to warn about");
+}
+
+#[test]
+fn a_store_in_the_rollback_journal_keeps_its_records_and_moves_to_the_write_ahead_log() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("foundry.db");
+    let owner = MachineId::random();
+    {
+        // What the build before the write-ahead log left: the rollback journal, the schema and
+        // a record written through it.
+        let mut conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch("PRAGMA journal_mode = DELETE; PRAGMA temp_store = MEMORY;")
+            .unwrap();
+        migrate(&mut conn, MIGRATIONS.len()).unwrap();
+        let mut old = Store { conn };
+        assert_eq!(
+            old.apply(&workspace(owner, 3), owner).unwrap(),
+            Applied::Stored
+        );
+    }
+    let journal = |path: &Path| -> String {
+        rusqlite::Connection::open(path)
+            .unwrap()
+            .pragma_query_value(None, "journal_mode", |row| row.get(0))
+            .unwrap()
+    };
+    assert_eq!(journal(&path), "delete");
+
+    let store = Store::open(&path).unwrap();
+    drop(store);
+    let store = Store::open(&path).unwrap();
+
+    assert_eq!(store.since(owner, 0).unwrap(), vec![workspace(owner, 3)]);
+    assert_eq!(journal(&path), "wal");
+}
+
+#[test]
+fn a_store_the_previous_build_reopens_stays_in_the_write_ahead_log_with_full_sync() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("foundry.db");
+    drop(Store::open(&path).unwrap());
+
+    // How the build before the write-ahead log opens the file, after a rollback: it sets no
+    // journal mode and leaves synchronous at SQLite's default.
+    let previous = rusqlite::Connection::open(&path).unwrap();
+    previous
+        .execute_batch("PRAGMA temp_store = MEMORY;")
+        .unwrap();
+    let journal: String = previous
+        .pragma_query_value(None, "journal_mode", |row| row.get(0))
+        .unwrap();
+    let synchronous: i64 = previous
+        .pragma_query_value(None, "synchronous", |row| row.get(0))
+        .unwrap();
+
+    assert_eq!(journal, "wal");
+    assert_eq!(
+        synchronous, 2,
+        "the previous build still syncs every commit"
+    );
+}
+
+#[test]
+fn a_store_that_cannot_use_the_write_ahead_log_says_so_and_still_opens() {
+    let logged = crate::test_log::Logged::default();
+    let _capture = logged.capture();
+
+    // SQLite keeps an in-memory database out of the write-ahead log.
+    let mut store = Store::open(":memory:").unwrap();
+
+    let owner = MachineId::random();
+    assert_eq!(
+        store.apply(&workspace(owner, 1), owner).unwrap(),
+        Applied::Stored
+    );
+    let text = logged.text();
+    assert!(
+        text.contains("WARN") && text.contains("write-ahead log") && text.contains("memory"),
+        "logged: {text}"
+    );
+}
+
+#[test]
+fn a_store_refusing_writes_fails_them_keeps_reads_and_takes_writes_again_after() {
+    let (_dir, mut store) = open();
+    let owner = MachineId::random();
+    store.apply(&workspace(owner, 1), owner).unwrap();
+
+    store.refuse_writes(true);
+    let refused = store.apply(&workspace(owner, 2), owner);
+    assert!(refused.is_err(), "{refused:?}");
+    assert_eq!(store.since(owner, 0).unwrap(), vec![workspace(owner, 1)]);
+
+    store.refuse_writes(false);
+    assert_eq!(
+        store.apply(&workspace(owner, 2), owner).unwrap(),
+        Applied::Stored
+    );
+}
+
+#[test]
 fn reopening_a_current_file_runs_no_migration_again() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("foundry.db");
@@ -888,7 +1005,8 @@ fn every_query_that_orders_orders_by_version() {
 #[test]
 fn store_opens_with_full_sync_and_temp_tables_in_memory() {
     let (_dir, store) = open();
-    // FULL, not NORMAL: with the rollback journal a power cut under NORMAL can corrupt the file.
+    // FULL, not NORMAL: in the write-ahead log a power cut under NORMAL could lose this
+    // machine's last own versions, which peers may already hold.
     let sync_mode: i64 = store
         .conn
         .pragma_query_value(None, "synchronous", |row| row.get(0))

@@ -31,25 +31,27 @@
 //!    before the claims, as the issue numbers them (the runner's `prOpenRuns` came after its
 //!    claim; the issue's order decides).
 //! 6. Ready issues are claimed, oldest first (by number, as the runner orders them), while a run
-//!    slot is free, claims are not paused and `placing::place_run` has a machine. An issue
-//!    labelled `postponed`, one whose older run is gating, and one blocked by an open issue
-//!    (a dependency link, else its `## Depends on` text) is not claimed. Each waits in the
-//!    status's ready queue with its reason. A free machine is shared by priority: before each
-//!    claim the pass asks the [`Book`] which waiting projects have a stronger claim than its own,
-//!    and placement passes over the machines that list one of their logins (`<machine>: kept for
+//!    slot is free, claims are not paused and `placing::place_run` has a machine. An issue labelled
+//!    `postponed`, one whose older run is gating, and one blocked by an open issue (a dependency
+//!    link, else its `## Depends on` text, read from the snapshot's body) is not claimed. Each
+//!    waits in the status's ready queue with its reason. An issue found blocked waits on that
+//!    finding, with no read, while its `updatedAt` stays put, for [`BLOCKERS_EVERY`]; the issue
+//!    about to be claimed has its links and the state of each issue its body names read live once,
+//!    the body being the snapshot's. A free machine is shared by priority: before each claim the
+//!    pass asks the [`Book`] which waiting projects have a stronger claim than its own, and
+//!    placement passes over the machines that list one of their logins (`<machine>: kept for
 //!    <project>`). When every machine was passed over for that, the issue waits with `waiting
 //!    behind <project>`. A project is waiting when its claim step ends with an unblocked ready
 //!    issue it did not claim, whether no slot or no machine was free or its claim was skipped,
-//!    refused, abandoned or failed. A paused project, one with nothing ready or only
-//!    postponed, blocked, gating or unreadable issues, and one whose pass does not hold the
-//!    lease, is not. An issue held back for want of a slot, or behind an earlier claim of the
-//!    pass that found no machine, has its blockers left unread, so it is not known to be
-//!    blocked and counts as unblocked: a project whose ready issues are all blocked can be
-//!    waiting while the fleet is full, until a pass with a free slot reads them. A claim that
-//!    reuses the slot of its own cut-short triage run is not held back, even after an earlier
-//!    claim of the pass kept some machine for a stronger project. Feedback rounds, gates and a claimed
-//!    run that needs a machine are not held back for a waiting project: finishing work already
-//!    started comes first.
+//!    refused, abandoned or failed. A paused project, one with nothing ready or only postponed,
+//!    blocked, gating or unreadable issues, and one whose pass does not hold the lease, is not. An
+//!    issue held back for want of a slot, or behind an earlier claim of the pass that found no
+//!    machine, has its blockers left unread, so it is not known to be blocked and counts as
+//!    unblocked: a project whose ready issues are all blocked can be waiting while the fleet is
+//!    full, until a pass with a free slot reads them. A claim that reuses the slot of its own
+//!    cut-short triage run is not held back, even after an earlier claim of the pass kept some
+//!    machine for a stronger project. Feedback rounds, gates and a claimed run that needs a machine
+//!    are not held back for a waiting project: finishing work already started comes first.
 //! 7. A machine heard from again (online now, not at the previous pass) has the orphans of
 //!    task 24 archived by force.
 //! 8. The holding status is written.
@@ -230,6 +232,10 @@ pub const SNAPSHOT_EVERY: Duration = Duration::from_secs(60);
 /// The oldest snapshot the claims start a claim from.
 pub const SNAPSHOT_CLAIM_AGE: Duration = Duration::from_secs(120);
 
+/// How long a ready issue's blockers, as last read, are kept while its `updatedAt` stays put: a
+/// linked blocker or a named issue can close without moving it.
+pub const BLOCKERS_EVERY: Duration = Duration::from_secs(300);
+
 /// What a ready issue waits for when the snapshot it was read from is older than
 /// [`SNAPSHOT_CLAIM_AGE`].
 pub const STALE_SNAPSHOT: &str = "the issues were read more than two minutes ago, so nothing is claimed until they are read again";
@@ -292,6 +298,30 @@ pub struct Memo {
     /// tracker has made a label write of the repo since. Dropped with the memo when this
     /// machine stops acting.
     snapshot: Option<IssueSnapshot>,
+    /// The ready issues last read as blocked, by issue number. A verdict is reused while the
+    /// issue's `updatedAt` in the snapshot is the one it was read at, for [`BLOCKERS_EVERY`].
+    /// An issue read clear has no entry: it goes on to its claim, which reads it live whatever
+    /// a kept verdict says, so a clear one would never be used. An issue that leaves the ready
+    /// list loses its entry.
+    blockers: BTreeMap<u64, Blockers>,
+}
+
+/// A ready issue's open blockers as one read found them.
+#[derive(Debug)]
+struct Blockers {
+    /// What the issue waits for.
+    blocked: String,
+    /// The issue's `updatedAt` in the snapshot the read used.
+    updated_at: String,
+    /// When it was read, on the pass clock.
+    read_at: Duration,
+}
+
+impl Blockers {
+    /// Whether this read still answers for an issue whose `updatedAt` is `updated_at`, at `now`.
+    fn holds(&self, updated_at: &str, now: Duration) -> bool {
+        self.updated_at == updated_at && now.saturating_sub(self.read_at) < BLOCKERS_EVERY
+    }
 }
 
 /// A finished run as the status shows it, with where its `finished` event stands.
@@ -1612,6 +1642,9 @@ impl<'a, 'w> Pass<'a, 'w> {
         let mut issues = listing.items;
         issues.sort_by_key(|issue| issue.number);
         issues.dedup_by_key(|issue| issue.number);
+        self.memo
+            .blockers
+            .retain(|n, _| issues.iter().any(|issue| issue.number == *n));
         let paused = start::claims_paused(self.settings);
         // Why a claim of this pass that took a new slot found no machine, and whether some
         // machine was kept for a stronger waiting project. Each later issue waits with it, save
@@ -1688,12 +1721,41 @@ impl<'a, 'w> Pass<'a, 'w> {
                 wait(self, NO_SLOT.into());
                 continue;
             }
-            let linked = world.tracker.open_blockers(&repo, n)?;
-            let blocked = if linked.is_empty() {
-                let text = world.tracker.text_blockers(&repo, n)?;
-                (!text.is_empty()).then(|| blocked_by(&repo, &text, FROM_TEXT))
-            } else {
-                Some(blocked_by(&repo, &linked, ""))
+            // The snapshot holds every issue of its listing, and is not stale here.
+            let Some(snapped) = self.memo.snapshot.as_ref().and_then(|s| s.issue(n)) else {
+                wait(self, STALE_SNAPSHOT.into());
+                continue;
+            };
+            let now = world.clock.now();
+            // Blocked as last read, with the issue unchanged since and the read recent: it
+            // waits, with no read. Otherwise the issue is about to be claimed, and is read live,
+            // once. The body is the snapshot's, as #412 asks; #463 has the claim check its live
+            // body's Depends on.
+            let kept = self
+                .memo
+                .blockers
+                .get(&n)
+                .filter(|kept| kept.holds(&snapped.updated_at, now))
+                .map(|kept| kept.blocked.clone());
+            let blocked = match kept {
+                Some(blocked) => Some(blocked),
+                None => {
+                    let blocked = read_blockers(world.tracker, &repo, n, &snapped.body)?;
+                    match &blocked {
+                        Some(text) => {
+                            let read = Blockers {
+                                blocked: text.clone(),
+                                updated_at: snapped.updated_at.clone(),
+                                read_at: now,
+                            };
+                            self.memo.blockers.insert(n, read);
+                        }
+                        None => {
+                            self.memo.blockers.remove(&n);
+                        }
+                    }
+                    blocked
+                }
             };
             if let Some(blocked) = blocked {
                 wait(self, blocked);
@@ -2198,6 +2260,22 @@ fn machine_id(text: &str) -> Option<MachineId> {
     uuid::Uuid::parse_str(text).ok().map(MachineId)
 }
 
+/// What `repo`'s issue `issue`, whose body is `body`, waits for: its open linked blockers, else
+/// the open issues its `## Depends on` text names; `None` when nothing open blocks it.
+fn read_blockers(
+    tracker: &dyn Commenting,
+    repo: &str,
+    issue: u64,
+    body: &str,
+) -> Result<Option<String>, TrackerError> {
+    let linked = tracker.open_blockers(repo, issue)?;
+    if !linked.is_empty() {
+        return Ok(Some(blocked_by(repo, &linked, "")));
+    }
+    let text = tracker.text_blockers(repo, issue, body)?;
+    Ok((!text.is_empty()).then(|| blocked_by(repo, &text, FROM_TEXT)))
+}
+
 /// What a blocker the `## Depends on` text names carries after it.
 const FROM_TEXT: &str = " (from Depends on, add the GitHub link)";
 
@@ -2248,6 +2326,8 @@ pub(crate) mod testing {
         pub(crate) linked: Vec<u64>,
         /// Open issues of other repos a dependency link says block it.
         pub(crate) linked_in: Vec<(String, u64)>,
+        /// When GitHub last changed the issue, as the search answers it.
+        pub(crate) updated_at: String,
     }
 
     #[derive(Default)]
@@ -2325,6 +2405,7 @@ pub(crate) mod testing {
                     closed: false,
                     linked: vec![],
                     linked_in: vec![],
+                    updated_at: LABELED_AT.into(),
                 },
             );
             self
@@ -2496,7 +2577,7 @@ pub(crate) mod testing {
                                 "number": n,
                                 "title": issue.title,
                                 "body": issue.body,
-                                "updatedAt": LABELED_AT,
+                                "updatedAt": issue.updated_at,
                                 "author": {"login": "tom"},
                                 "assignees": {"nodes": issue.assignees.iter().map(|l| json!({"login": l})).collect::<Vec<_>>()},
                                 "labels": {"nodes": issue.labels.iter().map(|l| json!({"name": l})).collect::<Vec<_>>()},
@@ -3686,6 +3767,179 @@ mod tests {
         }
     }
 
+    mod blockers_kept_between_passes {
+        use super::*;
+
+        const DEPENDS_ON_2: &str = "Do it.\n\n## Depends on\n\n#2\n";
+
+        /// The calls that read issue 5's blockers: its dependency links, and the state of the
+        /// issue its Depends on names.
+        fn blocker_reads(rig: &Rig) -> usize {
+            rig.hub
+                .calls()
+                .iter()
+                .filter(|args| {
+                    args.iter().any(|a| {
+                        a.contains("issues/5/dependencies")
+                            || *a == format!("repos/{REPO}/issues/2")
+                    })
+                })
+                .count()
+        }
+
+        fn issue_views(rig: &Rig) -> usize {
+            rig.hub
+                .calls()
+                .iter()
+                .filter(|args| args.len() > 1 && args[0] == "issue" && args[1] == "view")
+                .count()
+        }
+
+        /// Issue 5 ready, its Depends on naming the open issue 2.
+        fn rig_waiting_on_its_text() -> Rig {
+            let rig = Rig::new();
+            rig.hub.ready(5);
+            rig.hub.issue(2, &[]);
+            rig.hub.edit(5, |i| i.body = DEPENDS_ON_2.into());
+            rig
+        }
+
+        #[test]
+        fn an_issue_whose_depends_on_names_an_open_issue_waits_with_its_body_from_the_snapshot() {
+            let mut rig = rig_waiting_on_its_text();
+            let report = rig.pass();
+            assert!(
+                waiting_reason(&report, 5).is_some_and(|r| r.contains("Depends on")),
+                "{report:?}"
+            );
+            assert_eq!(issue_views(&rig), 0, "{:?}", rig.hub.calls());
+            assert!(rig.claimed_issues().is_empty());
+        }
+
+        #[test]
+        fn its_blockers_are_read_again_only_after_five_minutes_or_when_it_changes() {
+            let mut rig = rig_waiting_on_its_text();
+            rig.pass();
+            let first = blocker_reads(&rig);
+            assert_eq!(first, 2, "{:?}", rig.hub.calls());
+
+            // Ten passes inside five minutes of the read, the issue unchanged.
+            for _ in 0..10 {
+                rig.clock.advance(Duration::from_secs(29));
+                let report = rig.pass();
+                assert!(
+                    waiting_reason(&report, 5).is_some_and(|r| r.contains("Depends on")),
+                    "{report:?}"
+                );
+            }
+            assert_eq!(blocker_reads(&rig), first);
+
+            // 301 seconds after the read.
+            rig.clock.advance(Duration::from_secs(301 - 290));
+            rig.pass();
+            assert_eq!(blocker_reads(&rig), 2 * first);
+
+            // The issue changed: the next snapshot shows it, and the blockers are read again.
+            rig.hub
+                .edit(5, |i| i.updated_at = "2026-10-04T10:30:00Z".into());
+            rig.clock.advance(SNAPSHOT_EVERY);
+            let report = rig.pass();
+            assert_eq!(blocker_reads(&rig), 3 * first);
+            assert!(waiting_reason(&report, 5).is_some_and(|r| r.contains("Depends on")));
+            assert_eq!(issue_views(&rig), 0);
+        }
+
+        /// Issue 5 waits on #2, then #2 closes and `move_on` lets the kept verdict lapse: the next
+        /// pass reads again, finds nothing open, claims 5 and keeps no verdict for it.
+        fn a_lapsed_verdict_releases_it_once_its_blocker_closes(move_on: impl FnOnce(&mut Rig)) {
+            let mut rig = rig_waiting_on_its_text();
+            let report = rig.pass();
+            assert!(waiting_reason(&report, 5).is_some_and(|r| r.contains("Depends on")));
+
+            rig.hub.edit(2, |i| i.closed = true);
+            move_on(&mut rig);
+            let report = rig.pass();
+            assert_eq!(rig.claimed_issues(), vec![5], "{report:?}");
+            assert_eq!(waiting_reason(&report, 5), None, "{report:?}");
+            assert!(
+                !rig.memo.blockers.contains_key(&5),
+                "{:?}",
+                rig.memo.blockers
+            );
+        }
+
+        #[test]
+        fn a_blocked_issue_is_claimed_once_its_blocker_closes_and_five_minutes_pass() {
+            a_lapsed_verdict_releases_it_once_its_blocker_closes(|rig| {
+                rig.clock.advance(Duration::from_secs(301));
+            });
+        }
+
+        #[test]
+        fn a_blocked_issue_is_claimed_once_its_blocker_closes_and_it_changes() {
+            a_lapsed_verdict_releases_it_once_its_blocker_closes(|rig| {
+                rig.hub
+                    .edit(5, |i| i.updated_at = "2026-10-04T10:30:00Z".into());
+                rig.clock.advance(SNAPSHOT_EVERY);
+            });
+        }
+
+        #[test]
+        fn an_issue_read_clear_is_read_again_live_before_the_claim() {
+            let mut rig = Rig::new();
+            rig.hub.ready(5);
+            rig.hub.issue(2, &[]);
+            // Nothing blocks it, but no machine can take it: it is read clear, keeps no verdict
+            // and is not claimed.
+            rig.view = StoreView::builder().online(me()).build();
+            let report = rig.pass();
+            assert!(
+                waiting_reason(&report, 5).is_some_and(|r| r.contains("no machine")),
+                "{report:?}"
+            );
+            assert!(!rig.memo.blockers.contains_key(&5));
+
+            // A link blocks it now, and its `updatedAt` has not moved.
+            rig.hub.edit(5, |i| i.linked = vec![2]);
+            rig.view = fleet();
+            rig.clock.advance(Duration::from_secs(30));
+            let report = rig.pass();
+            assert!(rig.claimed_issues().is_empty());
+            assert_eq!(waiting_reason(&report, 5).as_deref(), Some("blocked by #2"));
+
+            // The live read kept what it found: the next pass shows it without a read.
+            let reads = blocker_reads(&rig);
+            rig.clock.advance(Duration::from_secs(30));
+            let report = rig.pass();
+            assert_eq!(blocker_reads(&rig), reads);
+            assert_eq!(waiting_reason(&report, 5).as_deref(), Some("blocked by #2"));
+        }
+
+        #[test]
+        fn with_no_slot_free_no_blocker_is_read() {
+            let mut rig = rig_waiting_on_its_text();
+            rig.fleet_settings(|f| f.max_runs = 0);
+            for _ in 0..3 {
+                let report = rig.pass();
+                assert_eq!(waiting_reason(&report, 5).as_deref(), Some(NO_SLOT));
+                rig.clock.advance(Duration::from_secs(301));
+            }
+            assert_eq!(blocker_reads(&rig), 0);
+        }
+
+        #[test]
+        fn an_issue_that_leaves_the_ready_list_loses_its_kept_verdict() {
+            let mut rig = rig_waiting_on_its_text();
+            rig.pass();
+            assert!(rig.memo.blockers.contains_key(&5));
+            rig.hub
+                .edit(5, |i| i.labels = vec!["factory:needs-info".into()]);
+            rig.clock.advance(SNAPSHOT_EVERY);
+            rig.pass();
+            assert!(!rig.memo.blockers.contains_key(&5));
+        }
+    }
+
     mod issues_labelled_postponed {
         use super::*;
 
@@ -4730,7 +4984,11 @@ mod tests {
             // The plan's rule: a tracker error ends the project's pass, which goes on next pass.
             let mut rig = Rig::new();
             rig.hub.ready(5);
-            rig.hub.fail("--json body", 1);
+            rig.hub.issue(2, &[]);
+            rig.hub.edit(2, |i| i.closed = true);
+            rig.hub
+                .edit(5, |i| i.body = "Do it.\n\n## Depends on\n\n#2\n".into());
+            rig.hub.fail(&format!("api repos/{REPO}/issues/2"), 1);
             let report = rig.pass();
             assert!(report.failed.is_some());
             assert!(rig.claimed_issues().is_empty());
@@ -6423,8 +6681,7 @@ mod tests {
             budget_of(args) == Budget::Graphql
         }
 
-        /// The first call a claim makes, reading the whole issue (`read::issue`); the blockers'
-        /// read of its body alone, before the claim, goes on to the hub.
+        /// The first call a claim makes, reading the whole issue (`read::issue`).
         fn issue_reads(args: &[String]) -> bool {
             args.first().map(String::as_str) == Some("issue")
                 && args.get(1).map(String::as_str) == Some("view")
