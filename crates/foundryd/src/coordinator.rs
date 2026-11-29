@@ -4963,7 +4963,7 @@ mod tests {
         }
     }
 
-    // --- review fixes ---
+    // --- a project's repo, its templates while Vims is on, and the workspaces left on a host ---
 
     fn set_repo(repo: &str) -> Edit {
         Edit::SetProject {
@@ -5185,5 +5185,110 @@ mod tests {
             .count();
         assert_eq!(asks, ASKS);
         assert!(stored_host(&h).await.is_none());
+    }
+
+    fn templates_edit(template: &str, gate: &str, paused: bool) -> Edit {
+        let mut host = host(true, template, gate, "");
+        host.paused = paused;
+        Edit::SetProjectHost {
+            project: portal().id,
+            host,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_template_name_that_starts_with_a_dash_is_refused_while_vims_is_on_without_asking() {
+        let h = hosted(on_already);
+        for (template, gate) in [("-x", ""), ("portal", "--gate")] {
+            let why = refused(&h, &templates_edit(template, gate, false)).await;
+            assert!(why.contains("starts with `-`"), "{why}");
+        }
+        assert!(h.vims.calls().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_template_changed_while_vims_is_on_is_checked_with_vims() {
+        // One that Vims does not have, one that is retired, and a gate template.
+        for (answer, words) in [
+            (
+                Reply::refused("NOT_FOUND", ""),
+                "the template does not exist on Vims",
+            ),
+            (
+                Reply::ok(
+                    r#"{"template":{"name":"t","retired":true,"sources":[{"repo":"Trilogy-Care/portal","path":"/w"}]}}"#,
+                ),
+                "the template is retired",
+            ),
+        ] {
+            let h = hosted(on_already);
+            h.vims.on(
+                "github",
+                Reply::ok(
+                    r#"{"installations":[{"account":{"login":"Trilogy-Care"},"login":"tomkaczocha"}]}"#,
+                ),
+            );
+            h.vims.on("templates show", answer);
+            let why = refused(&h, &templates_edit("other", "", false)).await;
+            assert!(why.contains(words), "{why}");
+            let held = stored_host(&h).await.unwrap();
+            assert_eq!(
+                held.options,
+                HostOptions::Vims(VimsOptions {
+                    template: "portal".into(),
+                    gate_template: String::new()
+                })
+            );
+        }
+        let h = hosted(on_already);
+        linked(&h.vims, "tomkaczocha");
+        numbered_ok(&h, &templates_edit("other", "", false)).await;
+        assert_eq!(h.vims.calls().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_gate_template_changed_while_vims_is_on_is_checked_with_vims() {
+        use crate::factory::vims::rules::testing::ByTemplate;
+        let h = hosted_over(on_already, |_, _| {
+            let github = FakeVims::new();
+            linked(&github, "tomkaczocha");
+            let template = |reply| {
+                let fake = FakeVims::new();
+                fake.on("templates show", reply);
+                fake
+            };
+            Arc::new(ByTemplate {
+                github,
+                templates: [
+                    ("portal".to_owned(), template(good_template())),
+                    ("gate".to_owned(), template(Reply::refused("NOT_FOUND", ""))),
+                ]
+                .into(),
+            })
+        });
+        let why = refused(&h, &templates_edit("portal", "gate", false)).await;
+        assert!(
+            why.contains("the gate template does not exist on Vims"),
+            "{why}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_edit_that_changes_only_pause_while_vims_is_on_asks_vims_nothing() {
+        let h = hosted(on_already);
+        numbered_ok(&h, &templates_edit("portal", "", true)).await;
+        assert!(stored_host(&h).await.unwrap().paused);
+        assert!(h.vims.calls().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_workspace_is_waited_on_only_from_a_status_that_holds_the_lease() {
+        // A status that does not hold, at a higher generation, lists none; one that holds, at a
+        // lower generation, lists one.
+        let h = hosted(on_already);
+        store_status(&h, id(7), 1, false, 5, false);
+        store_status(&h, id(8), 1, true, 2, true);
+        let why = refused(&h, &host_edit(false, "portal", "")).await;
+        assert!(why.contains("still to be removed"), "{why}");
     }
 }

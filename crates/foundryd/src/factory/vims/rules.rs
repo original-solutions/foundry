@@ -319,30 +319,36 @@ mod tests {
         fake
     }
 
-    fn refusal(fake: &FakeVims, ask: &TurnOn) -> String {
-        check_turn_on(fake, ask).expect_err("refused")
+    /// Asks `vims` about `ask`, far from any deadline.
+    async fn check(vims: impl Vims + 'static, ask: &TurnOn) -> Result<(), String> {
+        let until = tokio::time::Instant::now() + std::time::Duration::from_secs(60);
+        ask_vims(Arc::new(vims), ask.clone(), until).await
     }
 
-    #[test]
-    fn a_login_vims_names_for_the_owner_and_a_template_with_the_repo_pass() {
+    async fn refusal(vims: impl Vims + 'static, ask: &TurnOn) -> String {
+        check(vims, ask).await.expect_err("refused")
+    }
+
+    #[tokio::test]
+    async fn a_login_vims_names_for_the_owner_and_a_template_with_the_repo_pass() {
         let fake = fake(&[template("trilogy-care/portal", "")]);
-        assert_eq!(check_turn_on(&fake, &ask()), Ok(()));
+        assert_eq!(check(fake, &ask()).await, Ok(()));
     }
 
-    #[test]
-    fn a_source_given_as_a_url_matches_without_case_and_without_a_git_suffix() {
+    #[tokio::test]
+    async fn a_source_given_as_a_url_matches_without_case_and_without_a_git_suffix() {
         for repo in [
             "https://github.com/trilogy-care/PORTAL.git",
             "git@github.com:Trilogy-Care/portal.git",
             "Trilogy-Care/portal.git",
         ] {
             let fake = fake(&[template(repo, "")]);
-            assert_eq!(check_turn_on(&fake, &ask()), Ok(()), "{repo}");
+            assert_eq!(check(fake, &ask()).await, Ok(()), "{repo}");
         }
     }
 
-    #[test]
-    fn a_login_vims_does_not_name_for_the_owner_is_refused_naming_the_setting() {
+    #[tokio::test]
+    async fn a_login_vims_does_not_name_for_the_owner_is_refused_naming_the_setting() {
         let fake = FakeVims::new();
         fake.on(
             "github",
@@ -350,15 +356,13 @@ mod tests {
                 r#"{"installations":[{"account":{"login":"Trilogy-Care"},"login":"someone"}]}"#,
             ),
         );
-        let why = check_turn_on(&fake, &ask()).expect_err("refused");
+        let why = refusal(fake, &ask()).await;
         assert!(why.contains("host:vims.login"), "{why}");
         assert!(!why.contains("someone"), "{why}");
-        // Nothing was asked of the template.
-        assert_eq!(fake.calls().len(), 1);
     }
 
-    #[test]
-    fn an_owner_vims_names_no_login_for_is_refused() {
+    #[tokio::test]
+    async fn an_owner_vims_names_no_login_for_is_refused() {
         let fake = FakeVims::new();
         fake.on(
             "github",
@@ -366,29 +370,29 @@ mod tests {
                 r#"{"installations":[{"account":{"login":"Other-Org"},"login":"tomkaczocha"}]}"#,
             ),
         );
-        let why = check_turn_on(&fake, &ask()).expect_err("refused");
+        let why = refusal(fake, &ask()).await;
         assert!(why.contains("host:vims.login"), "{why}");
     }
 
-    #[test]
-    fn a_missing_template_is_refused_as_not_on_vims() {
+    #[tokio::test]
+    async fn a_missing_template_is_refused_as_not_on_vims() {
         let fake = fake(&[Reply::refused("NOT_FOUND", "no template portal-secret")]);
-        let why = refusal(&fake, &ask());
+        let why = refusal(fake, &ask()).await;
         assert!(why.contains("the template does not exist on Vims"), "{why}");
         assert!(!why.contains("portal-secret"), "{why}");
     }
 
-    #[test]
-    fn a_retired_template_is_refused() {
+    #[tokio::test]
+    async fn a_retired_template_is_refused() {
         let fake = fake(&[template("Trilogy-Care/portal", r#","retired":true"#)]);
-        let why = refusal(&fake, &ask());
+        let why = refusal(fake, &ask()).await;
         assert!(why.contains("the template is retired"), "{why}");
     }
 
-    #[test]
-    fn a_template_without_the_repo_as_a_source_is_refused() {
+    #[tokio::test]
+    async fn a_template_without_the_repo_as_a_source_is_refused() {
         let fake = fake(&[template("Trilogy-Care/other", "")]);
-        let why = refusal(&fake, &ask());
+        let why = refusal(fake, &ask()).await;
         assert!(
             why.contains("the template does not have the project's repo as its source"),
             "{why}"
@@ -409,8 +413,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_gate_template_is_checked_and_named_as_the_gate_template() {
+    #[tokio::test]
+    async fn a_gate_template_is_checked_and_named_as_the_gate_template() {
         let mut gated = ask();
         gated.gate_template = Some("gate".into());
         for (second, words) in [
@@ -427,15 +431,15 @@ mod tests {
                 "the gate template does not have the project's repo as its source",
             ),
         ] {
-            let why = check_turn_on(&by_template(second), &gated).expect_err("refused");
+            let why = refusal(by_template(second), &gated).await;
             assert!(why.contains(words), "{why}");
         }
         let good = by_template(template("Trilogy-Care/portal", ""));
-        assert_eq!(check_turn_on(&good, &gated), Ok(()));
+        assert_eq!(check(good, &gated).await, Ok(()));
     }
 
     #[tokio::test]
-    async fn the_asks_run_together_and_answer_as_the_sequential_check_does() {
+    async fn the_asks_run_together_and_answer_for_the_gate_template_too() {
         let mut gated = ask();
         gated.gate_template = Some("gate".into());
         let until = || tokio::time::Instant::now() + std::time::Duration::from_secs(5);
@@ -480,17 +484,17 @@ mod tests {
         assert!(!owner_listed(&[], "acme"));
     }
 
-    #[test]
-    fn a_vims_that_cannot_be_asked_is_refused_without_its_error_text() {
+    #[tokio::test]
+    async fn a_vims_that_cannot_be_asked_is_refused_without_its_error_text() {
         let fake = fake(&[Reply::refused(
             "PRECONDITION_FAILED",
             "token tok_secret rejected",
         )]);
-        let why = refusal(&fake, &ask());
+        let why = refusal(fake, &ask()).await;
         assert!(why.contains("Vims could not be asked"), "{why}");
         assert!(!why.contains("tok_secret"), "{why}");
         let none = FakeVims::new();
-        let why = check_turn_on(&none, &ask()).expect_err("refused");
+        let why = refusal(none, &ask()).await;
         assert!(why.contains("Vims could not be asked"), "{why}");
     }
 
@@ -517,8 +521,8 @@ mod tests {
         assert_eq!(fleet_login(&held), "robot");
     }
 
-    #[test]
-    fn a_repo_is_allowed_when_its_owner_is_listed_in_any_case() {
+    #[tokio::test]
+    async fn a_repo_is_allowed_when_its_owner_is_listed_in_any_case() {
         let held = held_with(&["acme"], "robot");
         assert!(allowed(&held, "https://github.com/ACME/portal.git"));
         assert!(!allowed(&held, "https://github.com/rawphp/portal"));
