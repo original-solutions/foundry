@@ -2246,7 +2246,7 @@ exec "$agent" "$@""#;
     }
 
     #[tokio::test]
-    async fn a_session_adopted_with_no_given_file_gets_one_from_the_stores_gateway_key() {
+    async fn a_session_adopted_with_no_given_file_is_given_none_and_holds_nothing() {
         let mut f = Fx::new(&format!("{IDLE}- wait_input\n")).await;
         let id = f
             .start_factory(WorkspaceId::random(), ProjectId::random())
@@ -2265,20 +2265,11 @@ exec "$agent" "$@""#;
         f.restart_using(Some(fresh.clone() as Arc<dyn Secrets>))
             .await;
 
-        assert_eq!(
-            std::fs::metadata(&given).unwrap().permissions().mode() & 0o777,
-            0o600
-        );
-        let held = std::fs::read_to_string(&given).unwrap();
-        assert!(held.contains("gw-key-the-store-has-now"), "{held}");
-        // Replaced behind Kept's back, so only what the session holds hides it.
+        // The spec: a session running when this build first starts has no file, and stays so.
+        assert!(!given.exists());
+        // Replaced behind Kept's back, so only what the session holds could hide it.
         inner.set(GATEWAY, "gw-key-after-that").unwrap();
-        assert!(
-            fresh
-                .hidden()
-                .unwrap()
-                .contains(&"gw-key-the-store-has-now".to_owned())
-        );
+        assert!(fresh.hidden().unwrap().is_empty());
     }
 
     #[tokio::test]
