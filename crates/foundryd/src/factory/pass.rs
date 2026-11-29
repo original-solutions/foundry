@@ -36,7 +36,8 @@
 //!    (a dependency link, else its `## Depends on` text, read from the snapshot's body) is not
 //!    claimed. Each waits in the status's ready queue with its reason. An issue found blocked
 //!    waits on that finding, with no read, while its `updatedAt` stays put, for
-//!    [`BLOCKERS_EVERY`]; the issue about to be claimed has its blockers read live once.
+//!    [`BLOCKERS_EVERY`]; the issue about to be claimed has its links and the state of each
+//!    issue its body names read live once, the body being the snapshot's.
 //! 7. A machine heard from again (online now, not at the previous pass) has the orphans of
 //!    task 24 archived by force.
 //! 8. The holding status is written.
@@ -271,9 +272,11 @@ pub struct Memo {
     /// tracker has made a label write of the repo since. Dropped with the memo when this
     /// machine stops acting.
     snapshot: Option<IssueSnapshot>,
-    /// Each ready issue's blockers as last read, by issue number. Kept while the issue's
-    /// `updatedAt` in the snapshot is the one it was read at, for [`BLOCKERS_EVERY`]; an
-    /// issue that leaves the ready list loses its entry.
+    /// Each ready issue's blockers as last read, by issue number. A blocked verdict is reused
+    /// while the issue's `updatedAt` in the snapshot is the one it was read at, for
+    /// [`BLOCKERS_EVERY`]; a clear one is kept but never reused, since a clear issue is about
+    /// to be claimed and is read again live. An issue that leaves the ready list loses its
+    /// entry.
     blockers: BTreeMap<u64, Blockers>,
 }
 
@@ -5466,8 +5469,7 @@ mod tests {
             budget_of(args) == Budget::Graphql
         }
 
-        /// The first call a claim makes, reading the whole issue (`read::issue`); the blockers'
-        /// read of its body alone, before the claim, goes on to the hub.
+        /// The first call a claim makes, reading the whole issue (`read::issue`).
         fn issue_reads(args: &[String]) -> bool {
             args.first().map(String::as_str) == Some("issue")
                 && args.get(1).map(String::as_str) == Some("view")
