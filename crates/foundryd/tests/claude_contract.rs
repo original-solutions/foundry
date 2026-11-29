@@ -854,6 +854,46 @@ fn names(hooks: &[Value]) -> Vec<String> {
         .collect()
 }
 
+/// The check on every `Stop`'s `background_tasks` flags a `Stop` with no list, or a list that
+/// is not an array, and takes an empty list, a full one and every other hook.
+#[test]
+fn the_background_tasks_check_flags_only_a_stop_without_a_list() {
+    let stop = |tasks: Option<Value>| {
+        let mut v = serde_json::json!({"hook_event_name": "Stop", "last_assistant_message": "x"});
+        if let Some(tasks) = tasks {
+            v["background_tasks"] = tasks;
+        }
+        v
+    };
+    let in_flight = serde_json::json!([
+        {"id": "a1", "type": "subagent", "status": "running", "agent_type": "general-purpose"},
+    ]);
+    let listed = [
+        stop(Some(serde_json::json!([]))),
+        stop(Some(in_flight)),
+        serde_json::json!({"hook_event_name": "Notification", "message": "x"}),
+        serde_json::json!({"hook_event_name": "SessionStart"}),
+    ];
+    assert!(
+        stops_without_background_tasks(&listed).is_empty(),
+        "an empty list, a full one and other hooks"
+    );
+    for unlisted in [
+        stop(None),
+        stop(Some(Value::Null)),
+        stop(Some(serde_json::json!("x"))),
+        stop(Some(serde_json::json!({"id": "a1"}))),
+    ] {
+        let mut hooks = listed.to_vec();
+        hooks.push(unlisted.clone());
+        assert_eq!(
+            stops_without_background_tasks(&hooks),
+            [&unlisted],
+            "{unlisted}"
+        );
+    }
+}
+
 /// Claude Code in a PTY, with its output kept.
 struct Session {
     child: Mutex<Child>,
