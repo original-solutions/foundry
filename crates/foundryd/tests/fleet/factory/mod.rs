@@ -52,7 +52,7 @@ use foundryd::git_auth::GitAuth;
 use foundryd::secrets::{Edit, Secrets, SecretsError};
 use foundryd::sessions::factory::{FactoryStart, SendRefused};
 use foundryd::sessions::turns::TurnText;
-use foundryd::sessions::{self, Gateway, Sessions};
+use foundryd::sessions::{self, Sessions};
 use foundryd::store::Applied;
 use foundryd::terminals::Terminals;
 use foundryd::workspaces::Workspaces;
@@ -308,6 +308,7 @@ impl Held {
     /// A store holding the project login's token, when `token`.
     fn new(token: bool) -> Arc<Self> {
         let held = Held::default();
+        held.set("gateway", "unused").unwrap();
         if token {
             held.set(&format!("github:{LOGIN}"), TOKEN).unwrap();
         }
@@ -993,10 +994,7 @@ impl Machine {
                     claude,
                     claude_json: home.path().join(".claude.json"),
                     hook_port: hooks.local_addr().unwrap().port(),
-                    gateway: Gateway {
-                        base_url: "http://127.0.0.1:9/gateway".into(),
-                        key: "unused".into(),
-                    },
+                    gateway_url: Some("http://127.0.0.1:9/gateway".into()),
                 },
             )
             .with_secrets(held),

@@ -19,7 +19,8 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio_tungstenite::tungstenite::{self, Message};
 
 use super::*;
-use crate::sessions::{self, Gateway, Sessions};
+use crate::secrets::{GATEWAY, Kept, MemorySecrets, Secrets};
+use crate::sessions::{self, Sessions};
 use crate::store::Store;
 use crate::sync::{Conn, Dialer, OFFLINE_AFTER, Peers};
 use crate::terminals::Terminals;
@@ -87,8 +88,62 @@ struct Daemon {
     terminals: Arc<Terminals>,
     workspaces: Arc<Workspaces>,
     peers: Peers,
+    /// This machine's secret store, as the machine settings routes store into it.
+    secrets: Arc<Kept<Flaky>>,
+    /// Makes the store fail its next changes.
+    failing: Arc<std::sync::atomic::AtomicBool>,
+    reader: Arc<crate::gateway::Reader>,
     addr: SocketAddr,
     servers: Vec<tokio::task::JoinHandle<()>>,
+}
+
+/// A secret store in memory that refuses every change while `fail` is set.
+#[derive(Default)]
+struct Flaky {
+    inner: MemorySecrets,
+    fail: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Flaky {
+    fn failed(&self) -> Result<(), crate::secrets::SecretsError> {
+        if self.fail.load(std::sync::atomic::Ordering::SeqCst) {
+            Err(crate::secrets::SecretsError::Unreadable {
+                path: PathBuf::from("/secrets"),
+            })
+        } else {
+            Ok(())
+        }
+    }
+}
+
+impl Secrets for Flaky {
+    fn get(&self, name: &str) -> Result<Option<String>, crate::secrets::SecretsError> {
+        self.inner.get(name)
+    }
+
+    fn set(&self, name: &str, value: &str) -> Result<(), crate::secrets::SecretsError> {
+        self.failed()?;
+        self.inner.set(name, value)
+    }
+
+    fn update(
+        &self,
+        name: &str,
+        edit: crate::secrets::Edit<'_>,
+    ) -> Result<(), crate::secrets::SecretsError> {
+        self.failed()?;
+        self.inner.update(name, edit)
+    }
+
+    fn names(&self) -> Result<Vec<String>, crate::secrets::SecretsError> {
+        self.inner.names()
+    }
+
+    fn entries(
+        &self,
+    ) -> Result<std::collections::BTreeMap<String, String>, crate::secrets::SecretsError> {
+        self.inner.entries()
+    }
 }
 
 impl Daemon {
@@ -104,19 +159,19 @@ impl Daemon {
 
     /// A daemon whose terminals start the holder at `holder`.
     async fn start(script: &str, holder: PathBuf, names: &[&str]) -> Self {
-        Self::start_with(script, holder, names, None, None).await
+        Self::start_with(script, holder, names, false, None).await
     }
 
-    /// A daemon with no gateway, whose session starts here are refused with `said`.
-    async fn refusing_sessions(said: &str) -> Self {
-        Self::start_with(TURN, built("foundry-holder"), &[], Some(said), None).await
+    /// A daemon whose secret store holds no gateway key, so session starts here are refused.
+    async fn refusing_sessions() -> Self {
+        Self::start_with(TURN, built("foundry-holder"), &[], true, None).await
     }
 
     async fn start_with(
         script: &str,
         holder: PathBuf,
         names: &[&str],
-        refused: Option<&str>,
+        keyless: bool,
         gh: Option<&Path>,
     ) -> Self {
         // A Unix socket path is at most about 100 bytes, which the system's own temporary
@@ -148,18 +203,22 @@ impl Daemon {
             ],
             claude_json: home.path().join(".claude.json"),
             hook_port: hooks.local_addr().unwrap().port(),
-            gateway: Gateway {
-                base_url: "http://127.0.0.1:9/gateway".into(),
-                key: key.clone(),
-            },
+            gateway_url: Some("http://127.0.0.1:9/gateway".into()),
         };
-        let sessions = Arc::new(Sessions::new(
-            me,
-            store.clone(),
-            terminals.clone(),
-            data.path(),
-            config,
+        let flaky = Flaky::default();
+        let failing = flaky.fail.clone();
+        let secrets = Arc::new(Kept::new(flaky));
+        if !keyless {
+            secrets.set(GATEWAY, &key).unwrap();
+        }
+        let reader = Arc::new(crate::gateway::Reader::new(
+            Some("http://127.0.0.1:9/gateway".into()),
+            secrets.clone(),
         ));
+        let sessions = Arc::new(
+            Sessions::new(me, store.clone(), terminals.clone(), data.path(), config)
+                .with_secrets(secrets.clone()),
+        );
         let hook_router = sessions.router();
         let peers = Peers::new(me, store.clone(), Arc::new(NoDial));
         let mut api = Api::new(
@@ -170,7 +229,10 @@ impl Daemon {
             sessions,
             names.iter().map(|n| (*n).to_owned()).collect(),
         );
-        api.sessions_refused = refused.map(str::to_owned);
+        api.secrets = Some(secrets.clone());
+        // As the daemon composes it: behind the same-site guard, with the carry layer inside.
+        let settings_routes = machine_settings::router(api.clone(), reader.clone())
+            .layer(middleware::from_fn_with_state(api.clone(), same_site));
         let listener = bind("127.0.0.1:0".parse().unwrap()).await.unwrap();
         let addr = listener.local_addr().unwrap();
         let placing = api.clone();
@@ -184,7 +246,9 @@ impl Daemon {
                 .unwrap();
             }),
             tokio::spawn(async move {
-                axum::serve(listener, router(api)).await.unwrap();
+                axum::serve(listener, router(api).merge(settings_routes))
+                    .await
+                    .unwrap();
             }),
             tokio::spawn(crate::placement::run(placing)),
         ];
@@ -198,6 +262,9 @@ impl Daemon {
             terminals,
             workspaces,
             peers,
+            secrets,
+            failing,
+            reader,
             addr,
             servers,
         }
@@ -3007,7 +3074,7 @@ async fn a_pull_request_read_hides_credentials_in_its_title_and_link() {
     let stub = gh.path().join("gh");
     std::fs::write(&stub, format!("#!/bin/sh\ncat '{}'\n", answer.display())).unwrap();
     std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let daemon = Daemon::start_with(TURN, built("foundry-holder"), &[], None, Some(&stub)).await;
+    let daemon = Daemon::start_with(TURN, built("foundry-holder"), &[], false, Some(&stub)).await;
     let project = daemon.project();
     let workspace = daemon.create_workspace(project, "mirrored").await;
     let worktree = daemon.workspaces.worktree(workspace).await.unwrap();
@@ -3053,7 +3120,7 @@ async fn a_post_to_pr_answers_what_the_get_answers_with_credentials_hidden() {
     let stub = gh.path().join("gh");
     std::fs::write(&stub, format!("#!/bin/sh\ncat '{}'\n", answer.display())).unwrap();
     std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let daemon = Daemon::start_with(TURN, built("foundry-holder"), &[], None, Some(&stub)).await;
+    let daemon = Daemon::start_with(TURN, built("foundry-holder"), &[], false, Some(&stub)).await;
     let project = daemon.project();
     let workspace = daemon.create_workspace(project, "twin").await;
     let worktree = daemon.workspaces.worktree(workspace).await.unwrap();
@@ -3465,7 +3532,7 @@ async fn a_pr_read_posted_for_an_offline_machines_workspace_is_carried_and_503()
 #[tokio::test]
 async fn a_session_start_with_no_gateway_is_refused_here_but_one_for_a_peers_workspace_is_carried()
 {
-    let daemon = Daemon::refusing_sessions("set FOUNDRY_GATEWAY_URL").await;
+    let daemon = Daemon::refusing_sessions().await;
     let project = daemon.project();
     let here = daemon.create_workspace(project, "here").await;
     let reply = daemon
@@ -3476,7 +3543,10 @@ async fn a_session_start_with_no_gateway_is_refused_here_but_one_for_a_peers_wor
         )
         .await;
     assert_eq!(reply.status, 503, "{}", reply.body);
-    assert_eq!(reply.json()["error"], "set FOUNDRY_GATEWAY_URL");
+    assert_eq!(
+        reply.json()["error"],
+        "sessions cannot start: the secret gateway is not set (run `foundryd secret set gateway`)"
+    );
     let shell = daemon
         .call("POST", &format!("/api/workspaces/{here}/shells"), None)
         .await;
@@ -4126,7 +4196,7 @@ async fn a_queued_create_the_machine_refuses_is_listed_as_failed_and_not_tried_a
 
 #[tokio::test]
 async fn a_queued_request_whose_session_cannot_start_is_listed_as_failed_with_its_workspace_made() {
-    let daemon = Daemon::refusing_sessions("set FOUNDRY_GATEWAY_URL").await;
+    let daemon = Daemon::refusing_sessions().await;
     let project = daemon.project();
     daemon.list_me("studio");
     daemon.limit(daemon.me, 1, 1.0);
@@ -4144,7 +4214,7 @@ async fn a_queued_request_whose_session_cannot_start_is_listed_as_failed_with_it
     let failed = listed_in(&daemon, "failed").await;
     let error = failed["error"].as_str().unwrap();
     assert!(error.contains("its session did not start"), "{error}");
-    assert!(error.contains("set FOUNDRY_GATEWAY_URL"), "{error}");
+    assert!(error.contains("secret gateway is not set"), "{error}");
     assert!(daemon.workspace_named("sessionless").is_some());
 }
 
@@ -4263,4 +4333,361 @@ async fn the_web_ui_is_refused_to_a_host_that_is_not_this_machine() {
         .raw("GET", "/", &[("Host", "evil.example")], None)
         .await;
     assert_eq!(reply.status, 403, "{}", reply.body);
+}
+
+// --- machine settings: secrets and the default login ---
+
+use crate::test_log::Logged;
+
+/// A token as a user pastes it: it must never show in an answer or a log line.
+const TOKEN: &str = "ghp_SECRETtokenVALUE0123456789";
+
+impl Daemon {
+    /// `POST path` with the raw `body`, carried here when `carried`.
+    async fn settings(&self, path: &str, body: &str, carried: bool) -> Reply {
+        let host = self.host();
+        let mut headers = vec![
+            ("Host", host.as_str()),
+            ("Content-Type", "application/json"),
+        ];
+        if carried {
+            headers.push(("x-foundry-carried", "1"));
+        }
+        self.send("POST", path, &headers, body).await
+    }
+
+    fn store_path(&self, suffix: &str) -> String {
+        format!("/api/machines/{}/{suffix}", self.me)
+    }
+
+    fn held(&self, name: &str) -> Option<String> {
+        self.secrets.get(name).unwrap()
+    }
+}
+
+fn secret(name: &str, value: &str) -> String {
+    serde_json::json!({ "name": name, "value": value }).to_string()
+}
+
+#[tokio::test]
+async fn a_secret_stored_here_is_204_with_no_body_and_lands_in_the_store() {
+    let daemon = Daemon::new(TURN).await;
+    for name in ["github:octocat", "gateway", "gateway-management"] {
+        let reply = daemon
+            .settings(&daemon.store_path("secrets"), &secret(name, TOKEN), false)
+            .await;
+        assert_eq!(reply.status, 204, "{name}: {}", reply.body);
+        assert_eq!(reply.body, "", "{name}");
+        assert_eq!(daemon.held(name).as_deref(), Some(TOKEN), "{name}");
+    }
+}
+
+#[tokio::test]
+async fn a_carried_call_naming_another_machine_is_421_and_stores_nothing() {
+    let daemon = Daemon::new(TURN).await;
+    let other = MachineId::random();
+    for (path, body) in [
+        (
+            format!("/api/machines/{other}/secrets"),
+            secret("github:octocat", TOKEN),
+        ),
+        (
+            format!("/api/machines/{other}/github/default"),
+            r#"{"login":"octocat"}"#.to_owned(),
+        ),
+    ] {
+        let reply = daemon.settings(&path, &body, true).await;
+        assert_eq!(reply.status, 421, "{path}: {}", reply.body);
+        assert!(!reply.body.contains(TOKEN), "{}", reply.body);
+    }
+    assert_eq!(daemon.held("github:octocat"), None);
+    assert_eq!(daemon.held("github-default"), None);
+}
+
+#[tokio::test]
+async fn a_value_the_store_refuses_is_400_with_its_fixed_text_that_never_holds_what_was_sent() {
+    use crate::secrets::StoreError as Refused;
+    let daemon = Daemon::new(TURN).await;
+    let cases = [
+        ("unknown-name", "tok-1", Refused::UnknownName),
+        ("github:ghp_x", "tok-2", Refused::UnknownName),
+        ("github:octocat", "", Refused::Blank),
+        ("github:octocat", "   ", Refused::Blank),
+        ("github:octocat", "a\nb", Refused::LineBreak),
+        ("github:octocat", "a\tb", Refused::Control),
+        ("github:octocat", "a\0b", Refused::Control),
+    ];
+    let logged = Logged::default();
+    let _capture = logged.capture();
+    for (name, value, why) in cases {
+        let reply = daemon
+            .settings(&daemon.store_path("secrets"), &secret(name, value), false)
+            .await;
+        assert_eq!(reply.status, 400, "{name} {value:?}: {}", reply.body);
+        assert_eq!(reply.json()["error"], why.to_string(), "{name} {value:?}");
+        assert!(!reply.body.contains(name), "{}", reply.body);
+        if value.trim().len() > 3 {
+            assert!(!reply.body.contains(value), "{}", reply.body);
+        }
+    }
+    assert_eq!(daemon.held("github:octocat"), None);
+    assert!(!logged.text().contains("tok-"), "{}", logged.text());
+}
+
+#[tokio::test]
+async fn a_body_that_is_not_the_two_fields_is_400_with_one_fixed_text() {
+    let daemon = Daemon::new(TURN).await;
+    let mut texts = Vec::new();
+    for body in [
+        "".to_owned(),
+        "not json".to_owned(),
+        format!("{{\"name\":\"github:octocat\",\"value\":\"{TOKEN}\""),
+        format!("{{\"name\":\"github:octocat\",\"value\":\"{TOKEN}\",\"extra\":1}}"),
+        format!("{{\"name\":\"github:octocat\",\"value\":3,\"x\":\"{TOKEN}\"}}"),
+        r#"{"name":"github:octocat"}"#.to_owned(),
+    ] {
+        let reply = daemon
+            .settings(&daemon.store_path("secrets"), &body, false)
+            .await;
+        assert_eq!(reply.status, 400, "{body}: {}", reply.body);
+        assert!(!reply.body.contains(TOKEN), "{}", reply.body);
+        texts.push(reply.json()["error"].as_str().unwrap().to_owned());
+    }
+    assert!(texts.iter().all(|t| t == &texts[0]), "{texts:?}");
+    let reply = daemon
+        .settings(&daemon.store_path("github/default"), "{\"login\":1}", false)
+        .await;
+    assert_eq!(reply.status, 400, "{}", reply.body);
+    assert_eq!(daemon.held("github:octocat"), None);
+}
+
+#[tokio::test]
+async fn the_default_login_is_204_when_its_token_is_held_409_when_not_and_400_for_a_bad_login() {
+    let daemon = Daemon::new(TURN).await;
+    let path = daemon.store_path("github/default");
+
+    let reply = daemon
+        .settings(&path, r#"{"login":"octocat"}"#, false)
+        .await;
+    assert_eq!(reply.status, 409, "{}", reply.body);
+    let text = reply.json()["error"].as_str().unwrap().to_owned();
+    assert!(!text.contains("octocat"), "{text}");
+    assert_eq!(daemon.held("github-default"), None);
+
+    daemon.secrets.set("github:octocat", TOKEN).unwrap();
+    let reply = daemon
+        .settings(&path, r#"{"login":"octocat"}"#, false)
+        .await;
+    assert_eq!(reply.status, 204, "{}", reply.body);
+    assert_eq!(daemon.held("github-default").as_deref(), Some("octocat"));
+
+    let logged = Logged::default();
+    let _capture = logged.capture();
+    for login in ["", "a b", "ghp_x", "has\nbreak", &"a".repeat(40)] {
+        let body = serde_json::json!({ "login": login }).to_string();
+        let reply = daemon.settings(&path, &body, false).await;
+        assert_eq!(reply.status, 400, "{login:?}: {}", reply.body);
+        if login.len() > 3 {
+            assert!(!reply.body.contains(login), "{}", reply.body);
+        }
+    }
+    assert_eq!(daemon.held("github-default").as_deref(), Some("octocat"));
+}
+
+#[tokio::test]
+async fn a_body_over_4_kib_is_413_with_a_fixed_text_through_the_carry_layer_and_stores_nothing() {
+    let daemon = Daemon::new(TURN).await;
+    let big = "x".repeat(5000);
+    let mut said = Vec::new();
+    for path in [
+        daemon.store_path("secrets"),
+        daemon.store_path("github/default"),
+    ] {
+        let body = secret("github:octocat", &big);
+        let reply = daemon.settings(&path, &body, false).await;
+        said.push(reply.json()["error"].as_str().unwrap().to_owned());
+        assert_eq!(reply.status, 413, "{path}: {}", reply.body);
+        assert!(reply.json()["error"].is_string(), "{}", reply.body);
+        assert!(!reply.body.contains("xxxx"), "{}", reply.body);
+    }
+    // A call carried here is held to the limit by the handler itself.
+    let mut texts = Vec::new();
+    for path in [
+        daemon.store_path("secrets"),
+        daemon.store_path("github/default"),
+    ] {
+        let reply = daemon
+            .settings(&path, &secret("github:octocat", &big), true)
+            .await;
+        assert_eq!(reply.status, 413, "{path}: {}", reply.body);
+        assert!(!reply.body.contains("xxxx"), "{}", reply.body);
+        texts.push(reply.json()["error"].as_str().unwrap().to_owned());
+    }
+    // One sentence, whoever answers it.
+    said.extend(texts);
+    assert!(said.iter().all(|text| text == &said[0]), "{said:?}");
+    // Just under the limit is read: refused as a body of the wrong shape, not as too long.
+    let reply = daemon
+        .settings(&daemon.store_path("secrets"), &" ".repeat(4000), false)
+        .await;
+    assert_eq!(reply.status, 400, "{}", reply.body);
+    assert_eq!(daemon.held("github:octocat"), None);
+}
+
+#[tokio::test]
+async fn a_management_key_that_clears_the_reader_cache_answers_200_with_a_health_check_next() {
+    let daemon = Daemon::new(TURN).await;
+    let path = daemon.store_path("secrets");
+    // Nothing read yet: nothing to clear.
+    let first = daemon
+        .settings(
+            &path,
+            &secret("gateway-management", "mgmt-old-0123456789"),
+            false,
+        )
+        .await;
+    assert_eq!(first.status, 204, "{}", first.body);
+    // The reader reads the key and holds it.
+    let reader = daemon.reader.clone();
+    reader.read_once().await;
+
+    let same = daemon
+        .settings(
+            &path,
+            &secret("gateway-management", "mgmt-old-0123456789"),
+            false,
+        )
+        .await;
+    assert_eq!(same.status, 204, "{}", same.body);
+
+    let new = daemon
+        .settings(
+            &path,
+            &secret("gateway-management", "mgmt-new-0123456789"),
+            false,
+        )
+        .await;
+    assert_eq!(new.status, 200, "{}", new.body);
+    assert_eq!(new.json(), serde_json::json!({ "health_check": "next" }));
+    assert!(!new.body.contains("mgmt-"), "{}", new.body);
+    assert_eq!(
+        daemon.held("gateway-management").as_deref(),
+        Some("mgmt-new-0123456789")
+    );
+
+    // The cache reads the new key and holds it again. Another secret never answers a health
+    // check, whatever it holds.
+    reader.read_once().await;
+    for body in [
+        secret("gateway", "gw-other-0123456789"),
+        secret("github:octocat", TOKEN),
+    ] {
+        let other = daemon.settings(&path, &body, false).await;
+        assert_eq!(other.status, 204, "{}", other.body);
+    }
+    let third = daemon
+        .settings(
+            &path,
+            &secret("gateway-management", "mgmt-third-0123456789"),
+            false,
+        )
+        .await;
+    assert_eq!(third.status, 200, "{}", third.body);
+}
+
+#[tokio::test]
+async fn a_store_that_fails_is_500_with_a_fixed_text_and_nothing_logged_holds_the_value() {
+    let daemon = Daemon::new(TURN).await;
+    daemon
+        .secrets
+        .set("github:octocat", "held-token-0123")
+        .unwrap();
+    daemon
+        .failing
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let logged = Logged::default();
+    let _capture = logged.capture();
+
+    let reply = daemon
+        .settings(
+            &daemon.store_path("secrets"),
+            &secret("github:octocat", TOKEN),
+            false,
+        )
+        .await;
+    assert_eq!(reply.status, 500, "{}", reply.body);
+    assert_eq!(
+        reply.json()["error"],
+        crate::secrets::StoreError::Store(crate::secrets::SecretsError::CannotList).to_string()
+    );
+    let reply = daemon
+        .settings(
+            &daemon.store_path("github/default"),
+            r#"{"login":"octocat"}"#,
+            false,
+        )
+        .await;
+    assert_eq!(reply.status, 500, "{}", reply.body);
+    assert!(!reply.body.contains("octocat"), "{}", reply.body);
+    assert!(!logged.text().contains(TOKEN), "{}", logged.text());
+    assert!(!logged.text().contains("held-token"), "{}", logged.text());
+}
+
+#[tokio::test]
+async fn no_answer_and_no_log_line_of_a_stored_secret_holds_it() {
+    let daemon = Daemon::new(TURN).await;
+    let logged = Logged::default();
+    let _capture = logged.capture();
+    let mut answers = Vec::new();
+    for body in [
+        secret("github:octocat", TOKEN),
+        secret("gateway-management", TOKEN),
+        secret("nope", TOKEN),
+        format!("{{\"name\":\"gateway\",\"value\":\"{TOKEN}\",\"x\":1}}"),
+    ] {
+        answers.push(
+            daemon
+                .settings(&daemon.store_path("secrets"), &body, false)
+                .await
+                .body,
+        );
+    }
+    for answer in &answers {
+        assert!(!answer.contains(TOKEN), "{answer}");
+    }
+    assert!(!logged.text().contains(TOKEN), "{}", logged.text());
+}
+
+#[tokio::test]
+async fn the_settings_routes_refuse_another_site_and_another_host() {
+    let daemon = Daemon::new(TURN).await;
+    let body = secret("github:octocat", TOKEN);
+    let path = daemon.store_path("secrets");
+    let host = daemon.host();
+    let wrong = daemon
+        .send(
+            "POST",
+            &path,
+            &[
+                ("Host", "evil.example"),
+                ("Content-Type", "application/json"),
+            ],
+            &body,
+        )
+        .await;
+    assert_eq!(wrong.status, 403, "{}", wrong.body);
+    let origin = daemon
+        .send(
+            "POST",
+            &path,
+            &[
+                ("Host", host.as_str()),
+                ("Origin", "http://evil.example"),
+                ("Content-Type", "application/json"),
+            ],
+            &body,
+        )
+        .await;
+    assert_eq!(origin.status, 403, "{}", origin.body);
+    assert_eq!(daemon.held("github:octocat"), None);
 }
