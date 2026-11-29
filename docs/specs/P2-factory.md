@@ -152,6 +152,7 @@ Changed through the acting coordinator, like every P1 shared setting.
 | `max_gates` | fleet | 2 |
 | model, effort | fleet | `opus`, `high` |
 
+- `poll_seconds` is the pass cadence: each project's pass runs once every `poll_seconds`. Issue listings do not follow it. They follow the one-minute snapshot of P2d (`docs/specs/P2d-issue-cache.md`): a pass reads its listings from a snapshot of the project's open `factory:*` issues, taken again by one search once it is 60 seconds old or after a label write.
 - A run holds one of `max_runs` from its claim until its session reports its pull request or the run ends, as the runner counts it. A gate failure sent back to such a session takes no slot, as with the runner. Several runs can be in that state at once, so more sessions than `max_runs` can be at work. Each is a session its machine already counts, so machine limits still hold.
 - A gate holds one of `max_gates` while it runs. A gate has no session, so it does not count toward a machine's session limit. Its machine's load and disk limits apply.
 - A pass that claims more than one issue counts each machine it picked as one session fuller for the rest of the pass, as P1's placement does for creates in flight.
