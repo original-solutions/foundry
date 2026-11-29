@@ -363,14 +363,9 @@ pub trait Host: Send + Sync + 'static {
     /// changes nothing.
     fn acting(&self) -> Answering<'_, Option<bool>>;
     /// GitHub for `watched`, with the machine's hider, as the credential chosen for its repo
-    /// and logins ([`Trackers::credential`]); `None` when it has none.
-    fn tracker(&self, watched: &Watched) -> Option<Arc<dyn Commenting>>;
-    /// The credential [`Self::tracker`] chose for `watched` just before, as a person reads it:
-    /// the App's slug or a login. `None` when it says nothing, which is every host but the
-    /// daemon's.
-    fn acting_as(&self, _watched: &Watched) -> Option<ActingAs> {
-        None
-    }
+    /// and logins ([`Trackers::credential`]), and that credential as a person reads it; `None`
+    /// when it has none.
+    fn tracker(&self, watched: &Watched) -> Option<(Arc<dyn Commenting>, ActingAs)>;
     /// The first of `logins` this machine holds a usable token for, which is the login a run
     /// acts as; `None` when it holds none; an error when the secret store cannot be read.
     fn acting_login(&self, logins: &[String]) -> Result<Option<String>, String>;
@@ -983,12 +978,12 @@ fn tracker_of<H: Host>(
     state: &Mutex<Option<LeaseState>>,
 ) -> (Arc<dyn Commenting>, LeaseState, Option<ActingAs>) {
     match shared.host.tracker(watched) {
-        Some(tracker) => (
+        Some((tracker, acting)) => (
             tracker,
             lock(state).clone().unwrap_or(LeaseState::Unknown {
                 reason: "the lease ref has not been read",
             }),
-            shared.host.acting_as(watched),
+            Some(acting),
         ),
         None => {
             let none: Arc<dyn Commenting> =
@@ -1169,6 +1164,16 @@ impl Credential {
         }
     }
 
+    /// Who it acts as, as a person reads it: the App's slug or the login.
+    fn acting_as(&self) -> ActingAs {
+        match self {
+            Self::App { slug, .. } => ActingAs::App { slug: slug.clone() },
+            Self::Login { login, .. } => ActingAs::Login {
+                login: login.clone(),
+            },
+        }
+    }
+
     fn token(&self) -> &str {
         match self {
             Self::App { token, .. } | Self::Login { token, .. } => token,
@@ -1187,19 +1192,8 @@ impl std::fmt::Debug for Credential {
 /// A [`Credential`] without its token: what was chosen for a repo.
 #[derive(Clone, Debug)]
 enum Chose {
-    App { owner: String, slug: String },
+    App { owner: String },
     Login { login: String },
-}
-
-impl Chose {
-    fn acting_as(&self) -> ActingAs {
-        match self {
-            Self::App { slug, .. } => ActingAs::App { slug: slug.clone() },
-            Self::Login { login } => ActingAs::Login {
-                login: login.clone(),
-            },
-        }
-    }
 }
 
 impl Trackers {
@@ -1268,9 +1262,8 @@ impl Trackers {
             .app_credential(repo, owner)
             .or_else(|| self.login_credential(logins));
         let remember = chosen.as_ref().map(|credential| match credential {
-            Credential::App { owner, slug, .. } => Chose::App {
+            Credential::App { owner, .. } => Chose::App {
                 owner: owner.clone(),
-                slug: slug.clone(),
             },
             Credential::Login { login, .. } => Chose::Login {
                 login: login.clone(),
@@ -1283,14 +1276,6 @@ impl Trackers {
         };
         drop(all);
         chosen
-    }
-
-    /// What [`Self::credential`] chose for `repo` last, as a person reads it; `None` when it
-    /// chose none. A spent App stays the answer: no login stands in for it.
-    pub(crate) fn chosen(&self, repo: &str) -> Option<ActingAs> {
-        lock(&self.chosen)
-            .get(&repo.to_ascii_lowercase())
-            .map(Chose::acting_as)
     }
 
     /// The App held for `owner` with a token now, when its installation reaches `repo`.
@@ -1440,9 +1425,11 @@ impl Trackers {
     }
 
     /// The tracker for a pass over `repo` with `logins`, acting as [`Self::credential`] and
-    /// counting in that credential's budget; `None` when there is none.
-    pub(crate) fn tracker(&self, repo: &str, logins: &[String]) -> Option<github::Gh> {
+    /// counting in that credential's budget, with who that is as a person reads it; `None` when
+    /// there is none.
+    pub(crate) fn tracker(&self, repo: &str, logins: &[String]) -> Option<(github::Gh, ActingAs)> {
         let credential = self.credential(repo, logins)?;
+        let acting = credential.acting_as();
         let label = credential.label();
         let gh = github::Gh::new(
             label.clone(),
@@ -1456,7 +1443,7 @@ impl Trackers {
             Some(program) => gh.with_program(program),
             None => gh,
         };
-        Some(gh)
+        Some((gh, acting))
     }
 
     /// The label and token for one git call of the lease over `repo`: what [`Self::credential`]
@@ -1469,7 +1456,7 @@ impl Trackers {
         let chose = lock(&self.chosen).get(&repo.to_ascii_lowercase()).cloned();
         let served = match chose {
             None => return self.credential(repo, logins).map(given),
-            Some(Chose::App { owner, .. }) => self.app_token(&owner, self.clock.now()),
+            Some(Chose::App { owner }) => self.app_token(&owner, self.clock.now()),
             // Served only while the project still lists the login: a list that changed is
             // decided afresh.
             Some(Chose::Login { login }) => {
@@ -1661,9 +1648,12 @@ impl Host for Daemon {
         })
     }
 
-    fn tracker(&self, watched: &Watched) -> Option<Arc<dyn Commenting>> {
-        let gh = self.trackers.tracker(&watched.repo, &watched.logins)?;
-        Some(Arc::new(github::Hiding::new(Arc::new(gh), self.hide())))
+    fn tracker(&self, watched: &Watched) -> Option<(Arc<dyn Commenting>, ActingAs)> {
+        let (gh, acting) = self.trackers.tracker(&watched.repo, &watched.logins)?;
+        Some((
+            Arc::new(github::Hiding::new(Arc::new(gh), self.hide())),
+            acting,
+        ))
     }
 
     fn acting_login(&self, logins: &[String]) -> Result<Option<String>, String> {
@@ -1716,10 +1706,6 @@ impl Host for Daemon {
 
     fn bot(&self, owner: &str) -> Option<String> {
         self.trackers.bot(owner)
-    }
-
-    fn acting_as(&self, watched: &Watched) -> Option<ActingAs> {
-        self.trackers.chosen(&watched.repo)
     }
 }
 
@@ -1967,8 +1953,14 @@ mod tests {
             let unread = self.acting_unread.load(Ordering::SeqCst);
             Box::pin(async move { (!unread).then_some(acting) })
         }
-        fn tracker(&self, watched: &Watched) -> Option<Arc<dyn Commenting>> {
-            self.trackers.lock().unwrap().get(&watched.login).cloned()
+        fn tracker(&self, watched: &Watched) -> Option<(Arc<dyn Commenting>, ActingAs)> {
+            let tracker = self.trackers.lock().unwrap().get(&watched.login).cloned()?;
+            Some((
+                tracker,
+                ActingAs::Login {
+                    login: watched.login.clone(),
+                },
+            ))
         }
         fn acting_login(&self, logins: &[String]) -> Result<Option<String>, String> {
             if self.unreadable.load(Ordering::SeqCst) {
@@ -3063,7 +3055,7 @@ mod tests {
         fn acting(&self) -> Answering<'_, Option<bool>> {
             self.inner.acting()
         }
-        fn tracker(&self, watched: &Watched) -> Option<Arc<dyn Commenting>> {
+        fn tracker(&self, watched: &Watched) -> Option<(Arc<dyn Commenting>, ActingAs)> {
             *self
                 .passes
                 .lock()
@@ -3834,7 +3826,7 @@ mod tests {
         fn acting(&self) -> Answering<'_, Option<bool>> {
             self.inner.acting()
         }
-        fn tracker(&self, watched: &Watched) -> Option<Arc<dyn Commenting>> {
+        fn tracker(&self, watched: &Watched) -> Option<(Arc<dyn Commenting>, ActingAs)> {
             self.inner.tracker(watched)
         }
         fn acting_login(&self, logins: &[String]) -> Result<Option<String>, String> {
@@ -4127,7 +4119,7 @@ mod tests {
         fn acting(&self) -> Answering<'_, Option<bool>> {
             self.inner.acting()
         }
-        fn tracker(&self, watched: &Watched) -> Option<Arc<dyn Commenting>> {
+        fn tracker(&self, watched: &Watched) -> Option<(Arc<dyn Commenting>, ActingAs)> {
             self.inner.tracker(watched)
         }
         fn acting_login(&self, logins: &[String]) -> Result<Option<String>, String> {
