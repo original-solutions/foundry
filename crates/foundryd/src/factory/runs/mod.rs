@@ -2079,6 +2079,7 @@ pub(crate) mod testing {
                     id: project_id(),
                     repo: REPO.into(),
                     login: LOGIN.into(),
+                    logins: vec![LOGIN.into()],
                     bot: None,
                 },
                 config: config(),

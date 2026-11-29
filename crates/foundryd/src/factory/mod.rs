@@ -2852,6 +2852,7 @@ mod tests {
                 id: watched.project,
                 repo: "original-solutions/foundry".into(),
                 login: "tomkaczocha".into(),
+                logins: vec!["tomkaczocha".into()],
                 bot: Some("original-solutions-foundry[bot]".into()),
             }
         );

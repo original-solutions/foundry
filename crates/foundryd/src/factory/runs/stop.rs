@@ -2898,6 +2898,24 @@ mod tests {
                 assert_eq!(issue_views(&rig.sim.calls(), ISSUE), 2);
             }
 
+            /// The acting login moved on (the first login lost its token) while a run stands
+            /// assigned to an earlier login of the project's list: the assignee is still the
+            /// factory, not a person's move, so the run is not sent stuck. Anyone outside the
+            /// list still is.
+            #[test]
+            fn an_assignee_that_is_another_login_of_the_project_stops_nothing() {
+                let (mut rig, run) = building_run();
+                rig.project.login = "second".into();
+                rig.project.logins = vec![LOGIN.into(), "second".into()];
+                assert_eq!(pass(&rig, &run), ReconcileStep::Unchanged);
+                assert!(!rig.finished(&run));
+                assert!(rig.project.is_own_login("SECOND"));
+                assert!(rig.project.is_own_login(LOGIN));
+                assert!(!rig.project.is_own_login("mallory"));
+                rig.sim.set_assignees(&[LOGIN, "mallory"]);
+                stopped(&rig, &run, ASSIGNEE_CHANGED);
+            }
+
             /// The snapshot still shows the label the factory moved the issue from (its search can
             /// trail a write): the stop is judged on a live read, which shows `factory:building`,
             /// and nothing is stopped.
