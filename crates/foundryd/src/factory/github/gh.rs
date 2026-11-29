@@ -15,6 +15,12 @@
 //! reset time. The pause is logged once when it starts and once when the first call after it
 //! succeeds. The other budget, and other logins, go on.
 //!
+//! A GraphQL pause does not trust the reset it started with. While it holds, a GraphQL call
+//! first reads `gh api rate_limit` with the login's token, at most once every
+//! [`RATE_LIMIT_READ_EVERY`] from the pause's start; GitHub does not charge that read, and
+//! neither budget counts or refuses it. Points left end the pause at once, none left move its
+//! end to the reset that answer names, and a read that fails changes nothing.
+//!
 //! Each label write that succeeded is counted by its repo there too ([`label_write_of`]), and
 //! [`Tracker::label_writes`] reads the count, so a snapshot can tell it moved.
 
@@ -42,6 +48,10 @@ pub const OUTPUT_LIMIT: usize = 8 * 1024 * 1024;
 /// for a REST limit, for a secondary limit or HTTP 429, or when the last known reset has passed.
 /// One call then probes.
 pub const UNKNOWN_RESET_WAIT: Duration = Duration::from_secs(5 * 60);
+
+/// How often, at most, a paused GraphQL budget reads `GET /rate_limit` to learn whether GitHub
+/// has points for it again, counted from the pause's start.
+pub const RATE_LIMIT_READ_EVERY: Duration = Duration::from_secs(2 * 60);
 
 /// How often a running call is looked at.
 const POLL: Duration = Duration::from_millis(10);
@@ -516,6 +526,9 @@ pub struct LoginBudget {
     /// The label writes that succeeded, by the repo they named: kept across the hours, so a
     /// count read before a write differs from one read after it.
     pub label_writes: BTreeMap<String, u64>,
+    /// While GraphQL is paused, the clock reading from which the next `GET /rate_limit` may go
+    /// out: [`RATE_LIMIT_READ_EVERY`] after the pause started or the last read went out.
+    pub graphql_read_at: Option<Duration>,
 }
 
 impl LoginBudget {
@@ -592,17 +605,76 @@ impl LoginBudget {
                         until_text,
                     },
                 );
+                if budget == Budget::Graphql {
+                    self.graphql_read_at = Some(now.saturating_add(RATE_LIMIT_READ_EVERY));
+                }
                 Some(PauseLine::Started(line))
             }
             CallEnd::Answered if pause.is_some_and(|until| now >= until) => {
-                self.spent_until.remove(&budget);
-                Some(PauseLine::Reset(format!(
-                    "factory: GitHub's {budget} limit for {} has reset",
-                    one_line(login)
-                )))
+                Some(self.end_pause(login, budget))
             }
             CallEnd::Answered | CallEnd::Failed => None,
         }
+    }
+
+    /// Ends the pause of `budget`, returning the line that says it has reset.
+    fn end_pause(&mut self, login: &str, budget: Budget) -> PauseLine {
+        self.spent_until.remove(&budget);
+        if budget == Budget::Graphql {
+            self.graphql_read_at = None;
+        }
+        PauseLine::Reset(format!(
+            "factory: GitHub's {budget} limit for {} has reset",
+            one_line(login)
+        ))
+    }
+
+    /// Whether a call in `budget` at `now` first reads `GET /rate_limit`: the budget is
+    /// GraphQL, its pause still holds, and [`RATE_LIMIT_READ_EVERY`] has passed since the pause
+    /// started or the last read went out. A read that is due is claimed here, so calls that
+    /// arrive together make one read between them.
+    pub fn rate_limit_read_due(&mut self, now: Duration, budget: Budget) -> bool {
+        if budget != Budget::Graphql {
+            return false;
+        }
+        let holds = self
+            .spent_until
+            .get(&Budget::Graphql)
+            .is_some_and(|spent| now < spent.until);
+        if !holds || self.graphql_read_at.is_some_and(|at| now < at) {
+            return false;
+        }
+        self.graphql_read_at = Some(now.saturating_add(RATE_LIMIT_READ_EVERY));
+        true
+    }
+
+    /// Reads the answer of a `GET /rate_limit` at `now` on the factory clock and `wall_now` on
+    /// the wall clock: its stdout, or `None` when the read failed. GraphQL points left end the
+    /// GraphQL pause, and the line that says so is returned for the caller to log once it has
+    /// let go of the login's lock. No points left move the pause's end to the answer's reset,
+    /// with no line. A failed read, or an answer without GraphQL's numbers, changes nothing.
+    pub fn settle_rate_limit(
+        &mut self,
+        login: &str,
+        now: Duration,
+        wall_now: u64,
+        answer: Option<&str>,
+    ) -> Option<PauseLine> {
+        let (remaining, total, reset_ms) = graphql_rate_limit(answer?)?;
+        self.quota = Some(Quota {
+            remaining,
+            limit: total,
+            reset_at: format_ts(reset_ms),
+        });
+        let spent = self.spent_until.get_mut(&Budget::Graphql)?;
+        if remaining > 0 {
+            return Some(self.end_pause(login, Budget::Graphql));
+        }
+        *spent = Spent {
+            until: now.saturating_add(Duration::from_millis(reset_ms.saturating_sub(wall_now))),
+            until_text: format_ts(reset_ms),
+        };
+        None
     }
 
     /// Counts the call with `args` as a label write of its repo, if it is one.
@@ -638,6 +710,20 @@ impl LoginBudget {
         }
         number("remaining") == Some(0)
     }
+}
+
+/// The GraphQL points left, the points the hour starts with, and the reset in Unix epoch
+/// milliseconds, from the `resources.graphql` of a `GET /rate_limit` answer. `None` when the
+/// answer is not JSON or lacks any of them.
+fn graphql_rate_limit(stdout: &str) -> Option<(u64, u64, u64)> {
+    let value = serde_json::from_str::<serde_json::Value>(stdout).ok()?;
+    let graphql = value.pointer("/resources/graphql")?;
+    let number = |name: &str| graphql.get(name).and_then(serde_json::Value::as_u64);
+    Some((
+        number("remaining")?,
+        number("limit")?,
+        number("reset")?.checked_mul(1000)?,
+    ))
 }
 
 /// The [`LoginBudget`] of each login, made once.
@@ -753,6 +839,27 @@ impl Gh {
         &self.login
     }
 
+    /// Reads `gh api rate_limit` with the login's token while its GraphQL budget is paused, and
+    /// settles the pause by the answer. The read is neither counted nor refused: GitHub does
+    /// not charge it.
+    fn read_rate_limit(&self) {
+        let args = ["api".to_string(), "rate_limit".to_string()];
+        let answer = finish(&args, self.run(&args)).ok();
+        let line = self
+            .budget
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .settle_rate_limit(
+                &self.login,
+                self.clock.now(),
+                (self.wall)(),
+                answer.as_deref(),
+            );
+        if let Some(line) = line {
+            line.log();
+        }
+    }
+
     /// The command for one call: the token and the settings that keep `gh` from prompting, and
     /// no other host or token that the daemon's environment may hold.
     fn command(&self, args: &[String]) -> Command {
@@ -832,6 +939,14 @@ impl Gh {
 impl Tracker for Gh {
     fn gh(&self, args: &[String]) -> Result<String, TrackerError> {
         let kind = budget_of(args);
+        let read = self
+            .budget
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .rate_limit_read_due(self.clock.now(), kind);
+        if read {
+            self.read_rate_limit();
+        }
         let line = {
             let mut budget = self.budget.lock().unwrap_or_else(PoisonError::into_inner);
             if let Some(refused) = budget.refusal(&self.login, self.clock.now(), kind) {
