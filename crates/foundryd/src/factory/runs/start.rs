@@ -3414,6 +3414,30 @@ mod tests {
                 assert!(rig.ledger.read(&run_id(1)).unwrap().is_empty());
             }
 
+            /// On a project that is on Vims, the claim of this run at its host is the project's
+            /// own: the takeover goes on from it instead of leaving it as another factory's.
+            #[test]
+            fn a_claim_at_the_projects_own_host_is_taken_over() {
+                let mut rig = Rig::new();
+                rig.project.host = Some(foundry_proto::factory::HostKind::Vims);
+                rig.sim.set_labels(&["factory:triage"]);
+                rig.sim.set_assignees(&[LOGIN]);
+                rig.sim.comment_as(
+                    LOGIN,
+                    &crate::factory::github::claim_comment(
+                        &run_id(1),
+                        &Target::Host(foundry_proto::factory::HostKind::Vims),
+                    ),
+                );
+                let step = pass(&rig, &run_id(1));
+                assert_ne!(
+                    step,
+                    StartStep::Skipped {
+                        reason: "the issue's newest claim is another factory's".into()
+                    }
+                );
+            }
+
             /// The runner's case "never claims an issue put back to ready: that is the claim
             /// step's": a cut-short claim's comment is on an issue still `ready`.
             #[test]

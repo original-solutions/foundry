@@ -2180,6 +2180,7 @@ pub(crate) mod testing {
                     login: LOGIN.into(),
                     logins: vec![LOGIN.into()],
                     bot: None,
+                    host: None,
                 },
                 config: config(),
                 settings: RunSettings {

@@ -1853,8 +1853,125 @@ mod tests {
                 repo: "o/one".into(),
                 login: "bot".into(),
                 logins: vec!["bot".into()],
+                host: None,
             }]
         );
+    }
+
+    fn vims_host(login: &str) -> foundry_proto::factory::ProjectHost {
+        use foundry_proto::factory::{HostOptions, ProjectHost, VimsOptions};
+        ProjectHost {
+            on: true,
+            paused: false,
+            login: login.into(),
+            options: HostOptions::Vims(VimsOptions {
+                template: "widgets".into(),
+                gate_template: String::new(),
+            }),
+        }
+    }
+
+    fn settings_of(repo: &str) -> SharedSettings {
+        let mut settings = SharedSettings::default();
+        settings.projects.push(Project {
+            id: project(1),
+            name: "p1".into(),
+            repo: repo.into(),
+        });
+        settings
+    }
+
+    /// A project whose host is on and whose factory is off is watched at its host, acting as
+    /// the host's login and no other.
+    #[test]
+    fn a_project_on_vims_with_its_factory_off_is_watched_as_the_hosts_login() {
+        for factory in [
+            None,
+            Some(ProjectFactory {
+                on: false,
+                logins: vec!["fleet".into()],
+                ..Default::default()
+            }),
+        ] {
+            let mut settings = settings_of("https://github.com/o/one");
+            settings.project_host.insert(project(1), vims_host("tom"));
+            if let Some(factory) = factory {
+                settings.project_factory.insert(project(1), factory);
+            }
+            assert_eq!(
+                watched(&settings),
+                vec![Watched {
+                    project: project(1),
+                    repo: "o/one".into(),
+                    login: "tom".into(),
+                    logins: vec!["tom".into()],
+                    host: Some(vims_host("tom")),
+                }]
+            );
+        }
+    }
+
+    /// Both switches on is left as the fleet project it is today.
+    #[test]
+    fn a_project_with_both_its_factory_and_its_host_on_stays_a_fleet_project() {
+        let mut settings = settings_of("https://github.com/o/one");
+        settings.project_host.insert(project(1), vims_host("tom"));
+        settings.project_factory.insert(
+            project(1),
+            ProjectFactory {
+                on: true,
+                logins: vec!["fleet".into()],
+                ..Default::default()
+            },
+        );
+        let found = watched(&settings);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].login, "fleet");
+        assert_eq!(found[0].host, None);
+    }
+
+    #[test]
+    fn a_host_that_is_off_or_has_no_usable_login_or_a_repo_off_github_is_not_watched() {
+        let mut off = vims_host("tom");
+        off.on = false;
+        for (repo, host) in [
+            ("https://github.com/o/one", off),
+            ("https://github.com/o/one", vims_host("")),
+            ("https://github.com/o/one", vims_host("bad/login")),
+            ("https://gitlab.com/o/one", vims_host("tom")),
+        ] {
+            let mut settings = settings_of(repo);
+            settings.project_host.insert(project(1), host);
+            assert_eq!(watched(&settings), vec![], "{repo}");
+        }
+    }
+
+    /// A pass's project knows the host it is on, by kind.
+    #[test]
+    fn a_passs_project_names_the_kind_of_its_host() {
+        let watched = Watched {
+            project: project(1),
+            repo: "o/one".into(),
+            login: "tom".into(),
+            logins: vec!["tom".into()],
+            host: Some(vims_host("tom")),
+        };
+        let host = fake_host();
+        assert_eq!(
+            run_project(&*host, &watched).host,
+            Some(foundry_proto::factory::HostKind::Vims)
+        );
+        let fleet = Watched {
+            host: None,
+            ..watched
+        };
+        assert_eq!(run_project(&*host, &fleet).host, None);
+    }
+
+    #[test]
+    fn a_host_gives_no_vims_client_unless_it_holds_a_token() {
+        let host = fake_host();
+        assert!(host.vims().is_none());
     }
 
     #[test]
@@ -2863,6 +2980,7 @@ mod tests {
             repo: "original-solutions/foundry".into(),
             login: "tomkaczocha".into(),
             logins: vec!["tomkaczocha".into()],
+            host: None,
         };
         let host = fake_host();
         host.bots.lock().unwrap().insert(
@@ -2881,6 +2999,7 @@ mod tests {
                 login: "tomkaczocha".into(),
                 logins: vec!["tomkaczocha".into()],
                 bot: Some("original-solutions-foundry[bot]".into()),
+                host: None,
             }
         );
         let elsewhere = Watched {
@@ -2978,6 +3097,7 @@ mod tests {
                 repo: "o/other".into(),
                 login: "bot".into(),
                 logins: vec!["bot".into()],
+                host: None,
             }]
         );
         // A project that is off does not make its repo shared.

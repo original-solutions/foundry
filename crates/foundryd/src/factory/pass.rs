@@ -3114,6 +3114,7 @@ mod tests {
                     login: LOGIN.into(),
                     logins: vec![LOGIN.into()],
                     bot: None,
+                    host: None,
                 },
                 shared,
                 book: Arc::new(Book::default()),
@@ -3872,6 +3873,89 @@ mod tests {
                 "{:?}",
                 rig.hub.writes()
             );
+        }
+
+        /// On a project that is on Vims, Foundry's claim at the host is the project's own: no
+        /// foreign claim is reported, and the run is carried on from it.
+        #[test]
+        fn a_foundry_claim_at_the_projects_own_host_is_not_foreign() {
+            let mut rig = Rig::new();
+            rig.project.host = Some(foundry_proto::factory::HostKind::Vims);
+            let run = RunId::new(REPO, 5, 1).unwrap();
+            rig.hub.issue(5, &["factory:triage"]);
+            rig.hub
+                .edit(5, |issue| issue.assignees = vec![LOGIN.into()]);
+            rig.hub.comment_as(
+                5,
+                LOGIN,
+                &crate::factory::github::claim_comment(
+                    &run,
+                    &Target::Host(foundry_proto::factory::HostKind::Vims),
+                ),
+            );
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            assert_eq!(report.foreign, vec![], "{report:?}");
+        }
+
+        /// A claim at another kind of host than the project's own is still another factory's.
+        #[test]
+        fn a_fleet_project_still_reads_a_claim_at_a_host_as_foreign() {
+            let mut rig = Rig::new();
+            assert_eq!(rig.project.host, None);
+            let run = RunId::new(REPO, 5, 1).unwrap();
+            rig.hub.issue(5, &["factory:triage"]);
+            rig.hub
+                .edit(5, |issue| issue.assignees = vec![LOGIN.into()]);
+            rig.hub.comment_as(
+                5,
+                LOGIN,
+                &crate::factory::github::claim_comment(
+                    &run,
+                    &Target::Host(foundry_proto::factory::HostKind::Vims),
+                ),
+            );
+            let report = rig.pass();
+            assert_eq!(report.foreign.len(), 1, "{report:?}");
+        }
+
+        /// A project on Vims claims at its host, and placement is asked of no machine: with no
+        /// machine online at all the claim is made, and its marker names `vims`.
+        #[test]
+        fn a_vims_project_claims_at_its_host_with_no_placement() {
+            let mut rig = Rig::new();
+            rig.project.host = Some(foundry_proto::factory::HostKind::Vims);
+            rig.view = StoreView::default();
+            rig.hub.ready(5);
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            assert_eq!(rig.claimed_issues(), vec![5], "{:?}", rig.hub.writes());
+            assert_eq!(report.claimed.len(), 1);
+            assert!(
+                rig.hub
+                    .writes()
+                    .iter()
+                    .any(|w| w.contains("foundry:claim") && w.contains(" vims -->")),
+                "{:?}",
+                rig.hub.writes()
+            );
+            // Placement reserves a machine of the fleet: a host has none to reserve.
+            assert!(
+                rig.creates().iter().all(|r| r.name.starts_with("fac/5-")),
+                "{:?}",
+                rig.creates()
+            );
+        }
+
+        /// A fleet project with no machine to place on claims nothing, as before.
+        #[test]
+        fn a_fleet_project_with_no_machine_still_claims_nothing() {
+            let mut rig = Rig::new();
+            rig.view = StoreView::default();
+            rig.hub.ready(5);
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            assert!(rig.claimed_issues().is_empty());
         }
 
         /// The project's GitHub App bot posts claim comments as the factory's login did: the
