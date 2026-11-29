@@ -46,12 +46,14 @@
 //!    refused, abandoned or failed. A paused project, one with nothing ready or only postponed,
 //!    blocked, gating or unreadable issues, and one whose pass does not hold the lease, is not. An
 //!    issue held back for want of a slot, or behind an earlier claim of the pass that found no
-//!    machine, has its blockers left unread, so it is not known to be blocked and counts as
-//!    unblocked: a project whose ready issues are all blocked can be waiting while the fleet is
-//!    full, until a pass with a free slot reads them. A claim that reuses the slot of its own
-//!    cut-short triage run is not held back, even after an earlier claim of the pass kept some
-//!    machine for a stronger project. Feedback rounds, gates and a claimed run that needs a machine
-//!    are not held back for a waiting project: finishing work already started comes first.
+//!    machine, has its blockers left unread. One held back for a slot counts as unblocked unless a
+//!    verdict kept from an earlier read still says it is blocked; one behind a refusal adds
+//!    nothing, as the refused issue already makes the project wait. So a project whose ready issues
+//!    are all blocked can be waiting while the fleet is full, once their kept verdicts lapse, until
+//!    a pass with a free slot reads them again. A claim that reuses the slot of its own cut-short
+//!    triage run is not held back, even after an earlier claim of the pass kept some machine for a
+//!    stronger project. Feedback rounds, gates and a claimed run that needs a machine are not held
+//!    back for a waiting project: finishing work already started comes first.
 //! 7. A machine heard from again (online now, not at the previous pass) has the orphans of
 //!    task 24 archived by force.
 //! 8. The holding status is written.
@@ -1713,11 +1715,22 @@ impl<'a, 'w> Pass<'a, 'w> {
                 wait(self, reason.clone());
                 continue;
             }
-            // Read before the blockers, so an issue the limit holds back costs no read.
-            // That read is skipped, so such an issue is not known to be blocked: it counts as
-            // unblocked for the waiting mark.
+            // Read before the blockers, so an issue the limit holds back costs no read. Such an
+            // issue counts as unblocked for the waiting mark, unless a verdict kept from an
+            // earlier read, which costs none, still says it is blocked.
             if freed == 0 && book.runs_free(max) == 0 {
-                left = true;
+                let kept_blocked = self
+                    .memo
+                    .snapshot
+                    .as_ref()
+                    .and_then(|s| s.issue(n))
+                    .zip(self.memo.blockers.get(&n))
+                    .is_some_and(|(snapped, kept)| {
+                        kept.holds(&snapped.updated_at, world.clock.now())
+                    });
+                if !kept_blocked {
+                    left = true;
+                }
                 wait(self, NO_SLOT.into());
                 continue;
             }
@@ -6126,7 +6139,7 @@ mod tests {
 
         #[test]
         fn an_issue_kept_as_blocked_from_an_earlier_read_does_not_make_the_project_wait_for_a_slot()
-         {
+        {
             let mut x = Rig::new();
             x.fleet_settings(|f| f.max_runs = 1);
             x.hub.ready(5);
