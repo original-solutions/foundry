@@ -1233,8 +1233,8 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::secrets::{MemorySecrets, Secrets};
-    use crate::sessions::{Config, Gateway};
+    use crate::secrets::{GATEWAY, Kept, MemorySecrets, Secrets};
+    use crate::sessions::Config;
     use crate::store::Store;
     use crate::terminals::{Output, Terminals};
     use crate::test_log::Logged;
@@ -1290,7 +1290,9 @@ exec "$agent" "$@""#;
         store: Arc<Mutex<Store>>,
         terminals: Arc<Terminals>,
         config: Config,
-        secrets: Arc<MemorySecrets>,
+        secrets: Arc<Kept<MemorySecrets>>,
+        /// The gateway key `secrets` held at the start.
+        key: String,
         sessions: Sessions,
         /// The hook port's socket, held for the fixture's life so a restart serves the same
         /// port with no moment in which another test could bind it.
@@ -1353,12 +1355,11 @@ exec "$agent" "$@""#;
                 .to_vec(),
                 claude_json: home.path().join(".claude.json"),
                 hook_port: port,
-                gateway: Gateway {
-                    base_url: "http://127.0.0.1:9/gateway".into(),
-                    key: format!("gw-key-{}", uuid::Uuid::new_v4()),
-                },
+                gateway_url: Some("http://127.0.0.1:9/gateway".into()),
             };
-            let secrets = Arc::new(MemorySecrets::default());
+            let key = format!("gw-key-{}", uuid::Uuid::new_v4());
+            let secrets = Arc::new(Kept::new(MemorySecrets::default()));
+            secrets.set(GATEWAY, &key).unwrap();
             secrets.set(&format!("github:{LOGIN}"), TOKEN).unwrap();
             let git_home = tempfile::tempdir().unwrap();
             let sessions = Sessions::new(
@@ -1381,6 +1382,7 @@ exec "$agent" "$@""#;
                 terminals,
                 config,
                 secrets,
+                key,
                 sessions,
                 listener,
                 server,
@@ -1832,7 +1834,15 @@ exec "$agent" "$@""#;
         let typed: String = serde_json::from_str(&value(&seen, "PROMPT=").unwrap()).unwrap();
         assert_eq!(typed, FIRST_LINE);
 
-        // The token is in no file: not under the data dir, not in Claude Code's state file.
+        // The token is in one file only, this session's given file, which is `0600` and lives
+        // as long as the session: in no other file under the data dir, nor in Claude Code's
+        // state file.
+        let given = f.sessions_dir().join(format!("{id}.given"));
+        assert_eq!(
+            std::fs::metadata(&given).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert!(std::fs::read_to_string(&given).unwrap().contains(TOKEN));
         let mut files = vec![f.config.claude_json.clone()];
         let mut dirs = vec![f.data.path().to_path_buf()];
         while let Some(dir) = dirs.pop() {
@@ -1840,7 +1850,7 @@ exec "$agent" "$@""#;
                 let kind = entry.file_type().unwrap();
                 if kind.is_dir() {
                     dirs.push(entry.path());
-                } else if kind.is_file() {
+                } else if kind.is_file() && entry.path() != given {
                     files.push(entry.path());
                 }
             }
@@ -2064,7 +2074,10 @@ exec "$agent" "$@""#;
 
     impl Secrets for Unlistable {
         fn get(&self, name: &str) -> Result<Option<String>, crate::secrets::SecretsError> {
-            Ok((name == format!("github:{LOGIN}")).then(|| TOKEN.to_owned()))
+            Ok(match name {
+                GATEWAY => Some("gw-key".to_owned()),
+                name => (name == format!("github:{LOGIN}")).then(|| TOKEN.to_owned()),
+            })
         }
 
         fn set(&self, _: &str, _: &str) -> Result<(), crate::secrets::SecretsError> {
@@ -2173,7 +2186,7 @@ exec "$agent" "$@""#;
         let token = crate::sessions::lock(&f.sessions.inner.live)[&other]
             .token
             .clone();
-        let message = format!("key {} and token {token} end", f.config.gateway.key);
+        let message = format!("key {} and token {token} end", f.key);
         std::fs::write(
             f.data.path().join("script.yaml"),
             format!("{IDLE}- stop: {{last_assistant_message: \"{message}\"}}\n- wait_input\n"),
@@ -2188,6 +2201,117 @@ exec "$agent" "$@""#;
         assert_eq!(
             f.sessions.turn_text(id, 1).await.unwrap().message,
             "key *** and token *** end"
+        );
+    }
+
+    #[tokio::test]
+    async fn after_a_restart_the_old_key_and_gh_token_stay_hidden_in_a_brief_and_a_turn_file() {
+        let mut f = Fx::new("- wait_input\n").await;
+        f.rescript(&format!(
+            "{IDLE}- wait_input\n- stop: {{last_assistant_message: \"key {} token {TOKEN} end\"}}\n\
+             - wait_input\n",
+            f.key
+        ));
+        let id = f
+            .start_factory(WorkspaceId::random(), ProjectId::random())
+            .await;
+        until("the session to be idle", || {
+            f.state(id) == Some(SessionState::Idle)
+        })
+        .await;
+        let given = f.sessions_dir().join(format!("{id}.given"));
+        assert_eq!(
+            std::fs::metadata(&given).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let held = std::fs::read_to_string(&given).unwrap();
+        assert!(held.contains(&f.key) && held.contains(TOKEN), "{held}");
+
+        // The key was replaced and the login's token too, and the daemon restarted: its store
+        // holds neither, and nothing but the given file remembers them.
+        let fresh = Arc::new(Kept::new(MemorySecrets::default()));
+        fresh.set(GATEWAY, "gw-key-the-newer-one").unwrap();
+        fresh
+            .set(&format!("github:{LOGIN}"), "ghp_the_newer_one")
+            .unwrap();
+        f.restart_using(Some(fresh.clone() as Arc<dyn Secrets>))
+            .await;
+        assert!(fresh.hidden().unwrap().contains(&f.key), "held again");
+        assert!(fresh.hidden().unwrap().contains(&TOKEN.to_owned()));
+
+        f.type_keys(id, b"\n".to_vec()).await;
+        until("the turn", || f.turn_of(id).is_some_and(|t| t.turn >= 1)).await;
+
+        assert_eq!(
+            f.sessions.turn_text(id, 1).await.unwrap().message,
+            "key *** token *** end"
+        );
+        let said = f.sessions.briefs()[&id].said.clone().unwrap();
+        assert!(!said.contains(&f.key) && !said.contains(TOKEN), "{said}");
+    }
+
+    #[tokio::test]
+    async fn a_session_adopted_with_no_given_file_gets_one_from_the_stores_gateway_key() {
+        let mut f = Fx::new(&format!("{IDLE}- wait_input\n")).await;
+        let id = f
+            .start_factory(WorkspaceId::random(), ProjectId::random())
+            .await;
+        until("the session to be idle", || {
+            f.state(id) == Some(SessionState::Idle)
+        })
+        .await;
+        // What a session started by the release before this one has: no given file.
+        let given = f.sessions_dir().join(format!("{id}.given"));
+        std::fs::remove_file(&given).unwrap();
+
+        let inner = Arc::new(MemorySecrets::default());
+        let fresh = Arc::new(Kept::new(inner.clone()));
+        fresh.set(GATEWAY, "gw-key-the-store-has-now").unwrap();
+        f.restart_using(Some(fresh.clone() as Arc<dyn Secrets>))
+            .await;
+
+        assert_eq!(
+            std::fs::metadata(&given).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let held = std::fs::read_to_string(&given).unwrap();
+        assert!(held.contains("gw-key-the-store-has-now"), "{held}");
+        // Replaced behind Kept's back, so only what the session holds hides it.
+        inner.set(GATEWAY, "gw-key-after-that").unwrap();
+        assert!(
+            fresh
+                .hidden()
+                .unwrap()
+                .contains(&"gw-key-the-store-has-now".to_owned())
+        );
+    }
+
+    #[tokio::test]
+    async fn a_given_file_that_cannot_be_read_is_warned_of_by_session_and_never_by_value() {
+        let logged = Logged::everywhere();
+        let mut f = Fx::new(&format!("{IDLE}- wait_input\n")).await;
+        let id = f
+            .start_factory(WorkspaceId::random(), ProjectId::random())
+            .await;
+        until("the session to be idle", || {
+            f.state(id) == Some(SessionState::Idle)
+        })
+        .await;
+        let given = f.sessions_dir().join(format!("{id}.given"));
+        std::fs::write(&given, "not json, gw-key-in-a-broken-file").unwrap();
+
+        f.restart().await;
+
+        let text = logged.text();
+        let warned = text
+            .lines()
+            .any(|line| line.contains(&id.to_string()) && line.contains("given file"));
+        assert!(warned, "{text}");
+        assert!(!text.contains("gw-key-in-a-broken-file"), "{text}");
+        assert_eq!(
+            std::fs::read_to_string(&given).unwrap(),
+            "not json, gw-key-in-a-broken-file",
+            "left as it was"
         );
     }
 
@@ -2965,7 +3089,7 @@ exec "$agent" "$@""#;
         let f = Fx::new("- wait_input\n").await;
         f.rescript(&format!(
             "- notify: \"key {} token {TOKEN} end\"\n- wait_input\n",
-            f.config.gateway.key
+            f.key
         ));
         let id = f
             .start_factory(WorkspaceId::random(), ProjectId::random())
@@ -2978,7 +3102,7 @@ exec "$agent" "$@""#;
         let file =
             std::fs::read_to_string(f.sessions_dir().join(id.to_string()).join("question.txt"))
                 .unwrap();
-        assert!(!file.contains(TOKEN) && !file.contains(&f.config.gateway.key));
+        assert!(!file.contains(TOKEN) && !file.contains(&f.key));
     }
 
     #[tokio::test]
@@ -2988,7 +3112,7 @@ exec "$agent" "$@""#;
              - wait_line: \"\"\n- wait_input\n"
         ))
         .await;
-        let body = format!("key {} token {TOKEN} end", f.config.gateway.key);
+        let body = format!("key {} token {TOKEN} end", f.key);
         let id = f
             .sessions
             .start_factory(

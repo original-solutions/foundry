@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use foundryd::api::{self, Api};
-use foundryd::sessions::{self, Gateway, Sessions};
+use foundryd::sessions::{self, Sessions};
 use foundryd::sync::call::{STOP_WITHIN, Stop};
 use foundryd::terminals::Terminals;
 use foundryd::workspaces::Workspaces;
@@ -91,10 +91,7 @@ impl Served {
                 claude: vec!["false".into()],
                 claude_json: data.join(".claude.json"),
                 hook_port: 9,
-                gateway: Gateway {
-                    base_url: "http://127.0.0.1:9/gateway".into(),
-                    key: "unused".into(),
-                },
+                gateway_url: Some("http://127.0.0.1:9/gateway".into()),
             },
         ));
         let api = Api::new(
