@@ -102,6 +102,14 @@ describe("keepAnswer and stillKept", () => {
     expect(stillKept(second, x)).toBe(false);
   });
 
+  it("keeps the newest answer of a chain of three while the settings catch up to the first", () => {
+    const a3: ProjectFactory = { on: true, login: "x", paused: true };
+    const third = keepAnswer(keepAnswer(keepAnswer(undefined, a1, s0), a2, s0), a3, s0);
+    expect(stillKept(third, a1)).toBe(true);
+    expect(stillKept(third, a2)).toBe(true);
+    expect(stillKept(third, a3)).toBe(false);
+  });
+
   it("starts afresh when no answer was kept when the save was sent", () => {
     expect(stillKept(keepAnswer(undefined, a2, a1), s0)).toBe(false);
   });
