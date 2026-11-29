@@ -398,10 +398,6 @@ pub const GATE_ARCHIVED: &str = "gate-archived ";
 pub const GATE_COULD_NOT_RUN: &str = "gate-could-not-run ";
 /// The step of a pass spent waiting after such a failure: `gate-waiting <failures>`.
 pub const GATE_WAITING: &str = "gate-waiting ";
-/// The step that records an attempt of a project with `gate_in_ci` chosen to be gated locally:
-/// `gate-local <attempt> <head> <base>`. A later pass on the same head and base takes it as the
-/// choice, and reads no changed files again.
-pub const GATE_LOCAL: &str = "gate-local ";
 /// The step of a gate whose pull request head moved: `gate-head-moved <attempt> <head now>`.
 pub const GATE_HEAD_MOVED: &str = "gate-head-moved ";
 /// The step written once the pull request was marked ready at the pass:
@@ -727,9 +723,6 @@ struct Log {
     /// The attempts gated in CI (`ci-waiting`), with how many gates had been requested when each
     /// was written.
     ci: Vec<(CiWaiting, usize)>,
-    /// What a gate placed or chosen locally since the newest `gate-requested` or `ci-waiting`
-    /// step is: the choice of `gate-local`, as (attempt, head, base).
-    local: Option<(u32, String, String)>,
 }
 
 /// The state a `checks_read` line writes for `state`.
@@ -778,6 +771,11 @@ const CI_UNREAD_CHECKS: &str = "the required checks";
 /// The `gate_command` line of a required check on an attempt gated in CI: `required check <name>`.
 fn check_command(name: &str) -> String {
     format!("required check {name}")
+}
+
+/// The error of a pull request bound to the run that a read no longer finds.
+fn gone() -> RunError {
+    RunError::Invalid("a bound pull request is gone".into())
 }
 
 /// Where an attempt is gated: see `Gate::choose`.
@@ -898,7 +896,6 @@ impl Log {
             ) {
                 self.note(attempt, k);
                 self.lines.clear();
-                self.local = None;
                 self.reqs.push(Req {
                     attempt,
                     k,
@@ -981,18 +978,10 @@ impl Log {
             self.note(wait.attempt, 0);
             // An attempt's lines are its own: a conflict line written before it is not.
             self.lines.clear();
-            self.local = None;
             // The wait for the checks begins with the attempt: a takeover restarts it with a
             // `checks-waiting` step, as the wait after a local gate's pass does.
             self.checks_wait = Some(wait.since);
             self.ci.push((wait, self.reqs.len()));
-        } else if let Some(rest) = step.strip_prefix(GATE_LOCAL) {
-            let mut part = rest.split(' ');
-            if let (Some(attempt), Some(head), Some(base), None) =
-                (number(part.next()), part.next(), part.next(), part.next())
-            {
-                self.local = Some((attempt, head.to_owned(), base.to_owned()));
-            }
         } else if let Some(rest) = step.strip_prefix(CHECKS_WAITING) {
             if let Some(since) = clock_reading(rest) {
                 self.checks_wait = Some(since);
@@ -1047,15 +1036,23 @@ impl Log {
             .map(|(wait, _)| wait)
     }
 
-    /// Whether `attempt` was gated in CI: its newest gating is a `ci-waiting` step, with no gate
-    /// requested for it since.
+    /// The `ci-waiting` step of `attempt` when it was gated in CI: its newest gating is that
+    /// step, with no gate requested for it since.
+    fn ci_of(&self, attempt: u32) -> Option<&CiWaiting> {
+        self.ci
+            .iter()
+            .find(|(wait, reqs_at)| {
+                wait.attempt == attempt
+                    && !self.reqs[(*reqs_at).min(self.reqs.len())..]
+                        .iter()
+                        .any(|req| req.attempt == attempt)
+            })
+            .map(|(wait, _)| wait)
+    }
+
+    /// Whether `attempt` was gated in CI.
     fn is_ci(&self, attempt: u32) -> bool {
-        self.ci.iter().any(|(wait, reqs_at)| {
-            wait.attempt == attempt
-                && !self.reqs[(*reqs_at).min(self.reqs.len())..]
-                    .iter()
-                    .any(|req| req.attempt == attempt)
-        })
+        self.ci_of(attempt).is_some()
     }
 
     /// The could-not-run no gate has been requested since: a gate waiting to be tried again.
@@ -1841,7 +1838,7 @@ impl Gate<'_, '_> {
         if let Some(step) = self.unbound(seen, pull.as_ref())? {
             return Ok(step);
         }
-        let pull = pull.ok_or_else(|| RunError::Invalid("a bound pull request is gone".into()))?;
+        let pull = pull.ok_or_else(gone)?;
         if !pull.open {
             return self.pr_ended(seen, &pull);
         }
@@ -1865,7 +1862,7 @@ impl Gate<'_, '_> {
         }
         // With `gate_in_ci`, a pull request that cannot have changed CI is gated on its checks,
         // with no workspace and no slot.
-        match self.choose(log, attempt, &pull)? {
+        match self.choose(&pull)? {
             Choice::Local => {}
             Choice::Again => return Ok(GateStep::NotReady),
             Choice::Ci(again) => return self.begin_ci(attempt, again, turn),
@@ -1943,56 +1940,44 @@ impl Gate<'_, '_> {
         self.fail_attempt(attempt, Kind::Conflict, Some(pull), turn)
     }
 
-    /// Where attempt `attempt` on `pull`, the pull request as this pass first read it, is
-    /// gated. Without `gate_in_ci`, and for a base that is not the default branch, locally.
-    /// Otherwise the changed files are read, every page, then the pull request again: a head
-    /// or a base that moved between the reads is [`Choice::Again`]. A path that is `.github` or
-    /// under it, before or after a rename, an empty list (a pull request changes something, so
-    /// GitHub has not said what) or a list GitHub may have cut short is gated locally; anything
-    /// else in CI. A local choice is recorded (`gate-local`), and taken again with no read while
-    /// the attempt, head and base stand, so a queued attempt does not read its files each pass.
-    /// A read that fails is an error, with nothing recorded.
-    fn choose(&self, log: &Log, attempt: u32, pull: &PullRequest) -> Result<Choice, RunError> {
+    /// Where the attempt on `pull`, the pull request as this pass first read it, is gated.
+    /// Without `gate_in_ci`, and for a base that is not the default branch, locally. Otherwise
+    /// the changed files are read, every page, then the pull request again: a head or a base
+    /// that moved between the reads is [`Choice::Again`]. A path that is `.github` or under it,
+    /// before or after a rename, or a list GitHub may have cut short, is gated locally; anything
+    /// else in CI. A read that fails is an error, and nothing is recorded for a local choice, so
+    /// each pass that places the attempt chooses again.
+    fn choose(&self, pull: &PullRequest) -> Result<Choice, RunError> {
         if !self.gates_in_ci() {
             return Ok(Choice::Local);
         }
-        let head = pull.head_sha.to_lowercase();
         let base = &pull.base_ref;
-        // A base the steps could not record in one word is never one CI can stand for.
+        // A base the step could not record in one word is never one CI can stand for.
         if base.is_empty() || base.contains(char::is_whitespace) {
-            return Ok(Choice::Local);
-        }
-        if log.local.as_ref() == Some(&(attempt, head.clone(), base.clone())) {
             return Ok(Choice::Local);
         }
         let tracker = self.ctx.tracker;
         let repo = self.ctx.repo();
-        let local = |choice: Choice| -> Result<Choice, RunError> {
-            self.step(
-                &format!("{GATE_LOCAL}{attempt} {head} {base}"),
-                "gate-local",
-                Some(attempt),
-            )?;
-            Ok(choice)
-        };
         if *base != tracker.default_branch(repo)? {
-            return local(Choice::Local);
+            return Ok(Choice::Local);
         }
         let files = tracker.pull_request_files(repo, self.pr)?;
         let Some(again) = tracker.pull_request(repo, self.pr)? else {
             return Ok(Choice::Again);
         };
-        if again.head_sha.to_lowercase() != head || again.base_ref != *base {
+        if again.head_sha.to_lowercase() != pull.head_sha.to_lowercase() || again.base_ref != *base
+        {
             return Ok(Choice::Again);
         }
         let guarded = |path: &str| path == ".github" || path.starts_with(".github/");
         let touches_ci = files.files.iter().any(|file| {
             guarded(&file.filename) || file.previous_filename.as_deref().is_some_and(guarded)
         });
-        if touches_ci || files.files.is_empty() || !files.complete {
-            return local(Choice::Local);
-        }
-        Ok(Choice::Ci(again))
+        Ok(if touches_ci || !files.complete {
+            Choice::Local
+        } else {
+            Choice::Ci(again)
+        })
     }
 
     /// Attempt `attempt` is gated in CI on `pull`'s head: the wait is recorded, with its start on
@@ -2048,7 +2033,7 @@ impl Gate<'_, '_> {
         let Some(pull) = pull else {
             return match self.unbound(seen, None)? {
                 Some(step) => Ok(step),
-                None => Err(RunError::Invalid("a bound pull request is gone".into())),
+                None => Err(gone()),
             };
         };
         if !pull.open {
@@ -2091,12 +2076,7 @@ impl Gate<'_, '_> {
         if checks.iter().any(|check| check.state == CheckState::Failed) {
             // A push that landed after the pull request was read cancels the old head's runs:
             // the move wins, and a cancelled run spends no retry.
-            let now = match self.ctx.tracker.pull_request(self.ctx.repo(), self.pr) {
-                Ok(Some(now)) => now,
-                Ok(None) => return Err(RunError::Invalid("a bound pull request is gone".into())),
-                Err(error) => return self.ci_unread(log, attempt, CI_UNREAD_PULL, error),
-            };
-            if let Some(step) = self.ci_moved(seen, log, wait, &now)? {
+            if let Some(step) = self.ci_reread(seen, log, wait)? {
                 return Ok(step);
             }
             let failed: Vec<String> = checks
@@ -2171,14 +2151,47 @@ impl Gate<'_, '_> {
         {
             return Ok(Some(step));
         }
-        // Nothing stays ready on a head that was not gated.
+        Ok(Some(self.head_moved(wait.attempt, pull, log)?))
+    }
+
+    /// The head of `pull` is not the one attempt `attempt` gated: a ready pull request goes back
+    /// to draft (nothing stays ready on a head that was not gated), the move is recorded, and
+    /// the next attempt gates the new head, spending a retry.
+    fn head_moved(
+        &self,
+        attempt: u32,
+        pull: &PullRequest,
+        log: &Log,
+    ) -> Result<GateStep, RunError> {
         if !pull.is_draft
             && let Some(step) = self.back_to_draft(pull)?
         {
-            return Ok(Some(step));
+            return Ok(step);
         }
-        self.moved(wait.attempt, &head, log)?;
-        Ok(Some(self.after_moved(wait.attempt, log)?))
+        self.moved(attempt, &pull.head_sha.to_lowercase(), log)?;
+        self.after_moved(attempt, log)
+    }
+
+    /// After a failed check was read for the attempt `wait` gated in CI, the pull request is read
+    /// again: a push that landed after the first read cancels the old head's runs, so a move wins
+    /// and a cancelled run spends no retry. `None` when nothing moved. A read that fails is
+    /// `ci_unread`'s.
+    fn ci_reread(
+        &self,
+        seen: &Seen,
+        log: &Log,
+        wait: &CiWaiting,
+    ) -> Result<Option<GateStep>, RunError> {
+        let now = match self.ctx.tracker.pull_request(self.ctx.repo(), self.pr) {
+            Ok(Some(now)) => now,
+            Ok(None) => return Err(gone()),
+            Err(error) => {
+                return self
+                    .ci_unread(log, wait.attempt, CI_UNREAD_PULL, error)
+                    .map(Some);
+            }
+        };
+        self.ci_moved(seen, log, wait, &now)
     }
 
     /// A read of `what` for the attempt gated in CI failed: it decides nothing, and the error is
@@ -2564,7 +2577,7 @@ impl Gate<'_, '_> {
         if let Some(step) = self.unbound(&seen, pull.as_ref())? {
             return Ok(step);
         }
-        let pull = pull.ok_or_else(|| RunError::Invalid("a bound pull request is gone".into()))?;
+        let pull = pull.ok_or_else(gone)?;
         let head = pull.head_sha.to_lowercase();
         if log.moved.contains(&attempt) {
             return self.after_moved(attempt, &log);
@@ -2602,14 +2615,7 @@ impl Gate<'_, '_> {
             return Ok(GateStep::Ended);
         }
         if head != req.sha {
-            // Nothing stays ready on a head that was not gated.
-            if !pull.is_draft
-                && let Some(step) = self.back_to_draft(&pull)?
-            {
-                return Ok(step);
-            }
-            self.moved(attempt, &head, &log)?;
-            return self.after_moved(attempt, &log);
+            return self.head_moved(attempt, &pull, &log);
         }
         if code == 0 {
             if !pull.is_draft && !seen.ready_outside {
@@ -2776,7 +2782,7 @@ impl Gate<'_, '_> {
                 .ctx
                 .tracker
                 .pull_request(self.ctx.repo(), self.pr)?
-                .ok_or_else(|| RunError::Invalid("a bound pull request is gone".into()))?,
+                .ok_or_else(gone)?,
         };
         if let Some(step) = self.back_to_draft(&pull)? {
             return Ok(step);
@@ -3007,7 +3013,7 @@ impl Gate<'_, '_> {
             .ctx
             .tracker
             .pull_request(self.ctx.repo(), self.pr)?
-            .ok_or_else(|| RunError::Invalid("a bound pull request is gone".into()))?;
+            .ok_or_else(gone)?;
         let mut message = match kind {
             Kind::Command => {
                 let (failure, _) = self.command_failure(&log, attempt)?;
@@ -3099,13 +3105,7 @@ impl Gate<'_, '_> {
         // ready: it goes back to draft, the move is recorded and the new head is gated.
         let head = pull.head_sha.to_lowercase();
         if head != pass.sha {
-            if !pull.is_draft
-                && let Some(step) = self.back_to_draft(&pull)?
-            {
-                return Ok(step);
-            }
-            self.moved(pass.attempt, &head, log)?;
-            return self.after_moved(pass.attempt, log);
+            return self.head_moved(pass.attempt, &pull, log);
         }
         if !wanted {
             return self.finish_pass(pass, true);
@@ -3135,22 +3135,10 @@ impl Gate<'_, '_> {
         if checks.iter().any(|check| check.state == CheckState::Failed) {
             // On a pass gated in CI, as in its wait, a push that landed after the pull request
             // was read wins over the old head's cancelled runs.
-            if ci {
-                let now = self
-                    .ctx
-                    .tracker
-                    .pull_request(self.ctx.repo(), self.pr)?
-                    .ok_or_else(|| RunError::Invalid("a bound pull request is gone".into()))?;
-                let head = now.head_sha.to_lowercase();
-                if head != pass.sha {
-                    if !now.is_draft
-                        && let Some(step) = self.back_to_draft(&now)?
-                    {
-                        return Ok(step);
-                    }
-                    self.moved(pass.attempt, &head, log)?;
-                    return self.after_moved(pass.attempt, log);
-                }
+            if let Some(wait) = log.ci_of(pass.attempt)
+                && let Some(step) = self.ci_reread(seen, log, wait)?
+            {
+                return Ok(step);
             }
             return self.checks_failed(pass, &pull, state, turn, Some(read));
         }

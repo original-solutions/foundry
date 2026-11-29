@@ -673,7 +673,6 @@ pub fn without_check_reads(seen: Seen) -> Seen {
         checks_failed: None,
         checks_timed_out: None,
         checks_passed_read: Vec::new(),
-        checks_decided: BTreeMap::new(),
         ..seen
     }
 }
