@@ -955,7 +955,11 @@ pub fn set_from(
         check_value(value)?;
         return Ok(secrets.set(name, value)?);
     }
-    Ok(store_value(secrets, name, value)?)
+    store_value(secrets, name, value).map_err(|error| match error {
+        // The cause names the file, its mode or the lock: the CLI shows it.
+        StoreError::Store(why) => SetError::Secrets(why),
+        other => SetError::Store(other),
+    })
 }
 
 /// Secrets in one JSON file that only its owner may read or write. The file is created 0600,

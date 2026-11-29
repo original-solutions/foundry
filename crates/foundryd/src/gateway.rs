@@ -363,7 +363,8 @@ impl Source for Reader {
                     "The gateway cannot be checked: the secret {GATEWAY_MANAGEMENT} could not be \
                      read"
                 ),
-                "See the daemon log for why, fix it, then store the management key again"
+                "See the daemon log for why, fix it, then store the management key again from this \
+                     machine's page in Settings \u{2192} Machines"
                     .to_owned(),
             ),
             Some(Health::KeyRefused) => (
