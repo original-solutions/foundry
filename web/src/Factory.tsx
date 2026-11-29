@@ -313,14 +313,6 @@ export function Factory({ statuses, settings, machines }: { statuses: Record<str
     <div className="h-full overflow-y-auto px-6 py-5">
       <header className="flex flex-wrap items-center gap-4">
         <h1 className="text-lg font-semibold text-neutral-100">Factory</h1>
-        <nav aria-label="Views" className="flex gap-3 text-xs">
-          <Link to="/" className="text-sky-300 hover:underline">
-            Board
-          </Link>
-          <Link to="/machines" className="text-sky-300 hover:underline">
-            Machines
-          </Link>
-        </nav>
       </header>
       {error && (
         <p role="alert" className="mt-3 text-sm text-red-400">

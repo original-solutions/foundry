@@ -1,4 +1,3 @@
-import { Link } from "@tanstack/react-router";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { alertsFor, favicon, pulse, rippleFrames, tabTitle, type Alert, type Seen } from "./alerts";
 import type { MachineView } from "./fleet";
@@ -132,31 +131,6 @@ export const blockedHint: Partial<Record<DesktopStatus, string>> = {
   blocked: "Blocked for this site: allow notifications in the browser's site settings.",
   unsupported: "This browser has no desktop alerts for a page.",
 };
-
-/**
- * The bell: a link to Settings → Notifications, where how news of a session reaches you is
- * chosen; `onClick` is for a drawer that closes on a pick. Filled when desktop alerts are on, struck through when nothing is.
- */
-export function NotifyButton({ notify, desktop, onClick }: { notify: Notify; desktop: DesktopStatus; onClick?: () => void }) {
-  const desktopOn = notify.desktop && desktop === "allowed";
-  const silent = !notify.cards && !desktopOn && !notify.away;
-  return (
-    <Link
-      to="/settings/$category"
-      params={{ category: "notifications" }}
-      aria-label="Notifications"
-      onClick={onClick}
-      title="Notifications: how a session that finishes or needs you reaches you"
-      className={`rounded p-1 hover:bg-neutral-800 ${desktopOn ? "text-sky-400 hover:text-sky-300" : "text-neutral-400 hover:text-neutral-200"}`}
-    >
-      <svg viewBox="0 0 16 16" className="size-4" fill={desktopOn ? "currentColor" : "none"} stroke="currentColor" strokeWidth="1.4" aria-hidden="true">
-        <path d="M8 2.2a3.8 3.8 0 0 0-3.8 3.8v2.6L3 10.8h10l-1.2-2.2V6A3.8 3.8 0 0 0 8 2.2Z" strokeLinejoin="round" />
-        <path d="M6.6 12.8a1.5 1.5 0 0 0 2.8 0" strokeLinecap="round" fill="none" />
-        {silent && <path d="M2.5 2.5l11 11" strokeLinecap="round" />}
-      </svg>
-    </Link>
-  );
-}
 
 export function Choice({ label, checked, disabled, onChange, children }: { label: string; checked: boolean; disabled: boolean; onChange: (on: boolean) => void; children: ReactNode }) {
   return (
