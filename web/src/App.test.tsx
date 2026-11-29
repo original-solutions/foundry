@@ -507,7 +507,8 @@ describe("App", () => {
     mockActions();
     const fresh = await open("/", live);
     expect(document.title).toBe("Foundry · 1 working");
-    expect(screen.getByRole("link", { name: "Notifications" }).getAttribute("href")).toBe("/settings/notifications");
+    // The bell is gone from the page: Settings → Notifications is reached from Settings and the palette.
+    expect(screen.queryByRole("link", { name: "Notifications" })).toBeNull();
 
     vi.spyOn(document, "hasFocus").mockReturnValue(false);
     const events = sockets("/api/events").at(-1)!;
@@ -721,10 +722,10 @@ describe("App", () => {
     expect(sidebar().className).toMatch(/(^| )hidden md:flex/);
   });
 
-  it("opens the machines view from the board's switch, its samples drawing as they arrive, and a machine's page from its name in the sidebar", async () => {
+  it("opens the machines view from the top bar, its samples drawing as they arrive, and a machine's page from its name in the sidebar", async () => {
     mockActions();
     const router = await open("/", live);
-    fireEvent.click(screen.getByRole("radio", { name: "Machines" }));
+    fireEvent.click(within(screen.getByRole("navigation", { name: "Foundry" })).getByRole("link", { name: "Machines" }));
     await waitFor(() => expect(router.state.location.pathname).toBe("/machines"));
     const card = await screen.findByRole("article", { name: "studio" });
     expect(screen.queryByRole("region", { name: "Working" })).toBeNull();
@@ -735,9 +736,9 @@ describe("App", () => {
     expect(within(card).getByRole("img", { name: /load per core/i }).querySelector("polyline")?.getAttribute("points")?.split(" ")).toHaveLength(2);
     expect(within(card).getByText(/heard just now/)).toBeDefined();
 
-    fireEvent.click(screen.getByRole("radio", { name: "Timeline" }));
+    fireEvent.click(within(screen.getByRole("navigation", { name: "Foundry" })).getByRole("link", { name: "Board" }));
     await waitFor(() => expect(router.state.location.pathname).toBe("/"));
-    expect(await screen.findByRole("region", { name: "Timeline" })).toBeDefined();
+    expect(await screen.findByRole("region", { name: "Working" })).toBeDefined();
 
     const name = within(screen.getByRole("navigation", { name: "Workspaces" })).getByRole("link", { name: "studio" });
     fireEvent.click(name);
@@ -805,12 +806,14 @@ describe("App", () => {
     expect(screen.queryByText("unknown")).toBeNull();
   });
 
-  it("puts the update badge at the head of the page, inside main, when a machine has a release waiting", async () => {
+  it("marks the Settings link in the top bar, and sends it to Settings → Machines, when a machine has a release waiting", async () => {
     mockActions();
     const waiting = sample(ME, 2) as AnyRecord & { kind: "machine_sample" };
     await open("/", { ...live, records: [{ ...waiting, body: { ...waiting.body, version: "0.9.0", update_ready: "v0.9.1" } }, ...live.records.slice(1)] });
-    const badge = await screen.findByRole("link", { name: /v0\.9\.1 on 1 machine/ });
-    expect(document.querySelector("main")!.firstElementChild!.contains(badge)).toBe(true);
+    const link = await screen.findByRole("link", { name: "Settings, release waiting" });
+    expect(link.getAttribute("href")).toBe("/settings/machines");
+    expect(document.querySelector("main")!.contains(link)).toBe(false);
+    expect(screen.queryByRole("link", { name: /Release waiting/ })).toBeNull();
   });
 
   it("starts a task from the machines view in the New task dialog, set to let Foundry choose", async () => {
@@ -875,7 +878,7 @@ describe("App", () => {
     const events = sockets("/api/events").at(-1)!;
     act(() => events.deliver(JSON.stringify({ type: "factory_status", protocol: 5, status: heldStatus(2) })));
     act(() => events.deliver(JSON.stringify({ type: "something_new", protocol: 6 })));
-    expect(await screen.findByRole("radiogroup", { name: "View" })).toBeDefined();
+    expect(await screen.findByRole("navigation", { name: "View" })).toBeDefined();
   });
 
   it("marks a factory run's workspace on the board and in the sidebar once its status arrives", async () => {
@@ -968,7 +971,7 @@ describe("App", () => {
     const events = sockets("/api/events").at(-1)!;
     act(() => events.deliver(JSON.stringify({ type: "factory_status", protocol: 5, status: { ...heldStatus(2), runs: [run] } })));
     act(() => events.deliver(JSON.stringify({ type: "record", protocol: 1, record: session(ME, "s1", "w1", "t1", "stuck", { model: "sonnet", version: 2 }) })));
-    const strip = await screen.findByRole("link", { name: /needs? you/ });
+    const strip = await screen.findByRole("link", { name: /^Next that needs you/ });
     await waitFor(() => expect(strip.textContent).toContain("1 needs you"));
     expect(strip.textContent).not.toContain("more");
   });
@@ -1256,30 +1259,37 @@ describe("App", () => {
     expect(screen.queryByText(/0 workspaces/)).toBeNull();
   });
 
-  it("goes to every view from the palette, saying which one you are on", async () => {
+  it("goes to every view from the palette, saying which one you are on, and a view has a URL of its own", async () => {
     const router = await open("/", live);
     fireEvent.keyDown(window, { key: "k", metaKey: true });
     let palette = await screen.findByRole("dialog", { name: "Jump to" });
     const views = within(palette).getByRole("navigation", { name: "Views" });
-    expect(within(views).getAllByRole("button").map((b) => b.textContent)).toEqual(["Board", "Timeline", "Machines", "Factory", "Settings"]);
+    expect(within(views).getAllByRole("button").map((b) => b.textContent)).toEqual(["Board", "Shipping", "Timeline", "Machines", "Factory", "Settings"]);
     expect(within(views).getByRole("button", { name: "Board" }).getAttribute("aria-current")).toBe("page");
-    // The view you are on looks as it does in the board's own View switch.
+    // The view you are on looks as it does in the board's own lens links.
     const lacks = (el: Element, look: string) => look.split(" ").filter((c) => !el.classList.contains(c));
     expect(lacks(within(views).getByRole("button", { name: "Board" }), viewLook.on)).toEqual([]);
     expect(lacks(within(views).getByRole("button", { name: "Timeline" }), viewLook.off)).toEqual([]);
-    expect(lacks(screen.getByRole("radio", { name: "Board", hidden: true }), viewLook.on)).toEqual([]);
+    expect(lacks(screen.getByRole("link", { name: "Lanes", hidden: true }), viewLook.on)).toEqual([]);
     // With nothing typed the views are only in the strip, so the list starts with the fleet.
     expect(within(palette).queryByRole("option", { name: /^Machines/ })).toBeNull();
 
     fireEvent.change(within(palette).getByRole("combobox"), { target: { value: "turns" } });
     expect(within(palette).getAllByRole("option")[0].textContent).toMatch(/^Timeline/);
     fireEvent.keyDown(within(palette).getByRole("combobox"), { key: "Enter" });
-    await waitFor(() => expect(screen.getByRole("radio", { name: "Timeline" }).getAttribute("aria-checked")).toBe("true"));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/timeline"));
+    expect(screen.getByRole("link", { name: "Timeline" }).getAttribute("aria-current")).toBe("page");
     expect(screen.queryByRole("dialog", { name: "Jump to" })).toBeNull();
 
     fireEvent.keyDown(window, { key: "k", metaKey: true });
     palette = await screen.findByRole("dialog", { name: "Jump to" });
     expect(within(within(palette).getByRole("navigation", { name: "Views" })).getByRole("button", { name: "Timeline" }).getAttribute("aria-current")).toBe("page");
+    fireEvent.click(within(palette).getByRole("button", { name: "Shipping" }));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/shipping"));
+    expect(screen.queryByRole("dialog", { name: "Jump to" })).toBeNull();
+
+    fireEvent.keyDown(window, { key: "k", metaKey: true });
+    palette = await screen.findByRole("dialog", { name: "Jump to" });
     fireEvent.click(within(palette).getByRole("button", { name: "Factory" }));
     await waitFor(() => expect(router.state.location.pathname).toBe("/factory"));
     expect(screen.queryByRole("dialog", { name: "Jump to" })).toBeNull();
@@ -1289,19 +1299,19 @@ describe("App", () => {
     fireEvent.change(within(palette).getByRole("combobox"), { target: { value: "board" } });
     fireEvent.keyDown(within(palette).getByRole("combobox"), { key: "Enter" });
     await waitFor(() => expect(router.state.location.pathname).toBe("/"));
-    expect(screen.getByRole("radio", { name: "Board" }).getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByRole("link", { name: "Lanes" }).getAttribute("aria-current")).toBe("page");
   });
 
   describe("Settings", () => {
     const fleetFactory = { settings: { paused: false, poll_seconds: 30, feedback_seconds: 300, max_runs: 3, max_gates: 2, model: "opus", effort: "high" }, projects: [] };
     const pathname = (r: Awaited<ReturnType<typeof open>>) => r.state.location.pathname;
 
-    it("shows Factory at /settings and for a category it does not know, in a nav with the board link and each entry's values", async () => {
+    it("shows Factory at /settings and for a category it does not know, in a nav with each entry's values", async () => {
       factoryNow = fleetFactory;
       mockActions();
       await open("/settings", live);
       const nav = await screen.findByRole("navigation", { name: "Settings" });
-      expect(within(nav).getByRole("link", { name: "← Board" }).getAttribute("href")).toBe("/");
+      expect(within(nav).queryByRole("link", { name: "← Board" })).toBeNull();
       expect(await screen.findByLabelText("Max runs")).toBeDefined();
       expect(screen.getByRole("heading", { name: "Factory" })).toBeDefined();
       expect(await within(nav).findByText(/3 runs at once/)).toBeDefined();
@@ -1403,13 +1413,13 @@ describe("App", () => {
       fireEvent.change(await screen.findByLabelText("Max runs"), { target: { value: "4" } });
       expect(await screen.findByRole("region", { name: "Unsaved changes" })).toBeDefined();
 
-      fireEvent.click(screen.getByRole("link", { name: "← Board" }));
+      fireEvent.click(within(screen.getByRole("navigation", { name: "Foundry" })).getByRole("link", { name: "Board" }));
       await waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
       expect(pathname(r)).toBe("/settings");
       expect((screen.getByLabelText("Max runs") as HTMLInputElement).value).toBe("4");
 
       confirm.mockReturnValue(true);
-      fireEvent.click(screen.getByRole("link", { name: "← Board" }));
+      fireEvent.click(within(screen.getByRole("navigation", { name: "Foundry" })).getByRole("link", { name: "Board" }));
       await waitFor(() => expect(pathname(r)).toBe("/"));
       confirm.mockRestore();
     });
@@ -1420,7 +1430,7 @@ describe("App", () => {
       const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
       const r = await open("/settings", live);
       await screen.findByLabelText("Max runs");
-      fireEvent.click(screen.getByRole("link", { name: "← Board" }));
+      fireEvent.click(within(screen.getByRole("navigation", { name: "Foundry" })).getByRole("link", { name: "Board" }));
       await waitFor(() => expect(pathname(r)).toBe("/"));
       expect(confirm).not.toHaveBeenCalled();
       confirm.mockRestore();
@@ -1491,34 +1501,11 @@ describe("App", () => {
       expect(within(nav).getByRole("link", { name: /^Notifications/ }).textContent).not.toContain("desktop");
     });
 
-    it("closes the sidebar drawer when the Settings link in it is tapped, and goes to Settings", async () => {
+    it("shows the notification choices at /settings/notifications, from Settings' own list", async () => {
       factoryNow = fleetFactory;
       mockActions();
-      const r = await open("/terminals/t1", live);
-      fireEvent.click(screen.getByRole("button", { name: "Workspaces" }));
-      const wrapper = () => screen.getByRole("navigation", { name: "Workspaces" }).closest("[data-fleet]")!;
-      expect(wrapper().className).toContain("fixed");
-      fireEvent.click(within(screen.getByRole("navigation", { name: "Workspaces" })).getByRole("link", { name: "Settings" }));
-      await waitFor(() => expect(pathname(r)).toBe("/settings"));
-      await waitFor(() => expect(wrapper().className).not.toContain("fixed"));
-    });
-
-    it("closes the sidebar drawer when the bell in it is tapped", async () => {
-      factoryNow = fleetFactory;
-      mockActions();
-      await open("/terminals/t1", live);
-      fireEvent.click(screen.getByRole("button", { name: "Workspaces" }));
-      const wrapper = () => screen.getByRole("navigation", { name: "Workspaces" }).closest("[data-fleet]")!;
-      expect(wrapper().className).toContain("fixed");
-      fireEvent.click(screen.getByRole("link", { name: "Notifications" }));
-      await waitFor(() => expect(wrapper().className).not.toContain("fixed"));
-    });
-
-    it("shows the notification choices at /settings/notifications, from the bell's link", async () => {
-      factoryNow = fleetFactory;
-      mockActions();
-      const r = await open("/", live);
-      fireEvent.click(await screen.findByRole("link", { name: "Notifications" }));
+      const r = await open("/settings", live);
+      fireEvent.click(await within(await screen.findByRole("navigation", { name: "Settings" })).findByRole("link", { name: /^Notifications/ }));
       await waitFor(() => expect(pathname(r)).toBe("/settings/notifications"));
       expect(await screen.findByRole("switch", { name: "Desktop alerts" })).toBeDefined();
       fireEvent.click(screen.getByRole("switch", { name: "Cards in the page" }));
@@ -1793,7 +1780,7 @@ describe("App", () => {
       ...ended,
       records: [...ended.records, workspace(ME, "w2", "fix logout"), terminal(ME, "t5", "w2", "exited", { exit_code: 0 })],
     });
-    const sidebar = screen.getByRole("navigation");
+    const sidebar = screen.getByRole("navigation", { name: "Workspaces" });
 
     fireEvent.click(within(sidebar).getByRole("button", { name: "Clear 3 ended" }));
 
@@ -1807,7 +1794,7 @@ describe("App", () => {
       records: [...ended.records, workspace(ME, "w2", "fix logout"), terminal(ME, "t5", "w2", "exited", { exit_code: 0 })],
     });
 
-    fireEvent.click(within(screen.getByRole("navigation")).getByRole("button", { name: "Clear 3 ended" }));
+    fireEvent.click(within(screen.getByRole("navigation", { name: "Workspaces" })).getByRole("button", { name: "Clear 3 ended" }));
 
     await waitFor(() => expect(calls).toHaveLength(3));
     await act(async () => {});
@@ -1821,7 +1808,7 @@ describe("App", () => {
       records: [...ended.records, workspace(ME, "w2", "fix logout"), terminal(ME, "t5", "w2", "exited", { exit_code: 0 })],
     });
 
-    fireEvent.click(within(screen.getByRole("navigation")).getByRole("button", { name: "Clear 3 ended" }));
+    fireEvent.click(within(screen.getByRole("navigation", { name: "Workspaces" })).getByRole("button", { name: "Clear 3 ended" }));
 
     expect((await screen.findByRole("alert")).textContent).toMatch(/^Could not clear 1 of 3 ended terminals: the holder is gone\./);
     expect(calls).toHaveLength(3);
@@ -1836,7 +1823,7 @@ describe("App", () => {
       records: [...ended.records, workspace(ME, "w2", "fix logout"), terminal(ME, "t5", "w2", "exited", { exit_code: 0 })],
     });
 
-    fireEvent.click(within(screen.getByRole("navigation")).getByRole("button", { name: "Clear 3 ended" }));
+    fireEvent.click(within(screen.getByRole("navigation", { name: "Workspaces" })).getByRole("button", { name: "Clear 3 ended" }));
 
     expect((await screen.findByRole("alert")).textContent).toMatch(/^Could not clear 2 of 3 ended terminals: Failed to fetch\./);
     expect(calls).toHaveLength(3);
@@ -1864,7 +1851,7 @@ describe("App", () => {
       ...live,
       records: [...live.records, workspace(ME, "w2", "fix logout"), workspace(ME, "w3", "fix signup")],
     });
-    const sidebar = screen.getByRole("navigation");
+    const sidebar = screen.getByRole("navigation", { name: "Workspaces" });
 
     fireEvent.click(within(sidebar).getByRole("button", { name: "Archive 2 empty" }));
     expect((await within(sidebar).findByRole("button", { name: "Archiving 2…" })).hasAttribute("disabled")).toBe(true);
@@ -1899,7 +1886,7 @@ describe("App", () => {
       ...live,
       records: [...live.records, workspace(ME, "w2", "fix logout"), workspace(ME, "w3", "fix signup"), workspace(ME, "w4", "fix search")],
     });
-    const sidebar = screen.getByRole("navigation");
+    const sidebar = screen.getByRole("navigation", { name: "Workspaces" });
 
     fireEvent.click(within(sidebar).getByRole("button", { name: "Archive 3 empty" }));
 
@@ -1916,7 +1903,7 @@ describe("App", () => {
     });
     const status = factoryStatus("p1", { "original-solutions__foundry__162__1": ["w2"] }, { "original-solutions__foundry__170__1": { kind: "stuck", workspaces: ["w3"] } }).p1;
     act(() => sockets("/api/events").at(-1)!.deliver(JSON.stringify({ type: "factory_status", protocol: 5, status })));
-    const sidebar = screen.getByRole("navigation");
+    const sidebar = screen.getByRole("navigation", { name: "Workspaces" });
 
     fireEvent.click(await within(sidebar).findByRole("button", { name: "Archive 2 empty" }));
 
@@ -1937,7 +1924,7 @@ describe("App", () => {
         project_factory: { p1: { on: true, login: "bot", paused: false, priority: "normal" } },
       }),
     });
-    const sidebar = screen.getByRole("navigation");
+    const sidebar = screen.getByRole("navigation", { name: "Workspaces" });
     expect(within(sidebar).getByRole("button", { name: "Archive 1 empty" })).toBeDefined();
 
     // Once p1's status says no run holds w2, it is empty like any other.
@@ -2859,6 +2846,20 @@ describe("App", () => {
       fireEvent.click(within(screen.getByRole("navigation", { name: "Foundry" })).getByRole("link", { name: "Board" }));
       await waitFor(() => expect(router.state.location.pathname).toBe("/"));
       expect(current()).toEqual(["Board"]);
+    });
+
+    it.each(["/", "/shipping", "/timeline", "/machines", "/factory", "/settings"])("mounts the phone bar below the page on %s", async (path) => {
+      mockActions();
+      await open(path, live);
+      const bar = screen.getByRole("navigation", { name: "Home" });
+      expect(bar.className.split(" ")).toContain("md:hidden");
+      expect(document.querySelector("main")!.lastElementChild).toBe(bar);
+    });
+
+    it("mounts no phone bar over an open terminal", async () => {
+      mockActions();
+      await open("/terminals/t1", live);
+      expect(screen.queryByRole("navigation", { name: "Home" })).toBeNull();
     });
 
     it("stays on the timeline after a reload on /timeline", async () => {

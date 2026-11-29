@@ -11,7 +11,7 @@ import { fleet, withFactory, type MachineView } from "./fleet";
 import { factoryStatus, factoryStatuses, ME, onCommit, OTHER, sample, session, settings, terminal, workspace } from "./test-fixtures";
 import { RETRY_EVERY } from "./poll";
 import { TerminalActions } from "./TerminalMenu";
-import { expectButtonShape, FakeSocket, json } from "./test-utils";
+import { FakeSocket, json } from "./test-utils";
 
 const file = (path: string, added: number, removed: number, uncommitted = false) => ({
   path,
