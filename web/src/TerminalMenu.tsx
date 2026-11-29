@@ -262,7 +262,7 @@ export function actsFor(id: string, at: Context, found: Located, roomy = wide())
     { key: "changes", label: `Changes in ${name}`, icon: "M8 2.5v6M5 5.5h6M5 12.5h6", run: () => at.onChanges(workspace), group: "go" },
     mine && { key: "session", label: `New session in ${name}`, icon: "M8 2.5l1.4 4.1 4.1 1.4-4.1 1.4L8 13.5l-1.4-4.1L2.5 8l4.1-1.4z", run: () => at.onNewSession(workspace, name), group: "new" },
     mine && { key: "shell", label: `New shell in ${name}`, icon: "M2.5 3h11v10h-11zM5 6.5l1.75 1.5L5 9.5M8.5 9.5h2.5", run: () => at.shell(workspace), group: "new" },
-    kind === "end" && { key: "end", label: `End ${found.name}…`, icon: "M8 2.5v5M4.8 4.6a4.8 4.8 0 1 0 6.4 0", run: () => at.end(id), group: "end", danger: true },
+    kind === "end" && { key: "end", label: `End ${found.title ?? found.name}…`, icon: "M8 2.5v5M4.8 4.6a4.8 4.8 0 1 0 6.4 0", run: () => at.end(id), group: "end", danger: true },
     kind === "clear" && { key: "clear", label: "Clear", icon: "M3.5 4.5h9M6.5 4.5V3h3v1.5M4.5 4.5l.7 8.5h5.6l.7-8.5", run: () => at.end(id), group: "end" },
     rest.length > (kind === "clear" ? 1 : 0) && {
       key: "sweep",
@@ -358,7 +358,7 @@ export function TerminalMenuButton({ id }: { id: string }) {
       <DropdownMenu.Trigger
         aria-label="More"
         title="More: open beside, steps, rename, changes, end"
-        className="shrink-0 rounded p-1.5 text-neutral-400 hover:bg-neutral-800 hover:text-neutral-200 data-[state=open]:bg-neutral-800 data-[state=open]:text-neutral-100"
+        className="shrink-0 rounded p-1.5 text-neutral-400 hover:bg-neutral-800 hover:text-neutral-200 pointer-coarse:p-3 data-[state=open]:bg-neutral-800 data-[state=open]:text-neutral-100"
       >
         <svg viewBox="0 0 16 16" className="size-4" fill="currentColor" aria-hidden="true">
           <circle cx="3.5" cy="8" r="1.25" />
@@ -391,7 +391,7 @@ function EndDialog({ id, found, onDone }: { id: string; found: Located; onDone: 
         ? "It is waiting for your answer: Claude Code closes without one."
         : "Claude Code closes, and so does its terminal.";
   return (
-    <Modal open onOpenChange={(open) => !open && onDone()} title={`End ${found.name}?`} description={`${what} The workspace, its worktree and its branch stay.`}>
+    <Modal open onOpenChange={(open) => !open && onDone()} title={`End ${found.title ?? found.name}?`} description={`${what} The workspace, its worktree and its branch stay.`}>
       <p className="mt-3 flex min-w-0 items-center gap-2 rounded border border-neutral-800 bg-neutral-950 px-2 py-1.5 text-xs text-neutral-300">
         <StateGlyph glyph={found.glyph} />
         <span className="truncate">
@@ -401,7 +401,7 @@ function EndDialog({ id, found, onDone }: { id: string; found: Located; onDone: 
       </p>
       {end.isError && (
         <p role="alert" className="mt-2 text-xs text-red-400">
-          {couldNot(`end ${found.name}`, end.error)}
+          {couldNot(`end ${found.title ?? found.name}`, end.error)}
         </p>
       )}
       <div className="mt-4 flex justify-end gap-2">

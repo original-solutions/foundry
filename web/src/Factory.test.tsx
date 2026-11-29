@@ -206,6 +206,12 @@ describe("Factory", () => {
     expect((await screen.findByRole("alert")).textContent).toContain("the store cannot be read");
   });
 
+  it("says what could not be read, not only the daemon's or the browser's bare words", async () => {
+    mockFetch(json(500, { error: "disk full" }));
+    await renderApp(<Factory statuses={undefined} settings={shared} machines={machines} />);
+    expect((await screen.findByRole("alert")).textContent).toBe("Could not read the factory: disk full.");
+  });
+
   describe("the socket's status and the overview's", () => {
     const at = (generation: number, extra: Partial<FactoryStatus> = {}) => status({ generation, ...extra });
 
