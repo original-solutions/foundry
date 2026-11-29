@@ -3,7 +3,7 @@ import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Project } from "./api";
-import { Composer, useCreateWorkspace } from "./Composer";
+import { Composer, useCreateWorkspace, type Launch } from "./Composer";
 import { useComposerDraft } from "./composerDraft";
 import { FactoryContext } from "./factory";
 import { emptyState } from "./fleet";
@@ -20,8 +20,9 @@ const api = { id: "p9", name: "api", repo: "git@github.com:o/api.git" };
  * The task box as a page holds it, with the projects the settings hold. "Settings arrive" stands in
  * for `/api/events` sending settings that hold `api` too.
  */
-function Harness({ initial, onDone, onCreated = () => {} }: { initial: Project[]; onDone?: () => void; onCreated?: (session: string) => void }) {
-  const launch = useCreateWorkspace();
+function Harness({ initial, onDone, onCreated = () => {}, shared }: { initial: Project[]; onDone?: () => void; onCreated?: (session: string) => void; shared?: Launch }) {
+  const own = useCreateWorkspace();
+  const launch = shared ?? own;
   const [projects, setProjects] = useState(initial);
   return (
     <>
@@ -122,9 +123,14 @@ describe("Composer projects", () => {
 });
 
 describe("Composer draft", () => {
-  /** The task box at `/` with a link to Settings, and Settings → Projects anywhere else, so the box really leaves the screen and comes back. */
-  function Trip({ initial }: { initial: Project[] }) {
+  /**
+   * The task box at `/` with a link to Settings, and Settings → Projects anywhere else, so the box
+   * really leaves the screen and comes back. With `shared`, its create is held above the box, as
+   * App holds the launchpad's, so it outlives the box.
+   */
+  function Trip({ initial, shared = false }: { initial: Project[]; shared?: boolean }) {
     const path = useRouterState({ select: (s) => s.location.pathname });
+    const held = useCreateWorkspace();
     const [projects, setProjects] = useState(initial);
     return (
       <FactoryContext.Provider value={{}}>
@@ -137,7 +143,7 @@ describe("Composer draft", () => {
             <Link to="/settings/$category" params={{ category: "projects" }}>
               Settings
             </Link>
-            <Harness initial={projects} />
+            <Harness initial={projects} shared={shared ? held : undefined} />
           </>
         ) : (
           <>
@@ -219,6 +225,26 @@ describe("Composer draft", () => {
     await waitFor(() => expect(path()).toBe("/"));
 
     expect(taskBox().value).toBe("");
+  });
+
+  it("keeps a new unsent draft through a trip when a create held above the box succeeded before", async () => {
+    mockFetch(json(201, { id: "w9" }), json(201, { id: "s9" }));
+    await renderApp(<Trip initial={[demo]} shared />);
+    fireEvent.change(taskBox(), { target: { value: "First task" } });
+    fireEvent.keyDown(taskBox(), { key: "Enter", metaKey: true });
+    await waitFor(() => expect(taskBox().value).toBe(""));
+    fireEvent.click(screen.getByRole("link", { name: "Settings" }));
+    await waitFor(() => expect(path()).toBe("/settings/projects"));
+    fireEvent.click(screen.getByRole("link", { name: "Back" }));
+    await waitFor(() => expect(path()).toBe("/"));
+
+    fireEvent.change(taskBox(), { target: { value: "Second task, not sent" } });
+    fireEvent.click(screen.getByRole("link", { name: "Settings" }));
+    await waitFor(() => expect(path()).toBe("/settings/projects"));
+    fireEvent.click(screen.getByRole("link", { name: "Back" }));
+    await waitFor(() => expect(path()).toBe("/"));
+
+    expect(taskBox().value).toBe("Second task, not sent");
   });
 
   it("keeps an unsent draft that a refused start left in the box", async () => {

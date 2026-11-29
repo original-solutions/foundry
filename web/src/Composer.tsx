@@ -236,10 +236,12 @@ export function Composer({
   const listed = useQuery({ queryKey: ["machines"], queryFn: listMachines, retry: false, enabled: open });
   // A box that goes away with a start in flight, or with a workspace made from what it holds, forgets
   // its draft: what it held was sent, a start's own callbacks do not run once the box is gone, and
-  // the box that comes back must not send it again.
+  // the box that comes back must not send it again. Only a start sent from this box counts: a create
+  // held above it (App's, for the launchpad) can still read as made from an earlier start.
+  const sentHere = useRef(false);
   const spent = useRef(false);
   useEffect(() => {
-    spent.current = busy || made;
+    spent.current = sentHere.current && (busy || made);
   }, [busy, made]);
   useEffect(
     () => () => {
@@ -251,6 +253,7 @@ export function Composer({
 
   const submit = () => {
     if (!ready || !project) return;
+    sentHere.current = true;
     each.run.reset();
     if (plan) {
       const inputs = plan.map((p) => ({ project: project.id, base: base.trim(), name: p.name, then: p.then, machine: machine || undefined, model: model.trim(), prompt: p.prompt }));
