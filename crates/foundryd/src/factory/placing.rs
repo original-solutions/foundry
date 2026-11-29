@@ -739,6 +739,70 @@ mod tests {
         );
     }
 
+    /// A [`Shares`] that counts and holds each pick in a map of its own, as the pass's book
+    /// does, and records the `hold` of each pick it was asked for.
+    #[derive(Default)]
+    struct Book {
+        state: std::sync::Mutex<(BTreeMap<MachineId, u32>, Vec<bool>)>,
+    }
+
+    impl Shares for Book {
+        fn choose(
+            &self,
+            _: &dyn FleetView,
+            hold: bool,
+            pick: &mut dyn FnMut(&Count<'_>) -> Option<MachineId>,
+        ) {
+            let mut state = self.state.lock().unwrap();
+            let held = state.0.clone();
+            let picked = pick(&|machine| held.get(&machine).copied().unwrap_or(0));
+            state.1.push(hold);
+            if hold && let Some(machine) = picked {
+                *state.0.entry(machine).or_insert(0) += 1;
+            }
+        }
+    }
+
+    #[test]
+    fn a_clone_of_a_sharing_reserved_counts_what_its_shares_hold_and_holds_nothing() {
+        let (mac, _, settings) = two();
+        let view = StoreView::builder()
+            .sample(sample(mac, 2, 0.1))
+            .held(mac, holds(&[LOGIN], true))
+            .online(mac)
+            .build();
+        let book = Book::default();
+        let mut reserved = Reserved::sharing(&book);
+        assert_eq!(
+            place_run(&view, &settings, LOGIN, &mut reserved.clone()),
+            Ok(Target::Machine(mac))
+        );
+        assert_eq!(
+            place_run(&view, &settings, LOGIN, &mut reserved),
+            Ok(Target::Machine(mac))
+        );
+        assert_eq!(
+            place_run(&view, &settings, LOGIN, &mut reserved.clone()),
+            Ok(Target::Machine(mac))
+        );
+        assert_eq!(
+            place_run(&view, &settings, LOGIN, &mut reserved),
+            Ok(Target::Machine(mac))
+        );
+        // Two sessions sampled and two held: the clone counts them all.
+        assert_eq!(
+            place_run(&view, &settings, LOGIN, &mut reserved.clone()),
+            Err(vec!["mac: sessions 4 at limit 4".to_owned()])
+        );
+        let state = book.state.lock().unwrap();
+        assert_eq!(
+            state.0.get(&mac),
+            Some(&2),
+            "only the original's picks are held"
+        );
+        assert_eq!(state.1, vec![false, true, false, true, false]);
+    }
+
     #[test]
     fn a_refused_claim_reserves_nothing() {
         let (mac, vps, settings) = two();

@@ -521,7 +521,8 @@ struct Placing {
     /// The newest of them was a round's machine that was given up before its session started.
     given_up: bool,
     /// The machine of its newest placement while that placement's session has not started:
-    /// its claim's, or a round's that was not given up.
+    /// its claim's, or a round's that was not given up, while the run is not stuck or waiting
+    /// for questions.
     placed: Option<MachineId>,
 }
 
@@ -1655,7 +1656,13 @@ impl<'a, 'w> Pass<'a, 'w> {
                         state: k.info.state,
                         placements,
                         given_up,
-                        placed: round.or_else(|| placed.get(&k.info.id).copied()),
+                        // A run stopped stuck or for questions makes no session until a person
+                        // moves it on.
+                        placed: round
+                            .filter(|_| {
+                                !matches!(k.info.state, Some(State::Stuck | State::NeedsInfo))
+                            })
+                            .or_else(|| placed.get(&k.info.id).copied()),
                     }
                 })
                 .collect(),
@@ -9235,6 +9242,78 @@ mod tests {
                     && reason.contains("builder: sessions 2 at limit 2"),
                 "{reason}"
             );
+        }
+
+        /// The round records its machine, and the run then stops stuck before the round's
+        /// session started: nothing will make that session, so the builder is not held for it,
+        /// in this book or in one seeded after a restart.
+        #[test]
+        fn a_round_whose_run_stops_stuck_after_it_recorded_its_machine_holds_it_no_more() {
+            let book = Arc::new(Book::default());
+            let (mut rig, mut other, run) = round_beside_another(&book);
+            let report = pass_finding(&mut rig, &book, vec![review()]);
+            assert!(
+                report
+                    .runs
+                    .iter()
+                    .any(|(r, said)| *r == run && said.contains("Decided")),
+                "{report:?}"
+            );
+            rig.ledger
+                .write(
+                    &run,
+                    &Event::StateChanged {
+                        from: State::PrOpen,
+                        to: State::Stuck,
+                    },
+                    &Cause::new(CauseStep::Forward, "test"),
+                )
+                .unwrap();
+            pass_finding(&mut rig, &book, Vec::new());
+            let theirs = other.pass();
+            assert_eq!(other.claimed_issues(), vec![7], "{theirs:?}");
+            let restarted = Arc::new(Book::default());
+            seed(&restarted, &rig.ledger, project_id(), REPO).unwrap();
+            let (_, mut after, _) = round_beside_another(&restarted);
+            let theirs = after.pass();
+            assert_eq!(after.claimed_issues(), vec![7], "{theirs:?}");
+        }
+
+        /// A read found feedback that waited for a slot. On the next pass, before the read is
+        /// due again, the step checks a round could start with a pick that holds nothing, then
+        /// reads no new feedback and starts none: the builder's one free session is still free
+        /// for this pass's claim.
+        #[test]
+        fn a_check_that_a_round_could_start_holds_no_machine() {
+            let mut rig = Rig::new();
+            rig.fleet_settings(|f| f.max_runs = 2);
+            rig.shared.limits.insert(builder_machine(), limits(2));
+            rig.view = builder_running_one(3, None);
+            let run = in_pr_open(&rig);
+            let book = Arc::new(Book::default());
+            let other = book.ticket(other_project());
+            assert!(book.begin(
+                other,
+                Held {
+                    runs: 2,
+                    gates: 0,
+                    ..Held::default()
+                },
+            ));
+            rig.hub.ready(7);
+            pass_finding(&mut rig, &book, vec![review()]);
+            assert_eq!(rig.status().feedback_waiting.len(), 1);
+            assert!(rig.claimed_issues().is_empty());
+            book.finish(other, Held::default());
+            let report = pass_finding(&mut rig, &book, Vec::new());
+            assert!(
+                !report
+                    .runs
+                    .iter()
+                    .any(|(r, said)| *r == run && said.contains("Decided")),
+                "{report:?}"
+            );
+            assert_eq!(rig.claimed_issues(), vec![7], "{report:?}");
         }
 
         #[test]
