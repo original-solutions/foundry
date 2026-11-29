@@ -165,8 +165,7 @@ mod tests {
         Hook::Notification,
         Hook::IdleNotice,
         Hook::Stop,
-        Hook::SubagentStart,
-        Hook::SubagentStop,
+        Hook::StopAwaitingBackground,
         Hook::SessionEnd,
         Hook::Other,
     ];
@@ -321,61 +320,50 @@ mod tests {
     }
 
     #[test]
-    fn the_idle_notice_asks_nothing_from_any_state() {
-        for state in [Starting, Working, WaitingForYou, Idle] {
+    fn the_idle_notice_asks_nothing_and_changes_no_state() {
+        for state in STATES {
             assert_eq!(next_state(state, Event::Hook(Hook::IdleNotice)), state);
         }
-        // As any event does, it clears stuck.
-        assert_eq!(next_state(Stuck, Event::Hook(Hook::IdleNotice)), Working);
     }
 
     #[test]
-    fn subagent_hooks_are_named_and_change_nothing_but_stuck() {
-        assert_eq!(Hook::from_name("SubagentStart"), Hook::SubagentStart);
-        assert_eq!(Hook::from_name("SubagentStop"), Hook::SubagentStop);
-        for hook in [Hook::SubagentStart, Hook::SubagentStop] {
-            for state in STATES.into_iter().filter(|s| *s != Stuck) {
-                assert_eq!(next_state(state, Event::Hook(hook)), state, "{hook:?}");
+    fn a_stop_that_reports_background_work_in_flight_is_its_own_hook() {
+        let stop = |tasks: Option<serde_json::Value>| {
+            let mut v =
+                serde_json::json!({"hook_event_name": "Stop", "last_assistant_message": "x"});
+            if let Some(tasks) = tasks {
+                v["background_tasks"] = tasks;
             }
-            assert_eq!(next_state(Stuck, Event::Hook(hook)), Working, "{hook:?}");
+            Hook::from_payload(&v)
+        };
+        // What 2.1.322 sent for a turn that ended with a background shell and agent at work.
+        let in_flight = serde_json::json!([
+            {"id": "bace0o8xj", "type": "shell", "status": "running", "command": "sleep 20"},
+            {"id": "a27d7d6b6", "type": "subagent", "status": "running", "agent_type": "general-purpose"},
+        ]);
+        assert_eq!(stop(Some(in_flight)), Some(Hook::StopAwaitingBackground));
+        let monitor =
+            serde_json::json!([{"id": "b0e646f30", "type": "monitor", "status": "running"}]);
+        assert_eq!(stop(Some(monitor)), Some(Hook::StopAwaitingBackground));
+        // Nothing in flight, an older Claude Code that sends no list, and a list that is not one.
+        for tasks in [
+            Some(serde_json::json!([])),
+            None,
+            Some(serde_json::json!("x")),
+        ] {
+            assert_eq!(stop(tasks.clone()), Some(Hook::Stop), "{tasks:?}");
         }
     }
 
     #[test]
-    fn a_stop_while_the_sessions_own_subagents_work_leaves_it_working() {
+    fn a_stop_while_background_work_is_in_flight_leaves_the_session_working() {
         for state in [Starting, Working, WaitingForYou, Idle, Stuck] {
             assert_eq!(
-                next_state_with_subagents(state, Event::Hook(Hook::Stop), true),
+                next_state(state, Event::Hook(Hook::StopAwaitingBackground)),
                 Working,
                 "{state:?}"
             );
-            assert_eq!(
-                next_state_with_subagents(state, Event::Hook(Hook::Stop), false),
-                Idle,
-                "{state:?}"
-            );
         }
-    }
-
-    #[test]
-    fn subagents_at_work_change_no_other_rule() {
-        for state in STATES {
-            for event in events() {
-                if event == Event::Hook(Hook::Stop) && is_live(state) {
-                    continue;
-                }
-                assert_eq!(
-                    next_state_with_subagents(state, event, true),
-                    next_state(state, event),
-                    "{state:?} {event:?}"
-                );
-            }
-        }
-    }
-
-    /// Whether `state` is one a hook can still move.
-    fn is_live(state: SessionState) -> bool {
-        !matches!(state, Finished | Failed | Unreachable)
     }
 
     #[test]

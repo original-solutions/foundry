@@ -3383,20 +3383,24 @@ exec "$agent" "$@""#;
         assert_eq!(asked.question.as_deref(), Some("Which branch?"));
     }
 
+    /// What Claude Code 2.1.322's `Stop` says of a turn that ended while a background agent of
+    /// the session worked.
+    const AGENT_IN_FLIGHT: &str =
+        "[{id: a1, type: subagent, status: running, agent_type: general-purpose}]";
+
     /// Claude Code 2.1.322 starts an `Agent` in the background unless told otherwise, and ends
-    /// the main thread's turn while it works: `SubagentStart`, then `Stop`, then the agent's own
-    /// tool hooks and `SubagentStop`, then the prompt that tells the main thread it finished.
+    /// the main thread's turn while it works, with the agent in the `Stop`'s `background_tasks`.
+    /// When the agent ends, Claude Code prompts the main thread, whose next `Stop` lists nothing.
     #[tokio::test]
-    async fn a_turn_that_ends_while_its_own_subagent_works_leaves_the_session_working() {
+    async fn a_turn_that_ends_while_its_own_background_work_runs_leaves_the_session_working() {
         let f = Fx::new(&format!(
             "{IDLE}- wait_prompt\n\
-             - hook: {{event: SubagentStart, agent_id: a1, agent_type: general-purpose}}\n\
-             - stop: {{last_assistant_message: \"The worker is still running.\"}}\n\
+             - hook: {{event: Stop, last_assistant_message: \"The worker is still running.\", \
+             background_tasks: {AGENT_IN_FLIGHT}}}\n\
              - wait_line: \"\"\n\
-             - hook: {{event: PostToolUse, tool_name: Bash, agent_id: a1}}\n\
-             - hook: {{event: SubagentStop, agent_id: a1, agent_type: general-purpose}}\n\
              - hook: {{event: UserPromptSubmit, prompt: \"<task-notification>\"}}\n\
-             - stop: {{last_assistant_message: {DONE:?}}}\n- wait_input\n"
+             - hook: {{event: Stop, last_assistant_message: {DONE:?}, background_tasks: []}}\n\
+             - wait_input\n"
         ))
         .await;
         let id = f
@@ -3425,6 +3429,47 @@ exec "$agent" "$@""#;
                 .message
                 .ends_with("FACTORY-DONE: https://github.com/o/r/pull/1")
         );
+    }
+
+    /// A turn that ends on its result line is the session's last word, whatever it left running:
+    /// the factory reads it.
+    #[tokio::test]
+    async fn a_turn_that_ends_on_its_result_line_with_background_work_running_is_idle() {
+        for last in [DONE, "Nothing to build.\nFACTORY-STOP: needs-info"] {
+            let f = Fx::new(&format!(
+                "{IDLE}- wait_prompt\n\
+                 - hook: {{event: Stop, last_assistant_message: {last:?}, \
+                 background_tasks: {AGENT_IN_FLIGHT}}}\n- wait_input\n"
+            ))
+            .await;
+            let id = f
+                .start_factory(WorkspaceId::random(), ProjectId::random())
+                .await;
+
+            f.until_turn(id, 1, 1).await;
+
+            assert_eq!(f.state(id), Some(SessionState::Idle), "{last}");
+        }
+    }
+
+    /// The idle notice no longer reaches this guard, so a second notice that asks does.
+    #[tokio::test]
+    async fn a_second_question_while_the_session_waits_leaves_the_first_question() {
+        let f = Fx::new(&format!(
+            "{IDLE}- wait_prompt\n- notify: \"Which branch?\"\n\
+             - notify: \"Claude needs your permission to use Bash\"\n\
+             - stop: {{last_assistant_message: \"done\"}}\n- wait_input\n"
+        ))
+        .await;
+        let id = f
+            .start_factory(WorkspaceId::random(), ProjectId::random())
+            .await;
+
+        f.until_turn(id, 1, 1).await;
+
+        assert!(f.turn_of(id).unwrap().question);
+        let asked = f.sessions.turn_text(id, 0).await.unwrap();
+        assert_eq!(asked.question.as_deref(), Some("Which branch?"));
     }
 
     #[tokio::test]

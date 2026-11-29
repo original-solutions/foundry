@@ -398,6 +398,27 @@ mod tests {
     // result line helpers
 
     #[test]
+    fn a_message_ends_on_a_result_line_when_its_last_line_is_meant_as_one() {
+        for message in [
+            "done\nFACTORY-DONE: https://github.com/o/r/pull/1",
+            "FACTORY-DONE: not a url\n\n",
+            "q\nFACTORY-STOP: needs-info",
+            "FACTORY-STOP: stuck",
+            "FACTORY-STOP: something else",
+        ] {
+            assert!(ends_on_result_line(message), "{message:?}");
+        }
+        for message in [
+            "",
+            "The worker is still running.",
+            "FACTORY-DONE: https://github.com/o/r/pull/1\nand then more",
+            "I will end with FACTORY-DONE: later",
+        ] {
+            assert!(!ends_on_result_line(message), "{message:?}");
+        }
+    }
+
+    #[test]
     fn split_last_line_returns_the_text_before_the_last_non_empty_line_and_that_line() {
         assert_eq!(split_last_line(""), None);
         assert_eq!(split_last_line(" \r\n\t"), None);
