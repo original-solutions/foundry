@@ -14,7 +14,7 @@ use foundry_proto::settings::Machine;
 use foundryd::api::{self, Api};
 use foundryd::join::{KeyedDialer, Keys};
 use foundryd::secrets::FileSecrets;
-use foundryd::sessions::{self, Gateway, Sessions};
+use foundryd::sessions::{self, Sessions};
 use foundryd::store::Store;
 use foundryd::sync::relay::{Closed, Event, RelayError, Remote};
 use foundryd::sync::{Conn, Dialer, OFFLINE_AFTER, Peers};
@@ -138,10 +138,7 @@ impl Served {
                 claude: vec!["true".into()],
                 claude_json: home.path().join(".claude.json"),
                 hook_port: 9,
-                gateway: Gateway {
-                    base_url: "http://127.0.0.1:9/gateway".into(),
-                    key: "unused".into(),
-                },
+                gateway_url: Some("http://127.0.0.1:9/gateway".into()),
             },
         ));
         let api = Api::new(

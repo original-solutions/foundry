@@ -15,9 +15,9 @@
 //!
 //! A call goes only to a machine in the machine list, heard from within [`OFFLINE_AFTER`], with
 //! an open record link that speaks the protocol its route needs ([`needs`]): [`UPDATES_SINCE`]
-//! for a machine's install, [`CALLS_SINCE`] for every other. Any other is refused before a link
-//! opens, so the refusal changes nothing anywhere and an older machine is never sent one. No end
-//! ever logs a body.
+//! for a machine's install, [`MACHINE_SETTINGS_SINCE`] for its secret or default login,
+//! [`CALLS_SINCE`] for every other. Any other is refused before a link opens, so the refusal
+//! changes nothing anywhere and an older machine is never sent one. No end ever logs a body.
 //!
 //! A route whose answer must leave before this daemon stops, a machine's install, asks for the
 //! stop with [`STOP_AFTER`] on its answer to a carried call. B then fires the [`Stop`] its
@@ -35,7 +35,9 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use foundry_proto::ids::MachineId;
-use foundry_proto::messages::{CALLS_SINCE, Call, PROTOCOL, PeerMessage, UPDATES_SINCE};
+use foundry_proto::messages::{
+    CALLS_SINCE, Call, MACHINE_SETTINGS_SINCE, PROTOCOL, PeerMessage, UPDATES_SINCE,
+};
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::{Receiver, Sender};
 use tokio::time::{Instant, timeout};
@@ -67,11 +69,15 @@ pub const STOP_AFTER: &str = "x-foundry-stop-after";
 pub const STOP_WITHIN: Duration = Duration::from_secs(5);
 
 /// The protocol a link must speak for a call to `path`: [`UPDATES_SINCE`] for a machine's
-/// install, which an older machine does not serve, and [`CALLS_SINCE`] for every other route.
+/// install and [`MACHINE_SETTINGS_SINCE`] for a machine's secret or default login, which an
+/// older machine does not serve, and [`CALLS_SINCE`] for every other route.
 fn needs(path: &str) -> u16 {
     let parts: Vec<&str> = path.split('/').collect();
     match parts.as_slice() {
         ["", "api", "machines", _, "update"] => UPDATES_SINCE,
+        ["", "api", "machines", _, "secrets"] | ["", "api", "machines", _, "github", "default"] => {
+            MACHINE_SETTINGS_SINCE
+        }
         _ => CALLS_SINCE,
     }
 }
@@ -128,8 +134,9 @@ impl Stop {
     }
 }
 
-/// One message on a call link past the call that opened it, owner to caller.
-#[derive(Debug, Serialize, Deserialize)]
+/// One message on a call link past the call that opened it, owner to caller. Its `Debug` leaves
+/// out the answer's body, which may come from a route that took a secret.
+#[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum Frame {
     /// The owner's API's answer: its status, its body's bytes as hex, and the newest version of
@@ -141,6 +148,21 @@ enum Frame {
     },
     /// Every [`TICK`] while the call runs: the relay's beat, written the same way.
     Beat,
+}
+
+impl std::fmt::Debug for Frame {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Answer {
+                status, version, ..
+            } => f
+                .debug_struct("Answer")
+                .field("status", status)
+                .field("version", version)
+                .finish_non_exhaustive(),
+            Self::Beat => f.write_str("Beat"),
+        }
+    }
 }
 
 /// What the owner's API answered.
@@ -573,6 +595,55 @@ mod tests {
         ] {
             assert_eq!(needs(&other), CALLS_SINCE, "{other}");
         }
+    }
+
+    #[test]
+    fn a_machines_secret_and_default_login_need_machine_settings_since() {
+        use foundry_proto::messages::MACHINE_SETTINGS_SINCE;
+        let id = uuid::Uuid::new_v4();
+        for path in [
+            format!("/api/machines/{id}/secrets"),
+            format!("/api/machines/{id}/github/default"),
+        ] {
+            assert_eq!(needs(&path), MACHINE_SETTINGS_SINCE, "{path}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_secret_for_a_machine_below_machine_settings_since_is_refused_and_never_dialled() {
+        use foundry_proto::messages::MACHINE_SETTINGS_SINCE;
+        let (me, old) = (MachineId::random(), MachineId::random());
+        let (_dir, peers, dialed) = listing(me, old);
+        peers.inner.heard_from(old);
+        let (link, _unread) = mpsc::channel(4);
+        let _open = peers.inner.opened(old, MACHINE_SETTINGS_SINCE - 1, link);
+
+        for path in [
+            format!("/api/machines/{old}/secrets"),
+            format!("/api/machines/{old}/github/default"),
+        ] {
+            match peers
+                .call(old, &path, Some("application/json"), b"{}")
+                .await
+            {
+                Err(CallError::Older(name)) => assert_eq!(name, "peer"),
+                other => panic!("{path}: not refused as older: {other:?}"),
+            }
+        }
+        assert!(lock(&dialed).is_empty(), "a call was sent");
+    }
+
+    #[test]
+    fn a_frames_debug_leaves_out_its_body() {
+        let frame = Frame::Answer {
+            status: 200,
+            body: "736563726574".to_owned(),
+            version: 4,
+        };
+        let shown = format!("{frame:?}");
+        assert!(!shown.contains("736563726574"), "{shown}");
+        assert!(shown.contains("200") && shown.contains("Answer"), "{shown}");
+        assert_eq!(format!("{:?}", Frame::Beat), "Beat");
     }
 
     /// A stop that counts how many times it acted.

@@ -8,6 +8,7 @@ mod call;
 mod coordinator;
 mod factory;
 mod join;
+mod machine_settings;
 mod relay;
 mod sync;
 mod update;
@@ -571,4 +572,45 @@ pub fn populate(daemon: &Daemon, ids: Ids, state: SessionState) {
     daemon.write(terminal(ids.terminal, ids.workspace));
     daemon.write(session(ids.session, ids.workspace, ids.terminal, state));
     daemon.write(sample(1));
+}
+
+/// Everything every thread logs, from the first call to the end of the test binary. A test
+/// binary has one global subscriber: it is installed once, here, whoever asks first.
+#[derive(Clone, Default)]
+pub struct Logged(Arc<Mutex<Vec<u8>>>);
+
+impl io::Write for Logged {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Logged {
+    pub fn everywhere() -> Logged {
+        static EVERYWHERE: std::sync::OnceLock<Logged> = std::sync::OnceLock::new();
+        EVERYWHERE
+            .get_or_init(|| {
+                let logged = Logged::default();
+                let writer = logged.clone();
+                tracing::subscriber::set_global_default(
+                    tracing_subscriber::fmt()
+                        .with_max_level(tracing::level_filters::LevelFilter::TRACE)
+                        .with_writer(move || writer.clone())
+                        .with_ansi(false)
+                        .finish(),
+                )
+                .expect("no other test installs a global tracing subscriber");
+                logged
+            })
+            .clone()
+    }
+
+    pub fn text(&self) -> String {
+        String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
+    }
 }

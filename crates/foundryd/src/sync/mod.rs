@@ -9,7 +9,9 @@
 //!
 //! A machine not heard from for [`OFFLINE_AFTER`] is offline, and [`Peers::state`] shows its
 //! sessions and terminals as unreachable. A machine is heard from when this machine takes a
-//! message from it, so one whose records this machine refuses also shows offline.
+//! message from it, so one whose records this machine refuses also shows offline. An empty
+//! records message, the heartbeat, is heard without touching the store; any other is heard
+//! once it is stored.
 //!
 //! Every store call runs on the blocking pool ([`on_store`]), so a slow disk or a busy store
 //! never stalls an async worker.
@@ -70,7 +72,8 @@ pub mod ws;
 pub const OFFLINE_AFTER: Duration = Duration::from_secs(15);
 
 /// How often a link sends this machine's new records. An empty send is the heartbeat that
-/// keeps the machine online on the other end.
+/// keeps the machine online on the other end. A round that is still running when a tick passes
+/// sends one on that tick, so the heartbeat does not wait on the store.
 const TICK: Duration = Duration::from_secs(1);
 
 /// How often a link, or the watch on this machine's own factory records, repeats the warning

@@ -17,7 +17,6 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
-#[cfg(test)]
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -85,6 +84,18 @@ pub trait Secrets: Send + Sync {
     fn entries(&self) -> Result<BTreeMap<String, String>, SecretsError> {
         Err(SecretsError::CannotList)
     }
+    /// The values [`hide_known`] hides, none of them empty, from one read of the store. The
+    /// default is the gateway keys, the Vims token and every `github:*` token the store holds
+    /// now. [`Kept`] adds the values it saw replaced and the values live sessions were given.
+    fn hidden(&self) -> Result<Vec<String>, SecretsError> {
+        known_values(self)
+    }
+    /// Notes that the session `holder` was given `values`, which stay hidden until
+    /// [`release`](Secrets::release), whether or not the store still holds them. The default
+    /// keeps nothing.
+    fn hold(&self, _holder: &str, _values: Vec<String>) {}
+    /// Lets go of what [`hold`](Secrets::hold) noted for `holder`. The default does nothing.
+    fn release(&self, _holder: &str) {}
 }
 
 /// What [`Secrets::update`] does to a secret: given its value now, the value to set, or `None`
@@ -218,7 +229,7 @@ pub fn github_default(secrets: &dyn Secrets) -> Option<String> {
 /// Only the span from the value's first character to its last becomes `***`; every other line
 /// and character of `text` stays as it was, and [`redact`] then reads the lines as they came.
 pub fn hide_known(text: &str, secrets: &dyn Secrets) -> String {
-    match known_values(secrets) {
+    match secrets.hidden() {
         Ok(values) => redact(&hide_values(text, &values, &mut 0)),
         Err(error) => {
             tracing::warn!(%error, "text hidden: the secret store could not be read");
@@ -538,19 +549,155 @@ impl Pattern {
 
 /// The values of the secrets `hide_known` hides, none of them empty, from one read of the
 /// store.
-fn known_values(secrets: &dyn Secrets) -> Result<Vec<String>, SecretsError> {
+fn known_values<S: Secrets + ?Sized>(secrets: &S) -> Result<Vec<String>, SecretsError> {
     Ok(secrets
         .entries()?
         .into_iter()
-        .filter(|(name, value)| {
-            !value.is_empty()
-                && (name == GATEWAY
-                    || name == GATEWAY_MANAGEMENT
-                    || name == VIMS
-                    || name.starts_with(GITHUB_PREFIX))
-        })
+        .filter(|(name, value)| !value.is_empty() && is_hidden_name(name))
         .map(|(_, value)| value)
         .collect())
+}
+
+/// Whether the secret called `name` is one [`hide_known`] hides.
+fn is_hidden_name(name: &str) -> bool {
+    name == GATEWAY || name == GATEWAY_MANAGEMENT || name == VIMS || name.starts_with(GITHUB_PREFIX)
+}
+
+/// A store that remembers, for this process, what [`hide_known`] must go on hiding after the
+/// store has let it go: each secret value a [`set`](Secrets::set) or an
+/// [`update`](Secrets::update) replaced, and the values live sessions were given
+/// ([`hold`](Secrets::hold)). A replaced key was given to sessions that still run, and a restart
+/// adopts those sessions, so their given values are held again from their given files. Nothing
+/// here is written anywhere.
+pub struct Kept<S: Secrets> {
+    inner: S,
+    replaced: Mutex<Vec<String>>,
+    held: Mutex<BTreeMap<String, Vec<String>>>,
+}
+
+impl<S: Secrets> Kept<S> {
+    /// `inner`, remembering what is replaced in it and held from now on.
+    pub fn new(inner: S) -> Self {
+        Self {
+            inner,
+            replaced: Mutex::new(Vec::new()),
+            held: Mutex::new(BTreeMap::new()),
+        }
+    }
+
+    /// Remembers `old`, the value `name` held before a change, when it is one to hide.
+    fn replaced(&self, name: &str, old: Option<String>, new: Option<&str>) {
+        let Some(old) = old.filter(|old| !old.is_empty() && is_hidden_name(name)) else {
+            return;
+        };
+        if new == Some(old.as_str()) {
+            return;
+        }
+        let mut replaced = self.replaced.lock().unwrap_or_else(PoisonError::into_inner);
+        if !replaced.contains(&old) {
+            replaced.push(old);
+        }
+    }
+}
+
+impl<S: Secrets> Secrets for Kept<S> {
+    fn get(&self, name: &str) -> Result<Option<String>, SecretsError> {
+        self.inner.get(name)
+    }
+
+    fn set(&self, name: &str, value: &str) -> Result<(), SecretsError> {
+        self.update(name, Box::new(|_| Some(value.to_owned())))
+    }
+
+    fn update(&self, name: &str, edit: Edit<'_>) -> Result<(), SecretsError> {
+        let mut change = None;
+        self.inner.update(
+            name,
+            Box::new(|old| {
+                let new = edit(old.clone());
+                change = Some((old, new.clone()));
+                new
+            }),
+        )?;
+        if let Some((old, new)) = change {
+            self.replaced(name, old, new.as_deref());
+        }
+        Ok(())
+    }
+
+    fn names(&self) -> Result<Vec<String>, SecretsError> {
+        self.inner.names()
+    }
+
+    fn entries(&self) -> Result<BTreeMap<String, String>, SecretsError> {
+        self.inner.entries()
+    }
+
+    fn hidden(&self) -> Result<Vec<String>, SecretsError> {
+        let mut values = self.inner.hidden()?;
+        let replaced = self.replaced.lock().unwrap_or_else(PoisonError::into_inner);
+        values.extend(replaced.iter().cloned());
+        let held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        values.extend(
+            held.values()
+                .flatten()
+                .filter(|value| !value.is_empty())
+                .cloned(),
+        );
+        values.sort();
+        values.dedup();
+        Ok(values)
+    }
+
+    fn hold(&self, holder: &str, values: Vec<String>) {
+        self.held
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(holder.to_owned(), values);
+    }
+
+    fn release(&self, holder: &str) {
+        self.held
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(holder);
+    }
+}
+
+/// A shared store is the store it shares, so a [`Kept`] over an `Arc<dyn Secrets>` is the one
+/// every holder of that `Arc` goes through.
+impl<S: Secrets + ?Sized> Secrets for Arc<S> {
+    fn get(&self, name: &str) -> Result<Option<String>, SecretsError> {
+        (**self).get(name)
+    }
+
+    fn set(&self, name: &str, value: &str) -> Result<(), SecretsError> {
+        (**self).set(name, value)
+    }
+
+    fn update(&self, name: &str, edit: Edit<'_>) -> Result<(), SecretsError> {
+        (**self).update(name, edit)
+    }
+
+    fn names(&self) -> Result<Vec<String>, SecretsError> {
+        (**self).names()
+    }
+
+    fn entries(&self) -> Result<BTreeMap<String, String>, SecretsError> {
+        (**self).entries()
+    }
+
+    fn hidden(&self) -> Result<Vec<String>, SecretsError> {
+        (**self).hidden()
+    }
+
+    fn hold(&self, holder: &str, values: Vec<String>) {
+        (**self).hold(holder, values);
+    }
+
+    fn release(&self, holder: &str) {
+        (**self).release(holder);
+    }
 }
 
 /// The secret store this machine uses: the file `secrets.json` in `home`, readable only by the
@@ -672,7 +819,59 @@ pub enum SetError {
     #[error("cannot read stdin for {name}: {source}")]
     Stdin { name: String, source: io::Error },
     #[error(transparent)]
+    Store(#[from] StoreError),
+    #[error(transparent)]
     Secrets(#[from] SecretsError),
+}
+
+/// Why [`store_value`] stored nothing. Each text is fixed: none holds the name or the value as
+/// sent, which may be a token pasted in the wrong place.
+#[derive(Debug, thiserror::Error)]
+pub enum StoreError {
+    /// The name is none of the three that can be stored.
+    #[error(
+        "the name is not a secret to store here; the names are {GATEWAY}, {GATEWAY_MANAGEMENT} \
+         and {GITHUB_PREFIX}<login>, where a login is {LOGIN_RULE}"
+    )]
+    UnknownName,
+    /// The value is empty or only white space.
+    #[error("the value is blank")]
+    Blank,
+    /// The value holds a line break.
+    #[error("the value holds a line break")]
+    LineBreak,
+    /// The value holds a control character.
+    #[error("the value holds a control character")]
+    Control,
+    /// The store failed; the cause names the store, never the value.
+    #[error("the secret store could not store it")]
+    Store(#[source] SecretsError),
+}
+
+/// Refuses a `value` that is blank, holds a line break or holds a control character.
+fn check_value(value: &str) -> Result<(), StoreError> {
+    if value.trim().is_empty() {
+        Err(StoreError::Blank)
+    } else if value.contains(['\n', '\r']) {
+        Err(StoreError::LineBreak)
+    } else if value.chars().any(char::is_control) {
+        Err(StoreError::Control)
+    } else {
+        Ok(())
+    }
+}
+
+/// Stores `value` as the secret `name`: one of `gateway`, `gateway-management` and
+/// `github:<login>`, with a login that [`is_login`]. A `value` that is blank, holds a line
+/// break or holds a control character is refused, and so is any other name, and nothing is
+/// stored. No refusal holds the name or the value.
+pub fn store_value(secrets: &dyn Secrets, name: &str, value: &str) -> Result<(), StoreError> {
+    let github = name.strip_prefix(GITHUB_PREFIX).is_some_and(is_login);
+    if name != GATEWAY && name != GATEWAY_MANAGEMENT && !github {
+        return Err(StoreError::UnknownName);
+    }
+    check_value(value)?;
+    secrets.set(name, value).map_err(StoreError::Store)
 }
 
 /// `foundryd secret set <name>`: reads one line from stdin and stores it in this machine's
@@ -689,12 +888,19 @@ pub fn set_command(name: &str) -> ExitCode {
     };
     match result {
         Ok(()) => {
-            if name.starts_with(GITHUB_PREFIX) {
-                println!("foundryd secret set {name}: stored; no restart is needed");
-            } else {
+            if name == VIMS {
                 println!(
                     "foundryd secret set {name}: stored; restart foundryd so new sessions use it"
                 );
+            } else if name == GATEWAY_MANAGEMENT {
+                // The gateway reader keeps a key the gateway takes, and reads the store again
+                // while it holds none or once the gateway refuses the one it holds.
+                println!(
+                    "foundryd secret set {name}: stored; a running foundryd checks the gateway \
+                     with it next, unless it already holds a key the gateway takes"
+                );
+            } else {
+                println!("foundryd secret set {name}: stored; no restart is needed");
             }
             ExitCode::SUCCESS
         }
@@ -758,7 +964,15 @@ pub fn set_from(
             name: name.to_owned(),
         });
     }
-    Ok(secrets.set(name, value)?)
+    if name == VIMS {
+        check_value(value)?;
+        return Ok(secrets.set(name, value)?);
+    }
+    store_value(secrets, name, value).map_err(|error| match error {
+        // The cause names the file, its mode or the lock: the CLI shows it.
+        StoreError::Store(why) => SetError::Secrets(why),
+        other => SetError::Store(other),
+    })
 }
 
 /// Secrets in one JSON file that only its owner may read or write. The file is created 0600,
@@ -1801,6 +2015,37 @@ mod tests {
             assert!(error.to_string().contains("no value on stdin"), "{error}");
         }
         assert_eq!(stored(&secrets, "gateway"), None);
+    }
+
+    #[test]
+    fn set_from_refuses_a_blank_or_control_value_and_stores_nothing() {
+        let (_dir, secrets) = file();
+        for name in [GATEWAY, "github:octocat", VIMS] {
+            for (input, blank) in [("   \n", true), ("a\tb\n", false), ("a\0b\n", false)] {
+                let error = set_from(&secrets, name, input.as_bytes()).unwrap_err();
+                match (&error, blank) {
+                    (SetError::Store(StoreError::Blank), true)
+                    | (SetError::Store(StoreError::Control), false) => {}
+                    _ => panic!("{name} {input:?}: {error:?}"),
+                }
+                let text = error.to_string();
+                assert!(blank || !text.contains(input.trim()), "{text}");
+                assert_eq!(stored(&secrets, name), None, "{name} {input:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn set_from_names_why_the_store_failed() {
+        let (dir, secrets) = file();
+        secrets.set(GATEWAY, "sk-one").unwrap();
+        let path = dir.path().join("secrets.json");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        let error = set_from(&secrets, GATEWAY, "sk-new-value\n".as_bytes()).unwrap_err();
+        assert!(matches!(error, SetError::Secrets(_)), "{error:?}");
+        let text = error.to_string();
+        assert!(text.contains("644") && text.contains("0600"), "{text}");
+        assert!(!text.contains("sk-new-value"), "{text}");
     }
 
     #[test]
@@ -2883,6 +3128,78 @@ mod tests {
             work - before <= 6 * (held + 1),
             "{} steps for {held} partial matches",
             work - before
+        );
+    }
+
+    #[test]
+    fn store_value_stores_the_three_names_and_refuses_the_rest_with_no_value_in_the_text() {
+        let secrets = MemorySecrets::default();
+        for name in [GATEWAY, GATEWAY_MANAGEMENT, "github:octocat"] {
+            store_value(&secrets, name, "sk-ok").unwrap();
+            assert_eq!(secrets.get(name).unwrap().as_deref(), Some("sk-ok"));
+        }
+        let bad_names = [
+            "machine",
+            VIMS,
+            GITHUB_DEFAULT,
+            "github:ghp_x",
+            "github:a_b",
+        ];
+        let bad_values = ["", "  ", "a\nb", "a\tb", "a\0b", "a\rb"];
+        for name in bad_names {
+            let error = store_value(&secrets, name, "tok-secret-7").unwrap_err();
+            assert!(matches!(error, StoreError::UnknownName), "{name}");
+            let text = error.to_string();
+            assert!(
+                !text.contains("tok-secret-7") && !text.contains(name),
+                "{text}"
+            );
+            assert_eq!(secrets.get(name).unwrap(), None);
+        }
+        for value in bad_values {
+            let error = store_value(&secrets, "github:new", value).unwrap_err();
+            let text = error.to_string();
+            assert!(!text.is_empty());
+            assert!(
+                value.trim().is_empty() || !text.contains(value),
+                "{text} holds the value"
+            );
+            assert_eq!(secrets.get("github:new").unwrap(), None, "{value:?}");
+        }
+        let error = store_value(&secrets, "github:ghp_x", "a\nb").unwrap_err();
+        assert!(!error.to_string().contains("ghp_x"));
+    }
+
+    #[test]
+    fn kept_hidden_includes_a_replaced_value_and_a_held_one_until_released() {
+        let kept = Kept::new(MemorySecrets::default());
+        kept.set(GATEWAY, "old-key-1").unwrap();
+        kept.set(GATEWAY, "new-key-2").unwrap();
+        kept.update("github:a", Box::new(|_| Some("ghp_old".into())))
+            .unwrap();
+        kept.update("github:a", Box::new(|_| Some("ghp_new".into())))
+            .unwrap();
+        kept.hold("s1", vec!["given-1".into()]);
+        let hidden = kept.hidden().unwrap();
+        for value in ["old-key-1", "new-key-2", "ghp_old", "ghp_new", "given-1"] {
+            assert!(hidden.iter().any(|held| held == value), "{value}");
+        }
+        kept.release("s1");
+        let hidden = kept.hidden().unwrap();
+        assert!(!hidden.iter().any(|held| held == "given-1"));
+        assert!(hidden.iter().any(|held| held == "old-key-1"), "kept on");
+        assert_eq!(kept.get(GATEWAY).unwrap().as_deref(), Some("new-key-2"));
+    }
+
+    #[test]
+    fn hide_known_hides_a_replaced_value() {
+        let kept = Kept::new(MemorySecrets::default());
+        kept.set(GATEWAY, "old-key-1").unwrap();
+        kept.set(GATEWAY, "new-key-2").unwrap();
+        kept.hold("s1", vec!["given-9".into()]);
+        assert_eq!(
+            hide_known("a old-key-1 b new-key-2 c given-9", &kept),
+            "a *** b *** c ***"
         );
     }
 }
