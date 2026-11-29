@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
-import { listMachines, type Project } from "./api";
+import { cannotFetch, listMachines, type Project } from "./api";
 import { safeBranch, sameBranch } from "./branch";
 import { clearComposerDraft, forgetSentDraft, useComposerDraft, type Draft } from "./composerDraft";
 import { promptOf, sendKey, SparkIcon } from "./FirstPrompt";
@@ -228,6 +228,8 @@ export function Composer({
   const ready = plan
     ? Boolean(project && base.trim() && model.trim()) && plan.every((p) => p.name) && !busy
     : Boolean(project && chosen && base.trim() && model.trim()) && !taken && !busy && !made;
+  // Why Start is off, on its tooltip, for the gaps the box does not already point at (a taken name has its amber line, and no project its own).
+  const startOff = ready || busy || made || !project ? undefined : !plan && !chosen ? "Write a task, or name the workspace, to start" : !base.trim() ? "Name the branch to start from" : !model.trim() ? "Name the model to run" : undefined;
   const bar = mode === "bar";
   const open = !bar || focused || managing || task !== "" || name !== "" || busy || create.isError || each.run.isSuccess;
   const ended = each.run.data;
@@ -421,7 +423,7 @@ export function Composer({
               )}
               <span className="ml-auto flex items-center gap-2">
                 <kbd className="rounded border border-neutral-700 px-1.5 py-0.5 text-[10px] text-neutral-500 pointer-coarse:hidden">{sendKey}</kbd>
-                <button type="submit" disabled={!ready} className={`${primaryButton} px-3 py-1`}>
+                <button type="submit" disabled={!ready} title={startOff} className={`${primaryButton} px-3 py-1`}>
                   {plan ? `Start ${plan.length}` : "Start"}
                 </button>
               </span>
@@ -487,11 +489,13 @@ export function Composer({
               <p>
                 Started {trouble.of - trouble.missed.length} of {trouble.of}.
               </p>
-              {trouble.missed.map((m) => (
-                <p key={m.name}>
-                  {m.name}: {m.why}
+              {/* Items that failed for one reason share a line, so a reason they all hit reads once. */}
+              {byWhy(trouble.missed).map(({ names, why }) => (
+                <p key={why}>
+                  {names.join(", ")}: {why}
                 </p>
               ))}
+              {project && trouble.missed.some((m) => m.unfetched) && <Unfetched project={project} onProjects={() => setManaging(true)} />}
               {trouble.warned.map((w) => (
                 <p key={w} className="text-amber-300">
                   {w}
@@ -506,6 +510,12 @@ export function Composer({
         {(create.isError || warning) && (
           <div role={create.isError ? "alert" : "status"} className={`flex flex-wrap items-center gap-2 px-1 text-sm ${create.isError ? "text-red-400" : "text-amber-300"}`}>
             <span className="min-w-0 flex-1">{create.isError ? create.error?.message : warning}</span>
+            {/* A repo git cannot fetch is the project's address or access, which the task cannot fix: say so, with Projects beside it. */}
+            {create.isError && !made && project && cannotFetch(create.error) && (
+              <div className="basis-full">
+                <Unfetched project={project} onProjects={() => setManaging(true)} />
+              </div>
+            )}
             {made && (
               <button type="button" onClick={done} className="text-neutral-300 underline decoration-neutral-600 underline-offset-4 hover:text-neutral-100">
                 {doneLabel}
@@ -516,5 +526,29 @@ export function Composer({
       </form>
       <Projects open={managing} onOpenChange={setManaging} projects={projects} onAdded={(added) => change({ projectId: added })} />
     </>
+  );
+}
+
+/** Items that failed, one entry per reason, in the order each reason first came. */
+function byWhy(missed: { name: string; why: string }[]): { names: string[]; why: string }[] {
+  const groups: { names: string[]; why: string }[] = [];
+  for (const m of missed) {
+    const group = groups.find((g) => g.why === m.why);
+    if (group) group.names.push(m.name);
+    else groups.push({ names: [m.name], why: m.why });
+  }
+  return groups;
+}
+
+/** What a repo git cannot fetch means: the project's address or access, which no task can fix, with Projects one click away. */
+function Unfetched({ project, onProjects }: { project: Project; onProjects: () => void }) {
+  return (
+    <p className="text-neutral-300">
+      Foundry could not fetch the repo of {project.name}, <code className="font-mono text-neutral-200">{project.repo}</code>. Check the address and that this machine can reach it. A wrong address is fixed in{" "}
+      <button type="button" onClick={onProjects} className="underline decoration-neutral-600 underline-offset-4 hover:text-neutral-100">
+        Projects
+      </button>
+      , by removing the project and adding it again.
+    </p>
   );
 }

@@ -96,6 +96,8 @@ describe("ChangesPanel", () => {
     const { panel } = await opened(json(404, { error: "workspace w1 is not a live workspace of this machine" }));
     const alert = await within(panel).findByRole("alert");
     expect(alert.textContent).toBe("Could not read the changes: workspace w1 is not a live workspace of this machine.");
+    // Nothing updates while the read fails, so the header does not claim it does.
+    expect(panel.textContent).not.toContain("Updates live");
   });
 
   it("reads the changes again every few seconds while open, and stops once the daemon answers 404", async () => {

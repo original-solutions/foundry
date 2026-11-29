@@ -60,10 +60,10 @@ export function SettingsFold({ settings }: { settings: FactorySettings }) {
       className="flex w-full flex-wrap items-baseline gap-x-3 gap-y-0.5 rounded-lg border border-neutral-800 px-3 py-2 text-left hover:bg-neutral-900"
     >
       <span className="text-xs font-medium text-neutral-200">
-        <span aria-hidden className="mr-1.5 inline-block text-neutral-500">
-          ›
-        </span>
         Settings for every project
+        <span aria-hidden className="ml-1.5 inline-block text-neutral-500">
+          →
+        </span>
       </span>
       <span className="min-w-0 font-mono text-xs text-neutral-500">{settingsLine(settings)}</span>
     </Link>

@@ -224,12 +224,12 @@ describe("ProjectFactoryControls", () => {
   it("follows a change made elsewhere that arrives after its own change took effect and before the answer", async () => {
     let answer: (r: Response) => void = () => {};
     const later = new Promise<Response>((resolve) => (answer = resolve));
-    const c = controls({ on: true, login: "bot", paused: false });
+    const c = controls({ on: true, login: "bot", paused: false, priority: "normal" });
     const calls = mockFetch(later as unknown as Response, json(200, { factory: { on: true, login: "ops", paused: false } }));
     await renderApp(<c.Harness />);
     fireEvent.click(c.pause());
-    c.set({ on: true, login: "bot", paused: true });
-    c.set({ on: true, login: "ops", paused: true });
+    c.set({ on: true, login: "bot", paused: true, priority: "normal" });
+    c.set({ on: true, login: "ops", paused: true, priority: "normal" });
     await act(async () => answer(json(200, { factory: { on: true, login: "bot", paused: true } })));
     await c.ready();
     expect(c.box().value).toBe("ops");
@@ -294,7 +294,7 @@ describe("ProjectFactoryControls", () => {
   });
 
   it("clears typing that differs from the login sent only by spaces when the daemon answers its placeholder", async () => {
-    const c = controls({ on: true, login: "bot2", paused: false });
+    const c = controls({ on: true, login: "bot2", paused: false, priority: "normal" });
     const calls = mockFetch(json(200, { factory: { on: true, login: HIDDEN, paused: true } }), json(200, { factory: { on: true, login: "bot2", paused: false } }));
     await renderApp(<c.Harness />);
     fireEvent.change(c.box(), { target: { value: " bot2 " } });

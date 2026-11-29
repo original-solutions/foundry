@@ -240,9 +240,14 @@ function LaneRow({
           <span className="flex">
             <Named name={lane.name} title={lane.title} />
           </span>
-          <span className="block truncate text-[11px] text-neutral-500">
-            {lane.workspace} · <StateLabel of={lane} className={glyphText[lane.glyph]} />
-            {waitingNow && <span className={glyphText[lane.glyph]}>{` for ${took(now - waitingNow.start)}`}</span>}
+          {/* The workspace's name gives way before the state and how long it has waited, which is what the row is read for. */}
+          <span className="flex min-w-0 overflow-hidden text-[11px] text-neutral-500">
+            <span className="min-w-0 shrink-[100] truncate">{lane.workspace}</span>
+            <span className="shrink-0 px-1">·</span>
+            <span className="min-w-0 truncate lg:shrink-0">
+              <StateLabel of={lane} className={glyphText[lane.glyph]} />
+              {waitingNow && <span className={glyphText[lane.glyph]}>{` for ${took(now - waitingNow.start)}`}</span>}
+            </span>
           </span>
         </span>
       </button>
