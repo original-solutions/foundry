@@ -949,19 +949,20 @@ describe("App", () => {
     expect(screen.queryByRole("link", { name: /Release waiting/ })).toBeNull();
   });
 
-  it("starts a task from the machines view in the New task dialog, set to let Foundry choose", async () => {
+  it("starts a task from a machine's card in the New task dialog, with no button on the head for it", async () => {
     const calls = mockActions(json(202, { request: "r1", reasons: [] }));
     const fleet = settings({ machines: [{ id: ME, name: "studio", address: "127.0.0.1" }, { id: OTHER, name: "laptop", address: "100.64.0.2" }] });
     await open("/machines", { type: "state", protocol: 1, records: [sample(ME, 1), sample(OTHER, 1, { load: 0.1 })], settings: fleet, online: [ME, OTHER] });
 
     const head = await screen.findByRole("region", { name: "Next task" });
     expect(head.textContent).toMatch(/laptop takes the next task/);
-    fireEvent.click(within(head).getByRole("button", { name: "New task, Foundry chooses the machine" }));
+    expect(screen.queryByRole("button", { name: "New task, Foundry chooses the machine" })).toBeNull();
+    fireEvent.click(await screen.findByRole("button", { name: "New task here on laptop" }));
     const dialog = await screen.findByRole("dialog", { name: "New task" });
     fireEvent.change(within(dialog).getByLabelText("What should Claude work on?"), { target: { value: "Add search." } });
     fireEvent.click(within(dialog).getByRole("button", { name: "Start" }));
     await waitFor(() => expect(calls).toHaveLength(1));
-    expect(calls[0].body).toMatchObject({ name: "add search", machine: "choose" });
+    expect(calls[0].body).toMatchObject({ name: "add search", machine: OTHER });
   });
 
   const factoryOverview = (status: unknown = null) =>

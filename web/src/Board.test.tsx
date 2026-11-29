@@ -944,3 +944,70 @@ describe("The waiting list under the task box", () => {
     });
   }
 });
+
+describe("Filtered to one machine", () => {
+  const two = () => settings({ machines: [{ id: ME, name: "studio", address: "" }, { id: OTHER, name: "laptop", address: "" }] });
+  const both = () => [
+    ...records(),
+    sample(OTHER, 1),
+    workspace(OTHER, "w9", "elsewhere"),
+    terminal(OTHER, "t9", "w9"),
+    session(OTHER, "s9", "w9", "t9", "idle"),
+  ];
+  const all = ["elsewhere", "far away", "fix login", "tidy readme"];
+  const names = () => all.filter((name) => screen.queryByRole("article", { name }));
+  beforeEach(() => {
+    answers["/api/workspaces/w9/changes"] = () => json(200, { base: "main", commits: [], files: [] } satisfies Changes);
+    answers["/api/workspaces/w9/pr"] = () => json(200, { branch: "b", pushed: false, unpushed: 0, pr: null, unreachable: false } satisfies Shipping);
+  });
+
+  it("shows every machine's workspaces without the param", async () => {
+    await show(fleet(both(), two()));
+    expect(names()).toEqual(all);
+    expect(screen.queryByRole("button", { name: "Show every machine" })).toBeNull();
+  });
+
+  it("shows only that machine's cards on ?machine=, names it in a chip and counts only its workspaces", async () => {
+    await show(fleet(both(), two()), vi.fn(), {}, false, `/?machine=${OTHER}`);
+    expect(names()).toEqual(["elsewhere"]);
+    const chip = screen.getByRole("button", { name: "Show every machine" }).parentElement!;
+    expect(chip.textContent).toContain("laptop");
+    expect(screen.getByText(/1 workspace · 1 machine/)).toBeDefined();
+  });
+
+  it("filters the shipping grouping and the timeline too", async () => {
+    await show(fleet(both(), two()), vi.fn(), {}, true, `/shipping?machine=${OTHER}`);
+    expect(await screen.findByRole("article", { name: "elsewhere" })).toBeDefined();
+    expect(names()).toEqual(["elsewhere"]);
+    expect(screen.getByRole("button", { name: "Show every machine" })).toBeDefined();
+    document.body.innerHTML = "";
+    await show(fleet(both(), two()), vi.fn(), {}, false, `/timeline?machine=${ME}`);
+    expect(await screen.findByRole("region", { name: "Timeline" })).toBeDefined();
+    expect(screen.getByRole("button", { name: "Show every machine" }).parentElement!.textContent).toContain("studio");
+    expect(screen.queryByText("elsewhere")).toBeNull();
+  });
+
+  it("shows every card again and drops the param when the chip is removed", async () => {
+    const { router } = await show(fleet(both(), two()), vi.fn(), {}, false, `/?machine=${OTHER}`);
+    fireEvent.click(screen.getByRole("button", { name: "Show every machine" }));
+    await waitFor(() => expect(names()).toEqual(all));
+    expect(router.state.location.search).toEqual({});
+    expect(router.state.location.pathname).toBe("/");
+    expect(screen.queryByRole("button", { name: "Show every machine" })).toBeNull();
+  });
+
+  it("shows every card and no chip for an unknown machine id", async () => {
+    await show(fleet(both(), two()), vi.fn(), {}, false, "/?machine=nope");
+    expect(names()).toEqual(all);
+    expect(screen.queryByRole("button", { name: "Show every machine" })).toBeNull();
+  });
+
+  it("keeps the machine when the lens changes", async () => {
+    const { router } = await show(fleet(both(), two()), vi.fn(), {}, false, `/?machine=${OTHER}`);
+    const link = within(screen.getByRole("navigation", { name: "View" })).getByRole("link", { name: "Shipping" });
+    expect(link.getAttribute("href")).toBe(`/shipping?machine=${OTHER}`);
+    fireEvent.click(link);
+    await waitFor(() => expect(router.state.location.pathname).toBe("/shipping"));
+    expect(screen.getByRole("button", { name: "Show every machine" })).toBeDefined();
+  });
+});
