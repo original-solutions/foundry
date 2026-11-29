@@ -145,6 +145,7 @@ Changed through the acting coordinator, like every P1 shared setting.
 | factory on | project | off |
 | GitHub login | project | written when the factory is turned on |
 | claims paused | project, and fleet | not paused |
+| priority | project | normal |
 | `poll_seconds` | fleet | 30, from 10 to 60 |
 | `feedback_seconds` | fleet | 600 |
 | `max_runs` | fleet | 3 |
@@ -154,6 +155,11 @@ Changed through the acting coordinator, like every P1 shared setting.
 - A run holds one of `max_runs` from its claim until its session reports its pull request or the run ends, as the runner counts it. A gate failure sent back to such a session takes no slot, as with the runner. Several runs can be in that state at once, so more sessions than `max_runs` can be at work. Each is a session its machine already counts, so machine limits still hold.
 - A gate holds one of `max_gates` while it runs. A gate has no session, so it does not count toward a machine's session limit. Its machine's load and disk limits apply.
 - A pass that claims more than one issue counts each machine it picked as one session fuller for the rest of the pass, as P1's placement does for creates in flight.
+- A project's priority is `high`, `normal` or `low`, with weights 4, 2 and 1. A free machine goes to the project whose next run leaves it furthest below its share, so all Normal splits the fleet evenly, High takes more and Low is never shut out. Pause stays the only off switch, and a running build is never stopped. A project's score is `(runs + 1) / weight`, where `runs` is what it holds across the whole fleet, and the lower score is the stronger claim. It is compared in integers. A tie goes to the project with fewer runs, then to the one granted a run least recently (a project never granted counts as oldest), then to the lower project id.
+- A project is waiting when its claim step ends with an unblocked ready issue it did not claim, because no slot or no machine was free. It stops waiting when its claim step finds none, when its claims are paused (project or fleet), when its pass does not hold the lease, and when it is turned off. Before each claim, a pass skips every machine that holds the login of a waiting project with a stronger claim than its own, and says so with `<machine>: kept for <project>`. It asks again before each claim, since its own runs grow. When every machine it was refused was kept for a stronger project, the issue waits with `waiting behind <project>` (several names joined by `, `). Any other refusal gives `no machine can take it now: …`, which lists the kept machines too. A waiting mark is ignored by a rival once its pass number has stayed the same across two of that rival's own completed passes, so a hung pass holds no one up.
+- The rule does not apply to feedback rounds, to gates, or to a claimed run that needs a machine to launch: finishing work already started comes first. A run prefers the narrowest machine among those that pass every limit: the one that holds the fewest distinct logins of projects whose factory is on, then the lowest load per core, then the fewest sessions. A gate does not.
+- A machine on an older build that relays or saves a project's setting resets its priority to Normal, because it reads the setting without the field and writes it back. There is no protocol change, no merge rule and no refusal for this. Set the priority again once the fleet is updated.
+- Each coordinator's book balances only the projects whose lease it holds. Today one machine holds every lease, so one book sees every project. If leases split, each book balances its own projects only.
 
 ### GitHub tokens
 
