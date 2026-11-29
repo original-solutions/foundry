@@ -50,6 +50,23 @@ export interface FleetAlertsSummary {
   present: boolean;
 }
 
+/**
+ * A section's heading row as the board draws it: its icon, the title, a count pill (left out when `count` is) and a rule to
+ * the edge. The board's lanes (`LaneSection`) and the Fleet alerts group under Needs you share it, so the two stay alike.
+ */
+export function SectionHead({ id, level: Heading = "h2", title, tone = "text-neutral-400", icon, count, hint }: { id: string; level?: "h2" | "h3"; title: string; tone?: string; icon?: ReactNode; count?: number; hint?: string }) {
+  return (
+    <div className="flex items-center gap-2 px-1" title={hint}>
+      {icon && <span className={tone}>{icon}</span>}
+      <Heading id={id} className={`text-xs font-semibold tracking-wider uppercase ${tone}`}>
+        {title}
+      </Heading>
+      {count !== undefined && <span className="rounded-full bg-neutral-800 px-1.5 text-[11px] text-neutral-400">{count}</span>}
+      <span aria-hidden="true" className="h-px flex-1 bg-neutral-800" />
+    </div>
+  );
+}
+
 /** The kinds that read as one line: what happened and the machine, with where to go. */
 const oneLine: ReadonlySet<string> = new Set<AttentionKind>(["machine_offline", "disk_low", "gateway_unhealthy", "update_refused", "setting_overwritten", "setup_failed"]);
 
@@ -91,13 +108,7 @@ function Alerts({ items, error }: { items: AttentionItem[]; error: Error | null 
   const cards = byTodo(items.filter((item) => !oneLine.has(item.kind)));
   return (
     <section aria-labelledby={id} className="flex flex-col gap-2">
-      <div className="flex items-center gap-2 px-1">
-        <h3 id={id} className="text-xs font-semibold tracking-wider text-neutral-400 uppercase">
-          Fleet alerts
-        </h3>
-        {items.length > 0 && <span className="rounded-full bg-neutral-800 px-1.5 text-[11px] text-neutral-400">{items.length}</span>}
-        <span aria-hidden="true" className="h-px flex-1 bg-neutral-800" />
-      </div>
+      <SectionHead id={id} level="h3" title="Fleet alerts" count={items.length > 0 ? items.length : undefined} />
       {error && items.length === 0 ? (
         <p className="px-1 text-sm text-neutral-400">
           {couldNot("check what needs attention", error)} It tries again every {RETRY_EVERY / 1000} seconds.

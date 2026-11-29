@@ -26,7 +26,7 @@ import { useCardChanges, useOnScreen } from "./cardChanges";
 import { LayoutSwitch, loadLayout, saveLayout, WorkspaceLine, type Layout } from "./BoardList";
 import { Timeline } from "./Timeline";
 import { ProjectFace } from "./ProjectFace";
-import { FleetAlerts, useFleetAlerts } from "./attention/AttentionList";
+import { FleetAlerts, SectionHead, useFleetAlerts } from "./attention/AttentionList";
 import { WaitingList } from "./placement/WaitingList";
 
 /**
@@ -265,14 +265,7 @@ function LaneSection({
   const id = useId();
   return (
     <section aria-labelledby={id} className="flex flex-col gap-3">
-      <div className="flex items-center gap-2 px-1" title={hint}>
-        <span className={tone}>{icon}</span>
-        <h2 id={id} className={`text-xs font-semibold tracking-wider uppercase ${tone}`}>
-          {title}
-        </h2>
-        <span className="rounded-full bg-neutral-800 px-1.5 text-[11px] text-neutral-400">{count}</span>
-        <span aria-hidden="true" className="h-px flex-1 bg-neutral-800" />
-      </div>
+      <SectionHead id={id} title={title} tone={tone} icon={icon} count={count} hint={hint} />
       {Children.count(children) === 0 ? null : list ? (
         <ul className="divide-y divide-neutral-800/80 overflow-hidden rounded-xl border border-neutral-800 bg-neutral-900/60">
           {Children.map(children, (child) => (
