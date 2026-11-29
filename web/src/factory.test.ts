@@ -2,8 +2,8 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { FactoryStatus } from "./api";
-import { githubRepo, issueUrl, parseRun, settingsLine, tally, useFactoryOverview } from "./factory";
+import type { FactoryStatus, ProjectFactory } from "./api";
+import { githubRepo, issueUrl, keepAnswer, parseRun, settingsLine, stillKept, tally, useFactoryOverview } from "./factory";
 import { json, mockFetch } from "./test-utils";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -67,6 +67,42 @@ describe("tally", () => {
 
   it("counts nothing for no statuses", () => {
     expect(tally([])).toEqual({ ready: 0, building: 0, held: 0, finished: 0 });
+  });
+});
+
+describe("keepAnswer and stillKept", () => {
+  const s0: ProjectFactory = { on: false, login: "", paused: false };
+  const a1: ProjectFactory = { on: true, login: "bot", paused: false };
+  const a2: ProjectFactory = { on: true, login: "bot", paused: true };
+
+  it("keeps an answer while the settings hold what they held when it was sent or answered", () => {
+    const kept = keepAnswer(undefined, a1, [s0, s0]);
+    expect(kept.value).toEqual(a1);
+    expect(stillKept(kept, s0)).toBe(true);
+    // A new object with the same setting, its fields in another order, is the same setting.
+    expect(stillKept(kept, { paused: false, login: "", on: false })).toBe(true);
+  });
+
+  it("drops an answer once the settings hold it", () => {
+    expect(stillKept(keepAnswer(undefined, a1, [s0]), { login: "bot", paused: false, on: true })).toBe(false);
+  });
+
+  it("drops an answer once the settings move to a setting not seen, so it cannot come back if they go back", () => {
+    expect(stillKept(keepAnswer(undefined, a1, [s0]), { on: false, login: "x", paused: false })).toBe(false);
+  });
+
+  it("keeps the newest answer of a chain while the settings catch up to an answer before it", () => {
+    const first = keepAnswer(undefined, a1, [s0, s0]);
+    const second = keepAnswer(first, a2, [s0, s0]);
+    expect(second.value).toEqual(a2);
+    expect(stillKept(second, s0)).toBe(true);
+    expect(stillKept(second, a1)).toBe(true);
+    expect(stillKept(second, a2)).toBe(false);
+  });
+
+  it("starts afresh after an answer that was dropped", () => {
+    const fresh = keepAnswer(undefined, a2, [a1]);
+    expect(stillKept(fresh, s0)).toBe(false);
   });
 });
 
