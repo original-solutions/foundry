@@ -2854,7 +2854,7 @@ mod tests {
     use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
     use foundry_proto::record::{MachineSample, Record, Session, Workspace};
     use foundry_proto::settings::{Limits, Machine, SharedSettings};
-    use foundry_proto::state::SessionState;
+    use foundry_proto::state::{SessionState, TerminalState};
 
     use super::*;
     use crate::clock::FakeClock;
@@ -3012,6 +3012,48 @@ mod tests {
         book: Arc<Book>,
         memo: Memo,
         credential: Option<ActingAs>,
+        /// Whether the host of a project on one answers this pass; `None` leaves the fleet's
+        /// view as it is, which reads every host as not answering.
+        host_online: Option<bool>,
+    }
+
+    /// The fleet's view with a host that answers, or does not.
+    struct HostOnline<'a>(&'a StoreView, bool);
+
+    impl FleetView for HostOnline<'_> {
+        fn workspaces_named(&self, p: ProjectId, n: &str) -> Vec<&Record<Workspace>> {
+            self.0.workspaces_named(p, n)
+        }
+        fn archived(&self, w: WorkspaceId) -> bool {
+            self.0.archived(w)
+        }
+        fn session_of(&self, w: WorkspaceId) -> Option<Record<Session>> {
+            self.0.session_of(w)
+        }
+        fn session_state(&self, s: SessionId) -> Option<SessionState> {
+            self.0.session_state(s)
+        }
+        fn terminal(&self, t: TerminalId) -> Option<(TerminalState, Option<i32>)> {
+            self.0.terminal(t)
+        }
+        fn session_turn(&self, s: SessionId) -> Option<&SessionTurn> {
+            self.0.session_turn(s)
+        }
+        fn online(&self, target: Target) -> bool {
+            match target {
+                Target::Host(_) => self.1,
+                Target::Machine(_) => self.0.online(target),
+            }
+        }
+        fn unreachable_for(&self, target: Target) -> Duration {
+            self.0.unreachable_for(target)
+        }
+        fn samples(&self) -> &[Record<MachineSample>] {
+            self.0.samples()
+        }
+        fn held(&self, target: Target) -> Option<&MachineHeld> {
+            self.0.held(target)
+        }
     }
 
     fn limits(max_sessions: u32) -> Limits {
@@ -3122,6 +3164,7 @@ mod tests {
                 book: Arc::new(Book::default()),
                 memo: Memo::default(),
                 credential: None,
+                host_online: None,
             }
         }
 
@@ -3145,6 +3188,11 @@ mod tests {
         }
 
         fn pass(&mut self) -> PassReport {
+            let hosted = HostOnline(&self.view, self.host_online.unwrap_or(false));
+            let view: &dyn FleetView = match self.host_online {
+                Some(_) => &hosted,
+                None => &self.view,
+            };
             let world = World {
                 credential: self.credential.clone(),
                 project: &self.project,
@@ -3152,7 +3200,7 @@ mod tests {
                 guard: self.guard.as_ref(),
                 tracker: &self.tracker,
                 worker: &self.worker,
-                view: &self.view,
+                view,
                 ledger: &self.ledger,
                 store: &self.store,
                 me: me(),
@@ -3921,31 +3969,73 @@ mod tests {
             assert_eq!(report.foreign.len(), 1, "{report:?}");
         }
 
-        /// A project on Vims claims at its host, and placement is asked of no machine: with no
-        /// machine online at all the claim is made, and its marker names `vims`.
+        /// A project on Vims claims at its host, and placement is asked of no machine: a
+        /// machine of the fleet is online and would be placed on if it were asked, and the claim
+        /// names `vims` and no machine.
         #[test]
         fn a_vims_project_claims_at_its_host_with_no_placement() {
             let mut rig = Rig::new();
             rig.project.host = Some(foundry_proto::factory::HostKind::Vims);
-            rig.view = StoreView::default();
+            rig.host_online = Some(true);
             rig.hub.ready(5);
             let report = rig.pass();
             assert_eq!(report.failed, None, "{report:?}");
             assert_eq!(rig.claimed_issues(), vec![5], "{:?}", rig.hub.writes());
             assert_eq!(report.claimed.len(), 1);
+            let claim: Vec<String> = rig
+                .hub
+                .writes()
+                .into_iter()
+                .filter(|w| w.contains("foundry:claim"))
+                .collect();
+            assert!(claim.iter().all(|w| w.contains(" vims -->")), "{claim:?}");
+            let machine = builder_machine().to_string();
             assert!(
-                rig.hub
-                    .writes()
-                    .iter()
-                    .any(|w| w.contains("foundry:claim") && w.contains(" vims -->")),
+                rig.hub.writes().iter().all(|w| !w.contains(&machine)),
                 "{:?}",
                 rig.hub.writes()
             );
-            // Placement reserves a machine of the fleet: a host has none to reserve.
-            assert!(
-                rig.creates().iter().all(|r| r.name.starts_with("fac/5-")),
-                "{:?}",
-                rig.creates()
+        }
+
+        /// A project on a host claims nothing while the host does not answer, and each ready
+        /// issue says so.
+        #[test]
+        fn a_vims_project_claims_nothing_while_vims_does_not_answer() {
+            let mut rig = Rig::new();
+            rig.project.host = Some(foundry_proto::factory::HostKind::Vims);
+            rig.host_online = Some(false);
+            rig.hub.ready(5);
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            assert!(rig.claimed_issues().is_empty());
+            let reason = waiting_reason(&report, 5).expect("a reason");
+            assert!(reason.contains("does not answer"), "{reason}");
+        }
+
+        /// A project on a host is paused by its own host setting, as a fleet project is by its
+        /// factory setting.
+        #[test]
+        fn a_paused_vims_project_claims_nothing_and_says_why() {
+            use foundry_proto::factory::{HostOptions, ProjectHost, VimsOptions};
+            let mut rig = Rig::new();
+            rig.project.host = Some(foundry_proto::factory::HostKind::Vims);
+            rig.host_online = Some(true);
+            rig.shared.project_host.insert(
+                project_id(),
+                ProjectHost {
+                    on: true,
+                    paused: true,
+                    login: LOGIN.into(),
+                    options: HostOptions::Vims(VimsOptions::default()),
+                },
+            );
+            rig.hub.ready(5);
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            assert!(rig.claimed_issues().is_empty());
+            assert_eq!(
+                waiting_reason(&report, 5).as_deref(),
+                Some("claims are paused for this project")
             );
         }
 
