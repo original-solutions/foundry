@@ -332,7 +332,10 @@ describe("App", () => {
 
     act(() => sockets("/api/events").at(-1)!.end(1006));
 
-    expect(screen.getByRole("navigation", { name: "Home" }).closest("[data-stale]")).not.toBeNull();
+    // The bar itself carries the mark: an element with `display: contents` has no box to grey.
+    const bar = screen.getByRole("navigation", { name: "Home" });
+    expect(bar.hasAttribute("data-stale")).toBe(true);
+    for (let up = bar.parentElement; up && up.tagName !== "MAIN"; up = up.parentElement) expect(up.className.split(" ")).not.toContain("contents");
   });
 
   it("never moves an open terminal when the connection line comes and goes, and greys the fleet around it but not its screen", async () => {
@@ -2866,9 +2869,9 @@ describe("App", () => {
       await open(path, live);
       const bar = screen.getByRole("navigation", { name: "Home" });
       expect(bar.className.split(" ")).toContain("md:hidden");
-      // In its own frozen wrapper, so it greys with the fleet it counts.
-      expect(document.querySelector("main")!.lastElementChild).toBe(bar.parentElement);
-      expect(bar.closest("[data-fleet]")).toBe(bar.parentElement);
+      // The bar is main's last child and carries data-fleet itself, with no `contents` wrapper (which has no box to grey).
+      expect(document.querySelector("main")!.lastElementChild).toBe(bar);
+      expect(bar.hasAttribute("data-fleet")).toBe(true);
     });
 
     it("mounts no phone bar over an open terminal", async () => {

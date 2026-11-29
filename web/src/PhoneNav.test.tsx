@@ -15,9 +15,9 @@ const two = settings({
 const calm = [sample(ME, 1), sample(OTHER, 1)];
 const asking: AnyRecord[] = [...calm, workspace(ME, "w1", "fix login"), terminal(ME, "t1", "w1"), session(ME, "s1", "w1", "t1", "waiting_for_you")];
 
-async function show(records: AnyRecord[], over: { online?: string[]; factory?: ReturnType<typeof factoryStatuses>; path?: string } = {}) {
+async function show(records: AnyRecord[], over: { stale?: boolean; online?: string[]; factory?: ReturnType<typeof factoryStatuses>; path?: string } = {}) {
   const onMenu = vi.fn();
-  await renderApp(<PhoneNav machines={fleet(records, two, {}, over.online)} factory={over.factory} onMenu={onMenu} />, over.path);
+  await renderApp(<PhoneNav machines={fleet(records, two, {}, over.online)} factory={over.factory} stale={over.stale} onMenu={onMenu} />, over.path);
   return { onMenu, bar: () => within(screen.getByRole("navigation", { name: "Home" })) };
 }
 
@@ -31,6 +31,18 @@ describe("PhoneNav", () => {
       ["Machines", "/machines"],
     ]);
     expect(bar().getByRole("button", { name: "Workspaces" }).getAttribute("aria-controls")).toBe("sidebar");
+  });
+
+  it("carries data-stale on the bar itself only while stale", async () => {
+    await show(calm, { stale: true });
+    const bar = screen.getByRole("navigation", { name: "Home" });
+    expect(bar.hasAttribute("data-stale")).toBe(true);
+    expect(bar.hasAttribute("data-fleet")).toBe(true);
+  });
+
+  it("carries no data-stale when not stale", async () => {
+    await show(calm);
+    expect(screen.getByRole("navigation", { name: "Home" }).hasAttribute("data-stale")).toBe(false);
   });
 
   it("opens the workspaces from Workspaces", async () => {
