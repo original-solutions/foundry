@@ -2408,6 +2408,93 @@ mod tests {
         running.abort();
     }
 
+    /// The secret store cannot be read while a project with two logins runs as its second: it
+    /// goes on as the second, with no restart.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_unreadable_secret_store_leaves_a_project_running_as_its_second_login() {
+        let (_dir, store) = open_store();
+        let mut settings = settings_with(&[(1, "a")]);
+        settings
+            .project_factory
+            .get_mut(&project(1))
+            .unwrap()
+            .logins = vec!["a".into(), "b".into()];
+        store.lock().unwrap().apply_settings(settings).unwrap();
+        let host = fake_host();
+        host.trackers
+            .lock()
+            .unwrap()
+            .insert("b".into(), Arc::new(Hiding::new(Hub::new(), shown())));
+        let clock = Arc::new(FakeClock::new());
+        let freshness = Arc::new(Freshness::new(clock.clone()));
+        let service = Factory::new(store.clone(), me(), host.clone(), freshness, clock.clone());
+        let running = tokio::spawn(service.serve());
+        let host2 = host.clone();
+        tokio::task::spawn_blocking(move || {
+            wait_for("the project runs as b", || {
+                *host2.made_as.lock().unwrap() == ["b"]
+            })
+        })
+        .await
+        .unwrap();
+        host.unreadable.store(true, Ordering::SeqCst);
+        for _ in 0..3 {
+            clock.advance(SCAN);
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+        assert_eq!(*host.made_as.lock().unwrap(), ["b"], "no restart");
+        let leases = host.made.lock().unwrap();
+        assert!(!leases[0].1.released.load(Ordering::SeqCst));
+        drop(leases);
+        running.abort();
+    }
+
+    /// A tracker made anew for a project, as when an installation token is re-minted, is no
+    /// change of the project while its acting login's token mark is the same.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_trackers_new_token_with_the_acting_logins_mark_unchanged_restarts_nothing() {
+        let (_dir, store) = open_store();
+        store
+            .lock()
+            .unwrap()
+            .apply_settings(settings_with(&[(1, LOGIN)]))
+            .unwrap();
+        let host = fake_host();
+        let remade = |host: &FakeHost| {
+            host.trackers
+                .lock()
+                .unwrap()
+                .insert(LOGIN.into(), Arc::new(Hiding::new(Hub::new(), shown())));
+        };
+        remade(&host);
+        let clock = Arc::new(FakeClock::new());
+        let freshness = Arc::new(Freshness::new(clock.clone()));
+        let service = Factory::new(store.clone(), me(), host.clone(), freshness, clock.clone());
+        let running = tokio::spawn(service.serve());
+        let host2 = host.clone();
+        tokio::task::spawn_blocking(move || {
+            wait_for("the first lease", || host2.made.lock().unwrap().len() == 1)
+        })
+        .await
+        .unwrap();
+        for _ in 0..3 {
+            remade(&host);
+            clock.advance(SCAN);
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+        assert_eq!(host.made.lock().unwrap().len(), 1, "leases made stays 1");
+        // The mark changing is what restarts it.
+        host.marks.lock().unwrap().insert(LOGIN.into(), 2);
+        clock.advance(SCAN);
+        let host2 = host.clone();
+        tokio::task::spawn_blocking(move || {
+            wait_for("a second lease", || host2.made.lock().unwrap().len() == 2)
+        })
+        .await
+        .unwrap();
+        running.abort();
+    }
+
     #[test]
     fn every_gh_of_a_login_shares_the_hosts_budget_for_it() {
         use std::os::unix::fs::PermissionsExt;
@@ -4354,7 +4441,7 @@ mod tests {
     /// The credential a project's calls use, over a scripted GitHub and a fake `gh`.
     mod credentials {
         use std::os::unix::fs::PermissionsExt;
-        use std::sync::atomic::{AtomicU16, AtomicU64};
+        use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64};
 
         use super::*;
         use crate::factory::github::app::{Http, Method, Reply, Request};
@@ -4377,6 +4464,14 @@ mod tests {
             /// What a mint answers: 201 for a token.
             mint: AtomicU16,
             minted: AtomicU64,
+            /// The mint requests made, whatever they were answered.
+            mints: AtomicU64,
+            /// What the installation's repository listing answers: 200 for the listing.
+            listing: AtomicU16,
+            /// Whether the listing names the project's repo, else only `original-solutions/other`.
+            includes: AtomicBool,
+            /// The listing requests made.
+            listed: AtomicU64,
         }
 
         impl Http for Github {
@@ -4399,6 +4494,7 @@ mod tests {
                         ),
                     ),
                     "POST /app/installations/11/access_tokens" => {
+                        self.mints.fetch_add(1, Ordering::SeqCst);
                         let status = self.mint.load(Ordering::SeqCst);
                         if status != 201 {
                             return reply(status, "{}".into());
@@ -4410,11 +4506,24 @@ mod tests {
                             format!(r#"{{"token":"ghs_{n}","expires_at":"{expires}"}}"#),
                         )
                     }
-                    "GET /installation/repositories?per_page=100&page=1" => reply(
-                        200,
-                        r#"{"total_count":1,"repositories":[{"full_name":"original-solutions/other"}]}"#
-                            .into(),
-                    ),
+                    "GET /installation/repositories?per_page=100&page=1" => {
+                        self.listed.fetch_add(1, Ordering::SeqCst);
+                        let status = self.listing.load(Ordering::SeqCst);
+                        if status != 200 {
+                            return reply(status, "{}".into());
+                        }
+                        let name = if self.includes.load(Ordering::SeqCst) {
+                            REPO
+                        } else {
+                            "original-solutions/other"
+                        };
+                        reply(
+                            200,
+                            format!(
+                                r#"{{"total_count":1,"repositories":[{{"full_name":"{name}"}}]}}"#
+                            ),
+                        )
+                    }
                     other => panic!("unexpected call {other}"),
                 }
             }
@@ -4429,6 +4538,8 @@ mod tests {
             secrets: Arc<MemorySecrets>,
             github: Arc<Github>,
             wall: Arc<AtomicU64>,
+            /// The factory clock the trackers read.
+            clock: Arc<FakeClock>,
             trackers: Trackers,
         }
 
@@ -4453,6 +4564,10 @@ mod tests {
                     all,
                     mint: AtomicU16::new(201),
                     minted: AtomicU64::new(0),
+                    mints: AtomicU64::new(0),
+                    listing: AtomicU16::new(200),
+                    includes: AtomicBool::new(false),
+                    listed: AtomicU64::new(0),
                 });
                 let clock_of = wall.clone();
                 let minter = Arc::new(github::app::AppTokens::new(
@@ -4468,13 +4583,17 @@ mod tests {
                 .unwrap();
                 std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
                 let held: Arc<dyn Secrets> = secrets.clone();
-                let trackers = Trackers::with_app_tokens(held, Arc::new(FakeClock::new()), minter)
+                let clock = Arc::new(FakeClock::new());
+                let wall_of = wall.clone();
+                let trackers = Trackers::with_app_tokens(held, clock.clone(), minter)
+                    .with_wall(Arc::new(move || wall_of.load(Ordering::SeqCst)))
                     .with_program(program);
                 Rig {
                     dir,
                     secrets,
                     github,
                     wall,
+                    clock,
                     trackers,
                 }
             }
@@ -4560,6 +4679,7 @@ mod tests {
             assert!(!logged.text().contains(LOGIN_TOKEN), "{}", logged.text());
             // A mint that succeeds, then a failure later: logged again.
             rig.github.mint.store(201, Ordering::SeqCst);
+            rig.clock.advance(MINT_BACKOFF);
             rig.call(REPO, &["rawphp"]).unwrap();
             assert_eq!(rig.ran_with().last().unwrap(), "ghs_1");
             rig.wall.fetch_add(2 * HOUR, Ordering::SeqCst);
@@ -4632,6 +4752,216 @@ mod tests {
                 .unwrap();
             assert_eq!(counted(&rig, "app:original-solutions"), 2);
             assert_eq!(counted(&rig, "rawphp"), 0);
+        }
+
+        fn count(counter: &AtomicU64) -> u64 {
+            counter.load(Ordering::SeqCst)
+        }
+
+        /// A pause of the App's REST budget that lasts well past the test.
+        fn pause_the_app(rig: &Rig) {
+            rig.trackers
+                .budget("app:original-solutions")
+                .lock()
+                .unwrap()
+                .spent_until
+                .insert(
+                    Budget::Rest,
+                    Spent {
+                        until: Duration::from_secs(3 * 3600),
+                        until_text: "2026-11-26T11:23:12Z".into(),
+                        read_at: None,
+                    },
+                );
+        }
+
+        #[test]
+        fn the_first_login_with_a_token_is_found_once_for_every_reader() {
+            let secrets = MemorySecrets::default();
+            secrets.set("github:blank", "  ").unwrap();
+            secrets.set("github:rawphp", "ghp_a").unwrap();
+            secrets.set("github:other", "ghp_b").unwrap();
+            let found = |logins: &[&str]| first_login_with_token(&secrets, &names(logins)).unwrap();
+            assert_eq!(
+                found(&["nobody", "blank", "rawphp", "other"]).as_deref(),
+                Some("rawphp")
+            );
+            assert_eq!(found(&["nobody", "blank"]), None);
+            assert_eq!(found(&[]), None);
+        }
+
+        #[test]
+        fn a_selected_repos_installation_that_refuses_its_listing_leaves_no_call_to_the_login() {
+            let rig = Rig::new(true, false);
+            rig.github.listing.store(403, Ordering::SeqCst);
+            for _ in 0..2 {
+                match rig.call(REPO, &["rawphp"]) {
+                    Err(TrackerError::Paused { login, .. }) => {
+                        assert_eq!(login, "app:original-solutions");
+                    }
+                    other => panic!("expected the App's pause, got {other:?}"),
+                }
+            }
+            assert!(rig.ran_with().is_empty(), "{:?}", rig.ran_with());
+            assert_eq!(counted(&rig, "rawphp"), 0);
+            assert!(
+                rig.trackers
+                    .budget("app:original-solutions")
+                    .lock()
+                    .unwrap()
+                    .spent_until
+                    .contains_key(&Budget::Rest)
+            );
+        }
+
+        #[test]
+        fn a_spent_app_the_repo_was_reached_through_is_not_asked_again_to_reach_it() {
+            let rig = Rig::new(true, false);
+            rig.github.includes.store(true, Ordering::SeqCst);
+            rig.call(REPO, &["rawphp"]).unwrap();
+            assert_eq!(count(&rig.github.listed), 1);
+            pause_the_app(&rig);
+            rig.github.listing.store(403, Ordering::SeqCst);
+            // Past the five minutes the answer is kept: no listing is made while paused.
+            rig.clock.advance(REACH_KEPT + Duration::from_secs(1));
+            for _ in 0..2 {
+                assert!(matches!(
+                    rig.call(REPO, &["rawphp"]),
+                    Err(TrackerError::Paused { .. })
+                ));
+            }
+            assert_eq!(count(&rig.github.listed), 1);
+            assert_eq!(rig.ran_with(), ["ghs_1"]);
+        }
+
+        #[test]
+        fn whether_the_installation_reaches_a_repo_is_kept_five_minutes_per_repo() {
+            let rig = Rig::new(true, false);
+            rig.github.includes.store(true, Ordering::SeqCst);
+            for _ in 0..3 {
+                rig.call(REPO, &["rawphp"]).unwrap();
+                rig.trackers.git_token(REPO, &names(&["rawphp"])).unwrap();
+                rig.clock.advance(Duration::from_secs(60));
+            }
+            assert_eq!(count(&rig.github.listed), 1);
+            // Another repo, listed on its own.
+            rig.trackers
+                .credential("Original-Solutions/other", &names(&["rawphp"]))
+                .unwrap();
+            assert_eq!(count(&rig.github.listed), 2);
+            rig.clock.advance(REACH_KEPT);
+            rig.call(REPO, &["rawphp"]).unwrap();
+            assert_eq!(count(&rig.github.listed), 3);
+        }
+
+        #[test]
+        fn a_repo_with_no_credential_is_not_listed_again_every_lease_tick() {
+            let rig = Rig::new(true, false);
+            let logins = names(&["nobody"]);
+            for _ in 0..3 {
+                assert_eq!(rig.trackers.git_token(REPO, &logins), None);
+                rig.clock.advance(Duration::from_secs(10));
+            }
+            assert_eq!(count(&rig.github.listed), 1);
+        }
+
+        #[test]
+        fn a_failed_mint_is_not_tried_again_for_a_minute() {
+            let rig = Rig::new(true, true);
+            rig.github.mint.store(401, Ordering::SeqCst);
+            let logins = names(&["rawphp"]);
+            rig.call(REPO, &["rawphp"]).unwrap();
+            assert_eq!(count(&rig.github.mints), 1);
+            for _ in 0..3 {
+                rig.clock.advance(Duration::from_secs(15));
+                rig.call(REPO, &["rawphp"]).unwrap();
+                assert_eq!(
+                    rig.trackers.git_token(REPO, &logins),
+                    Some(("rawphp".to_owned(), LOGIN_TOKEN.to_owned()))
+                );
+            }
+            assert_eq!(rig.ran_with(), [LOGIN_TOKEN; 4]);
+            assert_eq!(count(&rig.github.mints), 1);
+            rig.clock.advance(Duration::from_secs(15));
+            rig.call(REPO, &["rawphp"]).unwrap();
+            assert_eq!(count(&rig.github.mints), 2);
+        }
+
+        #[test]
+        fn a_remembered_login_is_served_only_while_the_projects_logins_hold_it() {
+            let rig = Rig::new(false, true);
+            rig.secrets.set("github:bob", "ghp_bob").unwrap();
+            rig.trackers.credential(REPO, &names(&["rawphp"])).unwrap();
+            assert_eq!(
+                rig.trackers.git_token(REPO, &names(&["rawphp"])),
+                Some(("rawphp".to_owned(), LOGIN_TOKEN.to_owned()))
+            );
+            assert_eq!(
+                rig.trackers.git_token(REPO, &names(&["bob"])),
+                Some(("bob".to_owned(), "ghp_bob".to_owned()))
+            );
+            // Its case is no matter, as a login's is not on GitHub.
+            rig.trackers.credential(REPO, &names(&["rawphp"])).unwrap();
+            assert_eq!(
+                rig.trackers.git_token(REPO, &names(&["RawPhp", "bob"])),
+                Some(("rawphp".to_owned(), LOGIN_TOKEN.to_owned()))
+            );
+        }
+
+        #[test]
+        fn a_remembered_app_that_can_no_longer_mint_falls_to_the_logins_for_the_lease() {
+            let rig = Rig::new(true, true);
+            let logins = names(&["rawphp"]);
+            assert_eq!(
+                rig.trackers.credential(REPO, &logins).unwrap().label(),
+                "app:original-solutions"
+            );
+            rig.wall.fetch_add(2 * HOUR, Ordering::SeqCst);
+            rig.github.mint.store(401, Ordering::SeqCst);
+            assert_eq!(
+                rig.trackers.git_token(REPO, &logins),
+                Some(("rawphp".to_owned(), LOGIN_TOKEN.to_owned()))
+            );
+        }
+
+        /// The lease's token source, as the daemon makes it: the App's token where it reaches the
+        /// repo, the first login's otherwise, asked at each git call.
+        #[test]
+        fn the_lease_source_gives_git_the_apps_token_where_it_reaches_the_repo_else_the_logins() {
+            fn token_of(auth: &crate::git_auth::GitAuth) -> String {
+                let mut command = std::process::Command::new("git");
+                auth.apply(&mut command);
+                let var = command
+                    .get_envs()
+                    .find(|(key, _)| *key == crate::git_auth::TOKEN_VAR)
+                    .and_then(|(_, value)| value)
+                    .expect("the token variable");
+                var.to_string_lossy().into_owned()
+            }
+            let app = Rig::new(true, true);
+            let source = lease_source(
+                app.trackers.clone(),
+                REPO.to_owned(),
+                names(&["rawphp"]),
+                app.dir.path().to_owned(),
+            );
+            app.trackers.credential(REPO, &names(&["rawphp"])).unwrap();
+            let auth = source().expect("an auth");
+            assert_eq!(auth.login(), "app:original-solutions");
+            assert_eq!(token_of(&auth), "ghs_1");
+
+            let none = Rig::new(true, false);
+            let source = lease_source(
+                none.trackers.clone(),
+                REPO.to_owned(),
+                names(&["rawphp"]),
+                none.dir.path().to_owned(),
+            );
+            let auth = source().expect("an auth");
+            assert_eq!(auth.login(), "rawphp");
+            assert_eq!(token_of(&auth), LOGIN_TOKEN);
+            none.secrets.set("github:rawphp", "  ").unwrap();
+            assert!(source().is_none());
         }
 
         #[test]
