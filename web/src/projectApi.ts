@@ -18,6 +18,9 @@ export async function removeProject(id: string): Promise<void> {
   if (status !== 204) throw refused(status, json);
 }
 
+/** A project's factory setting as a save sends it: with no priority, so the daemon keeps the stored one. */
+export type FactoryEdit = Omit<ProjectFactory, "priority">;
+
 /**
  * Saves a project's whole factory setting, with the login trimmed and a blank one sent as none,
  * which takes the coordinator's default; the setting the daemon answers it holds. The daemon hides
@@ -25,7 +28,7 @@ export async function removeProject(id: string): Promise<void> {
  * holds, and a hidden login is given as the one sent, blank when none was. A priority is sent only
  * when `priority` is given, so a save that leaves it out keeps the stored one.
  */
-export async function saveProjectFactory(id: string, factory: Omit<ProjectFactory, "priority">, priority?: Priority): Promise<ProjectFactory> {
+export async function saveProjectFactory(id: string, factory: FactoryEdit, priority?: Priority): Promise<ProjectFactory> {
   const login = factory.login.trim();
   const answer = await setProjectFactory(id, { on: factory.on, paused: factory.paused, login: login === "" ? null : login, ...(priority === undefined ? {} : { priority }) });
   return answer.login === HIDDEN ? { ...answer, login } : answer;
