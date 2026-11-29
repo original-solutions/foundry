@@ -1727,8 +1727,10 @@ impl<'a, 'w> Pass<'a, 'w> {
         self.see_finished(&unfinished)?;
         // A run that finished stuck or needs-info waits for a person while its issue keeps that
         // label, when it is the issue's newest run, by the snapshot's listing of the label. A run
-        // that went stuck in this very pass shows from the next one, which reads the snapshot again
-        // since that run's label write moved the count.
+        // that went stuck in this very pass shows once a search has the label: its label write
+        // moved the count, so the next pass searches, but GitHub's search index can lag a label
+        // change, and an answer without it shows the run from the refresh after, at most
+        // `SNAPSHOT_EVERY` later (P2d's "Risks").
         let mut newest: BTreeMap<u64, &RunId> = BTreeMap::new();
         for run in self.memo.finished.keys().chain(&unfinished) {
             let slot = newest.entry(run.issue()).or_insert(run);

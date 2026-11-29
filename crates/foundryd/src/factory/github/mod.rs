@@ -144,7 +144,11 @@ pub trait Tracker: Send + Sync {
     /// How many label writes of `repo` succeeded through this tracker's `gh` seam: an `issue
     /// edit` that adds or removes a label, an `issue close`, an `issue reopen`. It only grows, so
     /// a snapshot that kept it can tell a write came after it. A tracker that does not count
-    /// answers 0, and one that wraps another answers the other's count.
+    /// answers 0. A tracker that wraps another must forward this to it (as [`Hiding`] does): the
+    /// default 0 would keep the pass on a snapshot up to [`SNAPSHOT_EVERY`] old after its own
+    /// label writes, and nothing would say so.
+    ///
+    /// [`SNAPSHOT_EVERY`]: crate::factory::pass::SNAPSHOT_EVERY
     fn label_writes(&self, repo: &str) -> u64 {
         let _ = repo;
         0
