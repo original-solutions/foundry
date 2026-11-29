@@ -99,11 +99,11 @@ const shared = (values: string[]) => (values.every((value) => value === values[0
 export const firstLine = (text: string) => text.split("\n", 1)[0];
 
 /**
- * An item's line when folded. A `what` with a second paragraph (text after a blank line) carries
- * a session's own words there, such as why a run stopped, so its line is the first line up to and
- * including its first ": " followed by the first line of that paragraph: "The factory's run of
- * acme/app#7 is stuck: make check fails on this machine." Any other `what`, or one whose first
- * line has no ": " or whose second paragraph is empty, gives its first line.
+ * An item's line when folded. A `what` with a second paragraph (text after a blank line) gives the
+ * first line up to and including its first ": " followed by the first line of that paragraph,
+ * whoever wrote it. For a run whose session said why it stopped, that is the session's own words:
+ * "The factory's run of acme/app#7 is stuck: make check fails on this machine." Any other `what`,
+ * or one whose first line has no ": " or whose second paragraph is empty, gives its first line.
  */
 export function collapsed(text: string): string {
   const lines = text.split("\n");
