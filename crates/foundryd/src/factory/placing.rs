@@ -261,9 +261,7 @@ fn kept_for(held: Option<&MachineHeld>, kept: &[Kept]) -> Option<String> {
     let held = held?;
     let mut names: Vec<&str> = Vec::new();
     for keep in kept {
-        if held.logins.iter().any(|login| *login == keep.login)
-            && !names.contains(&keep.name.as_str())
-        {
+        if held.logins.contains(&keep.login) && !names.contains(&keep.name.as_str()) {
             names.push(&keep.name);
         }
     }
