@@ -1168,7 +1168,8 @@ pub fn go_stuck(
     go_stuck_after(ctx, issue, at, code, stop, after_stop, Ending::Stop)
 }
 
-/// How [`go_stuck_after`] ended the run.
+/// How [`go_stuck_after`] ended the run. The gate's stuck path (`gating.rs`) still drops it and
+/// says Stuck; mapping it there, and `#[must_use]` here, are #535.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StuckEnd {
     /// The run went stuck: labelled, commented on, and finished as stuck.

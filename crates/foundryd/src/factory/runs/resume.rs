@@ -1099,13 +1099,12 @@ fn finish_own_stuck(
                 Stop::new(reason.clone()),
                 None,
             )?;
-            return Ok(Some(match end {
-                StuckEnd::Stuck => ResumeStep::Stuck {
+            return Ok(Some(stuck_step(
+                end,
+                ResumeStep::Stuck {
                     reason: reason.clone(),
                 },
-                StuckEnd::Abandoned => ResumeStep::Abandoned,
-                StuckEnd::Ended => ResumeStep::Ended,
-            }));
+            )));
         }
         return Ok(None);
     };
@@ -1161,11 +1160,17 @@ fn finish_own_stuck(
     };
     let reason = stop.reason.clone();
     let end = go_stuck(ctx, run.issue(), at, &decision.code, stop, None)?;
-    Ok(Some(match end {
-        StuckEnd::Stuck => ResumeStep::Stuck { reason },
+    Ok(Some(stuck_step(end, ResumeStep::Stuck { reason })))
+}
+
+/// The step of a run [`go_stuck`] ended as `end`: `stuck` when it went stuck, else the step of
+/// the end it found instead (a person closed the issue, or the run's own merge did).
+fn stuck_step(end: StuckEnd, stuck: ResumeStep) -> ResumeStep {
+    match end {
+        StuckEnd::Stuck => stuck,
         StuckEnd::Abandoned => ResumeStep::Abandoned,
         StuckEnd::Ended => ResumeStep::Ended,
-    }))
+    }
 }
 
 /// How the session ended, when it has: gone from the fleet, finished or failed with no result
@@ -1447,11 +1452,10 @@ fn stuck(
     stop: Stop,
 ) -> Result<ResumeStep, RunError> {
     let reason = stop.reason.clone();
-    Ok(match go_stuck(ctx, run.issue(), at, code, stop, None)? {
-        StuckEnd::Stuck => ResumeStep::Stuck { reason },
-        StuckEnd::Abandoned => ResumeStep::Abandoned,
-        StuckEnd::Ended => ResumeStep::Ended,
-    })
+    Ok(stuck_step(
+        go_stuck(ctx, run.issue(), at, code, stop, None)?,
+        ResumeStep::Stuck { reason },
+    ))
 }
 
 /// Where the resume continues: the open pull request's head, else the run's own branch when it
@@ -6192,6 +6196,27 @@ mod tests {
             assert!(rig.finished(&run));
             assert!(create_calls(&rig).is_empty());
             assert!(start_calls(&rig).is_empty());
+        }
+
+        /// The snapshot holds the issue open and the stuck path's live read finds a person
+        /// closed it: the step is the run's abandonment, not a stuck run.
+        #[test]
+        fn a_stuck_line_with_no_decision_on_an_issue_a_person_closed_abandons_the_run() {
+            let (mut rig, run) = archived_and_waiting_for_a_machine();
+            rig.write(
+                &run,
+                Event::Stuck {
+                    reason: "said stuck".into(),
+                    branch: None,
+                    commits_ahead: None,
+                },
+            );
+            rig.sim.set_closed(true);
+            rig.snapshot = Some(snapshot_holding(&["factory:building"], &[LOGIN], UPDATED));
+            assert_eq!(pass(&rig, &run), ResumeStep::Abandoned);
+            assert!(rig.finished(&run));
+            assert!(rig.sim.writes().is_empty());
+            assert!(create_calls(&rig).is_empty());
         }
 
         #[test]

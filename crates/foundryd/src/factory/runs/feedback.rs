@@ -1401,11 +1401,20 @@ fn stuck(
     stop: Stop,
 ) -> Result<FeedbackStep, RunError> {
     let reason = recorded_reason(&stop);
-    Ok(match go_stuck(ctx, run.issue(), at, code, stop, None)? {
-        StuckEnd::Stuck => FeedbackStep::Stuck { reason },
+    Ok(stuck_step(
+        go_stuck(ctx, run.issue(), at, code, stop, None)?,
+        FeedbackStep::Stuck { reason },
+    ))
+}
+
+/// The step of a run [`go_stuck`] ended as `end`: `stuck` when it went stuck, else the step of
+/// the end it found instead (a person closed the issue, or the run's own merge did).
+fn stuck_step(end: StuckEnd, stuck: FeedbackStep) -> FeedbackStep {
+    match end {
+        StuckEnd::Stuck => stuck,
         StuckEnd::Abandoned => FeedbackStep::Abandoned,
         StuckEnd::Ended => FeedbackStep::Ended,
-    })
+    }
 }
 
 /// The newest decision's detail: the `stuck-detail` step right before its `stuck-stop`.
@@ -1473,11 +1482,7 @@ fn finish_stuck(
     }
     let reason = recorded_reason(&stop);
     let end = go_stuck(ctx, run.issue(), &mut at, &decision.code, stop, None)?;
-    Ok(Some(match end {
-        StuckEnd::Stuck => FeedbackStep::Stuck { reason },
-        StuckEnd::Abandoned => FeedbackStep::Abandoned,
-        StuckEnd::Ended => FeedbackStep::Ended,
-    }))
+    Ok(Some(stuck_step(end, FeedbackStep::Stuck { reason })))
 }
 
 // ----- a round under way -----

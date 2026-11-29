@@ -469,13 +469,12 @@ fn finish_begun_stuck(
             Stop::new(reason.clone()),
             None,
         )?;
-        return Ok(match end {
-            StuckEnd::Stuck => BuildStep::Stuck {
+        return Ok(stuck_step(
+            end,
+            BuildStep::Stuck {
                 reason: reason.clone(),
             },
-            StuckEnd::Abandoned => BuildStep::Abandoned,
-            StuckEnd::Ended => BuildStep::Ended,
-        });
+        ));
     }
     let Some(raw) = &seen.stuck_stop else {
         return Err(RunError::Invalid(format!("run {run} has no stuck path")));
@@ -486,13 +485,30 @@ fn finish_begun_stuck(
     stop.detail = seen.stuck_detail.clone();
     stop.session_text = session_text_again(ctx, seen, &decision.code)?;
     let reason = recorded_reason(&stop);
-    Ok(
-        match go_stuck(ctx, issue, at, &decision.code, stop, None)? {
-            StuckEnd::Stuck => BuildStep::Stuck { reason },
-            StuckEnd::Abandoned => BuildStep::Abandoned,
-            StuckEnd::Ended => BuildStep::Ended,
-        },
-    )
+    Ok(stuck_step(
+        go_stuck(ctx, issue, at, &decision.code, stop, None)?,
+        BuildStep::Stuck { reason },
+    ))
+}
+
+/// The step of a run [`go_stuck`] ended as `end`: `stuck` when it went stuck, else the step of
+/// the end it found instead (a person closed the issue, or the run's own merge did).
+fn stuck_step(end: StuckEnd, stuck: BuildStep) -> BuildStep {
+    match end {
+        StuckEnd::Stuck => stuck,
+        StuckEnd::Abandoned => BuildStep::Abandoned,
+        StuckEnd::Ended => BuildStep::Ended,
+    }
+}
+
+/// The step of a run [`go_stuck`] ended as `end`: `stuck` when it went stuck, else the step of
+/// the end it found instead (a person closed the issue, or the run's own merge did).
+fn limit_step(end: StuckEnd, stuck: LimitStep) -> LimitStep {
+    match end {
+        StuckEnd::Stuck => stuck,
+        StuckEnd::Abandoned => LimitStep::Abandoned,
+        StuckEnd::Ended => LimitStep::Ended,
+    }
 }
 
 /// What the session said that a stuck path with `code` quotes, read again from the session's
@@ -658,13 +674,10 @@ impl Step<'_, '_> {
     /// The run goes stuck under `code`, with `stop`.
     fn stuck(&self, at: &mut Progress, code: &str, stop: Stop) -> Result<BuildStep, RunError> {
         let reason = recorded_reason(&stop);
-        Ok(
-            match go_stuck(self.ctx, self.run.issue(), at, code, stop, None)? {
-                StuckEnd::Stuck => BuildStep::Stuck { reason },
-                StuckEnd::Abandoned => BuildStep::Abandoned,
-                StuckEnd::Ended => BuildStep::Ended,
-            },
-        )
+        Ok(stuck_step(
+            go_stuck(self.ctx, self.run.issue(), at, code, stop, None)?,
+            BuildStep::Stuck { reason },
+        ))
     }
 
     /// A session that waits for a person is stuck at once, with its question.
@@ -1058,13 +1071,10 @@ fn time_limit_at(ctx: &RunContext<'_>, run: &RunId, now_ms: u64) -> Result<Limit
     let reason = recorded_reason(&stop);
     // Called by the pass before any step, so the pass is what decided.
     let mut at = progress_from(run, CauseStep::Pass, &seen, State::Triage);
-    Ok(
-        match go_stuck(ctx, run.issue(), &mut at, TIME_LIMIT_CODE, stop, None)? {
-            StuckEnd::Stuck => LimitStep::Stopped { reason },
-            StuckEnd::Abandoned => LimitStep::Abandoned,
-            StuckEnd::Ended => LimitStep::Ended,
-        },
-    )
+    Ok(limit_step(
+        go_stuck(ctx, run.issue(), &mut at, TIME_LIMIT_CODE, stop, None)?,
+        LimitStep::Stopped { reason },
+    ))
 }
 
 #[cfg(test)]
@@ -2903,6 +2913,28 @@ mod tests {
             rig.snapshot = Some(snapshot_holding(&["factory:building"], &[LOGIN], UPDATED));
             assert_eq!(pass(&rig, &run), BuildStep::Abandoned);
             no_writes(&rig);
+        }
+
+        /// The same for a stuck decision begun, its comment not posted, and no `stuck` line.
+        #[test]
+        fn a_stuck_decision_begun_on_an_issue_a_person_closed_abandons_the_run() {
+            let (mut rig, run) = built();
+            let message = "Done.\nFACTORY-DONE: https://github.com/rawphp/softfac/pull/13";
+            end_turn(&mut rig, 1, message);
+            rig.sim.fail("issue comment", 1);
+            assert!(advance(&rig.ctx(), &run).is_err());
+            let seen = rig.ctx().seen(&run).unwrap();
+            assert!(seen.stuck_stop.is_some() && seen.stuck.is_none());
+            say(&rig, message);
+            rig.sim.set_closed(true);
+            rig.snapshot = Some(snapshot_holding(&["factory:building"], &[LOGIN], UPDATED));
+            let writes = rig.sim.writes();
+            assert_eq!(pass(&rig, &run), BuildStep::Abandoned);
+            assert_eq!(rig.sim.writes(), writes);
+            assert_eq!(
+                cause_of_last(&rig, &run),
+                ("advance".into(), "issue-closed".into())
+            );
         }
 
         #[test]
