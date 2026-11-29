@@ -2013,7 +2013,7 @@ mod tests {
     #[test]
     fn set_from_refuses_a_blank_or_control_value_and_stores_nothing() {
         let (_dir, secrets) = file();
-        for name in [GATEWAY, "github:octocat", VIMS] {
+        for name in [GATEWAY, "github:octocat"] {
             for (input, blank) in [("   \n", true), ("a\tb\n", false), ("a\0b\n", false)] {
                 let error = set_from(&secrets, name, input.as_bytes()).unwrap_err();
                 match (&error, blank) {
@@ -2079,6 +2079,13 @@ mod tests {
         set_from(&secrets, VIMS, "vims_tok\n".as_bytes()).unwrap();
         assert_eq!(VIMS, "vims");
         assert_eq!(stored(&secrets, "vims").as_deref(), Some("vims_tok"));
+    }
+
+    #[test]
+    fn set_from_stores_a_vims_value_with_a_tab_in_it() {
+        let (_dir, secrets) = file();
+        set_from(&secrets, VIMS, "vims\ttok\n".as_bytes()).unwrap();
+        assert_eq!(stored(&secrets, "vims").as_deref(), Some("vims\ttok"));
     }
 
     #[test]
