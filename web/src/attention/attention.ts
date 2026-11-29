@@ -35,6 +35,8 @@ export interface AttentionItem {
   issue_url: string | null;
   /** The pull request the run reported. */
   pr_url: string | null;
+  /** Whether its run can be retried from it: only a run stuck item whose run did not stop on its issue text or its approval. Absent counts as no. */
+  retryable?: boolean;
 }
 
 /** Each kind's name for one item, and for several after their count. */
@@ -105,8 +107,11 @@ export const aboutASession = (item: AttentionItem) => item.kind === "session_wai
 /** Only these clear when a person says so; every other item clears on its own. */
 export const dismissable = (item: AttentionItem) => item.kind === "setting_overwritten";
 
-/** A run stuck item can be retried: its issue moves from `factory:stuck` back to `factory:ready`, and the item clears when the factory claims it again. */
-export const retryable = (item: AttentionItem) => item.kind === "run_stuck";
+/**
+ * A run stuck item the daemon marks retryable can be retried: its issue moves from `factory:stuck` back to `factory:ready`, and the item clears when the factory claims it again.
+ * A run that stopped on its issue text or its approval is not: a person reviews the text and applies `factory:ready` on GitHub.
+ */
+export const retryable = (item: AttentionItem) => item.kind === "run_stuck" && item.retryable === true;
 
 /**
  * A failed setup's terminal has already exited, so closing it from the item ends nothing that still runs.

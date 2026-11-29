@@ -173,6 +173,7 @@ describe("AttentionList", () => {
     terminal: null,
     issue_url: "https://github.com/tc/people-hub/issues/7",
     pr_url: null,
+    retryable: true,
   };
 
   it("offers retry only on a run stuck item, and reads the list again after it", async () => {
@@ -183,6 +184,19 @@ describe("AttentionList", () => {
     fireEvent.click(retry);
     await waitFor(() => expect(screen.queryByText(runStuck.what)).toBeNull());
     expect(requests).toContainEqual({ url: "/api/attention/run_stuck%3Atc__people-hub__7__1/retry", method: "POST" });
+  });
+
+  it("offers no retry on a run stuck item that stopped on its issue text, and keeps its issue link", async () => {
+    const onText: AttentionItem = {
+      ...runStuck,
+      what: "The factory's run of tc/people-hub#7 is stuck: the issue text was changed during the build by someone who is not an instructor",
+      retryable: false,
+    };
+    lists = [[onText]];
+    await renderApp(<AttentionList />);
+    expect(await screen.findByText(onText.what)).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Issue" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
   });
 
   it("disables retry while its request is pending and enables it again after", async () => {

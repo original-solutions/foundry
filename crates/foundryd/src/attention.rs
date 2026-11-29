@@ -59,11 +59,13 @@
 //! - `POST /api/attention/{id}/retry`: retries a "run stuck" item through the acting
 //!   coordinator, which moves the run's issue from `factory:stuck` to `factory:ready` as the
 //!   project's login, `204` once both labels are edited. Any other item is `409`, as is a run
-//!   whose issue no longer carries `factory:stuck`, which is left as it is; an id that names no
-//!   item is `404`. A coordinator with no usable token for the login is `503`, a GitHub
-//!   refusal is `502`, and GitHub or the acting coordinator not answering in time `504`; a
-//!   failed one answers with its error, which names no token. An acting coordinator older than
-//!   this route does not carry it and refuses it with `400`, and nothing is written.
+//!   whose issue no longer carries `factory:stuck`, which is left as it is, and a run that
+//!   stopped on its issue text or its approval, whose item says it is not `retryable`: a person
+//!   reviews that text and applies `factory:ready` on GitHub. An id that names no item is
+//!   `404`. A coordinator with no usable token for the login is `503`, a GitHub refusal is
+//!   `502`, and GitHub or the acting coordinator not answering in time `504`; a failed one
+//!   answers with its error, which names no token. An acting coordinator older than this route
+//!   does not carry it and refuses it with `400`, and nothing is written.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -88,7 +90,9 @@ use crate::api::edit_status;
 use crate::clock::Clock;
 use crate::coordinator::{self, Coordinator};
 use crate::factory::github::{OtherKind, Retried, Tracker, TrackerError};
-use crate::factory::messages::TIME_LIMIT;
+use crate::factory::messages::{
+    CANNOT_CONFIRM, CANNOT_VERIFY_DURING_BUILD, CHANGED_DURING_BUILD, TEXT_CHANGED, TIME_LIMIT,
+};
 use crate::factory::runs::building::SESSION_WAITING;
 use crate::factory::status::{Freshness, believed};
 use crate::machine::{Over, over_limits};
@@ -162,6 +166,9 @@ pub struct Item {
     pub issue_url: Option<String>,
     /// The pull request the run reported, when it did.
     pub pr_url: Option<String>,
+    /// Whether its run can be retried from it: only a "run stuck" item, and only when the run
+    /// did not stop on its issue text or its approval ([`retryable`]).
+    pub retryable: bool,
 }
 
 /// What every source reads: the records held from every owner, the shared settings, the
@@ -203,6 +210,7 @@ impl Fleet {
             terminal: None,
             issue_url: None,
             pr_url: None,
+            retryable: false,
         }
     }
 }
@@ -650,6 +658,7 @@ fn factory_items(
                 todo.to_owned(),
             );
             item.issue_url = Some(issue_url(&held.run));
+            item.retryable = kind == Kind::RunStuck && retryable(&held.reason);
             item.pr_url = held
                 .pr_url
                 .clone()
@@ -725,6 +734,21 @@ fn run_stuck_todo(reason: &str) -> &'static str {
         "Read the factory's last comment on the issue, fix the cause, then move the issue out of \
          factory:stuck"
     }
+}
+
+/// Whether a run that stopped for `reason`, read before [`redact`], can be retried from its item:
+/// not when it stopped because its issue text was changed by someone who is not an instructor,
+/// or could not be shown to be as an instructor approved it. The factory's own word for those is
+/// to review the issue text and apply `factory:ready` again, which a retry would skip.
+fn retryable(reason: &str) -> bool {
+    ![
+        CHANGED_DURING_BUILD,
+        CANNOT_VERIFY_DURING_BUILD,
+        CANNOT_CONFIRM,
+        TEXT_CHANGED,
+    ]
+    .iter()
+    .any(|stop| reason.starts_with(stop))
 }
 
 /// The "factory idle" item of `project`, when it stands: for a reason the believed status
@@ -1099,6 +1123,17 @@ async fn retry(
             );
         }
     };
+    if !item.retryable {
+        return error(
+            StatusCode::CONFLICT,
+            format!(
+                "the run of {} stopped because its issue text could not be shown to be as an \
+                 instructor approved it, so nothing was changed: review the issue text, then \
+                 apply factory:ready on GitHub",
+                issue(&run)
+            ),
+        );
+    }
     let acting = match attention.coordinator.acting().await {
         Ok(acting) => acting,
         Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
@@ -1999,16 +2034,21 @@ mod tests {
         assert!(world.of(Kind::RunNeedsInfo).is_empty());
     }
 
-    /// The todo of the run-stuck item a run of issue 12 stuck for `reason` raises.
-    fn stuck_todo(reason: &str) -> String {
+    /// The run-stuck item a run of issue 12 stuck for `reason` raises.
+    fn stuck_item(reason: &str) -> Item {
         let mut world = World::new();
         let project = world.factory_project(true);
         let mut status = holding(project, 3, 7);
         status.held_up.push(held_up(12, HeldUpKind::Stuck, reason));
         world.status(world.peer, status);
-        let items = world.of(Kind::RunStuck);
+        let mut items = world.of(Kind::RunStuck);
         assert_eq!(items.len(), 1, "{items:?}");
-        items[0].todo.clone()
+        items.remove(0)
+    }
+
+    /// The todo of the run-stuck item a run of issue 12 stuck for `reason` raises.
+    fn stuck_todo(reason: &str) -> String {
+        stuck_item(reason).todo
     }
 
     #[test]
@@ -2050,6 +2090,48 @@ mod tests {
             stuck_todo("the gate failed: the run passed its time limit"),
             todo
         );
+    }
+
+    #[test]
+    fn a_run_stuck_on_its_issue_text_or_its_approval_cannot_be_retried_from_its_item() {
+        use crate::factory::messages::{
+            CANNOT_CONFIRM, CANNOT_VERIFY_DURING_BUILD, CHANGED_DURING_BUILD, TEXT_CHANGED,
+        };
+        use crate::factory::runs::{Stop, recorded_reason};
+        for reason in [
+            CHANGED_DURING_BUILD,
+            CANNOT_VERIFY_DURING_BUILD,
+            CANNOT_CONFIRM,
+            TEXT_CHANGED,
+        ] {
+            let recorded = recorded_reason(&Stop::new(reason));
+            assert!(!stuck_item(&recorded).retryable, "{recorded}");
+        }
+    }
+
+    #[test]
+    fn a_run_stuck_for_any_other_reason_can_be_retried_and_no_other_item_can() {
+        use crate::factory::messages::{CHANGED_DURING_BUILD, TIME_LIMIT};
+        use crate::factory::runs::building::SESSION_WAITING;
+        let other = format!("the gate failed: {CHANGED_DURING_BUILD}");
+        for reason in [
+            TIME_LIMIT,
+            SESSION_WAITING,
+            "the gate failed 3 times",
+            &other,
+        ] {
+            assert!(stuck_item(reason).retryable, "{reason}");
+        }
+        let mut world = World::new();
+        let project = world.factory_project(true);
+        let mut status = holding(project, 3, 7);
+        status
+            .held_up
+            .push(held_up(13, HeldUpKind::NeedsInfo, TIME_LIMIT));
+        world.status(world.peer, status);
+        let items = world.of(Kind::RunNeedsInfo);
+        assert_eq!(items.len(), 1, "{items:?}");
+        assert!(!items[0].retryable);
     }
 
     #[test]
@@ -3759,6 +3841,29 @@ mod tests {
         assert_eq!(status, 409, "{body}");
         assert!(body.contains("factory:stuck"), "{body}");
         assert_eq!(tracker.calls().len(), 1, "only the labels were read");
+    }
+
+    #[tokio::test]
+    async fn retrying_a_run_stuck_on_its_issue_text_is_a_conflict_and_never_reaches_github() {
+        use crate::factory::messages::CHANGED_DURING_BUILD;
+        use crate::factory::runs::{Stop, recorded_reason};
+        let tracker = Arc::new(crate::factory::github::FakeTracker::new());
+        let retrier = FakeRetrier::new(Some(tracker.clone()));
+        let reason = recorded_reason(&Stop::new(CHANGED_DURING_BUILD));
+        let (served, id) = served_holding(
+            Some(retrier.clone()),
+            held_up(12, HeldUpKind::Stuck, &reason),
+            |_, _| {},
+        )
+        .await;
+        let (status, list) = served.call("GET", "/api/attention").await;
+        assert_eq!(status, 200, "{list}");
+        assert!(list.contains(r#""retryable":false"#), "{list}");
+        let (status, body) = served.call("POST", &retry_path(&id)).await;
+        assert_eq!(status, 409, "{body}");
+        assert!(body.contains("apply factory:ready"), "{body}");
+        assert!(retrier.asked.lock().unwrap().is_empty());
+        assert!(tracker.calls().is_empty());
     }
 
     #[tokio::test]

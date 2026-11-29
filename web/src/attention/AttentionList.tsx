@@ -14,7 +14,7 @@ const key = ["attention"];
  * lead from the strip beside it, `NextUp`): a card at the head of the page while anything does,
  * nothing otherwise. Each item says what happened, what to do and on which machine, with its terminal one
  * click away. Items of one kind that say the same thing to do share a card that says that todo once and lists each item on a line of its own. A "setting overwritten" item is dismissed here, and a "setup failed" item clears by closing its
- * exited terminal here; a "run stuck" item is retried here, which moves its issue back to ready so the factory claims it again; every other clears on its own.
+ * exited terminal here; a "run stuck" item the daemon marks retryable is retried here, which moves its issue back to ready so the factory claims it again; every other clears on its own.
  * `folded` starts it folded to its count, each time the card shows.
  */
 export function AttentionList({ folded = false }: { folded?: boolean }) {
