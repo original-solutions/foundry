@@ -107,7 +107,7 @@
 //!   answer to the same probe, or the fleet showing the session unreachable, clears it
 //!   (`resume-turn-answered <session> <turn>`).
 //! - A session that finished or failed with no prompt and no turn shown (no turn record, or turn
-//!   0 with no prompt) never got going (#484). Its first turn is asked of the worker once: one
+//!   0 with no prompt) never got going (#484). Its first turn is asked of the worker once a pass: one
 //!   it answers was written and is waited for, as above. Any other answer, an error included,
 //!   sends the run stuck at once in that pass (`session-failed-at-launch`), with no resume
 //!   spent, so a probe that never decides cannot leave the run to `limits.minutes`. Nothing
@@ -1237,7 +1237,7 @@ fn ended(
                 "finished"
             };
             // A session shown with no prompt and no turn never got going, unless its first turn
-            // was written and the records have not synced: the worker is asked for it once. One
+            // was written and the records have not synced: the worker is asked for it, once a pass. One
             // it answers is waited for. Any other answer decides, an error included, so a call
             // that never decides cannot hold the run until its time limit.
             if ctx
@@ -6620,7 +6620,7 @@ mod tests {
 
     /// #484: a session that ends before it takes its launch never got going. The run goes stuck
     /// in the pass that sees it, under its own code, with no resume spent. The worker is asked
-    /// for the session's first turn once, so a first turn written whose record has not synced
+    /// for the session's first turn once a pass, so a first turn written whose record has not synced
     /// is waited for; any other answer decides. A session that took its launch keeps the
     /// interruption's handling.
     mod a_session_that_fails_at_launch {
