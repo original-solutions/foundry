@@ -23,6 +23,7 @@ use foundry_proto::ids::ProjectId;
 use foundry_proto::state::TerminalState;
 
 use crate::factory::config::ProjectConfig;
+use crate::factory::github::CheckStatus;
 use crate::factory::messages::Ended;
 use crate::factory::text::{command_line, short_sha};
 use crate::factory::worker::{CreateWorkspace, WorkerError};
@@ -314,10 +315,45 @@ pub fn regate_results_comment(
     results_comment("passed again", results, attempt, head_sha, base_sha)
 }
 
+/// Whether `url` may stand as a link in a comment: a GitHub page, with no character that could
+/// end the link or the table cell it is in.
+fn plain_github_link(url: &str) -> bool {
+    url.starts_with("https://github.com/")
+        && url
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-._~/:?#@!$&*+,;=%".contains(c))
+}
+
+/// The comment for a pull request whose attempt was gated on its GitHub Actions checks alone
+/// (`gate_in_ci`): each required check, its result and a link to its run, as the read that
+/// decided the pass recorded them. The factory ran no command of its own, so the comment says
+/// nothing of a checkout. Names and results are put in code spans nothing can leave, and a link
+/// that is not a plain GitHub one is left out.
+pub fn ci_results_comment(checks: &[CheckStatus], attempt: u32, head_sha: &str) -> String {
+    let head = short_sha(head_sha);
+    let mut text = format!(
+        "**Factory gate: passed** (attempt {attempt}, on the GitHub Actions checks of the pull request's head `{head}`)\n\n| Check | Result | Run |\n|---|---|---|"
+    );
+    for check in checks {
+        let run = check
+            .url
+            .as_deref()
+            .filter(|url| plain_github_link(url))
+            .map_or_else(|| "-".to_owned(), |url| format!("[run]({url})"));
+        text.push_str(&format!(
+            "\n| {} | {} | {run} |",
+            table_code(&check.name),
+            table_code(&check.conclusion)
+        ));
+    }
+    text
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::factory::config::Limits;
+    use crate::factory::github::CheckState;
 
     const SOME_SHA: &str = "0123456789abcdef0123456789abcdef01234567";
     const BASE: &str = "89abcdef0123456789abcdef0123456789abcdef";
@@ -1171,6 +1207,50 @@ mod tests {
                     "**Factory gate: passed** (attempt 2, run by the factory in a fresh checkout of the pull request's head `{SHORT}`, not merged with the base branch, whose tip was `{BASE_SHORT}`)\n\n| Command | Exit | Time |\n|---|---|---|\n| `cargo test` | 0 | 1.0 s |"
                 )
             );
+        }
+
+        fn check(name: &str, url: Option<&str>) -> CheckStatus {
+            CheckStatus {
+                name: name.into(),
+                state: CheckState::Passed,
+                conclusion: "success".into(),
+                url: url.map(Into::into),
+            }
+        }
+
+        #[test]
+        fn the_ci_results_comment_lists_each_check_with_its_result_and_a_link_to_its_run() {
+            let run = "https://github.com/o/r/actions/runs/1/job/2";
+            assert_eq!(
+                ci_results_comment(
+                    &[check("lint", Some(run)), check("test (1)", None)],
+                    2,
+                    SOME_SHA
+                ),
+                format!(
+                    "**Factory gate: passed** (attempt 2, on the GitHub Actions checks of the pull request's head `{SHORT}`)\n\n| Check | Result | Run |\n|---|---|---|\n| `lint` | `success` | [run]({run}) |\n| `test (1)` | `success` | - |"
+                )
+            );
+        }
+
+        #[test]
+        fn the_ci_results_comment_keeps_a_name_in_its_cell_and_drops_a_link_that_is_not_a_plain_github_one()
+         {
+            for url in [
+                "https://example.com/runs/1",
+                "https://github.com/o/r) [x](https://example.com",
+                "https://github.com/o/r runs",
+                "https://github.com/o/r|x",
+                "javascript:alert(1)",
+                "http://github.com/o/r",
+            ] {
+                let comment = ci_results_comment(&[check("a | b", Some(url))], 1, SOME_SHA);
+                assert!(!comment.contains(url), "{url}: {comment}");
+                assert!(
+                    comment.ends_with("| `a \\| b` | `success` | - |"),
+                    "{url}: {comment}"
+                );
+            }
         }
 
         #[test]
