@@ -108,10 +108,10 @@ use super::progress::{
 };
 use super::start::{self, StartStep};
 use super::{
-    ActionPayload, Closing, Issue, Progress, RunContext, RunError, Stop, StuckStop, abandon,
-    apply_actions, closed_issue, closed_issue_live, end_own_merge, end_run, finish_building,
-    go_stuck, pending_send, progress_from, record_send_typed, recorded_reason, send_once,
-    session_id, stop_session, workspace_id,
+    ActionPayload, Closing, Issue, Progress, RunContext, RunError, Stop, StuckEnd, StuckStop,
+    abandon, apply_actions, closed_issue, closed_issue_live, end_own_merge, end_run,
+    finish_building, go_stuck, pending_send, progress_from, record_send_typed, recorded_reason,
+    send_once, session_id, stop_session, workspace_id,
 };
 use super::{feedback, gating};
 use crate::factory::github::{OtherKind, PullRequest, TrackerError};
@@ -181,6 +181,11 @@ pub enum LimitStep {
     Within,
     /// The run passed its limit and went stuck.
     Stopped { reason: String },
+    /// The run passed its limit, and a person had closed its issue: the run was abandoned.
+    Abandoned,
+    /// The run passed its limit, and its own merged pull request had closed the issue: the run
+    /// ended as merged.
+    Ended,
     /// Not a run the limit applies to: nothing was written.
     Skipped { reason: String },
 }
@@ -456,7 +461,7 @@ fn finish_begun_stuck(
 ) -> Result<BuildStep, RunError> {
     let issue = run.issue();
     if let Some(reason) = &seen.stuck {
-        go_stuck(
+        let end = go_stuck(
             ctx,
             issue,
             at,
@@ -464,9 +469,12 @@ fn finish_begun_stuck(
             Stop::new(reason.clone()),
             None,
         )?;
-        return Ok(BuildStep::Stuck {
-            reason: reason.clone(),
-        });
+        return Ok(stuck_step(
+            end,
+            BuildStep::Stuck {
+                reason: reason.clone(),
+            },
+        ));
     }
     let Some(raw) = &seen.stuck_stop else {
         return Err(RunError::Invalid(format!("run {run} has no stuck path")));
@@ -477,8 +485,30 @@ fn finish_begun_stuck(
     stop.detail = seen.stuck_detail.clone();
     stop.session_text = session_text_again(ctx, seen, &decision.code)?;
     let reason = recorded_reason(&stop);
-    go_stuck(ctx, issue, at, &decision.code, stop, None)?;
-    Ok(BuildStep::Stuck { reason })
+    Ok(stuck_step(
+        go_stuck(ctx, issue, at, &decision.code, stop, None)?,
+        BuildStep::Stuck { reason },
+    ))
+}
+
+/// The step of a run [`go_stuck`] ended as `end`: `stuck` when it went stuck, else the step of
+/// the end it found instead (a person closed the issue, or the run's own merge did).
+fn stuck_step(end: StuckEnd, stuck: BuildStep) -> BuildStep {
+    match end {
+        StuckEnd::Stuck => stuck,
+        StuckEnd::Abandoned => BuildStep::Abandoned,
+        StuckEnd::Ended => BuildStep::Ended,
+    }
+}
+
+/// The step of a run [`go_stuck`] ended as `end`: `stuck` when it went stuck, else the step of
+/// the end it found instead (a person closed the issue, or the run's own merge did).
+fn limit_step(end: StuckEnd, stuck: LimitStep) -> LimitStep {
+    match end {
+        StuckEnd::Stuck => stuck,
+        StuckEnd::Abandoned => LimitStep::Abandoned,
+        StuckEnd::Ended => LimitStep::Ended,
+    }
 }
 
 /// What the session said that a stuck path with `code` quotes, read again from the session's
@@ -644,8 +674,10 @@ impl Step<'_, '_> {
     /// The run goes stuck under `code`, with `stop`.
     fn stuck(&self, at: &mut Progress, code: &str, stop: Stop) -> Result<BuildStep, RunError> {
         let reason = recorded_reason(&stop);
-        go_stuck(self.ctx, self.run.issue(), at, code, stop, None)?;
-        Ok(BuildStep::Stuck { reason })
+        Ok(stuck_step(
+            go_stuck(self.ctx, self.run.issue(), at, code, stop, None)?,
+            BuildStep::Stuck { reason },
+        ))
     }
 
     /// A session that waits for a person is stuck at once, with its question.
@@ -1039,8 +1071,10 @@ fn time_limit_at(ctx: &RunContext<'_>, run: &RunId, now_ms: u64) -> Result<Limit
     let reason = recorded_reason(&stop);
     // Called by the pass before any step, so the pass is what decided.
     let mut at = progress_from(run, CauseStep::Pass, &seen, State::Triage);
-    go_stuck(ctx, run.issue(), &mut at, TIME_LIMIT_CODE, stop, None)?;
-    Ok(LimitStep::Stopped { reason })
+    Ok(limit_step(
+        go_stuck(ctx, run.issue(), &mut at, TIME_LIMIT_CODE, stop, None)?,
+        LimitStep::Stopped { reason },
+    ))
 }
 
 #[cfg(test)]
@@ -2847,6 +2881,62 @@ mod tests {
     mod advance_stuck {
         use super::*;
 
+        /// The snapshot holds the issue open and the live read in the stuck path finds it
+        /// closed by a person: the run is abandoned, and the step says so.
+        #[test]
+        fn a_session_that_said_stuck_on_an_issue_a_person_closed_abandons_the_run() {
+            let (mut rig, run) = built();
+            end_turn(&mut rig, 1, "FACTORY-STOP: stuck");
+            rig.sim.set_closed(true);
+            rig.snapshot = Some(snapshot_holding(&["factory:building"], &[LOGIN], UPDATED));
+            assert_eq!(pass(&rig, &run), BuildStep::Abandoned);
+            no_writes(&rig);
+            assert_eq!(
+                cause_of_last(&rig, &run),
+                ("advance".into(), "issue-closed".into())
+            );
+        }
+
+        /// The same for a stuck decision the ledger holds already.
+        #[test]
+        fn a_stuck_decision_in_the_ledger_on_an_issue_a_person_closed_abandons_the_run() {
+            let (mut rig, run) = built();
+            rig.write(
+                &run,
+                Event::Stuck {
+                    reason: "gave up".into(),
+                    branch: None,
+                    commits_ahead: None,
+                },
+            );
+            rig.sim.set_closed(true);
+            rig.snapshot = Some(snapshot_holding(&["factory:building"], &[LOGIN], UPDATED));
+            assert_eq!(pass(&rig, &run), BuildStep::Abandoned);
+            no_writes(&rig);
+        }
+
+        /// The same for a stuck decision begun, its comment not posted, and no `stuck` line.
+        #[test]
+        fn a_stuck_decision_begun_on_an_issue_a_person_closed_abandons_the_run() {
+            let (mut rig, run) = built();
+            let message = "Done.\nFACTORY-DONE: https://github.com/rawphp/softfac/pull/13";
+            end_turn(&mut rig, 1, message);
+            rig.sim.fail("issue comment", 1);
+            assert!(advance(&rig.ctx(), &run).is_err());
+            let seen = rig.ctx().seen(&run).unwrap();
+            assert!(seen.stuck_stop.is_some() && seen.stuck.is_none());
+            say(&rig, message);
+            rig.sim.set_closed(true);
+            rig.snapshot = Some(snapshot_holding(&["factory:building"], &[LOGIN], UPDATED));
+            let writes = rig.sim.writes();
+            assert_eq!(pass(&rig, &run), BuildStep::Abandoned);
+            assert_eq!(rig.sim.writes(), writes);
+            assert_eq!(
+                cause_of_last(&rig, &run),
+                ("advance".into(), "issue-closed".into())
+            );
+        }
+
         #[test]
         fn carries_out_a_decision_already_in_the_ledger_without_asking_the_worker_or_posting_again()
         {
@@ -4493,6 +4583,38 @@ mod tests {
                 limit(&rig, &run, &cell),
                 LimitStep::Stopped { .. }
             ));
+        }
+
+        /// The pre-check reads a person's close as no own merge, and the stuck path's live read
+        /// ends the run as abandoned, which the step says.
+        #[test]
+        fn the_time_limit_abandons_a_run_past_its_limit_whose_issue_a_person_closed() {
+            let (mut rig, run, cell) = timed_built();
+            sent_back_after_a_pull_request(&rig, &run);
+            rig.sim.set_closed(true);
+            rig.sim
+                .set_pull(12, pull("CLOSED", false, BRANCH, "main", false));
+            rig.snapshot = Some(snapshot_holding(&["factory:building"], &[LOGIN], UPDATED));
+            clock_to(&cell, LIMIT_MS + 1);
+            assert_eq!(limit(&rig, &run, &cell), LimitStep::Abandoned);
+            no_writes(&rig);
+        }
+
+        /// The same where the run's own merged pull request closed the issue between the
+        /// pre-check's read and the stuck path's: the step is the run's end, not a stop.
+        #[test]
+        fn the_time_limit_ends_a_run_past_its_limit_whose_own_merge_closed_the_issue() {
+            let (mut rig, run, cell) = timed_built();
+            sent_back_after_a_pull_request(&rig, &run);
+            rig.sim
+                .set_pull(12, pull("MERGED", false, BRANCH, "main", false));
+            rig.snapshot = Some(snapshot_holding(&["factory:building"], &[LOGIN], UPDATED));
+            clock_to(&cell, LIMIT_MS + 1);
+            let seen = issue_views(&rig.sim.calls(), ISSUE);
+            rig.sim.close_after("issue view", seen + 1);
+            assert_eq!(limit(&rig, &run, &cell), LimitStep::Ended);
+            no_writes(&rig);
+            assert_eq!(last_event(&rig, &run).data["pr_end"], "merged");
         }
 
         #[test]
