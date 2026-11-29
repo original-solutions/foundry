@@ -1062,9 +1062,10 @@ fn shows_trust_prompt(screen: &[u8]) -> bool {
     shows(screen, "trust this folder") || shows(screen, "trust the files")
 }
 
-/// Whether the output shows Claude Code taking a denied permission.
+/// Whether the output shows Claude Code taking a denied permission, in 2.1.332's words or
+/// 2.1.322's.
 fn shows_denial(screen: &[u8]) -> bool {
-    shows(screen, "User rejected")
+    shows(screen, "Rejected write to") || shows(screen, "User rejected")
 }
 
 /// The denial check takes each version's words, through the screen's escape sequences, and
