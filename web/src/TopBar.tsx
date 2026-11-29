@@ -36,6 +36,9 @@ export const places: { to: PlacePath; name: string; mark: PlaceMark; current: (p
   { to: "/machines", name: "Machines", mark: "offline", current: (path) => path === "/machines" },
 ];
 
+/** Whether `path` is the place at `to`'s page, by the same rule both bars mark it with. */
+export const onPlace = (to: PlacePath, path: string): boolean => places.some((place) => place.to === to && place.current(path));
+
 /** The colours of a place's count: amber on the board, muted on the factory. The machines carry a dot, not a count. */
 export const markTone: Record<PlaceMark, string> = { needs: "bg-amber-400 text-neutral-950", held: "bg-neutral-700 text-neutral-200", offline: "bg-red-400" };
 

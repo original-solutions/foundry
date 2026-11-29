@@ -641,6 +641,16 @@ describe("On a phone", () => {
     await show(fleet(records(), settings()));
     expect(screen.getByText("1 needs you · 1 working · 1 quiet")).toBeDefined();
   });
+
+  it("keeps the lens links, which the phone bar does not carry, and hides only the counts beside them", async () => {
+    await show(fleet(records(), settings()));
+    const lens = screen.getByRole("navigation", { name: "View" });
+    for (let element: HTMLElement | null = lens; element && element !== document.body; element = element.parentElement) {
+      expect(element.className.split(" "), element.outerHTML.slice(0, 80)).not.toContain("hidden");
+    }
+    const counts = lens.parentElement!.querySelector("p")!;
+    expect(counts.className.split(" ")).toEqual(expect.arrayContaining(["hidden", "md:block"]));
+  });
 });
 
 describe("The task bar", () => {

@@ -30,7 +30,7 @@ import { Announcer, useAlerts } from "./AlertsBell";
 import { KeySheet, useHelpKey } from "./KeySheet";
 import { Away } from "./Away";
 import { Toasts } from "./Toasts";
-import { TopBar } from "./TopBar";
+import { onPlace, TopBar } from "./TopBar";
 import { PhoneNav } from "./PhoneNav";
 import { Machines } from "./Machines";
 import { Rail } from "./Rail";
@@ -158,8 +158,8 @@ function Layout() {
   const remembering = !sent.synced && memory !== undefined;
   const state = remembering ? { records: memory.records, settings: memory.settings, synced: true, held: {}, protocols: {} } : sent;
   const { terminalId } = useParams({ strict: false });
-  const onMachines = useRouterState({ select: (s) => s.location.pathname === "/machines" });
-  const onFactory = useRouterState({ select: (s) => s.location.pathname === "/factory" });
+  const onMachines = useRouterState({ select: (s) => onPlace("/machines", s.location.pathname) });
+  const onFactory = useRouterState({ select: (s) => onPlace("/factory", s.location.pathname) });
   const onSettings = useRouterState({ select: (s) => s.location.pathname.startsWith("/settings") });
   const briefs = useBriefs(state.records);
   const { data: here } = useQuery(machineQuery);
@@ -546,12 +546,16 @@ function Layout() {
   );
 }
 
-/** The machines on a page of their own, under a "Machines" heading, as `/machines` shows them. */
+/**
+ * The machines on a page of their own, under a "Machines" heading headed like Factory's, as
+ * `/machines` shows them. It lives here because Machines.tsx is outside #446's files; #448, which
+ * edits Machines.tsx, can move it there.
+ */
 function MachinesPage(props: ComponentProps<typeof Machines>) {
   return (
     <div className="absolute inset-0 overflow-y-auto">
       <div className="mx-auto flex max-w-7xl flex-col gap-5 px-4 pt-4 pb-16 md:px-6 md:pt-6">
-        <h1 className="px-1 text-lg font-semibold">Machines</h1>
+        <h1 className="text-lg font-semibold text-neutral-100">Machines</h1>
         <Machines {...props} />
       </div>
     </div>
