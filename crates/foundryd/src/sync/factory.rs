@@ -710,4 +710,127 @@ mod tests {
             "a message of {size} bytes"
         );
     }
+    // --- host_run records, carried only from protocol 8 ---
+
+    fn host_run(version: u64) -> FactoryRecord {
+        use foundry_proto::factory::{HostRun, HostRunBody, VimsRun};
+
+        FactoryRecord {
+            owner: MachineId::random(),
+            version,
+            body: FactoryBody::HostRun(HostRun {
+                run: RunId::new("Trilogy-Care/tc-supplier-portal-v2", 1680, 1).unwrap(),
+                generation: version,
+                body: HostRunBody::Vims(VimsRun::default()),
+            }),
+        }
+    }
+
+    /// Peers over a fresh store holding `records` as this machine's own.
+    fn holding_own(records: Vec<FactoryRecord>) -> (tempfile::TempDir, Peers) {
+        let data = tempfile::tempdir().unwrap();
+        let mut store = Store::open(data.path().join("foundry.db")).unwrap();
+        let me = MachineId::random();
+        for record in records {
+            let record = FactoryRecord {
+                owner: me,
+                ..record
+            };
+            assert_eq!(store.apply_factory(&record, me).unwrap(), Applied::Stored);
+        }
+        let peers = Peers::new(me, Arc::new(Mutex::new(store)), Arc::new(NoDial));
+        (data, peers)
+    }
+
+    /// Every round of [`send_own`] to a peer on `speak` from a cursor at nothing, until it is
+    /// done: the versions of the records sent, and where the cursor ends.
+    async fn sent_to(peers: &Peers, speak: u16) -> (Vec<u64>, u64) {
+        let (send, mut recv) = tokio::sync::mpsc::channel::<String>(64);
+        let mut cursor = Cursor::new(0);
+        while send_own(
+            &peers.inner,
+            &send,
+            MachineId::random(),
+            speak,
+            &mut cursor,
+            true,
+        )
+        .await
+            == Sent::More
+        {}
+        drop(send);
+        let mut versions = Vec::new();
+        while let Some(text) = recv.recv().await {
+            let message: PeerMessage = serde_json::from_str(&text).unwrap();
+            let PeerMessage::FactoryRecords { protocol, records } = message else {
+                panic!("{text}");
+            };
+            assert_eq!(protocol, speak);
+            assert!(!records.is_empty(), "an empty message was sent: {text}");
+            versions.extend(records.iter().map(|record| record.version));
+        }
+        (versions, cursor.sent)
+    }
+
+    #[tokio::test]
+    async fn a_link_before_protocol_8_is_sent_every_factory_record_but_host_run_records() {
+        let (_data, peers) =
+            holding_own(vec![event(1, 10), host_run(2), event(3, 10), host_run(4)]);
+        for speak in [FACTORY_SINCE, HOSTS_SINCE - 1] {
+            assert_eq!(
+                sent_to(&peers, speak).await,
+                (vec![1, 3], 4),
+                "protocol {speak}"
+            );
+        }
+        assert_eq!(sent_to(&peers, HOSTS_SINCE).await, (vec![1, 2, 3, 4], 4));
+    }
+
+    #[tokio::test]
+    async fn a_batch_of_only_host_run_records_sends_nothing_to_a_link_before_protocol_8_and_moves_on()
+     {
+        let count = u64::try_from(BATCH).unwrap() + 5;
+        let mut records: Vec<FactoryRecord> = (1..=count).map(host_run).collect();
+        records.push(event(count + 1, 10));
+        let (_data, peers) = holding_own(records);
+        assert_eq!(
+            sent_to(&peers, HOSTS_SINCE - 1).await,
+            (vec![count + 1], count + 1)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_host_run_record_from_a_link_before_protocol_8_is_dropped() {
+        let (_data, peers) = holding_own(vec![]);
+        let peer = MachineId::random();
+        let mine = |record: FactoryRecord| FactoryRecord {
+            owner: peer,
+            ..record
+        };
+        take(
+            &peers.inner,
+            peer,
+            HOSTS_SINCE - 1,
+            vec![mine(host_run(1)), mine(event(2, 10))],
+        )
+        .await
+        .unwrap();
+        let held = lock(&peers.inner.store)
+            .factory_since(peer, 0, BATCH)
+            .unwrap();
+        assert_eq!(
+            held.iter().map(|record| record.version).collect::<Vec<_>>(),
+            vec![2]
+        );
+        take(&peers.inner, peer, HOSTS_SINCE, vec![mine(host_run(3))])
+            .await
+            .unwrap();
+        let held = lock(&peers.inner.store)
+            .factory_since(peer, 0, BATCH)
+            .unwrap();
+        assert_eq!(
+            held.iter().map(|record| record.version).collect::<Vec<_>>(),
+            vec![2, 3]
+        );
+    }
 }

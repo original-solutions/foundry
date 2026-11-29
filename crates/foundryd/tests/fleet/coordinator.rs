@@ -6,9 +6,15 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use foundry_proto::factory::{FactorySettings, ProjectFactory};
+use foundry_proto::factory::{
+    FactoryBody, FactoryRecord, FactorySettings, FactoryStatus, HostKind, HostOptions, HostRun,
+    HostRunBody, HostSettings, HostWorkspace, LiveRun, ProjectFactory, ProjectHost, RunId,
+    RunOnHost, VimsOptions, VimsRun, VimsSettings, VimsWorkspace, WorkspaceRole,
+};
 use foundry_proto::ids::{MachineId, ProjectId, WorkspaceId};
-use foundry_proto::messages::{ANSWERS_SINCE, EDITS_SINCE, FACTORY_SINCE, PROTOCOL, PeerMessage};
+use foundry_proto::messages::{
+    ANSWERS_SINCE, EDITS_SINCE, FACTORY_SINCE, HOSTS_SINCE, PROTOCOL, PeerMessage,
+};
 use foundry_proto::record::AnyRecord;
 use foundry_proto::settings::{
     Edit, EditId, Limits, Outcome, Overwritten, Project, SettingKey, SettingValue, SharedSettings,
@@ -2792,6 +2798,347 @@ async fn a_peer_before_factory_settings_is_sent_none_and_its_copy_leaves_them(pr
         assert_eq!(message["protocol"], protocol, "{message}");
         assert!(!names_the_factory(message), "{message}");
     }
+}
+
+// --- host settings and host_run records ---
+
+/// The protocol before host settings and `host_run` records.
+const BEFORE_HOSTS: u16 = HOSTS_SINCE - 1;
+
+fn set_host(vcpu_limit: u32) -> Edit {
+    Edit::SetHost {
+        settings: HostSettings::Vims(VimsSettings {
+            vcpu_limit,
+            ..VimsSettings::default()
+        }),
+    }
+}
+
+fn set_project_host(n: u128, template: &str) -> Edit {
+    Edit::SetProjectHost {
+        project: project(n, "").id,
+        host: ProjectHost {
+            on: true,
+            paused: false,
+            login: "tomkaczocha".into(),
+            options: HostOptions::Vims(VimsOptions {
+                template: template.into(),
+                gate_template: String::new(),
+            }),
+        },
+    }
+}
+
+fn vcpu_limit(settings: &SharedSettings) -> Option<u32> {
+    match settings.host.get(&HostKind::Vims) {
+        Some(HostSettings::Vims(vims)) => Some(vims.vcpu_limit),
+        None => None,
+    }
+}
+
+/// Whether `json`, a settings message, names anything of a host: a key, a stamp, a "setting
+/// overwritten" item or the host `seen`.
+fn names_a_host(json: &serde_json::Value) -> bool {
+    let settings = json["settings"].as_object().expect("settings");
+    let keys_of = |field: &str| {
+        settings
+            .get(field)
+            .and_then(|v| v.as_object())
+            .map(|o| o.keys().cloned().collect::<Vec<_>>())
+            .unwrap_or_default()
+    };
+    settings.contains_key("host")
+        || settings.contains_key("project_host")
+        || settings.contains_key("host_seen")
+        || keys_of("stamps")
+            .iter()
+            .chain(keys_of("overwritten").iter())
+            .any(|key| key.contains("host:"))
+}
+
+/// Writes one of `daemon`'s own factory records under its next factory version.
+fn write_own_factory(daemon: &Daemon, body: FactoryBody) -> FactoryRecord {
+    let mut store = lock(&daemon.store);
+    let version = store.own_next_factory_version().unwrap();
+    let record = FactoryRecord {
+        owner: daemon.id,
+        version,
+        body,
+    };
+    assert_eq!(
+        store.apply_factory(&record, daemon.id).unwrap(),
+        Applied::Stored
+    );
+    record
+}
+
+/// A status of `project` whose one live run is on Vims.
+fn vims_status(project: ProjectId, holder: MachineId) -> FactoryStatus {
+    FactoryStatus {
+        project,
+        pass: 3,
+        holds: true,
+        generation: 2,
+        not_holding: None,
+        idle: None,
+        owner_ignored: false,
+        ready: vec![],
+        feedback_waiting: vec![],
+        runs: vec![LiveRun {
+            run: RunId::new("Trilogy-Care/tc-supplier-portal-v2", 1680, 1).unwrap(),
+            title: "feat: the portal".into(),
+            step: "building".into(),
+            machine: holder,
+            gate_retries_used: 0,
+            minutes_used: 4,
+            workspaces: vec![WorkspaceId::random()],
+            sessions: vec![],
+            host: Some(RunOnHost {
+                kind: HostKind::Vims,
+                workspace: "portal-1680-build".into(),
+                unreachable: false,
+                waits_on: Some("Vims's quota".into()),
+            }),
+        }],
+        held_up: vec![],
+        gate_infra: vec![],
+        finished: vec![],
+        foreign: vec![],
+        to_remove: vec![HostWorkspace {
+            kind: HostKind::Vims,
+            run: RunId::new("Trilogy-Care/tc-supplier-portal-v2", 1679, 1).unwrap(),
+            name: "portal-1679-g1".into(),
+        }],
+    }
+}
+
+fn vims_host_run() -> FactoryBody {
+    FactoryBody::HostRun(HostRun {
+        run: RunId::new("Trilogy-Care/tc-supplier-portal-v2", 1680, 1).unwrap(),
+        generation: 2,
+        body: HostRunBody::Vims(VimsRun {
+            workspaces: vec![VimsWorkspace {
+                role: WorkspaceRole::Build,
+                source: "tpl_portal@sha256:aa".into(),
+                commit: "0123456789abcdef0123456789abcdef01234567".into(),
+                setup: vec!["composer install".into()],
+                attempts: [("create".to_owned(), 1)].into(),
+                vims_id: Some("wsp_1".into()),
+                session: None,
+            }],
+        }),
+    })
+}
+
+/// Keeps every message the daemon sends on `conn`, and answers each settings copy with the one
+/// a machine on `protocol` holds and sends back, as
+/// [`a_peer_before_factory_settings_is_sent_none_and_its_copy_leaves_them`]'s peer does.
+fn echoing(
+    conn: Conn,
+    protocol: u16,
+) -> (mpsc::Sender<String>, Arc<Mutex<Vec<serde_json::Value>>>) {
+    let Conn { send, mut recv } = conn;
+    let said = Arc::new(Mutex::new(Vec::<serde_json::Value>::new()));
+    tokio::spawn({
+        let (send, said) = (send.clone(), said.clone());
+        async move {
+            while let Some(text) = recv.recv().await {
+                let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+                lock(&said).push(json.clone());
+                if json["type"] != "settings" {
+                    continue;
+                }
+                let theirs: SharedSettings =
+                    serde_json::from_value(json["settings"].clone()).unwrap();
+                let back = serde_json::to_string(&settings_speaking(&theirs, protocol)).unwrap();
+                if send.send(back).await.is_err() {
+                    return;
+                }
+            }
+        }
+    });
+    (send, said)
+}
+
+/// The factory records the daemon sent in `said`, in order.
+fn factory_records_said(said: &Mutex<Vec<serde_json::Value>>) -> Vec<FactoryRecord> {
+    lock(said)
+        .iter()
+        .filter(|m| m["type"] == "factory_records")
+        .flat_map(|m| serde_json::from_value::<Vec<FactoryRecord>>(m["records"].clone()).unwrap())
+        .collect()
+}
+
+/// A peer on protocol 7 is sent no host setting and no `host_run` record, while a peer on 8
+/// is sent both; both are sent a Vims run's status. The copies the protocol 7 peer sends back,
+/// one with an edit of its own, leave the host settings as they are and do not raise the number.
+#[tokio::test(start_paused = true)]
+async fn a_peer_on_protocol_7_is_sent_no_host_key_and_no_host_run_and_is_sent_a_vims_runs_status() {
+    let (older, newer) = (MachineId::random(), MachineId::random());
+    let fleet = Fleet::start_coordinated_with(1, &[older, newer]);
+    let daemon = &fleet.daemons[0];
+    let (send, said) = echoing(
+        raw_link_speaking(daemon, older, BEFORE_HOSTS).await,
+        BEFORE_HOSTS,
+    );
+    say(&send, &settings_speaking(&daemon.settings(), BEFORE_HOSTS)).await;
+    let _beating = beating(send.clone());
+    let (newer_send, newer_said) = echoing(raw_link(daemon, newer).await, PROTOCOL);
+    say(&newer_send, &settings_message(daemon.settings())).await;
+    let _newer_beating = beating(newer_send.clone());
+    until(WAIT, "both peers are online", || {
+        let online = daemon.peers.online();
+        online.contains(&older) && online.contains(&newer)
+    })
+    .await;
+    assert_eq!(daemon.coordinator().acting().await.unwrap(), daemon.id);
+
+    let coordinator = daemon.coordinator();
+    let host_stamp = coordinator.edit(set_host(12)).await.unwrap();
+    let project_stamp = coordinator
+        .edit(set_project_host(7, "portal"))
+        .await
+        .unwrap();
+    coordinator.edit(set_factory(5)).await.unwrap();
+    let seven = project(7, "").id;
+    write_own_factory(daemon, vims_host_run());
+    let status = write_own_factory(daemon, FactoryBody::Status(vims_status(seven, daemon.id)));
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let seq = daemon.settings().seq;
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    let held = daemon.settings();
+    assert_eq!(held.seq, seq, "the number keeps rising");
+    assert_eq!(vcpu_limit(&held), Some(12));
+    assert!(held.project_host.contains_key(&seven));
+    assert_eq!(
+        held.stamps[&StampKey::Setting(SettingKey::Host(HostKind::Vims))],
+        host_stamp
+    );
+    assert_eq!(
+        held.stamps[&StampKey::Setting(SettingKey::ProjectHost(seven))],
+        project_stamp
+    );
+
+    // The older machine numbers an edit of its own; its copy, which holds no host setting,
+    // brings the edit and leaves the host settings as they are.
+    let mut theirs = held.for_protocol(BEFORE_HOSTS);
+    theirs.seq += 1;
+    theirs.projects.push(project(9, "from the older machine"));
+    theirs.stamps.insert(
+        project_key(9),
+        Stamp {
+            seq: theirs.seq,
+            by: older,
+        },
+    );
+    theirs.seen.insert(older, theirs.seq);
+    say(&send, &settings_speaking(&theirs, BEFORE_HOSTS)).await;
+    let after = holds_project(daemon, 9, Duration::from_secs(2)).await;
+    assert_eq!(vcpu_limit(&after), Some(12));
+    assert_eq!(after.project_host, held.project_host);
+    assert_eq!(after.host_seen, held.host_seen);
+    assert_eq!(
+        after.stamps[&StampKey::Setting(SettingKey::Host(HostKind::Vims))],
+        host_stamp
+    );
+    assert!(after.overwritten.is_empty(), "{:?}", after.overwritten);
+    tokio::time::sleep(Duration::from_secs(5)).await;
+
+    // What the protocol 7 peer was sent: settings with the factory and no host, and every
+    // factory record but the `host_run` one, the Vims run's status among them.
+    {
+        let said = lock(&said);
+        let settings: Vec<_> = said.iter().filter(|m| m["type"] == "settings").collect();
+        assert!(!settings.is_empty(), "no settings were sent");
+        for message in &settings {
+            assert_eq!(message["protocol"], BEFORE_HOSTS, "{message}");
+            assert!(!names_a_host(message), "{message}");
+        }
+        assert!(
+            settings
+                .iter()
+                .any(|m| m["settings"]["factory"]["max_runs"] == 5),
+            "the factory settings never reached the protocol 7 peer"
+        );
+    }
+    let records = factory_records_said(&said);
+    assert!(
+        records.iter().all(|r| r.body.kind() != "host_run"),
+        "{records:?}"
+    );
+    let sent_status = records
+        .iter()
+        .find(|r| r.version == status.version)
+        .expect("the status reached the protocol 7 peer");
+    assert_eq!(sent_status, &status);
+    let FactoryBody::Status(sent) = &sent_status.body else {
+        panic!("{sent_status:?}");
+    };
+    assert!(sent.runs[0].host.is_some(), "{sent:?}");
+
+    // What the protocol 8 peer was sent: the host settings and the `host_run` record.
+    {
+        let newer_said = lock(&newer_said);
+        assert!(
+            newer_said
+                .iter()
+                .any(|m| m["type"] == "settings" && names_a_host(m)),
+            "the host settings never reached the protocol 8 peer"
+        );
+    }
+    let records = factory_records_said(&newer_said);
+    assert!(
+        records.iter().any(|r| r.body.kind() == "host_run"),
+        "{records:?}"
+    );
+    assert!(records.contains(&status), "{records:?}");
+}
+
+/// A host edit is not sent to an acting machine whose link speaks protocol 7, and fails with
+/// the reason, while a factory edit still goes to it.
+#[tokio::test(start_paused = true)]
+async fn a_host_edit_is_refused_with_the_reason_while_the_acting_machine_speaks_protocol_7() {
+    let older = MachineId::random();
+    let fleet = Fleet::start_coordinated_with(1, &[older]);
+    let daemon = &fleet.daemons[0];
+    let (conn, said) = recorded(raw_link_speaking(daemon, older, BEFORE_HOSTS).await);
+    let theirs = ordered_by(&daemon.settings(), older, vec![older, daemon.id]);
+    say(&conn, &settings_speaking(&theirs, BEFORE_HOSTS)).await;
+    let _beat = beating(conn.clone());
+    acting_becomes(&daemon.coordinator(), older, WAIT).await;
+
+    for edit in [
+        set_host(4),
+        set_project_host(7, "portal"),
+        Edit::Dismiss {
+            setting: SettingKey::Host(HostKind::Vims),
+        },
+    ] {
+        let error = tokio::time::timeout(Duration::from_secs(2), daemon.coordinator().edit(edit))
+            .await
+            .expect("the edit waited for an answer the older machine cannot give")
+            .unwrap_err();
+        let text = error.to_string();
+        assert!(text.contains(&older.to_string()), "{text}");
+        assert!(text.contains("protocol 7"), "{text}");
+        assert!(text.contains("host setting"), "{text}");
+    }
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(edits_sent(&said).is_empty(), "{:?}", edits_sent(&said));
+    assert!(daemon.settings().host.is_empty());
+
+    // A factory setting still goes to it.
+    let factory = tokio::spawn({
+        let coordinator = daemon.coordinator();
+        async move { coordinator.edit(set_factory(5)).await }
+    });
+    until(Duration::from_secs(2), "the factory edit is sent", || {
+        edits_sent(&said)
+            .iter()
+            .any(|(_, edit)| matches!(edit, Edit::SetFactory { .. }))
+    })
+    .await;
+    factory.abort();
 }
 
 #[tokio::test(start_paused = true)]

@@ -2150,6 +2150,309 @@ mod tests {
         assert_eq!(out.seq, older.seq);
     }
 
+    // --- host settings ---
+
+    /// The protocol before host settings.
+    const BEFORE_HOSTS: u16 = HOSTS_SINCE - 1;
+
+    fn vims(vcpu_limit: u32) -> foundry_proto::factory::HostSettings {
+        foundry_proto::factory::HostSettings::Vims(foundry_proto::factory::VimsSettings {
+            vcpu_limit,
+            ..foundry_proto::factory::VimsSettings::default()
+        })
+    }
+
+    fn set_host(vcpu_limit: u32) -> Edit {
+        Edit::SetHost {
+            settings: vims(vcpu_limit),
+        }
+    }
+
+    fn project_host(template: &str) -> foundry_proto::factory::ProjectHost {
+        foundry_proto::factory::ProjectHost {
+            on: true,
+            paused: false,
+            login: "tomkaczocha".into(),
+            options: foundry_proto::factory::HostOptions::Vims(
+                foundry_proto::factory::VimsOptions {
+                    template: template.into(),
+                    gate_template: String::new(),
+                },
+            ),
+        }
+    }
+
+    fn set_project_host(n: u128, template: &str) -> Edit {
+        Edit::SetProjectHost {
+            project: ProjectId(uuid::Uuid::from_u128(n)),
+            host: project_host(template),
+        }
+    }
+
+    fn host_value(vcpu_limit: u32) -> SettingValue {
+        SettingValue::Host(vims(vcpu_limit))
+    }
+
+    const VIMS: SettingKey = SettingKey::Host(foundry_proto::factory::HostKind::Vims);
+
+    /// `held` after it takes `copy` from a machine on protocol 7.
+    fn took_from_protocol_7(held: &SharedSettings, copy: &SharedSettings) -> SharedSettings {
+        with_copy(held, BEFORE_HOSTS, copy.clone())
+    }
+
+    #[test]
+    fn a_host_edit_is_numbered_and_held_like_any_setting_and_raises_only_the_host_seen() {
+        let held = numbered(&base(), &set_host(12), id(A));
+        let held = numbered(&held, &set_project_host(7, "portal"), id(B));
+        let project = ProjectId(uuid::Uuid::from_u128(7));
+        assert_eq!(
+            held.host.get(&foundry_proto::factory::HostKind::Vims),
+            Some(&vims(12))
+        );
+        assert_eq!(
+            held.project_host.get(&project),
+            Some(&project_host("portal"))
+        );
+        assert_eq!(
+            held.stamps[&StampKey::Setting(VIMS)],
+            Stamp { seq: 2, by: id(A) }
+        );
+        assert_eq!(
+            held.stamps[&StampKey::Setting(SettingKey::ProjectHost(project))],
+            Stamp { seq: 3, by: id(B) }
+        );
+        assert_eq!(*held.host_seen, [(id(A), 2), (id(B), 3)].into());
+        assert!(held.factory_seen.is_empty(), "{:?}", held.factory_seen);
+        assert_eq!(held.seen, [(id(A), 2), (id(B), 3)].into());
+
+        // A factory edit and a plain one leave the host `seen` as it is.
+        let held = numbered(&held, &set_factory(5), id(A));
+        let held = numbered(&held, &set_project(8, "q"), id(B));
+        assert_eq!(*held.host_seen, [(id(A), 2), (id(B), 3)].into());
+        assert_eq!(*held.factory_seen, [(id(A), 4)].into());
+        // Each is a setting of its own: the others are as they were.
+        assert_eq!(held.machines, base().machines);
+        assert_eq!(held.priority, base().priority);
+    }
+
+    #[test]
+    fn a_host_setting_survives_a_merge_and_a_split_over_it_is_overwritten() {
+        let set = numbered(&base(), &set_host(12), id(A));
+        let set = numbered(&set, &set_project_host(7, "portal"), id(A));
+        let kept = merged(&set, &base());
+        assert_eq!(kept.host, set.host);
+        assert_eq!(kept.project_host, set.project_host);
+        assert_eq!(kept.stamps, set.stamps);
+        assert!(kept.overwritten.is_empty(), "{:?}", kept.overwritten);
+
+        let a = numbered(&base(), &set_host(4), id(A));
+        let b = numbered(&base(), &set_host(6), id(B));
+        let split = merged(&a, &b);
+        assert_eq!(
+            split.overwritten,
+            [(
+                VIMS,
+                Overwritten {
+                    kept: Some(host_value(4)),
+                    lost: Some(host_value(6)),
+                    lost_stamp: Stamp { seq: 2, by: id(B) },
+                }
+            )]
+            .into()
+        );
+        assert_eq!(*split.host_seen, [(id(A), 2), (id(B), 2)].into());
+    }
+
+    #[test]
+    fn a_copy_from_before_host_settings_takes_them_back_whole_and_merges_to_the_held_copy() {
+        let project = ProjectId(uuid::Uuid::from_u128(7));
+        let a = numbered(&base(), &set_host(4), id(A));
+        let b = numbered(&base(), &set_host(6), id(B));
+        let held = merged(&a, &b);
+        let held = numbered(&held, &set_project_host(7, "portal"), id(A));
+        let held = numbered(
+            &held,
+            &Edit::Dismiss {
+                setting: SettingKey::ProjectHost(project),
+            },
+            id(A),
+        );
+        let held = numbered(&held, &set_factory(5), id(A));
+        assert!(held.overwritten.contains_key(&VIMS));
+
+        // The copy a protocol 7 machine sends back holds none of it, but keeps the factory.
+        let mut copy = held.for_protocol(BEFORE_HOSTS);
+        assert_ne!(copy, held);
+        assert_eq!(copy.factory, held.factory);
+        keep_hosts(&held, &mut copy);
+        assert_eq!(copy, held);
+        assert_eq!(took_from_protocol_7(&held, &held.for_protocol(7)), held);
+
+        // A copy with edits of its own, a factory one included, brings them and keeps the host
+        // part.
+        let theirs = numbered(&held, &set_project(9, "nine"), id(B));
+        let theirs = numbered(&theirs, &set_factory(7), id(B)).for_protocol(BEFORE_HOSTS);
+        let out = took_from_protocol_7(&held, &theirs);
+        assert_eq!(project_named(&out, 9).as_deref(), Some("nine"));
+        assert_eq!(out.factory, Some(factory_settings(7)));
+        assert_eq!(out.host, held.host);
+        assert_eq!(out.project_host, held.project_host);
+        assert_eq!(out.overwritten, held.overwritten);
+        assert_eq!(out.host_seen, held.host_seen);
+        for (key, stamp) in held.stamps.iter().filter(|(k, _)| k.setting().is_host()) {
+            assert_eq!(out.stamps.get(key), Some(stamp), "{key}");
+        }
+        // And a copy from before factory settings leaves both as they are.
+        let mut oldest = numbered(&held, &set_project(10, "ten"), id(B)).for_protocol(4);
+        oldest.seq += 1;
+        let out = with_copy(&held, FACTORY_SINCE - 1, oldest);
+        assert_eq!(project_named(&out, 10).as_deref(), Some("ten"));
+        assert_eq!(out.host, held.host);
+        assert_eq!(out.factory, held.factory);
+        assert_eq!(out.host_seen, held.host_seen);
+    }
+
+    #[tokio::test]
+    async fn taking_a_copy_raises_the_host_seen_only_from_a_peer_on_protocol_8() {
+        let (_dir, coordinator) = alone();
+        let held = numbered(&base(), &set_host(5), id(A));
+        lock(&coordinator.store)
+            .apply_settings(held.clone())
+            .unwrap();
+        let mut theirs = numbered(&held, &set_project(9, "nine"), id(B));
+        theirs.host_seen.insert(id(9), 40);
+
+        coordinator
+            .take_settings(id(B), BEFORE_HOSTS, theirs.clone())
+            .await
+            .unwrap();
+        let after = lock(&coordinator.store).settings().unwrap();
+        assert_eq!(project_named(&after, 9).as_deref(), Some("nine"));
+        assert_eq!(after.host_seen, held.host_seen, "from protocol 7");
+
+        coordinator
+            .take_settings(id(B), HOSTS_SINCE, theirs)
+            .await
+            .unwrap();
+        let after = lock(&coordinator.store).settings().unwrap();
+        assert_eq!(*after.host_seen, [(id(A), 2), (id(9), 40)].into());
+    }
+
+    #[test]
+    fn a_host_key_is_judged_by_the_host_seen_and_not_by_the_factory_seen_or_seen() {
+        // Each side holds its own edit of Vims's settings, and a `seen` and a factory `seen`
+        // that cover the other side's edits, as a protocol 7 machine passes them on. Only the
+        // host `seen` says neither side holds the other's host edit.
+        let side = |by: u128, vcpu: u32| {
+            let mut side = numbered(&base(), &set_host(vcpu), id(by));
+            side.seen = [(id(A), 2), (id(B), 2)].into();
+            *side.factory_seen = [(id(A), 2), (id(B), 2)].into();
+            side
+        };
+        let (a, b) = (side(A, 4), side(B, 6));
+        let out = merged(&a, &b);
+        assert_eq!(
+            out.overwritten,
+            [(
+                VIMS,
+                Overwritten {
+                    kept: Some(host_value(4)),
+                    lost: Some(host_value(6)),
+                    lost_stamp: Stamp { seq: 2, by: id(B) },
+                }
+            )]
+            .into()
+        );
+        let mut covered = b.clone();
+        covered.host_seen.insert(id(A), 2);
+        assert!(merged(&a, &covered).overwritten.is_empty());
+    }
+
+    #[test]
+    fn a_split_host_edit_relayed_by_a_protocol_7_machine_raises_an_item_on_meeting() {
+        let a = numbered(&base(), &set_host(4), id(A));
+        let c = numbered(&base(), &set_host(6), id(9));
+        let b = merge(&a.for_protocol(7), &c.for_protocol(7)).for_protocol(7);
+        let a = took_from_protocol_7(&a, &b);
+        let c = took_from_protocol_7(&c, &b);
+        assert_eq!(a.seen, c.seen);
+        assert_eq!(a.host.values().next(), Some(&vims(4)));
+        assert_eq!(c.host.values().next(), Some(&vims(6)));
+
+        let out = merged(&a, &c);
+
+        assert_eq!(out.host.values().next(), Some(&vims(4)));
+        assert_eq!(
+            out.overwritten,
+            [(
+                VIMS,
+                Overwritten {
+                    kept: Some(host_value(4)),
+                    lost: Some(host_value(6)),
+                    lost_stamp: Stamp { seq: 2, by: id(9) },
+                }
+            )]
+            .into()
+        );
+    }
+
+    #[test]
+    fn copies_passed_between_a_protocol_7_and_a_protocol_8_machine_keep_their_number() {
+        let held = numbered(&base(), &set_host(5), id(A));
+        let held = numbered(&held, &set_factory(3), id(A));
+        let held = numbered(&held, &set_project(7, "p"), id(A));
+        let mut older = held.for_protocol(7);
+        let mut newer = held.clone();
+        for exchange in 0..20 {
+            older = merge(&older, &newer.for_protocol(7)).for_protocol(7);
+            newer = took_from_protocol_7(&newer, &older);
+            assert_eq!(newer, held, "exchange {exchange}");
+            assert_eq!(older.seq, held.seq, "exchange {exchange}");
+        }
+    }
+
+    #[test]
+    fn a_host_edit_is_not_sent_to_an_acting_machine_on_a_protocol_before_8() {
+        let (_dir, coordinator) = alone();
+        let dismiss = Edit::Dismiss { setting: VIMS };
+        for (speaks, host, factory) in [
+            (4, Some(4), Some(4)),
+            (5, Some(5), None),
+            (7, Some(7), None),
+            (8, None, None),
+        ] {
+            lock(&coordinator.speaks).insert(id(B), speaks);
+            for edit in [set_host(4), set_project_host(7, "portal"), dismiss.clone()] {
+                assert_eq!(
+                    coordinator.uncarried(id(B), &edit),
+                    host,
+                    "{speaks}: {edit:?}"
+                );
+            }
+            assert_eq!(
+                coordinator.uncarried(id(B), &set_factory(4)),
+                factory,
+                "{speaks}"
+            );
+            assert_eq!(coordinator.uncarried(id(B), &set_project(7, "p")), None);
+        }
+    }
+
+    #[test]
+    fn an_acting_machine_too_old_for_a_setting_says_which_protocol_each_kind_needs() {
+        let acting = id(B);
+        let text = CoordinatorError::Older { acting, speaks: 7 }.to_string();
+        assert!(text.contains("protocol 7"), "{text}");
+        assert!(text.contains("host setting"), "{text}");
+        assert!(text.contains(&format!("protocol {HOSTS_SINCE}")), "{text}");
+        let text = CoordinatorError::Older { acting, speaks: 4 }.to_string();
+        assert!(text.contains("factory"), "{text}");
+        assert!(
+            text.contains(&format!("protocol {FACTORY_SINCE}")),
+            "{text}"
+        );
+    }
+
     // --- what a waiting edit does next ---
 
     const EARLY: Duration = Duration::from_secs(1);

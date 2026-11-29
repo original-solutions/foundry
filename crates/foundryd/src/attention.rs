@@ -1967,6 +1967,79 @@ mod tests {
     }
 
     #[test]
+    fn an_overwritten_host_setting_reads_plainly() {
+        use foundry_proto::factory::{
+            HostKind, HostOptions, HostSettings, ProjectHost, VimsOptions, VimsSettings,
+        };
+
+        let mut world = World::new();
+        let (me, peer) = (world.me, world.peer);
+        let project = Project {
+            id: ProjectId::random(),
+            name: "portal".into(),
+            repo: "https://github.com/o/portal.git".into(),
+        };
+        world.settings.projects.push(project.clone());
+        world.settings.overwritten.insert(
+            SettingKey::Host(HostKind::Vims),
+            Overwritten {
+                kept: Some(SettingValue::Host(HostSettings::Vims(VimsSettings {
+                    owners: vec!["Trilogy-Care".into(), "rawphp".into()],
+                    ..VimsSettings::default()
+                }))),
+                lost: Some(SettingValue::Host(HostSettings::Vims(
+                    VimsSettings::default(),
+                ))),
+                lost_stamp: Stamp { seq: 2, by: peer },
+            },
+        );
+        world.settings.overwritten.insert(
+            SettingKey::ProjectHost(project.id),
+            Overwritten {
+                kept: Some(SettingValue::ProjectHost(ProjectHost {
+                    on: true,
+                    paused: false,
+                    login: "tomkaczocha".into(),
+                    options: HostOptions::Vims(VimsOptions {
+                        template: "portal".into(),
+                        gate_template: "portal-gate".into(),
+                    }),
+                })),
+                lost: Some(SettingValue::ProjectHost(ProjectHost {
+                    on: false,
+                    paused: true,
+                    login: String::new(),
+                    options: HostOptions::Vims(VimsOptions::default()),
+                })),
+                lost_stamp: Stamp { seq: 2, by: me },
+            },
+        );
+        let items = world.of(Kind::SettingOverwritten);
+        assert_eq!(items.len(), 2, "{items:?}");
+        let fleet = items.iter().find(|i| i.id.ends_with(":host:vims")).unwrap();
+        assert!(
+            fleet.what.contains(
+                "edited the vims host settings: kept owners Trilogy-Care, rawphp, as \
+                 tomkaczocha, 8 vCPU; replaced owners Trilogy-Care, as tomkaczocha, 8 vCPU"
+            ),
+            "{}",
+            fleet.what
+        );
+        let one = items
+            .iter()
+            .find(|i| i.id.ends_with(&format!("host:{}", project.id)))
+            .unwrap();
+        assert!(
+            one.what.contains(
+                "edited the host of the project portal: kept vims on as tomkaczocha, template \
+                 portal, gate template portal-gate; replaced vims off, claims paused"
+            ),
+            "{}",
+            one.what
+        );
+    }
+
+    #[test]
     fn a_dismissed_setting_clears_setting_overwritten() {
         let mut world = World::new();
         let (key, _) = overwrite_project(&mut world);
