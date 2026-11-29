@@ -18,4 +18,11 @@ describe("SettingsFold", () => {
     expect(screen.queryByRole("form", { name: "Factory settings" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
   });
+
+  it("marks itself as a link that goes elsewhere, not a fold that opens in place", async () => {
+    await renderApp(<SettingsFold settings={settings} />);
+    const link = await screen.findByRole("link", { name: /Settings for every project/ });
+    expect(link.textContent).not.toContain("›");
+    expect(link.textContent).toContain("→");
+  });
 });

@@ -29,7 +29,7 @@ use foundry_proto::factory::{RunEvent, RunId};
 use foundry_proto::ids::{MachineId, WorkspaceId};
 use serde_json::Value;
 
-use super::{RunContext, RunError};
+use super::{RunContext, RunError, TextAnswer};
 use crate::factory::gate;
 use crate::factory::github::read::{CheckState, CheckStatus};
 use crate::factory::ledger::events::{ModelOption, names};
@@ -1687,7 +1687,7 @@ pub(super) fn text_stop(
     ctx: &RunContext<'_>,
     issue: u64,
     seen: &Seen,
-) -> Result<Option<(&'static str, &'static str)>, RunError> {
+) -> Result<TextAnswer, RunError> {
     let Some(approved_at) = &seen.approved_at else {
         return Ok(Some((UNCONFIRMED_CODE, CANNOT_CONFIRM)));
     };
@@ -1703,6 +1703,30 @@ pub(super) fn text_stop(
         TextCheck::Changed => Some((TEXT_CODE, CHANGED_DURING_BUILD)),
         TextCheck::Unjudged => Some((UNVERIFIED_CODE, CANNOT_VERIFY_DURING_BUILD)),
     })
+}
+
+/// [`text_stop`] for a building run's watch, read again only when the issue's `updatedAt` in
+/// the pass's snapshot has moved since the last read, or when [`RUN_READS_BACKSTOP`](super::RUN_READS_BACKSTOP) has passed; otherwise the
+/// last answer. An issue the snapshot does not hold, and a context with no snapshot, are read
+/// every time, as is a run with no approval (which needs no read).
+pub(super) fn watched_text_stop(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    seen: &Seen,
+) -> Result<TextAnswer, RunError> {
+    let issue = run.issue();
+    // A run's approval is its first, so it never changes under a kept answer.
+    let (Some(_), Some(snapped)) = (&seen.approved_at, ctx.snapped(issue)) else {
+        return text_stop(ctx, issue, seen);
+    };
+    let updated_at = snapped.updated_at.clone();
+    let now = ctx.clock.now();
+    if let Some(kept) = ctx.reads().text_stop(run, &updated_at, now) {
+        return Ok(kept);
+    }
+    let answer = text_stop(ctx, issue, seen)?;
+    ctx.reads().keep_text_stop(run, &updated_at, now, answer);
+    Ok(answer)
 }
 
 /// The id after a `<name> <id>` intent step: 0 for the bare name an older ledger wrote.

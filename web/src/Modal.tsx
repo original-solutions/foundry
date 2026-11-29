@@ -28,6 +28,41 @@ export const field = `mt-1 w-full ${box} px-2 py-1 text-sm`;
 /** `field` inside a line of small text. */
 export const inlineField = `${box} px-1.5 py-0.5 font-mono`;
 
+/** What had the keyboard lately, newest last: a closing dialog gives it back to the newest still on the page. */
+const focused: Element[] = [];
+let watching = false;
+function watchFocus() {
+  if (watching || typeof document === "undefined") return;
+  watching = true;
+  document.addEventListener("focusin", (event) => {
+    if (!(event.target instanceof Element)) return;
+    focused.push(event.target);
+    if (focused.length > 20) focused.shift();
+  });
+}
+
+/**
+ * Gives a dialog with no `Dialog.Trigger` (one opened by a key, a menu or a button elsewhere) what
+ * a trigger would give it: as it closes, the keyboard goes back to what had it when it opened,
+ * rather than to the page's start. Radix sends it to the missing trigger, which drops it on `body`.
+ * `skip` leaves the close alone, for a dialog that moves the keyboard on its own.
+ */
+export function useReturnFocus(skip?: () => boolean) {
+  watchFocus();
+  return {
+    // Radix asks once the dialog has left the page, so what had the keyboard inside it is gone, and
+    // the newest left is what opened it: a button, the terminal, or a field of the dialog beneath.
+    onCloseAutoFocus: (event: Event) => {
+      if (skip?.()) return;
+      const back = [...focused].reverse().find((el) => el.isConnected && el !== document.body);
+      if (back instanceof HTMLElement) {
+        event.preventDefault();
+        back.focus();
+      }
+    },
+  };
+}
+
 /**
  * A dialog: the overlay, the centred panel, its title and description, then `children`. With a
  * `trigger`, the button that opens it too: text gets the shared button look, an element is used as is. `wide` gives a form with more to show more room.
@@ -49,6 +84,7 @@ export function Modal({
   wide?: boolean;
   children: ReactNode;
 }) {
+  const focus = useReturnFocus();
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       {isValidElement(trigger) ? (
@@ -58,7 +94,9 @@ export function Modal({
       )}
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-50 bg-black/60" />
-        <Dialog.Content className={`fixed left-1/2 top-1/2 z-50 max-h-[calc(100dvh-1.5rem)] overflow-y-auto ${wide ? "w-[min(32rem,calc(100vw-1.5rem))] rounded-xl border border-neutral-700/70 p-5" : "w-96 rounded p-4"} -translate-x-1/2 -translate-y-1/2 bg-neutral-900 text-sm text-neutral-100 shadow-xl`}>
+        <Dialog.Content
+          {...(trigger === undefined ? focus : {})}
+          className={`fixed left-1/2 top-1/2 z-50 max-h-[calc(100dvh-1.5rem)] overflow-y-auto ${wide ? "w-[min(32rem,calc(100vw-1.5rem))] rounded-xl border border-neutral-700/70 p-5" : "w-96 rounded p-4"} -translate-x-1/2 -translate-y-1/2 bg-neutral-900 text-sm text-neutral-100 shadow-xl`}>
           <Dialog.Title className="font-semibold">{title}</Dialog.Title>
           <Dialog.Description className="mt-1 text-neutral-400">{description}</Dialog.Description>
           {children}

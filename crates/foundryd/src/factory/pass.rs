@@ -21,6 +21,9 @@
 //!    claim: listed, and left alone. An issue with no claim comment of the factory and no
 //!    workspace of a run is neither: it is left alone and not listed, since nothing claimed it
 //!    (a marker in anyone else's comment counts for nothing).
+//!    The comments of such an issue are read again once its `updatedAt` in the snapshot has
+//!    moved, or after `RUN_READS_BACKSTOP` (30 minutes); until then the claim they last showed
+//!    is used.
 //! 5. Every run is advanced through tasks 22 to 28, routed as each step's module says the pass
 //!    must ([`work_run`]): a stop asked for first, the gate's runs to the gate, the time limit,
 //!    the resume before the start and the build, the reconcile before the build, the build
@@ -178,7 +181,7 @@
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use foundry_proto::factory::{
@@ -205,7 +208,10 @@ use super::runs::progress::read_progress;
 use super::runs::resume::{self, ResumeStep};
 use super::runs::start::{self, ClaimOutcome, StartStep};
 use super::runs::stop::{self, ReconcileStep, StopStep};
-use super::runs::{RunContext, RunError, RunProject, RunSettings, run_config};
+use super::runs::{
+    KeptRead, RUN_READS_BACKSTOP, RunContext, RunError, RunProject, RunReads, RunSettings,
+    run_config,
+};
 use super::status::{self, PassResults};
 use super::worker::{FleetView, Guard, Target, Worker, fleet_machine};
 use crate::clock::Clock;
@@ -303,31 +309,47 @@ pub struct Memo {
     /// The project's open `factory:*` issues as the last search that went well read them. Read
     /// again by the first pass with none, with one [`SNAPSHOT_EVERY`] old, or with one the
     /// tracker has made a label write of the repo since. Dropped with the memo when this
-    /// machine stops acting.
-    snapshot: Option<IssueSnapshot>,
+    /// machine stops acting. Shared with each run step's context for the pass.
+    snapshot: Option<Arc<IssueSnapshot>>,
     /// The ready issues last read as blocked, by issue number. A verdict is reused while the
     /// issue's `updatedAt` in the snapshot is the one it was read at, for [`BLOCKERS_EVERY`].
     /// An issue read clear has no entry: it goes on to its claim, which reads it live whatever
     /// a kept verdict says, so a clear one would never be used. An issue that leaves the ready
     /// list loses its entry.
-    blockers: BTreeMap<u64, Blockers>,
+    blockers: BTreeMap<u64, KeptRead<String>>,
+    /// What the run steps keep from one pass to the next, by run: each run's context shares
+    /// it. A run that is no longer unfinished loses its entry.
+    reads: Arc<Mutex<RunReads>>,
+    /// The newest claim comment of the factory (the login or its App bot) the comments of an
+    /// issue in `triage` or `building` that no run holds last showed, by issue number: reused while the issue's
+    /// `updatedAt` in the snapshot is the one they were read at, for [`RUN_READS_BACKSTOP`]. An
+    /// issue that leaves both listings loses its entry.
+    claims: BTreeMap<u64, KeptRead<Option<Claim>>>,
 }
 
-/// A ready issue's open blockers as one read found them.
-#[derive(Debug)]
-struct Blockers {
-    /// What the issue waits for.
-    blocked: String,
-    /// The issue's `updatedAt` in the snapshot the read used.
-    updated_at: String,
-    /// When it was read, on the pass clock.
-    read_at: Duration,
-}
+impl Memo {
+    /// The claim kept for `issue`, when the snapshot holds the issue at the `updatedAt` its
+    /// comments were read at, less than [`RUN_READS_BACKSTOP`] before `now`: `None` reads them.
+    fn kept_claim(&self, issue: u64, now: Duration) -> Option<Option<Claim>> {
+        let snapped = self.snapshot.as_ref()?.issue(issue)?;
+        let kept = self.claims.get(&issue)?;
+        kept.holds(&snapped.updated_at, now, RUN_READS_BACKSTOP)
+            .then(|| kept.found.clone())
+    }
 
-impl Blockers {
-    /// Whether this read still answers for an issue whose `updatedAt` is `updated_at`, at `now`.
-    fn holds(&self, updated_at: &str, now: Duration) -> bool {
-        self.updated_at == updated_at && now.saturating_sub(self.read_at) < BLOCKERS_EVERY
+    /// Keeps the claim a read of `issue`'s comments found, beside the issue's `updatedAt` in
+    /// the snapshot. An issue the snapshot does not hold keeps nothing, and loses what it had.
+    fn keep_claim(&mut self, issue: u64, claim: &Option<Claim>, now: Duration) {
+        let snapped = self.snapshot.as_ref().and_then(|s| s.issue(issue));
+        match snapped {
+            Some(snapped) => {
+                let read = KeptRead::new(claim.clone(), &snapped.updated_at, now);
+                self.claims.insert(issue, read);
+            }
+            None => {
+                self.claims.remove(&issue);
+            }
+        }
     }
 }
 
@@ -1163,12 +1185,13 @@ fn known_of(ledger: &Ledger, repo: &str) -> Result<Vec<Known>, StoreError> {
     Ok(known)
 }
 
-/// The context of one run's steps.
+/// The context of one run's steps, with the pass's snapshot and what the steps keep.
 fn context<'c>(
     world: &'c World<'_>,
     ledger: &'c Ledger,
     settings: &'c RunSettings,
     config: &'c ProjectConfig,
+    memo: &Memo,
 ) -> RunContext<'c> {
     RunContext {
         tracker: world.tracker,
@@ -1180,12 +1203,14 @@ fn context<'c>(
         config,
         settings,
         clock: world.clock,
+        snapshot: memo.snapshot.clone(),
+        reads: memo.reads.clone(),
     }
 }
 
 impl<'a, 'w> Pass<'a, 'w> {
     fn ctx(&self, config: &'a ProjectConfig) -> RunContext<'a> {
-        context(self.world, self.ledger, self.settings, config)
+        context(self.world, self.ledger, self.settings, config, self.memo)
     }
 
     fn note(&mut self, run: &RunId, said: impl Into<String>) {
@@ -1277,13 +1302,21 @@ impl<'a, 'w> Pass<'a, 'w> {
 
         // The issues every listing below reads: one search a minute, or after a label write.
         self.refresh()?;
+        // What the run steps keep is for the unfinished runs only.
+        self.memo
+            .reads
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|run| known.iter().any(|k| k.info.id == *run));
 
         // 3 and 4. The claims on issues in `triage` and `building` that no run of the ledger
         // holds: Foundry's are carried on, another factory's are foreign.
         let mut carry = Vec::new();
+        let mut listed = BTreeSet::new();
         for state in [State::Triage, State::Building] {
             let listing = self.listing(state);
             for issue in listing.items {
+                listed.insert(issue.number);
                 self.titles.insert(issue.number, issue.title.clone());
                 let ours = known.iter().any(|k| {
                     k.info.id.issue() == issue.number && (k.info.confirmed || k.info.unreadable)
@@ -1298,6 +1331,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                 }
             }
         }
+        self.memo.claims.retain(|issue, _| listed.contains(issue));
         let carried = !carry.is_empty();
         for run in carry {
             let ctx = self.ctx(self.config);
@@ -1384,7 +1418,7 @@ impl<'a, 'w> Pass<'a, 'w> {
             }
         };
         if due {
-            self.memo.snapshot = Some(world.tracker.snapshot(repo, now)?);
+            self.memo.snapshot = Some(Arc::new(world.tracker.snapshot(repo, now)?));
         }
         Ok(())
     }
@@ -1404,15 +1438,27 @@ impl<'a, 'w> Pass<'a, 'w> {
     /// Whose claim `issue` carries: a run of Foundry's, named by Foundry's newest claim
     /// comment or, with no claim comment at all, by the fleet's workspace names; another
     /// factory's, or Foundry's at a host; another login's comment is none; or nothing at all.
+    /// The comments are read again once the issue's `updatedAt` in the snapshot has moved since
+    /// they were last read, or [`RUN_READS_BACKSTOP`] after that read; until then the claim they
+    /// showed is used.
     fn found_claim(&mut self, issue: &IssueSummary) -> Result<Found, Ended> {
         let world = self.world;
         let repo = &world.project.repo;
-        let comments = world.tracker.issue_comments(repo, issue.number)?;
-        match newest_claim(
-            &comments,
-            &world.project.login,
-            world.project.bot.as_deref(),
-        ) {
+        let now = world.clock.now();
+        let claim = match self.memo.kept_claim(issue.number, now) {
+            Some(claim) => claim,
+            None => {
+                let comments = world.tracker.issue_comments(repo, issue.number)?;
+                let claim = newest_claim(
+                    &comments,
+                    &world.project.login,
+                    world.project.bot.as_deref(),
+                );
+                self.memo.keep_claim(issue.number, &claim, now);
+                claim
+            }
+        };
+        match claim {
             // A claim at a host is left alone, as before a claim could name one: this build
             // makes no workspace on a host. #360 lifts this.
             Some(Claim::Foundry {
@@ -1463,7 +1509,7 @@ impl<'a, 'w> Pass<'a, 'w> {
         let run = &k.info.id;
         let state = k.info.state;
         let config = run_config(self.config, k.info.base.as_deref());
-        let ctx = context(self.world, self.ledger, self.settings, &config);
+        let ctx = context(self.world, self.ledger, self.settings, &config, self.memo);
         let gate_holds = k.info.pr_reported || k.seen.pass.is_some();
         // A session that may be at work on a machine cut off for 15 minutes is an interruption
         // with its pull request reported too (#367): the resume step has the run, and a gate in
@@ -1582,7 +1628,7 @@ impl<'a, 'w> Pass<'a, 'w> {
     fn feedback(&mut self, k: &Known, reserved: &mut Reserved) -> Result<String, RunError> {
         let run = &k.info.id;
         let config = run_config(self.config, k.info.base.as_deref());
-        let ctx = context(self.world, self.ledger, self.settings, &config);
+        let ctx = context(self.world, self.ledger, self.settings, &config, self.memo);
         if k.info.state == Some(State::PrOpen) {
             match stop::reconcile(&ctx, run)? {
                 ReconcileStep::Unchanged
@@ -1736,7 +1782,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                     .and_then(|s| s.issue(n))
                     .zip(self.memo.blockers.get(&n))
                     .is_some_and(|(snapped, kept)| {
-                        kept.holds(&snapped.updated_at, world.clock.now())
+                        kept.holds(&snapped.updated_at, world.clock.now(), BLOCKERS_EVERY)
                     });
                 if kept_blocked {
                     wait(self, NO_SLOT.into());
@@ -1759,19 +1805,15 @@ impl<'a, 'w> Pass<'a, 'w> {
                 .memo
                 .blockers
                 .get(&n)
-                .filter(|kept| kept.holds(&snapped.updated_at, now))
-                .map(|kept| kept.blocked.clone());
+                .filter(|kept| kept.holds(&snapped.updated_at, now, BLOCKERS_EVERY))
+                .map(|kept| kept.found.clone());
             let blocked = match kept {
                 Some(blocked) => Some(blocked),
                 None => {
                     let blocked = read_blockers(world.tracker, &repo, n, &snapped.body)?;
                     match &blocked {
                         Some(text) => {
-                            let read = Blockers {
-                                blocked: text.clone(),
-                                updated_at: snapped.updated_at.clone(),
-                                read_at: now,
-                            };
+                            let read = KeptRead::new(text.clone(), &snapped.updated_at, now);
                             self.memo.blockers.insert(n, read);
                         }
                         None => {
@@ -3834,6 +3876,7 @@ mod tests {
 
     mod blockers_kept_between_passes {
         use super::*;
+        use crate::factory::runs::testing::any_issue_views;
 
         const DEPENDS_ON_2: &str = "Do it.\n\n## Depends on\n\n#2\n";
 
@@ -3849,14 +3892,6 @@ mod tests {
                             || *a == format!("repos/{REPO}/issues/2")
                     })
                 })
-                .count()
-        }
-
-        fn issue_views(rig: &Rig) -> usize {
-            rig.hub
-                .calls()
-                .iter()
-                .filter(|args| args.len() > 1 && args[0] == "issue" && args[1] == "view")
                 .count()
         }
 
@@ -3877,7 +3912,12 @@ mod tests {
                 waiting_reason(&report, 5).is_some_and(|r| r.contains("Depends on")),
                 "{report:?}"
             );
-            assert_eq!(issue_views(&rig), 0, "{:?}", rig.hub.calls());
+            assert_eq!(
+                any_issue_views(&rig.hub.calls()),
+                0,
+                "{:?}",
+                rig.hub.calls()
+            );
             assert!(rig.claimed_issues().is_empty());
         }
 
@@ -3911,7 +3951,7 @@ mod tests {
             let report = rig.pass();
             assert_eq!(blocker_reads(&rig), 3 * first);
             assert!(waiting_reason(&report, 5).is_some_and(|r| r.contains("Depends on")));
-            assert_eq!(issue_views(&rig), 0);
+            assert_eq!(any_issue_views(&rig.hub.calls()), 0);
         }
 
         /// Issue 5 waits on #2, then #2 closes and `move_on` lets the kept verdict lapse: the next
@@ -6876,6 +6916,7 @@ mod tests {
         use super::*;
         use crate::factory::github::gh::testing::{WALL0, calls_in, limit, limiting_gh};
         use crate::factory::github::{Budget, Budgets, Gh, Tracker, budget_of};
+        use crate::factory::runs::testing::whole_issue_read;
 
         const TOKEN: &str = "ghp_madeUpToken1234567890abcdefABCDEF";
 
@@ -6928,13 +6969,6 @@ mod tests {
 
         fn graphql_calls(args: &[String]) -> bool {
             budget_of(args) == Budget::Graphql
-        }
-
-        /// The first call a claim makes, reading the whole issue (`read::issue`).
-        fn issue_reads(args: &[String]) -> bool {
-            args.first().map(String::as_str) == Some("issue")
-                && args.get(1).map(String::as_str) == Some("view")
-                && args.iter().any(|arg| arg.starts_with("number,title,"))
         }
 
         /// Ten passes inside a pause that `start` began: one warning between them, no `the pass
@@ -6993,7 +7027,7 @@ mod tests {
         #[test]
         fn a_refusal_inside_a_claim_ends_the_pass_with_one_warning() {
             let dir = tempfile::tempdir().unwrap();
-            let (rig, gh) = rig_on_gh(dir.path(), issue_reads);
+            let (rig, gh) = rig_on_gh(dir.path(), whole_issue_read);
             rig.hub.ready(5);
             limit(dir.path(), "graphql", true);
             // The snapshot's search goes through; the claim's read of the issue is refused in
@@ -9190,6 +9224,288 @@ mod tests {
                 again.failed.is_some(),
                 "the next sweep tries run 3 again: {again:?}"
             );
+        }
+    }
+
+    /// The reads of one issue a pass repeats only when the issue's `updatedAt` in the snapshot
+    /// moves, or when their time is up.
+    mod reads_on_a_change {
+        use super::*;
+        use crate::factory::github::SnapshotIssue;
+        use crate::factory::runs::testing::issue_views;
+
+        fn comment_reads(rig: &Rig, issue: u64) -> usize {
+            rig.hub
+                .calls()
+                .iter()
+                .filter(|args| {
+                    args.iter()
+                        .any(|a| a.contains(&format!("issues/{issue}/comments")))
+                })
+                .count()
+        }
+
+        #[test]
+        fn an_unheld_building_issue_has_its_comments_read_again_when_it_changes() {
+            let mut rig = Rig::new();
+            rig.hub.issue(4, &["factory:building"]);
+            rig.hub
+                .edit(4, |issue| issue.assignees = vec![LOGIN.into()]);
+            rig.hub.comment_as(
+                4,
+                LOGIN,
+                "Claimed by machine vps.\n\n<!-- softfac:claim vps -->",
+            );
+            let foreign = vec![ForeignClaim {
+                issue: 4,
+                title: "Issue 4".into(),
+                state: "building".into(),
+            }];
+            assert_eq!(rig.pass().foreign, foreign);
+            assert_eq!(comment_reads(&rig, 4), 1);
+            // Ten passes, the snapshot read again every other one, and nothing changed.
+            for _ in 0..10 {
+                rig.clock.advance(Duration::from_secs(30));
+                assert_eq!(rig.pass().foreign, foreign);
+            }
+            assert_eq!(comment_reads(&rig, 4), 1);
+            // The issue changed: once the snapshot shows it, the comments are read again.
+            rig.hub
+                .edit(4, |issue| issue.updated_at = "2026-10-04T10:30:00Z".into());
+            rig.clock.advance(SNAPSHOT_EVERY);
+            assert_eq!(rig.pass().foreign, foreign);
+            assert_eq!(comment_reads(&rig, 4), 2);
+            rig.clock.advance(Duration::from_secs(30));
+            rig.pass();
+            assert_eq!(comment_reads(&rig, 4), 2);
+        }
+
+        /// With the issue unchanged, its kept claim answers for `RUN_READS_BACKSTOP`, as a
+        /// building run's kept reads do (P2d: "`found_claim`'s comment read follows the same
+        /// rule"); then its comments are read again.
+        #[test]
+        fn an_unheld_building_issue_has_its_comments_read_again_after_the_backstop() {
+            let mut rig = Rig::new();
+            rig.hub.issue(4, &["factory:building"]);
+            rig.hub
+                .edit(4, |issue| issue.assignees = vec![LOGIN.into()]);
+            rig.hub.comment_as(
+                4,
+                LOGIN,
+                "Claimed by machine vps.\n\n<!-- softfac:claim vps -->",
+            );
+            rig.pass();
+            assert_eq!(comment_reads(&rig, 4), 1);
+            rig.clock
+                .advance(RUN_READS_BACKSTOP - Duration::from_secs(1));
+            rig.pass();
+            assert_eq!(comment_reads(&rig, 4), 1);
+            rig.clock.advance(Duration::from_secs(1));
+            rig.pass();
+            assert_eq!(comment_reads(&rig, 4), 2);
+            rig.clock.advance(Duration::from_secs(30));
+            rig.pass();
+            assert_eq!(comment_reads(&rig, 4), 2);
+        }
+
+        /// A snapshot of `REPO` holding issue 4 at `updated_at`, or no issue.
+        fn snapshot_with_issue_4(updated_at: Option<&str>) -> Arc<IssueSnapshot> {
+            Arc::new(IssueSnapshot {
+                read_at: Duration::ZERO,
+                label_writes: 0,
+                issues: updated_at
+                    .map(|updated_at| SnapshotIssue {
+                        number: 4,
+                        title: "Issue 4".into(),
+                        body: String::new(),
+                        updated_at: updated_at.into(),
+                        author: None,
+                        assignees: vec![],
+                        labels: vec!["factory:building".into()],
+                    })
+                    .into_iter()
+                    .collect(),
+                cut: false,
+            })
+        }
+
+        /// A claim is kept only for an issue the snapshot holds: one it does not hold, or no
+        /// snapshot at all, has its comments read every time and keeps nothing.
+        #[test]
+        fn a_claim_is_kept_only_for_an_issue_the_snapshot_holds() {
+            let at = Duration::from_secs(30);
+            let mut memo = Memo {
+                snapshot: Some(snapshot_with_issue_4(Some("2026-10-04T10:00:00Z"))),
+                ..Memo::default()
+            };
+            memo.keep_claim(4, &None, Duration::ZERO);
+            assert_eq!(memo.kept_claim(4, at), Some(None));
+            // The snapshot no longer holds it: the kept claim does not answer, and a new read
+            // keeps nothing.
+            memo.snapshot = Some(snapshot_with_issue_4(None));
+            assert_eq!(memo.kept_claim(4, at), None);
+            memo.keep_claim(4, &None, at);
+            assert!(!memo.claims.contains_key(&4));
+            // No snapshot: the same.
+            memo.snapshot = None;
+            memo.keep_claim(4, &None, at);
+            assert_eq!(memo.kept_claim(4, at), None);
+            assert!(memo.claims.is_empty());
+        }
+
+        /// An issue that leaves the listings loses its kept claim: back in them at the same
+        /// `updatedAt`, its comments are read again.
+        #[test]
+        fn an_issue_that_leaves_the_listings_has_its_comments_read_again_when_it_is_back() {
+            let mut rig = Rig::new();
+            rig.hub.issue(4, &["factory:building"]);
+            rig.hub
+                .edit(4, |issue| issue.assignees = vec![LOGIN.into()]);
+            rig.hub.comment_as(
+                4,
+                LOGIN,
+                "Claimed by machine vps.\n\n<!-- softfac:claim vps -->",
+            );
+            rig.pass();
+            assert_eq!(comment_reads(&rig, 4), 1);
+            rig.hub
+                .edit(4, |issue| issue.labels = vec!["factory:pr-open".into()]);
+            rig.clock.advance(SNAPSHOT_EVERY);
+            rig.pass();
+            assert_eq!(comment_reads(&rig, 4), 1);
+            rig.hub
+                .edit(4, |issue| issue.labels = vec!["factory:building".into()]);
+            rig.clock.advance(SNAPSHOT_EVERY);
+            rig.pass();
+            assert_eq!(comment_reads(&rig, 4), 2);
+        }
+
+        #[test]
+        fn a_building_run_whose_issue_is_in_the_snapshot_reads_no_issue_across_ten_passes() {
+            let mut rig = Rig::new();
+            rig.hub.issue(5, &["factory:building"]);
+            rig.hub.edit(5, |i| i.assignees = vec![LOGIN.into()]);
+            rig.run_in(5, 1, State::Building);
+            for _ in 0..10 {
+                let report = rig.pass();
+                assert_eq!(report.failed, None, "{report:?}");
+                rig.clock.advance(Duration::from_secs(30));
+            }
+            assert_eq!(issue_views(&rig.hub.calls(), 5), 0, "{:?}", rig.hub.calls());
+        }
+
+        #[test]
+        fn a_building_run_whose_issue_left_the_snapshot_reads_it_live() {
+            let mut rig = Rig::new();
+            rig.hub.issue(5, &["factory:building"]);
+            rig.hub.edit(5, |i| i.assignees = vec![LOGIN.into()]);
+            let run = rig.run_in(5, 1, State::Building);
+            rig.pass();
+            assert_eq!(issue_views(&rig.hub.calls(), 5), 0);
+            // Closed on GitHub: the next snapshot no longer holds it, and the live read says
+            // it is closed, which abandons the run.
+            rig.hub.edit(5, |i| i.closed = true);
+            rig.clock.advance(SNAPSHOT_EVERY);
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            assert_eq!(issue_views(&rig.hub.calls(), 5), 1, "{:?}", rig.hub.calls());
+            assert!(
+                rig.ledger
+                    .read(&run)
+                    .unwrap()
+                    .iter()
+                    .any(|e| e.event == "finished"),
+                "{report:?}"
+            );
+        }
+
+        /// A building run's approval timeline reads (the watch's `text_stop`) and activity
+        /// reads (its forward), as `(timeline, activity)`.
+        fn text_and_activity_reads(rig: &Rig) -> (usize, usize) {
+            let calls = rig.hub.calls();
+            let timeline = calls
+                .iter()
+                .filter(|args| args.iter().any(|a| a.contains("timelineItems")))
+                .count();
+            let activity = calls
+                .iter()
+                .filter(|args| args.iter().any(|a| a.contains("issues/5/comments?since=")))
+                .count();
+            (timeline, activity)
+        }
+
+        /// What a building run's watch and forward keep lives in the pass memo: kept across
+        /// passes while the issue's `updatedAt` stays put, read again once the snapshot shows
+        /// it moved, and forgotten once the run is finished.
+        #[test]
+        fn a_building_runs_text_and_activity_reads_are_kept_across_passes_until_its_issue_changes()
+        {
+            let mut rig = Rig::new();
+            let run = super::following_a_building_run::building_with_report(&mut rig);
+            // Its session's one turn is read already: it idles, and nothing is sent to it.
+            rig.ledger
+                .write(
+                    &run,
+                    &Event::StepChanged {
+                        step: "turn-read 1".into(),
+                    },
+                    &Cause::new(CauseStep::Advance, "test"),
+                )
+                .unwrap();
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            assert_eq!(
+                text_and_activity_reads(&rig),
+                (1, 1),
+                "{:?}",
+                rig.hub.calls()
+            );
+            // Ten passes, the snapshot read again every other one, and nothing changed.
+            for _ in 0..10 {
+                rig.clock.advance(Duration::from_secs(30));
+                let report = rig.pass();
+                assert_eq!(report.failed, None, "{report:?}");
+            }
+            assert_eq!(
+                text_and_activity_reads(&rig),
+                (1, 1),
+                "{:?}",
+                rig.hub.calls()
+            );
+            // The issue changed: once the snapshot shows it, each is read once more.
+            rig.hub
+                .edit(5, |issue| issue.updated_at = "2026-10-04T10:30:00Z".into());
+            rig.clock.advance(SNAPSHOT_EVERY);
+            rig.pass();
+            assert_eq!(
+                text_and_activity_reads(&rig),
+                (2, 2),
+                "{:?}",
+                rig.hub.calls()
+            );
+            rig.clock.advance(Duration::from_secs(30));
+            rig.pass();
+            assert_eq!(
+                text_and_activity_reads(&rig),
+                (2, 2),
+                "{:?}",
+                rig.hub.calls()
+            );
+            assert!(rig.memo.reads.lock().unwrap().holds_run(&run));
+            // Closed: the run is abandoned, and the pass after forgets what it kept.
+            rig.hub.edit(5, |issue| issue.closed = true);
+            rig.clock.advance(SNAPSHOT_EVERY);
+            rig.pass();
+            assert!(
+                rig.ledger
+                    .read(&run)
+                    .unwrap()
+                    .iter()
+                    .any(|e| e.event == "finished")
+            );
+            rig.clock.advance(Duration::from_secs(30));
+            rig.pass();
+            assert!(!rig.memo.reads.lock().unwrap().holds_run(&run));
         }
     }
 

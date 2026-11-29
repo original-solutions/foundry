@@ -5,6 +5,7 @@ import { stopRun, type FactoryOverview, type FactoryStatus, type FactoryWaiting,
 import { githubRepo, issueUrl, parseRun, projectLine, tally, useFactoryOverview, type Repo, type Tally } from "./factory";
 import { Intro, Line, LineNote, SettingsFold, STATIONS } from "./FactoryLine";
 import { rows, type MachineView } from "./fleet";
+import { couldNot } from "./labels";
 import { button, dangerButton } from "./Modal";
 
 /** How many finished runs a project shows. */
@@ -322,7 +323,7 @@ export function Factory({ statuses, settings, machines }: { statuses: Record<str
       </header>
       {error && (
         <p role="alert" className="mt-3 text-sm text-red-400">
-          {error.message}
+          {couldNot("read the factory", error)}
         </p>
       )}
       {overview && <Overview overview={overview} statuses={statuses} settings={settings} machines={machines} name={name} />}

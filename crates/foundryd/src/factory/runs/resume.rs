@@ -1801,7 +1801,7 @@ fn carry_on(
             }
         }
     }
-    let title = detail.map(|detail| detail.title);
+    let title = detail.map(|detail| detail.into_read().title);
     let launched = Launched {
         run,
         seen,
@@ -4353,6 +4353,30 @@ mod tests {
             assert!(interruptions(&rig, &run).is_empty());
             assert!(archive_calls(&rig).is_empty());
             assert!(create_calls(&rig).is_empty());
+        }
+
+        /// An issue the snapshot holds is open, as #413 has it: the resume asks nothing about
+        /// the close and goes on.
+        #[test]
+        fn an_issue_the_snapshot_holds_is_open_with_no_read() {
+            let (mut rig, run) = interrupted();
+            rig.sim.set_closed(true);
+            rig.snapshot = Some(snapshot_holding(&["factory:building"], &[LOGIN], UPDATED));
+            assert_ne!(pass(&rig, &run), ResumeStep::Abandoned);
+            assert!(!rig.finished(&run));
+            assert_eq!(issue_views(&rig.sim.calls(), ISSUE), 0);
+        }
+
+        /// An issue that has left the snapshot is read live, and a close ends the run as
+        /// before.
+        #[test]
+        fn a_closed_issue_that_left_the_snapshot_ends_an_interrupted_run() {
+            let (mut rig, run) = interrupted();
+            rig.sim.set_closed(true);
+            rig.snapshot = Some(snapshot_without_the_issue());
+            assert_eq!(pass(&rig, &run), ResumeStep::Abandoned);
+            assert!(rig.finished(&run));
+            assert_eq!(issue_views(&rig.sim.calls(), ISSUE), 1);
         }
 
         /// Acceptance: a lost lease writes nothing more and asks nothing.
