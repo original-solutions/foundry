@@ -145,6 +145,16 @@ The default is read once, when a project's factory is turned on while this machi
 
 A token is kept only on the machine that holds it. One stored from the Settings page passes through the machine serving the page on its way there. The factory hides every token and gateway key the machine holds from the comments it posts, the messages it sends a session and the events it records.
 
+### A GitHub App key
+
+Where the org has a GitHub App installed on its repos, the factory calls GitHub as the App instead of a login. [Which GitHub credential a project uses](guide/factory.md#which-github-credential-a-project-uses) says how it chooses. Store the App's ID and its private key for the repo owner, on the coordinator:
+
+```sh
+{ echo <app id>; cat <key>.pem; } | foundryd secret set github-app:<owner>
+```
+
+The App ID is the first line and the PEM key follows it. No restart is needed. To check that it took, run `foundryd status`: the project's line reads `<project>  factory: app <slug>` after its next pass. A line that still reads `login <login>` means the App is not installed on that repo, or its key could not be used.
+
 ### The `factory-build` skill
 
 Each run is a Claude Code session that starts with `/factory-build`. The daemon looks for `~/.claude/skills/factory-build/SKILL.md` under the service user's home every 5 seconds, and places no run on a machine where it is missing.
