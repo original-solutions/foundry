@@ -78,7 +78,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use foundry_proto::factory::FactorySettings;
+use foundry_proto::factory::{ActingAs, FactorySettings};
 use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::messages::{FACTORY_SINCE, PROTOCOL};
 use foundry_proto::settings::SharedSettings;
@@ -363,8 +363,9 @@ pub trait Host: Send + Sync + 'static {
     /// changes nothing.
     fn acting(&self) -> Answering<'_, Option<bool>>;
     /// GitHub for `watched`, with the machine's hider, as the credential chosen for its repo
-    /// and logins ([`Trackers::credential`]); `None` when it has none.
-    fn tracker(&self, watched: &Watched) -> Option<Arc<dyn Commenting>>;
+    /// and logins ([`Trackers::credential`]), and that credential as a person reads it; `None`
+    /// when it has none.
+    fn tracker(&self, watched: &Watched) -> Option<(Arc<dyn Commenting>, ActingAs)>;
     /// The first of `logins` this machine holds a usable token for, which is the login a run
     /// acts as; `None` when it holds none; an error when the secret store cannot be read.
     fn acting_login(&self, logins: &[String]) -> Result<Option<String>, String>;
@@ -930,11 +931,12 @@ fn one_pass<H: Host>(
         Ok(view) => view,
         Err(error) => return Err((poll, format!("the fleet could not be read: {error}"))),
     };
-    let (tracker, lease_state) = tracker_of(shared, watched, state);
+    let (tracker, lease_state, credential) = tracker_of(shared, watched, state);
     let guard = lease.guard();
     let worker = shared.host.worker();
     let project = run_project(&*shared.host, watched);
     let world = pass::World {
+        credential,
         project: &project,
         lease: &lease_state,
         guard: &*guard,
@@ -974,18 +976,19 @@ fn tracker_of<H: Host>(
     shared: &Shared<H>,
     watched: &Watched,
     state: &Mutex<Option<LeaseState>>,
-) -> (Arc<dyn Commenting>, LeaseState) {
+) -> (Arc<dyn Commenting>, LeaseState, Option<ActingAs>) {
     match shared.host.tracker(watched) {
-        Some(tracker) => (
+        Some((tracker, acting)) => (
             tracker,
             lock(state).clone().unwrap_or(LeaseState::Unknown {
                 reason: "the lease ref has not been read",
             }),
+            Some(acting),
         ),
         None => {
             let none: Arc<dyn Commenting> =
                 Arc::new(github::Hiding::new(Arc::new(NoTracker), shared.host.hide()));
-            (none, LeaseState::NoToken)
+            (none, LeaseState::NoToken, None)
         }
     }
 }
@@ -1001,11 +1004,12 @@ fn not_begun<H: Host>(
     memo: &mut pass::Memo,
     error: String,
 ) {
-    let (tracker, lease_state) = tracker_of(shared, watched, state);
+    let (tracker, lease_state, credential) = tracker_of(shared, watched, state);
     let guard = lease.guard();
     let project = run_project(&*shared.host, watched);
     let (view, settings) = (worker::StoreView::default(), SharedSettings::default());
     let world = pass::World {
+        credential,
         project: &project,
         lease: &lease_state,
         guard: &*guard,
@@ -1140,7 +1144,12 @@ const REACH_KEPT: Duration = Duration::from_secs(300);
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) enum Credential {
     /// The GitHub App held for `owner`, with an installation token.
-    App { owner: String, token: String },
+    App {
+        owner: String,
+        /// The App's slug: its bot is `<slug>[bot]`.
+        slug: String,
+        token: String,
+    },
     /// `login`, with the token held for it.
     Login { login: String, token: String },
 }
@@ -1152,6 +1161,16 @@ impl Credential {
         match self {
             Self::App { owner, .. } => Trackers::app_label(owner),
             Self::Login { login, .. } => login.clone(),
+        }
+    }
+
+    /// Who it acts as, as a person reads it: the App's slug or the login.
+    fn acting_as(&self) -> ActingAs {
+        match self {
+            Self::App { slug, .. } => ActingAs::App { slug: slug.clone() },
+            Self::Login { login, .. } => ActingAs::Login {
+                login: login.clone(),
+            },
         }
     }
 
@@ -1306,6 +1325,11 @@ impl Trackers {
                 self.mint_went_well(owner);
                 Some(Credential::App {
                     owner: owner.to_owned(),
+                    slug: held
+                        .bot
+                        .strip_suffix("[bot]")
+                        .unwrap_or(&held.bot)
+                        .to_owned(),
                     token: held.token,
                 })
             }
@@ -1401,9 +1425,11 @@ impl Trackers {
     }
 
     /// The tracker for a pass over `repo` with `logins`, acting as [`Self::credential`] and
-    /// counting in that credential's budget; `None` when there is none.
-    pub(crate) fn tracker(&self, repo: &str, logins: &[String]) -> Option<github::Gh> {
+    /// counting in that credential's budget, with who that is as a person reads it; `None` when
+    /// there is none.
+    pub(crate) fn tracker(&self, repo: &str, logins: &[String]) -> Option<(github::Gh, ActingAs)> {
         let credential = self.credential(repo, logins)?;
+        let acting = credential.acting_as();
         let label = credential.label();
         let gh = github::Gh::new(
             label.clone(),
@@ -1417,7 +1443,7 @@ impl Trackers {
             Some(program) => gh.with_program(program),
             None => gh,
         };
-        Some(gh)
+        Some((gh, acting))
     }
 
     /// The label and token for one git call of the lease over `repo`: what [`Self::credential`]
@@ -1622,9 +1648,12 @@ impl Host for Daemon {
         })
     }
 
-    fn tracker(&self, watched: &Watched) -> Option<Arc<dyn Commenting>> {
-        let gh = self.trackers.tracker(&watched.repo, &watched.logins)?;
-        Some(Arc::new(github::Hiding::new(Arc::new(gh), self.hide())))
+    fn tracker(&self, watched: &Watched) -> Option<(Arc<dyn Commenting>, ActingAs)> {
+        let (gh, acting) = self.trackers.tracker(&watched.repo, &watched.logins)?;
+        Some((
+            Arc::new(github::Hiding::new(Arc::new(gh), self.hide())),
+            acting,
+        ))
     }
 
     fn acting_login(&self, logins: &[String]) -> Result<Option<String>, String> {
@@ -1924,8 +1953,14 @@ mod tests {
             let unread = self.acting_unread.load(Ordering::SeqCst);
             Box::pin(async move { (!unread).then_some(acting) })
         }
-        fn tracker(&self, watched: &Watched) -> Option<Arc<dyn Commenting>> {
-            self.trackers.lock().unwrap().get(&watched.login).cloned()
+        fn tracker(&self, watched: &Watched) -> Option<(Arc<dyn Commenting>, ActingAs)> {
+            let tracker = self.trackers.lock().unwrap().get(&watched.login).cloned()?;
+            Some((
+                tracker,
+                ActingAs::Login {
+                    login: watched.login.clone(),
+                },
+            ))
         }
         fn acting_login(&self, logins: &[String]) -> Result<Option<String>, String> {
             if self.unreadable.load(Ordering::SeqCst) {
@@ -3020,7 +3055,7 @@ mod tests {
         fn acting(&self) -> Answering<'_, Option<bool>> {
             self.inner.acting()
         }
-        fn tracker(&self, watched: &Watched) -> Option<Arc<dyn Commenting>> {
+        fn tracker(&self, watched: &Watched) -> Option<(Arc<dyn Commenting>, ActingAs)> {
             *self
                 .passes
                 .lock()
@@ -3181,6 +3216,13 @@ mod tests {
         })
         .await
         .unwrap();
+        // The status the pass wrote carries the credential the host's tracker came with.
+        assert_eq!(
+            status_of(&store, project(1)).unwrap().credential,
+            Some(ActingAs::Login {
+                login: LOGIN.into()
+            })
+        );
         clock.advance(Duration::from_secs(44));
         a_while().await;
         assert_eq!(host.passes(LOGIN), 1, "no pass before poll_seconds");
@@ -3784,7 +3826,7 @@ mod tests {
         fn acting(&self) -> Answering<'_, Option<bool>> {
             self.inner.acting()
         }
-        fn tracker(&self, watched: &Watched) -> Option<Arc<dyn Commenting>> {
+        fn tracker(&self, watched: &Watched) -> Option<(Arc<dyn Commenting>, ActingAs)> {
             self.inner.tracker(watched)
         }
         fn acting_login(&self, logins: &[String]) -> Result<Option<String>, String> {
@@ -3863,7 +3905,8 @@ mod tests {
                 flaky2.refused.load(Ordering::SeqCst) >= 2
             });
             let ready = status_of(&store2, project(1)).map(|status| status.ready.len());
-            (first, died, failed, ready)
+            let credential = status_of(&store2, project(1)).and_then(|status| status.credential);
+            (first, died, failed, ready, credential)
         })
         .await
         .unwrap();
@@ -3875,6 +3918,13 @@ mod tests {
             ready_after.3,
             Some(1),
             "the failed pass wrote the last good results, which the dead pass did not drop"
+        );
+        assert_eq!(
+            ready_after.4,
+            Some(ActingAs::Login {
+                login: LOGIN.into()
+            }),
+            "the failed pass names the credential too"
         );
     }
 
@@ -4069,7 +4119,7 @@ mod tests {
         fn acting(&self) -> Answering<'_, Option<bool>> {
             self.inner.acting()
         }
-        fn tracker(&self, watched: &Watched) -> Option<Arc<dyn Commenting>> {
+        fn tracker(&self, watched: &Watched) -> Option<(Arc<dyn Commenting>, ActingAs)> {
             self.inner.tracker(watched)
         }
         fn acting_login(&self, logins: &[String]) -> Result<Option<String>, String> {
@@ -4748,7 +4798,7 @@ mod tests {
             /// One call of a pass over `repo` with `logins`.
             fn call(&self, repo: &str, logins: &[&str]) -> Result<String, TrackerError> {
                 let logins: Vec<String> = logins.iter().map(|l| (*l).to_owned()).collect();
-                let gh = self.trackers.tracker(repo, &logins).expect("a credential");
+                let (gh, _) = self.trackers.tracker(repo, &logins).expect("a credential");
                 gh.gh(&["api".into(), format!("repos/{repo}")])
             }
         }
@@ -4777,6 +4827,8 @@ mod tests {
             assert_eq!(counted(&rig, "rawphp"), 0);
             let credential = rig.trackers.credential(REPO, &names(&["rawphp"])).unwrap();
             assert_eq!(credential.label(), "app:original-solutions");
+            let (_, acting) = rig.trackers.tracker(REPO, &names(&["rawphp"])).unwrap();
+            assert_eq!(acting.to_string(), "app original-solutions-foundry");
             let shown = format!("{credential:?}");
             assert!(!shown.contains("ghs_"), "{shown}");
             assert!(!shown.contains(LOGIN_TOKEN), "{shown}");
@@ -4817,6 +4869,11 @@ mod tests {
             rig.call(REPO, &["nobody", "rawphp"]).unwrap();
             assert_eq!(rig.ran_with(), [LOGIN_TOKEN]);
             assert_eq!(counted(&rig, "rawphp"), 1);
+            let (_, acting) = rig
+                .trackers
+                .tracker(REPO, &names(&["nobody", "rawphp"]))
+                .unwrap();
+            assert_eq!(acting.to_string(), "login rawphp");
             assert!(rig.trackers.credential(REPO, &names(&["nobody"])).is_none());
             assert!(rig.trackers.tracker(REPO, &[]).is_none());
         }
@@ -4895,11 +4952,13 @@ mod tests {
             let one = rig
                 .trackers
                 .tracker("original-solutions/one", &logins)
-                .unwrap();
+                .unwrap()
+                .0;
             let two = rig
                 .trackers
                 .tracker("original-solutions/two", &logins)
-                .unwrap();
+                .unwrap()
+                .0;
             assert!(Arc::ptr_eq(one.budget(), two.budget()));
             assert!(Arc::ptr_eq(
                 one.budget(),

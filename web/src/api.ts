@@ -168,6 +168,9 @@ export interface ForeignClaim {
   title: string;
   state: string;
 }
+/** The GitHub credential a factory pass acts with: the org's App by its slug, or a login. */
+export type ActingAs = { kind: "app"; slug: string } | { kind: "login"; login: string };
+
 /** What a project's lease holder last said about its factory. */
 export interface FactoryStatus {
   project: string;
@@ -184,6 +187,8 @@ export interface FactoryStatus {
   gate_infra: string[];
   finished: FinishedRun[];
   foreign: ForeignClaim[];
+  /** The GitHub credential the writer's newest pass acted with; absent in a status from an older daemon. */
+  credential?: ActingAs | null;
 }
 /** What `GET /api/factory` answers: the settings, and each project with the status believed of it. */
 export interface FactoryOverview {

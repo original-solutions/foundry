@@ -187,8 +187,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use foundry_proto::factory::{
-    FactoryBody, FactoryRecord, FactoryStatus, FinishedRun, ForeignClaim, HeldUp, HeldUpKind,
-    LiveRun, NotHolding, Priority, RunId, RunOutcome, Waiting,
+    ActingAs, FactoryBody, FactoryRecord, FactoryStatus, FinishedRun, ForeignClaim, HeldUp,
+    HeldUpKind, LiveRun, NotHolding, Priority, RunId, RunOutcome, Waiting,
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 use foundry_proto::settings::SharedSettings;
@@ -270,6 +270,9 @@ pub struct World<'a> {
     /// GitHub with the project's credential (the App's installation token where it reaches the repo, else the first login with a token),
     /// with the machine's hider.
     pub tracker: &'a dyn Commenting,
+    /// The credential `tracker` acts with, written into every status of the pass; `None` when it
+    /// has none.
+    pub credential: Option<ActingAs>,
     pub worker: &'a dyn Worker,
     /// What the fleet shows this pass.
     pub view: &'a dyn FleetView,
@@ -1085,7 +1088,8 @@ pub(super) fn store_status(
 }
 
 /// Writes `status` as this machine's record, and keeps it on the report.
-fn write(world: &World<'_>, report: &mut PassReport, status: FactoryStatus) {
+fn write(world: &World<'_>, report: &mut PassReport, mut status: FactoryStatus) {
+    status.credential = world.credential.clone();
     let mut store = world.store.lock().unwrap_or_else(PoisonError::into_inner);
     if let Err(error) = store_status(&mut store, world.me, status.clone()) {
         tracing::warn!(project = %status.project, "factory: {error}");
@@ -3004,6 +3008,7 @@ mod tests {
         shared: SharedSettings,
         book: Arc<Book>,
         memo: Memo,
+        credential: Option<ActingAs>,
     }
 
     fn limits(max_sessions: u32) -> Limits {
@@ -3112,6 +3117,7 @@ mod tests {
                 shared,
                 book: Arc::new(Book::default()),
                 memo: Memo::default(),
+                credential: None,
             }
         }
 
@@ -3136,6 +3142,7 @@ mod tests {
 
         fn pass(&mut self) -> PassReport {
             let world = World {
+                credential: self.credential.clone(),
                 project: &self.project,
                 lease: &self.lease,
                 guard: self.guard.as_ref(),
@@ -3287,6 +3294,31 @@ mod tests {
                     generation: 4
                 })
             );
+        }
+
+        #[test]
+        fn every_status_a_pass_writes_names_the_credential_it_acted_with() {
+            let app = ActingAs::App {
+                slug: "original-solutions-foundry".into(),
+            };
+            let login = ActingAs::Login {
+                login: LOGIN.into(),
+            };
+            let mut rig = Rig::new();
+            rig.pass();
+            assert_eq!(rig.status().credential, None);
+            for credential in [app, login] {
+                rig.credential = Some(credential.clone());
+                rig.pass();
+                assert_eq!(rig.status().credential, Some(credential.clone()));
+                // The status of a pass that is not holding says it too.
+                rig.lease = LeaseState::Unknown { reason: "x" };
+                rig.guard = Box::new(Lost);
+                rig.pass();
+                assert_eq!(rig.status().credential, Some(credential));
+                rig.lease = LeaseState::Held { generation: 1 };
+                rig.guard = Box::new(AlwaysHeld(1));
+            }
         }
 
         #[test]
@@ -5490,6 +5522,7 @@ mod tests {
         fn pass_reviewed(rig: &mut Rig) -> PassReport {
             let tracker = Reviewed(rig.hub.clone());
             let world = World {
+                credential: None,
                 project: &rig.project,
                 lease: &rig.lease,
                 guard: rig.guard.as_ref(),
@@ -6036,6 +6069,7 @@ mod tests {
                 forgot: AtomicBool::new(false),
             };
             let world = World {
+                credential: None,
                 project: &rig.project,
                 lease: &rig.lease,
                 guard: &guard,
@@ -8406,6 +8440,7 @@ mod tests {
                 found: Vec::new(),
             });
             let world = World {
+                credential: None,
                 project: &rig.project,
                 lease: &rig.lease,
                 guard: rig.guard.as_ref(),
@@ -8455,6 +8490,7 @@ mod tests {
                 found,
             });
             let world = World {
+                credential: None,
                 project: &rig.project,
                 lease: &rig.lease,
                 guard: rig.guard.as_ref(),
@@ -8558,6 +8594,7 @@ mod tests {
 
         fn pass_over(rig: &mut Rig, tracker: &dyn Commenting, book: &Book) -> PassReport {
             let world = World {
+                credential: None,
                 project: &rig.project,
                 lease: &rig.lease,
                 guard: rig.guard.as_ref(),

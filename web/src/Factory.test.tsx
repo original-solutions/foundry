@@ -145,6 +145,27 @@ describe("Factory", () => {
     expect(done[1].textContent).toContain("needs-info");
   });
 
+  it("names the GitHub credential each project's newest pass used, or none", async () => {
+    const cases: [string, Partial<FactoryStatus> | null, string][] = [
+      ["app", { credential: { kind: "app", slug: "original-solutions-foundry" } }, "GitHub credential: app original-solutions-foundry"],
+      ["login", { credential: { kind: "login", login: "tomkaczocha" } }, "GitHub credential: login tomkaczocha"],
+      ["null", { credential: null }, "GitHub credential: none"],
+      ["absent (an older daemon)", {}, "GitHub credential: none"],
+      ["no status", null, "GitHub credential: none"],
+    ];
+    for (const [name, extra, line] of cases) {
+      const said = extra === null ? null : status(extra);
+      const { project } = await show(overview({ status: said }), said ? { p1: said } : undefined);
+      expect(within(project).getByText(line), name).toBeDefined();
+      document.body.innerHTML = "";
+    }
+  });
+
+  it("names no credential for a project whose factory is off", async () => {
+    const { project } = await show(overview({ factory: { on: false, logins: [], login: "", paused: false, priority: "normal" }, status: null }));
+    expect(within(project).queryByText(/GitHub credential/)).toBeNull();
+  });
+
   it("shows an empty holding project: its lease and no lists", async () => {
     const { project } = await show(overview({ status: status() }), { p1: status() });
     expect(within(project).getByText(/Holds the lease at generation 7, on studio/)).toBeDefined();
