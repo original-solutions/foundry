@@ -87,7 +87,8 @@ pub enum RunError {
     Invalid(String),
 }
 
-/// The project a run belongs to: its id in P1, its repo and the login the factory acts as there.
+/// The project a run belongs to: its id in P1, its repo and who the factory is there: the login
+/// it acts as and, when the repo owner's GitHub App is held, that App's bot.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RunProject {
     pub id: ProjectId,
@@ -96,6 +97,11 @@ pub struct RunProject {
     /// The GitHub login the factory acts as on this project: the assignee of a claimed issue,
     /// the author of its claim comment and the account a session starts as.
     pub login: String,
+    /// The bot login (`<slug>[bot]`) of the GitHub App held for the repo's owner, which counts
+    /// as the factory wherever the login does: its label approves, its edits leave the text
+    /// approved, and its comments and pull requests are the factory's own. `None` when no App
+    /// is held for the owner or its slug could not be read: the factory is the login alone.
+    pub bot: Option<String>,
 }
 
 /// The factory settings a run reads: the fleet's (the model and effort a session starts with,
@@ -167,9 +173,13 @@ impl RunContext<'_> {
     /// The issue's status comment, written or edited.
     pub fn upsert_status(&self, issue: u64, body: &str) -> Result<(), RunError> {
         self.held()?;
-        Ok(self
-            .tracker
-            .upsert_status_comment(self.repo(), issue, &self.project.login, body)?)
+        Ok(self.tracker.upsert_status_comment(
+            self.repo(),
+            issue,
+            &self.project.login,
+            self.project.bot.as_deref(),
+            body,
+        )?)
     }
 
     /// A comment on pull request `pr`.
@@ -1699,6 +1709,7 @@ pub(crate) mod testing {
                     id: project_id(),
                     repo: REPO.into(),
                     login: LOGIN.into(),
+                    bot: None,
                 },
                 config: config(),
                 settings: RunSettings {

@@ -284,6 +284,9 @@ impl Host for Rigged {
         self.inner.online()
     }
 
+    fn bot(&self, _: &str) -> Option<String> {
+        None
+    }
     fn hide(&self) -> Hide {
         self.inner.hide()
     }

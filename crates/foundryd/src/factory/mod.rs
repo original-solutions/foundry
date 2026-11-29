@@ -348,6 +348,10 @@ pub trait Host: Send + Sync + 'static {
     fn online(&self) -> BTreeSet<MachineId>;
     /// Hides the machine's known secrets in text the ledger keeps.
     fn hide(&self) -> Hide;
+    /// The bot login (`<slug>[bot]`) of the GitHub App this machine holds for the repo owner
+    /// `owner`, which counts as the factory on the owner's projects; `None` when no App is held
+    /// for the owner or its slug cannot be read.
+    fn bot(&self, owner: &str) -> Option<String>;
 }
 
 /// The factory's service.
@@ -859,11 +863,7 @@ fn one_pass<H: Host>(
     let (tracker, lease_state) = tracker_of(shared, watched, state);
     let guard = lease.guard();
     let worker = shared.host.worker();
-    let project = runs::RunProject {
-        id: watched.project,
-        repo: watched.repo.clone(),
-        login: watched.login.clone(),
-    };
+    let project = run_project(watched, |owner| shared.host.bot(owner));
     let world = pass::World {
         project: &project,
         lease: &lease_state,
@@ -880,6 +880,21 @@ fn one_pass<H: Host>(
     };
     pass::run(&world, memo);
     Ok(poll)
+}
+
+/// The project of a pass of `watched`: its repo, and who the factory is there, its login and
+/// `bot`'s answer for the repo's owner, the bot of the GitHub App held for that owner.
+fn run_project(watched: &Watched, bot: impl FnOnce(&str) -> Option<String>) -> runs::RunProject {
+    let owner = watched
+        .repo
+        .split_once('/')
+        .map_or(watched.repo.as_str(), |(owner, _)| owner);
+    runs::RunProject {
+        id: watched.project,
+        repo: watched.repo.clone(),
+        login: watched.login.clone(),
+        bot: bot(owner),
+    }
 }
 
 /// GitHub as the project's login, and what the lease task's newest tick said: no token when
@@ -917,11 +932,7 @@ fn not_begun<H: Host>(
 ) {
     let (tracker, lease_state) = tracker_of(shared, watched, state);
     let guard = lease.guard();
-    let project = runs::RunProject {
-        id: watched.project,
-        repo: watched.repo.clone(),
-        login: watched.login.clone(),
-    };
+    let project = run_project(watched, |owner| shared.host.bot(owner));
     let (view, settings) = (worker::StoreView::default(), SharedSettings::default());
     let world = pass::World {
         project: &project,
@@ -1017,6 +1028,7 @@ pub struct Trackers {
     clock: Arc<dyn Clock>,
     budgets: Arc<github::Budgets>,
     app_tokens: Arc<github::app::AppTokens>,
+    bots: Arc<Bots>,
 }
 
 impl Trackers {
@@ -1040,13 +1052,19 @@ impl Trackers {
             clock,
             budgets: Arc::default(),
             app_tokens,
+            bots: Arc::default(),
         }
     }
 
-    /// The daemon's GitHub App token minter, shared by every clone of these trackers. Nothing
-    /// in the factory calls it yet.
+    /// The daemon's GitHub App token minter, shared by every clone of these trackers. The
+    /// factory reads only its App bots through it yet ([`Self::bot`]).
     pub fn app_tokens(&self) -> &Arc<github::app::AppTokens> {
         &self.app_tokens
+    }
+
+    /// The bot login of the GitHub App held for `owner`, read through the minter: [`Bots::of`].
+    pub(crate) fn bot(&self, owner: &str) -> Option<String> {
+        self.bots.of(owner, self.app_tokens.bot(owner))
     }
 
     /// The tracker for `login` with its token, counting in the login's budget; `None` when no
@@ -1065,6 +1083,46 @@ impl Trackers {
             self.clock.clone(),
             self.budgets.of(login),
         ))
+    }
+}
+
+/// The factory's bot on each repo owner's projects, as the minter answers it, with each owner
+/// whose App cannot be read remembered, so its failure is logged once and not at every pass.
+#[derive(Debug, Default)]
+pub(crate) struct Bots {
+    /// The owners whose last read failed, logged when it did.
+    failing: Mutex<BTreeSet<String>>,
+}
+
+impl Bots {
+    /// `read`, the minter's answer for `owner`, as the factory's bot there: the bot login, or
+    /// `None`. No App held for the owner is `None` and nothing to say: the factory is its login
+    /// alone, as before Apps. Any other failure is `None` too, logged the first time for the
+    /// owner and not again until a read for it succeeds.
+    pub(crate) fn of(
+        &self,
+        owner: &str,
+        read: Result<String, github::app::MintError>,
+    ) -> Option<String> {
+        match read {
+            Ok(bot) => {
+                lock(&self.failing).remove(owner);
+                Some(bot)
+            }
+            Err(github::app::MintError::NoApp { .. }) => {
+                lock(&self.failing).remove(owner);
+                None
+            }
+            Err(error) => {
+                if lock(&self.failing).insert(owner.to_owned()) {
+                    tracing::warn!(
+                        "factory: the GitHub App bot for {owner} could not be read, so the \
+                         factory is its login alone on {owner}'s projects: {error}"
+                    );
+                }
+                None
+            }
+        }
     }
 }
 
@@ -1171,6 +1229,10 @@ impl Host for Daemon {
     fn hide(&self) -> Hide {
         let secrets = self.secrets.clone();
         Arc::new(move |text: &str| crate::secrets::hide_known(text, &*secrets))
+    }
+
+    fn bot(&self, owner: &str) -> Option<String> {
+        self.trackers.bot(owner)
     }
 }
 
@@ -1421,6 +1483,9 @@ mod tests {
         }
         fn online(&self) -> BTreeSet<MachineId> {
             [me()].into_iter().collect()
+        }
+        fn bot(&self, _: &str) -> Option<String> {
+            None
         }
         fn hide(&self) -> Hide {
             Arc::new(|text: &str| text.to_owned())
@@ -2335,6 +2400,9 @@ mod tests {
         fn online(&self) -> BTreeSet<MachineId> {
             self.inner.online()
         }
+        fn bot(&self, _: &str) -> Option<String> {
+            None
+        }
         fn hide(&self) -> Hide {
             self.inner.hide()
         }
@@ -3077,6 +3145,9 @@ mod tests {
         fn online(&self) -> BTreeSet<MachineId> {
             self.inner.online()
         }
+        fn bot(&self, _: &str) -> Option<String> {
+            None
+        }
         fn hide(&self) -> Hide {
             self.inner.hide()
         }
@@ -3357,6 +3428,9 @@ mod tests {
         }
         fn online(&self) -> BTreeSet<MachineId> {
             self.inner.online()
+        }
+        fn bot(&self, _: &str) -> Option<String> {
+            None
         }
         fn hide(&self) -> Hide {
             if may_block() {

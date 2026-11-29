@@ -1200,7 +1200,11 @@ impl<'a, 'w> Pass<'a, 'w> {
         let world = self.world;
         let repo = &world.project.repo;
         let comments = world.tracker.issue_comments(repo, issue.number)?;
-        match newest_claim(&comments, &world.project.login) {
+        match newest_claim(
+            &comments,
+            &world.project.login,
+            world.project.bot.as_deref(),
+        ) {
             // A claim at a host is left alone, as before a claim could name one: this build
             // makes no workspace on a host. #360 lifts this.
             Some(Claim::Foundry {
@@ -2756,6 +2760,7 @@ mod tests {
                     id: project_id(),
                     repo: REPO.into(),
                     login: LOGIN.into(),
+                    bot: None,
                 },
                 shared,
                 book: Book::default(),
@@ -6977,6 +6982,7 @@ mod tests {
                 _: &str,
                 _: u64,
                 _: &str,
+                _: Option<&str>,
                 _: &str,
             ) -> Result<(), TrackerError> {
                 Err(TrackerError::Other {

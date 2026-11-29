@@ -51,7 +51,7 @@ use super::{
     stop_session, workspace_id,
 };
 use crate::factory::github::read::{
-    gh_json, is_branch_path, is_plain_ref_name, is_safe_branch_name, is_utc_second,
+    gh_json, is_app_bot, is_branch_path, is_plain_ref_name, is_safe_branch_name, is_utc_second,
     issue_query_args,
 };
 use crate::factory::github::{
@@ -182,14 +182,18 @@ pub fn claim(ctx: &RunContext<'_>, issue: u64, target: Target) -> Result<ClaimOu
     }
     // Before the claim: nothing is written for an issue that is not approved except the
     // explanation.
-    let (labeled_at, labeled_by) =
-        match ctx.tracker.approval(repo, issue, &ctx.config.instructors)? {
-            Approval::Refused(refusal) => return refuse_start(ctx, issue, &refusal),
-            Approval::Approved {
-                labeled_at,
-                labeled_by,
-            } => (labeled_at, labeled_by),
-        };
+    let (labeled_at, labeled_by) = match ctx.tracker.approval(
+        repo,
+        issue,
+        &ctx.config.instructors,
+        ctx.project.bot.as_deref(),
+    )? {
+        Approval::Refused(refusal) => return refuse_start(ctx, issue, &refusal),
+        Approval::Approved {
+            labeled_at,
+            labeled_by,
+        } => (labeled_at, labeled_by),
+    };
     let applied_by = (!labeled_by.is_empty()).then_some(labeled_by.as_str());
     ctx.held()?;
     let run = RunId::new(repo, issue, ctx.ledger.next_attempt(repo, issue)?)
@@ -597,10 +601,13 @@ pub fn open_pull_requests_closing<G: Tracker + ?Sized>(
 }
 
 /// Whether a pull request opened by `author` is the run's own: its author is the project's
-/// login, matched without case. The app a cloud workspace opens pull requests as has a login
-/// no user has (it holds a `/`), and Foundry has no cloud launch, so it is never the run's own.
-pub fn is_own_pull(author: Option<&str>, login: &str) -> bool {
-    author.is_some_and(|author| author.eq_ignore_ascii_case(login))
+/// login, matched without case, or the project's GitHub App bot `bot`, which the listings of
+/// the issue's pull requests name `app/<slug>` ([`is_app_bot`]). Any other App, the one a cloud
+/// workspace opens pull requests as among them, is never the run's own.
+pub fn is_own_pull(author: Option<&str>, login: &str, bot: Option<&str>) -> bool {
+    author.is_some_and(|author| {
+        author.eq_ignore_ascii_case(login) || bot.is_some_and(|bot| is_app_bot(author, None, bot))
+    })
 }
 
 /// Whether a session can be launched onto a pull request and told to push to its branch: it is
@@ -815,10 +822,12 @@ fn finish_begun_path(
             .ok_or_else(|| RunError::Invalid(format!("run {run} withdrew with no workspace")))?;
         // What the approval says now: the explanation is posted once, and only when it still
         // holds.
-        let refusal = match ctx
-            .tracker
-            .approval(ctx.repo(), issue, &ctx.config.instructors)?
-        {
+        let refusal = match ctx.tracker.approval(
+            ctx.repo(),
+            issue,
+            &ctx.config.instructors,
+            ctx.project.bot.as_deref(),
+        )? {
             Approval::Refused(refusal) => Some(refusal),
             Approval::Approved { .. } => None,
         };
@@ -845,7 +854,7 @@ fn takeover(ctx: &RunContext<'_>, run: &RunId) -> Result<Option<StartStep>, RunE
         return skipped(format!("issue #{issue} is ready: the claim was cut short"));
     }
     let comments = ctx.tracker.issue_comments(repo, issue)?;
-    let target = match newest_claim(&comments, &ctx.project.login) {
+    let target = match newest_claim(&comments, &ctx.project.login, ctx.project.bot.as_deref()) {
         // A claim at a host is another factory's, as the pass reads it (`found_claim`): this
         // build makes no workspace on a host. #360 lifts this.
         Some(Claim::Foreign { .. })
@@ -866,10 +875,13 @@ fn takeover(ctx: &RunContext<'_>, run: &RunId) -> Result<Option<StartStep>, RunE
     if let Approval::Approved {
         labeled_at,
         labeled_by,
-    } = ctx
-        .tracker
-        .claimed_approval(repo, issue, &ctx.project.login, &ctx.config.instructors)?
-    {
+    } = ctx.tracker.claimed_approval(
+        repo,
+        issue,
+        &ctx.project.login,
+        &ctx.config.instructors,
+        ctx.project.bot.as_deref(),
+    )? {
         record_approval(ctx, run, &labeled_at, Some(&labeled_by), CauseStep::Start)?;
     }
     ctx.record(
@@ -1221,8 +1233,11 @@ fn existing_pull_request(
     let newest = open_pull_requests_closing(ctx.tracker, ctx.repo(), issue)?
         .into_iter()
         .filter(|pull| {
-            is_own_pull(pull.author.as_deref(), &ctx.project.login)
-                && is_resumable_pull(pull.cross_repository, &pull.base_ref, &pull.head_ref, base)
+            is_own_pull(
+                pull.author.as_deref(),
+                &ctx.project.login,
+                ctx.project.bot.as_deref(),
+            ) && is_resumable_pull(pull.cross_repository, &pull.base_ref, &pull.head_ref, base)
         })
         .max_by_key(|pull| pull.number);
     Ok(newest.map(|pull| (pull.head_ref, pull.url)))
@@ -1444,9 +1459,13 @@ fn build(
     let Some(approved_at) = &seen.approved_at else {
         return Err(RunError::Invalid(format!("run {run} records no approval")));
     };
-    let check = ctx
-        .tracker
-        .text_check(ctx.repo(), issue, approved_at, &ctx.config.instructors)?;
+    let check = ctx.tracker.text_check(
+        ctx.repo(),
+        issue,
+        approved_at,
+        &ctx.config.instructors,
+        ctx.project.bot.as_deref(),
+    )?;
     // A history that cannot be judged counts as changed.
     if check != TextCheck::Unchanged {
         go_stuck(
@@ -1782,7 +1801,7 @@ mod tests {
 
     fn newest(rig: &Rig) -> Option<Claim> {
         let comments = rig.tracker.issue_comments(REPO, ISSUE).unwrap();
-        newest_claim(&comments, LOGIN)
+        newest_claim(&comments, LOGIN, None)
     }
 
     /// The runner's `claims.test.ts`, "claims paused by hand". In Foundry the pause is two
@@ -3921,7 +3940,7 @@ mod tests {
                 rig.sim.set_approval(answer.to_string());
                 assert_eq!(
                     rig.sim
-                        .approval(REPO, ISSUE, &rig.ctx().config.instructors)
+                        .approval(REPO, ISSUE, &rig.ctx().config.instructors, None)
                         .unwrap(),
                     Approval::Refused(Refusal::LabelNotFound)
                 );
@@ -3985,7 +4004,7 @@ mod tests {
                 rig.sim.set_approval(answer.to_string());
                 assert_eq!(
                     rig.sim
-                        .text_check(REPO, ISSUE, LABELED_AT, &rig.ctx().config.instructors)
+                        .text_check(REPO, ISSUE, LABELED_AT, &rig.ctx().config.instructors, None)
                         .unwrap(),
                     TextCheck::Unjudged
                 );

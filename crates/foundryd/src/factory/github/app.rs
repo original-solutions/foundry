@@ -13,8 +13,9 @@
 //! neither the token, the JWT nor the key, and every [`MintError`] names the owner and, for a
 //! refusal, GitHub's status code only, never what GitHub answered.
 //!
-//! GitHub is reached through [`Http`]: [`UreqHttp`] in the daemon, a script in tests. Nothing in
-//! the factory calls the minter yet.
+//! GitHub is reached through [`Http`]: [`UreqHttp`] in the daemon, a script in tests. The
+//! factory calls only [`AppTokens::bot`] yet, for who it is on a project; no call is made with
+//! a token it mints.
 
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -295,6 +296,29 @@ impl AppTokens {
         Ok(self.current(owner)?.token)
     }
 
+    /// The bot login of the App held for `owner`, `<slug>[bot]`: the author GitHub names for
+    /// what the App's tokens write, and so the factory itself on `owner`'s repos. The slug is
+    /// read from `GET /app` once for each App and kept, the same slug a mint reads and keeps,
+    /// so whichever comes first reads it for both. Nothing is minted. `owner` is named as the
+    /// store names it, as for [`Self::token`]. Blocks on GitHub while it reads the slug.
+    pub fn bot(&self, owner: &str) -> Result<String, MintError> {
+        let app = self.app(owner)?;
+        let mark = fingerprint(&app);
+        let kept = lock(&self.slugs).get(&mark).cloned();
+        let slug = match kept {
+            Some(slug) => slug,
+            None => {
+                let refused = || MintError::KeyRefused {
+                    owner: owner.to_owned(),
+                };
+                let key = app.key_pair().ok_or_else(refused)?;
+                let jwt = jwt(&key, app.app_id, (self.wall)() / 1000).ok_or_else(refused)?;
+                self.slug(owner, mark, &jwt)?
+            }
+        };
+        Ok(format!("{slug}[bot]"))
+    }
+
     /// Whether the installation of the App held for the owner of `repo`, `<owner>/<name>`,
     /// reaches it: yes when the installation is on all the owner's repos, and when it is on
     /// selected ones, yes only if `GET /installation/repositories`, read page by page with the
@@ -335,22 +359,23 @@ impl AppTokens {
         Ok(false)
     }
 
+    /// The App the store holds for `owner`.
+    fn app(&self, owner: &str) -> Result<GithubApp, MintError> {
+        match secrets::github_app(&*self.secrets, owner) {
+            Ok(Some(app)) => Ok(app),
+            Ok(None) => Err(MintError::NoApp {
+                owner: owner.to_owned(),
+            }),
+            Err(error) => Err(MintError::Store {
+                owner: owner.to_owned(),
+                reason: error.to_string(),
+            }),
+        }
+    }
+
     /// What is kept for `owner`, minted now when nothing usable is kept.
     fn current(&self, owner: &str) -> Result<Held, MintError> {
-        let app = match secrets::github_app(&*self.secrets, owner) {
-            Ok(Some(app)) => app,
-            Ok(None) => {
-                return Err(MintError::NoApp {
-                    owner: owner.to_owned(),
-                });
-            }
-            Err(error) => {
-                return Err(MintError::Store {
-                    owner: owner.to_owned(),
-                    reason: error.to_string(),
-                });
-            }
-        };
+        let app = self.app(owner)?;
         let mark = fingerprint(&app);
         let now = (self.wall)();
         let key = owner.to_owned();

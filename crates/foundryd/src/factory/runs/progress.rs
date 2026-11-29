@@ -1691,9 +1691,13 @@ pub(super) fn text_stop(
     let Some(approved_at) = &seen.approved_at else {
         return Ok(Some((UNCONFIRMED_CODE, CANNOT_CONFIRM)));
     };
-    let check = ctx
-        .tracker
-        .text_check(ctx.repo(), issue, approved_at, &ctx.config.instructors)?;
+    let check = ctx.tracker.text_check(
+        ctx.repo(),
+        issue,
+        approved_at,
+        &ctx.config.instructors,
+        ctx.project.bot.as_deref(),
+    )?;
     Ok(match check {
         TextCheck::Unchanged => None,
         TextCheck::Changed => Some((TEXT_CODE, CHANGED_DURING_BUILD)),
