@@ -6455,6 +6455,167 @@ mod tests {
         }
     }
 
+    // ----- #535: the gate's stuck paths report what `go_stuck_after` did -----
+
+    mod stuck_paths_that_find_the_run_finished {
+        use super::*;
+        use crate::factory::runs::STUCK_STOP;
+
+        /// A run whose pass snapshot holds its issue as open, so the gate goes on and only the
+        /// stuck path's own live read finds the issue closed.
+        fn snapped() -> (Rig, RunId, Arc<Hub>) {
+            let (mut rig, run, hub) = built();
+            rig.snapshot = Some(snapshot_holding(&["factory:building"], &[LOGIN], UPDATED));
+            (rig, run, hub)
+        }
+
+        fn closed_by_a_person(rig: &Rig) {
+            rig.sim.set_closed(true);
+        }
+
+        fn closed_by_the_merge(rig: &Rig, hub: &Hub) {
+            rig.sim.set_closed(true);
+            hub.set_state("MERGED");
+        }
+
+        fn stop_by_hand(rig: &Rig, run: &RunId) {
+            rig.write(run, Event::StopRequested { by: "tom".into() });
+        }
+
+        fn assert_finished_not_stuck(rig: &Rig, run: &RunId) {
+            assert!(rig.finished(run));
+            assert!(rig.sim.writes().is_empty(), "{:?}", rig.sim.writes());
+            assert!(!has_step(rig, run, "stuck-stop "));
+            assert!(!rig.events(run).iter().any(|event| event.event == "stuck"));
+        }
+
+        #[test]
+        fn stuck_says_abandoned_for_an_issue_a_person_closed() {
+            let (rig, run, _hub) = snapped();
+            stop_by_hand(&rig, &run);
+            closed_by_a_person(&rig);
+            assert_eq!(go(&rig, &run), GateStep::Abandoned);
+            assert_finished_not_stuck(&rig, &run);
+        }
+
+        #[test]
+        fn stuck_says_ended_for_an_issue_the_runs_own_merge_closed() {
+            let (rig, run, hub) = snapped();
+            stop_by_hand(&rig, &run);
+            closed_by_the_merge(&rig, &hub);
+            assert_eq!(go(&rig, &run), GateStep::Ended);
+            assert!(rig.finished(&run));
+            assert!(rig.sim.writes().is_empty(), "{:?}", rig.sim.writes());
+        }
+
+        fn decided(rig: &Rig, run: &RunId) {
+            let decision = StuckStop {
+                code: "head-kept-moving".into(),
+                stop: Stop::new(HEAD_KEPT_MOVING),
+            };
+            rig.step(
+                run,
+                &format!("{STUCK_STOP}{}", serde_json::to_string(&decision).unwrap()),
+            );
+        }
+
+        #[test]
+        fn resume_stuck_with_a_decision_says_abandoned_for_an_issue_a_person_closed() {
+            let (rig, run, _hub) = snapped();
+            decided(&rig, &run);
+            closed_by_a_person(&rig);
+            assert_eq!(go(&rig, &run), GateStep::Abandoned);
+            assert_finished_not_stuck(&rig, &run);
+        }
+
+        #[test]
+        fn resume_stuck_with_a_decision_says_ended_for_an_issue_the_runs_own_merge_closed() {
+            let (rig, run, hub) = snapped();
+            decided(&rig, &run);
+            closed_by_the_merge(&rig, &hub);
+            assert_eq!(go(&rig, &run), GateStep::Ended);
+            assert!(rig.finished(&run));
+        }
+
+        fn reasoned(rig: &Rig, run: &RunId) {
+            rig.write(
+                run,
+                Event::Stuck {
+                    reason: "the gate failed".into(),
+                    branch: None,
+                    commits_ahead: None,
+                },
+            );
+        }
+
+        #[test]
+        fn resume_stuck_with_only_a_reason_says_abandoned_for_an_issue_a_person_closed() {
+            let (rig, run, _hub) = snapped();
+            reasoned(&rig, &run);
+            closed_by_a_person(&rig);
+            assert_eq!(go(&rig, &run), GateStep::Abandoned);
+            assert!(rig.finished(&run));
+        }
+
+        #[test]
+        fn resume_stuck_with_only_a_reason_says_ended_for_an_issue_the_runs_own_merge_closed() {
+            let (rig, run, hub) = snapped();
+            reasoned(&rig, &run);
+            closed_by_the_merge(&rig, &hub);
+            assert_eq!(go(&rig, &run), GateStep::Ended);
+            assert!(rig.finished(&run));
+        }
+
+        #[test]
+        fn resume_stuck_with_only_a_reason_still_says_stuck_with_that_reason_for_an_open_issue() {
+            let (rig, run, _hub) = snapped();
+            reasoned(&rig, &run);
+            assert_eq!(
+                go(&rig, &run),
+                GateStep::Stuck {
+                    reason: "the gate failed".into()
+                }
+            );
+        }
+
+        /// A fifth failure to run written by a pass cut short before its stuck path began.
+        fn fifth_failure(rig: &mut Rig, run: &RunId) {
+            place(rig, run, 1, 1);
+            rig.step(run, &format!("{GATE_COULD_NOT_RUN}1 1 5 - disk full"));
+        }
+
+        #[test]
+        fn an_interruption_whose_stuck_path_finds_the_issue_abandoned_is_clear() {
+            let (mut rig, run, _hub) = snapped();
+            fifth_failure(&mut rig, &run);
+            closed_by_a_person(&rig);
+            let events = rig.events(&run);
+            let answer = interrupted(&rig.ctx(), &run, &events).unwrap();
+            assert_eq!(answer, Interrupted::Clear);
+            assert_finished_not_stuck(&rig, &run);
+        }
+
+        #[test]
+        fn an_interruption_whose_stuck_path_finds_the_run_ended_by_its_merge_is_clear() {
+            let (mut rig, run, hub) = snapped();
+            fifth_failure(&mut rig, &run);
+            closed_by_the_merge(&rig, &hub);
+            let events = rig.events(&run);
+            let answer = interrupted(&rig.ctx(), &run, &events).unwrap();
+            assert_eq!(answer, Interrupted::Clear);
+            assert!(rig.finished(&run));
+        }
+
+        #[test]
+        fn an_interruption_whose_stuck_path_ends_stuck_still_says_stuck() {
+            let (mut rig, run, _hub) = snapped();
+            fifth_failure(&mut rig, &run);
+            let events = rig.events(&run);
+            let answer = interrupted(&rig.ctx(), &run, &events).unwrap();
+            assert!(matches!(answer, Interrupted::Stuck { .. }), "{answer:?}");
+        }
+    }
+
     // ----- what the pass adds to the runner's gate -----
 
     mod foundrys_own {
