@@ -19,10 +19,12 @@
 //! machine: it runs here, where a handler refuses anything this machine does not own, and is
 //! never carried on. Every other request, and one that names nothing elsewhere, runs here.
 //!
-//! Two Factory view routes are taken from a peer too, and carried by their own handlers
-//! ([`super::factory::view_router`]), never by this layer: `POST /api/factory/runs/{id}/stop`,
-//! to the machine believed to hold the run's lease, and `POST /api/projects/{id}/factory`, to
-//! the acting coordinator when it must fill in its default login.
+//! Three Factory view routes are taken from a peer too, and carried by their own handlers
+//! ([`super::factory::view_router`], [`crate::attention`]), never by this layer:
+//! `POST /api/factory/runs/{id}/stop`, to the machine believed to hold the run's lease,
+//! `POST /api/projects/{id}/factory`, to the acting coordinator when it must fill in its
+//! default login, and `POST /api/attention/run_stuck:{run}/retry`, to the acting coordinator,
+//! which holds the project's login.
 //!
 //! The factory's worker routes ([`super::factory`]) are carried too, but never by this layer: a
 //! request to one runs here, where it is `404` unless marked. A run carries its own call with
@@ -59,9 +61,9 @@ enum Target {
     Machine(MachineId),
     /// A factory worker route, which only a run carries.
     Worker(Worker),
-    /// A Factory view route whose handler carries it: a stop, to the lease holder, and a
+    /// A Factory view route whose handler carries it: a stop, to the lease holder, a
     /// project's factory edit, to the acting coordinator when it must fill in its default
-    /// login.
+    /// login, and a stuck run's retry, to the acting coordinator.
     View,
 }
 
@@ -140,6 +142,12 @@ fn target(path: &str) -> Option<Target> {
         }
         ["projects", id, "factory"] => {
             id.parse::<uuid::Uuid>().ok()?;
+            Some(Target::View)
+        }
+        ["attention", id, "retry"] => {
+            id.strip_prefix("run_stuck:")?
+                .parse::<foundry_proto::factory::RunId>()
+                .ok()?;
             Some(Target::View)
         }
         _ => None,
@@ -297,7 +305,7 @@ async fn owner(api: &Api, target: Target, body: &Bytes) -> Result<Option<Machine
 }
 
 /// The owner's answer, as it gave it.
-pub(super) fn answered(answer: Answer) -> Response {
+pub(crate) fn answered(answer: Answer) -> Response {
     let Ok(status) = StatusCode::from_u16(answer.status) else {
         return error(
             StatusCode::BAD_GATEWAY,
@@ -316,7 +324,7 @@ pub(super) fn answered(answer: Answer) -> Response {
 }
 
 /// The answer to a call that its owner did not answer.
-pub(super) fn not_carried(refused: &CallError) -> Response {
+pub(crate) fn not_carried(refused: &CallError) -> Response {
     let status = match refused {
         CallError::NotListed(_) => StatusCode::NOT_FOUND,
         CallError::Offline(_) | CallError::Older(_) | CallError::Down(_) => {
@@ -352,6 +360,47 @@ mod tests {
         }
         let lost = CallError::Lost(name()).to_string();
         assert!(lost.contains("may have run"), "{lost}");
+    }
+
+    #[tokio::test]
+    async fn the_owners_answer_is_given_as_it_gave_it_and_a_status_that_is_none_is_502() {
+        let given = |status, body: &'static str| Answer {
+            status,
+            body: axum::body::Bytes::from_static(body.as_bytes()),
+        };
+        let cases = [
+            (given(204, ""), 204, None, ""),
+            (
+                given(409, r#"{"error":"no"}"#),
+                409,
+                Some("application/json"),
+                r#"{"error":"no"}"#,
+            ),
+            (given(504, ""), 504, None, ""),
+        ];
+        for (answer, status, content_type, body) in cases {
+            let response = answered(answer);
+            assert_eq!(response.status().as_u16(), status);
+            assert_eq!(
+                response
+                    .headers()
+                    .get(header::CONTENT_TYPE)
+                    .map(|v| v.to_str().unwrap()),
+                content_type,
+                "{status}"
+            );
+            let read = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            assert_eq!(read, body.as_bytes(), "{status}");
+        }
+        let response = answered(given(1000, r#"{"error":"no"}"#));
+        assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+        let read = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let read = String::from_utf8(read.to_vec()).unwrap();
+        assert!(read.contains("status 1000"), "{read}");
     }
 
     #[test]
@@ -466,6 +515,23 @@ mod tests {
             "/api/factory/settings".to_owned(),
         ] {
             assert!(!carries(&path), "{path}");
+        }
+    }
+
+    #[test]
+    fn a_stuck_runs_retry_is_taken_from_a_peer_and_carried_by_its_handler() {
+        let path = "/api/attention/run_stuck:rawphp__softfac__8__1/retry";
+        assert!(carries(path), "{path} is taken from a peer");
+        assert!(matches!(target(path), Some(Target::View)), "{path}");
+        assert!(worker(path).is_none(), "{path}");
+        for path in [
+            "/api/attention/run_stuck:not-a-run/retry",
+            "/api/attention/gateway_unhealthy:rawphp__softfac__8__1/retry",
+            "/api/attention/rawphp__softfac__8__1/retry",
+            "/api/attention/run_stuck:rawphp__softfac__8__1/dismiss",
+            "/api/attention/run_stuck:rawphp__softfac__8__1/retry/more",
+        ] {
+            assert!(!carries(path), "{path}");
         }
     }
 

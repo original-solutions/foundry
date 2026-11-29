@@ -57,6 +57,7 @@ type Request = { url: string; method: string };
 let lists: AttentionItem[][];
 let dismissAnswer: (url: string) => Response;
 let closeAnswer: () => Response;
+let retryAnswer: (url: string) => Response | Promise<Response>;
 let requests: Request[];
 
 beforeEach(() => {
@@ -64,6 +65,7 @@ beforeEach(() => {
   requests = [];
   dismissAnswer = () => new Response(null, { status: 204 });
   closeAnswer = () => new Response(null, { status: 204 });
+  retryAnswer = () => new Response(null, { status: 204 });
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string, init: RequestInit = {}) => {
@@ -71,6 +73,7 @@ beforeEach(() => {
       if (url === "/api/attention") return json(200, { items: lists.length > 1 ? lists.shift() : lists[0] });
       if (url.endsWith("/dismiss")) return dismissAnswer(url);
       if (url.endsWith("/close")) return closeAnswer();
+      if (url.endsWith("/retry")) return retryAnswer(url);
       throw new Error(`unexpected request ${url}`);
     }),
   );
@@ -158,6 +161,64 @@ describe("AttentionList", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Dismiss" }));
     expect((await screen.findByRole("alert")).textContent).toContain("no link to m3");
     expect(screen.getByText(overwritten.what)).toBeTruthy();
+  });
+
+  const runStuck: AttentionItem = {
+    id: "run_stuck:tc__people-hub__7__1",
+    kind: "run_stuck",
+    machine: "m1",
+    machine_name: "trilogy-mac",
+    what: "The factory's run of tc/people-hub#7 is stuck: make check fails on main",
+    todo: "Fix the cause, then retry",
+    terminal: null,
+    issue_url: "https://github.com/tc/people-hub/issues/7",
+    pr_url: null,
+    retryable: true,
+  };
+
+  it("offers retry only on a run stuck item, and reads the list again after it", async () => {
+    lists = [[offline, runStuck], [offline]];
+    await renderApp(<AttentionList />);
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    expect(screen.getAllByRole("button", { name: "Retry" })).toHaveLength(1);
+    fireEvent.click(retry);
+    await waitFor(() => expect(screen.queryByText(runStuck.what)).toBeNull());
+    expect(requests).toContainEqual({ url: "/api/attention/run_stuck%3Atc__people-hub__7__1/retry", method: "POST" });
+  });
+
+  it("offers no retry on a run stuck item that stopped on its issue text, and keeps its issue link", async () => {
+    const onText: AttentionItem = {
+      ...runStuck,
+      what: "The factory's run of tc/people-hub#7 is stuck: the issue text was changed during the build by someone who is not an instructor",
+      retryable: false,
+    };
+    lists = [[onText]];
+    await renderApp(<AttentionList />);
+    expect(await screen.findByText(onText.what)).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Issue" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  });
+
+  it("disables retry while its request is pending and enables it again after", async () => {
+    lists = [[runStuck]];
+    let answer!: (response: Response) => void;
+    retryAnswer = () => new Promise<Response>((resolve) => (answer = resolve));
+    await renderApp(<AttentionList />);
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    expect((retry as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(retry);
+    await waitFor(() => expect((screen.getByRole("button", { name: "Retry" }) as HTMLButtonElement).disabled).toBe(true));
+    await act(async () => answer(json(409, { error: "no longer stuck" })));
+    await waitFor(() => expect((screen.getByRole("button", { name: "Retry" }) as HTMLButtonElement).disabled).toBe(false));
+  });
+
+  it("says why a retry was refused under the item", async () => {
+    lists = [[runStuck]];
+    retryAnswer = () => json(409, { error: "issue #7 of tc/people-hub no longer carries factory:stuck, so nothing was changed" });
+    await renderApp(<AttentionList />);
+    fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("no longer carries factory:stuck");
+    expect(screen.getByText(runStuck.what)).toBeTruthy();
   });
 
   it("offers close terminal only on a setup failed item, and reads the list again after it", async () => {

@@ -1006,18 +1006,29 @@ impl Worker for NoWorker {
     }
 }
 
-/// What the host makes each login's tracker from. It is made once with the host, so every
-/// tracker of a login counts in the one budget `budgets` holds for it.
-struct Trackers {
+/// What each login's tracker is made from. The daemon makes it once and hands clones to the
+/// factory and to the attention list's retries, so every tracker of a login counts in the one
+/// budget `budgets` holds for it.
+#[derive(Clone)]
+pub struct Trackers {
     secrets: Arc<dyn Secrets>,
     clock: Arc<dyn Clock>,
-    budgets: github::Budgets,
+    budgets: Arc<github::Budgets>,
 }
 
 impl Trackers {
+    /// Trackers that read tokens from `secrets` and count in budgets of their own.
+    pub(crate) fn new(secrets: Arc<dyn Secrets>, clock: Arc<dyn Clock>) -> Self {
+        Self {
+            secrets,
+            clock,
+            budgets: Arc::default(),
+        }
+    }
+
     /// The tracker for `login` with its token, counting in the login's budget; `None` when no
     /// usable token is held or the secret store cannot be read.
-    fn gh(&self, login: &str) -> Option<github::Gh> {
+    pub(crate) fn gh(&self, login: &str) -> Option<github::Gh> {
         let token = match usable_token(&*self.secrets, login) {
             Ok(token) => token?,
             Err(error) => {
@@ -1141,27 +1152,22 @@ impl Host for Daemon {
 }
 
 impl Factory<Daemon> {
-    /// The daemon's factory service, for ever, keeping each project it runs in `leases`: see
-    /// the module's words.
+    /// The daemon's factory service, for ever, keeping each project it runs in `leases` and
+    /// reading tokens from the secret store `trackers` holds: see the module's words.
     pub async fn run(
         api: Api,
         coordinator: Arc<Coordinator>,
-        secrets: Arc<dyn Secrets>,
+        trackers: Trackers,
         freshness: Arc<Freshness>,
         clock: Arc<dyn Clock>,
         home: PathBuf,
         leases: Arc<Leases>,
     ) {
         let (store, me) = (api.store.clone(), api.peers.me());
-        let trackers = Trackers {
-            secrets: secrets.clone(),
-            clock: clock.clone(),
-            budgets: github::Budgets::default(),
-        };
         let host = Arc::new(Daemon {
             api,
             coordinator,
-            secrets,
+            secrets: trackers.secrets.clone(),
             clock: clock.clone(),
             trackers,
             home,
@@ -1967,11 +1973,7 @@ mod tests {
         std::fs::write(&program, "#!/bin/sh\necho ok\n").unwrap();
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
         let clock = Arc::new(FakeClock::new());
-        let trackers = Trackers {
-            secrets: Arc::new(secrets),
-            clock: clock.clone(),
-            budgets: github::Budgets::default(),
-        };
+        let trackers = Trackers::new(Arc::new(secrets), clock.clone());
         let call: Vec<String> = ["issue", "view", "1"].map(String::from).to_vec();
         let started = clock.now();
         let first = trackers.gh("tomkaczocha").unwrap().with_program(&program);
@@ -1992,6 +1994,20 @@ mod tests {
         assert!(!Arc::ptr_eq(other.budget(), &hosts));
         assert!(Arc::ptr_eq(other.budget(), &trackers.budgets.of("rawphp")));
         assert!(trackers.gh("nobody").is_none());
+    }
+
+    /// The daemon hands a clone to the attention list, which retries stuck runs: its calls count
+    /// in the factory's budget for the login, not a second one the hourly line never sees.
+    #[test]
+    fn a_clone_of_the_trackers_counts_in_the_same_budget() {
+        let secrets = crate::secrets::MemorySecrets::default();
+        secrets.set("github:rawphp", "ghp_two").unwrap();
+        let trackers = Trackers::new(Arc::new(secrets), Arc::new(FakeClock::new()));
+        let clone = trackers.clone();
+        assert!(Arc::ptr_eq(
+            trackers.gh("rawphp").unwrap().budget(),
+            clone.gh("rawphp").unwrap().budget()
+        ));
     }
 
     #[test]

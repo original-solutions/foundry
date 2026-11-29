@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient, type UseMutationResult } from "@
 import { Link } from "@tanstack/react-router";
 import { useId, useState } from "react";
 import { pollEvery } from "../poll";
-import { attentionItems, byTodo, closable, dismissable, firstLine, heading, settle, type AttentionGroup, type AttentionItem } from "./attention";
+import { attentionItems, byTodo, closable, dismissable, firstLine, heading, retryable, settle, type AttentionGroup, type AttentionItem } from "./attention";
 
 /** How often the list is read, so an item shows within 5 seconds of what raised it. */
 export const ATTENTION_EVERY = 2000;
@@ -14,7 +14,7 @@ const key = ["attention"];
  * lead from the strip beside it, `NextUp`): a card at the head of the page while anything does,
  * nothing otherwise. Each item says what happened, what to do and on which machine, with its terminal one
  * click away. Items of one kind that say the same thing to do share a card that says that todo once and lists each item on a line of its own. A "setting overwritten" item is dismissed here, and a "setup failed" item clears by closing its
- * exited terminal here; every other clears on its own.
+ * exited terminal here; a "run stuck" item the daemon marks retryable is retried here, which moves its issue back to ready so the factory claims it again; every other clears on its own.
  * `folded` starts it folded to its count, each time the card shows.
  */
 export function AttentionList({ folded = false }: { folded?: boolean }) {
@@ -152,7 +152,7 @@ function Line({ item, group, settling }: { item: AttentionItem; group: Attention
 }
 
 /** Whether the item has a link or terminal to open or a button of its own. */
-const acts = (item: AttentionItem) => item.issue_url !== null || item.pr_url !== null || item.terminal !== null || dismissable(item) || closable(item);
+const acts = (item: AttentionItem) => item.issue_url !== null || item.pr_url !== null || item.terminal !== null || dismissable(item) || closable(item) || retryable(item);
 
 function Actions({ item, settling }: { item: AttentionItem; settling: Settling }) {
   return (
@@ -180,6 +180,16 @@ function Actions({ item, settling }: { item: AttentionItem; settling: Settling }
           className="text-sky-400 hover:text-sky-300 disabled:text-neutral-500"
         >
           {closable(item) ? "Close terminal" : "Dismiss"}
+        </button>
+      )}
+      {retryable(item) && (
+        <button
+          type="button"
+          disabled={settling.isPending && settling.variables?.id === item.id}
+          onClick={() => settling.mutate(item)}
+          className="text-sky-400 hover:text-sky-300 disabled:text-neutral-500"
+        >
+          Retry
         </button>
       )}
     </>

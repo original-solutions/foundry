@@ -853,14 +853,7 @@ fn read_config(
     {
         return Ok(config.clone());
     }
-    let config = match tracker.file_at(repo, config::PATH, &head) {
-        Ok(text) => config::parse(&text)
-            .map_err(|errors| format!("the {} on {branch} does not load: {errors}", config::PATH)),
-        Err(TrackerError::NotFound { .. }) => {
-            Err(format!("the {} on {branch} is missing", config::PATH))
-        }
-        Err(error) => return Err(error.into()),
-    };
+    let config = config::read_at(tracker, repo, &branch, &head)?;
     memo.config = Some((head, config.clone()));
     Ok(config)
 }
@@ -1701,6 +1694,8 @@ impl<'a, 'w> Pass<'a, 'w> {
                         workspaces: workspaces_of(&k.seen),
                         pr_url: k.seen.last_pr.as_ref().map(|pr| pr.url.clone()),
                         sessions: sessions_of(&k.seen),
+                        retryable: super::runs::retryable(&k.seen),
+                        approved_at: k.seen.approved_at.clone(),
                     });
                 }
                 _ if k.info.unreadable || !k.info.confirmed => {}
@@ -1808,6 +1803,8 @@ impl<'a, 'w> Pass<'a, 'w> {
                             .map(|pr| pr.url.clone())
                             .or_else(|| done.run.pr_url.clone()),
                         sessions: progress.as_ref().map(sessions_of).unwrap_or_default(),
+                        retryable: progress.as_ref().is_some_and(super::runs::retryable),
+                        approved_at: progress.as_ref().and_then(|seen| seen.approved_at.clone()),
                     });
                 }
             }
@@ -5595,6 +5592,8 @@ mod tests {
                     workspaces: vec![workspace_of(5, 1)],
                     pr_url: None,
                     sessions: vec![],
+                    retryable: false,
+                    approved_at: Some(LABELED_AT.into()),
                 }]
             );
         }
@@ -5614,6 +5613,8 @@ mod tests {
                     workspaces: vec![workspace_of(5, 1)],
                     pr_url: None,
                     sessions: vec![],
+                    retryable: false,
+                    approved_at: Some(LABELED_AT.into()),
                 }]
             );
         }
@@ -5638,6 +5639,8 @@ mod tests {
                     workspaces: vec![],
                     pr_url: None,
                     sessions: vec![],
+                    retryable: false,
+                    approved_at: None,
                 }]
             );
         }
@@ -5737,6 +5740,96 @@ mod tests {
             let held = rig.status().held_up;
             assert_eq!(held.len(), 1, "{held:?}");
             held.into_iter().next().unwrap()
+        }
+
+        /// Records `run`'s stuck-stop decision with `code`, as the stuck path writes it.
+        fn decided(rig: &Rig, run: &RunId, code: &str) {
+            let decision = crate::factory::runs::StuckStop {
+                code: code.into(),
+                stop: crate::factory::runs::Stop::new("why"),
+            };
+            let step = format!(
+                "{}{}",
+                crate::factory::runs::progress::STUCK_STOP,
+                serde_json::to_string(&decision).unwrap()
+            );
+            let cause = Cause::new(CauseStep::Start, "test");
+            rig.ledger
+                .write(run, &Event::StepChanged { step }, &cause)
+                .unwrap();
+        }
+
+        /// The codes of the stops on the issue text or its approval, as the ledger spells them.
+        const TEXT_STOPS: [&str; 5] = [
+            "text-changed-during-build",
+            "text-changed-before-start",
+            "edits-unverifiable",
+            "approval-unconfirmed",
+            "resume-approval-unconfirmed",
+        ];
+
+        #[test]
+        fn a_stuck_run_is_retryable_only_when_its_recorded_stop_is_not_on_its_issue_text() {
+            for (code, retryable) in TEXT_STOPS
+                .iter()
+                .map(|code| (*code, false))
+                .chain([("gate-failed", true), ("time-limit", true)])
+            {
+                let mut rig = Rig::new();
+                let run = stuck_run_reporting(&rig, 5, false, None);
+                decided(&rig, &run, code);
+                let held = held_of(&mut rig, 5);
+                assert_eq!(held.retryable, retryable, "{code}");
+                // The approval a retry checks the issue text against.
+                assert_eq!(held.approved_at.as_deref(), Some(LABELED_AT), "{code}");
+            }
+        }
+
+        #[test]
+        fn a_stuck_run_with_no_recorded_stop_or_one_that_does_not_read_is_not_retryable() {
+            let mut rig = Rig::new();
+            stuck_run_reporting(&rig, 5, false, None);
+            assert!(!held_of(&mut rig, 5).retryable);
+            let mut rig = Rig::new();
+            let run = stuck_run_reporting(&rig, 5, false, None);
+            let cause = Cause::new(CauseStep::Start, "test");
+            let step = format!("{}not json", crate::factory::runs::progress::STUCK_STOP);
+            rig.ledger
+                .write(&run, &Event::StepChanged { step }, &cause)
+                .unwrap();
+            assert!(!held_of(&mut rig, 5).retryable);
+        }
+
+        #[test]
+        fn a_finished_stuck_run_is_retryable_by_the_same_rule() {
+            for (code, retryable) in [(TEXT_STOPS[0], false), ("gate-failed", true)] {
+                let mut rig = Rig::new();
+                let run = rig.run_in(5, 1, State::Building);
+                decided(&rig, &run, code);
+                let cause = Cause::new(CauseStep::Start, "test");
+                for event in [
+                    Event::StateChanged {
+                        from: State::Building,
+                        to: State::Stuck,
+                    },
+                    Event::Stuck {
+                        reason: "no".into(),
+                        branch: None,
+                        commits_ahead: None,
+                    },
+                    Event::Finished {
+                        outcome: Outcome::Stuck,
+                        total_ms: 0,
+                        gate_attempts: 0,
+                        review_cycles: None,
+                        pr_url: None,
+                        pr_end: None,
+                    },
+                ] {
+                    rig.ledger.write(&run, &event, &cause).unwrap();
+                }
+                assert_eq!(held_of(&mut rig, 5).retryable, retryable, "{code}");
+            }
         }
 
         #[test]
@@ -6203,6 +6296,8 @@ mod tests {
                     workspaces: vec![workspace_of(300, 1)],
                     pr_url: None,
                     sessions: vec![],
+                    retryable: false,
+                    approved_at: Some(LABELED_AT.into()),
                 }]
             );
         }

@@ -141,7 +141,7 @@ use crate::workspaces::{WorkspaceError, Workspaces};
 pub mod assets;
 mod briefs;
 mod carry;
-pub(crate) use carry::carries;
+pub(crate) use carry::{answered, carries, not_carried};
 mod changes;
 pub mod factory;
 mod files;

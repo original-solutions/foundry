@@ -1984,6 +1984,8 @@ async fn a_holders_status_received_at_9_minutes_keeps_factory_idle_away_at_10() 
         workspaces: vec![],
         pr_url: None,
         sessions: vec![],
+        retryable: true,
+        approved_at: Some("2026-11-20T10:00:00Z".into()),
     });
     send(
         &conn,

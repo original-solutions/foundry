@@ -38,7 +38,7 @@ pub use read::{
     IssueSnapshot, IssueSummary, Listing, Mergeable, OpenPullRequest, PullRequest, SnapshotIssue,
 };
 pub use write::{
-    Claim, IssueComment, MARKER, STATUS_MARKER, claim_comment, claim_marker, newest_claim,
+    Claim, IssueComment, MARKER, Retried, STATUS_MARKER, claim_comment, claim_marker, newest_claim,
 };
 
 /// Hides the secrets it knows in text that is about to leave the machine. The factory's is to
@@ -315,6 +315,18 @@ pub trait Tracker: Send + Sync {
     /// touches nothing else. Makes no edit when the labels are already so.
     fn set_state(&self, repo: &str, issue: u64, state: State) -> Result<(), TrackerError> {
         write::set_state(self, repo, issue, state)
+    }
+
+    /// Moves a stuck issue to ready: reads its labels and, only when it carries `factory:stuck`
+    /// and its text is still as an instructor approved it at `approved_at`, makes the one edit
+    /// that swaps it for `factory:ready`. Writes nothing otherwise.
+    fn retry_stuck(
+        &self,
+        repo: &str,
+        issue: u64,
+        approved_at: &str,
+    ) -> Result<Retried, TrackerError> {
+        write::retry_stuck(self, repo, issue, approved_at)
     }
 
     /// Assigns `login` to the issue.
