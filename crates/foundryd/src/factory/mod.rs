@@ -4818,7 +4818,9 @@ mod tests {
             rig.github.mint.store(401, Ordering::SeqCst);
             for _ in 0..3 {
                 rig.call(REPO, &["rawphp"]).unwrap();
+                rig.clock.advance(MINT_BACKOFF);
             }
+            assert_eq!(count(&rig.github.mints), 3);
             assert_eq!(rig.ran_with(), [LOGIN_TOKEN; 3]);
             let warnings = logged.warnings();
             assert_eq!(warnings.len(), 1, "{warnings:?}");
@@ -4937,27 +4939,93 @@ mod tests {
             assert_eq!(found(&[]), None);
         }
 
+        /// A refused listing (`status`) after the kept answer expired, for a repo the
+        /// installation `reaches` when first asked. Returns the rig after one more pass.
+        fn refused_listing_after_a_kept_answer(reaches: bool, status: u16) -> Rig {
+            let rig = Rig::new(true, false);
+            rig.github.includes.store(reaches, Ordering::SeqCst);
+            rig.call(REPO, &["rawphp"]).unwrap();
+            assert_eq!(count(&rig.github.listed), 1);
+            rig.github.listing.store(status, Ordering::SeqCst);
+            rig.clock.advance(REACH_KEPT);
+            rig.call(REPO, &["rawphp"]).unwrap();
+            assert_eq!(count(&rig.github.listed), 2);
+            rig
+        }
+
+        fn no_pause_was_recorded(rig: &Rig) {
+            let budget = rig.trackers.budget("app:original-solutions");
+            assert!(budget.lock().unwrap().spent_until.is_empty());
+        }
+
         #[test]
-        fn a_selected_repos_installation_that_refuses_its_listing_leaves_no_call_to_the_login() {
+        fn a_refused_listing_for_a_repo_last_known_not_reached_leaves_the_login() {
+            for status in [403, 429] {
+                let rig = refused_listing_after_a_kept_answer(false, status);
+                assert_eq!(rig.ran_with(), [LOGIN_TOKEN; 2], "{status}");
+                assert_eq!(counted(&rig, "app:original-solutions"), 0);
+                no_pause_was_recorded(&rig);
+            }
+        }
+
+        #[test]
+        fn a_listing_refused_with_403_for_a_repo_last_known_reached_keeps_the_app() {
+            let rig = refused_listing_after_a_kept_answer(true, 403);
+            assert_eq!(rig.ran_with(), ["ghs_1", "ghs_1"]);
+            assert_eq!(counted(&rig, "rawphp"), 0);
+            no_pause_was_recorded(&rig);
+        }
+
+        #[test]
+        fn a_listing_refused_with_429_for_a_repo_last_known_reached_keeps_the_app() {
+            let rig = refused_listing_after_a_kept_answer(true, 429);
+            assert_eq!(rig.ran_with(), ["ghs_1", "ghs_1"]);
+            assert_eq!(counted(&rig, "rawphp"), 0);
+            no_pause_was_recorded(&rig);
+        }
+
+        #[test]
+        fn a_refused_listing_for_a_repo_never_known_is_a_failed_mint_and_uses_the_logins() {
+            let logged = Logged::default();
+            let _capture = logged.capture();
             let rig = Rig::new(true, false);
             rig.github.listing.store(403, Ordering::SeqCst);
-            for _ in 0..2 {
-                match rig.call(REPO, &["rawphp"]) {
-                    Err(TrackerError::Paused { login, .. }) => {
-                        assert_eq!(login, "app:original-solutions");
-                    }
-                    other => panic!("expected the App's pause, got {other:?}"),
+            for _ in 0..3 {
+                rig.call(REPO, &["rawphp"]).unwrap();
+                rig.clock.advance(MINT_BACKOFF);
+            }
+            assert_eq!(rig.ran_with(), [LOGIN_TOKEN; 3]);
+            assert_eq!(count(&rig.github.listed), 3);
+            let warnings = logged.warnings();
+            assert_eq!(warnings.len(), 1, "{warnings:?}");
+            assert!(warnings[0].contains(OWNER), "{warnings:?}");
+            no_pause_was_recorded(&rig);
+        }
+
+        #[test]
+        fn the_first_login_with_a_token_is_the_stores_error_when_the_store_cannot_be_read() {
+            struct Unreadable;
+            impl Secrets for Unreadable {
+                fn get(&self, _: &str) -> Result<Option<String>, crate::secrets::SecretsError> {
+                    Err(crate::secrets::SecretsError::Unreadable {
+                        path: PathBuf::from("secrets.json"),
+                    })
+                }
+                fn set(&self, _: &str, _: &str) -> Result<(), crate::secrets::SecretsError> {
+                    unreachable!()
+                }
+                fn update(
+                    &self,
+                    _: &str,
+                    _: crate::secrets::Edit<'_>,
+                ) -> Result<(), crate::secrets::SecretsError> {
+                    unreachable!()
                 }
             }
-            assert!(rig.ran_with().is_empty(), "{:?}", rig.ran_with());
-            assert_eq!(counted(&rig, "rawphp"), 0);
+            let error = first_login_with_token(&Unreadable, &names(&["rawphp"])).unwrap_err();
             assert!(
-                rig.trackers
-                    .budget("app:original-solutions")
-                    .lock()
-                    .unwrap()
-                    .spent_until
-                    .contains_key(&Budget::Rest)
+                matches!(error, crate::secrets::SecretsError::Unreadable { .. }),
+                "{error}"
             );
         }
 
