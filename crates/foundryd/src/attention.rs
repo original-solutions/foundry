@@ -2099,10 +2099,11 @@ mod tests {
     }
 
     #[test]
-    fn a_run_stuck_on_a_waiting_session_says_to_open_the_session() {
+    fn a_run_stuck_on_a_waiting_session_says_to_read_the_last_comment_and_answer_it() {
         use crate::factory::runs::{Stop, building::SESSION_WAITING, recorded_reason};
-        let todo = "Open the session to see what it is waiting for. Answer it there to finish by \
-                    hand, or fix the cause and move the issue out of factory:stuck";
+        // The stuck path has ended the session, and the comment may carry no question (#417).
+        let todo = "Read the factory's last comment on the issue, answer it there or fix the \
+                    cause, then move the issue out of factory:stuck";
         assert_eq!(stuck_todo(SESSION_WAITING), todo);
         // The reason as the waiting path records it, with the session's question after it.
         let asked = recorded_reason(&Stop {
