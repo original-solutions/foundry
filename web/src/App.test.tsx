@@ -1419,7 +1419,7 @@ describe("App", () => {
       expect(within(nav).getByRole("link", { name: /^Notifications/ }).textContent).not.toContain("desktop");
     });
 
-    it("closes the sidebar drawer when the gear in it is tapped, and goes to Settings", async () => {
+    it("closes the sidebar drawer when the Settings link in it is tapped, and goes to Settings", async () => {
       factoryNow = fleetFactory;
       mockActions();
       const r = await open("/terminals/t1", live);

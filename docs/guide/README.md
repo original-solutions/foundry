@@ -11,6 +11,7 @@ To install `foundryd` on a machine, add a machine to the fleet, or set up GitHub
 - [Working in a terminal](sessions.md): one workspace's sessions and shells, their changes, their steps, and the keys that drive them.
 - [Machines](machines.md): every machine in the fleet, its load and limits, and adding or removing one.
 - [The factory](factory.md): the factory's queue, its runs, and turning it on for a project.
+- [Settings](settings.md): the fleet's settings for the factory, projects and machines, and this browser's notifications, theme and keys.
 
 ## Words this guide uses
 
