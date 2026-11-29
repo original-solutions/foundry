@@ -1650,7 +1650,7 @@ mod tests {
         };
         let one = ProjectFactory {
             on: true,
-            login: "rawphp".into(),
+            logins: vec!["rawphp".into()],
             paused: false,
             ..Default::default()
         };
@@ -1696,7 +1696,7 @@ mod tests {
         };
         let one = ProjectFactory {
             on: true,
-            login: "rawphp".into(),
+            logins: vec!["rawphp".into()],
             paused: false,
             ..Default::default()
         };
@@ -1748,7 +1748,7 @@ mod tests {
                 project,
                 factory: ProjectFactory {
                     on: true,
-                    login: "rawphp".into(),
+                    logins: vec!["rawphp".into()],
                     paused: false,
                     ..Default::default()
                 },
@@ -2774,7 +2774,7 @@ mod tests {
         };
         let one = ProjectFactory {
             on: true,
-            login: "rawphp".into(),
+            logins: vec!["rawphp".into()],
             paused: false,
             ..Default::default()
         };

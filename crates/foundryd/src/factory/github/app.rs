@@ -13,8 +13,9 @@
 //! neither the token, the JWT nor the key, and every [`MintError`] names the owner and, for a
 //! refusal, GitHub's status code only, never what GitHub answered.
 //!
-//! GitHub is reached through [`Http`]: [`UreqHttp`] in the daemon, a script in tests. Nothing in
-//! the factory calls the minter yet.
+//! GitHub is reached through [`Http`]: [`UreqHttp`] in the daemon, a script in tests. The
+//! factory calls only [`AppTokens::bot`] yet, for who it is on a project; no call is made with
+//! a token it mints.
 
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -228,6 +229,14 @@ pub enum MintError {
         call: &'static str,
         status: u16,
     },
+    /// GitHub's rate limit refused the call: a 429, or a 403 whose body says so. Only the
+    /// status is kept, never the body.
+    #[error("GitHub's rate limit refused {call} for the GitHub App of {owner}: HTTP {status}")]
+    RateLimited {
+        owner: String,
+        call: &'static str,
+        status: u16,
+    },
     #[error("GitHub could not be reached for the GitHub App of {owner}: {reason}")]
     Network { owner: String, reason: String },
     #[error("GitHub's answer to {call} for the GitHub App of {owner} could not be read")]
@@ -295,6 +304,23 @@ impl AppTokens {
         Ok(self.current(owner)?.token)
     }
 
+    /// The bot login of the App held for `owner`, `<slug>[bot]`: the author GitHub names for
+    /// what the App's tokens write, and so the factory itself on `owner`'s repos. The slug is
+    /// read from `GET /app` once for each App and kept, the same slug a mint reads and keeps,
+    /// so whichever comes first reads it for both. Nothing is minted. `owner` is named as the
+    /// store names it, as for [`Self::token`]. Blocks on GitHub while it reads the slug.
+    pub fn bot(&self, owner: &str) -> Result<String, MintError> {
+        let app = self.app(owner)?;
+        let mark = fingerprint(&app);
+        // Looked up before `slug` would, so a kept slug costs no JWT signing.
+        let kept = lock(&self.slugs).get(&mark).cloned();
+        let slug = match kept {
+            Some(slug) => slug,
+            None => self.slug(owner, mark, &app_jwt(owner, &app, (self.wall)())?)?,
+        };
+        Ok(bot_login(&slug))
+    }
+
     /// Whether the installation of the App held for the owner of `repo`, `<owner>/<name>`,
     /// reaches it: yes when the installation is on all the owner's repos, and when it is on
     /// selected ones, yes only if `GET /installation/repositories`, read page by page with the
@@ -335,22 +361,23 @@ impl AppTokens {
         Ok(false)
     }
 
+    /// The App the store holds for `owner`.
+    fn app(&self, owner: &str) -> Result<GithubApp, MintError> {
+        match secrets::github_app(&*self.secrets, owner) {
+            Ok(Some(app)) => Ok(app),
+            Ok(None) => Err(MintError::NoApp {
+                owner: owner.to_owned(),
+            }),
+            Err(error) => Err(MintError::Store {
+                owner: owner.to_owned(),
+                reason: error.to_string(),
+            }),
+        }
+    }
+
     /// What is kept for `owner`, minted now when nothing usable is kept.
     fn current(&self, owner: &str) -> Result<Held, MintError> {
-        let app = match secrets::github_app(&*self.secrets, owner) {
-            Ok(Some(app)) => app,
-            Ok(None) => {
-                return Err(MintError::NoApp {
-                    owner: owner.to_owned(),
-                });
-            }
-            Err(error) => {
-                return Err(MintError::Store {
-                    owner: owner.to_owned(),
-                    reason: error.to_string(),
-                });
-            }
-        };
+        let app = self.app(owner)?;
         let mark = fingerprint(&app);
         let now = (self.wall)();
         let key = owner.to_owned();
@@ -372,11 +399,7 @@ impl AppTokens {
     /// A new token for `owner`'s installation of `app`, whose fingerprint is `mark`, at `now`
     /// (Unix epoch milliseconds).
     fn mint(&self, owner: &str, app: &GithubApp, mark: u64, now: u64) -> Result<Held, MintError> {
-        let refused = || MintError::KeyRefused {
-            owner: owner.to_owned(),
-        };
-        let key = app.key_pair().ok_or_else(refused)?;
-        let jwt = jwt(&key, app.app_id, now / 1000).ok_or_else(refused)?;
+        let jwt = app_jwt(owner, app, now)?;
         let slug = self.slug(owner, mark, &jwt)?;
         let installation = self.installation(owner, &jwt)?;
         let call = "minting an installation token";
@@ -396,7 +419,7 @@ impl AppTokens {
             token: AppToken {
                 token: minted.token,
                 expires_at,
-                bot: format!("{slug}[bot]"),
+                bot: bot_login(&slug),
                 installation: installation.id,
             },
         })
@@ -450,7 +473,7 @@ impl AppTokens {
     }
 
     /// GitHub's answer to one call, read as `T`: a status outside 2xx is
-    /// [`MintError::Refused`], and a body that is no `T` is [`MintError::Answer`].
+    /// [`MintError::Refused`] (or [`MintError::RateLimited`] for a rate limit), and a body that is no `T` is [`MintError::Answer`].
     fn read<T: DeserializeOwned>(
         &self,
         owner: &str,
@@ -478,10 +501,23 @@ impl AppTokens {
                 },
             })?;
         if !(200..300).contains(&reply.status) {
-            return Err(MintError::Refused {
-                owner: owner.to_owned(),
-                call,
-                status: reply.status,
+            let owner = owner.to_owned();
+            let status = reply.status;
+            // Only a rate limit is one: a 429, or a 403 whose body says so.
+            let limited = status == 429
+                || (status == 403 && reply.body.to_ascii_lowercase().contains("rate limit"));
+            return Err(if limited {
+                MintError::RateLimited {
+                    owner,
+                    call,
+                    status,
+                }
+            } else {
+                MintError::Refused {
+                    owner,
+                    call,
+                    status,
+                }
             });
         }
         serde_json::from_str(&reply.body).map_err(|_| MintError::Answer {
@@ -501,6 +537,21 @@ fn fingerprint(app: &GithubApp) -> u64 {
     let mut hasher = DefaultHasher::new();
     app.hash(&mut hasher);
     hasher.finish()
+}
+
+/// The JWT `app`, held for `owner`, signs at `now` (Unix epoch milliseconds), for a call as the
+/// App: refused as [`MintError::KeyRefused`] when its key does not load or sign.
+fn app_jwt(owner: &str, app: &GithubApp, now: u64) -> Result<String, MintError> {
+    let refused = || MintError::KeyRefused {
+        owner: owner.to_owned(),
+    };
+    let key = app.key_pair().ok_or_else(refused)?;
+    jwt(&key, app.app_id, now / 1000).ok_or_else(refused)
+}
+
+/// The bot login GitHub gives the App whose slug is `slug`: `<slug>[bot]`.
+fn bot_login(slug: &str) -> String {
+    format!("{slug}[bot]")
 }
 
 /// A JSON Web Token for the App `app_id`, signed RS256 with `key` at `now` (Unix epoch
@@ -778,6 +829,91 @@ mod tests {
         for bearer in github.bearers() {
             assert_signed_at(&bearer, NOW / 1000);
         }
+    }
+
+    #[test]
+    fn the_bot_is_the_apps_slug_read_once_and_nothing_is_minted() {
+        let wall = Wall::at(NOW);
+        let github = Arc::new(github(&wall));
+        let tokens = minter(holding(&["original-solutions"]), github.clone(), &wall);
+        assert_eq!(
+            tokens.bot("original-solutions").unwrap(),
+            "original-solutions-foundry[bot]"
+        );
+        assert_eq!(github.calls(), ["GET /app"]);
+        assert_signed_at(&github.bearers()[0], NOW / 1000);
+        // Kept: neither a second read nor a mint reads the App again.
+        assert_eq!(
+            tokens.bot("original-solutions").unwrap(),
+            "original-solutions-foundry[bot]"
+        );
+        let token = tokens.token("original-solutions").unwrap();
+        assert_eq!(token.bot, "original-solutions-foundry[bot]");
+        assert_eq!(github.calls(), ["GET /app", PAGE_ONE, MINT_11]);
+    }
+
+    #[test]
+    fn the_bot_after_a_mint_reuses_the_slug_the_mint_read() {
+        let wall = Wall::at(NOW);
+        let github = Arc::new(github(&wall));
+        let tokens = minter(holding(&["original-solutions"]), github.clone(), &wall);
+        tokens.token("original-solutions").unwrap();
+        assert_eq!(
+            tokens.bot("original-solutions").unwrap(),
+            "original-solutions-foundry[bot]"
+        );
+        assert_eq!(github.calls(), ["GET /app", PAGE_ONE, MINT_11]);
+    }
+
+    #[test]
+    fn the_bot_read_once_stands_when_github_fails_after() {
+        let wall = Wall::at(NOW);
+        let answered = AtomicU64::new(0);
+        let github = Arc::new(FakeGitHub::new(move |call, _| {
+            assert_eq!(call, "GET /app");
+            if answered.fetch_add(1, Ordering::SeqCst) == 0 {
+                ok(200, SLUG)
+            } else {
+                Err("GitHub did not answer".into())
+            }
+        }));
+        let tokens = minter(holding(&["original-solutions"]), github.clone(), &wall);
+        for _ in 0..3 {
+            assert_eq!(
+                tokens.bot("original-solutions").unwrap(),
+                "original-solutions-foundry[bot]"
+            );
+        }
+        // The slug is kept from the one read: GitHub is not asked again, so its failures after
+        // that cannot make the factory its login alone.
+        assert_eq!(github.calls(), ["GET /app"]);
+    }
+
+    #[test]
+    fn the_bot_of_an_owner_with_no_app_or_an_app_github_refuses_is_a_failure() {
+        let wall = Wall::at(NOW);
+        let github = Arc::new(github(&wall));
+        let tokens = minter(holding(&["rawphp"]), github.clone(), &wall);
+        let error = tokens.bot("acme").unwrap_err();
+        assert!(matches!(error, MintError::NoApp { .. }), "{error}");
+        assert!(github.calls().is_empty());
+
+        let refusing = Arc::new(FakeGitHub::new(|_, _| ok(401, "{}")));
+        let tokens = minter(holding(&["acme"]), refusing.clone(), &wall);
+        let error = tokens.bot("acme").unwrap_err();
+        assert!(
+            matches!(error, MintError::Refused { status: 401, .. }),
+            "{error}"
+        );
+        names_only(&error, "acme", &[]);
+        // Nothing is kept from a refusal: the next call reads the App again.
+        tokens.bot("acme").unwrap_err();
+        assert_eq!(refusing.calls(), ["GET /app", "GET /app"]);
+
+        let empty = Arc::new(FakeGitHub::new(|_, _| ok(200, r#"{"id":1,"slug":""}"#)));
+        let tokens = minter(holding(&["acme"]), empty, &wall);
+        let error = tokens.bot("acme").unwrap_err();
+        assert!(matches!(error, MintError::Answer { .. }), "{error}");
     }
 
     #[test]
@@ -1194,6 +1330,58 @@ mod tests {
             "{error}"
         );
         names_only(&error, "rawphp", &[planted, "ghs_12_1"]);
+    }
+
+    #[test]
+    fn only_a_rate_limit_is_a_rate_limit() {
+        let cases = [
+            (429, "{}", true),
+            (
+                403,
+                r#"{"message":"API rate limit exceeded for installation ID 11."}"#,
+                true,
+            ),
+            (
+                403,
+                r#"{"message":"You have exceeded a secondary RATE LIMIT."}"#,
+                true,
+            ),
+            (
+                403,
+                r#"{"message":"This installation has been suspended"}"#,
+                false,
+            ),
+            (401, r#"{"message":"rate limit"}"#, false),
+        ];
+        for (status, body, limited) in cases {
+            let wall = Wall::at(NOW);
+            let fine = github(&wall);
+            let github = Arc::new(FakeGitHub::new(move |call, bearer| {
+                if call.starts_with("GET /installation/repositories") {
+                    ok(status, body)
+                } else {
+                    (fine.script)(call, bearer)
+                }
+            }));
+            let tokens = minter(holding(&["rawphp"]), github, &wall);
+            let error = tokens.reaches("rawphp/one").unwrap_err();
+            let shown = error.to_string();
+            if limited {
+                assert!(
+                    matches!(&error, MintError::RateLimited { status: s, .. } if *s == status),
+                    "{status} {body}: {error}"
+                );
+                assert!(shown.contains("rate limit"), "{shown}");
+            } else {
+                assert!(
+                    matches!(&error, MintError::Refused { status: s, .. } if *s == status),
+                    "{status} {body}: {error}"
+                );
+            }
+            assert!(shown.contains(&status.to_string()), "{shown}");
+            assert!(!shown.contains("installation ID"), "{shown}");
+            assert!(!shown.contains("suspended"), "{shown}");
+        }
     }
 
     #[test]

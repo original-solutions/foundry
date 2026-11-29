@@ -1,6 +1,6 @@
 import { useMutation } from "@tanstack/react-query";
 import { useState } from "react";
-import { HIDDEN, post, refused, setProjectFactory, type ProjectFactory } from "./api";
+import { HIDDEN, post, refused, setProjectFactory, type Priority, type ProjectFactory } from "./api";
 
 /**
  * Adds a project through the daemon, which sends it to the acting coordinator, under `id`; its
@@ -19,18 +19,38 @@ export async function removeProject(id: string): Promise<void> {
 }
 
 /** A project's factory setting as a save sends it: with no priority, so the daemon keeps the stored one. */
-export type FactoryEdit = Omit<ProjectFactory, "priority">;
+export interface FactoryEdit {
+  on: boolean;
+  paused: boolean;
+  logins: string[];
+}
+
+/** The logins typed in a text field: split on commas and whitespace, blanks dropped, in order. */
+export function parseLogins(text: string): string[] {
+  return text.split(/[\s,]+/).filter((login) => login !== "");
+}
+
+/** The logins as one text field shows them, in order. */
+export const showLogins = (logins: string[]): string => logins.join(", ");
+
+/** Whether two lists name the same logins in the same order. */
+export const sameLogins = (a: string[], b: string[]): boolean => a.length === b.length && a.every((login, i) => login === b[i]);
 
 /**
- * Saves a project's whole factory setting, with the login trimmed and a blank one sent as none,
- * which takes the coordinator's default; the setting the daemon answers it holds. The daemon hides
- * only strings, when its secret store cannot be read: the switch and pause it answers are what it
- * holds, and a hidden login is given as the one sent, blank when none was.
+ * Saves a project's whole factory setting, with each login trimmed and blanks dropped. No login at
+ * all is sent as no `logins` field, which takes the coordinator's default: a turn-on that names none
+ * is carried to the coordinator as it was sent, and one on the previous release refuses a field it
+ * does not know. The setting the daemon answers it holds. The daemon
+ * hides only strings, when its secret store cannot be read: the switch and pause it answers are
+ * what it holds, and a hidden login is given as the one sent at its position, none when none was. A priority is sent only
+ * when `priority` is given, so a save that leaves it out keeps the stored one.
  */
-export async function saveProjectFactory(id: string, factory: FactoryEdit): Promise<ProjectFactory> {
-  const login = factory.login.trim();
-  const answer = await setProjectFactory(id, { on: factory.on, paused: factory.paused, login: login === "" ? null : login });
-  return answer.login === HIDDEN ? { ...answer, login } : answer;
+export async function saveProjectFactory(id: string, factory: FactoryEdit, priority?: Priority): Promise<ProjectFactory> {
+  const logins = factory.logins.map((login) => login.trim()).filter((login) => login !== "");
+  const answer = await setProjectFactory(id, { on: factory.on, paused: factory.paused, ...(logins.length === 0 ? {} : { logins }), ...(priority === undefined ? {} : { priority }) });
+  if (!answer.logins.includes(HIDDEN) && answer.login !== HIDDEN) return answer;
+  const shown = answer.logins.map((login, i) => (login === HIDDEN ? (logins[i] ?? "") : login)).filter((login) => login !== "");
+  return { ...answer, logins: shown, login: shown[0] ?? "" };
 }
 
 /**

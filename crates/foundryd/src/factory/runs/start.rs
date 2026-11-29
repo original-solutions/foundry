@@ -53,7 +53,7 @@ use super::{
     stop_session, workspace_id,
 };
 use crate::factory::github::read::{
-    gh_json, is_branch_path, is_plain_ref_name, is_safe_branch_name, is_utc_second,
+    gh_json, is_branch_path, is_factory, is_plain_ref_name, is_safe_branch_name, is_utc_second,
     issue_query_args,
 };
 use crate::factory::github::{
@@ -192,20 +192,25 @@ pub fn claim(ctx: &RunContext<'_>, issue: u64, target: Target) -> Result<ClaimOu
     }
     // Before the claim: nothing is written for an issue that is not approved except the
     // explanation.
-    let (labeled_at, labeled_by) =
-        match ctx.tracker.approval(repo, issue, &ctx.config.instructors)? {
-            Approval::Refused(refusal) => return refuse_start(ctx, issue, &refusal),
-            Approval::Approved {
-                labeled_at,
-                labeled_by,
-            } => (labeled_at, labeled_by),
-        };
+    let (labeled_at, labeled_by) = match ctx.tracker.approval(
+        repo,
+        issue,
+        &ctx.config.instructors,
+        ctx.project.bot.as_deref(),
+    )? {
+        Approval::Refused(refusal) => return refuse_start(ctx, issue, &refusal),
+        Approval::Approved {
+            labeled_at,
+            labeled_by,
+        } => (labeled_at, labeled_by),
+    };
     let applied_by = (!labeled_by.is_empty()).then_some(labeled_by.as_str());
     ctx.held()?;
     let run = RunId::new(repo, issue, ctx.ledger.next_attempt(repo, issue)?)
         .map_err(RunError::Invalid)?;
     // Before the claim, so a crash after it cannot leave an older run stranded in front of the
-    // new one. An instructor applied the label again, which is what began this attempt.
+    // new one. An instructor (or the project's App bot) applied the label again, which is what
+    // began this attempt.
     finish_older_runs(ctx, issue, run.attempt(), applied_by)?;
     // Recorded before anything is written on GitHub: a claim done again carries on.
     record_approval(ctx, &run, &labeled_at, applied_by, CauseStep::Start)?;
@@ -249,8 +254,8 @@ pub fn claim(ctx: &RunContext<'_>, issue: u64, target: Target) -> Result<ClaimOu
 }
 
 /// The first line of an attempt's ledger, the `approved <labeled_at>` step: what the attempt was
-/// approved on, for the text checks that come later, with the instructor whose label it was
-/// (`actor` on the cause) when the approval names one.
+/// approved on, for the text checks that come later, with the instructor whose label it was, or
+/// the project's App bot as `<slug>[bot]` (`actor` on the cause), when the approval names one.
 pub fn record_approval(
     ctx: &RunContext<'_>,
     run: &RunId,
@@ -482,8 +487,7 @@ fn repair_claim(
     let Ok(seen) = ctx.tracker.issue(ctx.repo(), issue) else {
         return Err(error);
     };
-    let login = &ctx.project.login;
-    let ours = seen.assignees.len() == 1 && seen.assignees[0].eq_ignore_ascii_case(login);
+    let ours = seen.assignees.len() == 1 && ctx.project.is_own_login(&seen.assignees[0]);
     let nobody = seen.assignees.is_empty();
     let swapped = matches!(seen.state, Some(State::Triage | State::Ready) | None);
     // Still `factory:ready` with no assignee: nothing was applied.
@@ -607,10 +611,11 @@ pub fn open_pull_requests_closing<G: Tracker + ?Sized>(
 }
 
 /// Whether a pull request opened by `author` is the run's own: its author is the project's
-/// login, matched without case. The app a cloud workspace opens pull requests as has a login
-/// no user has (it holds a `/`), and Foundry has no cloud launch, so it is never the run's own.
-pub fn is_own_pull(author: Option<&str>, login: &str) -> bool {
-    author.is_some_and(|author| author.eq_ignore_ascii_case(login))
+/// login, matched without case, or the project's GitHub App bot `bot`, which the listings of
+/// the issue's pull requests name `app/<slug>` ([`is_factory`]). Any other App, the one a cloud
+/// workspace opens pull requests as among them, is never the run's own.
+pub fn is_own_pull(author: Option<&str>, login: &str, bot: Option<&str>) -> bool {
+    author.is_some_and(|author| is_factory(author, None, login, bot))
 }
 
 /// Whether a session can be launched onto a pull request and told to push to its branch: it is
@@ -710,8 +715,7 @@ pub fn advance(ctx: &RunContext<'_>, run: &RunId) -> Result<StartStep, RunError>
     if !matches!(detail.state, Some(State::Triage | State::Building)) {
         return skipped(format!("issue #{issue} is not in triage or building"));
     }
-    let ours =
-        detail.assignees.len() == 1 && detail.assignees[0].eq_ignore_ascii_case(&ctx.project.login);
+    let ours = detail.assignees.len() == 1 && ctx.project.is_own_login(&detail.assignees[0]);
     // A claim cut short after its label and before its assignee: the login is assigned now, the
     // step recorded first.
     let unassigned_claim = seen.claimed
@@ -825,10 +829,12 @@ fn finish_begun_path(
             .ok_or_else(|| RunError::Invalid(format!("run {run} withdrew with no workspace")))?;
         // What the approval says now: the explanation is posted once, and only when it still
         // holds.
-        let refusal = match ctx
-            .tracker
-            .approval(ctx.repo(), issue, &ctx.config.instructors)?
-        {
+        let refusal = match ctx.tracker.approval(
+            ctx.repo(),
+            issue,
+            &ctx.config.instructors,
+            ctx.project.bot.as_deref(),
+        )? {
             Approval::Refused(refusal) => Some(refusal),
             Approval::Approved { .. } => None,
         };
@@ -855,7 +861,7 @@ fn takeover(ctx: &RunContext<'_>, run: &RunId) -> Result<Option<StartStep>, RunE
         return skipped(format!("issue #{issue} is ready: the claim was cut short"));
     }
     let comments = ctx.tracker.issue_comments(repo, issue)?;
-    let target = match newest_claim(&comments, &ctx.project.login) {
+    let target = match newest_claim(&comments, &ctx.project.login, ctx.project.bot.as_deref()) {
         // A claim at a host is another factory's, as the pass reads it (`found_claim`): this
         // build makes no workspace on a host. #360 lifts this.
         Some(Claim::Foreign { .. })
@@ -876,10 +882,13 @@ fn takeover(ctx: &RunContext<'_>, run: &RunId) -> Result<Option<StartStep>, RunE
     if let Approval::Approved {
         labeled_at,
         labeled_by,
-    } = ctx
-        .tracker
-        .claimed_approval(repo, issue, &ctx.project.login, &ctx.config.instructors)?
-    {
+    } = ctx.tracker.claimed_approval(
+        repo,
+        issue,
+        &ctx.project.login,
+        &ctx.config.instructors,
+        ctx.project.bot.as_deref(),
+    )? {
         record_approval(ctx, run, &labeled_at, Some(&labeled_by), CauseStep::Start)?;
     }
     ctx.record(
@@ -1205,8 +1214,8 @@ fn resume_from(ctx: &RunContext<'_>, run: &RunId, base: &str) -> Result<Option<R
 /// The open pull request an earlier attempt of the issue left, if any, and its branch. The
 /// ledger first (newest `pr_opened`, then `pr_left`, of each earlier run) when GitHub still has
 /// it open in this repo onto `base` on a branch a session can push to ([`is_resumable_pull`]).
-/// Then the newest open one by the project's login that closes the issue, which GitHub links
-/// only onto the default.
+/// Then the newest open one by the factory (the project's login or its App bot, [`is_own_pull`])
+/// that closes the issue, which GitHub links only onto the default.
 fn existing_pull_request(
     ctx: &RunContext<'_>,
     earlier: &[(RunId, Vec<RunEvent>)],
@@ -1231,8 +1240,11 @@ fn existing_pull_request(
     let newest = open_pull_requests_closing(ctx.tracker, ctx.repo(), issue)?
         .into_iter()
         .filter(|pull| {
-            is_own_pull(pull.author.as_deref(), &ctx.project.login)
-                && is_resumable_pull(pull.cross_repository, &pull.base_ref, &pull.head_ref, base)
+            is_own_pull(
+                pull.author.as_deref(),
+                &ctx.project.login,
+                ctx.project.bot.as_deref(),
+            ) && is_resumable_pull(pull.cross_repository, &pull.base_ref, &pull.head_ref, base)
         })
         .max_by_key(|pull| pull.number);
     Ok(newest.map(|pull| (pull.head_ref, pull.url)))
@@ -1454,9 +1466,13 @@ fn build(
     let Some(approved_at) = &seen.approved_at else {
         return Err(RunError::Invalid(format!("run {run} records no approval")));
     };
-    let check = ctx
-        .tracker
-        .text_check(ctx.repo(), issue, approved_at, &ctx.config.instructors)?;
+    let check = ctx.tracker.text_check(
+        ctx.repo(),
+        issue,
+        approved_at,
+        &ctx.config.instructors,
+        ctx.project.bot.as_deref(),
+    )?;
     // A history that cannot be judged counts as changed.
     if check != TextCheck::Unchanged {
         go_stuck(
@@ -1773,7 +1789,7 @@ mod tests {
             },
             project: ProjectFactory {
                 on: true,
-                login: LOGIN.into(),
+                logins: vec![LOGIN.into()],
                 paused: project_paused,
                 ..Default::default()
             },
@@ -1793,7 +1809,7 @@ mod tests {
 
     fn newest(rig: &Rig) -> Option<Claim> {
         let comments = rig.tracker.issue_comments(REPO, ISSUE).unwrap();
-        newest_claim(&comments, LOGIN)
+        newest_claim(&comments, LOGIN, None)
     }
 
     /// The runner's `claims.test.ts`, "claims paused by hand". In Foundry the pause is two
@@ -2034,6 +2050,38 @@ mod tests {
             assert_eq!(rig.sim.labels(), vec!["factory:proposed"]);
             assert!(rig.ledger.issue_runs(REPO, ISSUE).unwrap().is_empty());
             assert!(rig.worker.calls().is_empty());
+        }
+
+        /// The project's GitHub App bot is the factory: a label it applied is approved by the
+        /// fresh claim, as the factory's login's is. With no App held for the owner the bot is
+        /// nobody, and the claim is refused.
+        #[test]
+        fn a_fresh_claim_approves_a_label_the_projects_app_bot_applied() {
+            let by_the_bot = || with_the_bot(&approval_answer(LABELED_AT, APP_SLUG, &[]));
+            let mut rig = Rig::new();
+            rig.project.bot = Some(APP_BOT.into());
+            rig.step(&run_id(1), &format!("approved {LABELED_AT}"));
+            rig.moved(&run_id(1), State::Ready, State::Triage);
+            rig.sim.set_approval(by_the_bot());
+            assert!(matches!(
+                claim_it(&rig).unwrap(),
+                ClaimOutcome::Claimed { .. }
+            ));
+            // The ledger names the bot as `<slug>[bot]`, never the bare slug GraphQL gives,
+            // which a person's login could also be: on the approval, and on the older run the
+            // new attempt finished.
+            let events = rig.events(&run_id(2));
+            assert_eq!(events[0].cause.as_ref().unwrap()["actor"], APP_BOT);
+            let finished = rig.events(&run_id(1)).pop().unwrap().cause.unwrap();
+            assert_eq!(finished["reason"], "new-attempt-started");
+            assert_eq!(finished["actor"], APP_BOT);
+
+            let rig = Rig::new();
+            rig.sim.set_approval(by_the_bot());
+            assert!(matches!(
+                claim_it(&rig).unwrap(),
+                ClaimOutcome::Refused { .. }
+            ));
         }
 
         /// The runner's case "a refusal already explained since the label is not commented
@@ -2519,6 +2567,20 @@ mod tests {
             let error = RunError::Invalid("the claim call failed".into());
             repair_claim(&rig.ctx(), ISSUE, &run_id(1), error).unwrap();
             assert_eq!(rig.sim.labels(), vec!["factory:triage"]);
+        }
+
+        /// The issue is assigned to the project's first login while the second acts: that is
+        /// still the factory's, so the repair finishes the claim.
+        #[test]
+        fn treats_an_assignee_that_is_another_login_of_the_project_as_ours() {
+            let mut rig = Rig::new();
+            rig.project.login = "second".into();
+            rig.project.logins = vec![LOGIN.into(), "second".into()];
+            rig.sim.set_assignees(&[LOGIN]);
+            let error = RunError::Invalid("the claim call failed".into());
+            repair_claim(&rig.ctx(), ISSUE, &run_id(1), error).unwrap();
+            assert_eq!(rig.sim.labels(), vec!["factory:triage"]);
+            assert_eq!(rig.sim.assignees(), vec![LOGIN]);
         }
 
         /// The runner's case "assigns and labels when both factory labels are gone and nobody is
@@ -3043,6 +3105,16 @@ mod tests {
             (rig, run)
         }
 
+        /// The issue is assigned to the project's first login while the second acts: still the
+        /// factory's, so the launch goes on.
+        #[test]
+        fn an_assignee_that_is_another_login_of_the_project_is_the_factorys() {
+            let (mut rig, run) = claimed_rig();
+            rig.project.login = "second".into();
+            rig.project.logins = vec![LOGIN.into(), "second".into()];
+            assert_eq!(pass(&rig, &run), StartStep::Waiting(Wait::Workspace));
+        }
+
         /// Claimed and started: the session runs and the issue is building.
         fn started() -> (Rig, RunId) {
             let (rig, run) = workspace_shown();
@@ -3467,6 +3539,81 @@ mod tests {
                 rig.sim.set_approval(removed_by_the_claim("mallory", &[]));
                 goes_stuck_unapproved(&rig, &run);
                 assert_eq!(approval_reads(&rig), 1);
+            }
+
+            /// The project's GitHub App bot is the factory: a takeover approves a label it
+            /// applied, and its removal of the label is the claim's.
+            #[test]
+            fn a_takeover_approves_on_the_projects_app_bot_as_on_the_factorys_login() {
+                let by_the_bot = || {
+                    let mut nodes = vec![label_event(
+                        "LabeledEvent",
+                        "factory:ready",
+                        LABELED_AT,
+                        "Bot",
+                        "original-solutions-foundry",
+                    )];
+                    for kind in ["UnlabeledEvent", "LabeledEvent"] {
+                        let label = if kind == "UnlabeledEvent" {
+                            "factory:ready"
+                        } else {
+                            "factory:triage"
+                        };
+                        nodes.push(label_event(
+                            kind,
+                            label,
+                            "2026-10-04T10:05:00Z",
+                            "Bot",
+                            "original-solutions-foundry",
+                        ));
+                    }
+                    timeline_of(nodes, &[])
+                };
+                let mut rig = Rig::new();
+                rig.project.bot = Some("original-solutions-foundry[bot]".into());
+                rig.worker.on_create(Ok(ws_id()));
+                let run = taken_over(&rig, elsewhere());
+                rig.sim.set_approval(by_the_bot());
+                assert_eq!(pass(&rig, &run), StartStep::Waiting(Wait::Workspace));
+                // The approval the takeover records names the bot as `<slug>[bot]`.
+                let approved = rig.events(&run)[0].cause.clone().unwrap();
+                assert_eq!(approved["reason"], "approved");
+                assert_eq!(approved["actor"], "original-solutions-foundry[bot]");
+
+                // With no App held for the owner, the bot is nobody, as on base.
+                let rig = Rig::new();
+                let run = taken_over(&rig, rig.machine);
+                rig.sim.set_approval(by_the_bot());
+                goes_stuck_unapproved(&rig, &run);
+            }
+
+            /// The project's GitHub App bot posts the claim comment: the takeover finds it as
+            /// the factory's. With no App held for the owner it is another login's comment, no
+            /// claim at all.
+            #[test]
+            fn a_takeover_finds_a_claim_comment_the_projects_app_bot_posted() {
+                let bot_claimed = |rig: &Rig| -> RunId {
+                    let run = run_id(1);
+                    rig.sim.set_labels(&["factory:triage"]);
+                    rig.sim.set_assignees(&[LOGIN]);
+                    rig.sim.comment_as(
+                        APP_BOT,
+                        &crate::factory::github::claim_comment(&run, &Target::Machine(elsewhere())),
+                    );
+                    rig.sim.set_approval(removed_by_the_claim("tom", &[]));
+                    run
+                };
+                let mut rig = Rig::new();
+                rig.project.bot = Some(APP_BOT.into());
+                rig.worker.on_create(Ok(ws_id()));
+                let run = bot_claimed(&rig);
+                assert_eq!(pass(&rig, &run), StartStep::Waiting(Wait::Workspace));
+                assert!(!rig.ledger.read(&run).unwrap().is_empty());
+
+                let rig = Rig::new();
+                let run = bot_claimed(&rig);
+                assert!(matches!(pass(&rig, &run), StartStep::Skipped { .. }));
+                assert!(rig.ledger.read(&run).unwrap().is_empty());
             }
 
             /// An approval history with a malformed timestamp fails the takeover before it
@@ -4038,7 +4185,7 @@ mod tests {
                 rig.sim.set_approval(answer.to_string());
                 assert_eq!(
                     rig.sim
-                        .approval(REPO, ISSUE, &rig.ctx().config.instructors)
+                        .approval(REPO, ISSUE, &rig.ctx().config.instructors, None)
                         .unwrap(),
                     Approval::Refused(Refusal::LabelNotFound)
                 );
@@ -4087,6 +4234,34 @@ mod tests {
                 assert_eq!(rig.sim.labels(), vec!["factory:stuck"]);
             }
 
+            /// The project's GitHub App bot is the factory: its edit of the text after the
+            /// approval is no stranger's, so the session starts. With no App held for the owner
+            /// the same edit sends the run stuck.
+            #[test]
+            fn a_text_the_projects_app_bot_edited_after_the_approval_still_starts_the_session() {
+                let edited_by_the_bot = || {
+                    with_the_bot(&approval_answer(
+                        "2026-10-04T12:00:00Z",
+                        "tom",
+                        &[("2026-10-04T10:30:00Z", APP_SLUG)],
+                    ))
+                };
+                let (mut rig, run) = workspace_shown();
+                rig.project.bot = Some(APP_BOT.into());
+                rig.sim.set_approval(edited_by_the_bot());
+                assert_eq!(pass(&rig, &run), StartStep::Started { session: session() });
+
+                let (rig, run) = workspace_shown();
+                rig.sim.set_approval(edited_by_the_bot());
+                assert_eq!(
+                    pass(&rig, &run),
+                    StartStep::Stuck {
+                        reason: TEXT_CHANGED.into()
+                    }
+                );
+                assert!(start_sessions(&rig).is_empty());
+            }
+
             /// A text history that cannot be judged whole since the approval counts as changed:
             /// the edit history is cut off and its oldest entry shown is after the approval.
             #[test]
@@ -4102,7 +4277,7 @@ mod tests {
                 rig.sim.set_approval(answer.to_string());
                 assert_eq!(
                     rig.sim
-                        .text_check(REPO, ISSUE, LABELED_AT, &rig.ctx().config.instructors)
+                        .text_check(REPO, ISSUE, LABELED_AT, &rig.ctx().config.instructors, None)
                         .unwrap(),
                     TextCheck::Unjudged
                 );
@@ -4753,6 +4928,33 @@ mod tests {
                         name: "fac/8-1".into()
                     }
                 );
+            }
+
+            /// The project's GitHub App opens its pull requests as its bot, which GraphQL
+            /// reads as `app/<slug>`: a second attempt carries on from it. With no App held for
+            /// the owner it is a stranger's.
+            #[test]
+            fn carries_on_from_an_open_pull_request_of_the_projects_app_bot() {
+                let mut rig = rig_for_second_attempt();
+                rig.project.bot = Some(APP_BOT.into());
+                rig.sim.closing_pull_by_the_bot(12, "fac/8-1", "main");
+                let run = second_attempt(&rig);
+                pass(&rig, &run);
+                assert_eq!(
+                    first_create(&rig).checkout,
+                    Checkout::Branch {
+                        name: "fac/8-1".into()
+                    }
+                );
+
+                let rig = rig_for_second_attempt();
+                rig.sim.closing_pull_by_the_bot(12, "fac/8-1", "main");
+                let run = second_attempt(&rig);
+                pass(&rig, &run);
+                assert!(matches!(
+                    first_create(&rig).checkout,
+                    Checkout::NewBranch { .. }
+                ));
             }
 
             /// The runner's case "does not take another login's pull request when no host has
@@ -7165,6 +7367,34 @@ mod tests {
                 assert!(rig.finished(&run));
             }
 
+            /// A withdraw whose issue the project's App bot approved again is finished with no
+            /// second explanation, as for an instructor; with no App held the bot's label is a
+            /// stranger's, and the new refusal is explained.
+            #[test]
+            fn a_withdraw_approved_again_by_the_projects_app_bot_says_nothing_more() {
+                use crate::factory::runs::testing::{APP_BOT, APP_SLUG, with_the_bot};
+                let withdrawn = |bot: Option<&str>| {
+                    let (mut rig, run) = workspace_shown();
+                    rig.project.bot = bot.map(str::to_owned);
+                    rig.step(&run, "approval-withdrawn");
+                    rig.sim.set_approval(approval_answer(
+                        LABELED_AT,
+                        "tom",
+                        &[("2026-10-04T10:30:00Z", "mallory")],
+                    ));
+                    rig.sim.fail("--add-label factory:proposed", 1);
+                    assert!(advance(&rig.ctx(), &run).is_err());
+                    assert_eq!(said(&rig, "did not start on this issue"), 1);
+                    rig.sim
+                        .set_approval(with_the_bot(&approval_answer(LABELED_AT, APP_SLUG, &[])));
+                    assert!(matches!(pass(&rig, &run), StartStep::Unapproved { .. }));
+                    assert!(rig.finished(&run));
+                    said(&rig, "did not start on this issue")
+                };
+                assert_eq!(withdrawn(Some(APP_BOT)), 1);
+                assert_eq!(withdrawn(None), 2);
+            }
+
             /// A claim cut short after the label and before the assignee: the next pass assigns
             /// the login, writes the assignee step first, and asks for the workspace.
             #[test]
@@ -7691,11 +7921,41 @@ mod tests {
             /// or a host's), matched without case.
             #[test]
             fn an_author_is_the_runs_own_by_the_projects_login_whatever_its_case() {
-                assert!(is_own_pull(Some("SoftFac-Bot"), LOGIN));
-                assert!(is_own_pull(Some(LOGIN), LOGIN));
-                assert!(!is_own_pull(Some("someone"), LOGIN));
-                assert!(!is_own_pull(Some("app/superset-app"), LOGIN));
-                assert!(!is_own_pull(None, LOGIN));
+                assert!(is_own_pull(Some("SoftFac-Bot"), LOGIN, None));
+                assert!(is_own_pull(Some(LOGIN), LOGIN, None));
+                assert!(!is_own_pull(Some("someone"), LOGIN, None));
+                assert!(!is_own_pull(Some("app/superset-app"), LOGIN, None));
+                assert!(!is_own_pull(None, LOGIN, None));
+            }
+
+            /// The project's GitHub App opens a pull request as its bot, which both listings of
+            /// the issue's pull requests name `app/<slug>`.
+            #[test]
+            fn a_pull_request_by_the_projects_app_bot_is_the_runs_own() {
+                const BOT: &str = "original-solutions-foundry[bot]";
+                assert!(is_own_pull(
+                    Some("app/original-solutions-foundry"),
+                    LOGIN,
+                    Some(BOT)
+                ));
+                assert!(is_own_pull(
+                    Some("app/Original-Solutions-Foundry"),
+                    LOGIN,
+                    Some(BOT)
+                ));
+                assert!(is_own_pull(Some(LOGIN), LOGIN, Some(BOT)));
+                // Another App, a person named like the slug, and the bot with no App held.
+                assert!(!is_own_pull(Some("app/superset-app"), LOGIN, Some(BOT)));
+                assert!(!is_own_pull(
+                    Some("original-solutions-foundry"),
+                    LOGIN,
+                    Some(BOT)
+                ));
+                assert!(!is_own_pull(
+                    Some("app/original-solutions-foundry"),
+                    LOGIN,
+                    None
+                ));
             }
 
             /// The runner's `isResumablePull`: in this repo, onto the base, on a branch a command

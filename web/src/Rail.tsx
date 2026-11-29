@@ -1,15 +1,9 @@
-import { Link } from "@tanstack/react-router";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { SparkIcon } from "./FirstPrompt";
-import { jumpKey, SearchIcon } from "./JumpPalette";
-import { FactoryIcon } from "./FactoryMark";
-import { Mark } from "./Mark";
 import { type MachineView } from "./fleet";
 import { needing } from "./needing";
 import { railKey } from "./collapsed";
 import { PanelIcon } from "./Sidebar";
 import { loadDocked, saveDocked, SessionList } from "./SessionList";
-import { SettingsLink, ThemeButton } from "./ThemeButton";
 
 interface Props {
   machines: MachineView[];
@@ -17,21 +11,16 @@ interface Props {
   selected?: string;
   /** Back to the full list. */
   onExpand: () => void;
-  onJump: () => void;
-  /** Opens the New task dialog. */
-  onCreate: () => void;
-  /** The alerts bell, at the foot. */
-  alerts?: ReactNode;
 }
 
 /**
  * The sidebar collapsed to a strip as narrow as a button, for a window too narrow for the full
- * list beside a terminal, or a terminal wanting the room. It holds only buttons: the board, the
- * factory, the sessions, jump, a new task and the bell. Sessions carries how many need you and
+ * list beside a terminal, or a terminal wanting the room. It holds two buttons: Sessions and
+ * Expand sidebar (the top bar above it carries the places and the actions). Sessions carries how many need you and
  * opens every terminal as one list (`SessionList`), over the terminal until another terminal opens
  * (a pick, or from a row's menu), Escape is pressed or the terminal is clicked, or docked beside the rail to stay open.
  */
-export function Rail({ machines, selected, onExpand, onJump, onCreate, alerts }: Props) {
+export function Rail({ machines, selected, onExpand }: Props) {
   const [docked, setDocked] = useState(loadDocked);
   const [open, setOpen] = useState(docked);
   // The floating list closes when another terminal opens, by a pick or from a row's menu, so it never covers that terminal.
@@ -73,13 +62,6 @@ export function Rail({ machines, selected, onExpand, onJump, onCreate, alerts }:
   return (
     <>
       <nav aria-label="Workspaces" className="flex h-full w-12 shrink-0 flex-col items-center gap-1 overflow-y-auto border-r border-neutral-800 bg-neutral-900 py-3 text-neutral-400 [scrollbar-width:none]">
-        <Link to="/" aria-label="The board" title="The board" className="grid size-8 place-items-center rounded-md hover:bg-neutral-800">
-          <Mark className="size-4 text-emerald-400" />
-        </Link>
-        <Link to="/factory" aria-label="The factory" title="The factory" className="grid size-8 place-items-center rounded-md hover:bg-neutral-800 hover:text-neutral-200">
-          <FactoryIcon className="size-4" />
-        </Link>
-        <span aria-hidden="true" className="my-1.5 h-px w-6 bg-neutral-800" />
         <button
           ref={button}
           type="button"
@@ -99,19 +81,10 @@ export function Rail({ machines, selected, onExpand, onJump, onCreate, alerts }:
             </span>
           )}
         </button>
-        <RailButton label="Jump to" title={`Jump to (${jumpKey})`} onClick={onJump}>
-          <SearchIcon className="size-4" />
-        </RailButton>
-        <RailButton label="New task" title="Give Claude a new task" onClick={onCreate}>
-          <SparkIcon className="size-4 text-emerald-400" />
-        </RailButton>
         <div className="mt-auto flex flex-col items-center gap-1 pt-3">
           <RailButton label="Expand sidebar" title={`Show every workspace and terminal by name (${railKey})`} onClick={onExpand}>
             <PanelIcon className="size-4" />
           </RailButton>
-          {alerts}
-          <ThemeButton />
-          <SettingsLink />
         </div>
       </nav>
       {open && <SessionList machines={machines} selected={selected} docked={docked} focus={asked} onDock={dock} onPick={() => !docked && setOpen(false)} />}

@@ -11,7 +11,7 @@ import { fleet, withFactory, type MachineView } from "./fleet";
 import { factoryStatus, factoryStatuses, ME, onCommit, OTHER, sample, session, settings, terminal, workspace } from "./test-fixtures";
 import { RETRY_EVERY } from "./poll";
 import { TerminalActions } from "./TerminalMenu";
-import { expectButtonShape, FakeSocket, json } from "./test-utils";
+import { FakeSocket, json } from "./test-utils";
 
 const file = (path: string, added: number, removed: number, uncommitted = false) => ({
   path,
@@ -103,7 +103,7 @@ afterEach(() => {
 
 const Machines = createContext<MachineView[]>([]);
 
-async function show(machines: MachineView[], onChanges = vi.fn(), props: Partial<ComponentProps<typeof Board>> = {}, served = false) {
+async function show(machines: MachineView[], onChanges = vi.fn(), props: Partial<ComponentProps<typeof Board>> = {}, served = false, path = "/") {
   function Shown() {
     const machines = useContext(Machines);
     const board = (
@@ -115,9 +115,6 @@ async function show(machines: MachineView[], onChanges = vi.fn(), props: Partial
         onSteps={() => {}}
         onCreated={() => {}}
         traced={new Set()}
-        onMenu={() => {}}
-        history={{}}
-        connected
         {...props}
       />
     );
@@ -132,8 +129,8 @@ async function show(machines: MachineView[], onChanges = vi.fn(), props: Partial
   }
   const root = createRootRoute({ component: Shown });
   const router = createRouter({
-    routeTree: root.addChildren([createRoute({ getParentRoute: () => root, path: "/terminals/$terminalId" }), createRoute({ getParentRoute: () => root, path: "/machines" })]),
-    history: createMemoryHistory({ initialEntries: ["/"] }),
+    routeTree: root.addChildren(["/", "/shipping", "/timeline", "/machines", "/terminals/$terminalId"].map((to) => createRoute({ getParentRoute: () => root, path: to }))),
+    history: createMemoryHistory({ initialEntries: [path] }),
   });
   await router.load();
   const client = new QueryClient();
@@ -375,17 +372,35 @@ describe("Board", () => {
     expect(within(card("fix login")).getByText(/archiving/i)).toBeDefined();
   });
 
-  it("switches to a timeline of every session's turns, and keeps that view for next time", async () => {
-    await show(fleet(records(), settings()));
-    fireEvent.click(screen.getByRole("radio", { name: "Timeline" }));
+  it("shows the timeline of every session's turns on /timeline, and keeps nothing in the browser for it", async () => {
+    await show(fleet(records(), settings()), vi.fn(), {}, false, "/timeline");
     expect(await screen.findByRole("region", { name: "Timeline" })).toBeDefined();
     expect(screen.queryByRole("region", { name: "Working" })).toBeNull();
-    expect(localStorage.getItem("foundry.home")).toBe("timeline");
-    // Three views: the board, the timeline and the machines; where work stands is a grouping of the board.
-    expect(within(screen.getByRole("radiogroup", { name: "View" })).getAllByRole("radio").map((r) => r.textContent)).toEqual(["Board", "Timeline", "Machines"]);
-    fireEvent.click(screen.getByRole("radio", { name: "Board" }));
-    expect(screen.getByRole("region", { name: "Working" })).toBeDefined();
-    expect(localStorage.getItem("foundry.home")).toBe("board");
+  });
+
+  it("has one lens control of three links: Lanes, Shipping and Timeline, the current one marked", async () => {
+    await show(fleet(records(), settings()));
+    const lens = screen.getByRole("navigation", { name: "View" });
+    expect(within(lens).getAllByRole("link").map((l) => [l.textContent, l.getAttribute("href")])).toEqual([
+      ["Lanes", "/"],
+      ["Shipping", "/shipping"],
+      ["Timeline", "/timeline"],
+    ]);
+    expect(within(lens).getByRole("link", { name: "Lanes" }).getAttribute("aria-current")).toBe("page");
+    expect(within(lens).getByRole("link", { name: "Shipping" }).getAttribute("aria-current")).toBeNull();
+    // The old controls are gone.
+    expect(screen.queryByRole("radiogroup", { name: "View" })).toBeNull();
+    expect(screen.queryByRole("group", { name: "Group cards by" })).toBeNull();
+  });
+
+  it.each([
+    ["/shipping", "Shipping"],
+    ["/timeline", "Timeline"],
+  ])("marks %s's link as the current one", async (path, name) => {
+    await show(fleet(records(), settings()), vi.fn(), {}, false, path);
+    const lens = screen.getByRole("navigation", { name: "View" });
+    expect(within(lens).getByRole("link", { name }).getAttribute("aria-current")).toBe("page");
+    expect(within(lens).getByRole("link", { name: "Lanes" }).getAttribute("aria-current")).toBeNull();
   });
 });
 
@@ -519,12 +534,7 @@ describe("Grouped by shipping", () => {
   });
 
   it("puts the cards in lanes by how far their work has gone, counts each, and sums the fleet's work", async () => {
-    await show(fleet(fleetOf(), listed()), vi.fn(), {}, true);
-    const toggle = screen.getByRole("button", { name: "Shipping" });
-    expect(toggle.getAttribute("aria-pressed")).toBe("false");
-    fireEvent.click(toggle);
-    expect(toggle.getAttribute("aria-pressed")).toBe("true");
-    expect(localStorage.getItem("foundry.group")).toBe("shipping");
+    await show(fleet(fleetOf(), listed()), vi.fn(), {}, true, "/shipping");
     await waitFor(() => expect(within(lane("Merged")).getByRole("article", { name: "rename api" })).toBeDefined());
     expect(within(lane("Only here")).getByRole("article", { name: "draft login" })).toBeDefined();
     expect(within(lane("Pushed")).getByRole("article", { name: "push docs" })).toBeDefined();
@@ -541,21 +551,6 @@ describe("Grouped by shipping", () => {
     expect(sum.textContent).toContain("4 commits");
     // The pull request reads on the card as anywhere else, failing checks and all.
     expect(within(card("fix footer")).getByText("Checks failing")).toBeDefined();
-
-    fireEvent.click(screen.getByRole("button", { name: "Attention" }));
-    expect(screen.getByRole("region", { name: "Working" })).toBeDefined();
-    expect(screen.queryByRole("region", { name: "Merged" })).toBeNull();
-    expect(localStorage.getItem("foundry.group")).toBe("attention");
-  });
-
-  it("opens grouped by shipping for a browser that kept the old ship view, which is no longer a view of its own", async () => {
-    localStorage.setItem("foundry.home", "ship");
-    await show(fleet(fleetOf(), listed()), vi.fn(), {}, true);
-    await waitFor(() => expect(within(lane("Merged")).getByRole("article", { name: "rename api" })).toBeDefined());
-    expect(screen.getByRole("button", { name: "Shipping" }).getAttribute("aria-pressed")).toBe("true");
-    expectButtonShape(screen.getByRole("button", { name: "Shipping" }));
-    expect(screen.queryByRole("radio", { name: "Ship" })).toBeNull();
-    expect(within(screen.getByRole("navigation", { name: "Home" })).queryByRole("button", { name: "Ship" })).toBeNull();
   });
 
   it("offers an idle session the step that takes its work further, under it on its card, and types it into its terminal", async () => {
@@ -603,8 +598,7 @@ describe("Grouped by shipping", () => {
   });
 
   it("moves a card to its new lane when one of its terminals changes state, and lights it up once there", async () => {
-    localStorage.setItem("foundry.group", "shipping");
-    const { update } = await show(fleet(fleetOf("working"), listed()), vi.fn(), {}, true);
+    const { update } = await show(fleet(fleetOf("working"), listed()), vi.fn(), {}, true, "/shipping");
     await waitFor(() => expect(within(lane("Only here")).getByRole("article", { name: "draft login" })).toBeDefined());
     answers["/api/workspaces/w1/changes"] = () => json(200, { base: "main", commits: [commit("aaa1111", "Draft the login form")], files: [file("src/login.ts", 40, 2)] } satisfies Changes);
     answers["/api/workspaces/w1/pr"] = () => json(200, shipping({ pushed: true }));
@@ -617,28 +611,22 @@ describe("Grouped by shipping", () => {
 });
 
 describe("The home's head", () => {
-  it("stays the same over the board, the timeline and the machines, and keeps a task being typed while the view changes", async () => {
+  it("stays the same over the lanes, the shipping grouping and the timeline, and keeps a task being typed while the lens changes", async () => {
     const { router } = await show(fleet(records(), settings()));
     const task = () => screen.getByRole("textbox", { name: "New task" }) as HTMLTextAreaElement;
     fireEvent.change(task(), { target: { value: "make the footer say the version" } });
+    const element = task();
 
-    fireEvent.click(screen.getByRole("radio", { name: "Machines" }));
-    await waitFor(() => expect(router.state.location.pathname).toBe("/machines"));
-    expect(screen.getByRole("region", { name: "Machines" })).toBeDefined();
-    // The same head: the task bar with its jump, the line of what needs you, the counts and the switch.
-    expect(task().value).toBe("make the footer say the version");
-    expect(screen.getByRole("button", { name: "Jump to a session or shell" })).toBeDefined();
-    expect(screen.getByText("1 needs you · 1 working · 1 quiet")).toBeDefined();
-    expect(screen.getByText("3 sessions · 1 shell · 3 workspaces · 1 machine")).toBeDefined();
-    expect(screen.getByRole("radio", { name: "Machines" }).getAttribute("aria-checked")).toBe("true");
-    expect(within(screen.getByRole("navigation", { name: "Home" })).getByRole("button", { name: "Machines" }).getAttribute("aria-current")).toBe("page");
-
-    fireEvent.click(screen.getByRole("radio", { name: "Timeline" }));
-    await waitFor(() => expect(router.state.location.pathname).toBe("/"));
-    expect(await screen.findByRole("region", { name: "Timeline" })).toBeDefined();
-    expect(screen.queryByRole("region", { name: "Machines" })).toBeNull();
-    expect(task().value).toBe("make the footer say the version");
-    expect(localStorage.getItem("foundry.home")).toBe("timeline");
+    for (const [name, path] of [["Shipping", "/shipping"], ["Timeline", "/timeline"], ["Lanes", "/"]] as const) {
+      fireEvent.click(within(screen.getByRole("navigation", { name: "View" })).getByRole("link", { name }));
+      await waitFor(() => expect(router.state.location.pathname).toBe(path));
+      // The same head: the task bar with its jump, the line of what needs you, the counts and the lens links.
+      expect(task()).toBe(element);
+      expect(task().value).toBe("make the footer say the version");
+      expect(screen.getByRole("button", { name: "Jump to a session or shell" })).toBeDefined();
+      expect(screen.getByText("1 needs you · 1 working · 1 quiet")).toBeDefined();
+      expect(screen.getByText("3 sessions · 1 shell · 3 workspaces · 1 machine")).toBeDefined();
+    }
   });
 
   it("says when a machine is offline in the counts", async () => {
@@ -654,23 +642,14 @@ describe("On a phone", () => {
     expect(screen.getByText("1 needs you · 1 working · 1 quiet")).toBeDefined();
   });
 
-  it("switches the view from a bar at the bottom, which counts what needs you and opens the workspaces", async () => {
-    const onMenu = vi.fn();
-    const { router } = await show(fleet(records(), settings()), vi.fn(), { onMenu });
-    const bar = screen.getByRole("navigation", { name: "Home" });
-    const board = within(bar).getByRole("button", { name: "Board, 1 needs you" });
-    expect(board.getAttribute("aria-current")).toBe("page");
-
-    fireEvent.click(within(bar).getByRole("button", { name: "Timeline" }));
-    expect(await screen.findByRole("region", { name: "Timeline" })).toBeDefined();
-    expect(localStorage.getItem("foundry.home")).toBe("timeline");
-    expect(within(bar).getByRole("button", { name: "Timeline" }).getAttribute("aria-current")).toBe("page");
-
-    fireEvent.click(within(bar).getByRole("button", { name: "Workspaces" }));
-    expect(onMenu).toHaveBeenCalledOnce();
-
-    fireEvent.click(within(bar).getByRole("button", { name: "Machines" }));
-    await waitFor(() => expect(router.state.location.pathname).toBe("/machines"));
+  it("keeps the lens links, which the phone bar does not carry, and hides only the counts beside them", async () => {
+    await show(fleet(records(), settings()));
+    const lens = screen.getByRole("navigation", { name: "View" });
+    for (let element: HTMLElement | null = lens; element && element !== document.body; element = element.parentElement) {
+      expect(element.className.split(" "), element.outerHTML.slice(0, 80)).not.toContain("hidden");
+    }
+    const counts = lens.parentElement!.querySelector("p")!;
+    expect(counts.className.split(" ")).toEqual(expect.arrayContaining(["hidden", "md:block"]));
   });
 });
 
