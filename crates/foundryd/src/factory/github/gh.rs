@@ -14,6 +14,9 @@
 //! it is known and [`UNKNOWN_RESET_WAIT`] otherwise. A secondary limit or HTTP 429 has no known
 //! reset time. The pause is logged once when it starts and once when the first call after it
 //! succeeds. The other budget, and other logins, go on.
+//!
+//! Each label write that succeeded is counted by its repo there too ([`label_write_of`]), and
+//! [`Tracker::label_writes`] reads the count, so a snapshot can tell it moved.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -414,6 +417,33 @@ pub fn command_key(args: &[String]) -> String {
     }
 }
 
+/// The repo a label write names: `issue edit` with `--add-label` or `--remove-label`, `issue
+/// close` or `issue reopen`, with its `--repo` (or `-R`). `None` for any other call, and for
+/// one that names no repo.
+pub fn label_write_of(args: &[String]) -> Option<&str> {
+    let labels = match (
+        args.first().map(String::as_str),
+        args.get(1).map(String::as_str),
+    ) {
+        (Some("issue"), Some("edit")) => args.iter().any(|arg| {
+            ["--add-label", "--remove-label"].iter().any(|flag| {
+                arg == flag
+                    || arg
+                        .strip_prefix(flag)
+                        .is_some_and(|rest| rest.starts_with('='))
+            })
+        }),
+        (Some("issue"), Some("close" | "reopen")) => true,
+        _ => false,
+    };
+    if !labels {
+        return None;
+    }
+    args.windows(2)
+        .find(|pair| pair[0] == "--repo" || pair[0] == "-R")
+        .map(|pair| pair[1].as_str())
+}
+
 /// The last known GraphQL quota of a login.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Quota {
@@ -483,6 +513,9 @@ pub struct LoginBudget {
     /// The budgets GitHub said are spent, and until when. A record whose time has passed stays
     /// until a call of its budget succeeds, which logs that the limit has reset.
     pub spent_until: BTreeMap<Budget, Spent>,
+    /// The label writes that succeeded, by the repo they named: kept across the hours, so a
+    /// count read before a write differs from one read after it.
+    pub label_writes: BTreeMap<String, u64>,
 }
 
 impl LoginBudget {
@@ -569,6 +602,13 @@ impl LoginBudget {
                 )))
             }
             CallEnd::Answered | CallEnd::Failed => None,
+        }
+    }
+
+    /// Counts the call with `args` as a label write of its repo, if it is one.
+    fn note_label_write(&mut self, args: &[String]) {
+        if let Some(repo) = label_write_of(args) {
+            *self.label_writes.entry(repo.to_owned()).or_insert(0) += 1;
         }
     }
 
@@ -831,7 +871,23 @@ impl Tracker for Gh {
         if let Some(pause) = pause {
             pause.log();
         }
+        if result.is_ok() {
+            self.budget
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .note_label_write(args);
+        }
         result
+    }
+
+    fn label_writes(&self, repo: &str) -> u64 {
+        self.budget
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .label_writes
+            .get(repo)
+            .copied()
+            .unwrap_or(0)
     }
 }
 
@@ -1141,6 +1197,95 @@ mod tests {
         let held = budget.lock().unwrap();
         assert_eq!(held.points, 4);
         assert_eq!(held.quota.as_ref().unwrap().remaining, 4990);
+    }
+
+    #[test]
+    fn a_label_write_is_an_edit_of_labels_a_close_or_a_reopen_and_names_its_repo() {
+        for (call, repo) in [
+            (
+                "issue edit 5 --repo o/r --add-label factory:triage",
+                Some("o/r"),
+            ),
+            (
+                "issue edit 5 --repo o/r --remove-label factory:ready",
+                Some("o/r"),
+            ),
+            (
+                "issue edit 5 --repo o/r --add-label factory:building --remove-label factory:triage",
+                Some("o/r"),
+            ),
+            ("issue edit 5 -R o/r --add-label=factory:stuck", Some("o/r")),
+            ("issue close 5 --repo o/r", Some("o/r")),
+            ("issue reopen 5 --repo o/r", Some("o/r")),
+            ("issue edit 5 --repo o/r --add-assignee rawphp", None),
+            ("issue edit 5 --repo o/r --remove-assignee rawphp", None),
+            ("issue comment 5 --repo o/r --body x", None),
+            ("issue view 5 --repo o/r --json labels", None),
+            ("pr edit 5 --repo o/r --add-label factory:ready", None),
+            ("issue edit 5 --add-label factory:ready", None),
+            ("api repos/o/r/issues/5/labels -X POST", None),
+        ] {
+            let parts: Vec<&str> = call.split(' ').collect();
+            assert_eq!(label_write_of(&args(&parts)), repo, "{call}");
+        }
+    }
+
+    #[test]
+    fn only_a_label_write_that_succeeded_is_counted_for_its_repo() {
+        let dir = tempfile::tempdir().unwrap();
+        let answer = dir.path().join("status");
+        let program = fake_gh(dir.path(), &format!("exit $(cat '{}')", answer.display()));
+        let budget = Budgets::default().of("rawphp");
+        let gh = Gh::new("rawphp", TOKEN, Arc::new(FakeClock::new()), budget.clone())
+            .with_program(&program);
+        let edit = args(&[
+            "issue",
+            "edit",
+            "5",
+            "--repo",
+            "o/r",
+            "--add-label",
+            "factory:triage",
+        ]);
+        fs::write(&answer, "0").unwrap();
+        gh.gh(&edit).unwrap();
+        gh.gh(&args(&["issue", "close", "6", "--repo", "o/r"]))
+            .unwrap();
+        gh.gh(&args(&["issue", "reopen", "6", "--repo", "o/s"]))
+            .unwrap();
+        gh.gh(&args(&[
+            "issue", "comment", "6", "--repo", "o/r", "--body", "x",
+        ]))
+        .unwrap();
+        fs::write(&answer, "1").unwrap();
+        gh.gh(&edit).unwrap_err();
+        assert_eq!(
+            budget.lock().unwrap().label_writes,
+            BTreeMap::from([("o/r".to_string(), 2), ("o/s".to_string(), 1)])
+        );
+        assert_eq!(gh.label_writes("o/r"), 2);
+        assert_eq!(gh.label_writes("o/s"), 1);
+        assert_eq!(gh.label_writes("o/t"), 0);
+    }
+
+    #[test]
+    fn the_hour_turning_keeps_the_label_writes() {
+        let mut budget = LoginBudget::default();
+        budget.label_writes.insert("o/r".into(), 3);
+        budget.count(
+            "rawphp",
+            Duration::ZERO,
+            Budget::Graphql,
+            "issue view".into(),
+        );
+        let line = budget.count(
+            "rawphp",
+            Duration::from_secs(3600),
+            Budget::Graphql,
+            "issue view".into(),
+        );
+        assert!(line.is_some());
+        assert_eq!(budget.label_writes["o/r"], 3);
     }
 
     #[test]
