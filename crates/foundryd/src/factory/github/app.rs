@@ -981,6 +981,36 @@ mod tests {
         assert_eq!(claims["iss"], 42);
     }
 
+    /// A key replaced under the same App ID, as a rotation stores it, is minted for at once
+    /// too: what is kept follows the key, not only the ID. The test key wrapped at another
+    /// width stands in for a new key: the held value differs and the key loads.
+    #[test]
+    fn a_key_replaced_under_the_same_app_id_is_minted_for_at_once() {
+        let wall = Wall::at(NOW);
+        let github = Arc::new(github(&wall));
+        let secrets = holding(&["original-solutions"]);
+        let tokens = minter(secrets.clone(), github.clone(), &wall);
+        let first = tokens.token("original-solutions").unwrap();
+        let body = test_app_key_lines().concat();
+        let chars: Vec<char> = body.chars().collect();
+        let rewrapped: Vec<String> = chars.chunks(76).map(|line| line.iter().collect()).collect();
+        let rotated = format!(
+            "-----BEGIN RSA PRIVATE KEY-----\n{}\n-----END RSA PRIVATE KEY-----",
+            rewrapped.join("\n")
+        );
+        assert_ne!(rotated, test_app_pem());
+        secrets
+            .set(
+                "github-app:original-solutions",
+                &format!("5972789\n{rotated}"),
+            )
+            .unwrap();
+        let second = tokens.token("original-solutions").unwrap();
+        assert_ne!(second.token, first.token);
+        assert_eq!(github.count(MINT_11), 2);
+        assert_eq!(github.count("GET /app"), 2);
+    }
+
     #[test]
     fn a_selected_installation_is_listed_page_by_page() {
         let wall = Wall::at(NOW);

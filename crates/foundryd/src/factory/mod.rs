@@ -1021,13 +1021,25 @@ pub struct Trackers {
 
 impl Trackers {
     /// Trackers that read tokens from `secrets` and count in budgets of their own, with a GitHub
-    /// App token minter of their own that reads Apps from `secrets`.
+    /// App token minter of their own that reads Apps from `secrets` and calls GitHub on this
+    /// machine's wall clock.
     pub(crate) fn new(secrets: Arc<dyn Secrets>, clock: Arc<dyn Clock>) -> Self {
+        let app_tokens = Arc::new(github::app::AppTokens::for_daemon(secrets.clone()));
+        Self::with_app_tokens(secrets, clock, app_tokens)
+    }
+
+    /// Trackers as [`Self::new`] makes them, sharing `app_tokens` as their App token minter, such
+    /// as one over a scripted GitHub in a test.
+    pub(crate) fn with_app_tokens(
+        secrets: Arc<dyn Secrets>,
+        clock: Arc<dyn Clock>,
+        app_tokens: Arc<github::app::AppTokens>,
+    ) -> Self {
         Self {
-            app_tokens: Arc::new(github::app::AppTokens::for_daemon(secrets.clone())),
             secrets,
             clock,
             budgets: Arc::default(),
+            app_tokens,
         }
     }
 
@@ -2037,6 +2049,18 @@ mod tests {
             Arc::new(FakeClock::new()),
         );
         assert!(!Arc::ptr_eq(trackers.app_tokens(), other.app_tokens()));
+    }
+
+    /// Trackers can be given their minter, so a test can put one over a scripted GitHub; every
+    /// clone shares the one given.
+    #[test]
+    fn trackers_given_a_minter_share_that_one() {
+        let secrets: Arc<dyn Secrets> = Arc::new(crate::secrets::MemorySecrets::default());
+        let given = Arc::new(github::app::AppTokens::for_daemon(secrets.clone()));
+        let trackers =
+            Trackers::with_app_tokens(secrets, Arc::new(FakeClock::new()), given.clone());
+        assert!(Arc::ptr_eq(trackers.app_tokens(), &given));
+        assert!(Arc::ptr_eq(trackers.clone().app_tokens(), &given));
     }
 
     #[test]
