@@ -1379,6 +1379,8 @@ mod tests {
         remote: Remote,
         dir: tempfile::TempDir,
         next: Cell<usize>,
+        /// The token source the next machine's lease is made with, instead of a fixed token.
+        source: std::cell::RefCell<Option<AuthSource>>,
     }
 
     impl Rig {
@@ -1387,6 +1389,7 @@ mod tests {
                 remote: Remote::new(),
                 dir: tempfile::tempdir().unwrap(),
                 next: Cell::new(0),
+                source: std::cell::RefCell::default(),
             }
         }
 
@@ -1445,14 +1448,24 @@ mod tests {
                 Command::new(&wrapper).arg("--probe").status().is_ok()
             });
             let dir = reuse.unwrap_or_else(|| root.join(format!("lease-{n}")));
-            let lease = Lease::new(
-                ProjectId::random(),
-                self.remote.url(),
-                auth,
-                clock,
-                me,
-                &dir,
-            )
+            let lease = match self.source.borrow_mut().take() {
+                Some(source) => Lease::with_source(
+                    ProjectId::random(),
+                    self.remote.url(),
+                    source,
+                    clock,
+                    me,
+                    &dir,
+                ),
+                None => Lease::new(
+                    ProjectId::random(),
+                    self.remote.url(),
+                    auth,
+                    clock,
+                    me,
+                    &dir,
+                ),
+            }
             .with_git(wrapper);
             Machine {
                 me,
@@ -1479,6 +1492,7 @@ echo "$@" >> "$M/argv"
 names=$(env | cut -d= -f1 | grep -E '^(GIT_ASKPASS|FOUNDRY_GIT_TOKEN|GIT_CONFIG_GLOBAL)$' | tr '\n' ' ')
 args=$(printf '%s' "$*" | tr '\n' ' ')
 printf '%s| %s\n' "$names" "$args" >> "$M/calls"
+printf '%s\n' "$FOUNDRY_GIT_TOKEN" >> "$M/tokens"
 case " $* " in
   *" cat-file commit "*)
     if [ -e "$M/catfail" ]; then rm "$M/catfail"; echo 'fatal: bad object' >&2; exit 128; fi;;
@@ -1904,6 +1918,46 @@ exec git "$@"
     #[test]
     fn a_lease_with_no_token_says_so_and_runs_no_git() {
         let rig = Rig::new();
+        let fake = Arc::new(FakeClock::new());
+        let a = rig.machine_with(MachineId::random(), fake.clone(), fake, false);
+        assert_eq!(a.tick(0), LeaseState::NoToken);
+        assert!(!a.dir.exists());
+        assert!(!a.at("argv").exists());
+        assert!(a.check().is_err());
+        assert!(rig.remote.lease_sha().is_none());
+    }
+
+    #[test]
+    fn each_git_call_of_a_tick_takes_the_token_current_at_that_call() {
+        let rig = Rig::new();
+        let data = tempfile::tempdir().unwrap();
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (path, count) = (data.path().to_owned(), asked.clone());
+        *rig.source.borrow_mut() = Some(Arc::new(move || {
+            let n = count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            GitAuth::with_token("app:o", &format!("ghs_token{n}"), &path).ok()
+        }));
+        let fake = Arc::new(FakeClock::new());
+        let a = rig.machine_with(MachineId::random(), fake.clone(), fake, false);
+        assert_eq!(a.tick(0), held(1));
+        let tokens = fs::read_to_string(a.at("tokens")).unwrap();
+        let tokens: Vec<&str> = tokens.lines().collect();
+        let calls = fs::read_to_string(a.at("calls")).unwrap();
+        assert!(tokens.len() >= 4, "{tokens:?}");
+        assert_eq!(tokens.len(), calls.lines().count());
+        // One token per call, each newer than the one before: none is kept across calls.
+        let numbers: Vec<usize> = tokens
+            .iter()
+            .map(|t| t.strip_prefix("ghs_token").unwrap().parse().unwrap())
+            .collect();
+        assert!(numbers.windows(2).all(|w| w[0] < w[1]), "{numbers:?}");
+        assert!(asked.load(std::sync::atomic::Ordering::SeqCst) > tokens.len() - 1);
+    }
+
+    #[test]
+    fn a_source_that_gives_no_token_is_no_token_and_runs_no_git() {
+        let rig = Rig::new();
+        *rig.source.borrow_mut() = Some(Arc::new(|| None));
         let fake = Arc::new(FakeClock::new());
         let a = rig.machine_with(MachineId::random(), fake.clone(), fake, false);
         assert_eq!(a.tick(0), LeaseState::NoToken);

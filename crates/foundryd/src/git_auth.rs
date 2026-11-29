@@ -960,6 +960,45 @@ mod tests {
     }
 
     #[test]
+    fn a_token_the_daemon_holds_is_given_trimmed_under_the_label() {
+        let data = tempfile::tempdir().unwrap();
+        let auth = GitAuth::with_token(
+            "app:original-solutions",
+            &format!(" {TOKEN}\n"),
+            data.path(),
+        )
+        .unwrap();
+        assert_eq!(auth.login(), "app:original-solutions");
+        let seen = run_fake_git(&auth, &["fetch"]);
+        assert_eq!(seen.env.get(TOKEN_VAR).map(String::as_str), Some(TOKEN));
+        assert!(data.path().join(ASKPASS).exists());
+    }
+
+    #[test]
+    fn a_blank_or_control_token_the_daemon_holds_is_unset_and_nothing_is_written() {
+        let data = tempfile::tempdir().unwrap();
+        for token in ["", "  \n", &format!("{TOKEN}\nmore"), &format!("{TOKEN}\0")] {
+            let error = GitAuth::with_token("app:o", token, data.path()).unwrap_err();
+            assert!(
+                matches!(&error, NoToken::Unset { login } if login == "app:o"),
+                "{error:?}"
+            );
+            assert!(!error.to_string().contains(TOKEN), "{error}");
+            assert!(!format!("{error:?}").contains(TOKEN), "{error:?}");
+        }
+        assert!(!data.path().join(ASKPASS).exists());
+    }
+
+    #[test]
+    fn the_debug_form_of_a_held_token_shows_the_label_and_not_the_token() {
+        let data = tempfile::tempdir().unwrap();
+        let auth = GitAuth::with_token("app:o", TOKEN, data.path()).unwrap();
+        let shown = format!("{auth:?}");
+        assert!(!shown.contains(TOKEN), "{shown}");
+        assert!(shown.contains("app:o"), "{shown}");
+    }
+
+    #[test]
     fn a_missing_data_directory_is_an_askpass_error_that_names_no_token() {
         let data = tempfile::tempdir().unwrap();
         let missing = data.path().join("missing");

@@ -259,13 +259,17 @@ impl Host for Rigged {
         self.inner.acting()
     }
 
-    fn tracker(&self, login: &str) -> Option<Arc<dyn Commenting>> {
-        self.inner.token(login)?;
+    fn tracker(&self, watched: &Watched) -> Option<Arc<dyn Commenting>> {
+        self.inner.token(&watched.login)?;
         let github: Arc<dyn Tracker> = Arc::new(Trapped {
             inner: self.inner.github.clone(),
             trap: self.trap.clone(),
         });
         Some(Arc::new(Hiding::new(github, self.inner.hide())))
+    }
+
+    fn acting_login(&self, logins: &[String]) -> Result<Option<String>, String> {
+        self.inner.acting_login(logins)
     }
 
     fn token_mark(&self, login: &str) -> Result<Option<u64>, String> {

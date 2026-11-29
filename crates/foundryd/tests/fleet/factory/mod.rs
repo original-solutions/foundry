@@ -472,10 +472,17 @@ impl Host for FleetHost {
         })
     }
 
-    fn tracker(&self, login: &str) -> Option<Arc<dyn Commenting>> {
-        self.token(login)?;
+    fn tracker(&self, watched: &Watched) -> Option<Arc<dyn Commenting>> {
+        self.token(&watched.login)?;
         let github: Arc<dyn Tracker> = self.github.clone();
         Some(Arc::new(Hiding::new(github, self.hide())))
+    }
+
+    fn acting_login(&self, logins: &[String]) -> Result<Option<String>, String> {
+        Ok(logins
+            .iter()
+            .find(|login| self.token(login).is_some())
+            .cloned())
     }
 
     fn token_mark(&self, login: &str) -> Result<Option<u64>, String> {

@@ -1384,8 +1384,35 @@ mod tests {
                 project: project(1),
                 repo: "o/one".into(),
                 login: "bot".into(),
+                logins: vec!["bot".into()],
             }]
         );
+    }
+
+    #[test]
+    fn a_watched_project_keeps_its_valid_logins_in_order_and_starts_with_the_first() {
+        let mut settings = SharedSettings::default();
+        settings.projects.push(Project {
+            id: project(1),
+            name: "p1".into(),
+            repo: "https://github.com/o/one".into(),
+        });
+        let mut factory = ProjectFactory {
+            on: true,
+            logins: vec!["bad/name".into(), "first".into(), "second".into()],
+            ..Default::default()
+        };
+        settings.project_factory.insert(project(1), factory.clone());
+        let found = watched(&settings);
+        assert_eq!(found[0].login, "first");
+        assert_eq!(found[0].logins, ["first", "second"]);
+        // A changed list is a changed project, which the service restarts.
+        factory.logins = vec!["second".into(), "first".into()];
+        settings.project_factory.insert(project(1), factory.clone());
+        assert_ne!(watched(&settings), found);
+        factory.logins = vec!["bad/name".into()];
+        settings.project_factory.insert(project(1), factory);
+        assert!(watched(&settings).is_empty());
     }
 
     // ----- the service over fakes -----
@@ -1444,6 +1471,8 @@ mod tests {
         unreadable: AtomicBool,
         /// Every lease made, in order.
         made: Mutex<Vec<(ProjectId, Arc<FakeLease>)>>,
+        /// The acting login of each lease made, in order.
+        made_as: Mutex<Vec<String>>,
         leases: Mutex<BTreeMap<ProjectId, Arc<FakeLease>>>,
         worker: Arc<FakeWorker>,
         /// The App bot held for each owner; an owner not here has none.
@@ -1456,8 +1485,15 @@ mod tests {
             let unread = self.acting_unread.load(Ordering::SeqCst);
             Box::pin(async move { (!unread).then_some(acting) })
         }
-        fn tracker(&self, login: &str) -> Option<Arc<dyn Commenting>> {
-            self.trackers.lock().unwrap().get(login).cloned()
+        fn tracker(&self, watched: &Watched) -> Option<Arc<dyn Commenting>> {
+            self.trackers.lock().unwrap().get(&watched.login).cloned()
+        }
+        fn acting_login(&self, logins: &[String]) -> Result<Option<String>, String> {
+            if self.unreadable.load(Ordering::SeqCst) {
+                return Err("the secret store cannot be read".into());
+            }
+            let trackers = self.trackers.lock().unwrap();
+            Ok(logins.iter().find(|l| trackers.contains_key(*l)).cloned())
         }
         fn token_mark(&self, login: &str) -> Result<Option<u64>, String> {
             if self.unreadable.load(Ordering::SeqCst) {
@@ -1480,6 +1516,7 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push((watched.project, lease.clone()));
+            self.made_as.lock().unwrap().push(watched.login.clone());
             self.leases
                 .lock()
                 .unwrap()
@@ -1694,6 +1731,7 @@ mod tests {
             marks: Mutex::new(BTreeMap::new()),
             unreadable: AtomicBool::new(false),
             made: Mutex::new(Vec::new()),
+            made_as: Mutex::new(Vec::new()),
             leases: Mutex::new(BTreeMap::new()),
             worker: Arc::new(FakeWorker::new()),
             bots: Mutex::new(BTreeMap::new()),
@@ -1770,6 +1808,7 @@ mod tests {
             marks: Mutex::new(BTreeMap::new()),
             unreadable: AtomicBool::new(false),
             made: Mutex::new(Vec::new()),
+            made_as: Mutex::new(Vec::new()),
             leases: Mutex::new(BTreeMap::new()),
             worker: Arc::new(FakeWorker::new()),
             bots: Mutex::new(BTreeMap::new()),
@@ -1885,6 +1924,7 @@ mod tests {
             marks: Mutex::new(BTreeMap::new()),
             unreadable: AtomicBool::new(false),
             made: Mutex::new(Vec::new()),
+            made_as: Mutex::new(Vec::new()),
             leases: Mutex::new(BTreeMap::new()),
             worker: Arc::new(FakeWorker::new()),
             bots: Mutex::new(BTreeMap::new()),
@@ -1927,6 +1967,7 @@ mod tests {
             marks: Mutex::new(BTreeMap::new()),
             unreadable: AtomicBool::new(false),
             made: Mutex::new(Vec::new()),
+            made_as: Mutex::new(Vec::new()),
             leases: Mutex::new(BTreeMap::new()),
             worker: Arc::new(FakeWorker::new()),
             bots: Mutex::new(BTreeMap::new()),
@@ -2260,6 +2301,7 @@ mod tests {
             project: ProjectId(uuid::Uuid::from_u128(7)),
             repo: "original-solutions/foundry".into(),
             login: "tomkaczocha".into(),
+            logins: vec!["tomkaczocha".into()],
         };
         let host = fake_host();
         host.bots.lock().unwrap().insert(
@@ -2373,6 +2415,7 @@ mod tests {
                 project: project(3),
                 repo: "o/other".into(),
                 login: "bot".into(),
+                logins: vec!["bot".into()],
             }]
         );
         // A project that is off does not make its repo shared.
@@ -2450,9 +2493,17 @@ mod tests {
         fn acting(&self) -> Answering<'_, Option<bool>> {
             self.inner.acting()
         }
-        fn tracker(&self, login: &str) -> Option<Arc<dyn Commenting>> {
-            *self.passes.lock().unwrap().entry(login.into()).or_default() += 1;
-            self.inner.tracker(login)
+        fn tracker(&self, watched: &Watched) -> Option<Arc<dyn Commenting>> {
+            *self
+                .passes
+                .lock()
+                .unwrap()
+                .entry(watched.login.clone())
+                .or_default() += 1;
+            self.inner.tracker(watched)
+        }
+        fn acting_login(&self, logins: &[String]) -> Result<Option<String>, String> {
+            self.inner.acting_login(logins)
         }
         fn token_mark(&self, login: &str) -> Result<Option<u64>, String> {
             self.inner.token_mark(login)
@@ -3206,8 +3257,11 @@ mod tests {
         fn acting(&self) -> Answering<'_, Option<bool>> {
             self.inner.acting()
         }
-        fn tracker(&self, login: &str) -> Option<Arc<dyn Commenting>> {
-            self.inner.tracker(login)
+        fn tracker(&self, watched: &Watched) -> Option<Arc<dyn Commenting>> {
+            self.inner.tracker(watched)
+        }
+        fn acting_login(&self, logins: &[String]) -> Result<Option<String>, String> {
+            self.inner.acting_login(logins)
         }
         fn token_mark(&self, login: &str) -> Result<Option<u64>, String> {
             self.inner.token_mark(login)
@@ -3488,8 +3542,11 @@ mod tests {
         fn acting(&self) -> Answering<'_, Option<bool>> {
             self.inner.acting()
         }
-        fn tracker(&self, login: &str) -> Option<Arc<dyn Commenting>> {
-            self.inner.tracker(login)
+        fn tracker(&self, watched: &Watched) -> Option<Arc<dyn Commenting>> {
+            self.inner.tracker(watched)
+        }
+        fn acting_login(&self, logins: &[String]) -> Result<Option<String>, String> {
+            self.inner.acting_login(logins)
         }
         fn token_mark(&self, login: &str) -> Result<Option<u64>, String> {
             if !may_block() {
@@ -3932,5 +3989,384 @@ mod tests {
             leases.projects().is_empty(),
             "a dropped Running clears its lease"
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_project_acts_as_the_first_login_with_a_token_and_restarts_when_an_earlier_one_gains_one()
+     {
+        let (_dir, store) = open_store();
+        let mut settings = settings_with(&[(1, "a")]);
+        settings
+            .project_factory
+            .get_mut(&project(1))
+            .unwrap()
+            .logins = vec!["a".into(), "b".into()];
+        store.lock().unwrap().apply_settings(settings).unwrap();
+        let host = fake_host();
+        host.trackers
+            .lock()
+            .unwrap()
+            .insert("b".into(), Arc::new(Hiding::new(Hub::new(), shown())));
+        let clock = Arc::new(FakeClock::new());
+        let freshness = Arc::new(Freshness::new(clock.clone()));
+        let service = Factory::new(store.clone(), me(), host.clone(), freshness, clock.clone());
+        let running = tokio::spawn(service.serve());
+        let host2 = host.clone();
+        tokio::task::spawn_blocking(move || {
+            wait_for("the project runs as b", || {
+                *host2.made_as.lock().unwrap() == ["b"]
+            });
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            host.made.lock().unwrap()[0].1.state,
+            LeaseState::Held { generation: 1 }
+        );
+        // The first login gains a token: the project is restarted and acts as it.
+        host.trackers
+            .lock()
+            .unwrap()
+            .insert("a".into(), Arc::new(Hiding::new(Hub::new(), shown())));
+        clock.advance(SCAN);
+        let host2 = host.clone();
+        tokio::task::spawn_blocking(move || {
+            wait_for("the project runs as a", || {
+                *host2.made_as.lock().unwrap() == ["b", "a"]
+            });
+        })
+        .await
+        .unwrap();
+        assert!(
+            host.made.lock().unwrap()[0]
+                .1
+                .released
+                .load(Ordering::SeqCst)
+        );
+        running.abort();
+    }
+
+    /// The credential a project's calls use, over a scripted GitHub and a fake `gh`.
+    mod credentials {
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::atomic::{AtomicU16, AtomicU64};
+
+        use super::*;
+        use crate::factory::github::app::{Http, Method, Reply, Request};
+        use crate::factory::github::{Budget, Spent};
+        use crate::factory::ledger::format_ts;
+        use crate::secrets::MemorySecrets;
+        use crate::test_log::Logged;
+
+        const OWNER: &str = "original-solutions";
+        const REPO: &str = "original-solutions/foundry";
+        const NOW: u64 = 1_795_688_592_000;
+        const HOUR: u64 = 3_600_000;
+        const LOGIN_TOKEN: &str = "ghp_loginToken1234567890";
+
+        /// GitHub, with the App installed on `original-solutions`.
+        struct Github {
+            wall: Arc<AtomicU64>,
+            /// Whether the installation is on all repos, else on `original-solutions/other` only.
+            all: bool,
+            /// What a mint answers: 201 for a token.
+            mint: AtomicU16,
+            minted: AtomicU64,
+        }
+
+        impl Http for Github {
+            fn send(&self, request: &Request) -> Result<Reply, String> {
+                let method = match request.method {
+                    Method::Get => "GET",
+                    Method::Post => "POST",
+                };
+                let reply = |status: u16, body: String| Ok(Reply { status, body });
+                match format!("{method} {}", request.path).as_str() {
+                    "GET /app" => reply(
+                        200,
+                        r#"{"id":5972789,"slug":"original-solutions-foundry"}"#.into(),
+                    ),
+                    "GET /app/installations?per_page=100&page=1" => reply(
+                        200,
+                        format!(
+                            r#"[{{"id":11,"account":{{"login":"{OWNER}"}},"repository_selection":"{}"}}]"#,
+                            if self.all { "all" } else { "selected" }
+                        ),
+                    ),
+                    "POST /app/installations/11/access_tokens" => {
+                        let status = self.mint.load(Ordering::SeqCst);
+                        if status != 201 {
+                            return reply(status, "{}".into());
+                        }
+                        let n = self.minted.fetch_add(1, Ordering::SeqCst) + 1;
+                        let expires = format_ts(self.wall.load(Ordering::SeqCst) + HOUR);
+                        reply(
+                            201,
+                            format!(r#"{{"token":"ghs_{n}","expires_at":"{expires}"}}"#),
+                        )
+                    }
+                    "GET /installation/repositories?per_page=100&page=1" => reply(
+                        200,
+                        r#"{"total_count":1,"repositories":[{"full_name":"original-solutions/other"}]}"#
+                            .into(),
+                    ),
+                    other => panic!("unexpected call {other}"),
+                }
+            }
+
+            fn api(&self) -> &str {
+                "fake"
+            }
+        }
+
+        struct Rig {
+            dir: tempfile::TempDir,
+            secrets: Arc<MemorySecrets>,
+            github: Arc<Github>,
+            wall: Arc<AtomicU64>,
+            trackers: Trackers,
+        }
+
+        impl Rig {
+            /// Trackers with the App held for the owner when `app`, whose installation is on all
+            /// repos when `all`, and the login `rawphp` holding a token.
+            fn new(app: bool, all: bool) -> Rig {
+                let dir = tempfile::tempdir().unwrap();
+                let secrets = Arc::new(MemorySecrets::default());
+                secrets.set("github:rawphp", LOGIN_TOKEN).unwrap();
+                if app {
+                    secrets
+                        .set(
+                            &format!("github-app:{OWNER}"),
+                            &format!("5972789\n{}", crate::secrets::test_app_pem()),
+                        )
+                        .unwrap();
+                }
+                let wall = Arc::new(AtomicU64::new(NOW));
+                let github = Arc::new(Github {
+                    wall: wall.clone(),
+                    all,
+                    mint: AtomicU16::new(201),
+                    minted: AtomicU64::new(0),
+                });
+                let clock_of = wall.clone();
+                let minter = Arc::new(github::app::AppTokens::new(
+                    secrets.clone(),
+                    github.clone(),
+                    Arc::new(move || clock_of.load(Ordering::SeqCst)),
+                ));
+                let program = dir.path().join("gh");
+                std::fs::write(
+                    &program,
+                    "#!/bin/sh\necho \"$GH_TOKEN\" >> \"$(dirname \"$0\")/tokens.log\"\necho '{}'\n",
+                )
+                .unwrap();
+                std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+                let held: Arc<dyn Secrets> = secrets.clone();
+                let trackers = Trackers::with_app_tokens(held, Arc::new(FakeClock::new()), minter)
+                    .with_program(program);
+                Rig {
+                    dir,
+                    secrets,
+                    github,
+                    wall,
+                    trackers,
+                }
+            }
+
+            /// The tokens the fake `gh` has run with, in order.
+            fn ran_with(&self) -> Vec<String> {
+                std::fs::read_to_string(self.dir.path().join("tokens.log"))
+                    .unwrap_or_default()
+                    .lines()
+                    .map(str::to_owned)
+                    .collect()
+            }
+
+            /// One call of a pass over `repo` with `logins`.
+            fn call(&self, repo: &str, logins: &[&str]) -> Result<String, TrackerError> {
+                let logins: Vec<String> = logins.iter().map(|l| (*l).to_owned()).collect();
+                let gh = self.trackers.tracker(repo, &logins).expect("a credential");
+                gh.gh(&["api".into(), format!("repos/{repo}")])
+            }
+        }
+
+        fn names(logins: &[&str]) -> Vec<String> {
+            logins.iter().map(|l| (*l).to_owned()).collect()
+        }
+
+        fn counted(rig: &Rig, label: &str) -> usize {
+            rig.trackers
+                .budget(label)
+                .lock()
+                .unwrap()
+                .counts
+                .values()
+                .map(|n| usize::try_from(*n).unwrap())
+                .sum()
+        }
+
+        #[test]
+        fn an_app_that_reaches_the_repo_is_the_credential_and_counts_in_its_own_budget() {
+            let rig = Rig::new(true, true);
+            rig.call(REPO, &["rawphp"]).unwrap();
+            assert_eq!(rig.ran_with(), ["ghs_1"]);
+            assert_eq!(counted(&rig, "app:original-solutions"), 1);
+            assert_eq!(counted(&rig, "rawphp"), 0);
+            let credential = rig.trackers.credential(REPO, &names(&["rawphp"])).unwrap();
+            assert_eq!(credential.label(), "app:original-solutions");
+            let shown = format!("{credential:?}");
+            assert!(!shown.contains("ghs_"), "{shown}");
+            assert!(!shown.contains(LOGIN_TOKEN), "{shown}");
+        }
+
+        #[test]
+        fn an_app_whose_installation_does_not_list_the_repo_leaves_the_first_login() {
+            let rig = Rig::new(true, false);
+            rig.call(REPO, &["rawphp"]).unwrap();
+            assert_eq!(rig.ran_with(), [LOGIN_TOKEN]);
+            assert_eq!(counted(&rig, "rawphp"), 1);
+            assert_eq!(counted(&rig, "app:original-solutions"), 0);
+        }
+
+        #[test]
+        fn with_no_app_the_first_login_holding_a_token_is_the_credential() {
+            let rig = Rig::new(false, true);
+            rig.call(REPO, &["nobody", "rawphp"]).unwrap();
+            assert_eq!(rig.ran_with(), [LOGIN_TOKEN]);
+            assert_eq!(counted(&rig, "rawphp"), 1);
+            assert!(rig.trackers.credential(REPO, &names(&["nobody"])).is_none());
+            assert!(rig.trackers.tracker(REPO, &[]).is_none());
+        }
+
+        #[test]
+        fn a_failed_mint_uses_the_logins_and_is_logged_once_until_a_mint_succeeds_again() {
+            let logged = Logged::default();
+            let _capture = logged.capture();
+            let rig = Rig::new(true, true);
+            rig.github.mint.store(401, Ordering::SeqCst);
+            for _ in 0..3 {
+                rig.call(REPO, &["rawphp"]).unwrap();
+            }
+            assert_eq!(rig.ran_with(), [LOGIN_TOKEN; 3]);
+            let warnings = logged.warnings();
+            assert_eq!(warnings.len(), 1, "{warnings:?}");
+            assert!(warnings[0].contains(OWNER), "{warnings:?}");
+            assert!(!logged.text().contains(LOGIN_TOKEN), "{}", logged.text());
+            // A mint that succeeds, then a failure later: logged again.
+            rig.github.mint.store(201, Ordering::SeqCst);
+            rig.call(REPO, &["rawphp"]).unwrap();
+            assert_eq!(rig.ran_with().last().unwrap(), "ghs_1");
+            rig.wall.fetch_add(2 * HOUR, Ordering::SeqCst);
+            rig.github.mint.store(401, Ordering::SeqCst);
+            rig.call(REPO, &["rawphp"]).unwrap();
+            rig.call(REPO, &["rawphp"]).unwrap();
+            assert_eq!(logged.warnings().len(), 2, "{}", logged.text());
+        }
+
+        #[test]
+        fn an_owner_with_no_app_is_not_a_failed_mint_and_logs_nothing() {
+            let logged = Logged::default();
+            let _capture = logged.capture();
+            let rig = Rig::new(false, true);
+            for _ in 0..2 {
+                rig.call(REPO, &["rawphp"]).unwrap();
+            }
+            assert!(logged.warnings().is_empty(), "{}", logged.text());
+        }
+
+        #[test]
+        fn a_spent_app_budget_makes_no_call_as_a_login_that_holds_a_token() {
+            let rig = Rig::new(true, true);
+            rig.trackers
+                .budget("app:original-solutions")
+                .lock()
+                .unwrap()
+                .spent_until
+                .insert(
+                    Budget::Rest,
+                    Spent {
+                        until: Duration::from_secs(3600),
+                        until_text: "2026-11-26T11:23:12Z".into(),
+                        read_at: None,
+                    },
+                );
+            for _ in 0..2 {
+                match rig.call(REPO, &["rawphp"]) {
+                    Err(TrackerError::Paused { login, .. }) => {
+                        assert_eq!(login, "app:original-solutions");
+                    }
+                    other => panic!("expected the App's pause, got {other:?}"),
+                }
+            }
+            assert!(rig.ran_with().is_empty(), "{:?}", rig.ran_with());
+            assert_eq!(counted(&rig, "rawphp"), 0);
+        }
+
+        #[test]
+        fn two_projects_of_one_owner_share_one_app_budget_and_a_logins_is_apart() {
+            let rig = Rig::new(true, true);
+            let logins = names(&["rawphp"]);
+            let one = rig
+                .trackers
+                .tracker("original-solutions/one", &logins)
+                .unwrap();
+            let two = rig
+                .trackers
+                .tracker("original-solutions/two", &logins)
+                .unwrap();
+            assert!(Arc::ptr_eq(one.budget(), two.budget()));
+            assert!(Arc::ptr_eq(
+                one.budget(),
+                &rig.trackers.budget("app:original-solutions")
+            ));
+            assert!(!Arc::ptr_eq(one.budget(), &rig.trackers.budget("rawphp")));
+            one.gh(&["api".into(), "repos/original-solutions/one".into()])
+                .unwrap();
+            two.gh(&["api".into(), "repos/original-solutions/two".into()])
+                .unwrap();
+            assert_eq!(counted(&rig, "app:original-solutions"), 2);
+            assert_eq!(counted(&rig, "rawphp"), 0);
+        }
+
+        #[test]
+        fn the_lease_takes_the_choice_of_the_tracker_and_a_new_token_when_one_is_minted() {
+            let rig = Rig::new(true, true);
+            let logins = names(&["rawphp"]);
+            rig.trackers.credential(REPO, &logins).unwrap();
+            let held = |rig: &Rig| rig.trackers.git_token(REPO, &logins).unwrap();
+            assert_eq!(
+                held(&rig),
+                ("app:original-solutions".to_owned(), "ghs_1".to_owned())
+            );
+            // The same token while it has time to run, the login's token marked as before.
+            let mark = token_mark_in(&*rig.secrets, "rawphp").unwrap();
+            assert_eq!(held(&rig).1, "ghs_1");
+            rig.wall.fetch_add(HOUR - 60_000, Ordering::SeqCst);
+            assert_eq!(held(&rig).1, "ghs_2");
+            assert_eq!(token_mark_in(&*rig.secrets, "rawphp").unwrap(), mark);
+            assert!(mark.is_some());
+        }
+
+        #[test]
+        fn without_an_app_the_lease_takes_the_first_login_with_a_token() {
+            let rig = Rig::new(false, true);
+            let logins = names(&["nobody", "rawphp"]);
+            // Before any pass has chosen, and after one has.
+            for _ in 0..2 {
+                assert_eq!(
+                    rig.trackers.git_token(REPO, &logins),
+                    Some(("rawphp".to_owned(), LOGIN_TOKEN.to_owned()))
+                );
+                rig.trackers.credential(REPO, &logins).unwrap();
+            }
+            // The login's token is gone: the next login that holds one.
+            rig.secrets.set("github:nobody", "ghp_second").unwrap();
+            rig.secrets.set("github:rawphp", "  ").unwrap();
+            assert_eq!(
+                rig.trackers.git_token(REPO, &logins),
+                Some(("nobody".to_owned(), "ghp_second".to_owned()))
+            );
+        }
     }
 }
