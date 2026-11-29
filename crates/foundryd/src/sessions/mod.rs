@@ -7,7 +7,9 @@
 //! so it is in no process's arguments, which every user on the machine can read. From then on
 //! the session's state comes from three sources, combined by [`state::next_state`]: the hooks
 //! ([`Sessions::router`]), the terminal's output, and the child's exit. A session that is
-//! working with no hook and no output for [`STUCK_AFTER`] is stuck.
+//! working with no hook and no output for [`STUCK_AFTER`] is stuck. A turn that ends while a
+//! subagent the session began is still at work leaves it working
+//! ([`state::next_state_with_subagents`]).
 //!
 //! A session's record is written whenever its state changes, under the session's own lock, so
 //! one session's writes never cross. The gateway key is read from the secret store at each start
@@ -20,7 +22,7 @@
 //! ([`Sessions::adopt`]): the terminal holders outlive the daemon, so their sessions go on, and
 //! their hooks still post to the same port with the same token.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -43,7 +45,7 @@ use crate::secrets::{GATEWAY, Secrets, SecretsError};
 use crate::store::{Store, StoreError};
 use crate::terminals::{TerminalError, Terminals};
 use factory::FactoryLaunch;
-use state::{Event, Hook, next_state};
+use state::{Event, Hook, next_state_with_subagents};
 
 pub mod brief;
 pub mod claude;
@@ -298,6 +300,10 @@ struct Live {
     first_pending: Arc<AtomicBool>,
     /// What the session is for and doing, from its hooks' payloads.
     brief: Mutex<brief::Brief>,
+    /// The `agent_id` of each subagent of the session that `SubagentStart` began and no
+    /// `SubagentStop` has ended yet. Kept in memory: a daemon that takes the session up starts
+    /// with none, and the session's next `Stop` makes it idle as before.
+    subagents: Mutex<HashSet<String>>,
     tasks: Mutex<Vec<AbortHandle>>,
 }
 
@@ -597,6 +603,7 @@ impl Inner {
             started: watch::Sender::new(None),
             first_pending: Arc::new(AtomicBool::new(prompt.is_some())),
             brief: Mutex::default(),
+            subagents: Mutex::default(),
             tasks: Mutex::default(),
         });
         // Locked before the session can be found, and kept until its record is written: a hook
@@ -837,6 +844,7 @@ impl Inner {
             started: watch::Sender::new(None),
             first_pending: Arc::new(AtomicBool::new(false)),
             brief: Mutex::default(),
+            subagents: Mutex::default(),
             tasks: Mutex::default(),
         });
         lock(&self.live).insert(id, live.clone());
@@ -939,7 +947,8 @@ impl Inner {
         if matches!(event, Event::Hook(_) | Event::Output) {
             live.activity.send_replace(Instant::now());
         }
-        let next = next_state(body.state, event);
+        let at_work = !lock(&live.subagents).is_empty();
+        let next = next_state_with_subagents(body.state, event, at_work);
         if next != body.state {
             let changed = Session {
                 state: next,

@@ -3338,7 +3338,11 @@ exec "$agent" "$@""#;
         assert!(!f.turn_of(id).unwrap().question);
         let ended = f.sessions.turn_text(id, 1).await.unwrap();
         assert_eq!(ended.question, None);
-        assert!(ended.message.ends_with("FACTORY-DONE: https://github.com/o/r/pull/1"));
+        assert!(
+            ended
+                .message
+                .ends_with("FACTORY-DONE: https://github.com/o/r/pull/1")
+        );
         assert_eq!(f.state(id), Some(SessionState::Idle));
         let question = f.sessions_dir().join(id.to_string()).join("question.txt");
         assert!(!question.exists());
@@ -3416,7 +3420,11 @@ exec "$agent" "$@""#;
         f.until_turn(id, 2, 2).await;
         assert_eq!(f.state(id), Some(SessionState::Idle));
         let ended = f.sessions.turn_text(id, 2).await.unwrap();
-        assert!(ended.message.ends_with("FACTORY-DONE: https://github.com/o/r/pull/1"));
+        assert!(
+            ended
+                .message
+                .ends_with("FACTORY-DONE: https://github.com/o/r/pull/1")
+        );
     }
 
     #[tokio::test]

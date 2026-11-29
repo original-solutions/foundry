@@ -54,6 +54,7 @@ pub(super) async fn hook(
         return StatusCode::BAD_REQUEST;
     };
     note(&inner, &live, &payload);
+    track_subagent(&live, hook, &payload);
     let text = text_of(hook, &payload);
     tokio::spawn(async move { apply(&inner, &live, hook, &text).await })
         .await
@@ -76,6 +77,24 @@ fn text_of(hook: Hook, payload: &serde_json::Value) -> String {
         .and_then(|text| text.as_str())
         .unwrap_or_default()
         .to_owned()
+}
+
+/// Keeps the session's subagents at work: `SubagentStart` adds its `agent_id` and
+/// `SubagentStop` takes it away. A payload with no `agent_id` changes nothing.
+fn track_subagent(live: &Live, hook: Hook, payload: &serde_json::Value) {
+    let Some(agent) = payload.get("agent_id").and_then(|id| id.as_str()) else {
+        return;
+    };
+    let mut subagents = lock(&live.subagents);
+    match hook {
+        Hook::SubagentStart => {
+            subagents.insert(agent.to_owned());
+        }
+        Hook::SubagentStop => {
+            subagents.remove(agent);
+        }
+        _ => {}
+    }
 }
 
 /// Takes `payload` into the session's brief, with every live session's token and what it was

@@ -3,6 +3,13 @@
 
 use foundry_proto::state::SessionState;
 
+/// What Claude Code says in the notice it sends a minute after a turn ends, once no background
+/// agent of the session is at work. It asks nothing.
+pub const IDLE_MESSAGE: &str = "Claude is waiting for your input";
+
+/// The `notification_type` of that notice.
+const IDLE_KIND: &str = "idle_prompt";
+
 /// A Claude Code hook event.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hook {
@@ -10,8 +17,16 @@ pub enum Hook {
     UserPromptSubmit,
     PreToolUse,
     PostToolUse,
+    /// A notification that asks something: a permission prompt, or any other message.
     Notification,
+    /// Claude Code's notice that the session has been idle for a minute: a `Notification` of
+    /// kind `idle_prompt`, or one that says [`IDLE_MESSAGE`]. It asks nothing.
+    IdleNotice,
     Stop,
+    /// A subagent of the session began, in the background or not.
+    SubagentStart,
+    /// A subagent of the session ended its turn.
+    SubagentStop,
     SessionEnd,
     /// Any event the session state does not depend on.
     Other,
@@ -27,6 +42,8 @@ impl Hook {
             "PostToolUse" => Self::PostToolUse,
             "Notification" => Self::Notification,
             "Stop" => Self::Stop,
+            "SubagentStart" => Self::SubagentStart,
+            "SubagentStop" => Self::SubagentStop,
             "SessionEnd" => Self::SessionEnd,
             _ => Self::Other,
         }
@@ -34,15 +51,19 @@ impl Hook {
 
     /// The hook a posted payload is, or `None` when it names none. `SessionEnd` with reason
     /// `clear` or `resume` is [`Hook::Other`]: on `/clear` and `/resume` Claude Code sends it,
-    /// then `SessionStart` with the same word as its source, and keeps running.
+    /// then `SessionStart` with the same word as its source, and keeps running. A
+    /// `Notification` of kind `idle_prompt`, or one that says [`IDLE_MESSAGE`], is
+    /// [`Hook::IdleNotice`].
     pub fn from_payload(payload: &serde_json::Value) -> Option<Self> {
         let hook = Self::from_name(payload.get("hook_event_name")?.as_str()?);
-        let reason = payload.get("reason").and_then(|r| r.as_str());
-        let continues = matches!(reason, Some("clear" | "resume"));
-        Some(if hook == Self::SessionEnd && continues {
-            Self::Other
-        } else {
-            hook
+        let text = |key: &str| payload.get(key).and_then(|v| v.as_str());
+        let continues = matches!(text("reason"), Some("clear" | "resume"));
+        let idle =
+            text("notification_type") == Some(IDLE_KIND) || text("message") == Some(IDLE_MESSAGE);
+        Some(match hook {
+            Self::SessionEnd if continues => Self::Other,
+            Self::Notification if idle => Self::IdleNotice,
+            hook => hook,
         })
     }
 }
@@ -85,17 +106,47 @@ pub fn next_state(state: SessionState, event: Event) -> SessionState {
             // It also fires on /clear, resume and compact, sometimes mid-turn.
             Hook::SessionStart if state == Starting => Idle,
             // Any event clears stuck, as output does.
-            Hook::SessionStart | Hook::Other if state == Stuck => Working,
+            Hook::SessionStart
+            | Hook::IdleNotice
+            | Hook::SubagentStart
+            | Hook::SubagentStop
+            | Hook::Other
+                if state == Stuck =>
+            {
+                Working
+            }
             Hook::UserPromptSubmit | Hook::PreToolUse | Hook::PostToolUse => Working,
-            // Claude Code also notifies after 60 seconds idle: an idle session is not waiting
-            // on a permission answer.
+            // A session that is idle, or waits on a question already, is not waiting on a new
+            // one: the question it waits on stays.
             Hook::Notification if matches!(state, Starting | Working | Stuck) => WaitingForYou,
             Hook::Stop => Idle,
-            Hook::SessionStart | Hook::Notification | Hook::Other => state,
+            Hook::SessionStart
+            | Hook::Notification
+            | Hook::IdleNotice
+            | Hook::SubagentStart
+            | Hook::SubagentStop
+            | Hook::Other => state,
         },
         Event::Output if state == Stuck => Working,
         Event::Stalled if state == Working => Stuck,
         Event::Output | Event::Stalled => state,
+    }
+}
+
+/// As [`next_state`], for a session that has a subagent of its own at work when
+/// `subagents_at_work`. Its `Stop` ends only the main thread's turn: Claude Code holds the idle
+/// notice back while a background agent works, and tells the main thread when the agent ends,
+/// so the session works on until a `Stop` comes with no subagent at work.
+pub fn next_state_with_subagents(
+    state: SessionState,
+    event: Event,
+    subagents_at_work: bool,
+) -> SessionState {
+    let next = next_state(state, event);
+    if subagents_at_work && event == Event::Hook(Hook::Stop) && next == SessionState::Idle {
+        SessionState::Working
+    } else {
+        next
     }
 }
 
@@ -261,7 +312,11 @@ mod tests {
             serde_json::json!({"message": "Claude is waiting for your input now?"}),
             serde_json::json!({}),
         ] {
-            assert_eq!(notification(asks.clone()), Some(Hook::Notification), "{asks}");
+            assert_eq!(
+                notification(asks.clone()),
+                Some(Hook::Notification),
+                "{asks}"
+            );
         }
     }
 

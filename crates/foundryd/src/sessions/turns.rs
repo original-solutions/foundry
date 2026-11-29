@@ -331,8 +331,10 @@ impl Inner {
                 self.save_counts(&folder, next).await?;
                 self.change(id, |want| *want = next);
             }
+            // Claude Code's notice after a minute idle is `Hook::IdleNotice`, which asks
+            // nothing and writes no question.
             Hook::Notification => {
-                // Claude Code also notifies after a minute idle: that asks nothing.
+                // A session that waits on a question already keeps that one.
                 let asks = body.state != SessionState::WaitingForYou
                     && next_state(body.state, Event::Hook(hook)) == SessionState::WaitingForYou;
                 if asks {

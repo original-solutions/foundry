@@ -13,13 +13,17 @@ use serde_json::{Map, Value, json};
 use super::SessionError;
 
 /// The events registered. Claude Code calls each with the event as JSON on stdin.
-const EVENTS: [&str; 7] = [
+/// `SubagentStart` and `SubagentStop` say which subagents of the session are at work, so a
+/// `Stop` while one works in the background leaves the session working.
+const EVENTS: [&str; 9] = [
     "SessionStart",
     "UserPromptSubmit",
     "PreToolUse",
     "PostToolUse",
     "Notification",
     "Stop",
+    "SubagentStart",
+    "SubagentStop",
     "SessionEnd",
 ];
 
