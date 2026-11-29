@@ -805,6 +805,18 @@ mod tests {
         assert_eq!(tokens.token("ORIGINAL-solutions").unwrap().installation, 11);
     }
 
+    /// The App is read for the owner as the caller names it, as the store names it: another
+    /// case of the login holds no App.
+    #[test]
+    fn an_app_is_read_for_the_owner_as_named() {
+        let wall = Wall::at(NOW);
+        let github = Arc::new(github(&wall));
+        let tokens = minter(holding(&["original-solutions"]), github.clone(), &wall);
+        let error = tokens.token("Original-Solutions").unwrap_err();
+        assert!(matches!(error, MintError::NoApp { .. }), "{error}");
+        assert!(github.calls().is_empty());
+    }
+
     #[test]
     fn a_token_is_reused_until_five_minutes_before_it_expires_then_minted_again() {
         let wall = Wall::at(NOW);
@@ -868,7 +880,7 @@ mod tests {
         let github = Arc::new(github(&wall));
         let tokens = minter(holding(&["original-solutions"]), github.clone(), &wall);
         assert!(tokens.reaches("original-solutions/foundry").unwrap());
-        assert!(tokens.reaches("Original-Solutions/anything").unwrap());
+        assert!(tokens.reaches("original-solutions/Anything").unwrap());
         assert_eq!(github.calls(), ["GET /app", PAGE_ONE, MINT_11]);
     }
 

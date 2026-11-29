@@ -3194,6 +3194,7 @@ mod tests {
             "-1",
             " 5972789",
             "5972789 ",
+            "+5972789",
             "99999999999999999999999",
         ] {
             let input = app_input(id, &pem);
@@ -3500,6 +3501,105 @@ mod tests {
         secrets.set("github-app:acme", "1\nab").unwrap();
         assert!(app_key_values("1\nab").is_empty());
         assert_eq!(hide_known("a tab of ab", &secrets), "a tab of ab");
+    }
+
+    /// Every base64 line of `held`'s key is hidden on its own, and its body joined with nothing
+    /// between leaves no 16 characters of the key.
+    fn hides_each_line_and_the_body(held: &str, lines: &[String]) {
+        let secrets = MemorySecrets::default();
+        secrets.set("github-app:acme", held).unwrap();
+        for line in lines {
+            assert_eq!(
+                hide_known(&format!("line {line} seen"), &secrets),
+                "line *** seen",
+                "{held:?}"
+            );
+        }
+        holds_no_key(&hide_known(
+            &format!("body {} end", lines.concat()),
+            &secrets,
+        ));
+    }
+
+    /// A hand edit that leaves the armour short of dashes, or with too many, leaves the key a
+    /// key: every line of it is still hidden.
+    #[test]
+    fn hide_known_hides_every_line_of_a_held_key_whose_armour_is_malformed() {
+        let lines = key_lines();
+        let body = lines.join("\n");
+        let (begin, end) = ("BEGIN RSA PRIVATE KEY", "END RSA PRIVATE KEY");
+        for key in [
+            format!("-----{begin}\n{body}\n-----{end}-----"),
+            format!("-----{begin}-----\n{body}\n{end}-----"),
+            format!("----{begin}----\n{body}\n----{end}----"),
+            format!("------{begin}------\n{body}\n------{end}------"),
+            format!("{begin}\n{body}\n{end}"),
+        ] {
+            hides_each_line_and_the_body(&format!("1\n{key}"), &lines);
+        }
+    }
+
+    /// `secret set` takes a key wrapped at any width; each of its lines is hidden as it is.
+    #[test]
+    fn hide_known_hides_every_line_of_a_held_key_wrapped_at_76() {
+        let joined = key_lines().concat();
+        let chars: Vec<char> = joined.chars().collect();
+        let lines: Vec<String> = chars.chunks(76).map(|line| line.iter().collect()).collect();
+        let key = format!(
+            "-----BEGIN RSA PRIVATE KEY-----\n{}\n-----END RSA PRIVATE KEY-----",
+            lines.join("\n")
+        );
+        let app = GithubApp {
+            app_id: 1,
+            private_key: key.clone(),
+        };
+        assert!(app.key_pair().is_some());
+        hides_each_line_and_the_body(&format!("1\n{key}"), &lines);
+    }
+
+    /// A body of 16 characters is a key form and one of 15 is not; a run of the body shorter than
+    /// 16, such as a key's last line, is hidden only as part of the body.
+    #[test]
+    fn a_held_keys_forms_start_at_16_characters_of_body() {
+        let secrets = MemorySecrets::default();
+        secrets
+            .set(
+                "github-app:acme",
+                "1\n-----BEGIN RSA PRIVATE KEY-----\nABCDEFGHIJKLMNOP\nAw==\n-----END RSA PRIVATE KEY-----",
+            )
+            .unwrap();
+        assert_eq!(hide_known("x ABCDEFGHIJKLMNOP y", &secrets), "x *** y");
+        assert_eq!(hide_known("x ABCDEFGHIJKLMNOPAw== y", &secrets), "x *** y");
+        assert_eq!(
+            hide_known("padding Aw== stays", &secrets),
+            "padding Aw== stays"
+        );
+
+        assert!(!app_key_values("1\nABCDEFGHIJKLMNOP").is_empty());
+        assert!(app_key_values("1\nABCDEFGHIJKLMNO").is_empty());
+        let fifteen = MemorySecrets::default();
+        fifteen
+            .set("github-app:acme", "1\nABCDEFGHIJKLMNO")
+            .unwrap();
+        assert_eq!(
+            hide_known("x ABCDEFGHIJKLMNO y", &fifteen),
+            "x ABCDEFGHIJKLMNO y"
+        );
+    }
+
+    /// Armour opened and never closed holds no key: its label is no form.
+    #[test]
+    fn a_held_app_with_unclosed_armour_hides_no_label() {
+        for held in [
+            "1\n-----BEGIN RSA PRIVATE KEY",
+            "1\n-----BEGIN RSA PRIVATE KEY----",
+        ] {
+            assert!(app_key_values(held).is_empty(), "{held:?}");
+            let secrets = MemorySecrets::default();
+            secrets.set("github-app:acme", held).unwrap();
+            let text = "expected -----BEGIN RSA PRIVATE KEY-----";
+            assert_eq!(hide_known(text, &secrets), text, "{held:?}");
+        }
     }
 
     #[test]
