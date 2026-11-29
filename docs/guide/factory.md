@@ -43,11 +43,9 @@ Under the line, **Settings for every project** shows them all on one line, such 
 - **Poll interval**. How often the factory looks for new issues, from 10 to 60 seconds.
 - **Feedback interval**. How often the factory looks for new comments on a pull request that is open.
 
-An edit is not sent at once. A bar at the foot of the page lists each change as old → new, such as `1 change · Runs at once 3 → 4`, with **Discard** and **Save 1 change**. Save checks every field before it sends and says what is wrong beside the field, so a poll of 5 stops with `poll_seconds must be a whole number from 10 to 60`. The daemon can still refuse a change. Its reason shows beside Save, and the changes stay in the bar.
+An edit is not sent at once: it waits in the bar at the foot of the page until you save it, as [Save your changes](settings.md#save-your-changes) describes. Save checks every field before it sends and says what is wrong beside the field, so a poll of 5 stops with `poll_seconds must be a whole number from 10 to 60`.
 
 ![Settings → Factory with two edits in the bar at the foot, and a poll interval of 5 refused beside its field](images/factory-settings.png)
-
-A field you have not touched follows the fleet's settings as they change. If someone else changes a field you are editing, its row says so and names the new value, and Save reads **Look again**. Press it, check the row, then press Save. Leaving the page with changes not saved asks first.
 
 ## What each project shows
 

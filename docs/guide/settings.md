@@ -6,7 +6,7 @@ Settings holds what you can change in Foundry, in one place. Some settings belon
 
 ## Open Settings
 
-- Click the gear beside the theme switch in the sidebar header, or at the foot of the rail.
+- Click the sliders icon beside the theme switch in the sidebar header, or at the foot of the rail.
 - Press `Cmd+,` on a Mac, `Ctrl+,` elsewhere. It does nothing while you type in a field or in the terminal.
 - In the jump palette, pick **Settings**, or **Settings: Machines** and so on to open one category.
 
