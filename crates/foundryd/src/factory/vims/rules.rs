@@ -163,6 +163,68 @@ fn unasked(_error: &VimsError) -> String {
         .into()
 }
 
+/// Doubles of Vims for the tests of the turn-on check, here and in the coordinator.
+#[cfg(test)]
+pub(crate) mod testing {
+    use std::collections::BTreeMap;
+    use std::time::Duration;
+
+    use std::sync::Arc;
+
+    use super::super::{Call, FakeVims, Vims, VimsError};
+
+    /// Vims whose `github` answers from one fake and whose `templates show` of each name from
+    /// the fake for that name, so the answers do not depend on the order calls arrive in.
+    pub struct ByTemplate {
+        pub github: FakeVims,
+        pub templates: BTreeMap<String, FakeVims>,
+    }
+
+    impl Vims for ByTemplate {
+        fn call(&self, call: &Call) -> Result<String, VimsError> {
+            let argv = call.argv();
+            let fake = match call.command() {
+                "github" => Some(&self.github),
+                "templates show" => self.templates.get(&argv[2]),
+                _ => None,
+            };
+            match fake {
+                Some(fake) => fake.call(call),
+                None => Err(VimsError::NotRun {
+                    command: call.text(),
+                    reason: "nothing is scripted".into(),
+                }),
+            }
+        }
+    }
+
+    /// Vims that takes `delay` before it answers each call, as `inner` does.
+    pub struct Slow {
+        pub inner: Arc<dyn Vims>,
+        pub delay: Duration,
+    }
+
+    impl Vims for Slow {
+        fn call(&self, call: &Call) -> Result<String, VimsError> {
+            std::thread::sleep(self.delay);
+            self.inner.call(call)
+        }
+    }
+
+    /// Vims that runs `hook` before it answers each call, as `inner` does.
+    pub struct Hooked {
+        pub inner: Arc<dyn Vims>,
+        pub hook: Box<dyn Fn() + Send + Sync>,
+    }
+
+    impl Vims for Hooked {
+        fn call(&self, call: &Call) -> Result<String, VimsError> {
+            (self.hook)();
+            self.inner.call(call)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use foundry_proto::factory::{HostKind, HostSettings, VimsSettings};
@@ -276,11 +338,23 @@ mod tests {
         assert!(!why.contains("other"), "{why}");
     }
 
+    fn by_template(gate: Reply) -> testing::ByTemplate {
+        let github = FakeVims::new();
+        github.on("github", Reply::ok(LINKED));
+        let build = FakeVims::new();
+        build.on("templates show", template("Trilogy-Care/portal", ""));
+        let gated = FakeVims::new();
+        gated.on("templates show", gate);
+        testing::ByTemplate {
+            github,
+            templates: [("portal".to_owned(), build), ("gate".to_owned(), gated)].into(),
+        }
+    }
+
     #[test]
     fn a_gate_template_is_checked_and_named_as_the_gate_template() {
         let mut gated = ask();
         gated.gate_template = Some("gate".into());
-        let good = template("Trilogy-Care/portal", "");
         for (second, words) in [
             (
                 Reply::refused("NOT_FOUND", ""),
@@ -295,11 +369,49 @@ mod tests {
                 "the gate template does not have the project's repo as its source",
             ),
         ] {
-            let fake = fake(&[good.clone(), second]);
-            let why = refusal(&fake, &gated);
+            let why = check_turn_on(&by_template(second), &gated).expect_err("refused");
             assert!(why.contains(words), "{why}");
         }
-        assert_eq!(check_turn_on(&fake(&[good.clone(), good]), &gated), Ok(()));
+        let good = by_template(template("Trilogy-Care/portal", ""));
+        assert_eq!(check_turn_on(&good, &gated), Ok(()));
+    }
+
+    #[tokio::test]
+    async fn the_asks_run_together_and_answer_as_the_sequential_check_does() {
+        let mut gated = ask();
+        gated.gate_template = Some("gate".into());
+        let until = || tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        let good = Arc::new(by_template(template("Trilogy-Care/portal", "")));
+        assert_eq!(ask_vims(good, gated.clone(), until()).await, Ok(()));
+        let retired = Arc::new(by_template(template("Trilogy-Care/portal", r#","retired":true"#)));
+        let why = ask_vims(retired, gated, until()).await.expect_err("refused");
+        assert!(why.contains("the gate template is retired"), "{why}");
+        let none = ask_vims(Arc::new(FakeVims::new()), ask(), until()).await;
+        assert!(none.expect_err("refused").contains("Vims could not be asked"));
+    }
+
+    #[tokio::test]
+    async fn an_ask_that_passes_its_deadline_is_refused_as_not_answered_in_time() {
+        let slow = testing::Slow {
+            inner: Arc::new(fake(&[template("Trilogy-Care/portal", "")])),
+            delay: std::time::Duration::from_millis(300),
+        };
+        let until = tokio::time::Instant::now() + std::time::Duration::from_millis(30);
+        let started = std::time::Instant::now();
+        let why = ask_vims(Arc::new(slow), ask(), until)
+            .await
+            .expect_err("refused");
+        assert!(why.contains("did not answer in time"), "{why}");
+        assert!(started.elapsed() < std::time::Duration::from_millis(250));
+    }
+
+    #[test]
+    fn a_name_is_listed_without_case_and_untrimmed() {
+        let listed = ["Acme".to_owned(), " Other ".to_owned()];
+        assert!(owner_listed(&listed, "acme"));
+        assert!(owner_listed(&listed, "OTHER"));
+        assert!(!owner_listed(&listed, "third"));
+        assert!(!owner_listed(&[], "acme"));
     }
 
     #[test]
