@@ -2245,6 +2245,71 @@ exec "$agent" "$@""#;
     }
 
     #[tokio::test]
+    async fn a_session_adopted_with_no_given_file_gets_one_from_the_stores_gateway_key() {
+        let mut f = Fx::new(&format!("{IDLE}- wait_input\n")).await;
+        let id = f
+            .start_factory(WorkspaceId::random(), ProjectId::random())
+            .await;
+        until("the session to be idle", || {
+            f.state(id) == Some(SessionState::Idle)
+        })
+        .await;
+        // What a session started by the release before this one has: no given file.
+        let given = f.sessions_dir().join(format!("{id}.given"));
+        std::fs::remove_file(&given).unwrap();
+
+        let inner = Arc::new(MemorySecrets::default());
+        let fresh = Arc::new(Kept::new(inner.clone()));
+        fresh.set(GATEWAY, "gw-key-the-store-has-now").unwrap();
+        f.restart_using(Some(fresh.clone() as Arc<dyn Secrets>))
+            .await;
+
+        assert_eq!(
+            std::fs::metadata(&given).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let held = std::fs::read_to_string(&given).unwrap();
+        assert!(held.contains("gw-key-the-store-has-now"), "{held}");
+        // Replaced behind Kept's back, so only what the session holds hides it.
+        inner.set(GATEWAY, "gw-key-after-that").unwrap();
+        assert!(
+            fresh
+                .hidden()
+                .unwrap()
+                .contains(&"gw-key-the-store-has-now".to_owned())
+        );
+    }
+
+    #[tokio::test]
+    async fn a_given_file_that_cannot_be_read_is_warned_of_by_session_and_never_by_value() {
+        let logged = Logged::everywhere();
+        let mut f = Fx::new(&format!("{IDLE}- wait_input\n")).await;
+        let id = f
+            .start_factory(WorkspaceId::random(), ProjectId::random())
+            .await;
+        until("the session to be idle", || {
+            f.state(id) == Some(SessionState::Idle)
+        })
+        .await;
+        let given = f.sessions_dir().join(format!("{id}.given"));
+        std::fs::write(&given, "not json, gw-key-in-a-broken-file").unwrap();
+
+        f.restart().await;
+
+        let text = logged.text();
+        let warned = text
+            .lines()
+            .any(|line| line.contains(&id.to_string()) && line.contains("given file"));
+        assert!(warned, "{text}");
+        assert!(!text.contains("gw-key-in-a-broken-file"), "{text}");
+        assert_eq!(
+            std::fs::read_to_string(&given).unwrap(),
+            "not json, gw-key-in-a-broken-file",
+            "left as it was"
+        );
+    }
+
+    #[tokio::test]
     async fn a_message_is_not_kept_when_there_is_no_secret_store() {
         let mut f = Fx::new(&format!(
             "{IDLE}- wait_input\n- stop: {{last_assistant_message: \"plain words\"}}\n- wait_input\n"
