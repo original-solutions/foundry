@@ -125,9 +125,9 @@ Units, each with one job:
 | State | Meaning | Set by |
 |---|---|---|
 | starting | The process has been launched and has not reported yet | Launch |
-| working | The agent is running a turn | A prompt was submitted or a tool is running |
-| waiting for you | The agent needs a permission answer or other input | The notification hook |
-| idle | The turn ended and the agent waits for the next prompt | The stop hook |
+| working | The agent is running a turn, or its turn ended while a background agent it began is still at work | A prompt was submitted or a tool is running, or a stop hook whose `background_tasks` lists a `subagent` or `workflow` that is `running` or `pending`, unless the turn's last line is a factory result line (`FACTORY-DONE` or `FACTORY-STOP`) |
+| waiting for you | The agent needs a permission answer or other input | The notification hook, while the session is starting, working or stuck. Claude Code's idle notice (`notification_type` `idle_prompt`, or the message "Claude is waiting for your input") asks nothing and changes no state |
+| idle | The turn ended, no background agent is at work, and the agent waits for the next prompt | The stop hook, when its `background_tasks` lists no background agent at work or the turn's last line is a factory result line. A shell or monitor left running does not hold the session working |
 | finished | The session ended normally | The session-end hook, unless its reason is `clear` or `resume` (`/clear` and `/resume` keep the session running), or exit code 0 |
 | failed | The process died or exited non-zero | The holder |
 | stuck | Working, with no terminal output and no hook event for 10 minutes | A timer in `sessions` |

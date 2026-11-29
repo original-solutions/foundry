@@ -6,7 +6,8 @@
 //!
 //! A session whose process ended before a result line (it is gone from the fleet, or it
 //! finished or failed and its newest turn is not a `FACTORY-DONE`), or whose machine has been
-//! unreachable for 15 minutes ([`UNREACHABLE_FOR`]), is an interruption. [`advance`] is one pass
+//! unreachable for 15 minutes ([`UNREACHABLE_FOR`]), is an interruption, unless it never got
+//! going (no prompt and no turn: see "Where it differs" below). [`advance`] is one pass
 //! over a run and never waits on a worker:
 //!
 //! 1. The first pass decides. With the cap used (`limits.interruption_resumes`) the run goes
@@ -107,6 +108,18 @@
 //!   daemon restart keeps it and a takeover or a reset clock starts the count again. Any other
 //!   answer to the same probe, or the fleet showing the session unreachable, clears it
 //!   (`resume-turn-answered <session> <turn>`).
+//! - A session that finished or failed with no prompt and no turn shown (no turn record, or turn
+//!   0 with no prompt), and none of its turns read, never got going (#484). Its first turn is
+//!   asked of the worker once a pass: one it answers was written and is waited for, as above.
+//!   Any other answer, an error included, sends the run stuck at once in that pass
+//!   (`session-failed-at-launch`), with no resume spent, so a probe that never decides cannot
+//!   leave the run to `limits.minutes`. Nothing more is asked of the session's machine (no
+//!   sessions ended, since the session has ended), as for `turn-unreadable`, so an owner that
+//!   refuses calls cannot hold the run either. The public reason names the session by the first
+//!   block of its id, which a comment does not hide as a token; the ledger's `stuck` line holds
+//!   the whole id. A session's terminal output is not kept, so there is none to quote. One that
+//!   died within its first turn before its prompt's record synced, and before any turn of it was
+//!   read, reads the same way.
 //! - Before a resumed session starts, the issue text is checked again against the approval the
 //!   ledger recorded, as the runner's `textStop` does: a text changed by someone who is not an
 //!   instructor, or whose edits cannot be judged, ends the run stuck and starts nothing. The
@@ -626,6 +639,12 @@ enum Ended {
     /// Its process ended and the turn after the newest read could not be read for
     /// [`TURN_FAILING_FOR`]: the call's newest error.
     TurnUnreadable(String),
+    /// Its process ended, as `what` says, before it took its launch: no prompt, no turn and no
+    /// turn read.
+    AtLaunch {
+        session: SessionId,
+        what: &'static str,
+    },
 }
 
 impl Ended {
@@ -647,6 +666,17 @@ impl Ended {
                 Stop {
                     reason: TURN_UNREADABLE.into(),
                     detail: Some(format!("{TURN_UNREADABLE}: {error}")),
+                    ..Stop::default()
+                },
+            ),
+            Ended::AtLaunch { session, what } => (
+                STUCK_AT_LAUNCH,
+                Stop {
+                    reason: messages::session_failed_at_launch(session),
+                    detail: Some(format!(
+                        "the build session {session} failed when it launched: it ended as {what} \
+                         before it took its launch"
+                    )),
                     ..Stop::default()
                 },
             ),
@@ -1000,11 +1030,17 @@ pub(super) const STUCK_UNCONFIRMED: &str = "resume-approval-unconfirmed";
 const STUCK_LAUNCH: &str = "resume-launch-failed";
 const STUCK_SETUP: &str = "resume-setup-failed";
 const STUCK_TURN: &str = "turn-unreadable";
-const OWN_STUCK_CODES: [&str; 9] = [
+const STUCK_AT_LAUNCH: &str = "session-failed-at-launch";
+/// The codes of a run that is a person's at once, with no resume spent and nothing more asked
+/// of the session's machine: its owner refused the probe, or the session has ended before it got
+/// going. `decide` and `finish_own_stuck` both read this list.
+const ASK_NOTHING_MORE: [&str; 2] = [STUCK_TURN, STUCK_AT_LAUNCH];
+const OWN_STUCK_CODES: [&str; 10] = [
     STUCK_GONE,
     STUCK_ENDED,
     STUCK_MACHINE,
     STUCK_TURN,
+    STUCK_AT_LAUNCH,
     STUCK_UNCONFIRMED,
     STUCK_LAUNCH,
     STUCK_SETUP,
@@ -1151,7 +1187,7 @@ fn finish_own_stuck(
             .filter(|record| !unreachable_long(ctx, record.owner))
             .map(|record| record.body.id.to_string()),
         _ if decision.code == STUCK_MACHINE
-            || decision.code == STUCK_TURN
+            || ASK_NOTHING_MORE.contains(&decision.code.as_str())
             || old_machine_gone(ctx, run, events, seen) =>
         {
             None
@@ -1221,6 +1257,23 @@ fn ended(
             } else {
                 "finished"
             };
+            // A session shown with no prompt and no turn, and with no turn of it read, never got
+            // going, unless its first turn was written and the records have not synced: the
+            // worker is asked for it, once a pass. One it answers is waited for. Any other answer
+            // decides, an error included, so a call that never decides cannot hold the run until
+            // its time limit.
+            if seen.turn_read.is_none()
+                && ctx
+                    .view
+                    .session_turn(session)
+                    .is_none_or(|turn| turn.turn == 0 && turn.prompts == 0)
+            {
+                ctx.held()?;
+                return Ok(match ctx.worker.turn(session, 1) {
+                    Ok(_) => None,
+                    Err(_) => Some(Ended::AtLaunch { session, what }),
+                });
+            }
             // The newest unread turn shown is read; with none shown, the turn after the newest
             // read is asked for, since a turn record syncs apart from its session's and can be
             // written after the session ended. A turn not shown that the worker answers is
@@ -1552,9 +1605,11 @@ fn decide(
     if *ended == Ended::Unreachable {
         at.worktree = None;
     }
-    // The owner fails every call the same way: the run is a person's, with no resume spent
-    // and nothing more asked of it. The session has ended, so there is none to end.
-    if matches!(ended, Ended::TurnUnreadable(_)) {
+    // An owner that fails every call the same way, or a session that never got going: the run
+    // is a person's at once, with no resume spent and nothing more asked of the machine, which
+    // may refuse calls as it refused the probe. The session has ended, so there is none to end.
+    // Its workspace is kept, as any stuck run's is.
+    if ASK_NOTHING_MORE.contains(&code) {
         at.worktree = None;
         return stuck(ctx, run, at, code, stop);
     }
@@ -2318,9 +2373,12 @@ mod tests {
         }
     }
 
-    /// The session's process ended with no turn: an interruption.
+    /// The session's process ended after it took its launch, with no turn ended: an
+    /// interruption.
     fn failed() -> StoreView {
-        fleet(Some(SessionState::Failed)).build()
+        fleet(Some(SessionState::Failed))
+            .turn(turn_of(session(), old(), 0, 1))
+            .build()
     }
 
     /// The session is gone: the fleet shows no session, and no record of its workspace.
@@ -2623,7 +2681,9 @@ mod tests {
         #[test]
         fn resumes_a_cancelled_session_after_a_t3_timeout_too() {
             let (mut rig, run) = interrupted();
-            rig.view = fleet(Some(SessionState::Finished)).build();
+            rig.view = fleet(Some(SessionState::Finished))
+                .turn(turn_of(session(), old(), 0, 1))
+                .build();
             pass_one(&rig, &run);
             assert_eq!(interruptions(&rig, &run).len(), 1);
             assert_eq!(rig.sim.labels(), vec!["factory:building"]);
@@ -2714,6 +2774,7 @@ mod tests {
                 .online(m2())
                 .workspace(workspace_record(m2(), workspace, "w", None))
                 .session(session_record(thread, workspace, SessionState::Failed))
+                .turn(turn_of(thread, workspace, 0, 1))
                 .build();
             never_written(rig);
         }
@@ -4657,7 +4718,9 @@ mod tests {
         fn writes_nothing_for_a_failed_or_cancelled_run_and_says_it_ended_badly() {
             for state in [SessionState::Failed, SessionState::Finished] {
                 let (mut rig, run) = interrupted();
-                rig.view = fleet(Some(state)).build();
+                rig.view = fleet(Some(state))
+                    .turn(turn_of(session(), old(), 0, 1))
+                    .build();
                 pass_one(&rig, &run);
                 writes_only_the_decision(&rig, &run);
             }
@@ -6024,6 +6087,7 @@ mod tests {
                     fresh(),
                     SessionState::Failed,
                 ))
+                .turn(turn_of(resumed_session(), fresh(), 0, 1))
                 .build();
             never_written(&rig);
             assert!(matches!(
@@ -6358,6 +6422,7 @@ mod tests {
                     fresh(),
                     SessionState::Failed,
                 ))
+                .turn(turn_of(resumed_session(), fresh(), 0, 1))
                 .build();
             never_written(&rig);
             let started = std::time::Instant::now();
@@ -6690,6 +6755,189 @@ mod tests {
                 )),
                 "{detail}"
             );
+        }
+    }
+
+    /// #484: a session that ends before it takes its launch never got going. The run goes stuck
+    /// in the pass that sees it, under its own code, with no resume spent. The worker is asked
+    /// for the session's first turn once a pass, so a first turn written whose record has not
+    /// synced is waited for; any other answer decides. A session that took its launch, or one
+    /// whose turn the ledger read, keeps the interruption's handling.
+    mod a_session_that_fails_at_launch {
+        use super::*;
+
+        /// A building run whose session shows `state` and, when given, `turn` as its turn
+        /// record.
+        fn ended_at_launch(state: SessionState, turn: Option<SessionTurn>) -> (Rig, RunId) {
+            let mut rig = Rig::new();
+            let run = run_id(1);
+            building(&rig, &run);
+            let view = fleet(Some(state));
+            rig.view = match turn {
+                Some(turn) => view.turn(turn),
+                None => view,
+            }
+            .build();
+            (rig, run)
+        }
+
+        /// What the worker may answer for turn 1 of a session that never got going: the turn
+        /// was never written, or a call that decides nothing, as the incident's probe did.
+        fn no_first_turn() -> [WorkerError; 3] {
+            [
+                WorkerError::NotWritten("turn 1 will not be written".into()),
+                WorkerError::Failed("the owner runs an older Foundry".into()),
+                WorkerError::Unreachable("timed out".into()),
+            ]
+        }
+
+        /// The worker's calls for a turn of the build session.
+        fn probes(rig: &Rig) -> Vec<Call> {
+            rig.worker
+                .calls()
+                .into_iter()
+                .filter(|call| matches!(call, Call::Turn { .. }))
+                .collect()
+        }
+
+        /// The `stuck` line of `run`: its cause's code and its recorded reason.
+        fn stuck_line(rig: &Rig, run: &RunId) -> (Value, String) {
+            let stuck = rig
+                .events(run)
+                .into_iter()
+                .find(|e| e.event == "stuck")
+                .unwrap();
+            let recorded = stuck.data["reason"].as_str().unwrap().to_owned();
+            (stuck.cause.unwrap()["reason"].clone(), recorded)
+        }
+
+        #[test]
+        fn goes_stuck_in_one_pass_naming_the_session_whatever_the_probe_of_turn_1_answers() {
+            for state in [SessionState::Failed, SessionState::Finished] {
+                let what = if state == SessionState::Failed {
+                    "failed"
+                } else {
+                    "finished"
+                };
+                for turn in [None, Some(turn_of(session(), old(), 0, 0))] {
+                    for answer in no_first_turn() {
+                        let case = format!("{state:?} {turn:?} {answer:?}");
+                        let (rig, run) = ended_at_launch(state, turn.clone());
+                        rig.worker.on_turn(Err(answer));
+                        // An owner that refuses the probe refuses every call the same way.
+                        rig.worker.on_end_sessions(Err(WorkerError::Failed(
+                            "the owner runs an older Foundry".into(),
+                        )));
+                        let reason = messages::session_failed_at_launch(&session());
+                        assert_eq!(
+                            pass(&rig, &run),
+                            ResumeStep::Stuck {
+                                reason: reason.clone()
+                            },
+                            "{case}"
+                        );
+                        assert_eq!(probes(&rig), vec![probe(1)], "{case}");
+                        assert!(interruptions(&rig, &run).is_empty(), "{case}");
+                        assert!(rig.finished(&run), "{case}");
+                        assert_eq!(rig.sim.labels(), vec!["factory:stuck"], "{case}");
+                        let (code, recorded) = stuck_line(&rig, &run);
+                        assert_eq!(code, STUCK_AT_LAUNCH, "{case}");
+                        assert!(recorded.contains(SESSION), "{recorded}");
+                        assert!(recorded.contains("failed when it launched"), "{recorded}");
+                        assert!(recorded.contains(&format!("ended as {what}")), "{recorded}");
+                        assert!(!recorded.contains(messages::TIME_LIMIT), "{recorded}");
+                        let comment = the_stuck_comment(&rig);
+                        assert!(comment.contains(&reason), "{comment}");
+                        // The session has ended: nothing more is asked of its machine, and
+                        // the workspace is kept, as any stuck run's is.
+                        assert_eq!(rig.worker.calls(), vec![probe(1)], "{case}");
+                    }
+                }
+            }
+        }
+
+        /// The session took its launch and wrote its first turn, and neither record has
+        /// synced: the turn is waited for, and nothing is decided or written.
+        #[test]
+        fn a_first_turn_the_worker_has_written_is_waited_for() {
+            let turns = [None, Some(turn_of(session(), old(), 0, 0))];
+            for (turn, said) in turns.into_iter().flat_map(|turn| {
+                [DONE_MESSAGE, "Still working on the tests."].map(|said| (turn.clone(), said))
+            }) {
+                let (rig, run) = ended_at_launch(SessionState::Failed, turn);
+                say(&rig, said);
+                let before = event_count(&rig, &run);
+                assert!(is_skipped(&pass(&rig, &run)));
+                assert_eq!(event_count(&rig, &run), before);
+                assert_eq!(probes(&rig), vec![probe(1)]);
+                assert!(!rig.finished(&run));
+            }
+        }
+
+        /// The comment's post fails after the decision: the next pass finishes the stuck path
+        /// from the ledger with the same words, and the stuck line still names the whole id.
+        #[test]
+        fn a_stuck_path_cut_short_after_its_decision_is_finished() {
+            let (rig, run) = ended_at_launch(SessionState::Failed, None);
+            never_written(&rig);
+            rig.sim.fail("could not finish this issue", 1);
+            assert!(advance(&rig.ctx(), &run).is_err());
+            assert!(
+                rig.steps(&run)
+                    .iter()
+                    .any(|step| step.starts_with("stuck-stop")),
+                "{:?}",
+                rig.steps(&run)
+            );
+            assert!(!rig.finished(&run));
+            let reason = messages::session_failed_at_launch(&session());
+            assert_eq!(pass(&rig, &run), ResumeStep::Stuck { reason });
+            assert!(rig.finished(&run));
+            assert_eq!(rig.sim.labels(), vec!["factory:stuck"]);
+            let (code, recorded) = stuck_line(&rig, &run);
+            assert_eq!(code, STUCK_AT_LAUNCH);
+            assert!(recorded.contains(SESSION), "{recorded}");
+            // The finish asks the ended session's machine for nothing either.
+            assert!(
+                !rig.worker
+                    .calls()
+                    .iter()
+                    .any(|call| matches!(call, Call::EndSessions { .. })),
+                "{:?}",
+                rig.worker.calls()
+            );
+        }
+
+        #[test]
+        fn a_session_that_took_its_launch_and_then_failed_is_still_an_interruption() {
+            let (rig, run) =
+                ended_at_launch(SessionState::Failed, Some(turn_of(session(), old(), 0, 1)));
+            never_written(&rig);
+            pass_one(&rig, &run);
+            assert_eq!(rig.worker.calls()[0], probe(1));
+        }
+
+        /// The ledger read a turn of the session, so it got going, though neither its turn
+        /// record nor a prompt shows yet: its end is an interruption, and the turn after the one
+        /// read is asked for.
+        #[test]
+        fn a_session_whose_turn_the_ledger_read_is_still_an_interruption() {
+            for turn in [None, Some(turn_of(session(), old(), 0, 0))] {
+                let (rig, run) = ended_at_launch(SessionState::Failed, turn.clone());
+                rig.step(&run, "turn-read 1");
+                never_written(&rig);
+                pass_one(&rig, &run);
+                assert_eq!(probes(&rig), vec![probe(2)], "{turn:?}");
+                assert_eq!(interruptions(&rig, &run).len(), 1, "{turn:?}");
+                assert!(!rig.finished(&run), "{turn:?}");
+            }
+        }
+
+        #[test]
+        fn a_session_still_starting_is_left_alone() {
+            let (rig, run) = ended_at_launch(SessionState::Starting, None);
+            assert!(is_skipped(&pass(&rig, &run)));
+            assert!(!rig.finished(&run));
         }
     }
 
@@ -7285,10 +7533,21 @@ mod tests {
             (rig, run)
         }
 
+        /// The resumed session in `state`. One that ended had taken its first message: one
+        /// that took none failed at launch.
         fn resumed_in(state: SessionState) -> StoreView {
-            with_resume_workspace("fac/8-1-r1", None)
-                .session(session_record(resumed_session(), fresh(), state))
-                .build()
+            let view = with_resume_workspace("fac/8-1-r1", None).session(session_record(
+                resumed_session(),
+                fresh(),
+                state,
+            ));
+            match state {
+                SessionState::Failed | SessionState::Finished => {
+                    view.turn(turn_of(resumed_session(), fresh(), 0, 1))
+                }
+                _ => view,
+            }
+            .build()
         }
 
         /// The resumed session has reported nothing since the interruption: the resume step
@@ -7314,6 +7573,48 @@ mod tests {
                 ResumeStep::Archiving { resumes: 2, .. }
             ));
             assert_eq!(interruptions(&rig, &run).len(), 2);
+        }
+
+        /// The resumed session ended before it took its launch: the run is stuck in that pass
+        /// naming the resumed session, with no second resume spent, nothing more asked of its
+        /// machine, and the resume workspace kept.
+        #[test]
+        fn a_resumed_session_that_fails_at_launch_goes_stuck_naming_it() {
+            let (mut rig, run) = resumed_after_cut_off();
+            rig.view = with_resume_workspace("fac/8-1-r1", None)
+                .session(session_record(
+                    resumed_session(),
+                    fresh(),
+                    SessionState::Failed,
+                ))
+                .build();
+            rig.worker.on_turn(Err(WorkerError::Failed(
+                "the owner runs an older Foundry".into(),
+            )));
+            let calls = rig.worker.calls().len();
+            let reason = messages::session_failed_at_launch(&resumed_session());
+            assert_eq!(pass(&rig, &run), ResumeStep::Stuck { reason });
+            assert_eq!(
+                rig.worker.calls()[calls..],
+                [Call::Turn {
+                    session: resumed_session(),
+                    n: 1
+                }]
+            );
+            assert_eq!(interruptions(&rig, &run).len(), 1);
+            assert!(rig.finished(&run));
+            assert_eq!(rig.sim.labels(), vec!["factory:stuck"]);
+            let stuck = rig
+                .events(&run)
+                .into_iter()
+                .find(|e| e.event == "stuck")
+                .unwrap();
+            assert_eq!(stuck.cause.unwrap()["reason"], STUCK_AT_LAUNCH);
+            let recorded = stuck.data["reason"].as_str().unwrap();
+            assert!(
+                recorded.contains(&resumed_session().to_string()),
+                "{recorded}"
+            );
         }
 
         /// The resumed session's `FACTORY-DONE` for the same pull request writes no second
