@@ -2,6 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useId, useState, type FC } from "react";
 import { factoryOverview, HIDDEN, saveFactorySettings, type FactoryOverview, type FactorySettings } from "./api";
 import { checkSettings, factoryKey } from "./factory";
+import { couldNot } from "./labels";
 import { field } from "./Modal";
 import { diff, type Field, type Refusal } from "./reviewDiff";
 import { ReviewBar, useLeaveGuard, useReviewDraft } from "./ReviewBar";
@@ -54,7 +55,7 @@ export const SettingsFactory: FC<PageProps> = () => {
     <Page title="Factory">
       {error && !overview && (
         <p role="alert" className="text-sm text-red-400">
-          {error.message}
+          {couldNot("read the factory settings", error)}
         </p>
       )}
       {!overview && !error && <p className="text-sm text-neutral-500">Loading…</p>}

@@ -1,7 +1,8 @@
 import { useMutation, useQuery, useQueryClient, type UseMutationResult } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useId, useState } from "react";
-import { pollEvery } from "../poll";
+import { couldNot } from "../labels";
+import { pollEvery, RETRY_EVERY } from "../poll";
 import { Ticks } from "../Ticks";
 import { attentionItems, byTodo, closable, dismissable, firstLine, heading, retryable, settle, type AttentionGroup, type AttentionItem } from "./attention";
 
@@ -19,12 +20,20 @@ const key = ["attention"];
  * `folded` starts it folded to its count, each time the card shows.
  */
 export function AttentionList({ folded = false }: { folded?: boolean }) {
-  const { data: items = [] } = useQuery({
+  const { data, error } = useQuery({
     queryKey: key,
     queryFn: attentionItems,
     refetchInterval: pollEvery(ATTENTION_EVERY, true),
     retry: false,
   });
+  // A list never read is not an empty one: say so, so a failed read is not taken for "nothing needs you".
+  if (!data && error)
+    return (
+      <section aria-label="Needs attention" className="pointer-events-auto flex-[1_1_auto] rounded-lg border border-neutral-700 bg-neutral-900 px-3 py-2 text-sm text-neutral-400 shadow-lg shadow-black/50">
+        {couldNot("check what needs attention", error)} It tries again every {RETRY_EVERY / 1000} seconds.
+      </section>
+    );
+  const items = data ?? [];
   return items.length > 0 ? <Items items={items} folded={folded} /> : null;
 }
 

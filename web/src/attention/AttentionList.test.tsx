@@ -93,6 +93,13 @@ describe("AttentionList", () => {
     expect(container.querySelector("section")).toBeNull();
   });
 
+  it("says it could not check, rather than showing nothing, when the list cannot be read", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => json(500, { error: "the store cannot be read" })));
+    await renderApp(<AttentionList />);
+    const list = await screen.findByRole("region", { name: "Needs attention" });
+    expect(list.textContent).toBe("Could not check what needs attention: the store cannot be read. It tries again every 10 seconds.");
+  });
+
   it("shows each item with what happened, what to do and its machine", async () => {
     lists = [[offline, overwritten]];
     await renderApp(<AttentionList />);

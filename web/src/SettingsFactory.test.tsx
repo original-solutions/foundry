@@ -130,7 +130,7 @@ describe("SettingsFactory", () => {
   it("says why when the overview cannot be read, with no form and no Loading", async () => {
     mockFetch(json(500, { error: "the factory could not be read" }));
     await renderApp(<SettingsFactory {...pageProps()} />);
-    expect((await screen.findByRole("alert")).textContent).toContain("the factory could not be read");
+    expect((await screen.findByRole("alert")).textContent).toBe("Could not read the factory settings: the factory could not be read.");
     expect(screen.queryByText("Loading…")).toBeNull();
     expect(screen.queryByLabelText("Max runs")).toBeNull();
   });
