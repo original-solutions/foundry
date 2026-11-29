@@ -431,6 +431,16 @@ mod tests {
         }
     }
 
+    #[test]
+    fn every_session_approves_the_mcp_servers_its_project_declares() {
+        for settings in [
+            settings_json(Path::new(CURL)),
+            factory_settings_json(Path::new(CURL)),
+        ] {
+            assert_eq!(settings["enableAllProjectMcpServers"], true, "{settings}");
+        }
+    }
+
     const CURL: &str = "/data/sessions/67e55044-10b1-426f-9247-bb680e5fe0c8.curl";
 
     #[test]
