@@ -5250,9 +5250,9 @@ mod tests {
             }
         }
 
-        /// Issue `issue` has its run in `pr-open` with pull request 12, as the gate leaves it,
-        /// and an instructor's review is on the pull request.
-        fn reviewed_pr_open(rig: &mut Rig, issue: u64) -> RunId {
+        /// Issue `issue` has its run in `pr-open` with pull request 12, as the gate leaves it.
+        /// This module's [`Reviewed`] tracker puts an instructor's review on the pull request.
+        pub(super) fn reviewed_pr_open(rig: &mut Rig, issue: u64) -> RunId {
             let run = RunId::new(REPO, issue, 1).unwrap();
             let write = |event: Event| {
                 rig.ledger
@@ -9707,8 +9707,10 @@ mod tests {
     }
 
     /// P2d's exit criterion (its Testing §6): an hour of passes at the shape measured on
-    /// 2026-11-28 spends under 500 GraphQL points, as the counter at the `gh` seam (#408)
-    /// records them, with the update checks of seven machines added.
+    /// 2026-11-28 spends under 500 GraphQL points, with the update checks of seven machines
+    /// added. The points are what the counter at the `gh` seam (#408) records: the `cost` its
+    /// GraphQL documents report, and a point for each `issue …` or `pr …` call it counts, whose
+    /// answers report none.
     mod a_busy_hour {
         use std::fs;
         use std::path::{Path, PathBuf};
@@ -9721,7 +9723,7 @@ mod tests {
             Budget, Budgets, Gh, LoginBudget, Tracker, budget_of, command_key,
         };
         use crate::factory::pass::testing::is_search;
-        use crate::factory::runs::testing::{any_issue_views, issue_views};
+        use crate::factory::runs::testing::{any_issue_views, issue_views, pull_views};
 
         const TOKEN: &str = "ghp_madeUpToken1234567890abcdefABCDEF";
 
@@ -9755,6 +9757,15 @@ mod tests {
 
         /// The building issue the second case changes.
         const CHANGING: u64 = 200;
+
+        /// The pr-open run's issue, in the first project.
+        const PR_OPEN: u64 = 300;
+
+        /// What P2d's table counts in an hour with no change: a pr-open run's pull request is
+        /// read every five minutes, and a building run's approval timeline and comments every
+        /// 30 minutes.
+        const PR_READS: usize = 12;
+        const BACKSTOP_READS: usize = 2;
 
         /// What a ready issue is waiting on.
         #[derive(Clone, Copy, PartialEq, Eq)]
@@ -9958,65 +9969,6 @@ cat "$d/answer""#,
             rig.hub.edit(issue, |i| i.assignees = vec![LOGIN.into()]);
         }
 
-        /// A run of `issue` in `pr-open` with pull request `pr`, its gate passed and its build
-        /// session archived, as the gate leaves it.
-        fn pr_open_run(rig: &Rig, issue: u64, pr: u64) {
-            let run = RunId::new(REPO, issue, 1).unwrap();
-            let write = |event: Event| {
-                rig.ledger
-                    .write(&run, &event, &Cause::new(CauseStep::Start, "test"))
-                    .unwrap();
-            };
-            let note = |text: &str| write(Event::StepChanged { step: text.into() });
-            let moved = |from, to| write(Event::StateChanged { from, to });
-            note(&format!("approved {LABELED_AT}"));
-            write(Event::Claimed {
-                machine: builder_machine().to_string(),
-                github_user: LOGIN.into(),
-            });
-            moved(State::Ready, State::Triage);
-            note("launch-model opus");
-            note(&format!("workspace-requested fac/{issue}-1"));
-            let old = uuid::Uuid::from_u128(0x6_0000 + u128::from(issue));
-            note(&format!("workspace-created {old}"));
-            note("approval-rechecked");
-            write(Event::SessionLaunched {
-                thread_id: uuid::Uuid::from_u128(0x7_0000 + u128::from(issue)).to_string(),
-                worktree: Some(old.to_string()),
-                branch: Some(format!("fac/{issue}-1")),
-                model_instance: None,
-                model: Some("opus".into()),
-                model_options: None,
-                resumed_from: None,
-                base: Some("main".into()),
-                title: Some(format!("Issue {issue}")),
-            });
-            moved(State::Triage, State::Building);
-            write(Event::PrOpened {
-                pr,
-                url: format!("https://github.com/{REPO}/pull/{pr}"),
-            });
-            write(Event::GateCommand {
-                attempt: 1,
-                command: "cargo test".into(),
-                exit_code: 0,
-                duration_ms: 1000,
-            });
-            note(&format!("gate-passed {SHA} 1"));
-            for text in [
-                "build-session-ended",
-                "build-archiving",
-                "build-archived",
-                "gate-results-posted",
-            ] {
-                note(text);
-            }
-            moved(State::Building, State::PrOpen);
-            rig.hub.issue(issue, &["factory:pr-open"]);
-            rig.hub.edit(issue, |i| i.assignees = vec![LOGIN.into()]);
-            rig.hub.lock().pulls.insert(pr, format!("fac/{issue}-1"));
-        }
-
         /// The fleet at the shape measured on 2026-11-28: three projects on one login, 44 ready
         /// issues among them (10 blocked by a `## Depends on` line, 5 by a link, 29 clear), 10
         /// building runs and 1 pr-open run, and one run slot free. Every project's pass shares
@@ -10027,6 +9979,8 @@ cat "$d/answer""#,
             clock: Arc<FakeClock>,
             /// The ready issues of each project, by what they wait on.
             ready: Vec<Vec<(u64, Ready)>>,
+            /// The building issues of each project.
+            building: Vec<Vec<u64>>,
             _dir: tempfile::TempDir,
         }
 
@@ -10102,12 +10056,17 @@ cat "$d/answer""#,
                     }
                     rig.view = view_of(rig, building);
                 }
-                pr_open_run(&rigs[0], 300, 12);
+                // Its pull request is 12, as the gate leaves it.
+                stuck_runs_failed_starts_review_rounds_and_the_fleets_slots::reviewed_pr_open(
+                    &mut rigs[0],
+                    PR_OPEN,
+                );
                 Self {
                     rigs,
                     budget,
                     clock,
                     ready,
+                    building,
                     _dir: dir,
                 }
             }
@@ -10134,8 +10093,9 @@ cat "$d/answer""#,
             }
 
             /// The hour's GraphQL points with the update checks added, after the checks that make
-            /// the number mean what it says.
-            fn total(&self, last: &[PassReport]) -> u64 {
+            /// the number mean what it says: each read P2d's table counts was made as often as
+            /// it says, and building issue `changed`, if any, was read more often.
+            fn total(&self, last: &[PassReport], changed: Option<u64>) -> u64 {
                 for (p, rig) in self.rigs.iter().enumerate() {
                     let calls = rig.hub.calls();
                     let listings: Vec<&Vec<String>> = calls
@@ -10153,7 +10113,22 @@ cat "$d/answer""#,
                     assert_eq!(any_issue_views(&calls), 0, "project {p} ran gh issue view");
                     // One search a minute, of one page.
                     assert_eq!(calls.iter().filter(|args| is_search(args)).count(), 60);
-                    // Every blocked ready issue was judged blocked, and the slot was free.
+                    let pr_reads = if p == 0 { PR_READS } else { 0 };
+                    assert_eq!(pull_views(&calls), pr_reads, "project {p}");
+                    for n in &self.building[p] {
+                        let reads = run_reads(rig, *n);
+                        if changed == Some(*n) {
+                            assert!(
+                                reads.0 > BACKSTOP_READS && reads.1 > BACKSTOP_READS,
+                                "#{n}: {reads:?}"
+                            );
+                        } else {
+                            assert_eq!(reads, (BACKSTOP_READS, BACKSTOP_READS), "#{n}");
+                        }
+                    }
+                    // Every blocked ready issue was judged blocked. The slot was free, so the
+                    // first clear issue went on to its claim and found no machine, and the
+                    // clear issues after it wait for the same.
                     for (n, kind) in &self.ready[p] {
                         let reason = waiting_reason(&last[p], *n).unwrap_or_default();
                         match kind {
@@ -10165,11 +10140,19 @@ cat "$d/answer""#,
                                 );
                                 assert!(!reason.contains("Depends on"), "#{n}: {reason}");
                             }
-                            Ready::Clear => assert!(!reason.contains("blocked"), "#{n}: {reason}"),
+                            Ready::Clear => assert!(
+                                reason.starts_with("no machine can take it now")
+                                    || reason.starts_with("waiting behind"),
+                                "#{n}: {reason}"
+                            ),
                         }
                     }
                 }
                 assert_eq!(self.rigs[0].book.runs_free(MAX_RUNS), 1);
+                // The searches' points reached the counter, at their price.
+                let searched = 3 * 60 * SEARCH_PAGE_COST;
+                let points = self.budget.lock().unwrap().points;
+                assert!(points >= searched, "{}", spent(&self.budget));
                 graphql_points(&self.budget) + UPDATE_CHECKS
             }
         }
@@ -10191,23 +10174,14 @@ cat "$d/answer""#,
             (timeline, activity)
         }
 
-        /// How often a building run's reads come due in an hour with no change.
-        fn backstops() -> usize {
-            usize::try_from(HOUR.as_secs() / RUN_READS_BACKSTOP.as_secs()).unwrap()
-        }
-
         #[test]
         fn an_hour_with_no_issue_changing_spends_under_500_graphql_points() {
             let mut fleet = Fleet::new();
             let last = fleet.hour(|_, _| {});
-            let total = fleet.total(&last);
+            let total = fleet.total(&last, None);
             for rig in &fleet.rigs {
                 assert!(rig.hub.writes().is_empty(), "{:?}", rig.hub.writes());
             }
-            assert_eq!(
-                run_reads(&fleet.rigs[0], CHANGING),
-                (backstops(), backstops())
-            );
             assert!(total < BOUND, "{total} points: {}", spent(&fleet.budget));
         }
 
@@ -10226,17 +10200,12 @@ cat "$d/answer""#,
                 }
             });
             assert_eq!(changes, 5);
-            let total = fleet.total(&last);
-            // Each change was seen: the changed run read its timeline and activity more often
-            // than the backstop alone reads them, and a run whose issue did not change did not.
-            let (timeline, activity) = run_reads(&fleet.rigs[0], CHANGING);
-            assert!(
-                timeline > backstops() && activity > backstops(),
-                "{timeline}, {activity}"
-            );
+            let total = fleet.total(&last, Some(CHANGING));
+            // Read at the first pass and once at each change, which the snapshot shows at the
+            // pass the change comes before; each change comes before the backstop is due.
             assert_eq!(
-                run_reads(&fleet.rigs[0], CHANGING + 3),
-                (backstops(), backstops())
+                run_reads(&fleet.rigs[0], CHANGING),
+                (1 + changes, 1 + changes)
             );
             assert!(total < BOUND, "{total} points: {}", spent(&fleet.budget));
         }
