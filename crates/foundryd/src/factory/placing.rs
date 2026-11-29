@@ -16,8 +16,9 @@
 //! [`place_run`] and [`place_claim`] keep to every limit, the session limit included, and count
 //! each machine they picked earlier in the same pass one session fuller, as the spec's shared
 //! settings say of a pass that claims more than one issue, and so too each run the caller holds
-//! on a machine with [`Reserved::hold`] and each one it counts with [`Reserved::share`]: the
-//! runs every project's pass placed, which the pass's book holds. [`place_gate`] keeps to the
+//! on a machine with [`Reserved::hold`]. A [`Reserved`] made with [`Reserved::sharing`] counts
+//! what a [`Shares`] holds instead, the runs every project's pass placed, and picks under its
+//! lock, so two passes never both take a machine's last session. [`place_gate`] keeps to the
 //! load and disk limits only: a gate has no session. Neither sends anything; the caller makes
 //! the workspace.
 //!
@@ -34,59 +35,137 @@ use crate::factory::ledger::list::{RunInfo, holds_slot};
 use crate::factory::worker::{FleetView, Target};
 use crate::placement;
 
-/// The runs placed or held on each machine, each counting its machine one session fuller: those
-/// [`place_run`] picked and those the caller held with [`Reserved::hold`], for the rest of the
-/// pass, and those it counts with [`Reserved::share`], until it shares again. A new pass starts
-/// with a new one.
+/// The runs placed or held on each machine, each counting its machine one session fuller for
+/// every later pick: those [`place_run`] and [`place_claim`] picked, and those the caller held
+/// with [`Reserved::hold`]. A new pass starts with a new one.
 ///
 /// A machine's samples count a run's session only once it has started, after its workspace's
-/// setup, which can take minutes and so outlast the pass that placed it. The caller tells the
-/// pass about such runs with [`Reserved::share`] before each step that places, so a run placed
-/// by an earlier pass, or by another project's, still keeps the machine's limit.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Reserved {
+/// setup, which can take minutes and so outlast the pass that placed it. A `Reserved` made with
+/// [`Reserved::sharing`] counts and holds in a [`Shares`] that every project's pass reads, so a
+/// run placed by an earlier pass, or by another project's, still keeps the machine's limit.
+///
+/// A clone counts what the original counts and holds nothing: a pick made with it to see
+/// whether a machine could take a run reserves nothing anywhere.
+#[derive(Default)]
+pub struct Reserved<'a> {
     held: BTreeMap<MachineId, u32>,
-    /// What the caller counts and does not hold: the runs its book holds, as last read.
-    shared: BTreeMap<MachineId, u32>,
+    sharing: Option<Sharing<'a>>,
 }
 
-impl Reserved {
+#[derive(Clone, Copy)]
+struct Sharing<'a> {
+    by: &'a dyn Shares,
+    /// Whether a pick is held, or only counted.
+    holds: bool,
+}
+
+/// How many runs are held on each machine.
+pub type Count<'a> = dyn Fn(MachineId) -> u32 + 'a;
+
+/// What every project's pass shares of the runs placed whose sessions the machines' samples may
+/// not count yet.
+pub trait Shares: Sync {
+    /// Calls `choose` once, under the lock that every pick of every pass takes, with how many runs
+    /// are held on each machine as `view` shows the fleet. When `hold`, the machine `choose`
+    /// answers is held from then on for the caller.
+    fn choose(
+        &self,
+        view: &dyn FleetView,
+        hold: bool,
+        choose: &mut dyn FnMut(&Count<'_>) -> Option<MachineId>,
+    );
+}
+
+impl<'a> Reserved<'a> {
+    /// A `Reserved` whose picks `by` counts and holds.
+    pub fn sharing(by: &'a dyn Shares) -> Self {
+        Reserved {
+            held: BTreeMap::new(),
+            sharing: Some(Sharing { by, holds: true }),
+        }
+    }
+
     /// Counts `machine` one session fuller for every later [`place_run`]: a run is placed there
     /// whose session its samples do not count yet.
     pub fn hold(&mut self, machine: MachineId) {
         *self.held.entry(machine).or_insert(0) += 1;
     }
 
-    /// Counts each of `machines` one session fuller for every later [`place_run`], once for each
-    /// time it is named, in place of what the last share counted. What [`Reserved::hold`] holds
-    /// is kept.
-    pub fn share(&mut self, machines: impl IntoIterator<Item = MachineId>) {
-        self.shared.clear();
-        for machine in machines {
-            *self.shared.entry(machine).or_insert(0) += 1;
+    /// How many runs this one holds on `machine`.
+    fn on(&self, machine: MachineId) -> u32 {
+        self.held.get(&machine).copied().unwrap_or(0)
+    }
+
+    /// `choose`'s pick, given how many runs are held on each machine: those this one holds, and
+    /// those its [`Shares`] holds, under its lock. The machine picked is held.
+    fn choose<E>(
+        &mut self,
+        view: &dyn FleetView,
+        choose: impl FnOnce(&dyn Fn(MachineId) -> u32) -> Result<MachineId, E>,
+    ) -> Result<MachineId, E> {
+        let Some(sharing) = self.sharing else {
+            let machine = choose(&|machine| self.on(machine))?;
+            self.hold(machine);
+            return Ok(machine);
+        };
+        let mut choose = Some(choose);
+        let mut answer = None;
+        let own = &self.held;
+        sharing.by.choose(view, sharing.holds, &mut |shared| {
+            let choose = choose.take()?;
+            let picked = choose(&|machine| {
+                shared(machine).saturating_add(own.get(&machine).copied().unwrap_or(0))
+            });
+            let machine = picked.as_ref().ok().copied();
+            answer = Some(picked);
+            machine
+        });
+        match (answer, choose) {
+            (Some(picked), _) => picked,
+            // A `Shares` that never called back: the pick is made on what this one holds.
+            (None, Some(choose)) => choose(&|machine| own.get(&machine).copied().unwrap_or(0)),
+            (None, None) => unreachable!("a pick that was made answered"),
         }
     }
+}
 
-    /// The machines held with [`Reserved::hold`], each once for each run held there.
-    pub fn held(&self) -> impl Iterator<Item = MachineId> + '_ {
-        self.held
-            .iter()
-            .flat_map(|(machine, n)| std::iter::repeat_n(*machine, *n as usize))
-    }
-
-    /// How many runs are placed, held or shared on `machine`.
-    fn on(&self, machine: MachineId) -> u32 {
-        let held = self.held.get(&machine).copied().unwrap_or(0);
-        held.saturating_add(self.shared.get(&machine).copied().unwrap_or(0))
+impl Clone for Reserved<'_> {
+    fn clone(&self) -> Self {
+        Reserved {
+            held: self.held.clone(),
+            sharing: self.sharing.map(|sharing| Sharing {
+                holds: false,
+                ..sharing
+            }),
+        }
     }
 }
+
+impl std::fmt::Debug for Reserved<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Reserved")
+            .field("held", &self.held)
+            .field("shared", &self.sharing.is_some())
+            .finish()
+    }
+}
+
+impl PartialEq for Reserved<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.held == other.held && self.sharing.is_some() == other.sharing.is_some()
+    }
+}
+
+impl Eq for Reserved<'_> {}
 
 /// The version of `machine`'s newest sample in `view`, or `None` when it has none or that sample
 /// is removed.
 pub fn sampled(view: &dyn FleetView, machine: MachineId) -> Option<u64> {
-    newest(view.samples())
-        .into_iter()
-        .find(|sample| sample.owner == machine)
+    view.samples()
+        .iter()
+        .filter(|sample| sample.owner == machine)
+        .max_by_key(|sample| sample.version)
+        .filter(|sample| !sample.deleted)
         .map(|sample| sample.version)
 }
 
@@ -109,7 +188,7 @@ pub fn place_run(
     view: &dyn FleetView,
     settings: &SharedSettings,
     login: &str,
-    reserved: &mut Reserved,
+    reserved: &mut Reserved<'_>,
 ) -> Result<Target, Vec<String>> {
     place_claim(view, settings, login, reserved, &[]).map_err(|refused| refused.reasons)
 }
@@ -145,19 +224,12 @@ pub fn place_claim(
     view: &dyn FleetView,
     settings: &SharedSettings,
     login: &str,
-    reserved: &mut Reserved,
+    reserved: &mut Reserved<'_>,
     kept: &[Kept],
 ) -> Result<Target, Refused> {
-    let machine = pick(
-        view,
-        settings,
-        login,
-        reserved,
-        &settings.limits,
-        kept,
-        true,
-    )?;
-    reserved.hold(machine);
+    let machine = reserved.choose(view, |on| {
+        pick(view, settings, login, on, &settings.limits, kept, true)
+    })?;
     Ok(Target::Machine(machine))
 }
 
@@ -178,17 +250,9 @@ pub fn place_gate(
             (*machine, limits)
         })
         .collect();
-    pick(
-        view,
-        settings,
-        login,
-        &Reserved::default(),
-        &limits,
-        &[],
-        false,
-    )
-    .map(Target::Machine)
-    .map_err(|refused| refused.reasons)
+    pick(view, settings, login, &|_| 0, &limits, &[], false)
+        .map(Target::Machine)
+        .map_err(|refused| refused.reasons)
 }
 
 /// The run and gate slots free: `max_runs` less the `runs` that hold a slot as
@@ -206,7 +270,7 @@ fn saturated(count: usize) -> u32 {
 }
 
 /// The pick of [`placement::place`] among the machines that qualify, under `limits`, with the
-/// sessions `reserved` holds added to each machine's newest sample. A machine that qualifies
+/// sessions `on` counts held added to each machine's newest sample. A machine that qualifies
 /// but lists the login of a project in `kept` is refused as kept before any limit is looked at.
 /// With `narrow`, the machines that pass every limit are found by asking `place` again with
 /// each pick removed, so they come in its order, and the pick is the one that lists the fewest
@@ -215,7 +279,7 @@ fn pick(
     view: &dyn FleetView,
     settings: &SharedSettings,
     login: &str,
-    reserved: &Reserved,
+    on: &dyn Fn(MachineId) -> u32,
     limits: &BTreeMap<MachineId, Limits>,
     kept: &[Kept],
     narrow: bool,
@@ -251,7 +315,7 @@ fn pick(
             kept_on.insert(machine, names);
         } else {
             let mut sample = sample.clone();
-            sample.body.sessions = sample.body.sessions.saturating_add(reserved.on(machine));
+            sample.body.sessions = sample.body.sessions.saturating_add(on(machine));
             candidates.push(sample);
         }
     }
