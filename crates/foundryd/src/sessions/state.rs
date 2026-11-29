@@ -10,6 +10,15 @@ pub const IDLE_MESSAGE: &str = "Claude is waiting for your input";
 /// The `notification_type` of that notice.
 const IDLE_KIND: &str = "idle_prompt";
 
+/// The kinds of background work, as a `Stop`'s `background_tasks` names them, that hold a
+/// session at work: Claude Code's own background agents, which end on their own and then wake
+/// the main thread. It holds its idle notice back for these only. A shell or a monitor can run
+/// for the session's life (a dev server, a watcher) and wakes no one.
+const AGENT_KINDS: [&str; 2] = ["subagent", "workflow"];
+
+/// The statuses of a task in `background_tasks` that is at work.
+const AT_WORK: [&str; 2] = ["running", "pending"];
+
 /// A Claude Code hook event.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hook {
@@ -22,11 +31,11 @@ pub enum Hook {
     /// Claude Code's notice that the session has been idle for a minute: a `Notification` of
     /// kind `idle_prompt`, or one that says [`IDLE_MESSAGE`]. It asks nothing.
     IdleNotice,
-    /// The main thread's turn ended, with no background work of the session in flight.
+    /// The main thread's turn ended, with no background agent of the session at work.
     Stop,
-    /// The main thread's turn ended while background work it began (a subagent, a shell, a
-    /// monitor) is still in flight: a `Stop` whose `background_tasks` is not empty. Claude Code
-    /// wakes the main thread when that work ends, so the session is still at work.
+    /// The main thread's turn ended while a background agent it began is still at work: a
+    /// `Stop` whose `background_tasks` lists a running or pending subagent or workflow. Claude
+    /// Code wakes the main thread when the agent ends, so the session is still at work.
     StopAwaitingBackground,
     SessionEnd,
     /// Any event the session state does not depend on.
@@ -52,9 +61,9 @@ impl Hook {
     /// `clear` or `resume` is [`Hook::Other`]: on `/clear` and `/resume` Claude Code sends it,
     /// then `SessionStart` with the same word as its source, and keeps running. A
     /// `Notification` of kind `idle_prompt`, or one that says [`IDLE_MESSAGE`], is
-    /// [`Hook::IdleNotice`]. A `Stop` whose `background_tasks` lists any work is
-    /// [`Hook::StopAwaitingBackground`]: Claude Code lists only work in flight, and sends an
-    /// empty list when there is none (an older one sends no list).
+    /// [`Hook::IdleNotice`]. A `Stop` whose `background_tasks` lists a background agent at work
+    /// is [`Hook::StopAwaitingBackground`]. Claude Code 2.1.322 sends that list on every
+    /// `Stop`, empty when nothing is in flight; an older one sends none.
     pub fn from_payload(payload: &serde_json::Value) -> Option<Self> {
         let hook = Self::from_name(payload.get("hook_event_name")?.as_str()?);
         let text = |key: &str| payload.get(key).and_then(|v| v.as_str());
@@ -64,7 +73,7 @@ impl Hook {
         let in_flight = payload
             .get("background_tasks")
             .and_then(|tasks| tasks.as_array())
-            .is_some_and(|tasks| !tasks.is_empty());
+            .is_some_and(|tasks| tasks.iter().any(is_agent_at_work));
         Some(match hook {
             Self::SessionEnd if continues => Self::Other,
             Self::Notification if idle => Self::IdleNotice,
@@ -72,6 +81,12 @@ impl Hook {
             hook => hook,
         })
     }
+}
+
+/// Whether `task`, one entry of a `Stop`'s `background_tasks`, is a background agent at work.
+fn is_agent_at_work(task: &serde_json::Value) -> bool {
+    let field = |key: &str| task.get(key).and_then(|v| v.as_str()).unwrap_or_default();
+    AGENT_KINDS.contains(&field("type")) && AT_WORK.contains(&field("status"))
 }
 
 /// Something that happened to a session.
