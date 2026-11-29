@@ -2830,4 +2830,83 @@ describe("App", () => {
     expect(screen.queryByRole("searchbox")).toBeNull();
     inside.remove();
   });
+  describe("The top bar, the routes and the lenses", () => {
+    const lens = () => within(screen.getByRole("navigation", { name: "View" }));
+
+    it.each(["/", "/shipping", "/timeline", "/machines", "/factory", "/settings", "/settings/machines", "/terminals/t1"])("mounts one top bar over the sidebar and the page on %s", async (path) => {
+      mockActions();
+      await open(path, live);
+      const bars = screen.getAllByRole("navigation", { name: "Foundry" });
+      expect(bars).toHaveLength(1);
+      const top = bars[0].closest("header")!;
+      expect(top.compareDocumentPosition(document.querySelector("main")!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(top.compareDocumentPosition(document.getElementById("sidebar")!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(within(top).getByRole("button", { name: "New task" })).toBeDefined();
+      expect(within(top).getByRole("link", { name: "Settings" })).toBeDefined();
+    });
+
+    it("follows the route in the top bar: Board is current on / and on the lenses, Factory and Machines on their own pages", async () => {
+      mockActions();
+      const router = await open("/", live);
+      const current = () => ["Board", "Factory", "Machines"].filter((name) => within(screen.getByRole("navigation", { name: "Foundry" })).getByRole("link", { name }).getAttribute("aria-current") === "page");
+      expect(current()).toEqual(["Board"]);
+      fireEvent.click(within(screen.getByRole("navigation", { name: "Foundry" })).getByRole("link", { name: "Machines" }));
+      await waitFor(() => expect(router.state.location.pathname).toBe("/machines"));
+      expect(current()).toEqual(["Machines"]);
+      fireEvent.click(within(screen.getByRole("navigation", { name: "Foundry" })).getByRole("link", { name: "Factory" }));
+      await waitFor(() => expect(router.state.location.pathname).toBe("/factory"));
+      expect(current()).toEqual(["Factory"]);
+      fireEvent.click(within(screen.getByRole("navigation", { name: "Foundry" })).getByRole("link", { name: "Board" }));
+      await waitFor(() => expect(router.state.location.pathname).toBe("/"));
+      expect(current()).toEqual(["Board"]);
+    });
+
+    it("stays on the timeline after a reload on /timeline", async () => {
+      mockActions();
+      await open("/timeline", live);
+      expect(await screen.findByRole("region", { name: "Timeline" })).toBeDefined();
+      expect(screen.queryByRole("region", { name: "Working" })).toBeNull();
+      expect(lens().getByRole("link", { name: "Timeline" }).getAttribute("aria-current")).toBe("page");
+    });
+
+    it("stays grouped by shipping after a reload on /shipping", async () => {
+      mockActions();
+      await open("/shipping", live);
+      expect(lens().getByRole("link", { name: "Shipping" }).getAttribute("aria-current")).toBe("page");
+      expect(screen.queryByRole("region", { name: "Working" })).toBeNull();
+      expect(screen.queryByRole("region", { name: "Timeline" })).toBeNull();
+      expect(await screen.findByRole("region", { name: /Only here|No changes yet|Not read from here/ })).toBeDefined();
+    });
+
+    it("opens grouped by attention on /", async () => {
+      mockActions();
+      await open("/", live);
+      expect(await screen.findByRole("region", { name: "Working" })).toBeDefined();
+      expect(lens().getByRole("link", { name: "Lanes" }).getAttribute("aria-current")).toBe("page");
+    });
+
+    it("keeps the board's head, and a task half typed in it, over a change of lens", async () => {
+      mockActions();
+      const router = await open("/", live);
+      const task = screen.getByRole("textbox", { name: "New task" }) as HTMLTextAreaElement;
+      fireEvent.change(task, { target: { value: "make the footer say the version" } });
+      for (const [name, path] of [["Shipping", "/shipping"], ["Timeline", "/timeline"], ["Lanes", "/"]] as const) {
+        fireEvent.click(lens().getByRole("link", { name }));
+        await waitFor(() => expect(router.state.location.pathname).toBe(path));
+        expect(screen.getByRole("textbox", { name: "New task" })).toBe(task);
+        expect((screen.getByRole("textbox", { name: "New task" }) as HTMLTextAreaElement).value).toBe("make the footer say the version");
+      }
+    });
+
+    it("shows the machines on /machines as a page of their own: a Machines heading, no task box, counts line or lens control", async () => {
+      mockActions();
+      await open("/machines", live);
+      expect(await screen.findByRole("heading", { level: 1, name: "Machines" })).toBeDefined();
+      expect(await screen.findByRole("article", { name: "studio" })).toBeDefined();
+      expect(screen.queryByRole("textbox", { name: "New task" })).toBeNull();
+      expect(screen.queryByRole("navigation", { name: "View" })).toBeNull();
+      expect(screen.queryByText(/\d+ sessions? ·/)).toBeNull();
+      expect(screen.queryByRole("region", { name: "Working" })).toBeNull();
+    });
+  });
 });
