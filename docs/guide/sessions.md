@@ -188,7 +188,7 @@ End and clear work for a terminal on any machine Foundry can reach. This machine
 
 - **End** stops a terminal that still runs. Foundry asks first and says what is lost: a turn in progress stops where it is, or Claude closes without your answer. The workspace, its worktree and its branch stay. It is in the terminal's menu.
 - **Clear** removes a terminal that has already ended, with its final screen, without asking. **Clear N ended** does it for every ended terminal of a workspace. Both are in the terminal's menu, and **Clear N ended** is also among the sidebar's workspace actions. Each machine in the sidebar has its own **Clear N ended** for all its workspaces, and the rail's Sessions list has **Clear N** for its **Ended** group. See [The sidebar](board.md#the-sidebar).
-- **Archive** stops a workspace's terminals and removes its worktree. It is in the terminal's menu, among the sidebar's workspace actions, behind the box button on a board card, and, for a workspace on this machine, on the board card's pull request line once that pull request is merged. Foundry asks first. See [Archive a workspace](#archive-a-workspace).
+- **Archive** stops a workspace's terminals and removes its worktree. It is in the terminal's menu, among the sidebar's workspace actions, behind the box button on a board card, and, for a workspace on this machine, on the board card's pull request line once that pull request is merged. When nothing in the workspace runs and no live factory run builds in it, it archives at once. Otherwise Foundry asks first. See [Archive a workspace](#archive-a-workspace) for when it still asks.
 
 When the open terminal goes, its neighbouring tab shows, or the board if it was the last.
 
@@ -196,11 +196,13 @@ When the open terminal goes, its neighbouring tab shows, or the board if it was 
 
 ![The archive dialog after the machine held it up: the commits kept, the uncommitted files lost, the terminals that stop, and Archive anyway](images/sessions-archive-held.png)
 
+**Archive** skips the dialog when nothing in the workspace runs (no terminals, or only ended ones) and no live factory run builds in it. The archive then starts at once, unforced. It still opens the dialog first while the page shows the fleet this browser remembered or the link to the daemon is lost, and, for a project whose factory is on, until the factory's status has arrived, since until then it cannot tell whether a live run builds there.
+
 The dialog names every terminal that stops, and marks one that would stop mid-turn or without your answer. For a workspace on this machine it also lists the commits that stay on the branch and the uncommitted files that go with the worktree. For another machine's workspace it cannot read those, and says that machine lists any work that would be lost before it archives.
 
 Press **Archive** and the dialog closes at once. The archive runs in the background. The workspace's sidebar row and board card read **Archiving…** until it is gone. Then a line at the foot of the screen says it was archived and names the branch it kept. The line goes after a few seconds, or press **Dismiss**.
 
-The machine that owns the workspace checks again before it removes anything. If archiving would lose work, it holds the archive up and the dialog comes back with **Archiving now would lose this work**. That part lists the uncommitted files, the unpushed commits and any submodules, or says the folder is no longer a git worktree, so nothing in it can be checked. **Archive anyway** forces it. If the archive fails, the dialog comes back and says why. The branch is always kept.
+The machine that owns the workspace checks again before it removes anything. If archiving would lose work, it holds the archive up and the dialog opens, or comes back, with **Archiving now would lose this work**. That part lists the uncommitted files, the unpushed commits and any submodules, or says the folder is no longer a git worktree, so nothing in it can be checked. **Archive anyway** forces it. If the archive fails, the dialog opens, or comes back, and says why. The branch is always kept.
 
 ## On a phone
 
