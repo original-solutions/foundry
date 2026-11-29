@@ -28,7 +28,7 @@ export function useFactoryOverview(statuses: Record<string, FactoryStatus> | und
 export const FactoryContext = createContext<Record<string, ProjectFactory> | undefined>(undefined);
 
 /** A project with no factory setting: off. */
-export const FACTORY_OFF: ProjectFactory = { on: false, login: "", paused: false };
+export const FACTORY_OFF: ProjectFactory = { on: false, login: "", paused: false, priority: "normal" };
 
 /** A project's factory setting as a key that does not depend on the order of a JSON object's fields. */
 const keyOf = (f: ProjectFactory) => `${f.on}|${f.paused}|${f.login}`;
