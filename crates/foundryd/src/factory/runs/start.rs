@@ -26,6 +26,8 @@
 //!   older claim comment is on it (a cut-short claim or the runner's own is not the newest
 //!   claim of a `ready` issue that matters); [`advance`] reads the claim comment of a run that
 //!   has no events, which is the takeover the spec names.
+//! - [`claim`] also reads the live body's `## Depends on` and skips an issue that names an open
+//!   issue, so an edit made after the pass's snapshot is not claimed past.
 //! - Claims paused is a setting, not a file in a data directory (`claims.ts`).
 //! - There is no T3 project to look up, no host or cloud launch message and no cooldown
 //!   fallback of the model: the session starts on the fleet's model and effort. A gate lock
@@ -55,7 +57,7 @@ use crate::factory::github::read::{
     issue_query_args,
 };
 use crate::factory::github::{
-    Claim, IssueDetail, OpenPullRequest, OtherKind, Tracker, TrackerError, newest_claim,
+    Blocker, Claim, IssueDetail, OpenPullRequest, OtherKind, Tracker, TrackerError, newest_claim,
 };
 use crate::factory::ledger::events::{
     Cause, CauseStep, Event, ModelOption, OptionValue, Outcome, ResumedFrom, names,
@@ -124,6 +126,23 @@ pub fn claims_paused(settings: &super::RunSettings) -> Option<ClaimPause> {
     }
 }
 
+/// "blocked by #2, other/repo#3", each blocker followed by the note the pass's claims step shows
+/// after a blocker named in `## Depends on` text.
+fn blocked_by_text(repo: &str, blockers: &[Blocker]) -> String {
+    let named: Vec<String> = blockers
+        .iter()
+        .map(|blocker| {
+            let note = " (from Depends on, add the GitHub link)";
+            if blocker.repo.eq_ignore_ascii_case(repo) {
+                format!("#{}{note}", blocker.number)
+            } else {
+                format!("{}#{}{note}", blocker.repo, blocker.number)
+            }
+        })
+        .collect();
+    format!("blocked by {}", named.join(", "))
+}
+
 /// What [`claim`] did.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ClaimOutcome {
@@ -178,6 +197,14 @@ pub fn claim(ctx: &RunContext<'_>, issue: u64, target: Target) -> Result<ClaimOu
                 "issue #{issue} is already assigned to {}",
                 detail.assignees.join(", ")
             ),
+        });
+    }
+    // The live body's `## Depends on`, not the pass's snapshot's, which can be older: an edit
+    // that added a blocker since is not claimed past. No extra call is made for the body.
+    let blockers = ctx.tracker.text_blockers(repo, issue, &detail.body)?;
+    if !blockers.is_empty() {
+        return Ok(ClaimOutcome::Skipped {
+            reason: blocked_by_text(repo, &blockers),
         });
     }
     // Before the claim: nothing is written for an issue that is not approved except the
