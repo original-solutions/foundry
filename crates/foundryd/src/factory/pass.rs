@@ -42,12 +42,12 @@
 //!    issue it did not claim, whether no slot or no machine was free or its claim was skipped,
 //!    refused, abandoned or failed. A paused project, one with nothing ready or only
 //!    postponed, blocked, gating or unreadable issues, and one whose pass does not hold the
-//!    lease, is not. An issue's blockers are read only when a slot is free and no claim of the
-//!    pass has found no machine, so an issue held back for a slot or behind that refusal is not
-//!    known to be blocked and counts as unblocked: a project whose ready issues are all blocked
-//!    can be waiting while the fleet is full, until a pass with a free slot reads them. A claim
-//!    that reuses the slot of its own cut-short triage run is not held back, even after an
-//!    earlier claim of the pass found every machine kept. Feedback rounds, gates and a claimed
+//!    lease, is not. An issue held back for want of a slot, or behind an earlier claim of the
+//!    pass that found no machine, has its blockers left unread, so it is not known to be
+//!    blocked and counts as unblocked: a project whose ready issues are all blocked can be
+//!    waiting while the fleet is full, until a pass with a free slot reads them. A claim that
+//!    reuses the slot of its own cut-short triage run is not held back, even after an earlier
+//!    claim of the pass kept some machine for a stronger project. Feedback rounds, gates and a claimed
 //!    run that needs a machine are not held back for a waiting project: finishing work already
 //!    started comes first.
 //! 7. A machine heard from again (online now, not at the previous pass) has the orphans of
@@ -1613,9 +1613,11 @@ impl<'a, 'w> Pass<'a, 'w> {
         issues.sort_by_key(|issue| issue.number);
         issues.dedup_by_key(|issue| issue.number);
         let paused = start::claims_paused(self.settings);
-        // Why a claim of this pass found no machine, and whether some machine was kept for a
-        // stronger waiting project. Each later issue waits with it, save one whose claim takes
-        // no new slot when a machine was kept: no machine is kept from that claim.
+        // Why a claim of this pass that took a new slot found no machine, and whether some
+        // machine was kept for a stronger waiting project. Each later issue waits with it, save
+        // one whose claim takes no new slot when a machine was kept: no machine is kept from
+        // that claim, and its own refusal is not kept here, as it would hide the kept machines
+        // from the later claims that take a new slot.
         let mut no_machine: Option<(String, bool)> = None;
         // Whether an unblocked ready issue was left unclaimed, which makes the project a waiting
         // one: for want of a slot or a machine, or because its claim failed, was skipped,
@@ -1739,7 +1741,9 @@ impl<'a, 'w> Pass<'a, 'w> {
                     give_back(book);
                     left = true;
                     let reason = no_machine_reason(&refused);
-                    no_machine = Some((reason.clone(), !refused.kept_for.is_empty()));
+                    if taken {
+                        no_machine = Some((reason.clone(), !refused.kept_for.is_empty()));
+                    }
                     wait(self, reason);
                     continue;
                 }
