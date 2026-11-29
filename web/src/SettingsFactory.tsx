@@ -78,7 +78,8 @@ function Form({ saved: overview }: { saved: FactorySettings }) {
   const saved: FactorySettings = { ...overview, model: overview.model === HIDDEN ? known.model : overview.model, effort: overview.effort === HIDDEN ? known.effort : overview.effort };
 
   const now = texts(saved);
-  const draft = useReviewDraft(now, (a, b) => diff(a, b, defs));
+  // A number typed as another form of the saved one ("03" for 3) is the saved value, so it follows the overview again.
+  const draft = useReviewDraft(now, (a, b) => diff(a, b, defs), (key, value) => diff(now, { ...now, [key]: value }, defs).length === 0);
   const { values } = draft;
   const changes = diff(now, values, defs);
   const stale = changes.map((c) => c.key).filter((key) => draft.moved.has(key));
