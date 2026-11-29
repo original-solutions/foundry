@@ -639,6 +639,10 @@ mod tests {
                 .push((call.clone(), request.bearer.clone()));
             (self.script)(&call, &request.bearer)
         }
+
+        fn api(&self) -> &str {
+            "fake"
+        }
     }
 
     fn ok(status: u16, body: &str) -> Result<Reply, String> {
@@ -823,6 +827,8 @@ mod tests {
         assert_eq!(tokens.token("rawphp").unwrap().token, second.token);
         assert_eq!(github.count(MINT_11), 1);
         assert_eq!(github.count(MINT_12), 1);
+        // One App held for both: its slug is read once.
+        assert_eq!(github.count("GET /app"), 1);
     }
 
     #[test]
@@ -860,8 +866,59 @@ mod tests {
             .iter()
             .filter(|(call, _)| call.starts_with("GET /installation/repositories"))
             .collect();
-        assert_eq!(listings.len(), 3);
+        // Listed once for the token, and kept with it.
+        assert_eq!(listings.len(), 1);
         assert!(listings.iter().all(|(_, bearer)| bearer == "ghs_12_1"));
+    }
+
+    #[test]
+    fn a_selected_installations_list_is_kept_with_its_token_and_read_again_with_the_next() {
+        let wall = Wall::at(NOW);
+        let github = Arc::new(github(&wall));
+        let tokens = minter(holding(&["rawphp"]), github.clone(), &wall);
+        let listing = "GET /installation/repositories?per_page=100&page=1";
+        assert!(tokens.reaches("rawphp/one").unwrap());
+        assert!(!tokens.reaches("rawphp/three").unwrap());
+        assert_eq!(github.count(listing), 1);
+
+        let token = tokens.token("rawphp").unwrap();
+        wall.set(token.expires_at - 5 * 60 * 1000);
+        assert!(tokens.reaches("rawphp/two").unwrap());
+        assert_eq!(github.count(MINT_12), 2);
+        assert_eq!(github.count(listing), 2);
+        let bearers: Vec<String> = github
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(call, _)| call == listing)
+            .map(|(_, bearer)| bearer.clone())
+            .collect();
+        assert_eq!(bearers, ["ghs_12_1", "ghs_12_2"]);
+    }
+
+    #[test]
+    fn a_replaced_app_is_minted_for_at_once_though_its_old_token_still_runs() {
+        let wall = Wall::at(NOW);
+        let github = Arc::new(github(&wall));
+        let secrets = holding(&["original-solutions"]);
+        let tokens = minter(secrets.clone(), github.clone(), &wall);
+        let first = tokens.token("original-solutions").unwrap();
+        secrets
+            .set(
+                "github-app:original-solutions",
+                &format!("42\n{}", test_app_pem()),
+            )
+            .unwrap();
+        let second = tokens.token("original-solutions").unwrap();
+        assert_ne!(second.token, first.token);
+        assert_eq!(github.count(MINT_11), 2);
+        // A new App's slug is read again.
+        assert_eq!(github.count("GET /app"), 2);
+        let jwt = github.bearers().last().cloned().unwrap();
+        let claims: serde_json::Value =
+            serde_json::from_slice(&part(jwt.split('.').nth(1).unwrap())).unwrap();
+        assert_eq!(claims["iss"], 42);
     }
 
     #[test]
@@ -1052,15 +1109,37 @@ mod tests {
     #[test]
     fn a_network_failure_is_its_own_failure() {
         let wall = Wall::at(NOW);
-        let github = Arc::new(FakeGitHub::new(|_, _| Err("the connection failed".into())));
-        let tokens = minter(holding(&["original-solutions"]), github, &wall);
+        // A transport that echoes what it was sent: the minter takes the bearer out.
+        let github = Arc::new(FakeGitHub::new(|_, bearer| {
+            Err(format!("the connection failed sending {bearer}"))
+        }));
+        let tokens = minter(holding(&["original-solutions"]), github.clone(), &wall);
         let error = tokens.token("original-solutions").unwrap_err();
         assert!(matches!(error, MintError::Network { .. }), "{error}");
         assert!(
             error.to_string().contains("the connection failed"),
             "{error}"
         );
-        names_only(&error, "original-solutions", &[]);
+        let jwt = github.bearers()[0].clone();
+        names_only(&error, "original-solutions", &[&jwt]);
+    }
+
+    #[test]
+    fn a_network_failure_with_a_token_kept_holds_no_token() {
+        let wall = Wall::at(NOW);
+        let fine = github(&wall);
+        let github = Arc::new(FakeGitHub::new(move |call, bearer| {
+            if call.starts_with("GET /installation/repositories") {
+                Err(format!("reset while sending Bearer {bearer}"))
+            } else {
+                (fine.script)(call, bearer)
+            }
+        }));
+        let tokens = minter(holding(&["rawphp"]), github, &wall);
+        let token = tokens.token("rawphp").unwrap();
+        let error = tokens.reaches("rawphp/one").unwrap_err();
+        assert!(matches!(error, MintError::Network { .. }), "{error}");
+        names_only(&error, "rawphp", &[&token.token]);
     }
 
     #[test]
@@ -1090,6 +1169,32 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_token_or_an_empty_slug_is_an_answer_that_cannot_be_read() {
+        let expires = format_ts(NOW + HOUR);
+        let empty_token = format!(r#"{{"token":"","expires_at":"{expires}"}}"#);
+        for (empty, body) in [
+            ("GET /app", r#"{"id":5972789,"slug":""}"#.to_owned()),
+            (MINT_11, empty_token),
+        ] {
+            let wall = Wall::at(NOW);
+            let fine = github(&wall);
+            let github = Arc::new(FakeGitHub::new(move |call, bearer| {
+                if call == empty {
+                    ok(if call == MINT_11 { 201 } else { 200 }, &body)
+                } else {
+                    (fine.script)(call, bearer)
+                }
+            }));
+            let tokens = minter(holding(&["original-solutions"]), github, &wall);
+            let error = tokens.token("original-solutions").unwrap_err();
+            assert!(
+                matches!(error, MintError::Answer { .. }),
+                "{empty}: {error}"
+            );
+        }
+    }
+
+    #[test]
     fn a_failed_mint_keeps_nothing_and_the_next_call_tries_again() {
         let wall = Wall::at(NOW);
         let fine = github(&wall);
@@ -1110,6 +1215,8 @@ mod tests {
             "ghs_11_1"
         );
         assert_eq!(github.count(MINT_11), 2);
+        // The App's slug, read before the refusal, is not read again.
+        assert_eq!(github.count("GET /app"), 1);
     }
 
     #[test]
@@ -1233,8 +1340,15 @@ mod tests {
     }
 
     #[test]
-    fn the_daemons_minter_calls_githubs_api() {
+    fn the_daemons_minter_calls_githubs_api_on_this_machines_wall_clock() {
         assert_eq!(API, "https://api.github.com");
         assert_eq!(RENEW_BEFORE, std::time::Duration::from_secs(300));
+        let tokens = AppTokens::for_daemon(Arc::new(MemorySecrets::default()));
+        assert_eq!(tokens.http.api(), API);
+        let system = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
+        assert!((tokens.wall)().abs_diff(system) < 5_000);
     }
 }

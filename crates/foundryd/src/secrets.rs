@@ -3336,6 +3336,12 @@ mod tests {
     fn hide_known_hides_a_held_apps_key_with_its_line_breaks_changed() {
         let secrets = holding_app();
         let pem = test_app_pem();
+        // Written with `\n`, as JSON and a debug form write it, the key is one span.
+        let escaped = pem.replace('\n', "\\n");
+        assert_eq!(
+            hide_known(&format!("key: {escaped} end"), &secrets),
+            "key: *** end"
+        );
         for changed in [
             pem.replace('\n', "\r\n"),
             pem.replace('\n', " "),
@@ -3391,6 +3397,30 @@ mod tests {
             .unwrap();
         let line = &key_lines()[5];
         assert_eq!(hide_known(&format!("a {line} b"), &secrets), "a *** b");
+    }
+
+    #[test]
+    fn a_held_app_gives_hide_known_no_empty_value() {
+        for value in ["1\n", "1", "", "1\n\n-----BEGIN RSA PRIVATE KEY-----\n"] {
+            let values = app_key_values(value);
+            assert!(values.iter().all(|value| !value.is_empty()), "{values:?}");
+        }
+    }
+
+    #[test]
+    fn storing_an_app_or_a_github_token_says_no_restart_is_needed_and_others_say_restart() {
+        for name in ["github-app:acme", "github:octocat"] {
+            assert_eq!(
+                stored_message(name),
+                format!("foundryd secret set {name}: stored; no restart is needed")
+            );
+        }
+        for name in [GATEWAY, GATEWAY_MANAGEMENT, VIMS] {
+            assert!(
+                stored_message(name).ends_with("restart foundryd so new sessions use it"),
+                "{name}"
+            );
+        }
     }
 
     #[test]
