@@ -74,9 +74,9 @@
 //! that run ([`Workspaces::archive_unless_running`]) refuses too while one of them runs in the
 //! workspace, so a build session that sits idle is not closed under the factory. An archive
 //! checks, closes the workspace's terminals, checks again for what they wrote as they were hung
-//! up, removes the worktree and keeps the branch. A refusal at the first check changes nothing; a refusal at the second
-//! leaves the terminals closed and the worktree as it is. Only a forced archive passes `--force`
-//! to git. The removal does not wait for the worktree's files to go: its folder is moved to
+//! up, removes the worktree and keeps the branch. A refusal at the first check changes nothing;
+//! a refusal at the second leaves the terminals closed and the worktree as it is. Only a forced
+//! archive passes `--force` to git. The removal does not wait for the worktree's files to go: its folder is moved to
 //! `<data dir>/removing/<workspace id>`, git forgets the worktree, and the folder is deleted in
 //! the background. With the folder moved, git no longer reads it, so the second check is the
 //! last one; it reads what git's own check reads and refuses any checked-out submodule. A

@@ -1604,8 +1604,9 @@ impl Daemon {
             .unwrap()
     }
 
-    /// Starts a factory session of `project` in `workspace` as the factory's start route does:
-    /// under the workspace's lifecycle lock, through [`Workspaces::start_in`], where it waits
+    /// Starts a factory session of `project` in `workspace` in the shape the factory's start
+    /// route has (`api/factory.rs`), not through it: under the workspace's lifecycle lock,
+    /// through [`Workspaces::start_in`], where it waits
     /// `hold` before it starts the session. A refused start is the status the route would
     /// answer with.
     async fn try_start_factory(
