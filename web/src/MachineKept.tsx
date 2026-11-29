@@ -140,11 +140,18 @@ function LoginRow({ machine, login, isDefault, editable }: { machine: MachineVie
   );
 }
 
-/** Always mounted, so its result line outlives the section locking while a send is out. */
+/**
+ * Always mounted, so its result line outlives the section locking while a send is out. Typed values
+ * do not outlive a lock: they are cleared when the section locks.
+ */
 function AddToken({ machine, editable }: { machine: MachineView; editable: boolean }) {
   const [login, setLogin] = useState("");
   const [token, setToken] = useState("");
   const send = useSend(machine.name);
+  if (!editable && (login || token)) {
+    setLogin("");
+    setToken("");
+  }
   const names = login.trim();
   const line = <Line result={send.result} />;
   if (!editable) return line;
@@ -218,6 +225,7 @@ function Keys({ machine, held, editable }: { machine: MachineView; held?: Machin
 function KeyRow({ machine, title, name, flag, editable }: { machine: MachineView; title: string; name: string; flag?: boolean; editable: boolean }) {
   const [value, setValue] = useState("");
   const send = useSend(machine.name);
+  if (!editable && value) setValue("");
   const state = flag === undefined ? "unknown" : flag ? "Set" : "Not set";
   const lower = title.toLowerCase();
   const verb = flag ? "Replace" : "Set";
