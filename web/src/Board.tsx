@@ -141,7 +141,7 @@ export function Board({
           <div className="flex flex-col gap-2">
             <p className={`flex items-center gap-2 px-1 pb-1 text-sm font-medium md:hidden ${needs ? "text-amber-300" : "text-neutral-400"}`}>
               <StateGlyph glyph={needs ? "waiting" : "ready"} still />
-              {glance(board)}
+              {glance(board, waiting)}
             </p>
             <Composer mode="bar" id="board-task" projects={projects} workspaces={workspaces} launch={launch} onCreated={(session, warning) => onCreated(session, warning)} onJump={onJump} doneLabel="Clear" />
             <WaitingList />

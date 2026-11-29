@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient, type UseMutationResult } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { useId, useState } from "react";
+import { useId, useState, type ReactNode } from "react";
 import { couldNot } from "../labels";
 import { pollEvery, RETRY_EVERY } from "../poll";
 import { Ticks } from "../Ticks";
@@ -105,58 +105,12 @@ function Alerts({ items, error }: { items: AttentionItem[]; error: Error | null 
       ) : (
         <ul className="divide-y divide-neutral-800 overflow-hidden rounded-lg border border-neutral-800 bg-neutral-900 text-sm">
           {lines.map((item) => (
-            <Alert key={item.id} item={item} acting={acting} />
+            <Line key={item.id} item={item} machine={item.machine_name} todo={item.todo} where={<Where item={item} />} acting={acting} className="px-3 py-2" />
           ))}
           {cards.map((group) => (group.items.length === 1 ? <Single key={group.key} item={group.items[0]} acting={acting} /> : <Group key={group.key} group={group} acting={acting} />))}
         </ul>
       )}
     </section>
-  );
-}
-
-/**
- * One alert on one line: what happened (the first line of it; the whole, then what to do, in its title), its machine,
- * then its link and buttons. As a group's line does, it opens, by click or keyboard, to all of what happened and what to
- * do, so a command such as `foundryd secret set …` or a setup's "read its terminal" is there on a phone too.
- */
-function Alert({ item, acting }: { item: AttentionItem; acting: Acting }) {
-  const [open, setOpen] = useState(false);
-  return (
-    <li className="px-3 py-2">
-      <div className="flex items-baseline gap-2">
-        {/* w-0 and flex-1, as a group's line: the text is one unwrapped line and takes what is left. */}
-        <button
-          type="button"
-          aria-expanded={open}
-          title={`${item.what}\n\n${item.todo}`}
-          onClick={() => setOpen(!open)}
-          className="flex w-0 min-w-0 flex-1 items-baseline gap-1.5 text-left text-neutral-200 hover:text-neutral-50"
-        >
-          <span aria-hidden="true" className="text-neutral-500">
-            {open ? "▾" : "▸"}
-          </span>
-          <span className="truncate">
-            <Ticks text={collapsed(item.what)} />
-          </span>
-        </button>
-        <span className="shrink-0 text-xs text-neutral-500">{item.machine_name}</span>
-        <span className="flex shrink-0 gap-3">
-          <Where item={item} />
-          <Actions item={item} acting={acting} />
-        </span>
-      </div>
-      {open && (
-        <div className="space-y-1 py-1 pl-4">
-          <p className="whitespace-pre-line text-neutral-300">
-            <Ticks text={item.what} />
-          </p>
-          <p className="text-neutral-400">
-            <Ticks text={item.todo} />
-          </p>
-        </div>
-      )}
-      <Outcome item={item} acting={acting} />
-    </li>
   );
 }
 
@@ -219,24 +173,29 @@ function Group({ group, acting }: { group: AttentionGroup; acting: Acting }) {
       )}
       <ul className="space-y-0.5 pt-1">
         {group.items.map((item) => (
-          <Line key={item.id} item={item} group={group} acting={acting} />
+          <Line key={item.id} item={item} machine={group.machine_name === null ? item.machine_name : null} todo={group.todo === null ? item.todo : null} acting={acting} />
         ))}
       </ul>
     </li>
   );
 }
 
-/** One item of a group: what happened on one line (`collapsed`), opening to all of it and anything the group does not say for it. */
-function Line({ item, group, acting }: { item: AttentionItem; group: AttentionGroup; acting: Acting }) {
+/**
+ * One item on one line: what happened (`collapsed`; the whole, then `todo`, in its title), its `machine` and `where` to go
+ * when given, then its links and buttons. By click or keyboard it opens to all of what happened and `todo`, so a command
+ * such as `foundryd secret set …` is there on a phone too. A group's line leaves out what the group says once (its machine,
+ * its todo); a one-line alert (`oneLine`) gives both, and its link.
+ */
+function Line({ item, machine, todo, where, acting, className }: { item: AttentionItem; machine: string | null; todo: string | null; where?: ReactNode; acting: Acting; className?: string }) {
   const [open, setOpen] = useState(false);
   return (
-    <li>
+    <li className={className}>
       <div className="flex items-baseline gap-2">
         {/* w-0: a line is one unwrapped line, and without it the longest one sets the card's width (900 px on a 390 px phone); flex-1 gives it what is left. */}
         <button
           type="button"
           aria-expanded={open}
-          title={item.what}
+          title={todo === null ? item.what : `${item.what}\n\n${todo}`}
           onClick={() => setOpen(!open)}
           className="flex w-0 min-w-0 flex-1 items-baseline gap-1.5 text-left text-neutral-200 hover:text-neutral-50"
         >
@@ -247,9 +206,10 @@ function Line({ item, group, acting }: { item: AttentionItem; group: AttentionGr
             <Ticks text={collapsed(item.what)} />
           </span>
         </button>
-        {group.machine_name === null && <span className="shrink-0 text-xs text-neutral-500">{item.machine_name}</span>}
-        {acts(item) && (
+        {machine !== null && <span className="shrink-0 text-xs text-neutral-500">{machine}</span>}
+        {(where || acts(item)) && (
           <span className="flex shrink-0 gap-3">
+            {where}
             <Actions item={item} acting={acting} />
           </span>
         )}
@@ -259,9 +219,9 @@ function Line({ item, group, acting }: { item: AttentionItem; group: AttentionGr
           <p className="whitespace-pre-line text-neutral-300">
             <Ticks text={item.what} />
           </p>
-          {group.todo === null && (
+          {todo !== null && (
             <p className="text-neutral-400">
-              <Ticks text={item.todo} />
+              <Ticks text={todo} />
             </p>
           )}
         </div>

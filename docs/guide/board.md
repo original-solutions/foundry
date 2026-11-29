@@ -273,7 +273,7 @@ On a phone, the board is the home and the sidebar is a drawer.
 
 ![The board on a phone: the strip to what needs you, a one-line summary, the task box, and the bottom bar](images/board-narrow.png)
 
-- A line above the task box sums the fleet, such as "2 need you · 2 working · 1 quiet".
+- A line above the task box sums the fleet, such as "2 need you · 2 working · 1 quiet": the terminals that need you, the same count as the **Board** badge, then the workspaces working and quiet.
 - A bar at the bottom has **Board**, **Factory**, **Machines** and **Workspaces**. The first three are the top bar's links, and the page you are on is marked. **Board** carries a badge with how many terminals need you, the same count as the top bar's **Board**, **Factory** one with how many runs are held up, and **Machines** a red dot while a machine is offline. The lens links, **Lanes**, **Shipping** and **Timeline**, sit in the board's head. **Workspaces** opens the sidebar as a drawer, and the close button or `Esc` shuts it.
 - The bar across the top shows the mark, **Jump to**, **New task** and **Settings**.
 - The strip to what needs you sits at the top of every page but the Lanes lens, as on a wide screen, with the **N alerts** chip beside it while the fleet has alerts. The tasks waiting for a machine sit under the task box, and the fleet's alerts in the **Needs you** section.

@@ -57,12 +57,13 @@ export function lanes(machines: MachineView[], all: Card[] = cards(machines)): {
 }
 
 /**
- * The board's lanes in one line, for a glance from a phone: how many workspaces need you (said
- * plainly when none do), then how many work and rest. A lane with nothing in it is left out.
+ * The board's lanes in one line, for a glance from a phone: how many need you (said plainly when
+ * none do), then how many workspaces work and rest. A lane with nothing in it is left out. How many
+ * need you is `needs`, the terminals that do (`needing().length`): the number the Needs you
+ * section and the phone bar's badge say.
  */
-export function glance(board: { lane: Lane; cards: Card[] }[]): string {
+export function glance(board: { lane: Lane; cards: Card[] }[], needs: number): string {
   const count = (lane: Lane) => board.find((l) => l.lane === lane)?.cards.length ?? 0;
-  const needs = count("needs");
   return [
     needs === 0 ? "Nothing needs you" : `${needs} ${needs === 1 ? "needs" : "need"} you`,
     ...(count("working") ? [`${count("working")} working`] : []),

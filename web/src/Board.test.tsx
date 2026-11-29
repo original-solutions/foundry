@@ -654,6 +654,14 @@ describe("On a phone", () => {
     expect(screen.getByText("1 needs you · 1 working · 1 quiet")).toBeDefined();
   });
 
+  it("counts at the top the terminals that need you, as the Needs you section does, not the cards", async () => {
+    const twice: AnyRecord[] = [sample(ME, 1), workspace(ME, "w1", "fix login"), terminal(ME, "t1", "w1"), session(ME, "s1", "w1", "t1", "waiting_for_you"), terminal(ME, "t2", "w1"), session(ME, "s2", "w1", "t2", "waiting_for_you")];
+    await show(fleet(twice, settings()));
+    expect(screen.getByText("2 need you")).toBeDefined();
+    const needs = screen.getByRole("region", { name: "Needs you" });
+    expect(within(needs).getAllByText(/^\d+$/)[0].textContent).toBe("2");
+  });
+
   it("keeps the lens links, which the phone bar does not carry, and hides only the counts beside them", async () => {
     await show(fleet(records(), settings()));
     const lens = screen.getByRole("navigation", { name: "View" });
