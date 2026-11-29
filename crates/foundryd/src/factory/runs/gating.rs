@@ -199,7 +199,8 @@
 //! (`gate::ci_results_comment`) built from that recorded read. A read that fails in the wait
 //! decides nothing and is the pass's error until `checks_minutes` have passed, then the run is
 //! stuck naming what could not be read. A pass gated in CI that a later pass finds on record is
-//! read by the Actions runs alone, as it was decided.
+//! read by the Actions runs alone, as it was decided, on the checks its own lines name when the
+//! config no longer lists any, and a check it finds failed is also written as a failing line.
 //!
 //! The placement settings (`SharedSettings`) are a parameter: `RunContext` holds none, and
 //! `placing::place_gate` needs them.
@@ -801,8 +802,11 @@ const CI_UNREAD_CHECKS: &str = "the required checks";
 
 /// The `gate_command` line of a required check on an attempt gated in CI: `required check <name>`.
 fn check_command(name: &str) -> String {
-    format!("required check {name}")
+    format!("{CHECK_COMMAND}{name}")
 }
+
+/// What a required check's `gate_command` line starts with, before the check's name.
+const CHECK_COMMAND: &str = "required check ";
 
 /// The error of a pull request bound to the run that a read no longer finds.
 fn gone() -> RunError {
@@ -1084,6 +1088,17 @@ impl Log {
     /// Whether `attempt` was gated in CI.
     fn is_ci(&self, attempt: u32) -> bool {
         self.ci_of(attempt).is_some()
+    }
+
+    /// The checks attempt `attempt`, gated in CI, recorded as passed: the names its
+    /// `required check <name>` lines with exit code 0 give.
+    fn ci_passed_checks(&self, attempt: u32) -> Vec<String> {
+        self.lines
+            .iter()
+            .filter(|(line_attempt, _, code)| *line_attempt == attempt && *code == 0)
+            .filter_map(|(_, command, _)| command.strip_prefix(CHECK_COMMAND))
+            .map(str::to_owned)
+            .collect()
     }
 
     /// The could-not-run no gate has been requested since: a gate waiting to be tried again.
@@ -3121,7 +3136,14 @@ impl Gate<'_, '_> {
         state: Option<SessionState>,
         turn: Option<u64>,
     ) -> Result<GateStep, RunError> {
-        let required = &self.ctx.config.required_checks;
+        // A pass gated in CI is read as it was decided, by the Actions runs alone, and finished
+        // on a recorded read: with the required checks since dropped from the config, the
+        // checks its own lines name are read.
+        let ci = log.is_ci(pass.attempt);
+        let required = match &self.ctx.config.required_checks {
+            names if names.is_empty() && ci => &log.ci_passed_checks(pass.attempt),
+            names => names,
+        };
         let wanted = !required.is_empty() && seen.checks_passed.as_deref() != Some(&pass.sha);
         let pull = self.ctx.tracker.pull_request(self.ctx.repo(), self.pr)?;
         // The binding is not looked at again after a recorded pass, as in the runner (gating.ts,
@@ -3139,15 +3161,20 @@ impl Gate<'_, '_> {
             return self.finish_pass(pass, true);
         }
         let attempt = pass.attempt;
-        // A pass gated in CI is read as it was decided, by the Actions runs alone.
-        let ci = log.is_ci(attempt);
+        // A failed check of a pass gated in CI is also its failing line, as in its wait.
+        let lines_of = |failed: Vec<String>| if ci { failed } else { Vec::new() };
         // A decision on record stands.
-        if seen
+        if let Some(failed) = seen
             .checks_failed
             .as_ref()
-            .is_some_and(|failed| failed.sha == pass.sha)
+            .filter(|failed| failed.sha == pass.sha)
         {
-            return self.checks_failed(attempt, pull, state, turn, None, &[]);
+            let names = failed
+                .failed
+                .iter()
+                .map(|check| check.name.clone())
+                .collect();
+            return self.checks_failed(attempt, pull, state, turn, None, &lines_of(names));
         }
         if let Some(timed) = seen
             .checks_timed_out
@@ -3167,7 +3194,8 @@ impl Gate<'_, '_> {
                 {
                     return Ok(step);
                 }
-                self.checks_failed(attempt, pull, state, turn, Some(read), &[])
+                let lines = lines_of(failed_names(&checks));
+                self.checks_failed(attempt, pull, state, turn, Some(read), &lines)
             }
             ChecksSay::Passed => {
                 self.record(read, "required-checks-read", attempt)?;
@@ -3179,8 +3207,8 @@ impl Gate<'_, '_> {
 
     /// A required check of attempt `attempt` failed: it goes back to the session once the
     /// session can take it. `read`, when this pass made it, is recorded first. `ci_failed` names
-    /// the failed checks of an attempt gated in CI that no pass recorded, whose lines and
-    /// `gate_finished` are written next (`ci_lines`); it is empty for a pass on record.
+    /// the failed checks of an attempt gated in CI, whose failing lines (and `gate_finished`,
+    /// when it has none) are written next (`ci_lines`); it is empty for a local gate's pass.
     fn checks_failed(
         &self,
         attempt: u32,
@@ -10868,6 +10896,44 @@ mod tests {
             assert_eq!(go(&rig, &run), GateStep::Passed { pr: 12 });
             assert_eq!(waits(&rig, &run), [wait_of(1, HEAD), wait_of(2, HEAD)]);
             assert_eq!(sends(&rig).len(), 1);
+        }
+
+        // Review round 2.
+
+        #[test]
+        fn a_ci_pass_cut_before_its_read_whose_check_then_fails_is_recorded_as_failed() {
+            let (rig, run, hub) = ci_built();
+            busy(&hub, HEAD);
+            assert_eq!(go(&rig, &run), GateStep::ChecksPending);
+            pass_cut_before_its_read(&rig, &run);
+            test_ended(&hub, HEAD, "failure");
+            assert_eq!(go(&rig, &run), GateStep::SentBack { attempt: 1 });
+            let failing: Vec<Value> = rig
+                .events(&run)
+                .into_iter()
+                .filter(|event| event.event == "gate_command" && event.data["exit_code"] != 0)
+                .map(|event| event.data["command"].clone())
+                .collect();
+            assert_eq!(failing, [json!("required check test")]);
+            assert_eq!(event_count(&rig, &run, "gate_finished"), 1);
+        }
+
+        #[test]
+        fn a_ci_pass_cut_before_its_read_finishes_on_its_own_checks_once_the_config_drops_them() {
+            let (mut rig, run, hub) = ci_built();
+            busy(&hub, HEAD);
+            assert_eq!(go(&rig, &run), GateStep::ChecksPending);
+            pass_cut_before_its_read(&rig, &run);
+            // The key and the checks are removed from the default branch's config.
+            rig.config.gate_in_ci = false;
+            rig.config.required_checks = vec![];
+            green(&hub, HEAD);
+            assert_eq!(go(&rig, &run), GateStep::Passed { pr: 12 });
+            assert_eq!(rig.sim.labels(), ["factory:pr-open"]);
+            assert_eq!(
+                comments_holding(&rig, "**Factory gate: passed**"),
+                [ci_comment(HEAD, 1)]
+            );
         }
     }
 }
