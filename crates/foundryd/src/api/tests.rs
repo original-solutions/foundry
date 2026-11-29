@@ -1599,13 +1599,27 @@ const ENDS: &str = "
 impl Daemon {
     /// Starts a factory session of `project` in `workspace` on the fake agent.
     async fn start_factory(&self, project: ProjectId, workspace: WorkspaceId) -> SessionId {
+        self.try_start_factory(project, workspace, Duration::ZERO)
+            .await
+            .unwrap()
+    }
+
+    /// Starts a factory session of `project` in `workspace` as the factory's start route does:
+    /// under the workspace's lifecycle lock, through [`Workspaces::start_in`], where it waits
+    /// `hold` before it starts the session. A refused start is the status the route would
+    /// answer with.
+    async fn try_start_factory(
+        &self,
+        project: ProjectId,
+        workspace: WorkspaceId,
+        hold: Duration,
+    ) -> Result<SessionId, StatusCode> {
         self.secrets
             .set(
                 &format!("{}{FACTORY_LOGIN}", crate::secrets::GITHUB_PREFIX),
                 TOKEN,
             )
             .unwrap();
-        let worktree = self.workspaces.worktree(workspace).await.unwrap();
         let start = crate::sessions::factory::FactoryStart {
             project,
             login: FACTORY_LOGIN.into(),
@@ -1616,10 +1630,18 @@ impl Daemon {
             line: "Build the issue.".into(),
             body: None,
         };
-        self.sessions
-            .start_factory(workspace, &worktree, start, first)
+        let sessions = self.sessions.clone();
+        self.workspaces
+            .start_in(workspace, move |worktree| async move {
+                tokio::time::sleep(hold).await;
+                Ok::<_, ApiError>(
+                    sessions
+                        .start_factory(workspace, &worktree, start, first)
+                        .await?,
+                )
+            })
             .await
-            .unwrap()
+            .map_err(|e| e.into_response().status())
     }
 
     /// The newest record of session `id`.
@@ -1807,6 +1829,56 @@ async fn an_unforced_archive_closes_a_persons_session_and_archives_the_clean_wor
         daemon.running(build_terminal),
         "another workspace's build is left alone"
     );
+}
+
+/// A factory start holds the workspace's lifecycle lock from before its session exists until
+/// the session is marked and recorded. A person's archive sent meanwhile waits for the lock and
+/// then finds the session: it is refused naming it, and the build still runs. An archive that
+/// lands first archives, and the start after it finds no workspace.
+#[tokio::test]
+async fn an_unforced_archive_waits_out_a_factory_start_and_is_refused_by_its_session() {
+    let daemon = Daemon::new(TURN).await;
+    let project = daemon.project();
+    let workspace = daemon.create_workspace(project, "race").await;
+    let path = format!("/api/workspaces/{workspace}/archive");
+    let (started, archived) = tokio::join!(
+        // Holds the lock with no session yet while the archive arrives.
+        daemon.try_start_factory(project, workspace, Duration::from_millis(500)),
+        async {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            daemon
+                .call("POST", &path, Some(serde_json::json!({"force": false})))
+                .await
+        },
+    );
+    let session = started.unwrap();
+    assert_eq!(archived.status, 409, "{}", archived.body);
+    assert_eq!(
+        archived.json()["factory_sessions"],
+        serde_json::json!([session]),
+        "{}",
+        archived.body
+    );
+    let terminal = daemon.session_record(session).terminal;
+    assert!(daemon.running(terminal), "the build still runs");
+    assert!(!daemon.archived(workspace));
+
+    let first = daemon.create_workspace(project, "archived first").await;
+    let reply = daemon
+        .call(
+            "POST",
+            &format!("/api/workspaces/{first}/archive"),
+            Some(serde_json::json!({"force": false})),
+        )
+        .await;
+    assert_eq!(reply.status, 204, "{}", reply.body);
+    assert_eq!(
+        daemon
+            .try_start_factory(project, first, Duration::ZERO)
+            .await,
+        Err(StatusCode::NOT_FOUND)
+    );
+    assert!(daemon.archived(first));
 }
 
 /// A factory session that finished, though its child still runs, holds nothing up.
