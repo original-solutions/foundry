@@ -1,5 +1,5 @@
 import { Link, useRouterState } from "@tanstack/react-router";
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Project } from "./api";
@@ -119,6 +119,129 @@ describe("Composer projects", () => {
     fireEvent.blur(document.getElementById("bar") as HTMLTextAreaElement, { relatedTarget: within(dialog).getByLabelText("Name") });
 
     expect(screen.getByRole("button", { name: "Projects", hidden: true })).toBeDefined();
+  });
+});
+
+describe("Composer bar on a phone", () => {
+  function Bar() {
+    const launch = useCreateWorkspace();
+    return <Composer mode="bar" id="bar" projects={[demo, api]} workspaces={[]} launch={launch} onCreated={() => {}} doneLabel="Clear" />;
+  }
+  const barBox = () => document.getElementById("bar") as HTMLTextAreaElement;
+  const chip = (name: string) => radio(name).closest("label") as HTMLLabelElement;
+
+  /**
+   * A tap as iOS Safari gives it: the pointer goes down on `target`, the task box loses focus to
+   * nothing (Safari does not focus a tapped label, radio or button), then the click lands.
+   */
+  function tap(target: Element) {
+    fireEvent.pointerDown(target);
+    fireEvent.blur(barBox(), { relatedTarget: null });
+    fireEvent.click(target);
+  }
+
+  it("chooses a tapped project chip and stays open, with no task typed", async () => {
+    await renderApp(<Bar />);
+    fireEvent.focus(barBox());
+    expect(radio("demo").checked).toBe(true);
+
+    tap(chip("api"));
+
+    expect(radio("api").checked).toBe(true);
+    expect(radio("demo").checked).toBe(false);
+    expect(screen.getByRole("radiogroup", { name: "Project" })).toBeDefined();
+  });
+
+  it("opens the Projects dialog from a tapped Projects button and stays open, with no task typed", async () => {
+    await renderApp(<Bar />);
+    fireEvent.focus(barBox());
+
+    tap(screen.getByRole("button", { name: "Projects" }));
+
+    expect(await screen.findByRole("dialog", { name: "Projects" })).toBeDefined();
+    expect(screen.getByRole("radiogroup", { name: "Project", hidden: true })).toBeDefined();
+  });
+
+  it("closes on a tap outside the bar with no task typed", async () => {
+    await renderApp(<Bar />);
+    act(() => barBox().focus());
+    expect(document.activeElement).toBe(barBox());
+
+    tap(document.body);
+
+    expect(screen.queryByRole("radiogroup", { name: "Project" })).toBeNull();
+  });
+
+  it("closes on a tap outside the bar after a chip was tapped, with focus already gone", async () => {
+    await renderApp(<Bar />);
+    fireEvent.focus(barBox());
+    tap(chip("api"));
+    expect(screen.getByRole("radiogroup", { name: "Project" })).toBeDefined();
+
+    // Focus is on nothing now, so the tap outside blurs nothing: the pointer down alone closes the bar.
+    fireEvent.pointerDown(document.body);
+    fireEvent.click(document.body);
+
+    expect(screen.queryByRole("radiogroup", { name: "Project" })).toBeNull();
+  });
+
+  it("stays open on a press outside that leaves focus in the task box, such as a scroll of the Board", async () => {
+    await renderApp(<Bar />);
+    act(() => barBox().focus());
+
+    fireEvent.pointerDown(document.body);
+    fireEvent.pointerCancel(document.body);
+
+    expect(document.activeElement).toBe(barBox());
+    expect(screen.getByRole("radiogroup", { name: "Project" })).toBeDefined();
+  });
+
+  it("closes when focus moves to a control outside the bar, even during a press inside it", async () => {
+    const elsewhere = document.body.appendChild(document.createElement("button"));
+    try {
+      await renderApp(<Bar />);
+      fireEvent.focus(barBox());
+      fireEvent.pointerDown(chip("api"));
+
+      fireEvent.blur(barBox(), { relatedTarget: elsewhere });
+
+      expect(screen.queryByRole("radiogroup", { name: "Project" })).toBeNull();
+    } finally {
+      elsewhere.remove();
+    }
+  });
+
+  it("closes on a blur to nothing once a press inside has finished with its click", async () => {
+    await renderApp(<Bar />);
+    fireEvent.focus(barBox());
+    fireEvent.pointerDown(barBox());
+    fireEvent.click(barBox());
+
+    fireEvent.blur(barBox(), { relatedTarget: null });
+
+    expect(screen.queryByRole("radiogroup", { name: "Project" })).toBeNull();
+  });
+
+  it("closes on a blur to nothing once a press inside was cancelled", async () => {
+    await renderApp(<Bar />);
+    fireEvent.focus(barBox());
+    fireEvent.pointerDown(chip("api"));
+    fireEvent.pointerCancel(chip("api"));
+
+    fireEvent.blur(barBox(), { relatedTarget: null });
+
+    expect(screen.queryByRole("radiogroup", { name: "Project" })).toBeNull();
+  });
+
+  it("closes on Escape in an empty bar, even after a press inside it", async () => {
+    await renderApp(<Bar />);
+    act(() => barBox().focus());
+    fireEvent.pointerDown(barBox());
+    expect(screen.getByRole("radiogroup", { name: "Project" })).toBeDefined();
+
+    fireEvent.keyDown(barBox(), { key: "Escape" });
+
+    expect(screen.queryByRole("radiogroup", { name: "Project" })).toBeNull();
   });
 });
 

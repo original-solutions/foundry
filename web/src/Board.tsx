@@ -2,10 +2,11 @@ import { useMutationState, useQuery } from "@tanstack/react-query";
 import { Link, useRouterState } from "@tanstack/react-router";
 import { ARCHIVE_ICON, TerminalMenu, useTerminalActions } from "./TerminalMenu";
 import { Children, useId, useState } from "react";
-import { glance, lanes, topFiles, type Card, type Lane } from "./lanes";
+import { cards, glance, lanes, topFiles, type Card, type Lane } from "./lanes";
 import { viewLook } from "./Modal";
 import { StepChips } from "./NextSteps";
 import { nextSteps } from "./next";
+import { needing } from "./needing";
 import { shipLanes, useStaged, type ShipLane } from "./staged";
 import { useLeaving } from "./Archive";
 import { changesQuery } from "./ChangesPanel";
@@ -25,6 +26,8 @@ import { useCardChanges, useOnScreen } from "./cardChanges";
 import { LayoutSwitch, loadLayout, saveLayout, WorkspaceLine, type Layout } from "./BoardList";
 import { Timeline } from "./Timeline";
 import { ProjectFace } from "./ProjectFace";
+import { FleetAlerts, SectionHead, useFleetAlerts } from "./attention/AttentionList";
+import { WaitingList } from "./placement/WaitingList";
 
 /**
  * How the board is read, and where: the lanes by what each workspace needs (`/`), the same cards
@@ -57,11 +60,14 @@ const laneGlyph: Record<Lane, Glyph> = { needs: "waiting", working: "working", q
 
 /**
  * The view with nothing open: every workspace in the fleet as a card, in lanes by what it needs
- * (you, its agents, or nothing), each with its terminals' live states and what it has changed
- * since its base. A card's terminals open from it; its changes open the changes sheet. A fleet with
+ * (you, its agents, or nothing; a held-up factory run's with nothing to answer is on the Factory
+ * view instead), each with its terminals' live states and what it has changed
+ * since its base. The Needs-you section shows while a terminal needs you or the fleet has an alert,
+ * and counts the terminals; under its cards sits the Fleet alerts group (`FleetAlerts`), counted on its own. A card's terminals open from it; its changes open the changes sheet. A fleet with
  * no workspaces yet opens on the first-run page instead (`Launchpad`).
  *
- * At the top, a one-line box gives Claude its next task (`Composer`), beside the way to jump.
+ * At the top, a one-line box gives Claude its next task (`Composer`), beside the way to jump; under
+ * it, the creates waiting for a machine (`WaitingList`), on every lens.
  * Three links beside the counts choose the lens (`Lens`): the lanes, the shipping grouping or the
  * timeline. The lenses share this head, kept mounted, so it never moves and a task half typed
  * survives a change of lens. In the shipping grouping the cards are grouped by how far each
@@ -99,8 +105,14 @@ export function Board({
   const offline = machines.filter((m) => m.status === "offline").length;
   const counts = [plural(sessions, "session"), plural(shells, "shell"), plural(workspaces.length, "workspace"), plural(machines.length, "machine"), ...(offline ? [`${offline} offline`] : [])].join(" · ");
   const launch = useCreateWorkspace();
-  const board = lanes(machines);
+  // Every card once, sorted once: the lanes, the needs-you count and the shipping grouping all read it.
+  const all = cards(machines);
+  const board = lanes(machines, all);
   const needs = board.find((l) => l.lane === "needs")?.cards.length ?? 0;
+  const waiting = needing(machines, board).length;
+  const alerts = useFleetAlerts();
+  // `lanes` leaves out an empty lane; the Needs-you section stays while the fleet has an alert, or a read of the alerts failed.
+  const shown = alerts.present && !board.some((l) => l.lane === "needs") ? [{ lane: "needs" as const, cards: [] as Card[] }, ...board] : board;
   const [layout, setLayout] = useState(loadLayout);
   const relayout = (next: Layout) => {
     setLayout(next);
@@ -115,7 +127,7 @@ export function Board({
   );
   const here = useTerminalActions()?.here;
   const staged = useStaged(
-    board.flatMap((l) => l.cards),
+    all,
     here,
     lens === "shipping",
     leaving,
@@ -129,9 +141,10 @@ export function Board({
           <div className="flex flex-col gap-2">
             <p className={`flex items-center gap-2 px-1 pb-1 text-sm font-medium md:hidden ${needs ? "text-amber-300" : "text-neutral-400"}`}>
               <StateGlyph glyph={needs ? "waiting" : "ready"} still />
-              {glance(board)}
+              {glance(board, waiting)}
             </p>
             <Composer mode="bar" id="board-task" projects={projects} workspaces={workspaces} launch={launch} onCreated={(session, warning) => onCreated(session, warning)} onJump={onJump} doneLabel="Clear" />
+            <WaitingList />
             {/* The counts need room; the lens links, which the phone bar does not carry, show at every width. */}
             <div className="flex items-center gap-3 px-1">
               <p className="hidden min-w-0 flex-1 text-xs text-neutral-500 md:block">{counts}</p>
@@ -154,15 +167,16 @@ export function Board({
                       </LaneSection>
                     );
                   })
-                : board.map(({ lane, cards }) => (
+                : shown.map(({ lane, cards }) => (
                     <LaneSection
                       key={lane}
                       title={laneTitle[lane]}
                       hint={laneHint[lane]}
                       tone={laneTone[lane]}
                       icon={<StateGlyph glyph={laneGlyph[lane]} still />}
-                      count={cards.length}
+                      count={lane === "needs" ? waiting : cards.length}
                       list={layout === "list"}
+                      after={lane === "needs" ? <FleetAlerts {...alerts} /> : undefined}
                     >
                       {cards.map((card) => (
                         <Shown key={card.workspace.id} card={card} showMachine={several} onChanges={onChanges} />
@@ -234,6 +248,7 @@ function LaneSection({
   icon,
   count,
   list = false,
+  after,
   children,
 }: {
   title: string;
@@ -243,20 +258,15 @@ function LaneSection({
   count: number;
   /** Whether its workspaces are lines of one list rather than cards in a grid. */
   list?: boolean;
+  /** Under its cards, in the section. */
+  after?: React.ReactNode;
   children: React.ReactNode;
 }) {
   const id = useId();
   return (
     <section aria-labelledby={id} className="flex flex-col gap-3">
-      <div className="flex items-center gap-2 px-1" title={hint}>
-        <span className={tone}>{icon}</span>
-        <h2 id={id} className={`text-xs font-semibold tracking-wider uppercase ${tone}`}>
-          {title}
-        </h2>
-        <span className="rounded-full bg-neutral-800 px-1.5 text-[11px] text-neutral-400">{count}</span>
-        <span aria-hidden="true" className="h-px flex-1 bg-neutral-800" />
-      </div>
-      {list ? (
+      <SectionHead id={id} title={title} tone={tone} icon={icon} count={count} hint={hint} />
+      {Children.count(children) === 0 ? null : list ? (
         <ul className="divide-y divide-neutral-800/80 overflow-hidden rounded-xl border border-neutral-800 bg-neutral-900/60">
           {Children.map(children, (child) => (
             <li>{child}</li>
@@ -265,6 +275,7 @@ function LaneSection({
       ) : (
         <div className="grid grid-cols-[repeat(auto-fill,minmax(17rem,1fr))] gap-3">{children}</div>
       )}
+      {after}
     </section>
   );
 }

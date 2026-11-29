@@ -299,9 +299,9 @@ use super::progress::{
 use super::resume::BRANCH_REFUSED;
 use super::start::{FIRST_PROMPT_COUNT, SETUP_FAILED};
 use super::{
-    ActionPayload, Closing, ForwardPayload, Progress, RunContext, RunError, Stop, StuckStop,
-    abandon, apply_actions, closed_issue, end_own_merge, end_run, go_stuck, moved_on_by_closing,
-    pending_send, progress_from, recorded_reason, session_id, workspace_id,
+    ActionPayload, Closing, ForwardPayload, Progress, RunContext, RunError, Stop, StuckEnd,
+    StuckStop, abandon, apply_actions, closed_issue, end_own_merge, end_run, go_stuck,
+    moved_on_by_closing, pending_send, progress_from, recorded_reason, session_id, workspace_id,
 };
 use crate::factory::github::read::{
     Activity, BodyEdit, Comment, DropReason, Feedback as Item, FeedbackKind as ItemKind,
@@ -1401,8 +1401,20 @@ fn stuck(
     stop: Stop,
 ) -> Result<FeedbackStep, RunError> {
     let reason = recorded_reason(&stop);
-    go_stuck(ctx, run.issue(), at, code, stop, None)?;
-    Ok(FeedbackStep::Stuck { reason })
+    Ok(stuck_step(
+        go_stuck(ctx, run.issue(), at, code, stop, None)?,
+        FeedbackStep::Stuck { reason },
+    ))
+}
+
+/// The step of a run [`go_stuck`] ended as `end`: `stuck` when it went stuck, else the step of
+/// the end it found instead (a person closed the issue, or the run's own merge did).
+fn stuck_step(end: StuckEnd, stuck: FeedbackStep) -> FeedbackStep {
+    match end {
+        StuckEnd::Stuck => stuck,
+        StuckEnd::Abandoned => FeedbackStep::Abandoned,
+        StuckEnd::Ended => FeedbackStep::Ended,
+    }
 }
 
 /// The newest decision's detail: the `stuck-detail` step right before its `stuck-stop`.
@@ -1469,8 +1481,8 @@ fn finish_stuck(
         _ => {}
     }
     let reason = recorded_reason(&stop);
-    go_stuck(ctx, run.issue(), &mut at, &decision.code, stop, None)?;
-    Ok(Some(FeedbackStep::Stuck { reason }))
+    let end = go_stuck(ctx, run.issue(), &mut at, &decision.code, stop, None)?;
+    Ok(Some(stuck_step(end, FeedbackStep::Stuck { reason })))
 }
 
 // ----- a round under way -----
@@ -4951,6 +4963,45 @@ mod tests {
             let count = world.count();
             assert_eq!(world.go(), FeedbackStep::None);
             assert_eq!(world.count(), count);
+        }
+
+        /// The snapshot holds the issue open and the stuck path's live read finds a person
+        /// closed it: the round's refused start abandons the run, and the step says so.
+        #[test]
+        fn a_refused_start_of_a_round_on_an_issue_a_person_closed_abandons_the_run() {
+            let mut world = World::reviewed();
+            world.rig.worker.on_create(Ok(fresh()));
+            world
+                .rig
+                .worker
+                .on_start_session(Err(WorkerError::Failed("no such model".into())));
+            assert!(matches!(world.go(), FeedbackStep::Decided { .. }));
+            assert_eq!(world.go(), FeedbackStep::Preparing(Wait::Workspace));
+            world.rig.view = round_view();
+            world.rig.snapshot = Some(snapshot_holding(&["factory:building"], &[LOGIN], UPDATED));
+            // The round's own read finds the issue open; the stuck path's live read, the second
+            // issue view, finds a person closed it.
+            let before = issue_views(&world.rig.sim.calls(), ISSUE);
+            world.rig.sim.close_after("issue view", before + 1);
+            let writes = world.rig.sim.writes();
+            assert_eq!(world.go(), FeedbackStep::Abandoned);
+            assert_eq!(issue_views(&world.rig.sim.calls(), ISSUE), before + 2);
+            assert!(world.rig.finished(&world.run));
+            assert_eq!(world.rig.sim.writes(), writes);
+        }
+
+        /// The same for a stuck decision of the round that the ledger holds.
+        #[test]
+        fn a_stuck_decision_of_a_round_on_an_issue_a_person_closed_abandons_the_run() {
+            let mut world = a_round_in_setup();
+            world.rig.step(
+                &world.run,
+                "stuck-stop {\"code\":\"text-changed-during-build\",\"stop\":{\"reason\":\"said so\"}}",
+            );
+            world.rig.sim.set_closed(true);
+            world.rig.snapshot = Some(snapshot_holding(&["factory:building"], &[LOGIN], UPDATED));
+            assert_eq!(world.go(), FeedbackStep::Abandoned);
+            assert!(world.rig.finished(&world.run));
         }
 
         #[test]

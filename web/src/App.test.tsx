@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createMemoryHistory, createRouter, RouterProvider } from "@tanstack/react-router";
 import type { ILink, ILinkProvider } from "@xterm/xterm";
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { machineQuery, type AnyRecord, type Briefs, type Changes, type Shipping, type UiMessage } from "./api";
 import { router, routeTree } from "./App";
@@ -75,6 +75,9 @@ vi.mock("@xterm/addon-fit", () => ({ FitAddon: class { fit() {} } }));
 let briefs: Briefs = {};
 let attention: unknown[] = [];
 let placements: unknown[] = [];
+/** Whether the attention list cannot be read, and which of its reads and the placements' have been answered. */
+let attentionFails = false;
+let answered: string[] = [];
 const quiet: Shipping = { branch: "b", pushed: false, unpushed: 0, pr: null, unreachable: false };
 let shipping: Shipping = quiet;
 /** What a plain read of /api/factory answers, when a test sets one; left out of the calls, as the other reads are. */
@@ -88,8 +91,14 @@ function mockActions(...answers: (Response | Promise<Response>)[]): Call[] {
       if (url.endsWith("/changes")) return json(200, { base: "main", commits: [], files: [] });
       if (url.endsWith("/api/briefs")) return json(200, briefs);
       if (url.endsWith("/pr")) return json(200, shipping);
-      if (url.endsWith("/api/attention")) return json(200, { items: attention });
-      if (url.endsWith("/api/placements")) return json(200, { requests: placements });
+      if (url.endsWith("/api/attention")) {
+        answered.push(url);
+        return attentionFails ? json(500, { error: "the store cannot be read" }) : json(200, { items: attention });
+      }
+      if (url.endsWith("/api/placements")) {
+        answered.push(url);
+        return json(200, { requests: placements });
+      }
       if (url.endsWith("/api/machines")) return json(200, { me: ME, machines: [] });
       if (url.endsWith("/api/factory") && factoryNow !== undefined && init.method === undefined) return json(200, factoryNow);
       calls.push({ url, method: init.method ?? "GET", body: init.body ? JSON.parse(String(init.body)) : undefined });
@@ -108,6 +117,8 @@ beforeEach(() => {
   shipping = quiet;
   attention = [];
   placements = [];
+  attentionFails = false;
+  answered = [];
   factoryNow = undefined;
   localStorage.clear();
   FakeSocket.install();
@@ -208,66 +219,167 @@ describe("App", () => {
     ["no matchMedia", () => {}],
   ] as const;
 
+  const otherAlert = { ...diskLow, id: "gateway_unhealthy:" + ME, kind: "gateway_unhealthy", what: "The gateway cannot be checked" };
+  const chip = (name: RegExp) => screen.queryByRole("link", { name });
+
   for (const [screenIs, size] of screens) {
-    for (const [name, toggle, shown] of [
-      ["Needs attention", /1 needs attention/, diskLow.what],
-      ["Waiting for a machine", /1 waiting for a machine/, held.reasons[0]],
-    ] as const) {
-      for (const path of ["/terminals/t1", "/", "/machines"]) {
-        it(`with ${screenIs} on ${path}, puts "${name}" folded at the head of the page, never over it`, async () => {
-          size();
-          attention = [diskLow];
-          placements = [held];
-          mockActions();
-          await open(path, live);
-          const list = await screen.findByRole("region", { name });
-          expect(screen.getAllByRole("region", { name })).toHaveLength(1);
-          expect(slot().contains(list)).toBe(true);
-          expect(list.closest(".fixed")).toBeNull();
-          const button = within(list).getByRole("button", { name: toggle });
-          expect(button.getAttribute("aria-expanded")).toBe("false");
-          expect(within(list).queryByText(shown)).toBeNull();
-          fireEvent.click(button);
-          expect(within(list).getByText(shown)).toBeDefined();
-        });
-      }
+    for (const path of ["/terminals/t1", "/", "/machines", "/shipping"]) {
+      it(`with ${screenIs} on ${path}, puts neither the fleet alerts nor the waiting list in the strip`, async () => {
+        size();
+        attention = [diskLow];
+        placements = [held];
+        mockActions();
+        await open(path, live);
+        // Both reads have answered and rendered where they belong before anything is asserted absent.
+        await waitFor(() => expect(answered.filter((u) => u.endsWith("/api/attention")).length).toBeGreaterThan(0));
+        if (path === "/" || path === "/shipping") {
+          await waitFor(() => expect(answered.filter((u) => u.endsWith("/api/placements")).length).toBeGreaterThan(0));
+          await screen.findByRole("region", { name: "Waiting for a machine" });
+        }
+        if (path === "/") await screen.findByRole("region", { name: "Fleet alerts" });
+        else await screen.findByRole("link", { name: "1 alert" });
+        await act(() => new Promise((resolve) => setTimeout(resolve, 100)));
+        expect(screen.queryByRole("region", { name: "Needs attention" })).toBeNull();
+        expect(slot().querySelector("section")).toBeNull();
+        expect(slot().contains(screen.queryByRole("region", { name: "Fleet alerts" }))).toBe(false);
+        expect(slot().contains(screen.queryByRole("region", { name: "Waiting for a machine" }))).toBe(false);
+        if (path !== "/" && path !== "/shipping") expect(screen.queryByRole("region", { name: "Waiting for a machine" })).toBeNull();
+        if (path !== "/") expect(screen.queryByRole("region", { name: "Fleet alerts" })).toBeNull();
+      });
     }
   }
 
-  it("puts the lists above an open terminal's header", async () => {
+  it("on the first-run page, where no board is mounted, the strip holds the waiting list and the Fleet alerts group, and no chip", async () => {
     attention = [diskLow];
+    placements = [held];
     mockActions();
-    await open("/terminals/t1", live);
-    const list = await screen.findByRole("region", { name: "Needs attention" });
-    const header = document.querySelector('header[aria-label="Open terminal"]')!;
-    expect(list.compareDocumentPosition(header) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    await open("/", { type: "state", protocol: 1, records: [sample(ME, 1)], settings: settings() });
+    const group = await screen.findByRole("region", { name: "Fleet alerts" });
+    const waiting = await screen.findByRole("region", { name: "Waiting for a machine" });
+    expect(within(group).getByText(diskLow.what)).toBeDefined();
+    expect(slot().contains(group)).toBe(true);
+    expect(slot().contains(waiting)).toBe(true);
+    expect(chip(/^\d+ alerts?$/)).toBeNull();
   });
 
-  it("keeps the lists, and their fold, in place as the screen crosses the breakpoint", async () => {
-    let wide = false;
-    const listeners = new Set<() => void>();
-    vi.stubGlobal("matchMedia", (query: string) => ({
-      get matches() {
-        return query === "(min-width: 768px)" && wide;
-      },
-      addEventListener: (_: string, f: () => void) => listeners.add(f),
-      removeEventListener: (_: string, f: () => void) => listeners.delete(f),
-    }));
+  it("gives the first-run page's Fleet alerts group a row of its own, so its one-line alerts have width", async () => {
     attention = [diskLow];
     mockActions();
-    await open("/terminals/t1", live);
-    const list = await screen.findByRole("region", { name: "Needs attention" });
-    fireEvent.click(within(list).getByRole("button", { name: /1 needs attention/ }));
+    await open("/", { type: "state", protocol: 1, records: [sample(ME, 1)], settings: settings() });
+    const group = await screen.findByRole("region", { name: "Fleet alerts" });
+    const row = group.closest(".basis-full")!;
+    expect(row).not.toBeNull();
+    expect(slot().contains(row)).toBe(true);
+    expect(row.className).toMatch(/\bpointer-events-auto\b/);
+  });
 
-    wide = true;
-    act(() => listeners.forEach((f) => f()));
-    expect(screen.getByRole("region", { name: "Needs attention" })).toBe(list);
-    expect(within(list).getByText(diskLow.what)).toBeDefined();
+  it("leaves the first-run page's strip empty while there are no alerts and nothing waits for a machine", async () => {
+    mockActions();
+    await open("/", { type: "state", protocol: 1, records: [sample(ME, 1)], settings: settings() });
+    await waitFor(() => expect(answered.filter((u) => u.endsWith("/api/attention")).length).toBeGreaterThan(0));
+    await waitFor(() => expect(answered.filter((u) => u.endsWith("/api/placements")).length).toBeGreaterThan(0));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 100)));
+    expect(slot().childElementCount).toBe(0);
+  });
 
-    wide = false;
-    act(() => listeners.forEach((f) => f()));
-    expect(screen.getByRole("region", { name: "Needs attention" })).toBe(list);
-    expect(within(list).getByText(diskLow.what)).toBeDefined();
+  it("with only a run the Factory view holds listed, has no Needs you section on /, and no chip or dot on /machines", async () => {
+    attention = [{ ...diskLow, id: "run_stuck:r1", kind: "run_stuck" }];
+    mockActions();
+    await open("/", live);
+    await waitFor(() => expect(answered.filter((u) => u.endsWith("/api/attention")).length).toBeGreaterThan(0));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 100)));
+    expect(screen.queryByRole("region", { name: "Needs you" })).toBeNull();
+    cleanup();
+    answered = [];
+    await open("/machines", live);
+    await waitFor(() => expect(answered.filter((u) => u.endsWith("/api/attention")).length).toBeGreaterThan(0));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 100)));
+    expect(chip(/^\d+ alerts?$|^Alerts unread$/)).toBeNull();
+    const board = within(screen.getByRole("navigation", { name: "Foundry" })).getByRole("link", { name: /^Board/ });
+    expect(board.querySelector(".bg-neutral-400")).toBeNull();
+  });
+
+  it("off the board, says the alerts could not be read, in the chip and on the Board link's dot, when the first read fails", async () => {
+    attentionFails = true;
+    mockActions();
+    await open("/machines", live);
+    const unread = await screen.findByRole("link", { name: "Alerts unread" });
+    expect(unread.getAttribute("href")).toBe("/");
+    expect(slot().contains(unread)).toBe(true);
+    const board = within(screen.getByRole("navigation", { name: "Foundry" })).getByRole("link", { name: /^Board/ });
+    expect(board.textContent).toContain(", fleet alerts could not be read");
+    expect(board.querySelector(".bg-neutral-400")).not.toBeNull();
+  });
+
+  it("opens the changes sheet for a held-up run's workspace from its Changes button on /factory", async () => {
+    mockActions(factoryOverview(), factoryOverview(), factoryOverview());
+    await open("/factory", live);
+    await screen.findByRole("heading", { name: "Factory" });
+    const status = { ...heldStatus(2), held_up: [{ run: "original-solutions__foundry__170__1", kind: "stuck", reason: "gate red", workspaces: ["w1"] }] };
+    act(() => sockets("/api/events").at(-1)!.deliver(JSON.stringify({ type: "factory_status", protocol: 5, status })));
+    fireEvent.click(await screen.findByRole("button", { name: "Changes in fix login" }));
+    expect(await screen.findByRole("dialog", { name: /changes in fix login/i })).toBeDefined();
+  });
+
+  for (const path of ["/terminals/t1", "/machines", "/factory", "/shipping", "/timeline"]) {
+    it(`on ${path}, says how many fleet alerts there are in a chip beside the strip that goes to the board`, async () => {
+      attention = [diskLow];
+      mockActions();
+      await open(path, live);
+      const one = await screen.findByRole("link", { name: "1 alert" });
+      expect(slot().contains(one)).toBe(true);
+      expect(one.getAttribute("href")).toBe("/");
+      expect(one.className).toMatch(/\bpointer-events-auto\b/);
+      expect(one.className).toMatch(/neutral/);
+      expect(one.className).not.toMatch(/amber/);
+    });
+  }
+
+  it("counts the chip's alerts, leaving out the kinds the Factory view holds", async () => {
+    attention = [diskLow, otherAlert, { ...diskLow, id: "run_stuck:r1", kind: "run_stuck" }, { ...diskLow, id: "factory_idle:p1", kind: "factory_idle" }];
+    mockActions();
+    await open("/machines", live);
+    expect(await screen.findByRole("link", { name: "2 alerts" })).toBeDefined();
+  });
+
+  it("has no chip on / or while there are no fleet alerts", async () => {
+    attention = [diskLow];
+    mockActions();
+    await open("/", live);
+    await screen.findByRole("region", { name: "Fleet alerts" });
+    expect(chip(/^\d+ alerts?$/)).toBeNull();
+    cleanup();
+    attention = [];
+    await open("/machines", live);
+    await screen.findByRole("navigation", { name: "Foundry" });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(chip(/^\d+ alerts?$/)).toBeNull();
+  });
+
+  it("hands the top bar the same count, so the Board link carries its grey dot", async () => {
+    attention = [diskLow];
+    mockActions();
+    await open("/machines", live);
+    const board = within(screen.getByRole("navigation", { name: "Foundry" })).getByRole("link", { name: /^Board/ });
+    await waitFor(() => expect(board.textContent).toContain(", 1 fleet alert"));
+  });
+
+  it("shows the fleet alerts in the Needs you section of the board", async () => {
+    attention = [diskLow];
+    mockActions();
+    await open("/", live);
+    const needs = await screen.findByRole("region", { name: "Needs you" });
+    expect(within(within(needs).getByRole("region", { name: "Fleet alerts" })).getByText(diskLow.what)).toBeDefined();
+  });
+
+  it("puts the waiting list under the board's task box", async () => {
+    placements = [held];
+    mockActions();
+    await open("/", live);
+    const waiting = await screen.findByRole("region", { name: "Waiting for a machine" });
+    const task = screen.getByRole("textbox", { name: "New task" });
+    expect(task.compareDocumentPosition(waiting) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(slot().contains(waiting)).toBe(false);
   });
 
   for (const [screenIs, size] of screens) {
@@ -608,7 +720,7 @@ describe("App", () => {
     await waitFor(() => expect(router.state.location.pathname).toBe("/terminals/t1"));
   });
 
-  for (const path of ["/", "/machines", "/factory"]) {
+  for (const path of ["/machines", "/factory", "/shipping", "/timeline"]) {
     it(`heads ${path} with the first that needs you, one way into them that every view shares`, async () => {
       mockActions();
       await open(path, asking);
@@ -618,6 +730,13 @@ describe("App", () => {
       expect(screen.queryByRole("link", { name: /^Go through/ })).toBeNull();
     });
   }
+
+  it("shows no strip to the next that needs you on /, where the Needs you section is the queue", async () => {
+    mockActions();
+    await open("/", asking);
+    await screen.findByRole("region", { name: "Needs you" });
+    expect(screen.queryByRole("link", { name: /^Next that needs you/ })).toBeNull();
+  });
 
   it("takes Cmd+J from the board to the first that needs you, and offers nothing when only the open terminal does", async () => {
     mockActions();
@@ -1452,13 +1571,13 @@ describe("App", () => {
       confirm.mockRestore();
     });
 
-    it("shows the attention strip on /settings, as on /factory", async () => {
+    it("shows the alerts chip on /settings, as on /factory", async () => {
       factoryNow = fleetFactory;
       attention = [diskLow];
       mockActions();
       await open("/settings", live);
-      const list = await screen.findByRole("region", { name: "Needs attention" });
-      expect(slot().contains(list)).toBe(true);
+      const one = await screen.findByRole("link", { name: "1 alert" });
+      expect(slot().contains(one)).toBe(true);
     });
 
     it("shows Settings, not the launchpad, for a fleet with no workspaces", async () => {
@@ -2227,13 +2346,13 @@ describe("App", () => {
     expect(calls).toEqual([]);
   });
 
-  it("archives a held-up factory run's workspace with nothing running at once, unforced", async () => {
+  it("archives, from the Shipping lens, a held-up factory run's workspace with nothing running at once, unforced", async () => {
     const calls = mockActions(new Response(null, { status: 204 }));
-    await open("/", { ...live, records: [...live.records, workspace(ME, "w2", "fac 170")] });
+    await open("/shipping", { ...live, records: [...live.records, workspace(ME, "w2", "fac 170")] });
     const status = factoryStatus("p1", {}, { "original-solutions__foundry__170__1": { kind: "stuck", workspaces: ["w2"] } }).p1;
     act(() => sockets("/api/events").at(-1)!.deliver(JSON.stringify({ type: "factory_status", protocol: 5, status })));
 
-    fireEvent.click(await within(screen.getByRole("article", { name: "fac 170" })).findByRole("button", { name: "Archive fac 170" }));
+    fireEvent.click(await within(await screen.findByRole("article", { name: "fac 170" })).findByRole("button", { name: "Archive fac 170" }));
 
     expect((await screen.findByRole("status")).textContent).toMatch(/Archived fac 170/);
     expect(screen.queryByRole("dialog")).toBeNull();
