@@ -1,13 +1,13 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { Fragment, useId, useRef, useState, type FC, type FormEvent, type ReactNode } from "react";
-import { HIDDEN, setProjectFactory, type Project, type ProjectFactory } from "./api";
+import { Fragment, useEffect, useId, useRef, useState, type FC, type FormEvent, type ReactNode } from "react";
+import type { Project, ProjectFactory } from "./api";
 import { setComposerProject } from "./composerDraft";
 import { coverage } from "./coverage";
-import { FACTORY_OFF, factoryKey, useProjectFactory } from "./factory";
+import { FACTORY_OFF, factoryKey, keepAnswer, stillKept, useProjectFactory, type KeptAnswer } from "./factory";
 import type { MachineView } from "./fleet";
 import { button, dangerButton, field, primaryButton } from "./Modal";
-import { addProject, newId, useRemoval, type Removal } from "./projectApi";
+import { addProject, newId, saveProjectFactory, useRemoval, type Removal } from "./projectApi";
 import { diff, type Field, type Refusal } from "./reviewDiff";
 import { ReviewBar, useLeaveGuard } from "./ReviewBar";
 import { Page, Row, type PageProps } from "./SettingsPage";
@@ -40,9 +40,6 @@ const without = (from: Edits, keys: string[]): Edits => {
   for (const key of keys) delete out[key];
   return out;
 };
-
-/** Whether two settings of a project are one. */
-const sameFactory = (a: ProjectFactory, b: ProjectFactory) => a.on === b.on && a.paused === b.paused && a.login === b.login;
 
 /** The part of a coverage line that names machines: each a link to its page. */
 function Machines({ ids, machines }: { ids: string[]; machines: MachineView[] }) {
@@ -126,17 +123,20 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
   /** The reason a project's save was refused, by project id, and the field it is shown by. */
   const [refused, setRefused] = useState<Record<string, { key: string; message: string }>>({});
   /**
-   * What the daemon answered to a project's last accepted save, and what the settings held for it
-   * then: shown until the settings change from that, so the page does not fall back to the old
-   * value while the new one is on its way over the events socket.
+   * What the daemon answered to a project's last accepted save, by project id, kept by the rule the
+   * Projects dialog keeps its answers by, so the page does not fall back to an older value while
+   * the new one is on its way over the events socket.
    */
-  const [answered, setAnswered] = useState<Record<string, { at: ProjectFactory; value: ProjectFactory }>>({});
+  const [answered, setAnswered] = useState<Record<string, KeptAnswer>>({});
   const removal = useRemoval();
+  /** The settings as they are now, read when a save is answered. */
+  const latest = useRef(context);
+  useEffect(() => {
+    latest.current = context;
+  }, [context]);
 
-  // An answer is kept only while the settings still hold what they held when it was made: once they
-  // move, to the answer or anywhere else, it is dropped, so it cannot come back if they go back.
-  if (context && Object.entries(answered).some(([pid, a]) => !sameFactory(a.at, context[pid] ?? FACTORY_OFF))) {
-    setAnswered((a) => Object.fromEntries(Object.entries(a).filter(([pid, kept]) => sameFactory(kept.at, context[pid] ?? FACTORY_OFF))));
+  if (context && Object.entries(answered).some(([pid, a]) => !stillKept(a, context[pid] ?? FACTORY_OFF))) {
+    setAnswered((a) => Object.fromEntries(Object.entries(a).filter(([pid, kept]) => stillKept(kept, context[pid] ?? FACTORY_OFF))));
   }
 
   /** A project's saved factory setting: the settings', or the answer to a save they have not caught up with. */
@@ -144,7 +144,7 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
     if (!context) return undefined;
     const held = context[projectId] ?? FACTORY_OFF;
     const kept = answered[projectId];
-    return kept && sameFactory(kept.at, held) ? kept.value : held;
+    return kept && stillKept(kept, held) ? kept.value : held;
   };
 
   const fields = fieldsOf(projects);
@@ -178,14 +178,11 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
     const changed = projects.filter((p) => changes.some((c) => c.key.startsWith(`${p.id}:`)));
     const sent = { ...edits };
     const results = await Promise.allSettled(
-      changed.map((p) => {
-        const login = String(values[keyLogin(p.id)]).trim();
-        return setProjectFactory(p.id, { on: Boolean(values[keyOn(p.id)]), paused: Boolean(values[keyPaused(p.id)]), login: login === "" ? null : login });
-      }),
+      changed.map((p) => saveProjectFactory(p.id, { on: Boolean(values[keyOn(p.id)]), paused: Boolean(values[keyPaused(p.id)]), login: String(values[keyLogin(p.id)]) })),
     );
     const refusals: Refusal[] = [];
     const nextRefused: Record<string, { key: string; message: string }> = {};
-    const kept: Record<string, { at: ProjectFactory; value: ProjectFactory }> = {};
+    const kept: Record<string, ProjectFactory> = {};
     let gone: Edits = {};
     results.forEach((result, i) => {
       const p = changed[i];
@@ -199,13 +196,12 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
         refusals.push({ key, message });
         return;
       }
-      const answer = result.value;
-      // The daemon hides a login only when its secret store cannot be read: the login stays as it was sent.
-      const login = answer.login === HIDDEN ? String(values[keyLogin(p.id)]).trim() : answer.login;
-      kept[p.id] = { at: context?.[p.id] ?? FACTORY_OFF, value: { ...answer, login } };
+      kept[p.id] = result.value;
       gone = { ...gone, ...Object.fromEntries(keys.filter((key) => key in sent).map((key) => [key, sent[key]])) };
     });
-    setAnswered((a) => ({ ...a, ...kept }));
+    const sentFrom = (pid: string) => context?.[pid] ?? FACTORY_OFF;
+    const answeredAt = (pid: string) => latest.current?.[pid] ?? FACTORY_OFF;
+    setAnswered((a) => ({ ...a, ...Object.fromEntries(Object.entries(kept).map(([pid, value]) => [pid, keepAnswer(a[pid], value, [sentFrom(pid), answeredAt(pid)])])) }));
     setRefused((r) => ({ ...r, ...nextRefused }));
     // A saved field leaves unless typing since the send changed it: that stays, measured from what was saved.
     setDraft((d) => {
@@ -217,7 +213,7 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
           delete nextFrom[key];
         } else {
           const owner = key.slice(0, key.lastIndexOf(":"));
-          const value = kept[owner]?.value;
+          const value = kept[owner];
           if (value) nextFrom[key] = flat(owner, value)[key];
         }
       }

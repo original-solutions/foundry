@@ -30,6 +30,39 @@ export const FactoryContext = createContext<Record<string, ProjectFactory> | und
 /** A project with no factory setting: off. */
 export const FACTORY_OFF: ProjectFactory = { on: false, login: "", paused: false };
 
+/** A project's factory setting as a key that does not depend on the order of a JSON object's fields. */
+const keyOf = (f: ProjectFactory) => `${f.on}|${f.paused}|${f.login}`;
+
+/**
+ * The daemon's answer to a project's last accepted save, shown until the settings catch up over the
+ * events socket, and the keys of every setting they may pass through on their way to it: what they
+ * held when each save was sent or answered, and the answers before.
+ */
+export interface KeptAnswer {
+  value: ProjectFactory;
+  seen: string[];
+}
+
+/**
+ * `value`, the answer to a save, kept after `prev`, the answer still kept from the saves before it,
+ * if any. `passed` are what the settings held when the save was sent and when it was answered.
+ */
+export function keepAnswer(prev: KeptAnswer | undefined, value: ProjectFactory, passed: ProjectFactory[]): KeptAnswer {
+  return { value, seen: [...new Set([...(prev?.seen ?? []), ...passed.map(keyOf), ...(prev ? [keyOf(prev.value)] : [])])] };
+}
+
+/**
+ * Whether `kept` still stands over `held`, what the settings hold for its project now. It is dropped
+ * once they hold the answer, or a setting not seen on the way to it, so it cannot come back if they
+ * go back. The Projects dialog, which saves each control at once, and Settings → Projects, which
+ * saves a batch through its review bar, both take this rule as it is: two saves before the settings
+ * catch up can happen in either, and the settings can then catch up to them one at a time.
+ */
+export function stillKept(kept: KeptAnswer, held: ProjectFactory): boolean {
+  const key = keyOf(held);
+  return key !== keyOf(kept.value) && kept.seen.includes(key);
+}
+
 /** Each project's factory setting by project id, or `undefined` when nothing provides it. */
 export function useProjectFactory(): Record<string, ProjectFactory> | undefined {
   return useContext(FactoryContext);

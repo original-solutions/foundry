@@ -1,11 +1,9 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
-import { HIDDEN, setProjectFactory, type Project, type ProjectFactory } from "./api";
-import { factoryKey } from "./factory";
+import type { Project, ProjectFactory } from "./api";
+import { factoryKey, keepAnswer, stillKept, type KeptAnswer } from "./factory";
 import { button, inlineField } from "./Modal";
-
-/** A project's factory setting as a key that does not depend on the order of a JSON object's fields. */
-const keyOf = (f: ProjectFactory) => `${f.on}|${f.paused}|${f.login}`;
+import { saveProjectFactory } from "./projectApi";
 
 /**
  * One project's factory setting beside its row: a switch, the GitHub login it acts as (blank takes
@@ -15,41 +13,32 @@ const keyOf = (f: ProjectFactory) => `${f.on}|${f.paused}|${f.login}`;
  * switch and the pause send the saved login, and only Save login sends what is typed. A refusal
  * says why beside the row.
  */
-// Settings → Projects saves the same setting through its review bar with its own rules; #459 gives both one save path.
 export function ProjectFactoryControls({ project, factory }: { project: Project; factory: ProjectFactory }) {
   const client = useQueryClient();
   const [typed, setTyped] = useState<string>();
-  /**
-   * The daemon's answer to the last accepted change, and the keys of every setting the props may
-   * pass through on their way to it: what they held when each change was sent or answered, and the
-   * answers before. It is dropped once the props hold the answer, or a setting not among those.
-   */
-  const [answered, setAnswered] = useState<{ value: ProjectFactory; seen: string[] }>();
-  const key = keyOf(factory);
-  const props = useRef(key);
+  /** The daemon's answer to the last accepted change, kept by the rule Settings → Projects keeps its answers by. */
+  const [answered, setAnswered] = useState<KeptAnswer>();
+  const props = useRef(factory);
   useEffect(() => {
-    props.current = key;
-  }, [key]);
-  if (answered && (key === keyOf(answered.value) || !answered.seen.includes(key))) setAnswered(undefined);
+    props.current = factory;
+  }, [factory]);
+  if (answered && !stillKept(answered, factory)) setAnswered(undefined);
   const held = answered?.value ?? factory;
   const shown = typed ?? held.login;
   const send = useMutation({
-    mutationFn: ({ next }: { next: { on: boolean; paused: boolean; login: string | null }; base: string; savingLogin: boolean; sentTyped?: string }) => setProjectFactory(project.id, next),
-    onSuccess: (answer, { next, base, savingLogin, sentTyped }) => {
+    mutationFn: ({ next }: { next: ProjectFactory; base: ProjectFactory; savingLogin: boolean; sentTyped?: string }) => saveProjectFactory(project.id, next),
+    onSuccess: (answer, { base, savingLogin, sentTyped }) => {
       // Typing is cleared when it is what was sent or the daemon now holds it; typing since stays.
       setTyped((t) => (t === undefined || (savingLogin && t === sentTyped) || t.trim() === answer.login ? undefined : t));
-      // The daemon hides only strings when its secret store cannot be read: the switch and pause it
-      // answers are what it holds, and the login is the one sent. A turn-on that named no login took
-      // the coordinator's default, which the answer hides, so the login stays blank until the
-      // settings arrive; a change sent before then names none and is refused, and the refusal shows.
-      const value = answer.login === HIDDEN ? { ...answer, login: next.login ?? "" } : answer;
-      setAnswered((prev) => ({ value, seen: [...new Set([...(prev?.seen ?? []), base, props.current, ...(prev ? [keyOf(prev.value)] : [])])] }));
+      // A turn-on that named no login took the coordinator's default, which an answer whose login is
+      // hidden hides, so the login stays blank until the settings arrive; a change sent before then
+      // names none and is refused, and the refusal shows.
+      setAnswered((prev) => keepAnswer(prev, answer, [base, props.current]));
       return client.invalidateQueries({ queryKey: factoryKey });
     },
   });
   const change = (edit: Partial<ProjectFactory>, savingLogin = false) => {
-    const next = { on: held.on, paused: held.paused, login: held.login, ...edit };
-    send.mutate({ next: { on: next.on, paused: next.paused, login: next.login.trim() === "" ? null : next.login.trim() }, base: key, savingLogin, sentTyped: typed });
+    send.mutate({ next: { on: held.on, paused: held.paused, login: held.login, ...edit }, base: factory, savingLogin, sentTyped: typed });
   };
 
   return (
