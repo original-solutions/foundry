@@ -7,9 +7,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use foundry_proto::factory::{FactoryBody, FactoryRecord, RunEvent, RunId};
+use foundry_proto::factory::{
+    FactoryBody, FactoryRecord, HostRun, HostRunBody, RunEvent, RunId, VimsRun, VimsWorkspace,
+    WorkspaceRole,
+};
 use foundry_proto::ids::{MachineId, WorkspaceId};
-use foundry_proto::messages::{PROTOCOL, PeerMessage};
+use foundry_proto::messages::{HOSTS_SINCE, PROTOCOL, PeerMessage};
 use foundry_proto::record::AnyRecord;
 use foundry_proto::settings::Machine;
 use foundry_proto::state::{SessionState, TerminalState};
@@ -2024,6 +2027,267 @@ async fn a_machine_holding_a_factory_row_it_cannot_read_says_hello_with_its_real
         BTreeMap::from([(x_id, from_x.version), (y_id, from_y[1].version)]),
         "x's hello names the factory versions it holds"
     );
+}
+
+// --- the catch-up from zero on a link that first speaks protocol 8 ---
+
+/// The protocol before `host_run` records.
+const BEFORE_HOSTS: u16 = HOSTS_SINCE - 1;
+
+/// A `host_run` record's body for `run`.
+fn host_run(run: &RunId) -> FactoryBody {
+    FactoryBody::HostRun(HostRun {
+        run: run.clone(),
+        generation: 1,
+        body: HostRunBody::Vims(VimsRun {
+            workspaces: vec![VimsWorkspace {
+                role: WorkspaceRole::Build,
+                source: "golden:sha256:aa".into(),
+                commit: "0123456789abcdef0123456789abcdef01234567".into(),
+                setup: vec!["npm ci".into()],
+                attempts: [("create".to_owned(), 1)].into(),
+                vims_id: Some("wsp_1".into()),
+                session: None,
+            }],
+        }),
+    })
+}
+
+/// `peer`'s run events at versions 1 to `n`.
+fn events_of(peer: MachineId, n: u64) -> Vec<FactoryRecord> {
+    let run = RunId::new("original-solutions/foundry", 358, 1).unwrap();
+    (1..=n)
+        .map(|version| FactoryRecord {
+            owner: peer,
+            version,
+            body: run_event(&run, &format!("step-{version}")),
+        })
+        .collect()
+}
+
+/// Stores `records`, each owned by `from`, in `daemon`'s store, as a link would have.
+fn hold(daemon: &Daemon, from: MachineId, records: &[FactoryRecord]) {
+    for record in records {
+        assert_eq!(
+            lock(&daemon.store).apply_factory(record, from).unwrap(),
+            Applied::Stored
+        );
+    }
+}
+
+/// The factory version of `peer`'s that `hello` says its sender holds, so the one `peer` is
+/// asked to send above: 0 when it names none.
+fn asked_above(hello: &serde_json::Value, peer: MachineId) -> u64 {
+    assert_eq!(hello["type"], "hello", "{hello}");
+    hello["factory_versions"]
+        .get(peer.to_string())
+        .map_or(0, |version| version.as_u64().unwrap())
+}
+
+/// Opens a link to `daemon` as `peer` on protocol 8, saying that `peer` holds its own factory
+/// records up to `newest`, and gives the daemon's hello with the link.
+async fn link_as(daemon: &Daemon, peer: MachineId, newest: u64) -> (Conn, serde_json::Value) {
+    let mut conn = raw_link(&daemon.peers);
+    send(
+        &conn,
+        &hello_factory(PROTOCOL, peer, BTreeMap::new(), [(peer, newest)].into()),
+    )
+    .await;
+    let hello = next(&mut conn).await.expect("the daemon's hello");
+    (conn, hello)
+}
+
+/// Sends `records` on `conn` as one factory message on protocol 8, then keeps the link open for
+/// a few seconds, so the daemon has taken them before the link drops.
+async fn send_factory(conn: &mut Conn, records: &[FactoryRecord]) {
+    send(
+        conn,
+        &PeerMessage::FactoryRecords {
+            protocol: PROTOCOL,
+            records: records.to_vec(),
+        },
+    )
+    .await;
+    messages_for(conn, Duration::from_secs(3)).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_peer_that_moves_from_protocol_7_to_8_receives_every_host_run_record_it_was_not_sent() {
+    let fleet = Fleet::start(2);
+    // b runs a protocol 7 build at first: the test speaks for it, and the daemon is cut off.
+    fleet.cut(1);
+    let (a, b) = (&fleet.daemons[0], &fleet.daemons[1]);
+    let run = RunId::new("original-solutions/foundry", 358, 1).unwrap();
+    let held_back = write_factory(a, host_run(&run));
+    let later = write_factory(a, run_event(&run, "launched"));
+
+    // On protocol 7 b is sent the run event and not the `host_run` record, and its build keeps
+    // what it is sent: it now holds a's factory records up to a version above the one held back.
+    let mut conn = raw_link(&a.peers);
+    send(
+        &conn,
+        &hello_factory(BEFORE_HOSTS, b.id, BTreeMap::new(), BTreeMap::new()),
+    )
+    .await;
+    let sent = factory_records_in(&messages_for(&mut conn, Duration::from_secs(5)).await);
+    assert_eq!(sent, [later.clone()]);
+    hold(b, a.id, &sent);
+    drop(conn);
+    assert_eq!(
+        lock(&b.store).factory_versions().unwrap()[&a.id],
+        later.version
+    );
+
+    // b moves to protocol 8 and links with a again.
+    let mut changes = b.peers.factory_changes();
+    let before = *changes.borrow_and_update();
+    fleet.heal(1);
+    until(
+        Duration::from_secs(20),
+        "b holds the host_run record",
+        || {
+            lock(&b.store)
+                .factory_since(a.id, 0, BATCH)
+                .unwrap()
+                .contains(&held_back)
+        },
+    )
+    .await;
+    assert_eq!(
+        lock(&b.store).factory_since(a.id, 0, BATCH).unwrap(),
+        [held_back, later]
+    );
+
+    // The record b already held is taken again and changes nothing: only the `host_run` record
+    // was stored.
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    assert_eq!(*changes.borrow(), before.wrapping_add(1));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_factory_catch_up_from_zero_cut_off_part_way_asks_from_zero_again_on_the_next_link() {
+    let peer = MachineId::random();
+    let mut fleet = Fleet::start_with(1, &[peer]);
+    let theirs = events_of(peer, 4);
+    // The daemon holds the peer's first three, as a link on protocol 7 left them.
+    hold(&fleet.daemons[0], peer, &theirs[..3]);
+
+    // The first link on protocol 8 asks from zero, and drops after two records.
+    let (mut conn, hello) = link_as(&fleet.daemons[0], peer, 4).await;
+    assert_eq!(asked_above(&hello, peer), 0, "{hello}");
+    send_factory(&mut conn, &theirs[..2]).await;
+    drop(conn);
+
+    // The next link asks from zero again, and drops after three.
+    let (mut conn, hello) = link_as(&fleet.daemons[0], peer, 4).await;
+    assert_eq!(asked_above(&hello, peer), 0, "{hello}");
+    send_factory(&mut conn, &theirs[..3]).await;
+    drop(conn);
+
+    // So does the first link after a restart.
+    fleet.restart(0).await;
+    let (_conn, hello) = link_as(&fleet.daemons[0], peer, 4).await;
+    assert_eq!(asked_above(&hello, peer), 0, "{hello}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_factory_catch_up_from_zero_that_ran_to_its_end_asks_from_the_cursor_after() {
+    let peer = MachineId::random();
+    let mut fleet = Fleet::start_with(1, &[peer]);
+    let theirs = events_of(peer, 4);
+    hold(&fleet.daemons[0], peer, &theirs[..3]);
+
+    // The first link on protocol 8 asks from zero, and the peer sends every record it holds.
+    let (mut conn, hello) = link_as(&fleet.daemons[0], peer, 4).await;
+    assert_eq!(asked_above(&hello, peer), 0, "{hello}");
+    send_factory(&mut conn, &theirs).await;
+    drop(conn);
+    assert_eq!(
+        lock(&fleet.daemons[0].store).factory_versions().unwrap()[&peer],
+        4
+    );
+
+    // The next link asks from the cursor.
+    let (conn, hello) = link_as(&fleet.daemons[0], peer, 4).await;
+    assert_eq!(asked_above(&hello, peer), 4, "{hello}");
+    drop(conn);
+
+    // And so does the first link after a restart.
+    fleet.restart(0).await;
+    let (_conn, hello) = link_as(&fleet.daemons[0], peer, 4).await;
+    assert_eq!(asked_above(&hello, peer), 4, "{hello}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_peer_whose_hello_names_no_factory_record_of_its_own_is_asked_from_zero_again() {
+    let peer = MachineId::random();
+    let fleet = Fleet::start_with(1, &[peer]);
+    let a = &fleet.daemons[0];
+    hold(a, peer, &events_of(peer, 2));
+
+    // A peer whose hello names none of its own, as one whose store it cannot read says it, is
+    // sent for everything, and no catch-up of it can be seen to run to its end.
+    let mut conn = raw_link(&a.peers);
+    send(
+        &conn,
+        &hello_factory(PROTOCOL, peer, BTreeMap::new(), BTreeMap::new()),
+    )
+    .await;
+    let hello = next(&mut conn).await.expect("the daemon's hello");
+    assert_eq!(asked_above(&hello, peer), 0, "{hello}");
+    messages_for(&mut conn, Duration::from_secs(3)).await;
+    drop(conn);
+
+    let (_conn, hello) = link_as(a, peer, 0).await;
+    assert_eq!(asked_above(&hello, peer), 0, "{hello}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_dialing_end_asks_from_zero_once_a_link_to_the_peer_has_spoken_8_until_a_catch_up_ends() {
+    let (me, peer) = (MachineId::random(), MachineId::random());
+    let (daemon, mut tap) = tapped(&[me, peer], false);
+    let theirs = events_of(peer, 3);
+    hold(&daemon, peer, &theirs);
+
+    // The dialer says hello before it hears the peer's protocol. No link to the peer has spoken 8
+    // yet, so it asks from the cursor, and a peer still on 7 is not sent for everything again.
+    let (_, mut conn) = dialed(&mut tap, Duration::from_secs(60)).await;
+    let hello = next(&mut conn).await.expect("the dialer says hello first");
+    assert_eq!(asked_above(&hello, peer), 3, "{hello}");
+    send(
+        &conn,
+        &hello_factory(BEFORE_HOSTS, peer, BTreeMap::new(), BTreeMap::new()),
+    )
+    .await;
+    messages_for(&mut conn, Duration::from_secs(3)).await;
+    drop(conn);
+    let (_, mut conn) = dialed(&mut tap, Duration::from_secs(60)).await;
+    let hello = next(&mut conn).await.expect("the dialer says hello first");
+    assert_eq!(asked_above(&hello, peer), 3, "{hello}");
+
+    // That link speaks 8, so from the next one on the dialer asks from zero.
+    send(
+        &conn,
+        &hello_factory(PROTOCOL, peer, BTreeMap::new(), [(peer, 3)].into()),
+    )
+    .await;
+    messages_for(&mut conn, Duration::from_secs(3)).await;
+    drop(conn);
+    let (_, mut conn) = dialed(&mut tap, Duration::from_secs(60)).await;
+    let hello = next(&mut conn).await.expect("the dialer says hello first");
+    assert_eq!(asked_above(&hello, peer), 0, "{hello}");
+
+    // That one runs to its end, so the next asks from the cursor.
+    send(
+        &conn,
+        &hello_factory(PROTOCOL, peer, BTreeMap::new(), [(peer, 3)].into()),
+    )
+    .await;
+    send_factory(&mut conn, &theirs).await;
+    drop(conn);
+    let (_, mut conn) = dialed(&mut tap, Duration::from_secs(60)).await;
+    let hello = next(&mut conn).await.expect("the dialer says hello first");
+    assert_eq!(asked_above(&hello, peer), 3, "{hello}");
 }
 
 // --- why a peer is offline ---

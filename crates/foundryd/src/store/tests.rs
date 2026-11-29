@@ -9,6 +9,7 @@ use foundry_proto::settings::{Limits, Machine, SharedSettings};
 use foundry_proto::state::{SessionState, TerminalState};
 use tempfile::TempDir;
 
+use super::factory::CatchUp;
 use super::*;
 
 fn open() -> (TempDir, Store) {
@@ -3055,4 +3056,49 @@ fn bulk_reads_fail_naming_the_key_on_an_unreadable_row_or_another_kind() {
     let error = store.helds().unwrap_err();
     assert!(matches!(error, StoreError::Sqlite(_)), "{error}");
     assert!(error.to_string().contains(&machine.to_string()), "{error}");
+}
+
+#[test]
+fn a_peers_factory_catch_up_is_kept_across_a_reopen_and_never_goes_back() {
+    let (dir, mut store) = open();
+    let (peer, other) = (MachineId::random(), MachineId::random());
+    assert_eq!(store.factory_catch_up(peer).unwrap(), CatchUp::default());
+
+    store.note_factory_link(peer, 8).unwrap();
+    assert_eq!(
+        store.factory_catch_up(peer).unwrap(),
+        CatchUp {
+            spoke: 8,
+            done: None
+        }
+    );
+    store.factory_caught_up(peer, 8).unwrap();
+    // A link on a lower protocol later lowers neither.
+    store.note_factory_link(peer, 7).unwrap();
+    store.factory_caught_up(peer, 7).unwrap();
+    let kept = CatchUp {
+        spoke: 8,
+        done: Some(8),
+    };
+    assert_eq!(store.factory_catch_up(peer).unwrap(), kept);
+    assert_eq!(store.factory_catch_up(other).unwrap(), CatchUp::default());
+
+    drop(store);
+    let store = Store::open(dir.path().join("foundry.db")).unwrap();
+    assert_eq!(store.factory_catch_up(peer).unwrap(), kept);
+    assert_eq!(store.factory_catch_up(other).unwrap(), CatchUp::default());
+}
+
+#[test]
+fn a_catch_up_finished_on_a_link_never_noted_counts_that_link_as_spoken() {
+    let (_dir, mut store) = open();
+    let peer = MachineId::random();
+    store.factory_caught_up(peer, 8).unwrap();
+    assert_eq!(
+        store.factory_catch_up(peer).unwrap(),
+        CatchUp {
+            spoke: 8,
+            done: Some(8)
+        }
+    );
 }
