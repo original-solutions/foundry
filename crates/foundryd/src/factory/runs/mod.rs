@@ -1105,7 +1105,8 @@ pub fn recorded_reason(stop: &Stop) -> String {
 /// ledger already records is skipped, a ready pull request goes back to draft first, and
 /// `code` is the reason of every line written. With a snapshot in the context the issue is read
 /// live first: a closed one is neither labelled nor commented on, and the run ends as the
-/// closed-issue path ends it (merged for its own merged pull request, abandoned otherwise).
+/// closed-issue path ends it (merged for its own merged pull request, abandoned otherwise). A
+/// run the ledger has at `pr-open` or `stuck` is not read, and goes stuck as before.
 pub fn go_stuck(
     ctx: &RunContext<'_>,
     issue: u64,
@@ -1126,10 +1127,33 @@ pub enum Ending {
     Ended { keep: Option<WorkspaceId> },
 }
 
+/// What a closed issue means for a run about to go stuck, `None` when it goes stuck: with no
+/// snapshot in the context, for a run at `pr-open` or `stuck` (as [`closed_issue`] reads nothing
+/// for one), for an open issue, and when the issue cannot be read, which is no answer. The rules
+/// of [`closed_issue_live`], except that once the issue reads closed, a failed read of the
+/// run's pull requests is an error (nothing is written or stopped) and not a `None`.
+fn closing_before_stuck(ctx: &RunContext<'_>, at: &Progress) -> Result<Option<Closing>, RunError> {
+    if ctx.snapshot.is_none() || matches!(at.seen.state, Some(State::PrOpen | State::Stuck)) {
+        return Ok(None);
+    }
+    let Ok(issue) = issue_detail(ctx, at.run.issue()) else {
+        return Ok(None);
+    };
+    let Ok(detail) = issue.live(ctx) else {
+        return Ok(None);
+    };
+    if !detail.closed {
+        return Ok(None);
+    }
+    moved_on_by_closing(ctx, &at.seen, true).map(Some)
+}
+
 /// [`go_stuck`], with the session ended as `ending` says. A run already stuck is only
 /// finished: nothing is stopped or kept again. A closed issue (read live when the context holds
-/// a snapshot; a failed read changes nothing) ends the run with nothing written and nothing
-/// kept: the session is stopped as `ending` says, and `after_stop` does not run.
+/// a snapshot, and not for a run at `pr-open` or `stuck`; a failed read of the issue changes
+/// nothing) ends the run with nothing written and nothing kept: the session is stopped as
+/// `ending` says, and `after_stop` does not run. Once the issue reads closed, a failed read of
+/// the run's pull requests is an error, with nothing stopped or written.
 pub fn go_stuck_after(
     ctx: &RunContext<'_>,
     issue: u64,
@@ -1146,11 +1170,10 @@ pub fn go_stuck_after(
         return Ok(());
     }
     // An issue that has closed is not labelled or commented on: the run ends as the closed-issue
-    // path ends it. A failed read is no answer, and the run goes stuck as it would have.
-    if ctx.snapshot.is_some()
-        && let Ok(closing @ (Closing::OwnMerge(_) | Closing::PersonsMove)) =
-            closed_issue_live(ctx, &at.run, &at.seen)
-    {
+    // path ends it. A failed read of the issue is no answer, and the run goes stuck as it would
+    // have; a failed read of its pull requests, once the issue reads closed, is an error with
+    // nothing written, and the next pass retries.
+    if let Some(closing) = closing_before_stuck(ctx, at)? {
         if ending == Ending::Stop {
             stop_session(ctx, at)?;
         }
