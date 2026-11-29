@@ -56,6 +56,13 @@ describe("TopBar", () => {
     }
   });
 
+  it("shows the word Foundry from md only, the link keeping its name below it", async () => {
+    await show(calm);
+    const link = screen.getByRole("link", { name: "Foundry" });
+    expect(link.querySelector("span")!.className.split(" ")).toEqual(expect.arrayContaining(["hidden", "md:inline"]));
+    expect(link.getAttribute("aria-label")).toBe("Foundry");
+  });
+
   describe("aria-current", () => {
     it.each([
       ["/", "Board"],
