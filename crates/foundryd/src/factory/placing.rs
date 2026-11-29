@@ -280,7 +280,7 @@ fn narrowest(
         .project_factory
         .values()
         .filter(|f| f.on)
-        .map(|f| f.login())
+        .flat_map(|f| f.logins.iter().map(String::as_str))
         .collect();
     let width = |machine: MachineId| {
         view.held(Target::Machine(machine)).map_or(0, |held| {

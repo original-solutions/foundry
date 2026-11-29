@@ -1161,7 +1161,8 @@ async fn retry(
 }
 
 impl Attention {
-    /// Moves `run`'s issue from stuck to ready as its project's login, on this machine, which
+    /// Moves `run`'s issue from stuck to ready as the first of its project's logins this machine
+    /// holds a token for, on this machine, which
     /// acts as coordinator, only while its text is as an instructor approved it at
     /// `approved_at`: a retry never approves new text.
     async fn retry_here(&self, run: &RunId, approved_at: &str) -> Response {
@@ -1169,14 +1170,14 @@ impl Attention {
             Ok(settings) => settings,
             Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
         };
-        let login = factory_on(&settings)
+        let logins = factory_on(&settings)
             .find(|project| {
                 crate::factory::github_repo(&project.repo)
                     .is_some_and(|repo| repo.eq_ignore_ascii_case(run.repo()))
             })
             .and_then(|project| settings.project_factory.get(&project.id))
-            .map(|factory| factory.login().to_owned());
-        let Some(login) = login else {
+            .map(|factory| factory.logins.clone());
+        let Some(logins) = logins else {
             return error(
                 StatusCode::CONFLICT,
                 format!(
@@ -1185,16 +1186,20 @@ impl Attention {
                 ),
             );
         };
+        // The retry acts as the first login this machine can: the factory's acting login. With
+        // none, the 503 names the first.
+        let login = logins.first().cloned().unwrap_or_default();
         let Some(retrier) = self.retrier.clone() else {
             return no_token(self.me, &login);
         };
         let (repo, issue, approved_at) =
             (run.repo().to_owned(), run.issue(), approved_at.to_owned());
         let retried = tokio::task::spawn_blocking({
-            let (retrier, login) = (retrier.clone(), login.clone());
+            let retrier = retrier.clone();
             move || {
-                retrier
-                    .tracker(&login)
+                logins
+                    .iter()
+                    .find_map(|login| retrier.tracker(login))
                     .map(|tracker| tracker.retry_stuck(&repo, issue, &approved_at))
             }
         })
