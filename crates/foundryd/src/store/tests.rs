@@ -1521,6 +1521,7 @@ fn status_body(project: ProjectId, pass: u64, generation: u64) -> FactoryStatus 
         gate_infra: vec![],
         finished: vec![],
         foreign: vec![],
+        to_remove: vec![],
         credential: None,
     }
 }
@@ -2520,6 +2521,40 @@ fn statuses_leave_out_a_row_that_holds_another_kind() {
     assert_eq!(
         store.statuses(project).unwrap(),
         vec![(one, status_body(project, 1, 3))]
+    );
+}
+
+/// A `host_run` record is keyed by its generation, so one whose generation the store cannot
+/// hold as a number is refused as a status's or a run event's is.
+#[test]
+fn apply_factory_refuses_a_host_run_generation_above_what_the_store_can_hold() {
+    use foundry_proto::factory::{HostRun, HostRunBody, VimsRun};
+
+    let (_dir, mut store) = open();
+    let owner = MachineId::random();
+    let host_run = |version, generation| FactoryRecord {
+        owner,
+        version,
+        body: FactoryBody::HostRun(HostRun {
+            run: run_id("a/b", 1, 1),
+            generation,
+            body: HostRunBody::Vims(VimsRun::default()),
+        }),
+    };
+    let too_large = 1u64 << 63;
+    assert!(matches!(
+        store.apply_factory(&host_run(1, too_large), owner),
+        Err(StoreError::TooLarge {
+            what: "generation",
+            ..
+        })
+    ));
+    assert_eq!(factory_rows(&store), 0);
+    assert_eq!(
+        store
+            .apply_factory(&host_run(2, too_large - 1), owner)
+            .unwrap(),
+        Applied::Stored
     );
 }
 
