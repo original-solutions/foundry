@@ -489,11 +489,13 @@ export function Composer({
               <p>
                 Started {trouble.of - trouble.missed.length} of {trouble.of}.
               </p>
-              {trouble.missed.map((m) => (
-                <p key={m.name}>
-                  {m.name}: {m.why}
+              {/* Items that failed for one reason share a line, so a reason they all hit reads once. */}
+              {byWhy(trouble.missed).map(({ names, why }) => (
+                <p key={why}>
+                  {names.join(", ")}: {why}
                 </p>
               ))}
+              {project && trouble.missed.some((m) => m.why.startsWith("git fetch failed")) && <Unfetched project={project} onProjects={() => setManaging(true)} />}
               {trouble.warned.map((w) => (
                 <p key={w} className="text-amber-300">
                   {w}
@@ -510,13 +512,9 @@ export function Composer({
             <span className="min-w-0 flex-1">{create.isError ? create.error?.message : warning}</span>
             {/* A repo git cannot fetch is the project's address or access, which the task cannot fix: say so, with Projects beside it. */}
             {create.isError && !made && project && create.error?.message.startsWith("git fetch failed") && (
-              <span className="basis-full text-neutral-300">
-                Foundry could not fetch the repo of {project.name}, <code className="font-mono text-neutral-200">{project.repo}</code>. Check the address and that this machine can reach it. A wrong address is fixed in{" "}
-                <button type="button" onClick={() => setManaging(true)} className="underline decoration-neutral-600 underline-offset-4 hover:text-neutral-100">
-                  Projects
-                </button>
-                , by removing the project and adding it again.
-              </span>
+              <div className="basis-full">
+                <Unfetched project={project} onProjects={() => setManaging(true)} />
+              </div>
             )}
             {made && (
               <button type="button" onClick={done} className="text-neutral-300 underline decoration-neutral-600 underline-offset-4 hover:text-neutral-100">
@@ -528,5 +526,29 @@ export function Composer({
       </form>
       <Projects open={managing} onOpenChange={setManaging} projects={projects} onAdded={(added) => change({ projectId: added })} />
     </>
+  );
+}
+
+/** Items that failed, one entry per reason, in the order each reason first came. */
+function byWhy(missed: { name: string; why: string }[]): { names: string[]; why: string }[] {
+  const groups: { names: string[]; why: string }[] = [];
+  for (const m of missed) {
+    const group = groups.find((g) => g.why === m.why);
+    if (group) group.names.push(m.name);
+    else groups.push({ names: [m.name], why: m.why });
+  }
+  return groups;
+}
+
+/** What a repo git cannot fetch means: the project's address or access, which no task can fix, with Projects one click away. */
+function Unfetched({ project, onProjects }: { project: Project; onProjects: () => void }) {
+  return (
+    <p className="text-neutral-300">
+      Foundry could not fetch the repo of {project.name}, <code className="font-mono text-neutral-200">{project.repo}</code>. Check the address and that this machine can reach it. A wrong address is fixed in{" "}
+      <button type="button" onClick={onProjects} className="underline decoration-neutral-600 underline-offset-4 hover:text-neutral-100">
+        Projects
+      </button>
+      , by removing the project and adding it again.
+    </p>
   );
 }

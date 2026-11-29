@@ -120,6 +120,25 @@ describe("a task written as a list", () => {
     expect(screen.getByRole("dialog", { name: "New task" })).toBeDefined();
   });
 
+  it("says a reason every item shares once, naming the items, and points at the project's repo when git cannot fetch it", async () => {
+    const fetchFailed = () => json(500, { error: "git fetch failed: fatal: 'notaurl' does not appear to be a git repository" });
+    mockFetch(fetchFailed(), fetchFailed(), fetchFailed());
+    await renderApp(<Harness />);
+    const dialog = await show();
+
+    fireEvent.change(taskBox(dialog), { target: { value: list } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Split into 3 tasks" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Start 3" }));
+
+    const alert = await within(dialog).findByRole("alert");
+    expect(alert.textContent).toContain("Started 0 of 3.");
+    expect(alert.textContent!.split("does not appear to be a git repository")).toHaveLength(2);
+    expect(alert.textContent).toContain("fix the footer, tidy the readme, add csv export: git fetch failed");
+    expect(alert.textContent).toMatch(/could not fetch the repo of/i);
+    fireEvent.click(within(alert).getByRole("button", { name: "Projects" }));
+    expect(await screen.findByRole("dialog", { name: "Projects" })).toBeDefined();
+  });
+
   it("numbers an item whose name the daemon refuses as taken, as a single task's suggested name is", async () => {
     const taken = json(409, { error: "a branch or worktree named tidy-the-readme already exists in this project" });
     const calls = mockFetch(json(201, { id: "w7" }), json(201, { id: "s7" }), taken, json(201, { id: "w8" }), json(201, { id: "s8" }), json(201, { id: "w9" }), json(201, { id: "s9" }));
