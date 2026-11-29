@@ -84,7 +84,7 @@ Write the tasks as a list of two or more items, one per line, each starting with
 
 A project is a repo and a name, shared by every machine in the fleet. A machine clones the repo the first time it hosts a workspace for that project.
 
-**Projects** in the task box opens the list.
+[Settings → Projects](settings.md#projects) is the main place to manage projects. **Projects** in the task box opens the same list as a dialog, a shortcut that keeps you at the task box.
 
 ![The Projects dialog listing two projects with their repos, and the Name and Repo URL fields to add one](images/getting-started-projects.png)
 
@@ -94,7 +94,7 @@ A project is a repo and a name, shared by every machine in the fleet. A machine 
 
 With no projects at all, the first-run screen asks for a repo first (see [With no project yet](#with-no-project-yet)), and the New task dialog says "No projects yet" and offers **Add a project**.
 
-Each project row also has the factory controls: a switch, the GitHub login it acts as, and a pause. They are covered in [The factory](factory.md).
+Each project row also has the factory controls: a switch, the GitHub login it acts as, and a pause. They are covered in [Turn a project's factory on](factory.md#turn-a-projects-factory-on).
 
 ## Where next
 

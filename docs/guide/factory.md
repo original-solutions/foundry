@@ -1,12 +1,12 @@
 # The factory
 
-The factory builds GitHub issues for you. For each project that has its factory on, Foundry claims the issues labelled `factory:ready`, builds each one in a workspace on a machine of the fleet, and opens a pull request. The Factory view shows what it is doing, turns each project's factory on or off, and holds the settings for the whole fleet.
+The factory builds GitHub issues for you. For each project that has its factory on, Foundry claims the issues labelled `factory:ready`, builds each one in a workspace on a machine of the fleet, and opens a pull request. The Factory view shows what it is doing. You turn a project's factory on, and change the settings for the whole fleet, in [Settings](settings.md).
 
 Open it from the factory icon in the sidebar header, or near the top of the rail when the sidebar is collapsed. On any screen, a phone too, the jump palette goes there: open it and pick **Factory**. The view's **Board** and **Machines** links take you back.
 
-![The Factory view: the line, the settings line, and three projects, one of them on and idle because the machine holds no token for its login](images/factory-overview.png)
+![The Factory view: the line, the settings line, and three projects, each with a Factory settings link, one of them on and idle because the machine holds no token for its login](images/factory-overview.png)
 
-Before a project can use the factory, a machine needs a GitHub token and the build skill. You set those up on the machine itself, as [Set up the factory](../install.md#set-up-the-factory) describes.
+Before a project can use the factory, a machine needs a GitHub token and the build skill. You set those up as [Set up the factory](../install.md#set-up-the-factory) describes. A token can also be added from the machine's page in Settings, as [What a machine keeps](settings.md#what-a-machine-keeps) describes.
 
 ## The line
 
@@ -16,19 +16,22 @@ With no project on, the line stands empty under `Nothing is on the line yet.`, a
 
 ## Turn a project's factory on
 
-You turn a project's factory on in its section of the Factory view, or in the **Projects** dialog. To open the dialog, click the board's task line, or open the New task dialog, then click **Projects**. Both show the same controls. **Settings → Projects** only points you to the dialog.
+You turn a project's factory on in **Settings → Projects**. On the Factory view, a project's **Factory settings** link opens it there. The **Projects** dialog has the same controls, as a shortcut from the task box: click the board's task line, or open the New task dialog, then click **Projects**.
 
-![The Projects dialog, with a factory switch, a login field and a pause box under each project, and the factory of docs-site on](images/factory-projects.png)
+![Settings → Projects with docs-site's factory on as docs-bot, held on studio, and billing-api turned on with the login shop-bot, waiting in the bar as 2 changes](images/settings-projects.png)
 
-Each project has three controls:
+Each project has these settings:
 
-- **Factory off** or **Factory on**. A switch. Click it to turn the project's factory on or off.
-- The login box. The GitHub account the factory acts as for this project. Leave it blank and the factory takes the coordinator's default login when you turn it on. To use another account, type it and click **Save login**, which shows once you type. The switch always sends the saved login, never one you typed but did not save. The factory pushes and comments as this login, so a machine needs a token for it.
+- **Factory**. A switch that reads **Factory off** or **Factory on**.
+- **GitHub login**. The GitHub account the factory acts as for this project. Leave it blank and the factory takes the coordinator's default login when you turn it on. The factory pushes and comments as this login, so a machine needs a token for it. While the factory is on, a line under the login says which machines hold one.
 - **Pause claims**. Stops the project from claiming new issues. A project that is on keeps its login when you pause or resume it.
+- **Priority**, in Settings → Projects only. **High**, **Normal** or **Low**: the project's share of the fleet beside the others', as [Projects](settings.md#projects) describes.
 
-The project's repo must be a `https://github.com/<owner>/<repo>` URL. If it is not, the switch refuses, and the dialog says why under the project. Other hosts and SSH URLs (`git@github.com:…`) do not work with the factory. Turning it on with no login saved, when the coordinator has no default login, is refused as well. Name a login, or set the default with `foundryd github default <login>`. A login must be letters, digits and `-`, at most 39 characters.
+In **Settings → Projects**, a change waits in the bar at the foot until you save it, as [Save your changes](settings.md#save-your-changes) describes. In the dialog, the switch and the pause are sent at once. A login typed there needs **Save login**, which shows once you type, and the switch always sends the saved login, never one you typed but did not save.
 
-![The Projects dialog refusing to turn a factory on because the repo is not a GitHub https URL](images/factory-refusal.png)
+The project's repo must be a `https://github.com/<owner>/<repo>` URL. If it is not, Foundry refuses to turn the factory on and says why beside the field you changed, and in the bar. Other hosts and SSH URLs (`git@github.com:…`) do not work with the factory. Turning it on with no login saved, when the coordinator has no default login, is refused as well. Name a login, or make one the default on the coordinator's page in Settings, or with `foundryd github default <login>`. A login must be letters, digits and `-`, at most 39 characters.
+
+![Settings → Projects refusing to turn storefront's factory on because its repo is not a GitHub https URL, with the reason beside the switch and in the bar](images/factory-refusal.png)
 
 The repo also needs a `.dw/config.yml` on its default branch. [Turn a project's factory on](../install.md#turn-a-projects-factory-on) lists what it must hold. If the file does not load, the project stays idle and a **Factory idle** item appears on the [attention list](board.md#when-something-needs-you), naming the reason.
 
@@ -49,12 +52,12 @@ An edit is not sent at once: it waits in the bar at the foot of the page until y
 
 ## What each project shows
 
-Each project has a section under the settings, with its name, its controls, and, when its factory is on, its own line beside the name (`2 Ready › 1 Building › 1 Held up › 2 Finished`) and **Claims paused** while its own claims are paused. With it on, the next lines say what the factory is doing for that project:
+Each project has a section under the settings, with its name, a **Factory settings** link to it in Settings → Projects, and, when its factory is on, its own line beside the name (`2 Ready › 1 Building › 1 Held up › 2 Finished`) and **Claims paused** while its own claims are paused. A project whose factory is off reads `Factory off`. With it on, the next lines say what the factory is doing for that project:
 
 - `Holds the lease at generation 3, on studio`: one machine runs the factory for each project, and this says which. The generation goes up each time that role changes hands.
 - `Idle: …`: the factory is not working, and says why, for example that GitHub failed several passes in a row.
 - `Idle here: studio holds the lease at generation 3`: the machine you are on is not the one running it.
-- `Idle: this coordinator holds no token for docs-bot`: the machine that should run it has no token for the project's login. Add the token as [Set up the factory](../install.md#github-tokens-and-the-default-login) describes.
+- `Idle: this coordinator holds no token for site-bot`: the machine that should run it has no token for the project's login. Add the token as [Set up the factory](../install.md#github-tokens-and-the-default-login) describes, or on the machine's page in Settings, as [What a machine keeps](settings.md#what-a-machine-keeps) describes.
 - `No status yet`: the factory has not reported yet.
 - `This repo sets factory.owner, which Foundry ignores: the lease decides which machine acts.`: the repo's `.dw/config.yml` names an owner machine. Foundry does not use it.
 
