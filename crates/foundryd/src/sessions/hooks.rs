@@ -21,8 +21,9 @@ const KEEP_TRYING_FOR: Duration = Duration::from_secs(3);
 /// anything: a caller from another address, an unknown session and a wrong token all get 403,
 /// and none of them is told which it was. Warnings name the session or the peer address, never
 /// a token. A hook the store does not take is tried again for [`KEEP_TRYING_FOR`], then is 500.
-/// The hook is applied in a task of its own: a caller that stops waiting drops this request,
-/// and that must not stop a write between the record and the state kept in memory.
+/// The hook is noted and applied in a task of its own: a caller that stops waiting drops this
+/// request, and that must not stop the note or a write between the record and the state kept in
+/// memory.
 pub(super) async fn hook(
     State(inner): State<Arc<Inner>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -53,14 +54,16 @@ pub(super) async fn hook(
     else {
         return StatusCode::BAD_REQUEST;
     };
-    note(&inner, &live, &payload).await;
     let text = text_of(hook, &payload);
-    tokio::spawn(async move { apply(&inner, &live, hook, &text).await })
-        .await
-        .unwrap_or_else(|error| {
-            tracing::error!(session = %session, %error, "hook not recorded");
-            StatusCode::INTERNAL_SERVER_ERROR
-        })
+    tokio::spawn(async move {
+        note(&inner, &live, &payload).await;
+        apply(&inner, &live, hook, &text).await
+    })
+    .await
+    .unwrap_or_else(|error| {
+        tracing::error!(session = %session, %error, "hook not recorded");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })
 }
 
 /// The text a hook carries that is kept whole for a factory session: a `Stop`'s
