@@ -353,9 +353,10 @@ export const tendedByFactory = (run: FactoryRun | undefined): boolean => run !==
  * run's workspace can be empty between its sessions while the factory still builds in it; a
  * held-up run's is kept only for a person to look at, and its next attempt starts a new workspace
  * from what is on `origin` (factory/runs/start.rs, `resume_from`), never from the old worktree. The
- * archive is unforced, so uncommitted or unpushed work is kept. Letting a held-up run's workspace
- * go is a decision (PR #433: the stuck reason lives on in the issue's comment and the run's
- * events), not an oversight. The machine's sweep and a single Archive's no-dialog path
+ * archive is unforced, so uncommitted or unpushed work is kept, and so is a workspace a factory
+ * session still runs in, a held-up run's included (the owner answers 409 with `factory_sessions`).
+ * Letting a held-up run's workspace go once its session has ended is a decision (PR #433: the
+ * stuck reason lives on in the issue's comment and the run's events), not an oversight. The machine's sweep and a single Archive's no-dialog path
  * (`archivesAtOnce`) both ask here.
  */
 export const factoryLetsGo = (workspace: WorkspaceView): boolean => !tendedByFactory(workspace.factory) && !workspace.statusUnknown;

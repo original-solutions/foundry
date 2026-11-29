@@ -66,22 +66,24 @@
 //! hold the project as it writes the record, so a project removed while its clone, fetch and
 //! worktree were made fails the create, which takes back what it made.
 //!
-//! Archiving refuses while there is uncommitted or unpushed work, unless forced. Uncommitted
-//! work is a changed, deleted or new file that git does not ignore; ignored files, such as build
-//! output, go with the worktree. Unpushed work is a commit on the branch, or on whatever the
-//! worktree has checked out, that no remote branch has. A checked-out submodule is refused too,
-//! as its own work cannot be checked from here. An archive checks, closes the workspace's
-//! terminals, checks again for what they wrote as they were hung up, removes the worktree and
-//! keeps the branch. A refusal at the first check changes nothing; a refusal at the second
-//! leaves the terminals closed and the worktree as it is. Only a forced archive passes `--force`
-//! to git. The removal does not wait for the worktree's files to go: its folder is moved to
-//! `<data dir>/removing/<workspace id>`, git forgets the worktree, and the folder is deleted in
-//! the background. With the folder moved, git no longer reads it, so the second check is the
-//! last one; it reads what git's own check reads and refuses any checked-out submodule. A
-//! refusal from git, such as of a locked worktree, puts the folder back. A folder left in
-//! `removing/`, by a daemon that stopped before the delete ended or before the record said
-//! archived, is deleted by the next start only when its workspace's record is archived or gone;
-//! a live workspace's folder is put back where its worktree belongs.
+//! Archiving refuses while there is uncommitted or unpushed work, unless forced. Uncommitted work
+//! is a changed, deleted or new file that git does not ignore; ignored files, such as build output,
+//! go with the worktree. Unpushed work is a commit on the branch, or on whatever the worktree has
+//! checked out, that no remote branch has. A checked-out submodule is refused too, as its own work
+//! cannot be checked from here. An unforced archive given the factory sessions that run
+//! ([`Workspaces::archive_unless_running`]) refuses too while one of them runs in the workspace, so
+//! a build session that sits idle is not closed under the factory. An archive checks, closes the
+//! workspace's terminals, checks again for what they wrote as they were hung up, removes the
+//! worktree and keeps the branch. A refusal at the first check changes nothing; a refusal at the
+//! second leaves the terminals closed and the worktree as it is. Only a forced archive passes
+//! `--force` to git. The removal does not wait for the worktree's files to go: its folder is moved
+//! to `<data dir>/removing/<workspace id>`, git forgets the worktree, and the folder is deleted in
+//! the background. With the folder moved, git no longer reads it, so the second check is the last
+//! one; it reads what git's own check reads and refuses any checked-out submodule. A refusal from
+//! git, such as of a locked worktree, puts the folder back. A folder left in `removing/`, by a
+//! daemon that stopped before the delete ended or before the record said archived, is deleted by
+//! the next start only when its workspace's record is archived or gone; a live workspace's folder
+//! is put back where its worktree belongs.
 //!
 //! A create that dies after making its worktree and before writing its record leaves a worktree
 //! no record names. At start, [`Workspaces::sweep`] removes each worktree no live record names,
@@ -111,12 +113,13 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use foundry_proto::ids::{MachineId, ProjectId, TerminalId, WorkspaceId};
+use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::record::{AnyRecord, Record, Workspace};
 use serde::{Deserialize, Serialize};
 
 use crate::git_auth::{GitAuth, NoToken};
 use crate::secrets::Secrets;
+use crate::sessions::factory::runs_in;
 use crate::store::{Store, StoreError};
 use crate::terminals::{TerminalError, Terminals};
 
@@ -289,8 +292,9 @@ pub enum WorkspaceError {
     Interrupted(#[from] tokio::task::JoinError),
 }
 
-/// Work an archive would take out of the worktree or leave only on this machine.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Work an archive would take out of the worktree or leave only on this machine, and the
+/// factory sessions it would end.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Dirty {
     /// Paths, relative to the worktree, that are changed, deleted or new, not committed and not
     /// ignored by git.
@@ -304,6 +308,9 @@ pub struct Dirty {
     /// The folder is there, but git no longer lists it as a worktree of the project's clone, so
     /// nothing in it can be read through git. Archiving anyway deletes it.
     pub detached: bool,
+    /// Factory sessions of this machine that still run in the workspace, sorted. Archiving
+    /// anyway ends them.
+    pub factory_sessions: Vec<SessionId>,
 }
 
 impl Dirty {
@@ -312,6 +319,7 @@ impl Dirty {
             && self.unpushed.is_empty()
             && self.submodules.is_empty()
             && !self.detached
+            && self.factory_sessions.is_empty()
     }
 }
 
@@ -319,6 +327,10 @@ impl fmt::Display for Dirty {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("archive refused")?;
         let mut sep = ":";
+        if !self.factory_sessions.is_empty() {
+            write!(f, "{sep} a factory session runs here")?;
+            sep = ";";
+        }
         if !self.uncommitted.is_empty() {
             write!(f, "{sep} uncommitted files {}", self.uncommitted.join(", "))?;
             sep = ";";
@@ -704,9 +716,32 @@ impl Workspaces {
     /// terminals close is refused with [`WorkspaceError::Dirty`] too, and then the terminals are
     /// already closed. The archive finishes even when the caller stops waiting, and holds the
     /// workspace's lifecycle lock throughout, so no [`Workspaces::start_in`] runs beside it.
+    ///
+    /// It knows no sessions, so its unforced form never refuses for a factory session that runs
+    /// in the workspace, and closes it. An archive a person asks for goes through
+    /// [`Workspaces::archive_unless_running`], as the archive route does.
     pub async fn archive(&self, id: WorkspaceId, force: bool) -> Result<(), WorkspaceError> {
+        self.archive_unless_running(id, force, Vec::new).await
+    }
+
+    /// [`Workspaces::archive`], where an unforced archive is also refused with
+    /// [`WorkspaceError::Dirty`], naming them in [`Dirty::factory_sessions`], while factory
+    /// sessions run in the workspace, and closes and removes nothing. `running` gives the
+    /// factory sessions of every project that run on this machine
+    /// ([`Sessions::all_factory_sessions`](crate::sessions::Sessions::all_factory_sessions)),
+    /// not only the workspace's project's, since a start names its project apart from its
+    /// workspace; of them, those that still run in this workspace ([`runs_in`], which the factory start route
+    /// reads too) hold it up. It is asked under the workspace's lifecycle lock, which a factory start
+    /// holds too, so no start lands between the look and the close. A forced archive does not
+    /// ask it.
+    pub async fn archive_unless_running(
+        &self,
+        id: WorkspaceId,
+        force: bool,
+        running: impl FnOnce() -> Vec<SessionId> + Send + 'static,
+    ) -> Result<(), WorkspaceError> {
         let inner = self.inner.clone();
-        self.locked(id, async move { inner.archive(id, force).await })
+        self.locked(id, async move { inner.archive(id, force, running).await })
             .await
     }
 
@@ -1451,7 +1486,12 @@ impl Inner {
         Ok(None)
     }
 
-    async fn archive(&self, id: WorkspaceId, force: bool) -> Result<(), WorkspaceError> {
+    async fn archive(
+        &self,
+        id: WorkspaceId,
+        force: bool,
+        running: impl FnOnce() -> Vec<SessionId>,
+    ) -> Result<(), WorkspaceError> {
         let project = self.live(id).await?.project;
         let lock = self.lock(project);
         let _held = lock.lock().await;
@@ -1461,8 +1501,26 @@ impl Inner {
         let worktree = self.folder(&body).await;
         let detached = self.detached(&clone, &body, &worktree).await?;
         if !force {
-            self.refuse_dirty(&clone, &worktree, &body.branch, detached)
-                .await?;
+            // Both are said at once, so Archive anyway is asked knowing all it would lose.
+            let factory_sessions = self.factory_sessions_in(id, running()).await?;
+            match self
+                .refuse_dirty(&clone, &worktree, &body.branch, detached)
+                .await
+            {
+                Err(WorkspaceError::Dirty(dirty)) => {
+                    return Err(WorkspaceError::Dirty(Dirty {
+                        factory_sessions,
+                        ..dirty
+                    }));
+                }
+                Ok(()) if !factory_sessions.is_empty() => {
+                    return Err(WorkspaceError::Dirty(Dirty {
+                        factory_sessions,
+                        ..Dirty::default()
+                    }));
+                }
+                other => other?,
+            }
         }
         for terminal in self.terminals_of(id).await? {
             match self.terminals.close(terminal).await {
@@ -1509,6 +1567,34 @@ impl Inner {
         )
         .await;
         Ok(())
+    }
+
+    /// Of the factory sessions `running`, those that still run in workspace `id` on this machine
+    /// ([`runs_in`]), sorted.
+    async fn factory_sessions_in(
+        &self,
+        id: WorkspaceId,
+        running: Vec<SessionId>,
+    ) -> Result<Vec<SessionId>, WorkspaceError> {
+        if running.is_empty() {
+            return Ok(Vec::new());
+        }
+        let me = self.me;
+        let mut here = self
+            .with_store(move |store| {
+                let mut here = Vec::new();
+                for session in running {
+                    if let Some(record) = store.session(session)?
+                        && runs_in(&record, me, id)
+                    {
+                        here.push(session);
+                    }
+                }
+                Ok(here)
+            })
+            .await?;
+        here.sort();
+        Ok(here)
     }
 
     /// Whether `body`'s workspace is detached: its folder `worktree` is there, but git lists no
@@ -2087,6 +2173,7 @@ impl Inner {
             unpushed,
             submodules,
             detached,
+            factory_sessions: Vec::new(),
         };
         if dirty.is_empty() {
             Ok(())
