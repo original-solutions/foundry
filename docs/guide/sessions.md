@@ -204,6 +204,8 @@ Press **Archive** and the dialog closes at once. The archive runs in the backgro
 
 The machine that owns the workspace checks again before it removes anything. If archiving would lose work, it holds the archive up and the dialog opens, or comes back, with **Archiving now would lose this work**. That part lists the uncommitted files, the unpushed commits and any submodules, or says the folder is no longer a git worktree, so nothing in it can be checked. **Archive anyway** forces it. If the archive fails, the dialog opens, or comes back, and says why. The branch is always kept.
 
+The archive is held up the same way while a factory build runs in the workspace, even when the page shows it as empty: a build session can sit idle there between turns. The dialog then says **A factory build is running here. Archiving ends it.** **Archive anyway** ends the build and archives. A machine's **Archive N empty** never forces, so it keeps such a workspace and counts it among those kept. A factory session that has finished or failed, or whose terminal has exited, holds nothing up.
+
 ## On a phone
 
 ![The key bar for a session that needs you, with answers 1, 2 and 3](images/sessions-phone-waiting.png)

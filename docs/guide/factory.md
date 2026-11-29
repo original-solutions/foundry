@@ -14,6 +14,12 @@ The view opens on the line: four stations an issue moves along, **Ready**, **Bui
 
 With no project on, the line stands empty under `Nothing is on the line yet.`, and says what the factory does and what a project needs before you turn it on.
 
+## An issue's labels
+
+An issue's place on the line is its `factory:` label on GitHub, and it holds one at a time. The factory moves most of them. A person moves an issue into `factory:ready`: a new issue, or one at `proposed`, `needs-info` or `stuck`. When the run's pull request is merged or closed, or a person closes the issue, the run ends and the factory leaves the label as it is, so a pull request merged after it passed the gate leaves `factory:pr-open`.
+
+![The factory labels: proposed, ready, triage, building and pr-open along the main line, with needs-info and stuck below it, and a person moving issues back to ready](images/factory-labels.png)
+
 ## Turn a project's factory on
 
 You turn a project's factory on in **Settings → Projects**. On the Factory view, a project's **Factory settings** link opens it there. The **Projects** dialog has the same controls, as a shortcut from the task box: click the board's task line, or open the New task dialog, then click **Projects**.

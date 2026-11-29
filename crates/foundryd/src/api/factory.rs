@@ -116,7 +116,6 @@ use axum::routing::{get, post};
 use foundry_proto::factory::{FactorySettings, FactoryStatus, Priority, ProjectFactory, RunId};
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::settings::{Edit, SharedSettings};
-use foundry_proto::state::SessionState;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
@@ -135,7 +134,7 @@ use crate::factory::{Leased, Leases, github_repo, status};
 use crate::git_auth::NoToken;
 use crate::secrets::{self, Secrets, redact};
 use crate::sessions::SessionError;
-use crate::sessions::factory::{FactoryStart, SendRefused};
+use crate::sessions::factory::{FactoryStart, SendRefused, runs_in, runs_on};
 use crate::sessions::turns::TurnText;
 use crate::store::{Store, StoreError};
 use crate::sync::Peers;
@@ -395,14 +394,9 @@ async fn start(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, Api
                     let Some(record) = store.session(session)? else {
                         continue;
                     };
-                    let here = record.owner == me
-                        && !record.deleted
-                        && record.body.workspace == id
-                        && !matches!(
-                            record.body.state,
-                            SessionState::Finished | SessionState::Failed
-                        );
-                    if here && found.is_none_or(|(version, _)| record.version < version) {
+                    if runs_in(&record, me, id)
+                        && found.is_none_or(|(version, _)| record.version < version)
+                    {
                         found = Some((record.version, record.body.id));
                     }
                 }
@@ -528,14 +522,7 @@ async fn turn(api: &Api, id: SessionId, body: &Bytes) -> Result<Response, ApiErr
     let me = api.peers.me();
     let runs = on_store(&api.store, move |store| store.session(id))
         .await?
-        .is_some_and(|record| {
-            record.owner == me
-                && !record.deleted
-                && !matches!(
-                    record.body.state,
-                    SessionState::Finished | SessionState::Failed
-                )
-        });
+        .is_some_and(|record| runs_on(&record, me));
     if runs {
         return Err(ApiError::NotFound(format!(
             "turn {} of factory session {id} is not written yet",
