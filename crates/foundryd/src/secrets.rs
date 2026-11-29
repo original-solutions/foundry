@@ -1228,6 +1228,16 @@ pub(crate) fn test_app_pem() -> String {
     format!("-----BEGIN {kind}-----\n{body}-----END {kind}-----")
 }
 
+/// The base64 lines of [`test_app_pem`], the armour left out.
+#[cfg(test)]
+pub(crate) fn test_app_key_lines() -> Vec<String> {
+    test_app_pem()
+        .lines()
+        .filter(|line| !line.starts_with("-----"))
+        .map(str::to_owned)
+        .collect()
+}
+
 /// Secrets held in memory only: the fake other modules' tests use.
 #[cfg(test)]
 #[derive(Default)]
@@ -3152,15 +3162,6 @@ mod tests {
         format!("{id}\n{key}\n")
     }
 
-    /// The test key's base64 lines, the armour left out.
-    fn key_lines() -> Vec<String> {
-        test_app_pem()
-            .lines()
-            .filter(|line| !line.starts_with("-----"))
-            .map(str::to_owned)
-            .collect()
-    }
-
     #[test]
     fn set_from_stores_a_github_app_read_to_the_end_of_stdin() {
         let (_dir, secrets) = file();
@@ -3209,7 +3210,7 @@ mod tests {
             if !id.trim().is_empty() {
                 assert!(!text.contains(id.trim()), "{text}");
             }
-            for line in key_lines() {
+            for line in test_app_key_lines() {
                 assert!(!text.contains(&line[..16]), "{text}");
             }
         }
@@ -3220,7 +3221,7 @@ mod tests {
     fn set_from_refuses_a_github_app_key_ring_cannot_load_quoting_nothing() {
         let (_dir, secrets) = file();
         let pem = test_app_pem();
-        let lines = key_lines();
+        let lines = test_app_key_lines();
         // Valid base64 whose bytes are no key: the body with one line dropped.
         let short: String = pem.replacen(&format!("{}\n", lines[3]), "", 1);
         let pkcs8 = pem.replace("RSA PRIVATE KEY", "PRIVATE KEY");
@@ -3346,7 +3347,7 @@ mod tests {
         };
         let debug = format!("{app:?}");
         assert!(debug.contains('7'), "{debug}");
-        for line in key_lines() {
+        for line in test_app_key_lines() {
             assert!(!debug.contains(&line[..16]), "{debug}");
         }
     }
@@ -3361,7 +3362,7 @@ mod tests {
 
     /// No base64 line of the key, nor any 16 characters of one, is left in `hidden`.
     fn holds_no_key(hidden: &str) {
-        for line in key_lines() {
+        for line in test_app_key_lines() {
             for window in line.as_bytes().windows(16) {
                 let window = std::str::from_utf8(window).unwrap();
                 assert!(!hidden.contains(window), "{window} in {hidden}");
@@ -3407,10 +3408,10 @@ mod tests {
     #[test]
     fn hide_known_hides_the_key_body_without_its_armour() {
         let secrets = holding_app();
-        let body = key_lines().join("");
+        let body = test_app_key_lines().join("");
         let hidden = hide_known(&format!("body {body} done"), &secrets);
         assert_eq!(hidden, "body *** done");
-        let wrapped = key_lines().join("\n");
+        let wrapped = test_app_key_lines().join("\n");
         let hidden = hide_known(&format!("body {wrapped} done"), &secrets);
         assert_eq!(hidden, "body *** done");
     }
@@ -3418,7 +3419,7 @@ mod tests {
     #[test]
     fn hide_known_hides_any_single_base64_line_of_the_key_of_16_characters_or_more() {
         let secrets = holding_app();
-        let lines = key_lines();
+        let lines = test_app_key_lines();
         let last = lines.last().unwrap();
         assert!(last.len() >= 16 && last.len() < 64, "{last}");
         for line in &lines {
@@ -3440,7 +3441,7 @@ mod tests {
         secrets
             .set("github-app:bad/name", &format!("1\n{}", test_app_pem()))
             .unwrap();
-        let line = &key_lines()[5];
+        let line = &test_app_key_lines()[5];
         assert_eq!(hide_known(&format!("a {line} b"), &secrets), "a *** b");
     }
 
@@ -3488,7 +3489,7 @@ mod tests {
                 .set("github-app:acme", &format!("1\n{one_line}"))
                 .unwrap();
             holds_no_key(&hide_known(&format!("quoted: {one_line} end"), &secrets));
-            for line in key_lines() {
+            for line in test_app_key_lines() {
                 assert_eq!(
                     hide_known(&format!("line {line} seen"), &secrets),
                     "line *** seen",
@@ -3530,7 +3531,7 @@ mod tests {
     /// key: every line of it is still hidden.
     #[test]
     fn hide_known_hides_every_line_of_a_held_key_whose_armour_is_malformed() {
-        let lines = key_lines();
+        let lines = test_app_key_lines();
         let body = lines.join("\n");
         let (begin, end) = ("BEGIN RSA PRIVATE KEY", "END RSA PRIVATE KEY");
         for key in [
@@ -3547,7 +3548,7 @@ mod tests {
     /// `secret set` takes a key wrapped at any width; each of its lines is hidden as it is.
     #[test]
     fn hide_known_hides_every_line_of_a_held_key_wrapped_at_76() {
-        let joined = key_lines().concat();
+        let joined = test_app_key_lines().concat();
         let chars: Vec<char> = joined.chars().collect();
         let lines: Vec<String> = chars.chunks(76).map(|line| line.iter().collect()).collect();
         let key = format!(

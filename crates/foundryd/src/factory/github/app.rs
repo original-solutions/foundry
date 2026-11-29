@@ -150,20 +150,8 @@ impl Http for UreqHttp {
         let url = format!("{}{}", self.base, request.path);
         let bearer = format!("Bearer {}", request.bearer);
         let answer = match request.method {
-            Method::Get => self
-                .agent
-                .get(&url)
-                .header("Authorization", &bearer)
-                .header("Accept", ACCEPT)
-                .header("X-GitHub-Api-Version", API_VERSION)
-                .call(),
-            Method::Post => self
-                .agent
-                .post(&url)
-                .header("Authorization", &bearer)
-                .header("Accept", ACCEPT)
-                .header("X-GitHub-Api-Version", API_VERSION)
-                .send_empty(),
+            Method::Get => with_headers(self.agent.get(&url), &bearer).call(),
+            Method::Post => with_headers(self.agent.post(&url), &bearer).send_empty(),
         };
         // ureq's errors name the URL, never a header; the bearer is taken out all the same.
         let why = |error: ureq::Error| {
@@ -183,6 +171,14 @@ impl Http for UreqHttp {
     fn api(&self) -> &str {
         &self.base
     }
+}
+
+/// `request` with the bearer and the headers GitHub's REST API asks for.
+fn with_headers<B>(request: ureq::RequestBuilder<B>, bearer: &str) -> ureq::RequestBuilder<B> {
+    request
+        .header("Authorization", bearer)
+        .header("Accept", ACCEPT)
+        .header("X-GitHub-Api-Version", API_VERSION)
 }
 
 /// What the minter gives a caller for an owner: the installation token, when it expires as Unix
@@ -305,6 +301,12 @@ impl AppTokens {
     /// installation's token at this call, lists it. The owner is named as the store names it,
     /// as for [`Self::token`]; the repo's full name is matched to the listing whatever its case.
     /// A `repo` with no `/` is reached by none.
+    ///
+    /// Whether the installation is on all repos is read when its token is minted and kept with
+    /// the token, so it is as fresh as the kept token: an installation switched from all repos
+    /// to selected ones is seen at the next mint, up to about 55 minutes later for GitHub's
+    /// hour-long tokens. Until then a repo left off is still said to be reached, and GitHub
+    /// refuses the caller's own call to it.
     pub fn reaches(&self, repo: &str) -> Result<bool, MintError> {
         let Some((owner, _)) = repo.split_once('/') else {
             return Ok(false);
@@ -573,7 +575,7 @@ mod tests {
 
     use super::*;
     use crate::factory::ledger::format_ts;
-    use crate::secrets::{GithubApp, MemorySecrets, Secrets, test_app_pem};
+    use crate::secrets::{GithubApp, MemorySecrets, Secrets, test_app_key_lines, test_app_pem};
 
     /// 2026-11-26T10:23:12Z, in Unix epoch milliseconds.
     const NOW: u64 = 1_795_688_592_000;
@@ -729,14 +731,6 @@ mod tests {
         crate::base64::decode(&standard).unwrap()
     }
 
-    fn key_lines() -> Vec<String> {
-        test_app_pem()
-            .lines()
-            .filter(|line| !line.starts_with("-----"))
-            .map(str::to_owned)
-            .collect()
-    }
-
     /// Whether `jwt` is signed RS256 by the test key, with its claims at `now_secs`.
     fn assert_signed_at(jwt: &str, now_secs: u64) {
         let app = GithubApp {
@@ -873,6 +867,48 @@ mod tests {
         assert!(tokens.reaches("original-solutions/foundry").unwrap());
         assert!(tokens.reaches("original-solutions/Anything").unwrap());
         assert_eq!(github.calls(), ["GET /app", PAGE_ONE, MINT_11]);
+    }
+
+    /// Whether an installation is on all repos is read with its token and kept with it: a
+    /// switch to selected repos is seen at the next mint, not at the next call.
+    #[test]
+    fn an_installation_on_all_repos_is_read_as_all_until_its_token_is_renewed() {
+        let wall = Wall::at(NOW);
+        let fine = github(&wall);
+        let switched = Arc::new(AtomicU64::new(0));
+        let switching = switched.clone();
+        let github = Arc::new(FakeGitHub::new(move |call, bearer| {
+            if switching.load(Ordering::SeqCst) == 0 {
+                return (fine.script)(call, bearer);
+            }
+            match call {
+                PAGE_ONE => ok(
+                    200,
+                    r#"[{"id":11,"account":{"login":"original-solutions"},"repository_selection":"selected"}]"#,
+                ),
+                "GET /installation/repositories?per_page=100&page=1" => ok(
+                    200,
+                    r#"{"total_count":1,"repositories":[{"full_name":"original-solutions/other"}]}"#,
+                ),
+                _ => (fine.script)(call, bearer),
+            }
+        }));
+        let tokens = minter(holding(&["original-solutions"]), github.clone(), &wall);
+        let first = tokens.token("original-solutions").unwrap();
+        assert!(tokens.reaches("original-solutions/foundry").unwrap());
+        switched.store(1, Ordering::SeqCst);
+
+        let renew_at = first.expires_at - 5 * 60 * 1000;
+        wall.set(renew_at - 1);
+        assert!(tokens.reaches("original-solutions/foundry").unwrap());
+        assert_eq!(github.count(MINT_11), 1);
+        assert_eq!(github.count(PAGE_ONE), 1);
+
+        wall.set(renew_at);
+        assert!(!tokens.reaches("original-solutions/foundry").unwrap());
+        assert!(tokens.reaches("original-solutions/other").unwrap());
+        assert_eq!(github.count(MINT_11), 2);
+        assert_eq!(github.count(PAGE_ONE), 2);
     }
 
     #[test]
@@ -1021,7 +1057,7 @@ mod tests {
             for secret in planted {
                 assert!(!shown.contains(secret), "{secret} in {shown}");
             }
-            for line in key_lines() {
+            for line in test_app_key_lines() {
                 assert!(!shown.contains(&line[..16]), "{shown}");
             }
             assert!(!shown.contains("eyJ"), "a JWT in {shown}");
@@ -1048,7 +1084,7 @@ mod tests {
         let wall = Wall::at(NOW);
         let github = Arc::new(github(&wall));
         let secrets = MemorySecrets::default();
-        let broken = test_app_pem().replacen(&key_lines()[4], "", 1);
+        let broken = test_app_pem().replacen(&test_app_key_lines()[4], "", 1);
         secrets
             .set("github-app:acme", &format!("5972789\n{broken}"))
             .unwrap();
@@ -1262,7 +1298,7 @@ mod tests {
         ] {
             assert!(!debug.contains("ghs_11_1"), "{debug}");
             assert!(!debug.contains(&jwt), "{debug}");
-            for line in key_lines() {
+            for line in test_app_key_lines() {
                 assert!(!debug.contains(&line[..16]), "{debug}");
             }
         }
