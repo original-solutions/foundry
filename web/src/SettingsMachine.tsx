@@ -6,7 +6,7 @@ import { MachineKept } from "./MachineKept";
 import { limitsText, removeMachine, renameMachine, sendLimits } from "./machineApi";
 import { button, dangerButton, field, Modal, primaryButton } from "./Modal";
 import { diff, type Change, type Field, type Refusal } from "./reviewDiff";
-import { ReviewBar, useLeaveGuard } from "./ReviewBar";
+import { ReviewBar, useLeaveGuard, useReviewDraft } from "./ReviewBar";
 import { Page, Row, type PageProps } from "./SettingsPage";
 import { install, rowSays, useInstalls } from "./UpdateChecklist";
 
@@ -149,12 +149,9 @@ const without = <T extends object>(from: T, keys: readonly (keyof T)[]): T => {
  */
 function Shared({ machine }: { machine: MachineView }) {
   const id = useId();
-  // `out`: the fields a save sent and has not heard back on.
-  const [draft, setDraft] = useState<{ edits: Partial<Texts>; from: Partial<Texts>; out?: Key[] }>({ edits: {}, from: {} });
   // What a save sent, by field, with the saved value then: shown until the saved value moves.
   const [sentOut, setSentOut] = useState<Partial<Record<Key, { value: string; was: string }>>>({});
   const [refusals, setRefusals] = useState<Refusal[]>([]);
-  const { edits, from } = draft;
 
   const saved = texts(machine);
   const landed = (Object.keys(sentOut) as Key[]).filter((key) => sentOut[key]!.was !== saved[key]);
@@ -162,14 +159,14 @@ function Shared({ machine }: { machine: MachineView }) {
   const now: Texts = { ...saved };
   for (const key of Object.keys(sentOut) as Key[]) if (!landed.includes(key)) now[key] = sentOut[key]!.value;
 
-  const values: Texts = { ...now, ...edits };
+  const draft = useReviewDraft(now, changed);
+  const { values, moved } = draft;
   const blank = (t: Texts) => limitKeys.every((k) => t[k].trim() === "");
   const clearing = blank(values) && !blank(now);
   const fieldChanges = changed(now, { ...values, name: values.name.trim() });
   const changes = clearing
     ? [...fieldChanges.filter((c) => c.key === "name"), { key: "limits", label: "Limits", before: machine.limits ? limitsText(machine.limits) : "", after: "none" }]
     : fieldChanges;
-  const moved = new Set(changed({ ...now, ...from }, now).map((c) => c.key));
   const staleFields = fieldChanges.map((c) => c.key).filter((key) => moved.has(key));
   const stale = clearing ? [...staleFields.filter((k) => k === "name"), ...(limitKeys.some((k) => moved.has(k)) ? ["limits"] : [])] : staleFields;
   useLeaveGuard(changes.length > 0);
@@ -178,34 +175,15 @@ function Shared({ machine }: { machine: MachineView }) {
   const set = (patch: Partial<Texts>) => {
     const keys = Object.keys(patch) as Key[];
     setRefusals((r) => r.filter((x) => x.key === undefined || !(keys as string[]).includes(x.key) && !(x.key === "limits" && keys.some((k) => k !== "name"))));
-    setDraft((d) => {
-      let edits = { ...d.edits };
-      let from = { ...d.from };
-      for (const key of keys) {
-        // Typed back to exactly what the settings hold, it is untouched again and follows them. A
-        // field whose save is out is kept even then: what the save makes the settings decides.
-        if (patch[key] === now[key] && !d.out?.includes(key)) {
-          edits = without(edits, [key]);
-          from = without(from, [key]);
-        } else {
-          edits[key] = patch[key];
-          from[key] = now[key];
-        }
-      }
-      return { ...d, edits, from };
-    });
+    draft.set(patch);
   };
 
   const discard = () => {
-    setDraft({ edits: {}, from: {} });
+    draft.discard();
     setRefusals([]);
   };
 
-  /** Takes what the settings hold now as seen for every stale field, so each is marked again only if it moves again. */
-  const look = () => setDraft((d) => ({ ...d, from: { ...d.from, ...Object.fromEntries([...moved].map((key) => [key, now[key as Key]])) } }));
-
   const save = async (): Promise<Refusal[]> => {
-    const sending: Partial<Texts> = { ...edits };
     const name = values.name.trim();
     const renaming = changes.some((c) => c.key === "name");
     const limiting = changes.some((c) => c.key !== "name");
@@ -226,22 +204,13 @@ function Shared({ machine }: { machine: MachineView }) {
       sends.push(answer(limitKeys, limitKey, sendLimits({ id: machine.id, action })));
     }
     const out: Key[] = [...(renaming ? (["name"] as const) : []), ...(limiting && !wrong ? limitKeys : [])];
-    setDraft((d) => ({ ...d, out }));
+    const settle = draft.send(out);
     const results = await Promise.all(sends);
     const done = results.filter((r) => !r.error).flatMap((r) => r.keys);
     const sentValues: Texts = { ...values, name };
     setSentOut((s) => ({ ...s, ...Object.fromEntries(done.map((key) => [key, { value: sentValues[key], was: saved[key] }])) }));
-    // Typing since the send is kept.
-    setDraft((d) => {
-      const kept = done.filter((key) => d.edits[key] !== sending[key]);
-      // A refused field typed back to what the settings held then is untouched again.
-      const back = out.filter((key) => !done.includes(key) && d.edits[key] === d.from[key]);
-      const gone = [...done.filter((key) => !kept.includes(key)), ...back];
-      const from = without(d.from, gone);
-      // What this page just sent is the baseline for what was typed since.
-      for (const key of kept) from[key] = sentValues[key];
-      return { edits: without(d.edits, gone), from };
-    });
+    // What this page just sent is the baseline for what was typed since.
+    settle(Object.fromEntries(done.map((key) => [key, sentValues[key]])) as Partial<Texts>);
     const found = results.flatMap((r) => (r.error ? [r.error] : []));
     setRefusals(found);
     return found;
@@ -296,7 +265,7 @@ function Shared({ machine }: { machine: MachineView }) {
           Clear limits
         </button>
       </div>
-      <ReviewBar changes={changes} onSave={save} onDiscard={discard} stale={stale} onLook={look} />
+      <ReviewBar changes={changes} onSave={save} onDiscard={discard} stale={stale} onLook={draft.look} />
     </Section>
   );
 }
