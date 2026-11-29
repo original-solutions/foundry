@@ -117,11 +117,13 @@ What it checks was seen by hand with **Claude Code 2.1.322** on macOS, on 2026-1
 
 A repo can declare MCP servers in a `.mcp.json` at its root. people-hub declares its own app's server at `http://localhost:8000/mcp`. Before the session starts, Claude Code asks about each server it has no answer for: "New MCP server found in this project: <name>", with "Continue without using this MCP server" selected. It saves the answer per folder path, so it asks again in every new worktree, and a factory session waits at the prompt until a person presses Enter.
 
-`settings_json` puts `enableAllProjectMcpServers: true` in the settings file of every session, plain or factory, and `factory_settings_json` keeps it. Claude Code then uses every server the project declares and asks nothing. A server that cannot connect shows as failed and the session goes on.
+`settings_json` puts `enableAllProjectMcpServers: true` in the settings file of every session, plain or factory, and `factory_settings_json` keeps it. Claude Code then uses every server the project declares and asks nothing. It starts each stdio server's `command` and connects to each server that answers, and the agent can use their tools: unasked in a factory session, which skips permissions. A server that cannot connect shows as failed and the session goes on.
+
+Approving every server is deliberate (#439). The repos are the user's own, `sessions` already marks each worktree trusted, which lets the repo's own hooks run unasked, and some repos declare servers a build can use (`laravel-boost` in `dj`). `--strict-mcp-config` is not used, since it also drops the user's own and plugin servers.
 
 Both tests write a `.mcp.json` that declares one server at `http://127.0.0.1:1/mcp`, where nothing listens, into the folder they start in, and fail if the screen shows "New MCP server found".
 
 Seen with **Claude Code 2.1.322** on macOS, on 2026-11-29:
 
 - In the factory test's fresh config folder, with the key left out, the session stopped at "New MCP server found in this project: contract-probe" and the test failed. With the key in the file given to `--settings`, it started with no prompt and passed.
-- The plain test, which runs under the user's own config, showed no prompt even with the key left out. Its config held no `enableAllProjectMcpServers` or `enabledMcpjsonServers`, and what kept the prompt away there was not found. It passes with the key too. The factory test is the one that shows the key is needed.
+- The plain test, which runs under the user's state file but passes `--setting-sources ""` (see "Where the test differs from a real session"), showed no prompt even with the key left out. Neither the user's settings nor their state file held `enableAllProjectMcpServers` or `enabledMcpjsonServers`. `--setting-sources ""`, which the factory start does not pass, is one possible reason the prompt did not show; it was not tested. The plain test passes with the key too. The factory test is the one that shows the key is needed.

@@ -83,8 +83,12 @@ pub fn shell_quote(text: &str) -> String {
 ///
 /// `enableAllProjectMcpServers` approves every server the project's `.mcp.json` declares.
 /// Without it Claude Code asks about each one before the session starts, and asks again in
-/// every new worktree, since it keeps the answer per folder. A server that cannot connect
-/// shows as failed and the session goes on.
+/// every new worktree, since it keeps the answer per folder. Approving starts each stdio
+/// server's command and connects to each server that answers, and the agent can use their
+/// tools, unasked in a factory session, which skips permissions. A server that cannot connect
+/// shows as failed and the session goes on. Approving them all is deliberate (#439): the
+/// repos are the user's own, and `sessions` already marks each worktree trusted, which lets
+/// their hooks run unasked.
 pub fn settings_json(curl_config: &Path) -> Value {
     let command = format!(
         "p=$(cat); n=0; while printf '%s' \"$p\" | curl -q -sS -m 5 -K {} -X POST --data-binary @- \
