@@ -6597,26 +6597,81 @@ mod tests {
             rig.step(run, &format!("{GATE_COULD_NOT_RUN}1 1 5 - disk full"));
         }
 
+        /// The run is finished once, by the stuck path's own end, with nothing written on
+        /// GitHub and no `stuck` line.
+        fn assert_finished_once_unstuck(rig: &Rig, run: &RunId) {
+            let events = rig.events(run);
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(|event| event.event == "finished")
+                    .count(),
+                1
+            );
+            assert!(rig.sim.writes().is_empty(), "{:?}", rig.sim.writes());
+            assert!(!events.iter().any(|event| event.event == "stuck"));
+            assert!(
+                !rig.steps(run)
+                    .iter()
+                    .any(|step| step.starts_with(STUCK_STOP))
+            );
+        }
+
         #[test]
-        fn an_interruption_whose_stuck_path_finds_the_issue_abandoned_is_clear() {
+        fn an_interruption_whose_stuck_path_finds_the_issue_abandoned_says_abandoned() {
             let (mut rig, run, _hub) = snapped();
             fifth_failure(&mut rig, &run);
             closed_by_a_person(&rig);
             let events = rig.events(&run);
             let answer = interrupted(&rig.ctx(), &run, &events).unwrap();
-            assert_eq!(answer, Interrupted::Clear);
-            assert_finished_not_stuck(&rig, &run);
+            assert_eq!(answer, Interrupted::Abandoned);
+            assert_finished_once_unstuck(&rig, &run);
         }
 
         #[test]
-        fn an_interruption_whose_stuck_path_finds_the_run_ended_by_its_merge_is_clear() {
+        fn an_interruption_whose_stuck_path_finds_the_run_ended_by_its_merge_says_ended() {
             let (mut rig, run, hub) = snapped();
             fifth_failure(&mut rig, &run);
             closed_by_the_merge(&rig, &hub);
             let events = rig.events(&run);
             let answer = interrupted(&rig.ctx(), &run, &events).unwrap();
-            assert_eq!(answer, Interrupted::Clear);
-            assert!(rig.finished(&run));
+            assert_eq!(answer, Interrupted::Ended);
+            assert_finished_once_unstuck(&rig, &run);
+        }
+
+        /// A gate in flight on a machine the fleet shows gone, whose cut-off failure to run is
+        /// its attempt's fifth: four earlier ones are written, so no stuck path has begun.
+        fn fifth_in_flight(rig: &mut Rig, run: &RunId) {
+            place(rig, run, 1, 1);
+            for failures in 1..=4 {
+                rig.step(
+                    run,
+                    &format!("{GATE_COULD_NOT_RUN}1 0 {failures} 1 earlier"),
+                );
+            }
+            show_gone(rig, run, 1, &[running(1)], Duration::from_secs(6 * 60));
+        }
+
+        #[test]
+        fn a_gate_in_flight_whose_fifth_failure_finds_the_issue_abandoned_says_abandoned() {
+            let (mut rig, run, _hub) = snapped();
+            fifth_in_flight(&mut rig, &run);
+            closed_by_a_person(&rig);
+            let events = rig.events(&run);
+            let answer = interrupted(&rig.ctx(), &run, &events).unwrap();
+            assert_eq!(answer, Interrupted::Abandoned);
+            assert_finished_once_unstuck(&rig, &run);
+        }
+
+        #[test]
+        fn a_gate_in_flight_whose_fifth_failure_finds_the_run_ended_by_its_merge_says_ended() {
+            let (mut rig, run, hub) = snapped();
+            fifth_in_flight(&mut rig, &run);
+            closed_by_the_merge(&rig, &hub);
+            let events = rig.events(&run);
+            let answer = interrupted(&rig.ctx(), &run, &events).unwrap();
+            assert_eq!(answer, Interrupted::Ended);
+            assert_finished_once_unstuck(&rig, &run);
         }
 
         #[test]

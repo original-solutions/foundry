@@ -8040,6 +8040,65 @@ mod tests {
             assert!(create_calls(&rig).is_empty());
         }
 
+        /// The pass snapshot holds the issue open, and the gate's stuck path's own live read
+        /// finds it closed.
+        fn closed_behind_the_snapshot(rig: &mut Rig) {
+            rig.view = at_work(UNREACHABLE_FOR);
+            rig.sim.set_closed(true);
+            rig.snapshot = Some(snapshot_holding(&["factory:building"], &[LOGIN], UPDATED));
+        }
+
+        /// The run is finished by the step and nothing else: no interruption recorded, no
+        /// resume spent, no gate asked for.
+        fn finished_and_nothing_spent(rig: &Rig, run: &RunId) {
+            assert!(rig.finished(run));
+            assert!(interruptions(rig, run).is_empty());
+            assert!(create_calls(rig).is_empty());
+            assert!(rig.sim.writes().is_empty(), "{:?}", rig.sim.writes());
+        }
+
+        /// A gate in flight whose cut-off failure is the attempt's fifth, on an issue a person
+        /// closed: the gate's stuck path finds the run abandoned, and so does the step.
+        #[test]
+        fn a_fifth_failure_to_run_on_an_issue_a_person_closed_abandons_the_run() {
+            let (mut rig, run) = reported();
+            fifth_in_flight(&rig, &run);
+            closed_behind_the_snapshot(&mut rig);
+            assert_eq!(pass(&rig, &run), ResumeStep::Abandoned);
+            finished_and_nothing_spent(&rig, &run);
+        }
+
+        /// As above, on an issue the run's own merged pull request closed.
+        #[test]
+        fn a_fifth_failure_to_run_on_an_issue_the_runs_own_merge_closed_ends_the_run() {
+            let (mut rig, run) = reported();
+            fifth_in_flight(&rig, &run);
+            closed_behind_the_snapshot(&mut rig);
+            rig.sim.set_pull(
+                12,
+                SimPull {
+                    state: "MERGED",
+                    ..pr_on(PR_BRANCH, false)
+                },
+            );
+            assert_eq!(pass(&rig, &run), ResumeStep::Ended);
+            finished_and_nothing_spent(&rig, &run);
+        }
+
+        /// A fifth failure to run with no stuck path begun, on an issue a person closed.
+        #[test]
+        fn a_fifth_failure_to_run_with_no_stuck_path_begun_on_a_closed_issue_abandons_the_run() {
+            let (mut rig, run) = reported();
+            fifth_in_flight(&rig, &run);
+            rig.step(&run, "gate-archiving 5");
+            rig.step(&run, "gate-archived 5");
+            rig.step(&run, &format!("{GATE_COULD_NOT_RUN}1 5 5 - {GATE_CUT_OFF}"));
+            closed_behind_the_snapshot(&mut rig);
+            assert!(takes_from_the_gate(&rig.ctx(), &rig.events(&run)));
+            assert_eq!(pass(&rig, &run), ResumeStep::Abandoned);
+            finished_and_nothing_spent(&rig, &run);
+        }
+
         /// A gate whose create is not answered and that the fleet does not show yet may still
         /// be made: it keeps its slot, by the gate's rule, until `UNSEEN_PASSES` passes have
         /// not shown it and it is recorded left. Only then could it not run, and the
