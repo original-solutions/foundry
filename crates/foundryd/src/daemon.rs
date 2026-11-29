@@ -339,6 +339,9 @@ async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
     peers.stop_after_calls(stop.clone());
     let machine_update_routes = api::machine_update::router(api.clone(), home.clone(), stop)
         .layer(middleware::from_fn_with_state(api.clone(), api::same_site));
+    let machine_settings_routes =
+        api::machine_settings::router(api.clone(), gateway_reader.clone())
+            .layer(middleware::from_fn_with_state(api.clone(), api::same_site));
     let machine_priority_routes = api::machine_priority::router(coordinator.clone(), store.clone())
         .layer(middleware::from_fn_with_state(api.clone(), api::same_site));
     let factory_routes = api::factory::view_router(api::factory::View {
@@ -359,6 +362,7 @@ async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
         .merge(machine_limit_routes)
         .merge(machine_remove_routes)
         .merge(machine_update_routes)
+        .merge(machine_settings_routes)
         .merge(machine_priority_routes)
         .merge(factory_routes)
         .merge(ws::keyed_router(peers.clone(), keys.clone()));

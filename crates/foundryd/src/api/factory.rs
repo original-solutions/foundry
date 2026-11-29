@@ -1147,7 +1147,7 @@ async fn project_factory(
                     return Err(unprocessable(
                         "no login was named and the coordinator names no default login: name \
                          the project's login, or set the coordinator's default with `foundryd \
-                         github default <login>`"
+                         github default <login>` or in Settings → Machines → the coordinator"
                             .to_owned(),
                     ));
                 }

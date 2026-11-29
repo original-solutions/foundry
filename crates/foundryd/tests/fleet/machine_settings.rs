@@ -122,9 +122,12 @@ impl Drop for Served {
 
 impl Served {
     async fn of(daemon: &Daemon) -> Self {
+        Self::over(daemon.id, daemon.store.clone(), daemon.peers.clone()).await
+    }
+
+    /// The routes of machine `me` over `store` and `peers`.
+    async fn over(me: MachineId, store: Arc<Mutex<Store>>, peers: Peers) -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let me = daemon.id;
-        let store = daemon.store.clone();
         let data = dir.path().join("data");
         let terminals = Arc::new(Terminals::new(
             me,
@@ -148,7 +151,7 @@ impl Served {
         let secrets = Arc::new(Kept::new(Memory::default()));
         let mut api = Api::new(
             store,
-            daemon.peers.clone(),
+            peers.clone(),
             terminals,
             workspaces,
             sessions,
@@ -162,7 +165,7 @@ impl Served {
         let server = tokio::spawn(async move {
             axum::serve(listener, app).await.unwrap();
         });
-        daemon.peers.serve_calls(addr);
+        peers.serve_calls(addr);
         Self {
             addr,
             secrets,
@@ -275,14 +278,14 @@ async fn a_secret_naming_a_protocol_6_peer_is_503_and_never_dialled() {
     let (me, old) = (MachineId::random(), MachineId::random());
     let dir = tempfile::tempdir().unwrap();
     let dials = Arc::new(AtomicUsize::new(0));
-    let daemon = {
-        let settings = settings_for(&[me, old]);
-        Daemon::start(me, &settings, Arc::new(Counted(dials.clone())))
-    };
-    let served = Served::of(&daemon).await;
-    drop(dir);
+    // Peers with no run loop of their own, so nothing dials but a call.
+    let mut store = Store::open(dir.path().join("foundry.db")).unwrap();
+    assert!(store.apply_settings(settings_for(&[me, old])).unwrap());
+    let store = Arc::new(Mutex::new(store));
+    let peers = Peers::new(me, store.clone(), Arc::new(Counted(dials.clone())));
+    let served = Served::over(me, store, peers.clone()).await;
     let (near, far) = Conn::pair();
-    let accepting = daemon.peers.clone();
+    let accepting = peers.clone();
     tokio::spawn(async move { accepting.accept(far).await });
     for message in [
         PeerMessage::Hello {
@@ -302,7 +305,7 @@ async fn a_secret_naming_a_protocol_6_peer_is_503_and_never_dialled() {
             .unwrap();
     }
     until(WAIT, "the old peer is heard from", || {
-        daemon.peers.online().contains(&old)
+        peers.online().contains(&old)
     })
     .await;
     let body = serde_json::json!({ "name": "github:octocat", "value": TOKEN }).to_string();

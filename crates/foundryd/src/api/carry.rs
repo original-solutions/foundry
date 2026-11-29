@@ -10,6 +10,10 @@
 //! - `POST /api/machines/{id}/update` for another machine: it installs that machine's ready
 //!   release ([`super::machine_update`]), and goes only on a link that speaks
 //!   [`UPDATES_SINCE`](foundry_proto::messages::UPDATES_SINCE) or later.
+//! - `POST /api/machines/{id}/secrets` and `/github/default` for another machine: it stores a
+//!   secret or a default login there ([`super::machine_settings`]), and goes only on a link that
+//!   speaks [`MACHINE_SETTINGS_SINCE`](foundry_proto::messages::MACHINE_SETTINGS_SINCE) or
+//!   later. Their body is read up to [`SETTINGS_BODY_LIMIT`] bytes, a longer one `413`.
 //!
 //! Each goes to its owner over [`Peers::call`](crate::sync::Peers::call), its body passed as
 //! bytes, and the owner's status and body come back unchanged. A call for a machine not in the
@@ -49,13 +53,29 @@ use crate::sync::call::{Answer, CARRIED, CallError};
 /// The most bytes of a body carried, as axum's own default body limit.
 const BODY_LIMIT: usize = 2 * 1024 * 1024;
 
+/// The most bytes of a body carried for a machine's secret or default login, as read here: far
+/// over any token, and the body holds a secret, so no more is held in memory than needed.
+pub(super) const SETTINGS_BODY_LIMIT: usize = 4 * 1024;
+
+/// The most bytes of the body of a `POST` to `path` that is carried.
+fn body_limit(path: &str) -> usize {
+    match path
+        .strip_prefix("/api/machines/")
+        .map(|rest| rest.split('/').collect::<Vec<_>>())
+        .as_deref()
+    {
+        Some([_, "secrets"] | [_, "github", "default"]) => SETTINGS_BODY_LIMIT,
+        _ => BODY_LIMIT,
+    }
+}
+
 /// What a carried route acts on.
 enum Target {
     Create,
     Workspace(WorkspaceId),
     Terminal(TerminalId),
     Session(SessionId),
-    /// A machine's install, which runs on the machine it names.
+    /// A machine's install, secret or default login, which runs on the machine it names.
     Machine(MachineId),
     /// A factory worker route, which only a run carries.
     Worker(Worker),
@@ -117,7 +137,11 @@ fn target(path: &str) -> Option<Target> {
         }
         ["terminals", id, "close"] => Some(Target::Terminal(TerminalId(id.parse().ok()?))),
         ["sessions", id, "rename"] => Some(Target::Session(SessionId(id.parse().ok()?))),
-        ["machines", id, "update"] => Some(Target::Machine(MachineId(id.parse().ok()?))),
+        ["machines", id, "update"]
+        | ["machines", id, "secrets"]
+        | ["machines", id, "github", "default"] => {
+            Some(Target::Machine(MachineId(id.parse().ok()?)))
+        }
         ["factory", "workspaces"] => Some(Target::Worker(Worker::Create)),
         ["workspaces", id, "factory", "session"] => {
             Some(Target::Worker(Worker::Start(WorkspaceId(id.parse().ok()?))))
@@ -158,10 +182,11 @@ pub(super) async fn carry(State(api): State<Api>, request: Request, next: Next) 
     }
     let create = matches!(target, Target::Create);
     let (parts, body) = request.into_parts();
-    let Ok(body) = axum::body::to_bytes(body, BODY_LIMIT).await else {
+    let limit = body_limit(parts.uri.path());
+    let Ok(body) = axum::body::to_bytes(body, limit).await else {
         return error(
             StatusCode::PAYLOAD_TOO_LARGE,
-            "the body could not be read whole".to_owned(),
+            format!("the body is over {limit} bytes, or could not be read whole"),
         );
     };
     let owner = match owner(&api, target, &body).await {
