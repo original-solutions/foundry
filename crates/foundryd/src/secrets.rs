@@ -1969,6 +1969,42 @@ mod tests {
         assert_eq!(stored(&secrets, GITHUB_DEFAULT), None);
     }
 
+    /// A store whose every read fails.
+    struct CannotGet;
+    impl Secrets for CannotGet {
+        fn get(&self, _: &str) -> Result<Option<String>, SecretsError> {
+            Err(SecretsError::Unreadable {
+                path: "secrets.json".into(),
+            })
+        }
+        fn set(&self, _: &str, _: &str) -> Result<(), SecretsError> {
+            Ok(())
+        }
+        fn update(&self, _: &str, _: Edit<'_>) -> Result<(), SecretsError> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn try_github_default_gives_the_login_none_for_no_login_and_the_error_of_a_failed_read() {
+        let (_dir, secrets) = file();
+        assert_eq!(try_github_default(&secrets).unwrap(), None);
+        secrets.set(GITHUB_DEFAULT, "octocat").unwrap();
+        assert_eq!(
+            try_github_default(&secrets).unwrap().as_deref(),
+            Some("octocat")
+        );
+        for value in ["bad/name", "", "ghp_a b"] {
+            secrets.set(GITHUB_DEFAULT, value).unwrap();
+            assert_eq!(try_github_default(&secrets).unwrap(), None, "{value:?}");
+        }
+        assert!(matches!(
+            try_github_default(&CannotGet),
+            Err(SecretsError::Unreadable { .. })
+        ));
+        assert_eq!(github_default(&CannotGet), None);
+    }
+
     #[test]
     fn hide_known_hides_the_gateway_keys_and_every_github_token() {
         let (_dir, secrets) = file();
