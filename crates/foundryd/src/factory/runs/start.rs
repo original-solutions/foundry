@@ -477,8 +477,7 @@ fn repair_claim(
     let Ok(seen) = ctx.tracker.issue(ctx.repo(), issue) else {
         return Err(error);
     };
-    let login = &ctx.project.login;
-    let ours = seen.assignees.len() == 1 && seen.assignees[0].eq_ignore_ascii_case(login);
+    let ours = seen.assignees.len() == 1 && ctx.project.is_own_login(&seen.assignees[0]);
     let nobody = seen.assignees.is_empty();
     let swapped = matches!(seen.state, Some(State::Triage | State::Ready) | None);
     // Still `factory:ready` with no assignee: nothing was applied.
@@ -706,8 +705,7 @@ pub fn advance(ctx: &RunContext<'_>, run: &RunId) -> Result<StartStep, RunError>
     if !matches!(detail.state, Some(State::Triage | State::Building)) {
         return skipped(format!("issue #{issue} is not in triage or building"));
     }
-    let ours =
-        detail.assignees.len() == 1 && detail.assignees[0].eq_ignore_ascii_case(&ctx.project.login);
+    let ours = detail.assignees.len() == 1 && ctx.project.is_own_login(&detail.assignees[0]);
     // A claim cut short after its label and before its assignee: the login is assigned now, the
     // step recorded first.
     let unassigned_claim = seen.claimed

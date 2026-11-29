@@ -768,7 +768,7 @@ fn persons_move(
     if detail
         .assignees
         .iter()
-        .any(|assignee| !assignee.eq_ignore_ascii_case(&ctx.project.login))
+        .any(|assignee| !ctx.project.is_own_login(assignee))
     {
         return Some((ASSIGNEE_CODE, ASSIGNEE_CHANGED));
     }

@@ -109,6 +109,10 @@ pub struct RunProject {
     /// The GitHub login the factory acts as on this project: the assignee of a claimed issue,
     /// the author of its claim comment and the account a session starts as.
     pub login: String,
+    /// Every login of the project's factory, in order. The acting login is the first of them
+    /// this machine holds a token for, so it can change under a run that was claimed as an
+    /// earlier one: an assignee in this list is still the factory ([`Self::is_own_login`]).
+    pub logins: Vec<String>,
     /// The bot login (`<slug>[bot]`) of the GitHub App held for the repo's owner, which is the
     /// factory as the login is: its comments, its claim and its pull requests are the
     /// factory's own. It is also trusted as an instructor is: its `factory:ready` label
@@ -116,6 +120,18 @@ pub struct RunProject {
     /// do not unless the login is an instructor. `None` when no App is held for the owner or
     /// its slug could not be read: the factory is the login alone.
     pub bot: Option<String>,
+}
+
+impl RunProject {
+    /// Whether `login` is the factory on this project: its acting login or any other login of
+    /// its list, in any ASCII case.
+    pub fn is_own_login(&self, login: &str) -> bool {
+        login.eq_ignore_ascii_case(&self.login)
+            || self
+                .logins
+                .iter()
+                .any(|own| own.eq_ignore_ascii_case(login))
+    }
 }
 
 /// The factory settings a run reads: the fleet's (the model and effort a session starts with,

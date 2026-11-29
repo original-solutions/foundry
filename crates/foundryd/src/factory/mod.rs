@@ -959,6 +959,7 @@ fn run_project<H: Host + ?Sized>(host: &H, watched: &Watched) -> runs::RunProjec
         id: watched.project,
         repo: watched.repo.clone(),
         login: watched.login.clone(),
+        logins: watched.logins.clone(),
         bot: host.bot(owner),
     }
 }
