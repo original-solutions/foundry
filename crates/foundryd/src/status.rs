@@ -636,6 +636,7 @@ mod tests {
             gate_infra: vec![],
             finished: vec![],
             foreign: vec![],
+            to_remove: vec![],
             credential,
         });
         serde_json::json!({

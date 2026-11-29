@@ -12,29 +12,9 @@ use std::fmt;
 
 use foundry_proto::factory::RunId;
 
-/// A workspace's role in its run, and its round.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Role {
-    /// The run's build workspace: `build`.
-    Build,
-    /// The k-th gate's workspace: `g<k>`.
-    Gate(u32),
-    /// The k-th resume's workspace: `r<k>`.
-    Resume(u32),
-    /// The k-th feedback round's workspace: `f<k>`.
-    Feedback(u32),
-}
-
-impl fmt::Display for Role {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Role::Build => f.write_str("build"),
-            Role::Gate(k) => write!(f, "g{k}"),
-            Role::Resume(k) => write!(f, "r{k}"),
-            Role::Feedback(k) => write!(f, "f{k}"),
-        }
-    }
-}
+/// A workspace's role in its run, and its round: the one type a `host_run` record stores, so the
+/// role a new lease holder reads back names the key the old holder built.
+pub use foundry_proto::factory::WorkspaceRole as Role;
 
 /// One step done to a workspace. Anything done more than once to one workspace has its count in
 /// the step, so no two actions share a key.

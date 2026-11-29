@@ -42,6 +42,21 @@ fn built(name: &str) -> PathBuf {
     path
 }
 
+/// Puts the fake agent in front of a factory start's flags, which it does not take: it drops
+/// `--dangerously-skip-permissions` and `--effort <effort>` and runs the agent with the rest.
+const SHIM: &str = r#"agent=$1; shift
+skip=0
+for a do
+  shift
+  if [ $skip = 1 ]; then skip=0; continue; fi
+  case $a in
+    --dangerously-skip-permissions) continue ;;
+    --effort) skip=1; continue ;;
+  esac
+  set -- "$@" "$a"
+done
+exec "$agent" "$@""#;
+
 /// A peer link that never opens: the API reads state, it does not sync.
 struct NoDial;
 
@@ -87,6 +102,7 @@ struct Daemon {
     store: Arc<Mutex<Store>>,
     terminals: Arc<Terminals>,
     workspaces: Arc<Workspaces>,
+    sessions: Arc<Sessions>,
     peers: Peers,
     /// This machine's secret store, as the machine settings routes store into it.
     secrets: Arc<Kept<Flaky>>,
@@ -197,6 +213,10 @@ impl Daemon {
         let key = format!("gw-key-{}", uuid::Uuid::new_v4());
         let config = sessions::Config {
             claude: vec![
+                "sh".into(),
+                "-c".into(),
+                SHIM.into(),
+                "sh".into(),
                 built("foundry-fake-agent").to_string_lossy().into_owned(),
                 "--script".into(),
                 script_path.to_string_lossy().into_owned(),
@@ -217,7 +237,9 @@ impl Daemon {
         ));
         let sessions = Arc::new(
             Sessions::new(me, store.clone(), terminals.clone(), data.path(), config)
-                .with_secrets(secrets.clone()),
+                .with_secrets(secrets.clone())
+                // A factory start checks this folder's git setup, not the real one.
+                .with_git_home(home.path().to_path_buf()),
         );
         let hook_router = sessions.router();
         let peers = Peers::new(me, store.clone(), Arc::new(NoDial));
@@ -226,7 +248,7 @@ impl Daemon {
             peers.clone(),
             terminals.clone(),
             workspaces.clone(),
-            sessions,
+            sessions.clone(),
             names.iter().map(|n| (*n).to_owned()).collect(),
         );
         api.secrets = Some(secrets.clone());
@@ -261,6 +283,7 @@ impl Daemon {
             store,
             terminals,
             workspaces,
+            sessions,
             peers,
             secrets,
             failing,
@@ -1613,6 +1636,391 @@ async fn a_detached_workspace_reads_as_not_found_and_its_archive_says_detached()
     assert!(!worktree.exists());
 }
 
+// --- an archive held up by a factory session ---
+
+/// The login the factory sessions of these tests act as.
+const FACTORY_LOGIN: &str = "os-factory";
+
+/// A session that ends (Claude Code's `SessionEnd`) and whose child still runs.
+const ENDS: &str = "
+- sleep_ms: 500
+- hook: {event: SessionEnd}
+- wait_input
+";
+
+impl Daemon {
+    /// Starts a factory session of `project` in `workspace` on the fake agent.
+    async fn start_factory(&self, project: ProjectId, workspace: WorkspaceId) -> SessionId {
+        self.try_start_factory(project, workspace, Duration::ZERO)
+            .await
+            .unwrap()
+    }
+
+    /// Starts a factory session of `project` in `workspace` in the shape the factory's start
+    /// route has (`api/factory.rs`), not through it: under the workspace's lifecycle lock,
+    /// through [`Workspaces::start_in`], where it waits
+    /// `hold` before it starts the session. A refused start is the status the route would
+    /// answer with.
+    async fn try_start_factory(
+        &self,
+        project: ProjectId,
+        workspace: WorkspaceId,
+        hold: Duration,
+    ) -> Result<SessionId, StatusCode> {
+        self.secrets
+            .set(
+                &format!("{}{FACTORY_LOGIN}", crate::secrets::GITHUB_PREFIX),
+                TOKEN,
+            )
+            .unwrap();
+        let start = crate::sessions::factory::FactoryStart {
+            project,
+            login: FACTORY_LOGIN.into(),
+            model: MODEL.into(),
+            effort: "high".into(),
+        };
+        let first = crate::factory::messages::Message {
+            line: "Build the issue.".into(),
+            body: None,
+        };
+        let sessions = self.sessions.clone();
+        self.workspaces
+            .start_in(workspace, move |worktree| async move {
+                tokio::time::sleep(hold).await;
+                Ok::<_, ApiError>(
+                    sessions
+                        .start_factory(workspace, &worktree, start, first)
+                        .await?,
+                )
+            })
+            .await
+            .map_err(|e| e.into_response().status())
+    }
+
+    /// The newest record of session `id`.
+    fn session_record(&self, id: SessionId) -> Session {
+        self.records()
+            .into_iter()
+            .filter_map(|r| match r {
+                AnyRecord::Session(s) if s.body.id == id => Some(s.body),
+                _ => None,
+            })
+            .next_back()
+            .unwrap_or_else(|| panic!("no record of session {id}"))
+    }
+
+    /// Waits until session `id`'s record is in state `state`.
+    async fn until_session(&self, id: SessionId, state: SessionState) -> Session {
+        let deadline = tokio::time::Instant::now() + WAIT;
+        loop {
+            let session = self.session_record(id);
+            if session.state == state {
+                return session;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "session {id} is {:?}, never {state:?}",
+                session.state
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    /// Whether terminal `id`'s child still runs, by its newest record.
+    fn running(&self, id: TerminalId) -> bool {
+        self.records()
+            .into_iter()
+            .filter_map(|r| match r {
+                AnyRecord::Terminal(t) if t.body.id == id => Some(t),
+                _ => None,
+            })
+            .next_back()
+            .is_some_and(|t| !t.deleted && t.body.state == TerminalState::Running)
+    }
+
+    /// Whether workspace `id`'s record says archived.
+    fn archived(&self, id: WorkspaceId) -> bool {
+        self.records()
+            .into_iter()
+            .any(|r| matches!(r, AnyRecord::Workspace(w) if w.body.id == id && w.deleted))
+    }
+}
+
+/// A start names its project apart from its workspace, so a factory session can be marked with
+/// another project than its workspace's. It still holds an unforced archive of that workspace up.
+#[tokio::test]
+async fn a_factory_session_marked_with_another_project_still_holds_an_unforced_archive_up() {
+    let daemon = Daemon::new(TURN).await;
+    let project = daemon.project();
+    let workspace = daemon.create_workspace(project, "build").await;
+    let worktree = daemon.workspaces.worktree(workspace).await.unwrap();
+    let session = daemon.start_factory(ProjectId::random(), workspace).await;
+    let terminal = daemon
+        .until_session(session, SessionState::Idle)
+        .await
+        .terminal;
+
+    let path = format!("/api/workspaces/{workspace}/archive");
+    let reply = daemon
+        .call("POST", &path, Some(serde_json::json!({"force": false})))
+        .await;
+
+    assert_eq!(reply.status, 409, "{}", reply.body);
+    let body = reply.json();
+    assert_eq!(
+        body["factory_sessions"],
+        serde_json::json!([session]),
+        "{body}"
+    );
+    assert!(
+        daemon.running(terminal),
+        "the session's terminal still runs"
+    );
+    assert!(worktree.exists());
+    assert!(!daemon.archived(workspace));
+}
+
+/// An idle build session sits in a workspace that looks empty: a person's unforced archive is
+/// `409` naming it, with every field a refused archive has, and closes and removes nothing. Work
+/// that would be lost is listed beside it.
+#[tokio::test]
+async fn an_unforced_archive_is_refused_while_a_factory_session_runs_and_closes_nothing() {
+    let daemon = Daemon::new(TURN).await;
+    let project = daemon.project();
+    let workspace = daemon.create_workspace(project, "build").await;
+    let worktree = daemon.workspaces.worktree(workspace).await.unwrap();
+    let session = daemon.start_factory(project, workspace).await;
+    let terminal = daemon
+        .until_session(session, SessionState::Idle)
+        .await
+        .terminal;
+
+    let path = format!("/api/workspaces/{workspace}/archive");
+    let reply = daemon
+        .call("POST", &path, Some(serde_json::json!({"force": false})))
+        .await;
+    assert_eq!(reply.status, 409, "{}", reply.body);
+    let body = reply.json();
+    assert_eq!(
+        body["factory_sessions"],
+        serde_json::json!([session]),
+        "{body}"
+    );
+    assert!(
+        body["error"]
+            .as_str()
+            .unwrap()
+            .contains("a factory session runs here"),
+        "{body}"
+    );
+    for list in ["uncommitted", "unpushed", "submodules"] {
+        assert_eq!(body[list], serde_json::json!([]), "{list}: {body}");
+    }
+    assert_eq!(body["detached"], false, "{body}");
+    assert!(
+        daemon.running(terminal),
+        "the session's terminal still runs"
+    );
+    assert_eq!(daemon.session_record(session).state, SessionState::Idle);
+    assert!(worktree.exists());
+    assert!(!daemon.archived(workspace));
+
+    std::fs::write(worktree.join("notes.txt"), "work\n").unwrap();
+    let reply = daemon.call("POST", &path, None).await;
+    assert_eq!(reply.status, 409, "{}", reply.body);
+    let body = reply.json();
+    assert_eq!(
+        body["factory_sessions"],
+        serde_json::json!([session]),
+        "{body}"
+    );
+    assert_eq!(
+        body["uncommitted"],
+        serde_json::json!(["notes.txt"]),
+        "{body}"
+    );
+    assert!(
+        daemon.running(terminal),
+        "the session's terminal still runs"
+    );
+    assert!(worktree.exists());
+}
+
+/// The factory's own archive and the dialog's Archive anyway are forced: they go through, and
+/// end the session.
+#[tokio::test]
+async fn a_forced_archive_goes_through_a_running_factory_session() {
+    let daemon = Daemon::new(TURN).await;
+    let project = daemon.project();
+    let workspace = daemon.create_workspace(project, "build").await;
+    let worktree = daemon.workspaces.worktree(workspace).await.unwrap();
+    let session = daemon.start_factory(project, workspace).await;
+    let terminal = daemon
+        .until_session(session, SessionState::Idle)
+        .await
+        .terminal;
+
+    let reply = daemon
+        .call(
+            "POST",
+            &format!("/api/workspaces/{workspace}/archive"),
+            Some(serde_json::json!({"force": true})),
+        )
+        .await;
+    assert_eq!(reply.status, 204, "{}", reply.body);
+    assert!(!daemon.running(terminal));
+    assert!(!worktree.exists());
+    assert!(daemon.archived(workspace));
+}
+
+/// A person's sessions hold nothing up, and neither does a factory session in another workspace
+/// of the project: their terminals close and the clean workspace is archived.
+#[tokio::test]
+async fn an_unforced_archive_closes_a_persons_session_and_archives_the_clean_workspace() {
+    let daemon = Daemon::new(TURN).await;
+    let project = daemon.project();
+    let workspace = daemon.create_workspace(project, "mine").await;
+    let worktree = daemon.workspaces.worktree(workspace).await.unwrap();
+    let reply = daemon
+        .call(
+            "POST",
+            &format!("/api/workspaces/{workspace}/sessions"),
+            Some(serde_json::json!({"model": MODEL})),
+        )
+        .await;
+    assert_eq!(reply.status, 201, "{}", reply.body);
+    let mine: SessionId = reply.id();
+    let terminal = daemon
+        .until_session(mine, SessionState::Idle)
+        .await
+        .terminal;
+    let elsewhere = daemon.create_workspace(project, "build").await;
+    let build = daemon.start_factory(project, elsewhere).await;
+    let build_terminal = daemon
+        .until_session(build, SessionState::Idle)
+        .await
+        .terminal;
+
+    let reply = daemon
+        .call(
+            "POST",
+            &format!("/api/workspaces/{workspace}/archive"),
+            Some(serde_json::json!({"force": false})),
+        )
+        .await;
+    assert_eq!(reply.status, 204, "{}", reply.body);
+    assert!(!daemon.running(terminal));
+    assert!(!worktree.exists());
+    assert!(daemon.archived(workspace));
+    assert!(
+        daemon.running(build_terminal),
+        "another workspace's build is left alone"
+    );
+}
+
+/// A factory start holds the workspace's lifecycle lock from before its session exists until
+/// the session is marked and recorded. A person's archive sent meanwhile waits for the lock and
+/// then finds the session: it is refused naming it, and the build still runs. An archive that
+/// lands first archives, and the start after it finds no workspace.
+#[tokio::test]
+async fn an_unforced_archive_waits_out_a_factory_start_and_is_refused_by_its_session() {
+    let daemon = Daemon::new(TURN).await;
+    let project = daemon.project();
+    let workspace = daemon.create_workspace(project, "race").await;
+    let path = format!("/api/workspaces/{workspace}/archive");
+    let (started, archived) = tokio::join!(
+        // Holds the lock with no session yet while the archive arrives.
+        daemon.try_start_factory(project, workspace, Duration::from_millis(500)),
+        async {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            daemon
+                .call("POST", &path, Some(serde_json::json!({"force": false})))
+                .await
+        },
+    );
+    let session = started.unwrap();
+    assert_eq!(archived.status, 409, "{}", archived.body);
+    assert_eq!(
+        archived.json()["factory_sessions"],
+        serde_json::json!([session]),
+        "{}",
+        archived.body
+    );
+    let terminal = daemon.session_record(session).terminal;
+    assert!(daemon.running(terminal), "the build still runs");
+    assert!(!daemon.archived(workspace));
+
+    let first = daemon.create_workspace(project, "archived first").await;
+    let reply = daemon
+        .call(
+            "POST",
+            &format!("/api/workspaces/{first}/archive"),
+            Some(serde_json::json!({"force": false})),
+        )
+        .await;
+    assert_eq!(reply.status, 204, "{}", reply.body);
+    assert_eq!(
+        daemon
+            .try_start_factory(project, first, Duration::ZERO)
+            .await,
+        Err(StatusCode::NOT_FOUND)
+    );
+    assert!(daemon.archived(first));
+}
+
+/// A factory session that finished, though its child still runs, holds nothing up.
+#[tokio::test]
+async fn a_finished_factory_session_does_not_hold_an_unforced_archive_up() {
+    let daemon = Daemon::new(ENDS).await;
+    let project = daemon.project();
+    let workspace = daemon.create_workspace(project, "build").await;
+    let worktree = daemon.workspaces.worktree(workspace).await.unwrap();
+    let session = daemon.start_factory(project, workspace).await;
+    let terminal = daemon
+        .until_session(session, SessionState::Finished)
+        .await
+        .terminal;
+    assert!(daemon.running(terminal), "the child still runs");
+
+    let reply = daemon
+        .call(
+            "POST",
+            &format!("/api/workspaces/{workspace}/archive"),
+            Some(serde_json::json!({"force": false})),
+        )
+        .await;
+    assert_eq!(reply.status, 204, "{}", reply.body);
+    assert!(!worktree.exists());
+    assert!(daemon.archived(workspace));
+}
+
+/// A factory session whose terminal exited, so it failed, holds nothing up.
+#[tokio::test]
+async fn a_factory_session_whose_terminal_exited_does_not_hold_an_unforced_archive_up() {
+    let daemon = Daemon::new(TURN).await;
+    let project = daemon.project();
+    let workspace = daemon.create_workspace(project, "build").await;
+    let worktree = daemon.workspaces.worktree(workspace).await.unwrap();
+    let session = daemon.start_factory(project, workspace).await;
+    let terminal = daemon
+        .until_session(session, SessionState::Idle)
+        .await
+        .terminal;
+    daemon.terminals.close(terminal).await.unwrap();
+    daemon.until_session(session, SessionState::Failed).await;
+
+    let reply = daemon
+        .call(
+            "POST",
+            &format!("/api/workspaces/{workspace}/archive"),
+            Some(serde_json::json!({"force": false})),
+        )
+        .await;
+    assert_eq!(reply.status, 204, "{}", reply.body);
+    assert!(!worktree.exists());
+    assert!(daemon.archived(workspace));
+}
+
 #[tokio::test]
 async fn a_start_racing_an_archive_leaves_no_live_terminal_in_the_archived_workspace() {
     let daemon = Daemon::new(TURN).await;
@@ -2776,6 +3184,7 @@ async fn an_error_response_hides_the_credentials_in_every_text_it_holds() {
         unpushed: vec![format!("abc123 push to {url}")],
         submodules: vec![format!("sub {url}")],
         detached: false,
+        factory_sessions: Vec::new(),
     })))
     .await;
     assert_eq!(status, 409);

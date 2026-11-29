@@ -10,7 +10,7 @@ use crate::record::AnyRecord;
 use crate::settings::{Edit, EditId, Outcome, SharedSettings};
 
 /// The protocol number this build speaks.
-pub const PROTOCOL: u16 = 7;
+pub const PROTOCOL: u16 = 8;
 
 /// The first protocol whose links carry the shared settings and edits. A link in an older
 /// protocol carries neither: a machine on it has no coordinator, and refuses a message whose
@@ -43,6 +43,13 @@ pub const UPDATES_SINCE: u16 = 6;
 /// or later: an older peer has no such route and would answer `400`.
 pub const MACHINE_SETTINGS_SINCE: u16 = 7;
 
+/// The first protocol whose links carry a project's host setting and a host's fleet settings
+/// (`host:<project>` and `host:<kind>`) and `host_run` factory records. A machine sends none of
+/// them on a link in an older protocol: such a peer refuses a settings key and a record kind it
+/// does not know. Its settings copy goes through [`SharedSettings::for_protocol`], and a copy it
+/// sends back leaves the host settings held as they are.
+pub const HOSTS_SINCE: u16 = 8;
+
 /// A message between two machines' daemons, tagged by `type`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -62,10 +69,11 @@ pub enum PeerMessage {
         protocol: u16,
         records: Vec<AnyRecord>,
     },
-    /// The shared settings as the sender holds them.
+    /// The shared settings as the sender holds them. Boxed, as the largest message by far, so
+    /// every other message is not as large; it is written as the settings themselves.
     Settings {
         protocol: u16,
-        settings: SharedSettings,
+        settings: Box<SharedSettings>,
     },
     /// Opens a link, in place of a hello, that carries one of the receiver's terminals to the
     /// sender: who is speaking and which terminal.
@@ -234,7 +242,7 @@ mod tests {
             },
             PeerMessage::Settings {
                 protocol: PROTOCOL,
-                settings: settings(),
+                settings: Box::new(settings()),
             },
             PeerMessage::Relay {
                 protocol: PROTOCOL,
@@ -299,7 +307,7 @@ mod tests {
     fn factory_records_are_carried_from_protocol_5_and_this_build_speaks_the_newest_protocol() {
         assert_eq!(FACTORY_SINCE, ANSWERS_SINCE + 1);
         assert_eq!(FACTORY_SINCE, 5);
-        assert_eq!(PROTOCOL, MACHINE_SETTINGS_SINCE);
+        assert_eq!(PROTOCOL, HOSTS_SINCE);
     }
 
     #[test]
@@ -312,6 +320,13 @@ mod tests {
     fn machine_settings_calls_are_carried_from_protocol_7_the_protocol_after_updates() {
         assert_eq!(MACHINE_SETTINGS_SINCE, UPDATES_SINCE + 1);
         assert_eq!(MACHINE_SETTINGS_SINCE, 7);
+    }
+
+    #[test]
+    fn hosts_are_carried_from_protocol_8_the_protocol_after_machine_settings() {
+        assert_eq!(HOSTS_SINCE, MACHINE_SETTINGS_SINCE + 1);
+        assert_eq!(HOSTS_SINCE, 8);
+        assert_eq!(PROTOCOL, 8);
     }
 
     #[test]
@@ -641,7 +656,7 @@ mod tests {
                 format!(r#"{{"type":"settings","protocol":1,"settings":{settings}}}"#),
                 PeerMessage::Settings {
                     protocol: 1,
-                    settings: SharedSettings::default(),
+                    settings: Box::default(),
                 },
             ),
             (
