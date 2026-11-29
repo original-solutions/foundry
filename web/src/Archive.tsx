@@ -61,7 +61,8 @@ export function useLeaving(workspace: string): boolean {
  * sheet reads them, or the daemon's reason they cannot be. Confirming asks `onArchive` to archive,
  * which runs apart from the dialog. The daemon still decides: when it held the last archive up,
  * the dialog is shown again with what would be lost (`held`), with a folder that is no longer a git
- * worktree said so, and Archive anyway forces it; when the last archive failed, it says why (`failed`).
+ * worktree said so, and a factory build that runs there said so too, and Archive anyway forces it;
+ * when the last archive failed, it says why (`failed`).
  *
  * For a workspace on another machine than `here`, the one serving the UI, its changes are not read:
  * that read answers only for this machine's workspaces. The dialog says so, still lists the
@@ -169,6 +170,7 @@ export function ArchiveDialog({
 
         {blockers && (
           <Part title="Archiving now would lose this work" tone="text-red-400" icon="M8 2.5l6 11H2zM8 6.5v3M8 11.5v.01" warn>
+            {blockers.factorySessions.length > 0 && <p className="text-xs text-neutral-300">A factory build is running here. Archiving ends it.</p>}
             {blockers.detached && (
               <p className="text-xs text-neutral-300">
                 Its folder is no longer a git worktree, so what is in it can't be checked. Archive anyway deletes the folder; branch <Branch name={workspace.branch} /> stays.
