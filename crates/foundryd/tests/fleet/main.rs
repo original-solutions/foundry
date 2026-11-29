@@ -8,6 +8,7 @@ mod call;
 mod coordinator;
 mod factory;
 mod join;
+mod machine_settings;
 mod relay;
 mod sync;
 mod update;

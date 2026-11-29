@@ -575,6 +575,55 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_machines_secret_and_default_login_need_machine_settings_since() {
+        use foundry_proto::messages::MACHINE_SETTINGS_SINCE;
+        let id = uuid::Uuid::new_v4();
+        for path in [
+            format!("/api/machines/{id}/secrets"),
+            format!("/api/machines/{id}/github/default"),
+        ] {
+            assert_eq!(needs(&path), MACHINE_SETTINGS_SINCE, "{path}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_secret_for_a_machine_below_machine_settings_since_is_refused_and_never_dialled() {
+        use foundry_proto::messages::MACHINE_SETTINGS_SINCE;
+        let (me, old) = (MachineId::random(), MachineId::random());
+        let (_dir, peers, dialed) = listing(me, old);
+        peers.inner.heard_from(old);
+        let (link, _unread) = mpsc::channel(4);
+        let _open = peers.inner.opened(old, MACHINE_SETTINGS_SINCE - 1, link);
+
+        for path in [
+            format!("/api/machines/{old}/secrets"),
+            format!("/api/machines/{old}/github/default"),
+        ] {
+            match peers
+                .call(old, &path, Some("application/json"), b"{}")
+                .await
+            {
+                Err(CallError::Older(name)) => assert_eq!(name, "peer"),
+                other => panic!("{path}: not refused as older: {other:?}"),
+            }
+        }
+        assert!(lock(&dialed).is_empty(), "a call was sent");
+    }
+
+    #[test]
+    fn a_frames_debug_leaves_out_its_body() {
+        let frame = Frame::Answer {
+            status: 200,
+            body: "736563726574".to_owned(),
+            version: 4,
+        };
+        let shown = format!("{frame:?}");
+        assert!(!shown.contains("736563726574"), "{shown}");
+        assert!(shown.contains("200") && shown.contains("Answer"), "{shown}");
+        assert_eq!(format!("{:?}", Frame::Beat), "Beat");
+    }
+
     /// A stop that counts how many times it acted.
     fn counted() -> (Stop, Arc<AtomicUsize>) {
         let stops = Arc::new(AtomicUsize::new(0));

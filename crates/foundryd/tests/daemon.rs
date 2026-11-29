@@ -889,6 +889,63 @@ fn a_session_start_with_a_gateway_gives_the_child_its_url_and_key() {
     assert!(!fixture.log().contains(key), "the key reached the log");
 }
 
+#[test]
+fn a_daemon_with_a_gateway_url_and_no_key_starts_a_session_once_the_key_is_stored_with_no_restart()
+{
+    let mut fixture = Fixture::new();
+    let key = "sk-test-stored-0123456789";
+    fixture.gateway_url = Some("http://gw.invalid:8317".into());
+    let bin = fixture.user.path().join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let seen = fixture.user.path().join("claude.env");
+    let script = bin.join("claude");
+    fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n%s\\n' \"$ANTHROPIC_BASE_URL\" \"$ANTHROPIC_AUTH_TOKEN\" > {}\nexec sleep {SLEEP_CLAUDE}\n",
+            seen.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    fixture.path_first = Some(bin);
+    let project = fixture.project();
+    fixture.seed(|settings| settings.projects.push(project.clone()));
+    fixture.start();
+    let workspace = fixture.workspace(&project);
+    let start = format!("/api/workspaces/{workspace}/sessions");
+
+    let (status, body) = fixture.call("POST", &start, Some(serde_json::json!({"model": "opus"})));
+    assert_eq!(status, 503, "{body}");
+
+    let (_, machine) = fixture.call("GET", "/api/machine", None);
+    let me = serde_json::from_str::<serde_json::Value>(&machine).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (status, body) = fixture.call(
+        "POST",
+        &format!("/api/machines/{me}/secrets"),
+        Some(serde_json::json!({"name": "gateway", "value": key})),
+    );
+    assert_eq!(status, 204, "{body}");
+    assert!(!body.contains(key), "{body}");
+
+    let (status, body) = fixture.call("POST", &start, Some(serde_json::json!({"model": "opus"})));
+    assert!(
+        (200..300).contains(&status),
+        "{status}: {body}; {}",
+        fixture.log()
+    );
+    let lines = wait_for("the fake claude to write what it saw", || {
+        let text = fs::read_to_string(&seen).ok()?;
+        let lines: Vec<String> = text.lines().map(str::to_owned).collect();
+        (lines.len() == 2).then_some(lines)
+    });
+    assert_eq!(lines, ["http://gw.invalid:8317", key]);
+    assert!(!fixture.log().contains(key), "the key reached the log");
+}
+
 #[tokio::test]
 async fn the_daemon_dials_a_peer_through_the_key_handshake() {
     let mut fixture = Fixture::new();

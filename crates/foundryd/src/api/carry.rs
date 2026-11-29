@@ -404,6 +404,32 @@ mod tests {
     }
 
     #[test]
+    fn a_machines_secret_and_default_login_are_carried_to_it_with_a_4_kib_body() {
+        let id = uuid::Uuid::new_v4();
+        for path in [
+            format!("/api/machines/{id}/secrets"),
+            format!("/api/machines/{id}/github/default"),
+        ] {
+            assert!(carries(&path), "{path}");
+            assert!(matches!(target(&path), Some(Target::Machine(m)) if m.0 == id));
+            assert_eq!(body_limit(&path), 4 * 1024, "{path}");
+        }
+        for path in [
+            format!("/api/machines/{id}/update"),
+            "/api/workspaces".to_owned(),
+        ] {
+            assert_eq!(body_limit(&path), BODY_LIMIT, "{path}");
+        }
+        for other in [
+            format!("/api/machines/{id}/secrets/more"),
+            format!("/api/machines/{id}/github"),
+            "/api/machines/not-an-id/secrets".to_owned(),
+        ] {
+            assert!(target(&other).is_none(), "{other}");
+        }
+    }
+
+    #[test]
     fn a_machines_install_is_carried_to_the_machine_it_names() {
         let id = uuid::Uuid::new_v4();
         let path = format!("/api/machines/{id}/update");
