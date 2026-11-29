@@ -38,10 +38,12 @@
 //!    claim the pass asks the [`Book`] which waiting projects have a stronger claim than its own,
 //!    and placement passes over the machines that list one of their logins (`<machine>: kept for
 //!    <project>`). When every machine was passed over for that, the issue waits with `waiting
-//!    behind <project>`. A project that ends its claims with an unblocked ready issue left, for
-//!    want of a slot or a machine, is a waiting one; a paused project, one with nothing ready
-//!    or only blocked issues, and one whose pass does not hold the lease, is not. Feedback
-//!    rounds, gates and a claimed run that needs a machine are not held back for a waiting
+//!    behind <project>`. A project is waiting when its claim step ends with an unblocked ready
+//!    issue it did not claim, whether no slot or no machine was free or its claim was skipped,
+//!    refused, abandoned or failed. A paused project, one with nothing ready or only
+//!    postponed, blocked, gating or unreadable issues, and one whose pass does not hold the
+//!    lease, is not. A claim that reuses the slot of its own cut-short triage run is not held
+//!    back. Feedback rounds, gates and a claimed run that needs a machine are not held back for a waiting
 //!    project: finishing work already started comes first.
 //! 7. A machine heard from again (online now, not at the previous pass) has the orphans of
 //!    task 24 archived by force.
@@ -65,7 +67,7 @@
 //! `(runs + 1) / weight`, where `runs` is what it holds across the fleet and the weight comes
 //! from its priority (High 4, Normal 2, Low 1): the lower score is the stronger ([`stronger`],
 //! compared in integers). A tie goes to fewer runs, then to the project granted a run least
-//! recently (the book counts each claim's grant, [`Book::take_claim`]), then to the lower id.
+//! recently (the book counts each claim that is made, [`Book::grant`]), then to the lower id.
 //! Each project's mark in the book says whether it is waiting, stamped with its pass number. A
 //! rival ignores a mark whose pass number has stayed the same across two of the rival's own
 //! passes that ran to their end, so a hung pass holds no one up. The book balances only the
@@ -325,12 +327,12 @@ struct BookState {
     held: BTreeMap<ProjectId, Held>,
     /// Raised by every [`Book::forget`], so a pass begun before it changes nothing after it.
     epochs: BTreeMap<ProjectId, u64>,
-    /// How many runs [`Book::take_claim`] has granted, ever. Each grant stamps its project with
+    /// How many claims [`Book::grant`] has counted, ever. Each grant stamps its project with
     /// this count, so the project granted a run least recently has the smallest stamp.
     grants: u64,
     /// The grant count at each project's latest grant.
     granted: BTreeMap<ProjectId, u64>,
-    /// The projects whose pass left a ready issue unclaimed for want of a slot or a machine.
+    /// The projects whose claim step ended with an unblocked ready issue unclaimed.
     waiting: BTreeMap<ProjectId, Mark>,
     /// What each project saw of the others' marks at the end of its own passes: for a rival, each
     /// waiting project's mark pass and how many of the rival's passes have seen that same pass.
@@ -470,20 +472,16 @@ impl Book {
         true
     }
 
-    /// As [`Book::take_run`], for a claim: when it takes the slot it also raises the grant count
-    /// and stamps the project with it, which the score's tie-break reads. Feedback keeps to
-    /// `take_run`, which is a plain count of the fleet's `max_runs`.
-    fn take_claim(&self, ticket: Ticket, max: u32) -> bool {
+    /// A claim of the ticket's project was made: the grant count rises and the project is
+    /// stamped with it, which the score's tie-break reads. Only a claim that is made counts, not
+    /// one whose placement or start failed and gave its slot back. Nothing for a stale ticket.
+    fn grant(&self, ticket: Ticket) {
         let mut state = self.lock();
-        if !state.current(ticket) || state.total(|h| h.runs) >= max {
-            return false;
+        if state.current(ticket) {
+            state.grants = state.grants.saturating_add(1);
+            let grants = state.grants;
+            state.granted.insert(ticket.project, grants);
         }
-        let held = state.held.entry(ticket.project).or_default();
-        held.runs = held.runs.saturating_add(1);
-        state.grants = state.grants.saturating_add(1);
-        let grants = state.grants;
-        state.granted.insert(ticket.project, grants);
-        true
     }
 
     /// The ticket's project is waiting: its pass `pass` left a ready issue unclaimed for want of
@@ -1027,22 +1025,12 @@ struct Pass<'a, 'w> {
 
 /// Why no machine can take a claim: `waiting behind <names>` when every machine was kept for a
 /// stronger waiting project, else the refusals as they are, the kept ones among them.
-fn no_machine_reason(reasons: &[String]) -> String {
-    const KEPT: &str = ": kept for ";
-    let names: Vec<&str> = reasons
-        .iter()
-        .filter_map(|reason| reason.split_once(KEPT).map(|(_, names)| names))
-        .collect();
-    if !reasons.is_empty() && names.len() == reasons.len() {
-        let mut distinct: Vec<&str> = Vec::new();
-        for name in names.iter().flat_map(|names| names.split(", ")) {
-            if !distinct.contains(&name) {
-                distinct.push(name);
-            }
-        }
-        return format!("waiting behind {}", distinct.join(", "));
+fn no_machine_reason(refused: &placing::Refused) -> String {
+    if refused.all_kept {
+        format!("waiting behind {}", refused.kept_for.join(", "))
+    } else {
+        format!("no machine can take it now: {}", refused.reasons.join("; "))
     }
-    format!("no machine can take it now: {}", reasons.join("; "))
 }
 
 /// Whose claim an issue in `triage` or `building` carries.
@@ -1536,8 +1524,9 @@ impl<'a, 'w> Pass<'a, 'w> {
         issues.dedup_by_key(|issue| issue.number);
         let paused = start::claims_paused(self.settings);
         let mut no_machine: Option<String> = None;
-        // Whether an unblocked ready issue was left unclaimed for want of a slot or a machine,
-        // which makes the project a waiting one.
+        // Whether an unblocked ready issue was left unclaimed, which makes the project a waiting
+        // one: for want of a slot or a machine, or because its claim failed, was skipped,
+        // refused or abandoned.
         let mut left = false;
         for issue in issues {
             let n = issue.number;
@@ -1614,8 +1603,14 @@ impl<'a, 'w> Pass<'a, 'w> {
             let taken = freed == 0;
             // Asked before the slot is taken, so the pass's own count does not yet include the
             // run it is about to claim, and again before each claim of the pass.
-            let stronger = book.stronger_waiting(ticket, world.shared);
-            if taken && !book.take_claim(ticket, max) {
+            // A claim that takes no new slot reuses that of its own cut-short triage run, so it
+            // takes nothing a waiting project could use and is not held back.
+            let stronger = if taken {
+                book.stronger_waiting(ticket, world.shared)
+            } else {
+                Vec::new()
+            };
+            if taken && !book.take_run(ticket, max) {
                 left = true;
                 wait(self, NO_SLOT.into());
                 continue;
@@ -1641,10 +1636,10 @@ impl<'a, 'w> Pass<'a, 'w> {
                 &kept,
             ) {
                 Ok(target) => target,
-                Err(reasons) => {
+                Err(refused) => {
                     give_back(book);
                     left = true;
-                    let reason = no_machine_reason(&reasons);
+                    let reason = no_machine_reason(&refused);
                     no_machine = Some(reason.clone());
                     wait(self, reason);
                     continue;
@@ -1661,12 +1656,14 @@ impl<'a, 'w> Pass<'a, 'w> {
                     // the pass ends below or the next one counts it again.
                     let _ = self.recount(reserved);
                     let said = ending(error)?;
+                    left = true;
                     wait(self, said);
                     continue;
                 }
             };
             match outcome {
                 ClaimOutcome::Claimed { run } => {
+                    book.grant(ticket);
                     self.report.claimed.push(run.clone());
                     // Its machine is reserved now, whatever the ledger shows of it later.
                     self.counted.insert(run.clone());
@@ -1692,16 +1689,18 @@ impl<'a, 'w> Pass<'a, 'w> {
                 ClaimOutcome::Skipped { reason } => {
                     *reserved = before;
                     give_back(book);
+                    left = true;
                     wait(self, reason);
                 }
                 ClaimOutcome::Refused { .. } | ClaimOutcome::Abandoned { .. } => {
                     *reserved = before;
                     give_back(book);
+                    left = true;
                 }
             }
         }
-        // A project is waiting when it left an unblocked ready issue for want of a slot or a
-        // machine, and its claims are not paused.
+        // A project is waiting when its claim step ends with an unblocked ready issue it did not
+        // claim, and its claims are not paused.
         if paused.is_some() || !left {
             book.stop_waiting(ticket);
         } else {
@@ -5514,6 +5513,7 @@ mod tests {
                 .project_factory
                 .insert(other_project(), on(LOGIN, Priority::Normal));
             let mut y = rival_rig(&x);
+            named(&mut y, other_project(), "Y");
             y.hub.ready(5);
             // The fleet is full: X waits for a slot, and so does Y.
             x.pass();

@@ -224,9 +224,9 @@ describe("Projects", () => {
   });
 
   it("shows each row's factory switch, login and pause as the context holds them, and sends the whole value on a change", async () => {
-    const calls = mockFetch(json(200, { factory: { on: true, login: "bot", paused: true } }));
+    const calls = mockFetch(json(200, { factory: { on: true, login: "bot", paused: true, priority: "normal" } }));
     await renderApp(
-      <FactoryContext.Provider value={{ p1: { on: true, login: "bot", paused: false } }}>
+      <FactoryContext.Provider value={{ p1: { on: true, login: "bot", paused: false, priority: "normal" } }}>
         <Projects open onOpenChange={() => {}} projects={projects} onAdded={() => {}} />
       </FactoryContext.Provider>,
     );

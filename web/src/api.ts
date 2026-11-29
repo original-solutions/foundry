@@ -123,8 +123,7 @@ export interface ProjectFactory {
   on: boolean;
   login: string;
   paused: boolean;
-  /** The daemon always sends it; a setting from a build before priorities has none, and reads Normal. */
-  priority?: Priority;
+  priority: Priority;
 }
 /** Why a coordinator that does not hold a project's lease is idle. */
 export type NotHolding = { kind: "no_token"; login: string } | { kind: "held_by"; machine: string; generation: number };
