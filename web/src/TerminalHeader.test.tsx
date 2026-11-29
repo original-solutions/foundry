@@ -72,6 +72,14 @@ describe("headerFit", () => {
 });
 
 describe("TerminalHeader", () => {
+  it("gives its phone buttons a finger-sized target on a touch screen", async () => {
+    const bar = await header(360);
+    for (const name of ["Workspaces", "Jump to"]) {
+      const target = within(bar).queryByRole("button", { name }) ?? screen.getByRole("button", { name });
+      expect(target.className, name).toMatch(/(^| )pointer-coarse:(p-3|size-10)( |$)/);
+    }
+  });
+
   it("shows everything when wide: the machine, the next steps and the buttons' words", async () => {
     const bar = await header(1400);
 

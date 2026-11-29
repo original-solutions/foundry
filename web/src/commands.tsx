@@ -23,6 +23,8 @@ interface Options {
   onKeys: () => void;
   /** Collapses or expands the sidebar, where the screen is wide enough to keep it beside; `rail` says which it is now. */
   sidebar?: { rail: boolean; flip: () => void };
+  /** The open terminal's workspace, whose changes can be opened from here. */
+  changes?: { workspace: string; open: () => void };
 }
 
 /**
@@ -30,7 +32,7 @@ interface Options {
  * the timeline, the machines and the factory), so each is a few letters away from anywhere,
  * a phone included, and the app's actions with the key that does each from anywhere.
  */
-export function useCommands({ screen, next, onNext, onCreate, onKeys, sidebar }: Options): Command[] {
+export function useCommands({ screen, next, onNext, onCreate, onKeys, sidebar, changes }: Options): Command[] {
   const navigate = useNavigate();
   const home = useHome();
   const on = screen === "home" ? home : screen;
@@ -118,6 +120,19 @@ export function useCommands({ screen, next, onNext, onCreate, onKeys, sidebar }:
           },
         ]
       : []),
+    ...(changes
+      ? [
+          {
+            key: "changes",
+            title: `Changes in ${changes.workspace}`,
+            group: "Do" as const,
+            about: "What this workspace changed since it left its base branch, to read and comment on.",
+            also: "diff review files commits",
+            icon: <ChangesIcon />,
+            run: changes.open,
+          },
+        ]
+      : []),
     ...(sidebar
       ? [
           {
@@ -161,6 +176,15 @@ function KeyIcon() {
     <svg viewBox="0 0 16 16" className="size-3.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
       <rect x="1.5" y="4" width="13" height="8" rx="1.5" />
       <path d="M4.5 7h.01M7 7h.01M9.5 7h.01M12 7h.01M5 9.5h6" />
+    </svg>
+  );
+}
+
+function ChangesIcon() {
+  return (
+    // The header's Changes button's mark: a plus over a bar, as a diff counts lines.
+    <svg viewBox="0 0 16 16" className="size-3.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
+      <path d="M8 2.5v6M5 5.5h6M5 12.5h6" />
     </svg>
   );
 }

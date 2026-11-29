@@ -1,7 +1,9 @@
 import { Dialog } from "radix-ui";
+import { useRef } from "react";
 import type { Project } from "./api";
 import { Composer, useCreateWorkspace } from "./Composer";
 import { SparkIcon } from "./FirstPrompt";
+import { useReturnFocus } from "./Modal";
 import type { WorkspaceView } from "./fleet";
 
 /**
@@ -32,13 +34,33 @@ export function NewTask({
   /** Called with the new session's id once it has started, so the layout can open it. */
   onCreated: (session: string) => void;
 }) {
+  // A started task opens its session, which takes the keyboard; otherwise closing gives it back to what opened the dialog.
+  const started = useRef(false);
+  const focus = useReturnFocus(() => {
+    const opened = started.current;
+    started.current = false;
+    return opened;
+  });
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-40 bg-black/60 backdrop-blur-[2px]" />
-        <Dialog.Content className="fixed inset-x-2 top-2 z-50 mx-auto max-h-[calc(100dvh-1rem)] max-w-2xl overflow-y-auto rounded-2xl border border-neutral-700/70 bg-neutral-950 p-4 text-sm text-neutral-100 shadow-2xl shadow-black/60 sm:top-[12vh] sm:p-6">
+        <Dialog.Content
+          {...focus}
+          className="fixed inset-x-2 top-2 z-50 mx-auto max-h-[calc(100dvh-1rem)] max-w-2xl overflow-y-auto rounded-2xl border border-neutral-700/70 bg-neutral-950 p-4 text-sm text-neutral-100 shadow-2xl shadow-black/60 sm:top-[12vh] sm:p-6"
+        >
           {/* Mounted while open, so each opening starts from what it was given. */}
-          <Body projects={projects} workspaces={workspaces} task={task} machine={machine} onCreated={onCreated} close={() => onOpenChange(false)} />
+          <Body
+            projects={projects}
+            workspaces={workspaces}
+            task={task}
+            machine={machine}
+            onCreated={(session) => {
+              started.current = true;
+              onCreated(session);
+            }}
+            close={() => onOpenChange(false)}
+          />
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>

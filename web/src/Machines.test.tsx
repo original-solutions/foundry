@@ -249,10 +249,10 @@ describe("Machines", () => {
       const onCreate = await showRoom();
       fireEvent.click(within(head()).getByRole("button", { name: "New task, Foundry chooses the machine" }));
       expect(onCreate).toHaveBeenLastCalledWith("choose");
-      fireEvent.click(within(card("studio")).getByRole("button", { name: "New task on studio" }));
+      fireEvent.click(within(card("studio")).getByRole("button", { name: "New task here on studio" }));
       // This machine is the task box's default, named by no id.
       expect(onCreate).toHaveBeenLastCalledWith("");
-      fireEvent.click(within(card("laptop")).getByRole("button", { name: "New task on laptop" }));
+      fireEvent.click(within(card("laptop")).getByRole("button", { name: "New task here on laptop" }));
       expect(onCreate).toHaveBeenLastCalledWith(OTHER);
     });
 
@@ -270,7 +270,7 @@ describe("Machines", () => {
       await renderApp(<Machines machines={fleet(bothOnline.slice(0, 4), one, {}, [ME])} history={{}} here={ME} connected onCreate={onCreate} />);
       expect(screen.queryByRole("region", { name: "Next task" })).toBeNull();
       expect(within(card("studio")).queryByText("Foundry's pick")).toBeNull();
-      fireEvent.click(within(card("studio")).getByRole("button", { name: "New task on studio" }));
+      fireEvent.click(within(card("studio")).getByRole("button", { name: "New task here on studio" }));
       expect(onCreate).toHaveBeenCalledWith("");
     });
   });

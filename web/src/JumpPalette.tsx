@@ -5,7 +5,7 @@ import { Fragment, useEffect, useMemo, useRef, useState, type MutableRefObject }
 import { startShell } from "./api";
 import { couldNot } from "./labels";
 import { locate, type MachineView } from "./fleet";
-import { viewLook } from "./Modal";
+import { useReturnFocus, viewLook } from "./Modal";
 import { destinations, newWorkspace, search, type Command, type Destination } from "./jump";
 import { Peek, useWide } from "./Peek";
 import { StateGlyph, StateLabel } from "./StateGlyph";
@@ -52,13 +52,15 @@ export function JumpPalette({ machines, open, onOpenChange, onCreate, current, b
     if (next) picked.current = false;
     onOpenChange(next);
   };
+  // A pick moves the keyboard to what was picked; Esc gives it back to what had it before.
+  const focus = useReturnFocus(() => picked.current);
   return (
     <Dialog.Root open={open} onOpenChange={change}>
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-40 bg-black/60 backdrop-blur-[2px]" />
         <Dialog.Content
           aria-describedby={undefined}
-          onCloseAutoFocus={(event) => picked.current && event.preventDefault()}
+          onCloseAutoFocus={(event) => (picked.current ? event.preventDefault() : focus.onCloseAutoFocus(event))}
           onEscapeKeyDown={(event) => back.current() && event.preventDefault()}
           className={`fixed inset-x-2 top-2 z-50 mx-auto flex max-h-[80dvh] ${wide ? "h-[min(36rem,80dvh)] max-w-4xl" : "max-w-xl"} flex-col overflow-hidden rounded-xl border border-neutral-700/70 bg-neutral-900 text-sm text-neutral-100 shadow-2xl shadow-black/60 sm:top-[12vh]`}
         >

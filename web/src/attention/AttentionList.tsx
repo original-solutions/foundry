@@ -1,7 +1,9 @@
 import { useMutation, useQuery, useQueryClient, type UseMutationResult } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useId, useState } from "react";
-import { pollEvery } from "../poll";
+import { couldNot } from "../labels";
+import { pollEvery, RETRY_EVERY } from "../poll";
+import { Ticks } from "../Ticks";
 import { attentionItems, byTodo, closable, collapsed, dismissable, heading, retryable, settle, type AttentionGroup, type AttentionItem } from "./attention";
 
 /** How often the list is read, so an item shows within 5 seconds of what raised it. */
@@ -18,12 +20,20 @@ const key = ["attention"];
  * `folded` starts it folded to its count, each time the card shows.
  */
 export function AttentionList({ folded = false }: { folded?: boolean }) {
-  const { data: items = [] } = useQuery({
+  const { data, error } = useQuery({
     queryKey: key,
     queryFn: attentionItems,
     refetchInterval: pollEvery(ATTENTION_EVERY, true),
     retry: false,
   });
+  // A list never read is not an empty one: say so, so a failed read is not taken for "nothing needs you".
+  if (!data && error)
+    return (
+      <section aria-label="Needs attention" className="pointer-events-auto flex-[1_1_auto] rounded-lg border border-neutral-700 bg-neutral-900 px-3 py-2 text-sm text-neutral-400 shadow-lg shadow-black/50">
+        {couldNot("check what needs attention", error)} It tries again every {RETRY_EVERY / 1000} seconds.
+      </section>
+    );
+  const items = data ?? [];
   return items.length > 0 ? <Items items={items} folded={folded} /> : null;
 }
 
@@ -106,8 +116,12 @@ function Single({ item, acting }: { item: AttentionItem; acting: Acting }) {
         <span className="font-medium text-neutral-100">{heading(item.kind, 1)}</span>
         <span className="truncate text-xs text-neutral-500">{item.machine_name}</span>
       </p>
-      <p className="whitespace-pre-line text-neutral-200">{item.what}</p>
-      <p className="text-neutral-400">{item.todo}</p>
+      <p className="whitespace-pre-line text-neutral-200">
+        <Ticks text={item.what} />
+      </p>
+      <p className="text-neutral-400">
+        <Ticks text={item.todo} />
+      </p>
       {acts(item, acting) && (
         <p className="flex gap-3 pt-1">
           <Actions item={item} acting={acting} />
@@ -129,7 +143,11 @@ function Group({ group, acting }: { group: AttentionGroup; acting: Acting }) {
         </span>
         {group.machine_name !== null && <span className="truncate text-xs text-neutral-500">{group.machine_name}</span>}
       </p>
-      {group.todo !== null && <p className="text-neutral-400">{group.todo}</p>}
+      {group.todo !== null && (
+        <p className="text-neutral-400">
+          <Ticks text={group.todo} />
+        </p>
+      )}
       <ul className="space-y-0.5 pt-1">
         {group.items.map((item) => (
           <Line key={item.id} item={item} group={group} acting={acting} />
@@ -156,7 +174,9 @@ function Line({ item, group, acting }: { item: AttentionItem; group: AttentionGr
           <span aria-hidden="true" className="text-neutral-500">
             {open ? "▾" : "▸"}
           </span>
-          <span className="truncate">{collapsed(item.what)}</span>
+          <span className="truncate">
+            <Ticks text={collapsed(item.what)} />
+          </span>
         </button>
         {group.machine_name === null && <span className="shrink-0 text-xs text-neutral-500">{item.machine_name}</span>}
         {acts(item, acting) && (
@@ -167,8 +187,14 @@ function Line({ item, group, acting }: { item: AttentionItem; group: AttentionGr
       </div>
       {open && (
         <div className="space-y-1 py-1 pl-4">
-          <p className="whitespace-pre-line text-neutral-300">{item.what}</p>
-          {group.todo === null && <p className="text-neutral-400">{item.todo}</p>}
+          <p className="whitespace-pre-line text-neutral-300">
+            <Ticks text={item.what} />
+          </p>
+          {group.todo === null && (
+            <p className="text-neutral-400">
+              <Ticks text={item.todo} />
+            </p>
+          )}
         </div>
       )}
       <Outcome item={item} acting={acting} />
