@@ -385,6 +385,41 @@ mod tests {
     }
 
     #[test]
+    fn an_export_reads_a_store_the_running_daemon_holds_open_while_it_commits() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.sqlite");
+        // The daemon's store, held open for the whole export, with a run it wrote.
+        let daemon = Arc::new(Mutex::new(Store::open(&path).unwrap()));
+        put(
+            &daemon,
+            machine(1),
+            1,
+            &run(7),
+            1,
+            T0,
+            "step_changed",
+            json!({"step": "claimed"}),
+            None,
+        );
+        // A commit of the daemon's under way: it holds the write lock.
+        let writing = rusqlite::Connection::open(&path).unwrap();
+        writing
+            .execute_batch("PRAGMA busy_timeout = 0; BEGIN EXCLUSIVE;")
+            .unwrap();
+        let out = tempfile::tempdir().unwrap();
+
+        let count = Store::open(&path)
+            .map_err(ExportError::from)
+            .and_then(|store| export(&store, out.path()))
+            .unwrap();
+
+        assert_eq!(count, 1);
+        assert_eq!(names(out.path()), ["rawphp__softfac__7__1.jsonl"]);
+        writing.execute_batch("ROLLBACK;").unwrap();
+        drop(daemon);
+    }
+
+    #[test]
     fn a_store_with_no_run_exports_an_empty_runs_folder() {
         let (_dir, store) = open_store();
         let out = tempfile::tempdir().unwrap();

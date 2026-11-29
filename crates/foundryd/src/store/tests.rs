@@ -646,6 +646,55 @@ fn migrations_run_on_every_earlier_schema_and_keep_what_it_held() {
 }
 
 #[test]
+fn a_store_opens_in_the_write_ahead_log_with_full_sync() {
+    let (_dir, store) = open();
+    let journal: String = store
+        .conn
+        .pragma_query_value(None, "journal_mode", |row| row.get(0))
+        .unwrap();
+    let synchronous: i64 = store
+        .conn
+        .pragma_query_value(None, "synchronous", |row| row.get(0))
+        .unwrap();
+    assert_eq!(journal, "wal");
+    assert_eq!(synchronous, 2);
+}
+
+#[test]
+fn a_store_in_the_rollback_journal_keeps_its_records_and_moves_to_the_write_ahead_log() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("foundry.db");
+    let owner = MachineId::random();
+    {
+        // What the build before the write-ahead log left: the rollback journal, the schema and
+        // a record written through it.
+        let mut conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch("PRAGMA journal_mode = DELETE; PRAGMA temp_store = MEMORY;")
+            .unwrap();
+        migrate(&mut conn, MIGRATIONS.len()).unwrap();
+        let mut old = Store { conn };
+        assert_eq!(
+            old.apply(&workspace(owner, 3), owner).unwrap(),
+            Applied::Stored
+        );
+    }
+    let journal = |path: &Path| -> String {
+        rusqlite::Connection::open(path)
+            .unwrap()
+            .pragma_query_value(None, "journal_mode", |row| row.get(0))
+            .unwrap()
+    };
+    assert_eq!(journal(&path), "delete");
+
+    let store = Store::open(&path).unwrap();
+    drop(store);
+    let store = Store::open(&path).unwrap();
+
+    assert_eq!(store.since(owner, 0).unwrap(), vec![workspace(owner, 3)]);
+    assert_eq!(journal(&path), "wal");
+}
+
+#[test]
 fn reopening_a_current_file_runs_no_migration_again() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("foundry.db");
