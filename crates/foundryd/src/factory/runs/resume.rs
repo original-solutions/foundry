@@ -623,6 +623,11 @@ enum Ended {
     /// Its process ended and the turn after the newest read could not be read for
     /// [`TURN_FAILING_FOR`]: the call's newest error.
     TurnUnreadable(String),
+    /// Its process ended, as `what` says, before it took its launch: no prompt and no turn.
+    AtLaunch {
+        session: SessionId,
+        what: &'static str,
+    },
 }
 
 impl Ended {
@@ -644,6 +649,17 @@ impl Ended {
                 Stop {
                     reason: TURN_UNREADABLE.into(),
                     detail: Some(format!("{TURN_UNREADABLE}: {error}")),
+                    ..Stop::default()
+                },
+            ),
+            Ended::AtLaunch { session, what } => (
+                STUCK_AT_LAUNCH,
+                Stop {
+                    reason: messages::session_failed_at_launch(session),
+                    detail: Some(format!(
+                        "the build session {session} failed when it launched: it ended as {what} \
+                         before it took its launch"
+                    )),
                     ..Stop::default()
                 },
             ),
@@ -997,11 +1013,13 @@ pub(super) const STUCK_UNCONFIRMED: &str = "resume-approval-unconfirmed";
 const STUCK_LAUNCH: &str = "resume-launch-failed";
 const STUCK_SETUP: &str = "resume-setup-failed";
 const STUCK_TURN: &str = "turn-unreadable";
-const OWN_STUCK_CODES: [&str; 9] = [
+const STUCK_AT_LAUNCH: &str = "session-failed-at-launch";
+const OWN_STUCK_CODES: [&str; 10] = [
     STUCK_GONE,
     STUCK_ENDED,
     STUCK_MACHINE,
     STUCK_TURN,
+    STUCK_AT_LAUNCH,
     STUCK_UNCONFIRMED,
     STUCK_LAUNCH,
     STUCK_SETUP,
@@ -1205,6 +1223,15 @@ fn ended(
             } else {
                 "finished"
             };
+            // A session that took no prompt and ended no turn never got going: there is no turn
+            // to wait for, so the worker is not asked.
+            if ctx
+                .view
+                .session_turn(session)
+                .is_none_or(|turn| turn.turn == 0 && turn.prompts == 0)
+            {
+                return Ok(Some(Ended::AtLaunch { session, what }));
+            }
             let text = match unread_turn(ctx, seen, session) {
                 // A turn record syncs apart from its session's, and can be written after the
                 // session ended: the turn after the newest read is asked of the worker. One it
@@ -1539,6 +1566,11 @@ fn decide(
     // and nothing more asked of it. The session has ended, so there is none to end.
     if matches!(ended, Ended::TurnUnreadable(_)) {
         at.worktree = None;
+        return stuck(ctx, run, at, code, stop);
+    }
+    // A session that never got going is no interruption to resume: the run is a person's at
+    // once, with no resume spent. Its workspace is kept, as any stuck run's is.
+    if matches!(ended, Ended::AtLaunch { .. }) {
         return stuck(ctx, run, at, code, stop);
     }
     if used >= ctx.config.limits.interruption_resumes {
@@ -2606,7 +2638,9 @@ mod tests {
         #[test]
         fn resumes_a_cancelled_session_after_a_t3_timeout_too() {
             let (mut rig, run) = interrupted();
-            rig.view = fleet(Some(SessionState::Finished)).build();
+            rig.view = fleet(Some(SessionState::Finished))
+                .turn(turn_of(session(), old(), 0, 1))
+                .build();
             pass_one(&rig, &run);
             assert_eq!(interruptions(&rig, &run).len(), 1);
             assert_eq!(rig.sim.labels(), vec!["factory:building"]);
@@ -2697,6 +2731,7 @@ mod tests {
                 .online(m2())
                 .workspace(workspace_record(m2(), workspace, "w", None))
                 .session(session_record(thread, workspace, SessionState::Failed))
+                .turn(turn_of(thread, workspace, 0, 1))
                 .build();
             never_written(rig);
         }
@@ -4603,7 +4638,9 @@ mod tests {
         fn writes_nothing_for_a_failed_or_cancelled_run_and_says_it_ended_badly() {
             for state in [SessionState::Failed, SessionState::Finished] {
                 let (mut rig, run) = interrupted();
-                rig.view = fleet(Some(state)).build();
+                rig.view = fleet(Some(state))
+                    .turn(turn_of(session(), old(), 0, 1))
+                    .build();
                 pass_one(&rig, &run);
                 writes_only_the_decision(&rig, &run);
             }
@@ -5939,6 +5976,7 @@ mod tests {
                     fresh(),
                     SessionState::Failed,
                 ))
+                .turn(turn_of(resumed_session(), fresh(), 0, 1))
                 .build();
             never_written(&rig);
             assert!(matches!(
@@ -6238,6 +6276,7 @@ mod tests {
                     fresh(),
                     SessionState::Failed,
                 ))
+                .turn(turn_of(resumed_session(), fresh(), 0, 1))
                 .build();
             never_written(&rig);
             let started = std::time::Instant::now();
@@ -6629,10 +6668,8 @@ mod tests {
 
         #[test]
         fn a_session_that_took_its_launch_and_then_failed_is_still_an_interruption() {
-            let (rig, run) = ended_at_launch(
-                SessionState::Failed,
-                Some(turn_of(session(), old(), 0, 1)),
-            );
+            let (rig, run) =
+                ended_at_launch(SessionState::Failed, Some(turn_of(session(), old(), 0, 1)));
             never_written(&rig);
             pass_one(&rig, &run);
             assert_eq!(rig.worker.calls()[0], probe(1));
@@ -7224,10 +7261,21 @@ mod tests {
             (rig, run)
         }
 
+        /// The resumed session in `state`. One that ended had taken its first message: one
+        /// that took none failed at launch.
         fn resumed_in(state: SessionState) -> StoreView {
-            with_resume_workspace("fac/8-1-r1", None)
-                .session(session_record(resumed_session(), fresh(), state))
-                .build()
+            let view = with_resume_workspace("fac/8-1-r1", None).session(session_record(
+                resumed_session(),
+                fresh(),
+                state,
+            ));
+            match state {
+                SessionState::Failed | SessionState::Finished => {
+                    view.turn(turn_of(resumed_session(), fresh(), 0, 1))
+                }
+                _ => view,
+            }
+            .build()
         }
 
         /// The resumed session has reported nothing since the interruption: the resume step

@@ -26,6 +26,7 @@ use super::lifecycle::State;
 use super::lifecycle::approval::{Refusal, unapproved_comment};
 use super::text::{command_line, sanitize, short_sha, tail};
 use foundry_proto::factory::RunId;
+use foundry_proto::ids::SessionId;
 
 /// A typed line is shorter than this many characters: Claude Code wraps a longer paste in
 /// `<pasted_content>` tags, and the line would not start with `/factory-build` (F12).
@@ -543,6 +544,15 @@ pub fn time_limit_reason(worked_ms: u64, quiet_ms: Option<u64>) -> String {
 
 /// The public reason when the session a run had is gone.
 pub const SESSION_GONE: &str = "the session no longer exists";
+
+/// The public reason of a run whose build session ended before it took its launch. A comment
+/// hides a whole id as a token, so the session is named by the first block of its id; the
+/// ledger keeps the whole id.
+pub fn session_failed_at_launch(session: &SessionId) -> String {
+    let id = session.to_string();
+    let short = id.split('-').next().unwrap_or(&id);
+    format!("the build session {short} failed when it launched")
+}
 
 /// The public reason when a session's agent process died and Claude has no session for the
 /// factory to resume.
@@ -1540,15 +1550,13 @@ mod tests {
 
     mod a_session_that_failed_at_launch {
         use super::*;
-        use foundry_proto::ids::SessionId;
 
         /// A comment hides a whole id as a token, so the reason names the session by the first
         /// block of its id, which a comment shows as it is.
         #[test]
         fn names_the_session_by_a_short_id_a_comment_shows() {
-            let session = SessionId(
-                uuid::Uuid::parse_str("247a1736-8dbb-401b-8baf-87e426fa6dc7").unwrap(),
-            );
+            let session =
+                SessionId(uuid::Uuid::parse_str("247a1736-8dbb-401b-8baf-87e426fa6dc7").unwrap());
             let reason = session_failed_at_launch(&session);
             assert_eq!(reason, "the build session 247a1736 failed when it launched");
             assert_eq!(crate::factory::text::for_comment(&reason), reason);
