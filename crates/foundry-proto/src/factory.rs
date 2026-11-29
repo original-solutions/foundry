@@ -368,6 +368,11 @@ pub struct HeldUp {
     /// built before held-up runs named it.
     #[serde(default)]
     pub sessions: Vec<SessionId>,
+    /// Whether a person may retry the run from its attention item. False for a run that stopped
+    /// on its issue text or its approval, for one whose stop the factory did not record, and in
+    /// a status from a peer built before held-up runs said so.
+    #[serde(default)]
+    pub retryable: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -866,6 +871,7 @@ pub(crate) mod tests {
                     workspaces: vec![WorkspaceId::random()],
                     pr_url: None,
                     sessions: vec![],
+                    retryable: true,
                 },
                 HeldUp {
                     run: id.clone(),
@@ -874,6 +880,7 @@ pub(crate) mod tests {
                     workspaces: vec![],
                     pr_url: None,
                     sessions: vec![],
+                    retryable: false,
                 },
             ],
             gate_infra: vec![other.clone()],
@@ -1316,5 +1323,19 @@ pub(crate) mod tests {
                 .iter()
                 .all(|held| held.pr_url.is_none() && held.sessions.is_empty())
         );
+    }
+
+    /// A status from a peer built before held-up runs said whether they can be retried still
+    /// parses, and none of its held-up runs can be: an older factory never checked the stop.
+    #[test]
+    fn a_held_up_run_from_an_older_peer_is_not_retryable() {
+        let mut json = serde_json::to_value(status()).unwrap();
+        assert_eq!(json["held_up"][0]["retryable"], true);
+        for held in json["held_up"].as_array_mut().unwrap() {
+            held.as_object_mut().unwrap().remove("retryable");
+        }
+        let read: FactoryStatus = serde_json::from_value(json).unwrap();
+        assert_eq!(read.held_up.len(), 2);
+        assert!(read.held_up.iter().all(|held| !held.retryable));
     }
 }

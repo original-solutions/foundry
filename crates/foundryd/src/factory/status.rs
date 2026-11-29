@@ -673,6 +673,7 @@ mod tests {
             workspaces: vec![],
             pr_url: None,
             sessions: vec![],
+            retryable: true,
         }];
         let foreign = vec![ForeignClaim {
             issue: 8,

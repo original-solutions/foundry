@@ -90,9 +90,7 @@ use crate::api::edit_status;
 use crate::clock::Clock;
 use crate::coordinator::{self, Coordinator};
 use crate::factory::github::{OtherKind, Retried, Tracker, TrackerError};
-use crate::factory::messages::{
-    CANNOT_CONFIRM, CANNOT_VERIFY_DURING_BUILD, CHANGED_DURING_BUILD, TEXT_CHANGED, TIME_LIMIT,
-};
+use crate::factory::messages::TIME_LIMIT;
 use crate::factory::runs::building::SESSION_WAITING;
 use crate::factory::status::{Freshness, believed};
 use crate::machine::{Over, over_limits};
@@ -166,8 +164,8 @@ pub struct Item {
     pub issue_url: Option<String>,
     /// The pull request the run reported, when it did.
     pub pr_url: Option<String>,
-    /// Whether its run can be retried from it: only a "run stuck" item, and only when the run
-    /// did not stop on its issue text or its approval ([`retryable`]).
+    /// Whether its run can be retried from it: only a "run stuck" item whose held-up run the
+    /// factory marks retryable, which a run that stopped on its issue text or its approval is not.
     pub retryable: bool,
 }
 
@@ -658,7 +656,7 @@ fn factory_items(
                 todo.to_owned(),
             );
             item.issue_url = Some(issue_url(&held.run));
-            item.retryable = kind == Kind::RunStuck && retryable(&held.reason);
+            item.retryable = kind == Kind::RunStuck && held.retryable;
             item.pr_url = held
                 .pr_url
                 .clone()
@@ -734,21 +732,6 @@ fn run_stuck_todo(reason: &str) -> &'static str {
         "Read the factory's last comment on the issue, fix the cause, then move the issue out of \
          factory:stuck"
     }
-}
-
-/// Whether a run that stopped for `reason`, read before [`redact`], can be retried from its item:
-/// not when it stopped because its issue text was changed by someone who is not an instructor,
-/// or could not be shown to be as an instructor approved it. The factory's own word for those is
-/// to review the issue text and apply `factory:ready` again, which a retry would skip.
-fn retryable(reason: &str) -> bool {
-    ![
-        CHANGED_DURING_BUILD,
-        CANNOT_VERIFY_DURING_BUILD,
-        CANNOT_CONFIRM,
-        TEXT_CHANGED,
-    ]
-    .iter()
-    .any(|stop| reason.starts_with(stop))
 }
 
 /// The "factory idle" item of `project`, when it stands: for a reason the believed status
@@ -1996,6 +1979,7 @@ mod tests {
         })
     }
 
+    /// A held-up run of `issue` the factory says can be retried.
     fn held_up(issue: u64, kind: HeldUpKind, reason: &str) -> HeldUp {
         HeldUp {
             run: run(issue),
@@ -2004,6 +1988,15 @@ mod tests {
             workspaces: vec![],
             pr_url: None,
             sessions: vec![],
+            retryable: true,
+        }
+    }
+
+    /// A held-up run of `issue` the factory says cannot be retried from its item.
+    fn not_retryable(issue: u64, kind: HeldUpKind) -> HeldUp {
+        HeldUp {
+            retryable: false,
+            ..held_up(issue, kind, "the issue text was changed during the build")
         }
     }
 
@@ -2034,21 +2027,16 @@ mod tests {
         assert!(world.of(Kind::RunNeedsInfo).is_empty());
     }
 
-    /// The run-stuck item a run of issue 12 stuck for `reason` raises.
-    fn stuck_item(reason: &str) -> Item {
+    /// The todo of the run-stuck item a run of issue 12 stuck for `reason` raises.
+    fn stuck_todo(reason: &str) -> String {
         let mut world = World::new();
         let project = world.factory_project(true);
         let mut status = holding(project, 3, 7);
         status.held_up.push(held_up(12, HeldUpKind::Stuck, reason));
         world.status(world.peer, status);
-        let mut items = world.of(Kind::RunStuck);
+        let items = world.of(Kind::RunStuck);
         assert_eq!(items.len(), 1, "{items:?}");
-        items.remove(0)
-    }
-
-    /// The todo of the run-stuck item a run of issue 12 stuck for `reason` raises.
-    fn stuck_todo(reason: &str) -> String {
-        stuck_item(reason).todo
+        items[0].todo.clone()
     }
 
     #[test]
@@ -2093,41 +2081,30 @@ mod tests {
     }
 
     #[test]
-    fn a_run_stuck_on_its_issue_text_or_its_approval_cannot_be_retried_from_its_item() {
-        use crate::factory::messages::{
-            CANNOT_CONFIRM, CANNOT_VERIFY_DURING_BUILD, CHANGED_DURING_BUILD, TEXT_CHANGED,
-        };
-        use crate::factory::runs::{Stop, recorded_reason};
-        for reason in [
-            CHANGED_DURING_BUILD,
-            CANNOT_VERIFY_DURING_BUILD,
-            CANNOT_CONFIRM,
-            TEXT_CHANGED,
+    fn a_run_stuck_item_is_retryable_only_when_the_factory_says_its_run_is() {
+        for (held, retryable) in [
+            (held_up(12, HeldUpKind::Stuck, "no"), true),
+            (not_retryable(12, HeldUpKind::Stuck), false),
         ] {
-            let recorded = recorded_reason(&Stop::new(reason));
-            assert!(!stuck_item(&recorded).retryable, "{recorded}");
+            let mut world = World::new();
+            let project = world.factory_project(true);
+            let mut status = holding(project, 3, 7);
+            status.held_up.push(held);
+            world.status(world.peer, status);
+            let items = world.of(Kind::RunStuck);
+            assert_eq!(items.len(), 1, "{items:?}");
+            assert_eq!(items[0].retryable, retryable);
         }
     }
 
     #[test]
-    fn a_run_stuck_for_any_other_reason_can_be_retried_and_no_other_item_can() {
-        use crate::factory::messages::{CHANGED_DURING_BUILD, TIME_LIMIT};
-        use crate::factory::runs::building::SESSION_WAITING;
-        let other = format!("the gate failed: {CHANGED_DURING_BUILD}");
-        for reason in [
-            TIME_LIMIT,
-            SESSION_WAITING,
-            "the gate failed 3 times",
-            &other,
-        ] {
-            assert!(stuck_item(reason).retryable, "{reason}");
-        }
+    fn a_run_needs_info_item_is_never_retryable() {
         let mut world = World::new();
         let project = world.factory_project(true);
         let mut status = holding(project, 3, 7);
         status
             .held_up
-            .push(held_up(13, HeldUpKind::NeedsInfo, TIME_LIMIT));
+            .push(held_up(13, HeldUpKind::NeedsInfo, "asked"));
         world.status(world.peer, status);
         let items = world.of(Kind::RunNeedsInfo);
         assert_eq!(items.len(), 1, "{items:?}");
@@ -3844,15 +3821,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn retrying_a_run_stuck_on_its_issue_text_is_a_conflict_and_never_reaches_github() {
-        use crate::factory::messages::CHANGED_DURING_BUILD;
-        use crate::factory::runs::{Stop, recorded_reason};
+    async fn retrying_a_run_the_factory_says_is_not_retryable_is_a_conflict_and_never_reaches_github()
+     {
         let tracker = Arc::new(crate::factory::github::FakeTracker::new());
         let retrier = FakeRetrier::new(Some(tracker.clone()));
-        let reason = recorded_reason(&Stop::new(CHANGED_DURING_BUILD));
         let (served, id) = served_holding(
             Some(retrier.clone()),
-            held_up(12, HeldUpKind::Stuck, &reason),
+            not_retryable(12, HeldUpKind::Stuck),
             |_, _| {},
         )
         .await;

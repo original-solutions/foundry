@@ -49,7 +49,8 @@ use crate::sessions::factory::SendRefused;
 use crate::store::StoreError;
 use progress::{
     GATE_RESULTS_COMMENTING, GATE_RESULTS_POSTED, QUESTIONS_COMMENTING, SEND_INTENT, SEND_REFUSED,
-    SEND_TYPED, STUCK_COMMENTING, STUCK_DETAIL, STUCK_STOP, Seen, SendTries,
+    SEND_TYPED, STUCK_COMMENTING, STUCK_DETAIL, STUCK_STOP, Seen, SendTries, TEXT_CODE,
+    UNCONFIRMED_CODE, UNVERIFIED_CODE,
 };
 
 /// What a step of a run can fail with.
@@ -911,6 +912,28 @@ impl Stop {
 pub struct StuckStop {
     pub code: String,
     pub stop: Stop,
+}
+
+/// The codes of the stuck paths a run takes because its issue text was changed by someone who
+/// is not an instructor, or could not be shown to be as an instructor approved it. The factory's
+/// word for those is to review the text and apply `factory:ready` again, so a run stopped by one
+/// is not retried from its attention item ([`retryable`]).
+pub const TEXT_STOP_CODES: [&str; 5] = [
+    TEXT_CODE,
+    start::TEXT_BEFORE_START_CODE,
+    UNVERIFIED_CODE,
+    UNCONFIRMED_CODE,
+    resume::STUCK_UNCONFIRMED,
+];
+
+/// Whether a person may retry the stuck run `seen` reads from its attention item: only when its
+/// stuck-stop decision is recorded, reads, and has a code that is none of [`TEXT_STOP_CODES`].
+/// The code decides, not the reason: a stop can record another stop's words as its reason.
+pub fn retryable(seen: &Seen) -> bool {
+    seen.stuck_stop
+        .as_deref()
+        .and_then(|raw| serde_json::from_str::<StuckStop>(raw).ok())
+        .is_some_and(|decision| !TEXT_STOP_CODES.contains(&decision.code.as_str()))
 }
 
 /// The reason as the ledger stores it and the caller gets it: the factory's words, then the session's.
