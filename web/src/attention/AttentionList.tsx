@@ -4,7 +4,7 @@ import { useId, useState } from "react";
 import { couldNot } from "../labels";
 import { pollEvery, RETRY_EVERY } from "../poll";
 import { Ticks } from "../Ticks";
-import { attentionItems, byTodo, closable, collapsed, dismissable, heading, retryable, settle, type AttentionGroup, type AttentionItem } from "./attention";
+import { attentionItems, byTodo, closable, collapsed, dismissable, heading, settle, type AttentionGroup, type AttentionItem, type AttentionKind } from "./attention";
 
 /** How often the list is read, so an item shows within 5 seconds of what raised it. */
 export const ATTENTION_EVERY = 2000;
@@ -21,7 +21,7 @@ const useAttention = () =>
   });
 
 /** The kinds the Factory view and the waiting list hold, so the fleet's alerts leave them out. */
-const elsewhere = new Set(["run_stuck", "run_needs_info", "factory_idle", "placement_waiting"]);
+const elsewhere: ReadonlySet<string> = new Set<AttentionKind>(["run_stuck", "run_needs_info", "factory_idle", "placement_waiting"]);
 
 /**
  * What needs a person across the fleet and is not a session's question, stall or failure (the board's
@@ -29,13 +29,16 @@ const elsewhere = new Set(["run_stuck", "run_needs_info", "factory_idle", "place
  * holds those) or a create waiting for a machine (`WaitingList`): the read items, and the error of the
  * read when none ever came, so a failed read is not taken for "nothing".
  */
-export function useFleetAlerts(): { items: AttentionItem[]; error: Error | null } {
+export function useFleetAlerts(): { items: AttentionItem[]; error: Error | null; present: boolean } {
   const { data, error } = useAttention();
-  return { items: (data ?? []).filter((item) => !elsewhere.has(item.kind)), error: data ? null : error };
+  const items = (data ?? []).filter((item) => !elsewhere.has(item.kind));
+  const failed = data ? null : error;
+  // The one rule for "there are alerts": an item, or a first read that failed, which is never taken for "nothing".
+  return { items, error: failed, present: items.length > 0 || failed !== null };
 }
 
 /** The kinds that read as one line: what happened and the machine, with where to go. */
-const oneLine = new Set(["machine_offline", "disk_low", "gateway_unhealthy", "update_refused", "setting_overwritten", "setup_failed"]);
+const oneLine: ReadonlySet<string> = new Set<AttentionKind>(["machine_offline", "disk_low", "gateway_unhealthy", "update_refused", "setting_overwritten", "setup_failed"]);
 
 /** Where a one-line kind sends a person, if anywhere. */
 function Where({ item }: { item: AttentionItem }) {
@@ -70,7 +73,7 @@ export function FleetAlerts({ items, error }: { items: AttentionItem[]; error: E
 
 function Alerts({ items, error }: { items: AttentionItem[]; error: Error | null }) {
   const id = useId();
-  const acting = useActing(items);
+  const acting = useActing();
   const lines = items.filter((item) => oneLine.has(item.kind));
   const cards = byTodo(items.filter((item) => !oneLine.has(item.kind)));
   return (
@@ -118,98 +121,21 @@ function Alert({ item, acting }: { item: AttentionItem; acting: Acting }) {
   );
 }
 
-/**
- * Every item of the list as a card at the head of the page while anything needs attention, nothing otherwise, folded or open. The app mounts
- * `FleetAlerts` in its place; this card also lists the runs the Factory view holds.
- * `folded` starts it folded to its count, each time the card shows.
- */
-export function AttentionList({ folded = false }: { folded?: boolean }) {
-  const { data, error } = useAttention();
-  // A list never read is not an empty one: say so, so a failed read is not taken for "nothing needs you".
-  if (!data && error)
-    return (
-      <section aria-label="Needs attention" className="pointer-events-auto flex-[1_1_auto] rounded-lg border border-neutral-700 bg-neutral-900 px-3 py-2 text-sm text-neutral-400 shadow-lg shadow-black/50">
-        {couldNot("check what needs attention", error)} It tries again every {RETRY_EVERY / 1000} seconds.
-      </section>
-    );
-  const items = data ?? [];
-  return items.length > 0 ? <Items items={items} folded={folded} /> : null;
-}
-
-/** What a retry that answered 204 says under its item. */
-export const BACK_ON_READY = "Back on factory:ready. The factory claims it on its next pass.";
-
-/**
- * The one mutation behind every item's button and the items whose retry it has answered 204 for.
- * A retried item stays listed until the factory's next pass claims its issue, so it keeps which items it retried
- * and says so under each in place of its Retry, until that item leaves the list.
- */
-function useActing(items: AttentionItem[]): Acting {
+/** The one mutation behind every item's button. A button's result shows under its own item (`Outcome`), and the list is read again after it. */
+function useActing(): Acting {
   const client = useQueryClient();
-  const [retried, setRetried] = useState<ReadonlySet<string>>(new Set());
   const settling = useMutation({
     mutationFn: settle,
-    onSuccess: (_, item) => {
-      if (retryable(item)) setRetried((ids) => new Set(ids).add(item.id));
-    },
     onSettled: () => client.invalidateQueries({ queryKey: key, exact: true }),
   });
-  // Forget a retried item once a read leaves it out, so it offers Retry again if it comes back.
-  const [read, setRead] = useState(items);
-  if (read !== items) {
-    setRead(items);
-    const listed = new Set(items.map((item) => item.id));
-    if ([...retried].some((id) => !listed.has(id))) setRetried(new Set([...retried].filter((id) => listed.has(id))));
-  }
-  return { settling, retried };
-}
-
-/** Mounted while anything needs attention, so the fold starts over when the card shows again, as the waiting list's does. */
-function Items({ items, folded }: { items: AttentionItem[]; folded: boolean }) {
-  const [open, setOpen] = useState(!folded);
-  const acting = useActing(items);
-
-  return (
-    <section
-      aria-label="Needs attention"
-      // Folded, it sits beside the strip to the next that needs you; open, it takes a row of its own.
-      className={`${open ? "basis-full" : "flex-[1_1_auto]"} pointer-events-auto rounded-lg border border-amber-700/60 bg-neutral-900 text-sm shadow-lg shadow-black/50`}
-    >
-      <button
-        type="button"
-        aria-expanded={open}
-        onClick={() => setOpen(!open)}
-        className="flex w-full items-center gap-2 px-3 py-2 text-left font-medium text-amber-300 hover:bg-neutral-800/60"
-      >
-        <span aria-hidden="true">!</span>
-        <span className="flex-1">
-          {items.length} {items.length === 1 ? "needs" : "need"} attention
-        </span>
-        <span aria-hidden="true" className="text-neutral-500">
-          {open ? "▾" : "▴"}
-        </span>
-      </button>
-      {open && (
-        <ul className="max-h-[50vh] divide-y divide-neutral-800 overflow-y-auto border-t border-neutral-800">
-          {byTodo(items).map((group) =>
-            group.items.length === 1 ? (
-              <Single key={group.key} item={group.items[0]} acting={acting} />
-            ) : (
-              <Group key={group.key} group={group} acting={acting} />
-            ),
-          )}
-        </ul>
-      )}
-    </section>
-  );
+  return { settling };
 }
 
 type Settling = UseMutationResult<void, Error, AttentionItem>;
 
-/** The card's one mutation for every item's button, and the items whose retry it has already answered 204 for. */
+/** The group's one mutation, for every item's button. */
 interface Acting {
   settling: Settling;
-  retried: ReadonlySet<string>;
 }
 
 /** The only item of its kind and todo: what happened, what to do and its machine, in full. */
@@ -226,7 +152,7 @@ function Single({ item, acting }: { item: AttentionItem; acting: Acting }) {
       <p className="text-neutral-400">
         <Ticks text={item.todo} />
       </p>
-      {acts(item, acting) && (
+      {acts(item) && (
         <p className="flex gap-3 pt-1">
           <Actions item={item} acting={acting} />
         </p>
@@ -283,7 +209,7 @@ function Line({ item, group, acting }: { item: AttentionItem; group: AttentionGr
           </span>
         </button>
         {group.machine_name === null && <span className="shrink-0 text-xs text-neutral-500">{item.machine_name}</span>}
-        {acts(item, acting) && (
+        {acts(item) && (
           <span className="flex shrink-0 gap-3">
             <Actions item={item} acting={acting} />
           </span>
@@ -306,12 +232,9 @@ function Line({ item, group, acting }: { item: AttentionItem; group: AttentionGr
   );
 }
 
-/** Whether the item still offers a retry: it is retryable and the card has not had a 204 for its retry yet. */
-const offersRetry = (item: AttentionItem, { retried }: Acting) => retryable(item) && !retried.has(item.id);
-
 /** Whether the item has a link or terminal to open or a button of its own. */
-const acts = (item: AttentionItem, acting: Acting) =>
-  item.issue_url !== null || item.pr_url !== null || item.terminal !== null || dismissable(item) || closable(item) || offersRetry(item, acting);
+const acts = (item: AttentionItem) =>
+  item.issue_url !== null || item.pr_url !== null || item.terminal !== null || dismissable(item) || closable(item);
 
 function Actions({ item, acting }: { item: AttentionItem; acting: Acting }) {
   const { settling } = acting;
@@ -342,31 +265,15 @@ function Actions({ item, acting }: { item: AttentionItem; acting: Acting }) {
           {closable(item) ? "Close terminal" : "Dismiss"}
         </button>
       )}
-      {offersRetry(item, acting) && (
-        <button
-          type="button"
-          disabled={settling.isPending && settling.variables?.id === item.id}
-          onClick={() => settling.mutate(item)}
-          className="text-sky-400 hover:text-sky-300 disabled:text-neutral-500"
-        >
-          Retry
-        </button>
-      )}
     </>
   );
 }
 
-/** Under the item: why its last button press failed, or that its retry put it back on factory:ready. */
-function Outcome({ item, acting: { settling, retried } }: { item: AttentionItem; acting: Acting }) {
-  if (settling.isError && settling.variables?.id === item.id)
-    return (
-      <p role="alert" className="text-red-400">
-        {settling.error.message}
-      </p>
-    );
-  return retried.has(item.id) ? (
-    <p role="status" className="text-emerald-400">
-      {BACK_ON_READY}
+/** Under the item: why its last button press failed. */
+function Outcome({ item, acting: { settling } }: { item: AttentionItem; acting: Acting }) {
+  return settling.isError && settling.variables?.id === item.id ? (
+    <p role="alert" className="text-red-400">
+      {settling.error.message}
     </p>
   ) : null;
 }

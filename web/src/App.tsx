@@ -37,7 +37,8 @@ import { Rail } from "./Rail";
 import { loadRail, saveRail } from "./collapsed";
 import { useMemory } from "./memory";
 import { MD, useMediaQuery } from "./media";
-import { useFleetAlerts } from "./attention/AttentionList";
+import { FleetAlerts, useFleetAlerts } from "./attention/AttentionList";
+import { WaitingList } from "./placement/WaitingList";
 import { upNext } from "./needing";
 import { NextUp, useOpenStanding } from "./NextUp";
 import { SplitEnded } from "./SplitTasks";
@@ -118,8 +119,9 @@ import { SettingsPage } from "./SettingsPage";
  * news whatever it is set to. While any terminal needs you, a strip heads the page, in its flow above
  * the machines, the factory, Settings, an open terminal's header or the board's shipping and timeline lenses: how many need you and the next
  * one, which it (or Cmd+J from anywhere) opens, in the board's order. On the board's lanes the Needs you
- * section is that queue, so no strip shows there. Beside the strip, on every page but `/`, an "N alerts" chip
- * goes to the board while the fleet has alerts (`useFleetAlerts`), which the top bar's Board link marks with a dot too; the board lists them.
+ * section is that queue, so no strip shows there. Beside the strip, on every page but the board's lanes, an "N alerts" chip
+ * ("Alerts unread" when the read failed) goes to the board while the fleet has alerts (`useFleetAlerts`), which the top bar's Board link marks with a dot too; the board lists them.
+ * The first-run page has no board, so there the strip holds the waiting list and the Fleet alerts group in place of the chip.
  *
  * Settings (`/settings`, `/settings/$category`, `/settings/machines/$machine`) takes the place of the
  * board: categories on the left in two groups, Fleet (Factory, Projects, Machines) and This browser
@@ -320,7 +322,8 @@ function Layout() {
   });
   useShortcut("f", terminalId ? () => setFinding((n) => n + 1) : undefined);
   useShortcut("\\", terminalId ? () => (split ? setSplit(undefined) : setJump("beside")) : undefined);
-  const alerts = useFleetAlerts().items.length;
+  const fleetAlerts = useFleetAlerts();
+  const alerts = { count: fleetAlerts.items.length, failed: fleetAlerts.error !== null };
   const next = upNext(machines, terminalId);
   const standing = useOpenStanding(terminalId, located !== undefined && needsYouIn(located.glyph, located.workspace.factory));
   useShortcut("j", next ? () => show(next.next.terminal) : undefined);
@@ -344,6 +347,8 @@ function Layout() {
   // its workspace was made but its session failed, so what happened stays on screen.
   const firstRun = !terminalId && !onMachines && !onFactory && !onSettings && state.synced && (workspaces.length === 0 || launch.create.isPending || (launch.made && launch.create.isError));
   const board = !terminalId && !onMachines && !onFactory && !onSettings && !firstRun;
+  // The strip leads to what needs you on every page but the board's lanes, where the Needs you section is that queue.
+  const lanesShown = board && lens === "lanes";
 
   // On a narrow screen the sidebar is a drawer over whatever is shown: the board, the machines view
   // or a terminal. Collapsed to the rail, it is only the drawer, and the rail takes its place.
@@ -403,10 +408,12 @@ function Layout() {
                 <main className="flex min-w-0 flex-1 flex-col">
                   {/* In the flow, so what is below gives up the room it takes; none while all are empty, and at most half the screen. Folded cards sit beside the strip, an open one takes a row. */}
                   <div className="flex max-h-[50dvh] shrink-0 flex-wrap content-start gap-2 overflow-y-auto p-2 empty:hidden">
-                    {pathname !== "/" && next && <NextUp next={next.next} others={next.others} open={standing} />}
-                    {pathname !== "/" && alerts > 0 && (
+                    {!lanesShown && next && <NextUp next={next.next} others={next.others} open={standing} />}
+                    {firstRun && <WaitingList />}
+                    {firstRun && <FleetAlerts items={fleetAlerts.items} error={fleetAlerts.error} />}
+                    {!lanesShown && !firstRun && fleetAlerts.present && (
                       <Link to="/" className="pointer-events-auto flex-none self-start rounded-lg border border-neutral-700 bg-neutral-900 px-3 py-2 text-sm font-medium text-neutral-300 shadow-lg shadow-black/50 hover:bg-neutral-800">
-                        {alerts} {alerts === 1 ? "alert" : "alerts"}
+                        {alerts.count === 0 ? "Alerts unread" : `${alerts.count} ${alerts.count === 1 ? "alert" : "alerts"}`}
                       </Link>
                     )}
                   </div>

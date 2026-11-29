@@ -1,5 +1,5 @@
 import type { Changes } from "./api";
-import { byUrgency, needsYouIn, rows, type FactoryRun, type MachineView, type Row, type WorkspaceView } from "./fleet";
+import { byUrgency, needingRows, needsYouIn, rows, type FactoryRun, type MachineView, type Row, type WorkspaceView } from "./fleet";
 import { addsSteps, needsYou, urgency, type Glyph } from "./labels";
 
 /** Where a workspace sits on the board: it needs a person, it is busy, or nothing is happening. */
@@ -48,7 +48,7 @@ export function cards(machines: MachineView[]): Card[] {
  */
 export function lanes(machines: MachineView[]): { lane: Lane; cards: Card[] }[] {
   const placed = cards(machines)
-    .filter((card) => !card.workspace.factory?.held || card.rows.some((r) => needsYouIn(r.glyph, card.workspace.factory)))
+    .filter((card) => !card.workspace.factory?.held || needingRows(card.workspace).length > 0)
     .map((card) => ({ card, lane: laneOf(card.lead?.glyph, card.workspace.factory) }));
   return (["needs", "working", "quiet"] as const)
     .map((lane) => ({ lane, cards: placed.filter((c) => c.lane === lane).map((c) => c.card).sort((a, b) => rank(a) - rank(b)) }))

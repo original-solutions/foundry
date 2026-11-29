@@ -110,8 +110,7 @@ export function Board({
   const waiting = needing(machines).length;
   const alerts = useFleetAlerts();
   // `lanes` leaves out an empty lane; the Needs-you section stays while the fleet has an alert, or a read of the alerts failed.
-  const alerting = alerts.items.length > 0 || alerts.error !== null;
-  const shown = alerting && !board.some((l) => l.lane === "needs") ? [{ lane: "needs" as const, cards: [] as Card[] }, ...board] : board;
+  const shown = alerts.present && !board.some((l) => l.lane === "needs") ? [{ lane: "needs" as const, cards: [] as Card[] }, ...board] : board;
   const [layout, setLayout] = useState(loadLayout);
   const relayout = (next: Layout) => {
     setLayout(next);
