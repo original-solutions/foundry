@@ -1,9 +1,10 @@
 import { Link } from "@tanstack/react-router";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
-import { byUrgency, needingRows, rows, type MachineView, type Row, type WorkspaceView } from "./fleet";
+import { byUrgency, rows, type MachineView, type Row, type WorkspaceView } from "./fleet";
 import type { Glyph } from "./labels";
 import { factoryBadge } from "./FactoryMark";
 import { Named } from "./Now";
+import { needing } from "./needing";
 import { glyphText, StateGlyph, StateLabel } from "./StateGlyph";
 import { TerminalMenu, useTerminalActions } from "./TerminalMenu";
 import { readStored, store } from "./storage";
@@ -37,14 +38,14 @@ interface Item {
 
 /**
  * Every terminal in the fleet, grouped by state. "Needs you" holds exactly what the board's
- * needs-you lane and the rail's count hold (`needingRows`); a factory run's quiet session that
+ * needs-you lane and the rail's count hold (`needing`); a factory run's quiet session that
  * does not need you sits with the working ones. Empty groups are left out.
  */
 export function sessionGroups(machines: MachineView[]): { group: Group; items: Item[] }[] {
   const all = new Map<Group, Item[]>(GROUPS.map((g) => [g, []]));
+  const needs = new Set(needing(machines).map((n) => n.terminal));
   for (const machine of machines) {
     for (const workspace of machine.workspaces) {
-      const needs = new Set(needingRows(workspace).map((r) => r.terminal));
       for (const row of byUrgency(rows(workspace))) {
         all.get(needs.has(row.terminal) ? "Needs you" : groupOf[row.glyph])!.push({ row, workspace, machine: machine.name });
       }

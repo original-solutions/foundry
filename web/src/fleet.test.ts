@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AnyRecord, FactoryStatus, MachineHeld, UiMessage } from "./api";
-import { apply, branchOf, byUrgency, coordinatorOrder, emptyState, factoryRuns, fleet, locate, machineNumbers, machineStats, rows, runStage, terminalRunning, withFactory } from "./fleet";
+import { apply, branchOf, byUrgency, coordinatorOrder, emptyState, factoryRuns, fleet, locate, machineNumbers, machineStats, needingRows, rows, runStage, terminalRunning, withFactory } from "./fleet";
 import type { Glyph } from "./labels";
 import { factoryStatus, ME, OTHER, sample, session, settings, terminal, workspace } from "./test-fixtures";
 
@@ -729,5 +729,26 @@ describe("apply and what machines hold", () => {
     state = apply(state, { type: "held", protocol: 6, machine: "m1", held: held(["c"]) });
     expect(state.held.m1.logins).toEqual(["c"]);
     expect(state.held.m2.logins).toEqual(["b"]);
+  });
+});
+
+describe("needingRows", () => {
+  const records = [sample(ME, 1), workspace(ME, "w1", "a"), terminal(ME, "t1", "w1"), session(ME, "s1", "w1", "t1", "finished"), terminal(ME, "t2", "w1"), session(ME, "s2", "w1", "t2", "waiting_for_you")];
+  const first = (m: ReturnType<typeof fleet>) => m[0].workspaces[0];
+
+  it("returns the terminals that wait, are stuck or failed, most urgent first", () => {
+    expect(needingRows(first(fleet(records, settings()))).map((r) => r.terminal)).toEqual(["t2"]);
+  });
+
+  it("returns none for a held-up run none of whose terminals needs you", () => {
+    const held = withFactory(fleet(records.slice(0, 4), settings()), factoryStatus("p1", {}, { o__r__1__1: { kind: "stuck", workspaces: ["w1"] } }));
+    expect(needingRows(first(held))).toEqual([]);
+  });
+
+  it("returns a held-up run's terminal that waits, and none for a live run's", () => {
+    const held = withFactory(fleet(records, settings()), factoryStatus("p1", {}, { o__r__1__1: { kind: "stuck", workspaces: ["w1"] } }));
+    expect(needingRows(first(held)).map((r) => r.terminal)).toEqual(["t2"]);
+    const live = withFactory(fleet(records, settings()), factoryStatus("p1", { o__r__1__1: ["w1"] }));
+    expect(needingRows(first(live))).toEqual([]);
   });
 });
