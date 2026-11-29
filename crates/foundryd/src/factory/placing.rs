@@ -16,8 +16,10 @@
 //! [`place_run`] and [`place_claim`] keep to every limit, the session limit included, and count
 //! each machine they picked earlier in the same pass one session fuller, as the spec's shared
 //! settings say of a pass that claims more than one issue, and so too each run the caller holds
-//! on a machine with [`Reserved::hold`]. [`place_gate`] keeps to the load and disk limits only:
-//! a gate has no session. Neither sends anything; the caller makes the workspace.
+//! on a machine with [`Reserved::hold`] and each one it counts with [`Reserved::share`]: the
+//! runs every project's pass placed, which the pass's book holds. [`place_gate`] keeps to the
+//! load and disk limits only: a gate has no session. Neither sends anything; the caller makes
+//! the workspace.
 //!
 //! [`slots`] counts what is free of the fleet's `max_runs` and `max_gates`.
 
@@ -32,17 +34,20 @@ use crate::factory::ledger::list::{RunInfo, holds_slot};
 use crate::factory::worker::{FleetView, Target};
 use crate::placement;
 
-/// The runs placed or held on each machine in one pass, each counting its machine one session
-/// fuller for the rest of it: those [`place_run`] picked, and those the caller held with
-/// [`Reserved::hold`]. A new pass starts with a new one.
+/// The runs placed or held on each machine, each counting its machine one session fuller: those
+/// [`place_run`] picked and those the caller held with [`Reserved::hold`], for the rest of the
+/// pass, and those it counts with [`Reserved::share`], until it shares again. A new pass starts
+/// with a new one.
 ///
 /// A machine's samples count a run's session only once it has started, after its workspace's
 /// setup, which can take minutes and so outlast the pass that placed it. The caller tells the
-/// pass about such runs with [`Reserved::hold`] before it places anything, so a run placed by
-/// an earlier pass, or by another project's, still keeps the machine's limit.
+/// pass about such runs with [`Reserved::share`] before each step that places, so a run placed
+/// by an earlier pass, or by another project's, still keeps the machine's limit.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Reserved {
     held: BTreeMap<MachineId, u32>,
+    /// What the caller counts and does not hold: the runs its book holds, as last read.
+    shared: BTreeMap<MachineId, u32>,
 }
 
 impl Reserved {
@@ -52,10 +57,37 @@ impl Reserved {
         *self.held.entry(machine).or_insert(0) += 1;
     }
 
-    /// How many runs are placed or held on `machine`.
-    fn on(&self, machine: MachineId) -> u32 {
-        self.held.get(&machine).copied().unwrap_or(0)
+    /// Counts each of `machines` one session fuller for every later [`place_run`], once for each
+    /// time it is named, in place of what the last share counted. What [`Reserved::hold`] holds
+    /// is kept.
+    pub fn share(&mut self, machines: impl IntoIterator<Item = MachineId>) {
+        self.shared.clear();
+        for machine in machines {
+            *self.shared.entry(machine).or_insert(0) += 1;
+        }
     }
+
+    /// The machines held with [`Reserved::hold`], each once for each run held there.
+    pub fn held(&self) -> impl Iterator<Item = MachineId> + '_ {
+        self.held
+            .iter()
+            .flat_map(|(machine, n)| std::iter::repeat_n(*machine, *n as usize))
+    }
+
+    /// How many runs are placed, held or shared on `machine`.
+    fn on(&self, machine: MachineId) -> u32 {
+        let held = self.held.get(&machine).copied().unwrap_or(0);
+        held.saturating_add(self.shared.get(&machine).copied().unwrap_or(0))
+    }
+}
+
+/// The version of `machine`'s newest sample in `view`, or `None` when it has none or that sample
+/// is removed.
+pub fn sampled(view: &dyn FleetView, machine: MachineId) -> Option<u64> {
+    newest(view.samples())
+        .into_iter()
+        .find(|sample| sample.owner == machine)
+        .map(|sample| sample.version)
 }
 
 /// What is free of the fleet's run and gate slots.
