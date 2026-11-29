@@ -877,10 +877,14 @@ pub(crate) mod testing {
                         CheckRead {
                             name: "gate".into(),
                             state: "passed".into(),
+                            conclusion: None,
+                            url: None,
                         },
                         CheckRead {
                             name: "lint".into(),
                             state: "pending".into(),
+                            conclusion: None,
+                            url: None,
                         },
                     ],
                 },

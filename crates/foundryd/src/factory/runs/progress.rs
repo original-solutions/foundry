@@ -13,10 +13,10 @@
 //!
 //! - `worked_ms` counts the time in `triage` and `building`, less the time a gate ran (from its
 //!   `gate_checkout`) and the time the required checks were waited for (from the `gate-passed`
-//!   step), through [`elapsed_ms`](crate::factory::text::elapsed_ms), so a clock that stepped
-//!   back adds nothing. The runner stops counting once a pull request is reported; Foundry
-//!   does not (spec, `limits.minutes`), so a session that hangs on a gate failure sent back
-//!   still counts.
+//!   step, or an attempt gated in CI's `ci-waiting` step), through
+//!   [`elapsed_ms`](crate::factory::text::elapsed_ms), so a clock that stepped back adds nothing.
+//!   The runner stops counting once a pull request is reported; Foundry does not (spec,
+//!   `limits.minutes`), so a session that hangs on a gate failure sent back still counts.
 //! - A model is read as the launch line records it, `model_instance`, `model` and
 //!   `model_options`, with no T3 thread behind it.
 //! - [`run_names`] does not read a branch back from a worktree path: a Foundry launch line
@@ -136,6 +136,12 @@ pub const GATE_SENDING: &str = "gate-sending";
 pub const GATE_PASSED: &str = "gate-passed";
 /// The cause reason of a re-gate's `gate-passed` step with nothing cut short before it to repair.
 pub const GATE_PASSED_CLEAN: &str = "gate-passed-clean";
+/// The step that starts an attempt gated in CI (`gate_in_ci`), recorded before its checks are
+/// read: `ci-waiting <attempt> <head> <lease generation> <clock reading in ms> <base>`, the head
+/// the attempt waits on, the wait's start on the sleep-counting clock (as `checks-waiting`
+/// writes it) and the pull request's base branch. Like a gate's checkout it holds the time
+/// worked, so the wait stays out of `limits.minutes`.
+pub const CI_WAITING: &str = "ci-waiting ";
 /// The cause reason of the `checks_read` line written when the wait for the checks ran out.
 pub const CHECKS_TIMED_OUT: &str = "checks-timed-out";
 /// The ledger step that says the gate results are on the pull request.
@@ -256,6 +262,8 @@ pub struct Paused {
 pub struct ChecksFailed {
     /// The lower-case sha of the read.
     pub sha: String,
+    /// The attempt the read's cause names: the one the failure was decided for.
+    pub attempt: Option<u32>,
     /// The checks that failed, with no result or link.
     pub failed: Vec<CheckStatus>,
 }
@@ -264,6 +272,8 @@ pub struct ChecksFailed {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChecksTimedOut {
     pub sha: String,
+    /// The attempt the read's cause names: the one whose wait ran out.
+    pub attempt: Option<u32>,
     /// A check never appeared.
     pub missing: bool,
 }
@@ -461,6 +471,9 @@ pub struct Seen {
     /// The newest `checks_read` line with a failed check, since the last recorded pass: the
     /// decision that the pass's checks failed, which a later read does not undo.
     pub checks_failed: Option<ChecksFailed>,
+    /// The checks of the read `checks_passed` names, as it recorded them: a read of an attempt
+    /// gated in CI keeps each check's result and link. Empty when `checks_passed` is `None`.
+    pub checks_passed_read: Vec<CheckStatus>,
     /// A `gate_regate` line since the run last changed state or posted the results of a pass: a re-gate is under way.
     pub regating: bool,
     /// What started the re-gate the newest `gate_regate` line begins, judged against the pass on record when it was written.
@@ -562,6 +575,40 @@ fn parse_gate_passed(step: &str) -> Option<(String, u32)> {
     }
 }
 
+/// A `ci-waiting` step: the attempt gated in CI, the commit it waits on and where the wait began.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CiWaiting {
+    pub attempt: u32,
+    /// The head commit the attempt waits on, in lower case.
+    pub sha: String,
+    /// The lease generation and sleep-counting clock reading (ms) the wait began at.
+    pub since: (u64, u64),
+    /// The pull request's base branch when the attempt was chosen.
+    pub base: String,
+}
+
+/// The `ci-waiting` step, or `None` for text that breaks the rules.
+pub fn parse_ci_waiting(step: &str) -> Option<CiWaiting> {
+    let rest = step.strip_prefix(CI_WAITING)?;
+    let mut parts = rest.split(' ');
+    let (attempt, sha, generation, ms, base) = (
+        parts.next()?,
+        parts.next()?,
+        parts.next()?,
+        parts.next()?,
+        parts.next()?,
+    );
+    if parts.next().is_some() || !is_commit_id(sha) || base.is_empty() {
+        return None;
+    }
+    Some(CiWaiting {
+        attempt: canonical(attempt)?,
+        sha: sha.to_lowercase(),
+        since: (canonical(generation)?, canonical(ms)?),
+        base: base.to_owned(),
+    })
+}
+
 /// The item ids a feedback line names; anything but a string is not one.
 fn feedback_items(data: &Value) -> Vec<String> {
     field(data, "items")
@@ -617,6 +664,7 @@ pub fn without_check_reads(seen: Seen) -> Seen {
         checks_passed: None,
         checks_failed: None,
         checks_timed_out: None,
+        checks_passed_read: Vec::new(),
         ..seen
     }
 }
@@ -970,6 +1018,10 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                     seen.sending = Some(sending);
                     seen.launched_since_sending = false;
                 }
+                if parse_ci_waiting(step).is_some() {
+                    // An attempt gated in CI waits for its checks: the time is the factory's.
+                    worked.hold(ms);
+                }
                 if let Some((sha, count)) = parse_gate_passed(step) {
                     // The wait for the required checks begins: it is the factory's.
                     worked.hold(ms);
@@ -977,6 +1029,7 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                     seen.results_posted = false;
                     // A read of the checks is about the pass before it: this one's are read afresh.
                     seen.checks_passed = None;
+                    seen.checks_passed_read.clear();
                     seen.checks_failed = None;
                     seen.checks_timed_out = None;
                     seen.regate_passed = seen.regating;
@@ -1276,6 +1329,7 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                 let checks = field(data, "checks").and_then(Value::as_array);
                 let (Some(sha), Some(checks)) = (sha, checks) else {
                     seen.checks_passed = None;
+                    seen.checks_passed_read.clear();
                     continue;
                 };
                 let state_of = |check: &Value| text(check, "state").map(str::to_owned);
@@ -1283,6 +1337,23 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                 seen.checks_passed = (!checks.is_empty()
                     && checks.iter().all(|check| is(check, "passed")))
                 .then(|| sha.to_lowercase());
+                seen.checks_passed_read = if seen.checks_passed.is_some() {
+                    checks
+                        .iter()
+                        .map(|check| CheckStatus {
+                            name: text(check, "name").unwrap_or_default().to_owned(),
+                            state: CheckState::Passed,
+                            conclusion: text(check, "conclusion").unwrap_or_default().to_owned(),
+                            url: text(check, "url").map(str::to_owned),
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                let attempt = event
+                    .cause
+                    .as_ref()
+                    .and_then(|cause| number(cause, "attempt"));
                 let failed: Vec<CheckStatus> = checks
                     .iter()
                     .filter(|check| is(check, "failed"))
@@ -1298,11 +1369,13 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                 if !failed.is_empty() {
                     seen.checks_failed = Some(ChecksFailed {
                         sha: sha.to_lowercase(),
+                        attempt,
                         failed,
                     });
                 } else if cause_text(&event.cause, "reason") == Some(CHECKS_TIMED_OUT) {
                     seen.checks_timed_out = Some(ChecksTimedOut {
                         sha: sha.to_lowercase(),
+                        attempt,
                         missing: checks.iter().any(|check| is(check, "missing")),
                     });
                 }
@@ -2463,6 +2536,46 @@ mod tests {
         }
 
         #[test]
+        fn does_not_charge_the_wait_of_an_attempt_gated_in_ci() {
+            let seen = seen_of(&plus(
+                &building_to_pr(),
+                vec![step(12 * MINUTE, &format!("{CI_WAITING}1 {HEAD} 1 0 main"))],
+            ));
+            assert_eq!(seen.worked_ms, 12 * MINUTE);
+            assert_eq!(seen.working_since, None);
+        }
+
+        #[test]
+        fn a_ci_wait_step_that_breaks_the_rules_holds_nothing() {
+            for text in [
+                format!("{CI_WAITING}1 {HEAD} 1 0"),
+                format!("{CI_WAITING}1 not-a-commit 1 0 main"),
+                format!("{CI_WAITING}x {HEAD} 1 0 main"),
+                format!("{CI_WAITING}1 {HEAD} 1 0 main extra"),
+            ] {
+                let seen = seen_of(&plus(&building_to_pr(), vec![step(12 * MINUTE, &text)]));
+                assert_eq!(seen.working_since, Some(0), "{text}");
+            }
+        }
+
+        #[test]
+        fn the_ci_wait_step_reads_as_its_attempt_commit_clock_and_base() {
+            assert_eq!(
+                parse_ci_waiting(&format!(
+                    "{CI_WAITING}3 {} 2 600000 main",
+                    HEAD.to_uppercase()
+                )),
+                Some(CiWaiting {
+                    attempt: 3,
+                    sha: HEAD.into(),
+                    since: (2, 600_000),
+                    base: "main".into(),
+                })
+            );
+            assert_eq!(parse_ci_waiting(&format!("gate-passed {HEAD} 1")), None);
+        }
+
+        #[test]
         fn does_not_charge_a_gate_that_is_still_running() {
             let seen = seen_of(&plus(&building_to_pr(), vec![checkout(12 * MINUTE)]));
             assert_eq!(seen.worked_ms, 12 * MINUTE);
@@ -3558,6 +3671,7 @@ mod tests {
             );
             let want = ChecksFailed {
                 sha: SHA.to_lowercase(),
+                attempt: None,
                 failed: vec![failed_check("gate"), failed_check("docs")],
             };
             assert_eq!(
@@ -3588,6 +3702,7 @@ mod tests {
                 seen_of(&[timed_out(&pending)]).checks_timed_out,
                 Some(ChecksTimedOut {
                     sha: SHA.to_lowercase(),
+                    attempt: Some(1),
                     missing: false
                 })
             );
@@ -3595,6 +3710,7 @@ mod tests {
                 seen_of(&[timed_out(&[("gate", "missing")])]).checks_timed_out,
                 Some(ChecksTimedOut {
                     sha: SHA.to_lowercase(),
+                    attempt: Some(1),
                     missing: true
                 })
             );
@@ -3605,6 +3721,52 @@ mod tests {
                 json!({"step": "gate", "reason": "progress"}),
             );
             assert_eq!(seen_of(&[recorded]).checks_timed_out, None);
+        }
+
+        #[test]
+        fn a_decision_is_kept_for_the_attempt_its_cause_names_and_a_passed_read_keeps_its_details()
+        {
+            let cause = |reason: &str, attempt: u32| json!({"step": "gate", "reason": reason, "attempt": attempt});
+            let failed = with_cause(
+                checks_read(1, &[("gate", "failed")]),
+                cause("required-checks-failed", 2),
+            );
+            let timed_out = with_cause(
+                checks_read(2, &[("gate", "missing")]),
+                cause(CHECKS_TIMED_OUT, 3),
+            );
+            let pending = with_cause(checks_read(3, &[("gate", "pending")]), cause("x", 4));
+            let seen = seen_of(&[failed, timed_out, pending]);
+            assert_eq!(
+                seen.checks_failed.map(|failed| failed.attempt),
+                Some(Some(2))
+            );
+            assert_eq!(
+                seen.checks_timed_out,
+                Some(ChecksTimedOut {
+                    sha: SHA.to_lowercase(),
+                    attempt: Some(3),
+                    missing: true
+                })
+            );
+            let detailed = line(
+                4,
+                "checks_read",
+                json!({"sha": SHA, "checks": [{"name": "gate", "state": "passed",
+                    "conclusion": "success", "url": "https://github.com/o/r/actions/runs/1"}]}),
+            );
+            let seen = seen_of(std::slice::from_ref(&detailed));
+            assert_eq!(
+                seen.checks_passed_read,
+                [CheckStatus {
+                    name: "gate".into(),
+                    state: CheckState::Passed,
+                    conclusion: "success".into(),
+                    url: Some("https://github.com/o/r/actions/runs/1".into()),
+                }]
+            );
+            let later = seen_of(&[detailed, checks_read(5, &[("gate", "pending")])]);
+            assert!(later.checks_passed_read.is_empty());
         }
     }
 
