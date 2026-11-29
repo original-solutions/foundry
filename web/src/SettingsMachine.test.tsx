@@ -470,6 +470,59 @@ describe("SettingsMachine", () => {
     expect(bar()).toBeNull();
   });
 
+  /** The bar's entry for the change a row label names, if it lists one. */
+  const listed = (label: string) => bar()?.querySelector(`li[aria-label="${label}"]`) ?? null;
+
+  it("drops a field typed back to its saved value when its save is refused, and keeps the other edit", async () => {
+    const out = held();
+    const change = await live();
+    type("Name", "desk");
+    type("Max sessions", "6");
+    fireEvent.click(screen.getByRole("button", { name: "Save 2 changes" }));
+    await waitFor(() => expect(out).toHaveLength(2));
+    type("Name", "laptop");
+    await act(async () => {
+      out[0].answer(json(409, { error: "a machine is already named desk" }));
+      out[1].answer(json(503, { error: "the coordinator is not reachable" }));
+    });
+    expect(listed("Name")).toBeNull();
+    expect(bar()?.textContent).toContain("Max sessions 4 → 6");
+
+    change(renamed("den"));
+    expect(field("Name").value).toBe("den");
+    expect(listed("Name")).toBeNull();
+    expect(bar()?.textContent).toContain("Max sessions 4 → 6");
+  });
+
+  it("drops a field typed to the newest saved value when its save is refused, though it was typed before that value arrived", async () => {
+    const out = held();
+    const change = await live();
+    type("Name", "desk");
+    fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
+    await waitFor(() => expect(out).toHaveLength(1));
+    type("Name", "den");
+    change(renamed("den"));
+    await act(async () => out[0].answer(json(409, { error: "a machine is already named desk" })));
+
+    change({ ...renamed("loft"), seq: 3 });
+    expect(field("Name").value).toBe("loft");
+    expect(bar()).toBeNull();
+  });
+
+  it("keeps a field typed back to the value it started from when its save is refused after the settings moved", async () => {
+    const out = held();
+    const change = await live();
+    type("Name", "desk");
+    fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
+    await waitFor(() => expect(out).toHaveLength(1));
+    type("Name", "laptop");
+    change(renamed("den"));
+    await act(async () => out[0].answer(json(409, { error: "a machine is already named desk" })));
+
+    expect(field("Name").value).toBe("laptop");
+    expect(bar()?.textContent).toContain("Name den → laptop");
+  });
+
   describe("the update", () => {
     const ready = (id: string) => [at(ME, 1, id === ME ? { version: "0.9.0", update_ready: "v0.9.1" } : {}), at(OTHER, 1, id === OTHER ? { version: "0.9.0", update_ready: "v0.9.1" } : {})];
 
