@@ -30,8 +30,10 @@
 //!    and runs a feedback round owns, have their feedback step after the other runs' steps and
 //!    before the claims, as the issue numbers them (the runner's `prOpenRuns` came after its
 //!    claim; the issue's order decides).
-//! 6. Ready issues are claimed, oldest first (by number, as the runner orders them), while a run
-//!    slot is free, claims are not paused and `placing::place_run` has a machine. An issue labelled
+//! 6. Ready issues are claimed, those labelled [`PRIORITY_HIGH`] (in any case) first and each
+//!    group oldest first (by number, as the runner orders them), while a run slot is free, claims
+//!    are not paused and `placing::place_run` has a machine. The label orders the project's own
+//!    issues only; which project a free machine goes to is the [`Book`]'s. An issue labelled
 //!    `postponed`, one whose older run is gating, and one blocked by an open issue (a dependency
 //!    link, else its `## Depends on` text, read from the snapshot's body) is not claimed. Each
 //!    waits in the status's ready queue with its reason. An issue found blocked waits on that
@@ -1629,8 +1631,8 @@ impl<'a, 'w> Pass<'a, 'w> {
         Ok(format!("feedback: {step:?}"))
     }
 
-    /// Step 6: ready issues claimed, oldest first, while a slot is free and placement has a
-    /// machine.
+    /// Step 6: ready issues claimed, `priority:high` ones first and each group oldest first,
+    /// while a slot is free and placement has a machine.
     fn claims(&mut self, known: &[Known], reserved: &mut Reserved) -> Result<(), Ended> {
         let book = self.world.book;
         let ticket = self.ticket();
@@ -1648,6 +1650,11 @@ impl<'a, 'w> Pass<'a, 'w> {
         let mut issues = listing.items;
         issues.sort_by_key(|issue| issue.number);
         issues.dedup_by_key(|issue| issue.number);
+        // A `priority:high` issue comes before the project's other ready issues, and each group
+        // stays oldest first: the sort is stable, and after the dedup, so two entries of one
+        // issue are always next to each other. The label orders this project's issues only:
+        // which project gets a free machine is the `Book`'s.
+        issues.sort_by_key(|issue| !high_priority(issue));
         self.memo
             .blockers
             .retain(|n, _| issues.iter().any(|issue| issue.number == *n));
@@ -2276,6 +2283,14 @@ fn live_machine_of(seen: &super::runs::progress::Seen) -> Option<MachineId> {
 /// A machine id as the ledger writes one.
 fn machine_id(text: &str) -> Option<MachineId> {
     uuid::Uuid::parse_str(text).ok().map(MachineId)
+}
+
+/// Whether a ready issue carries [`PRIORITY_HIGH`], in any case, as the whole name.
+fn high_priority(issue: &IssueSummary) -> bool {
+    issue
+        .labels
+        .iter()
+        .any(|l| l.eq_ignore_ascii_case(PRIORITY_HIGH))
 }
 
 /// What `repo`'s issue `issue`, whose body is `body`, waits for: its open linked blockers, else
