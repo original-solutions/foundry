@@ -679,7 +679,8 @@ fn known_values(secrets: &dyn Secrets) -> Result<Vec<String>, SecretsError> {
 /// its line breaks written as `\n`, and each line of the body of at least [`SPLIT_MIN`]
 /// characters. Whatever sits around the key's characters as gaps (other line breaks, spaces,
 /// controls) is matched by [`hide_values`] already. Read from what is held, whether or not it
-/// is an App that loads, so a hand-edited value is hidden too.
+/// is an App that loads, so a hand-edited value is hidden too; one with no base64 body holds no
+/// key and gives none, and is hidden only whole, as held.
 fn app_key_values(value: &str) -> Vec<String> {
     // A value with no line after the ID holds no key; it is still hidden whole as held.
     let key = value.split_once('\n').map_or("", |(_, key)| key);
@@ -693,13 +694,16 @@ fn app_key_values(value: &str) -> Vec<String> {
         .copied()
         .filter(|line| !line.starts_with("-----"))
         .collect();
+    // Armour with no body holds no key, and the armour alone is no secret.
+    if body.is_empty() {
+        return Vec::new();
+    }
     let mut values = vec![key.trim().to_owned(), body.concat(), lines.join("\\n")];
     values.extend(
         body.iter()
             .filter(|line| line.chars().count() >= SPLIT_MIN)
             .map(|line| (*line).to_owned()),
     );
-    values.retain(|value| !value.is_empty());
     values
 }
 
