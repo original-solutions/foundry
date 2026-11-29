@@ -5079,6 +5079,22 @@ mod tests {
             assert_eq!(count(&rig.github.listed), 4);
         }
 
+        /// A repo the installation was last seen not to reach stays on its logins while the
+        /// App's budget is paused, with no listing: the App's limit is not that repo's.
+        #[test]
+        fn a_paused_app_leaves_a_repo_it_was_seen_not_to_reach_on_its_login() {
+            let rig = Rig::new(true, false);
+            rig.call(REPO, &["rawphp"]).unwrap();
+            assert_eq!(rig.ran_with(), [LOGIN_TOKEN]);
+            assert_eq!(count(&rig.github.listed), 1);
+            pause_the_app(&rig);
+            rig.clock.advance(REACH_KEPT);
+            rig.call(REPO, &["rawphp"]).unwrap();
+            assert_eq!(rig.ran_with(), [LOGIN_TOKEN; 2]);
+            assert_eq!(count(&rig.github.listed), 1);
+            assert_eq!(counted(&rig, "app:original-solutions"), 0);
+        }
+
         #[test]
         fn a_paused_app_with_a_rate_limited_listing_keeps_every_repo_of_the_owner_on_it() {
             let logged = Logged::default();
