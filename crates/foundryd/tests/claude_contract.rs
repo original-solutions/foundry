@@ -6,17 +6,20 @@
 //! command from a first prompt typed when and as `sessions` types one, answers a permission
 //! with yes, denies one, interrupts a turn with Esc while its tool runs, and exits with
 //! `/exit`. It checks that no trust prompt and no prompt about the folder's `.mcp.json` server
-//! shows, that each hook `sessions` registers arrives with the fields it reads, and that each
-//! step posts exactly the hooks the doc lists for it, in order: none after the denial or the
-//! Esc. It prints every hook of each step.
+//! shows, that each hook `sessions` registers arrives with the fields it reads, that every
+//! `Stop` carries `background_tasks` as an array, that `sessions` reads each `Stop` as a plain
+//! one and each `Notification` as one that asks, and that each step posts exactly the hooks the
+//! doc lists for it, in order: none after the denial or the Esc. It prints every hook of each
+//! step.
 //! `docs/claude-code-contract.md` records what it found.
 //!
 //! A second test starts a factory session through the daemon's own `Sessions::start_factory`,
 //! in a fresh Claude Code config folder that never accepted the bypass mode, with a first
 //! message whose body asks for a reply of 150 lines ending in a result line. It checks that the
 //! session starts with no confirmation and no prompt about the worktree's `.mcp.json` server,
-//! that `UserPromptSubmit` reports the typed line exactly, and that the turn file holds the
-//! whole reply, ending in the result line.
+//! that `UserPromptSubmit` reports the typed line exactly, that its `Stop` carries
+//! `background_tasks` as an array, and that the turn file holds the whole reply, ending in the
+//! result line.
 //!
 //! Both spend model calls, so they are ignored and run only with `FOUNDRY_CONTRACT=1`, `claude`
 //! on `PATH`, and `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN` set. The factory test also
@@ -289,6 +292,28 @@ fn claude_code_posts_the_hooks_sessions_reads() {
             "sessions does not read {name} as a hook it acts on: {payload}"
         );
     }
+    // Every `Stop` lists the session's background work, empty when none is in flight: it
+    // decides whether the turn's end leaves the session working or idle.
+    let unlisted = stops_without_background_tasks(&hooks);
+    assert!(
+        unlisted.is_empty(),
+        "a Stop carries no background_tasks array: {unlisted:?}"
+    );
+    // The test's turns start no background work and every notification is a permission
+    // dialog, so each `Stop` is a plain one, which makes the session idle, and each
+    // `Notification` asks, which makes it wait: not a held `Stop`, and not the idle notice.
+    for payload in &hooks {
+        let want = match payload["hook_event_name"].as_str() {
+            Some("Stop") => Hook::Stop,
+            Some("Notification") => Hook::Notification,
+            _ => continue,
+        };
+        assert_eq!(
+            Hook::from_payload(payload),
+            Some(want),
+            "sessions does not read this as {want:?}: {payload}"
+        );
+    }
     let end = hooks
         .iter()
         .find(|p| p["hook_event_name"] == "SessionEnd")
@@ -521,6 +546,10 @@ async fn a_factory_session_starts_unasked_and_keeps_its_whole_reply() {
     // The turn ends, and its file holds the whole reply, the result line last.
     let stopped = posted.arrived(submitted, "Stop", REPLY).await;
     let stop = posted.all()[stopped].clone();
+    assert!(
+        stops_without_background_tasks(std::slice::from_ref(&stop)).is_empty(),
+        "the Stop carries no background_tasks array: {stop}"
+    );
     let until = Instant::now() + Duration::from_secs(10);
     let kept = loop {
         if let Some(turn) = sessions.turn_text(id, 1).await {
@@ -847,11 +876,61 @@ impl Run<'_> {
     }
 }
 
+/// The `Stop`s in `hooks` that do not carry `background_tasks` as an array. `sessions` reads
+/// that list to tell a turn that ended from one whose background agent still works, so a `Stop`
+/// without it would make such a session idle.
+fn stops_without_background_tasks(hooks: &[Value]) -> Vec<&Value> {
+    hooks
+        .iter()
+        .filter(|p| p["hook_event_name"] == "Stop" && !p["background_tasks"].is_array())
+        .collect()
+}
+
 fn names(hooks: &[Value]) -> Vec<String> {
     hooks
         .iter()
         .map(|p| p["hook_event_name"].as_str().unwrap_or("?").to_string())
         .collect()
+}
+
+/// The check on every `Stop`'s `background_tasks` flags a `Stop` with no list, or a list that
+/// is not an array, and takes an empty list, a full one and every other hook.
+#[test]
+fn the_background_tasks_check_flags_only_a_stop_without_a_list() {
+    let stop = |tasks: Option<Value>| {
+        let mut v = serde_json::json!({"hook_event_name": "Stop", "last_assistant_message": "x"});
+        if let Some(tasks) = tasks {
+            v["background_tasks"] = tasks;
+        }
+        v
+    };
+    let in_flight = serde_json::json!([
+        {"id": "a1", "type": "subagent", "status": "running", "agent_type": "general-purpose"},
+    ]);
+    let listed = [
+        stop(Some(serde_json::json!([]))),
+        stop(Some(in_flight)),
+        serde_json::json!({"hook_event_name": "Notification", "message": "x"}),
+        serde_json::json!({"hook_event_name": "SessionStart"}),
+    ];
+    assert!(
+        stops_without_background_tasks(&listed).is_empty(),
+        "an empty list, a full one and other hooks"
+    );
+    for unlisted in [
+        stop(None),
+        stop(Some(Value::Null)),
+        stop(Some(serde_json::json!("x"))),
+        stop(Some(serde_json::json!({"id": "a1"}))),
+    ] {
+        let mut hooks = listed.to_vec();
+        hooks.push(unlisted.clone());
+        assert_eq!(
+            stops_without_background_tasks(&hooks),
+            [&unlisted],
+            "{unlisted}"
+        );
+    }
 }
 
 /// Claude Code in a PTY, with its output kept.
