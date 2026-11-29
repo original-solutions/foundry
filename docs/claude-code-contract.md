@@ -101,11 +101,12 @@ The test writes the settings file and curl config with the daemon's own function
 
 `a_factory_session_starts_unasked_and_keeps_its_whole_reply` starts a factory session the way the factory does, through the daemon's own `Sessions::start_factory`: the holder, the factory settings file, `--dangerously-skip-permissions` and `--effort low`, a made-up token for the login in the environment, and the first message typed as a line that names a private body file in the session's folder. Claude Code runs under `env` with `CLAUDE_CONFIG_DIR` set to a fresh folder, so no user settings and no earlier acceptance of the bypass mode can keep the confirmation away, and with every inherited `CLAUDE*` variable unset. The body asks for a reply of 150 lines, `line N of the foundry contract reply` for N from 1 to 149 and `FACTORY-STOP: stuck` last.
 
-It checks three things:
+It checks four things:
 
 - **No confirmation.** `SessionStart` arrives and the screen never shows "Bypass Permissions mode", or "New MCP server found" (see "The MCP server prompt"). Without `skipDangerousModePermissionPrompt: true` in the settings file, the confirmation holds `SessionStart` back and the test fails at the start (spec check 1).
 - **The typed line arrives exactly.** `UserPromptSubmit` reports the line with the body file's path in it, character for character (spec check 6). The body file holds the body, and the line stays under 800 characters, so Claude Code does not take it as a paste.
 - **The turn file is the whole reply.** `turns/1.txt` in the session's folder, and `Sessions::turn_text` for turn 1, equal the `Stop` hook's `last_assistant_message`, which equals the transcript's last assistant text. Every one of the 149 numbered lines is in it, in order, and its last line is the result line (spec check 2).
+- **The `Stop` lists its background work.** The `Stop` hook carries `background_tasks` as an array, which `sessions` reads to tell a turn that ended from one whose background agent still works.
 
 The daemon's factory start refuses a machine whose own git setup would answer github.com before the askpass. Such a machine cannot run factory sessions, and the test fails there at the start, naming what it found.
 

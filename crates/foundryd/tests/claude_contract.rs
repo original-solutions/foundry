@@ -7,9 +7,10 @@
 //! with yes, denies one, interrupts a turn with Esc while its tool runs, and exits with
 //! `/exit`. It checks that no trust prompt and no prompt about the folder's `.mcp.json` server
 //! shows, that each hook `sessions` registers arrives with the fields it reads, that every
-//! `Stop` carries `background_tasks` as an array, and that each step posts exactly the hooks
-//! the doc lists for it, in order: none after the denial or the Esc. It prints every hook of
-//! each step.
+//! `Stop` carries `background_tasks` as an array, that `sessions` reads each `Stop` as a plain
+//! one and each `Notification` as one that asks, and that each step posts exactly the hooks the
+//! doc lists for it, in order: none after the denial or the Esc. It prints every hook of each
+//! step.
 //! `docs/claude-code-contract.md` records what it found.
 //!
 //! A second test starts a factory session through the daemon's own `Sessions::start_factory`,
