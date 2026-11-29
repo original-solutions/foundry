@@ -12,8 +12,9 @@
 //! it holds the empty tree and lease commits, and it fetches nothing but this ref, and of that
 //! the commit object alone (`--depth=1 --filter=tree:0`, from a partial clone whose one remote,
 //! `lease`, has no fetch refspec), so a commit with a big snapshot costs one object. Every git
-//! call runs with the login's token in its environment only (see [`GitAuth::apply`]), never in
-//! an argument, and ends within [`PUSH_LIMIT`] on the clock or is killed with everything it
+//! call runs with a token in its environment only (see [`GitAuth::apply`]), never in
+//! an argument; a lease made with [`Lease::with_source`] takes the token at each call, so an
+//! installation token that expires mid-tick is never used past its expiry, and ends within [`PUSH_LIMIT`] on the clock or is killed with everything it
 //! started. Nothing git says on stderr is kept, so no error or reason can quote a URL.
 //!
 //! [`Lease::tick`] reads the ref and acts on what it finds:
@@ -315,12 +316,26 @@ enum Pushed {
     Failed,
 }
 
+/// Where the lease gets the token of a git call, at each call: see [`Lease::with_source`]. It
+/// gives none when no token can be had now.
+pub type AuthSource = Arc<dyn Fn() -> Option<GitAuth> + Send + Sync>;
+
+/// The token a lease's git calls run with.
+enum Auth {
+    /// No token: the lease runs no git.
+    None,
+    /// One token for every call.
+    Fixed(GitAuth),
+    /// A token asked for at each call.
+    Source(AuthSource),
+}
+
 /// One project's lease on this machine. Share it between a task that ticks and the guards it
 /// gives out: [`Lease::tick`] blocks on git children and is called from a blocking thread.
 pub struct Lease {
     project: ProjectId,
     url: String,
-    auth: Option<GitAuth>,
+    auth: Auth,
     me: MachineId,
     dir: PathBuf,
     git: PathBuf,
@@ -351,12 +366,52 @@ impl Lease {
         me: MachineId,
         lease_dir: impl Into<PathBuf>,
     ) -> Lease {
+        Self::made(
+            project,
+            remote_url.into(),
+            git_auth.map_or(Auth::None, Auth::Fixed),
+            clock,
+            me,
+            lease_dir.into(),
+        )
+    }
+
+    /// The lease as [`Self::new`] makes it, with the token of each git call taken from `source`
+    /// at that call, so a token that expires between two calls of a tick is never used past its
+    /// expiry. A call for which `source` gives none does not run; a tick whose source gives
+    /// none at its start is [`LeaseState::NoToken`].
+    pub fn with_source(
+        project: ProjectId,
+        remote_url: impl Into<String>,
+        source: AuthSource,
+        clock: Arc<dyn Clock>,
+        me: MachineId,
+        lease_dir: impl Into<PathBuf>,
+    ) -> Lease {
+        Self::made(
+            project,
+            remote_url.into(),
+            Auth::Source(source),
+            clock,
+            me,
+            lease_dir.into(),
+        )
+    }
+
+    fn made(
+        project: ProjectId,
+        url: String,
+        auth: Auth,
+        clock: Arc<dyn Clock>,
+        me: MachineId,
+        dir: PathBuf,
+    ) -> Lease {
         Lease {
             project,
-            url: remote_url.into(),
-            auth: git_auth,
+            url,
+            auth,
             me,
-            dir: lease_dir.into(),
+            dir,
             git: PathBuf::from("git"),
             shared: Arc::new(Shared {
                 clock,
@@ -408,16 +463,21 @@ impl Lease {
             let mut state = self.shared.state();
             // Above the bound it is ignored down to the bound: no generation past it is pushed.
             state.highest = state.highest.max(highest_seen_generation.min(MAX_COUNT));
-            if self.auth.is_some() && state.released {
+            if !matches!(self.auth, Auth::None) && state.released {
                 drop(state);
                 return self.report();
             }
             state.note = Notes::default();
         }
-        let Some(auth) = &self.auth else {
-            return LeaseState::NoToken;
+        let held = match &self.auth {
+            Auth::None => false,
+            Auth::Fixed(_) => true,
+            Auth::Source(source) => source().is_some(),
         };
-        let read = self.read_ref(auth);
+        if !held {
+            return LeaseState::NoToken;
+        }
+        let read = self.read_ref();
         let now = self.shared.clock.now();
         if let Plan::Push {
             generation,
@@ -427,11 +487,11 @@ impl Lease {
         } = self.decide(&read, now)
         {
             if forget {
-                self.forget(auth);
+                self.forget();
             }
-            self.push(auth, generation, renewals, expect.as_deref());
+            self.push(generation, renewals, expect.as_deref());
         }
-        self.collect(auth);
+        self.collect();
         self.report()
     }
 
@@ -440,7 +500,7 @@ impl Lease {
     /// threshold of loose objects (6700 by default, about four days of renewals) and above it
     /// packs what the ref reaches and prunes the rest at once. The directory therefore stays
     /// within the threshold plus one pack of the current lease commit.
-    fn collect(&self, auth: &GitAuth) {
+    fn collect(&self) {
         if !self.shared.state().note.wrote {
             return;
         }
@@ -450,10 +510,10 @@ impl Lease {
         // that is needed is missing: the marks go and `gc` prunes what the ref does not reach.
         // A commit with a tree that is missing is `forget`-ed, not collected.
         let complete = self
-            .git(auth, &["rev-parse", "--verify", "--quiet", REF], true)
+            .git(&["rev-parse", "--verify", "--quiet", REF], true)
             .ok_stdout()
             .is_none_or(|_| {
-                self.git(auth, &["cat-file", "-e", &format!("{REF}^{{tree}}")], true)
+                self.git(&["cat-file", "-e", &format!("{REF}^{{tree}}")], true)
                     .ok_stdout()
                     .is_some()
             });
@@ -461,7 +521,6 @@ impl Lease {
             remove_promisor_marks(&self.dir);
         }
         self.git(
-            auth,
             &[
                 "-c",
                 "gc.autoDetach=false",
@@ -622,9 +681,9 @@ impl Lease {
     /// before it re-reads the ref, and puts the hold back, to lapse by age, only when the ref
     /// is unchanged (the remote's rules refused it, no other machine won). One that failed or
     /// timed out changes nothing, and the hold lapses by age.
-    fn push(&self, auth: &GitAuth, generation: u64, renewals: u64, expect: Option<&str>) {
+    fn push(&self, generation: u64, renewals: u64, expect: Option<&str>) {
         let Some(tree) = self
-            .git(auth, &["hash-object", "-t", "tree", "-w", "--stdin"], true)
+            .git(&["hash-object", "-t", "tree", "-w", "--stdin"], true)
             .ok_stdout()
             .map(str::to_owned)
         else {
@@ -636,7 +695,7 @@ impl Lease {
             self.me
         );
         let Some(commit) = self
-            .git(auth, &["commit-tree", &tree, "-m", &message], true)
+            .git(&["commit-tree", &tree, "-m", &message], true)
             .ok_stdout()
             .map(str::to_owned)
         else {
@@ -647,14 +706,13 @@ impl Lease {
         let lease = format!("--force-with-lease={REF}:{}", expect.unwrap_or(""));
         let target = format!("{commit}:{REF}");
         let ran = self.git(
-            auth,
             &["push", "--porcelain", &lease, "--", &self.url, &target],
             true,
         );
         match pushed(&ran.outcome) {
             Pushed::Landed => {
                 // The local ref keeps the current lease commit reachable, so `gc` keeps it.
-                self.git(auth, &["update-ref", REF, &commit], true);
+                self.git(&["update-ref", REF, &commit], true);
                 let now = self.shared.clock.now();
                 let mut state = self.shared.state();
                 state.highest = state.highest.max(generation);
@@ -682,7 +740,7 @@ impl Lease {
                 // a rule or a hook of the remote refused the push, no other machine won, and
                 // the hold lapses by age like that of any push that failed.
                 let held = self.shared.state().hold.take();
-                let read = self.read_ref(auth);
+                let read = self.read_ref();
                 self.observe(&read, self.shared.clock.now());
                 let unchanged = match (&read, expect) {
                     (Found::Present { sha, .. }, Some(expect)) => sha == expect,
@@ -709,11 +767,10 @@ impl Lease {
     ///
     /// Before it, any lock file a killed git call left in the lease directory is removed (see
     /// [`remove_stale`]).
-    fn read_ref(&self, auth: &GitAuth) -> Found {
+    fn read_ref(&self) -> Found {
         remove_stale(&self.dir);
         if !self.dir.join("HEAD").exists() {
             let init = self.git(
-                auth,
                 &[
                     "init",
                     "--bare",
@@ -723,17 +780,13 @@ impl Lease {
                 ],
                 false,
             );
-            if init.ok_stdout().is_none() || !self.configure(auth) {
+            if init.ok_stdout().is_none() || !self.configure() {
                 // Half made: made again whole by the next read.
                 let _ = std::fs::remove_dir_all(&self.dir);
                 return Found::Failed;
             }
         }
-        let listed = self.git(
-            auth,
-            &["ls-remote", "--exit-code", "--", &self.url, REF],
-            true,
-        );
+        let listed = self.git(&["ls-remote", "--exit-code", "--", &self.url, REF], true);
         let sha = match &listed.outcome {
             Outcome::Exit { code: Some(2), .. } => return Found::Missing,
             Outcome::Exit {
@@ -775,17 +828,17 @@ impl Lease {
         }
         let commit = format!("{sha}^{{commit}}");
         let have = self
-            .git(auth, &["cat-file", "-e", &commit], true)
+            .git(&["cat-file", "-e", &commit], true)
             .ok_stdout()
             .is_some();
-        let mut fetched = have || self.fetch(auth, &sha);
+        let mut fetched = have || self.fetch(&sha);
         let mut parsed = None;
         if fetched {
             // Only a commit that was read (`cat-file` exited 0), and whose message is no
             // lease's, is foreign: a commit with no body at all has an empty message. One that
             // could not be read (git failed or was killed) is as good as not fetched:
             // nothing is dropped or remembered, and the next tick reads it again.
-            match self.git(auth, &["cat-file", "commit", &sha], true).ok_raw() {
+            match self.git(&["cat-file", "commit", &sha], true).ok_raw() {
                 Some(commit) => {
                     let message = commit.split_once("\n\n").map_or("", |(_, message)| message);
                     parsed = Parsed::from_message(message);
@@ -794,7 +847,7 @@ impl Lease {
             }
         }
         if fetched && parsed.is_none() {
-            self.forget(auth);
+            self.forget();
         }
         Found::Present {
             sha,
@@ -811,7 +864,7 @@ impl Lease {
     /// project's repo URL. Every fetch gives the current URL as `-c remote.lease.url`. No
     /// token is in the config: it reaches git through the environment only. `GIT_NO_LAZY_FETCH`, set by [`GitAuth::apply`],
     /// keeps every other call from fetching a missing tree.
-    fn configure(&self, auth: &GitAuth) -> bool {
+    fn configure(&self) -> bool {
         let settings = [
             ("core.repositoryformatversion", "1"),
             ("extensions.partialClone", "lease"),
@@ -819,7 +872,7 @@ impl Lease {
             ("remote.lease.partialclonefilter", "tree:0"),
         ];
         settings.iter().all(|(key, value)| {
-            self.git(auth, &["config", key, value], true)
+            self.git(&["config", key, value], true)
                 .ok_stdout()
                 .is_some()
         })
@@ -830,12 +883,11 @@ impl Lease {
     /// is no lease, which can bring a whole snapshot, and before a take-over push, which
     /// would otherwise need the tree of the commit it swaps out, a tree this partial clone
     /// never fetched. The take-over needs only the commit's id, which the lease keeps.
-    fn forget(&self, auth: &GitAuth) {
-        self.git(auth, &["update-ref", "-d", REF], true);
+    fn forget(&self) {
+        self.git(&["update-ref", "-d", REF], true);
         let _ = std::fs::remove_file(self.dir.join("shallow"));
         remove_promisor_marks(&self.dir);
         self.git(
-            auth,
             &["-c", "gc.autoDetach=false", "gc", "--prune=now", "--quiet"],
             true,
         );
@@ -844,11 +896,10 @@ impl Lease {
     /// Fetches the lease ref, one commit deep, and says whether it is `sha`. Until the check
     /// the ref fetched could be another that the name resolved to in a race, so the check is
     /// what makes the read exact.
-    fn fetch(&self, auth: &GitAuth, sha: &str) -> bool {
+    fn fetch(&self, sha: &str) -> bool {
         self.shared.state().note.wrote = true;
         let refspec = format!("+{REF}:{REF}");
         let fetch = self.git(
-            auth,
             &[
                 "-c",
                 &format!("remote.lease.url={}", self.url),
@@ -866,16 +917,34 @@ impl Lease {
         );
         fetch.ok_stdout().is_some()
             && self
-                .git(auth, &["rev-parse", "--verify", "--quiet", REF], true)
+                .git(&["rev-parse", "--verify", "--quiet", REF], true)
                 .ok_stdout()
                 == Some(sha)
     }
 
     /// Runs git with `args` and the token, ending within [`PUSH_LIMIT`] on the clock. A call
     /// that `in_repo` reads the lease directory and no other repository.
-    fn git(&self, auth: &GitAuth, args: &[&str], in_repo: bool) -> Ran {
+    fn git(&self, args: &[&str], in_repo: bool) -> Ran {
         let mut command = Command::new(&self.git);
-        auth.apply(&mut command);
+        // The token is taken now, for this call alone.
+        match &self.auth {
+            Auth::None => {
+                return Ran {
+                    started: self.shared.clock.now(),
+                    outcome: Outcome::NotStarted,
+                };
+            }
+            Auth::Fixed(auth) => auth.apply(&mut command),
+            Auth::Source(source) => match source() {
+                Some(auth) => auth.apply(&mut command),
+                None => {
+                    return Ran {
+                        started: self.shared.clock.now(),
+                        outcome: Outcome::NotStarted,
+                    };
+                }
+            },
+        }
         if in_repo {
             // After `apply`, which removes any inherited: git reads this repo and no other.
             command

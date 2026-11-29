@@ -1,7 +1,8 @@
 //! A login's token for one git call, with credential helpers and hooks off.
 //!
 //! [`GitAuth::for_login`] reads the token held for a login and makes sure the askpass script
-//! is in the data directory. [`GitAuth::apply`] gives one git child the token through that
+//! is in the data directory; [`GitAuth::with_token`] does the same for a token the daemon
+//! already holds, such as a GitHub App's installation token. [`GitAuth::apply`] gives one git child the token through that
 //! script and turns off what could answer or act in its place: other credential helpers,
 //! hooks, the system and global config, and every transport but HTTPS, as the runner's git
 //! hardening does. The script answers only git's prompts for github.com over HTTPS. The token
@@ -160,18 +161,28 @@ impl GitAuth {
         login: &str,
         data_dir: &Path,
     ) -> Result<GitAuth, NoToken> {
-        let unset = || NoToken::Unset {
-            login: login.to_owned(),
-        };
         let token = secrets::github_token(secrets, login)
             .map_err(|source| NoToken::Store {
                 login: login.to_owned(),
                 source,
             })?
-            .ok_or_else(unset)?;
+            .ok_or_else(|| NoToken::Unset {
+                login: login.to_owned(),
+            })?;
+        Self::with_token(login, &token, data_dir)
+    }
+
+    /// A token the daemon already holds, such as a GitHub App's installation token, with the
+    /// askpass script written to `data_dir` as [`Self::for_login`] writes it (the script
+    /// answers `x-access-token`, whatever the token is). `label` names the holder in
+    /// [`Self::login`] and in an error, never the token. The token is trimmed; a blank one, or
+    /// one with a control character, is [`NoToken::Unset`], and nothing is written.
+    pub fn with_token(label: &str, token: &str, data_dir: &Path) -> Result<GitAuth, NoToken> {
         let token = token.trim();
         if token.is_empty() || token.chars().any(char::is_control) {
-            return Err(unset());
+            return Err(NoToken::Unset {
+                login: label.to_owned(),
+            });
         }
         let askpass = data_dir.join(ASKPASS);
         write_askpass(data_dir, &askpass).map_err(|source| NoToken::Askpass {
@@ -179,7 +190,7 @@ impl GitAuth {
             source,
         })?;
         Ok(GitAuth {
-            login: login.to_owned(),
+            login: label.to_owned(),
             token: token.to_owned(),
             askpass,
         })
