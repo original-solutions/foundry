@@ -42,19 +42,21 @@
 //!    placement passes over the machines that list one of their logins (`<machine>: kept for
 //!    <project>`). When every machine was passed over for that, the issue waits with `waiting
 //!    behind <project>`. A project is waiting when its claim step ends with an unblocked ready
-//!    issue it did not claim, whether no slot or no machine was free or its claim was skipped,
-//!    refused, abandoned or failed. A paused project, one with nothing ready or only postponed,
-//!    blocked, gating or unreadable issues, and one whose pass does not hold the lease, is not. An
-//!    issue held back for want of a slot, or behind an earlier claim of the pass that found no
-//!    machine, has its blockers left unread. One held back for a slot counts as unblocked unless a
-//!    verdict kept from an earlier read still says it is blocked; one behind a refusal adds
-//!    nothing, as the refused issue already makes the project wait. So a project whose ready issues
-//!    are all blocked can be waiting while the fleet is full, when no kept verdict holds for them
-//!    (none was read, or it has lapsed), until a pass with a free slot reads them. A claim that
-//!    reuses the slot of its own cut-short triage run is not held back, even after an earlier claim
-//!    of the pass kept some machine for a stronger project. Feedback rounds, gates and a claimed
-//!    run that needs a machine are not held back for a waiting project: finishing work already
-//!    started comes first.
+//!    issue left for want of a slot or a machine. A claim that placement gave a machine and that
+//!    was then skipped, refused, abandoned or failed does not make it wait, since keeping machines
+//!    back for it would not help it: an issue assigned to a person, skipped on every pass, would
+//!    otherwise hold every rival off its machines for good. A paused project, one with nothing
+//!    ready or only postponed, blocked, gating or unreadable issues, and one whose pass does not
+//!    hold the lease, is not. An issue held back for want of a slot, or behind an earlier claim of
+//!    the pass that found no machine, has its blockers left unread. One held back for a slot counts
+//!    as unblocked unless a verdict kept from an earlier read still says it is blocked; one behind
+//!    an earlier claim that found no machine adds nothing, as that issue already makes the project
+//!    wait. So a project whose ready issues are all blocked can be waiting while the fleet is full,
+//!    when no kept verdict holds for them (none was read, or it has lapsed), until a pass with a
+//!    free slot reads them. A claim that reuses the slot of its own cut-short triage run is not
+//!    held back, even after an earlier claim of the pass kept some machine for a stronger project.
+//!    Feedback rounds, gates and a claimed run that needs a machine are not held back for a waiting
+//!    project: finishing work already started comes first.
 //! 7. A machine heard from again (online now, not at the previous pass) has the orphans of
 //!    task 24 archived by force.
 //! 8. The holding status is written.
@@ -139,8 +141,9 @@
 //!   Foundry keeps the copy of an unmoved head, has one login per project and counts failed
 //!   passes, not skipped repos.
 //! - `which repo gets a free slot`: one project per pass; the fleet's slots are shared through
-//!   [`Book`], which a pass takes in the order it reaches them (`the_book::two_projects_never_both_take_the_last_run_slot`),
-//!   but a free machine goes to the project with the stronger claim, by priority (step 6).
+//!   [`Book`], which a pass takes in the order it reaches them
+//!   (`the_book::two_projects_never_both_take_the_last_run_slot`), but a free machine goes to
+//!   the project with the stronger claim, by priority (step 6).
 //! - The cases about printed lines with nothing behind them in Foundry: `a cut ready listing is
 //!   said once and the issues read are still claimed`, `a cut triage listing is said once`, `a
 //!   pass that lists no repo's ready issues writes no ready_listed`, `with the pause a pass with
@@ -465,11 +468,7 @@ impl BookState {
     fn claimant(&self, project: ProjectId, shared: &SharedSettings) -> Claimant {
         Claimant {
             project,
-            priority: shared
-                .project_factory
-                .get(&project)
-                .map(|f| f.priority)
-                .unwrap_or_default(),
+            priority: shared.priority_of(project),
             runs: self.held.get(&project).map_or(0, |held| held.runs),
             granted: self.granted.get(&project).copied(),
         }
@@ -1655,9 +1654,10 @@ impl<'a, 'w> Pass<'a, 'w> {
         // that claim, and its own refusal is not kept here, as it would hide the kept machines
         // from the later claims that take a new slot.
         let mut no_machine: Option<(String, bool)> = None;
-        // Whether an unblocked ready issue was left unclaimed, which makes the project a waiting
-        // one: for want of a slot or a machine, or because its claim failed, was skipped,
-        // refused or abandoned.
+        // Whether an unblocked ready issue was left for want of a slot or a machine, which makes
+        // the project a waiting one. A claim that placement gave a machine and that was then
+        // skipped, refused, abandoned or failed does not: keeping machines back for it would
+        // not help it.
         let mut left = false;
         for issue in issues {
             let n = issue.number;
@@ -1672,6 +1672,11 @@ impl<'a, 'w> Pass<'a, 'w> {
                 };
                 pass.report.waiting.push(waiting.clone());
                 pass.results.ready.push(waiting);
+            };
+            // The issue waits for want of a slot or a machine: the one way to set `left`.
+            let mut leave = |pass: &mut Self, reason: String| {
+                left = true;
+                wait(pass, reason);
             };
             if of_issue.iter().any(|k| gating::gate_running(&k.events)) {
                 wait(self, GATE_RUNNING.into());
@@ -1712,8 +1717,7 @@ impl<'a, 'w> Pass<'a, 'w> {
             if let Some((reason, kept)) = &no_machine
                 && !(freed > 0 && *kept)
             {
-                left = true;
-                wait(self, reason.clone());
+                leave(self, reason.clone());
                 continue;
             }
             // Read before the blockers, so an issue the limit holds back costs no read. Such an
@@ -1729,10 +1733,11 @@ impl<'a, 'w> Pass<'a, 'w> {
                     .is_some_and(|(snapped, kept)| {
                         kept.holds(&snapped.updated_at, world.clock.now())
                     });
-                if !kept_blocked {
-                    left = true;
+                if kept_blocked {
+                    wait(self, NO_SLOT.into());
+                } else {
+                    leave(self, NO_SLOT.into());
                 }
-                wait(self, NO_SLOT.into());
                 continue;
             }
             // The snapshot holds every issue of its listing, and is not stale here.
@@ -1788,8 +1793,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                 Vec::new()
             };
             if taken && !book.take_run(ticket, max) {
-                left = true;
-                wait(self, NO_SLOT.into());
+                leave(self, NO_SLOT.into());
                 continue;
             }
             let give_back = |book: &Book| {
@@ -1815,12 +1819,11 @@ impl<'a, 'w> Pass<'a, 'w> {
                 Ok(target) => target,
                 Err(refused) => {
                     give_back(book);
-                    left = true;
                     let reason = no_machine_reason(&refused);
                     if taken {
                         no_machine = Some((reason.clone(), !refused.kept_for.is_empty()));
                     }
-                    wait(self, reason);
+                    leave(self, reason);
                     continue;
                 }
             };
@@ -1835,7 +1838,6 @@ impl<'a, 'w> Pass<'a, 'w> {
                     // the pass ends below or the next one counts it again.
                     let _ = self.recount(reserved);
                     let said = ending(error)?;
-                    left = true;
                     wait(self, said);
                     continue;
                 }
@@ -1868,18 +1870,16 @@ impl<'a, 'w> Pass<'a, 'w> {
                 ClaimOutcome::Skipped { reason } => {
                     *reserved = before;
                     give_back(book);
-                    left = true;
                     wait(self, reason);
                 }
                 ClaimOutcome::Refused { .. } | ClaimOutcome::Abandoned { .. } => {
                     *reserved = before;
                     give_back(book);
-                    left = true;
                 }
             }
         }
-        // A project is waiting when its claim step ends with an unblocked ready issue it did not
-        // claim, and its claims are not paused.
+        // A project is waiting when its claim step ends with an unblocked ready issue left for
+        // want of a slot or a machine, and its claims are not paused.
         if paused.is_some() || !left {
             book.stop_waiting(ticket);
         } else {
@@ -6213,21 +6213,22 @@ mod tests {
             assert_eq!(waiting_reason(&report, 5), Some(refused), "{report:?}");
         }
 
+        /// A claim that placement gave a machine and that still did not claim leaves no mark:
+        /// keeping machines back for its project would not help it. Each case starts marked,
+        /// so the pass must clear the mark, not only leave it unset.
         #[test]
-        fn a_ready_issue_whose_claim_is_refused_or_fails_makes_the_project_wait() {
+        fn a_ready_issue_whose_claim_is_refused_or_fails_does_not_make_the_project_wait() {
             // Refused: the label was set by someone who is not an instructor. Abandoned shares
             // this arm of the claim.
             let mut refused = Rig::new();
             refused.hub.ready(5);
             refused.hub.lock().config = CONFIG.replace("[tom]", "[ann]");
+            let ticket = refused.book.ticket(project_id());
+            refused.book.wait(ticket, 1, LOGIN, "X");
             let report = refused.pass();
             assert_eq!(report.failed, None, "{report:?}");
             assert!(refused.claimed_issues().is_empty(), "{report:?}");
-            assert_eq!(
-                refused.book.waiting_pass(project_id()),
-                Some(status_pass(&refused, project_id())),
-                "{report:?}"
-            );
+            assert_eq!(refused.book.waiting_pass(project_id()), None, "{report:?}");
 
             // Fails: an older run's gate checkout has no gate request the pass sees, and the
             // claim, which reads the checkout, refuses to touch it. The pass goes on.
@@ -6247,6 +6248,8 @@ mod tests {
                 )
                 .unwrap();
             fails.hub.ready(5);
+            let ticket = fails.book.ticket(project_id());
+            fails.book.wait(ticket, 1, LOGIN, "X");
             let report = fails.pass();
             assert_eq!(report.failed, None, "{report:?}");
             assert!(fails.claimed_issues().is_empty(), "{report:?}");
@@ -6254,29 +6257,27 @@ mod tests {
                 waiting_reason(&report, 5).is_some_and(|r| r.contains("is running")),
                 "{report:?}"
             );
-            assert_eq!(
-                fails.book.waiting_pass(project_id()),
-                Some(status_pass(&fails, project_id())),
-                "{report:?}"
-            );
+            assert_eq!(fails.book.waiting_pass(project_id()), None, "{report:?}");
         }
 
+        /// An issue assigned to a person is skipped on every pass. Were that a waiting mark, it
+        /// would be set again each pass, never expire, and keep every rival off the machines
+        /// that list the project's login while the project never used one.
         #[test]
-        fn a_ready_issue_whose_claim_is_skipped_makes_the_project_wait() {
+        fn a_ready_issue_whose_claim_is_skipped_does_not_make_the_project_wait() {
             let mut x = Rig::new();
             x.hub.ready(5);
             x.hub
                 .edit(5, |issue| issue.assignees = vec!["someone".into()]);
+            let ticket = x.book.ticket(project_id());
+            x.book.wait(ticket, 1, LOGIN, "X");
             let report = x.pass();
             assert!(x.claimed_issues().is_empty());
             assert!(
                 waiting_reason(&report, 5).is_some_and(|r| r.contains("already assigned")),
                 "{report:?}"
             );
-            assert_eq!(
-                x.book.waiting_pass(project_id()),
-                Some(status_pass(&x, project_id()))
-            );
+            assert_eq!(x.book.waiting_pass(project_id()), None, "{report:?}");
         }
 
         #[test]
@@ -6528,6 +6529,95 @@ mod tests {
                 x.pass();
                 assert_eq!(x.book.waiting_pass(project_id()), None);
             }
+        }
+
+        /// Holds the lease until the project's waiting mark is set, then loses it.
+        struct LostOnceWaiting {
+            book: Arc<Book>,
+        }
+
+        impl Guard for LostOnceWaiting {
+            fn check(&self) -> Result<u64, LeaseLost> {
+                if self.book.waiting_pass(project_id()).is_some() {
+                    Err(LeaseLost {
+                        reason: "the test's guard lost the lease once the project waited".into(),
+                    })
+                } else {
+                    Ok(1)
+                }
+            }
+        }
+
+        #[test]
+        fn a_pass_that_loses_the_lease_after_its_claims_left_an_issue_stops_waiting() {
+            // Issue 5 is left for want of a slot. The sweep after the claims checks the lease
+            // before it archives the orphan of a finished run on a machine heard from again,
+            // and finds it lost.
+            let mut x = Rig::new();
+            x.fleet_settings(|f| f.max_runs = 0);
+            x.hub.ready(5);
+            let run = x.run_in(4, 1, State::Building);
+            x.ledger
+                .write(
+                    &run,
+                    &Event::Finished {
+                        outcome: crate::factory::ledger::events::Outcome::PrOpen,
+                        total_ms: 0,
+                        gate_attempts: 0,
+                        review_cycles: None,
+                        pr_url: None,
+                        pr_end: None,
+                    },
+                    &Cause::new(CauseStep::Start, "test"),
+                )
+                .unwrap();
+            x.view = StoreView::builder()
+                .online(me())
+                .online(builder_machine())
+                .sample(sample(builder_machine(), 0))
+                .workspace(Record {
+                    owner: builder_machine(),
+                    version: 1,
+                    deleted: false,
+                    body: Workspace {
+                        id: WorkspaceId(uuid::Uuid::from_u128(0x44)),
+                        project: project_id(),
+                        name: "fac/4-1".into(),
+                        branch: "fac/4-1".into(),
+                        base: "main".into(),
+                        setup: None,
+                    },
+                })
+                .build();
+            x.guard = Box::new(LostOnceWaiting {
+                book: x.book.clone(),
+            });
+            let report = x.pass();
+            assert!(report.lease_lost, "{report:?}");
+            assert!(report.archived.is_empty(), "{report:?}");
+            assert_eq!(waiting_reason(&report, 5).as_deref(), Some(NO_SLOT));
+            assert_eq!(x.book.waiting_pass(project_id()), None, "{report:?}");
+        }
+
+        #[test]
+        fn a_rival_pass_that_fails_does_not_age_a_waiting_mark() {
+            let mut x = Rig::new();
+            x.hub.ready(9);
+            waits(&mut x, other_project(), Priority::High, 0, "Y");
+            builder_holding(&mut x, &[LOGIN, RIVAL]);
+            // Each of X's next two passes ends at its search for issues, inside the pass.
+            x.hub.fail("search(type: ISSUE", 2);
+            for _ in 0..2 {
+                let report = x.pass();
+                assert!(report.failed.is_some(), "{report:?}");
+            }
+            let report = x.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            assert_eq!(
+                waiting_reason(&report, 9).as_deref(),
+                Some("waiting behind Y"),
+                "two failed passes are not two passes that saw the mark"
+            );
         }
 
         #[test]

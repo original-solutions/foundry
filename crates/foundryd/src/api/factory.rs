@@ -72,17 +72,17 @@
 //!   Code would not take as one word (`model`, `effort`), is `422`.
 //! - `POST /api/projects/{id}/factory` `{on, paused, login, priority}`: the project's factory
 //!   setting, sent through the coordinator, `200 {factory}`. `priority` is `high`, `normal` or
-//!   `low`; left out or `null`, the stored one is kept, and any other value is `422`. `login` may be left out, `null` or blank,
-//!   which names none. Turning a project on is `422` unless its repo URL starts
-//!   `https://github.com/` and names a repo: SSH and other hosts are out of scope. A login is
-//!   letters, digits and `-`. Turning a project on with no login named takes the acting
-//!   coordinator's default login at that moment (`foundryd github default`), and is `422` when
-//!   it names none, `503` when its secret store cannot be read. Only that machine's secret
-//!   store holds it, so such a request is carried there and decided there, against its copy as
-//!   the request reads it; one carried to a machine that no longer acts is `503`, never carried
-//!   on. A project that is on acts as its login, so an edit that keeps it on and names none is
-//!   `422`, and changes nothing: a turn-on sent again after its answer was lost gets that `422`
-//!   when the first was made, which `GET /api/factory` then shows. Any other edit goes through
+//!   `low`; left out or `null`, the stored one is kept, and any other value is `422`. `login`
+//!   may be left out, `null` or blank, which names none. Turning a project on is `422` unless
+//!   its repo URL starts `https://github.com/` and names a repo: SSH and other hosts are out of
+//!   scope. A login is letters, digits and `-`. Turning a project on with no login named takes the
+//!   acting coordinator's default login at that moment (`foundryd github default`), and is `422`
+//!   when it names none, `503` when its secret store cannot be read. Only that machine's secret
+//!   store holds it, so such a request is carried there and decided there, against its copy as the
+//!   request reads it; one carried to a machine that no longer acts is `503`, never carried on. A
+//!   project that is on acts as its login, so an edit that keeps it on and names none is `422`, and
+//!   changes nothing: a turn-on sent again after its answer was lost gets that `422` when the first
+//!   was made, which `GET /api/factory` then shows. Any other edit goes through
 //!   [`Coordinator::edit`], which sends it to whichever machine acts.
 //!
 //!   These rules are checked when the request is read, not when the edit is numbered, which
@@ -1174,13 +1174,9 @@ async fn project_factory(
         on: edit.on,
         login,
         paused: edit.paused,
-        priority: edit.priority.unwrap_or_else(|| {
-            settings
-                .project_factory
-                .get(&project)
-                .map(|f| f.priority)
-                .unwrap_or_default()
-        }),
+        priority: edit
+            .priority
+            .unwrap_or_else(|| settings.priority_of(project)),
     };
     view.readable().await?;
     view.edit(Edit::SetProjectFactory {

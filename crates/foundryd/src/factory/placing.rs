@@ -13,10 +13,10 @@
 //! keep the order of `place`. [`place_claim`] is a run that is also told which machines are
 //! [`Kept`] for a stronger waiting project, and passes those over.
 //!
-//! [`place_run`] and [`place_claim`] keep to every limit, the session limit included, and count each machine they
-//! picked earlier in the same pass one session fuller, as the spec's shared settings say of a
-//! pass that claims more than one issue, and so too each run the caller holds on a machine with
-//! [`Reserved::hold`]. [`place_gate`] keeps to the load and disk limits only:
+//! [`place_run`] and [`place_claim`] keep to every limit, the session limit included, and count
+//! each machine they picked earlier in the same pass one session fuller, as the spec's shared
+//! settings say of a pass that claims more than one issue, and so too each run the caller holds
+//! on a machine with [`Reserved::hold`]. [`place_gate`] keeps to the load and disk limits only:
 //! a gate has no session. Neither sends anything; the caller makes the workspace.
 //!
 //! [`slots`] counts what is free of the fleet's `max_runs` and `max_gates`.
@@ -68,11 +68,11 @@ pub struct Slots {
 }
 
 /// The machine a run's session goes to, among the machines that qualify (see the module), the
-/// narrowest first (see [`place_claim`]), or one reason per machine passed over, in the order of the view's samples, such as
-/// `vps: no token for rawphp` or `mac: sessions 4 at limit 4`. Each machine named by
-/// `settings`, or by its id when they do not name it. The machine picked is counted one session
-/// fuller in `reserved` for the rest of the pass; a refusal reserves nothing. The answer is
-/// always a [`Target::Machine`].
+/// narrowest first (see [`place_claim`]), or one reason per machine passed over, in the order
+/// of the view's samples, such as `vps: no token for rawphp` or `mac: sessions 4 at limit 4`.
+/// Each machine named by `settings`, or by its id when they do not name it. The machine picked
+/// is counted one session fuller in `reserved` for the rest of the pass; a refusal reserves
+/// nothing. The answer is always a [`Target::Machine`].
 pub fn place_run(
     view: &dyn FleetView,
     settings: &SharedSettings,
