@@ -26,7 +26,7 @@ use tracing_subscriber::layer::SubscriberExt as _;
 use tracing_subscriber::util::SubscriberInitExt as _;
 
 use crate::api::{self, Api, BindError};
-use crate::attention::{Attention, Marks};
+use crate::attention::{Attention, Marks, Retrier};
 use crate::clock::{self, Clock};
 use crate::factory::status::Freshness;
 use crate::gateway;
@@ -310,6 +310,8 @@ async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
         std::env::var("FOUNDRY_GATEWAY_URL").ok(),
         secrets.clone(),
     ));
+    // Every GitHub call of a login, the factory's and a stuck run's retry, counts in one budget.
+    let trackers = crate::factory::Trackers::new(secrets.clone(), clock.clone());
     let attention = attention(
         me,
         &store,
@@ -323,6 +325,8 @@ async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
             sessions: sessions.clone(),
             workspaces: workspaces.clone(),
         }),
+        trackers.clone(),
+        secrets.clone(),
     );
     let placing = api.clone();
     let attention_routes = attention
@@ -418,7 +422,7 @@ async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
         crate::factory::Factory::run(
             placing.clone(),
             coordinator.clone(),
-            secrets.clone(),
+            trackers,
             freshness.clone(),
             clock.clone(),
             home.clone(),
@@ -466,10 +470,13 @@ fn attention(
     clock: Arc<dyn Clock>,
     freshness: Arc<Freshness>,
     marks: Arc<dyn Marks>,
+    trackers: crate::factory::Trackers,
+    secrets: Arc<dyn secrets::Secrets>,
 ) -> Arc<Attention> {
     Arc::new(
         Attention::new(me, store.clone(), peers.clone(), coordinator)
             .with_factory(clock, freshness, marks)
+            .with_retrier(Arc::new(FactoryRetrier { trackers, secrets }))
             .with_source(gateway)
             .with_source(placements.clone()),
     )
@@ -489,6 +496,24 @@ impl Marks for FactoryMarks {
 
     fn factory_workspace(&self, workspace: WorkspaceId) -> Option<ProjectId> {
         self.workspaces.factory_project(workspace)
+    }
+}
+
+/// What a retry of a stuck run uses on this machine: GitHub as a login through the factory's
+/// [`crate::factory::Trackers`], counting in its budget, and the store's known secrets hidden.
+struct FactoryRetrier {
+    trackers: crate::factory::Trackers,
+    secrets: Arc<dyn secrets::Secrets>,
+}
+
+impl Retrier for FactoryRetrier {
+    fn tracker(&self, login: &str) -> Option<Arc<dyn crate::factory::github::Tracker>> {
+        let gh = self.trackers.gh(login)?;
+        Some(Arc::new(gh))
+    }
+
+    fn hide(&self, text: &str) -> String {
+        secrets::hide_known(text, &*self.secrets)
     }
 }
 
@@ -1689,9 +1714,14 @@ mod tests {
             coordinator,
             gateway,
             &placements,
-            clock,
+            clock.clone(),
             freshness,
             Arc::new(MarksNothing),
+            crate::factory::Trackers::new(
+                Arc::new(crate::secrets::MemorySecrets::default()),
+                clock,
+            ),
+            Arc::new(crate::secrets::MemorySecrets::default()),
         );
         placements.wait(
             Want {
