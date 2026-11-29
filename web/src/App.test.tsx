@@ -831,7 +831,7 @@ describe("App", () => {
   const factoryOverview = (status: unknown = null) =>
     json(200, {
       settings: { paused: false, poll_seconds: 30, feedback_seconds: 300, max_runs: 2, max_gates: 3, model: "opus", effort: "high" },
-      projects: [{ id: "p1", name: "demo", factory: { on: true, login: "bot", paused: false }, writer: null, status }],
+      projects: [{ id: "p1", name: "demo", factory: { on: true, login: "bot", paused: false, priority: "normal" }, writer: null, status }],
     });
   const heldStatus = (generation: number) => ({
     project: "p1",
@@ -933,7 +933,7 @@ describe("App", () => {
     localStorage.setItem("foundry.alerts", "on");
     vi.spyOn(document, "hasFocus").mockReturnValue(false);
     mockActions();
-    const factoryOn = { ...live, settings: settings({ project_factory: { p1: { on: true, login: "bot", paused: false } } }) };
+    const factoryOn = { ...live, settings: settings({ project_factory: { p1: { on: true, login: "bot", paused: false, priority: "normal" } } }) };
     await open("/", factoryOn);
     const run = { run: "original-solutions__foundry__162__1", title: "t", step: "building", machine: ME, gate_retries_used: 0, minutes_used: 1, workspaces: ["w1"], sessions: ["s1"] };
     const status = JSON.stringify({ type: "factory_status", protocol: 5, status: { ...heldStatus(2), runs: [run] } });
@@ -997,7 +997,7 @@ describe("App", () => {
       type: "state",
       protocol: 1,
       records: [sample(ME, 1)],
-      settings: settings({ project_factory: { p1: { on: true, login: "bot", paused: true } } }),
+      settings: settings({ project_factory: { p1: { on: true, login: "bot", paused: true, priority: "normal" } } }),
     });
     fireEvent.click(screen.getByRole("button", { name: "Projects" }));
     const dialog = await screen.findByRole("dialog", { name: "Projects" });
@@ -1008,7 +1008,7 @@ describe("App", () => {
     const events = sockets("/api/events").at(-1)!;
     act(() =>
       events.deliver(
-        JSON.stringify({ type: "settings", protocol: 1, settings: settings({ seq: 2, project_factory: { p1: { on: false, login: "ops", paused: false } } }) }),
+        JSON.stringify({ type: "settings", protocol: 1, settings: settings({ seq: 2, project_factory: { p1: { on: false, login: "ops", paused: false, priority: "normal" } } }) }),
       ),
     );
     await waitFor(() => expect(within(dialog).getByRole("switch", { name: "Factory for demo" }).getAttribute("aria-checked")).toBe("false"));
@@ -1018,7 +1018,7 @@ describe("App", () => {
 
   it("offers no factory controls from the fleet this browser remembers, only once the daemon's own settings arrive", async () => {
     mockActions();
-    const remembered = settings({ project_factory: { p1: { on: true, login: "bot", paused: false } } });
+    const remembered = settings({ project_factory: { p1: { on: true, login: "bot", paused: false, priority: "normal" } } });
     keep({ records: live.records, settings: remembered, synced: true, held: {}, protocols: {} }, Date.now() - 180_000);
     const events = await before("/");
     fireEvent.focus(screen.getByRole("textbox", { name: "New task" }));
@@ -1028,7 +1028,7 @@ describe("App", () => {
     expect(within(dialog).queryByLabelText("Pause claims for demo")).toBeNull();
 
     act(() => events.open());
-    act(() => events.deliver(JSON.stringify({ ...live, settings: settings({ seq: 2, project_factory: { p1: { on: false, login: "bot", paused: false } } }) })));
+    act(() => events.deliver(JSON.stringify({ ...live, settings: settings({ seq: 2, project_factory: { p1: { on: false, login: "bot", paused: false, priority: "normal" } } }) })));
     await waitFor(() => expect(within(dialog).getByRole("switch", { name: "Factory for demo" }).getAttribute("aria-checked")).toBe("false"));
   });
 
@@ -1820,7 +1820,7 @@ describe("App", () => {
           { id: "p1", name: "demo", repo: "/tmp/demo.git" },
           { id: "p2", name: "other", repo: "/tmp/other.git" },
         ],
-        project_factory: { p1: { on: true, login: "bot", paused: false } },
+        project_factory: { p1: { on: true, login: "bot", paused: false, priority: "normal" } },
       }),
     });
     const sidebar = screen.getByRole("navigation");
@@ -2043,7 +2043,7 @@ describe("App", () => {
     await open("/", {
       ...live,
       records: [...live.records, workspace(ME, "w2", "fac 162")],
-      settings: settings({ projects: [{ id: "p1", name: "demo", repo: "/tmp/demo.git" }], project_factory: { p1: { on: true, login: "bot", paused: false } } }),
+      settings: settings({ projects: [{ id: "p1", name: "demo", repo: "/tmp/demo.git" }], project_factory: { p1: { on: true, login: "bot", paused: false, priority: "normal" } } }),
     });
 
     fireEvent.click(within(screen.getByRole("article", { name: "fac 162" })).getByRole("button", { name: "Archive fac 162" }));

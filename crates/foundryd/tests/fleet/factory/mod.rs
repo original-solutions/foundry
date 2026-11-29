@@ -652,6 +652,7 @@ impl Harness {
             on: true,
             login: LOGIN.into(),
             paused: false,
+            ..Default::default()
         };
         let limits = Limits {
             max_sessions: 4,
