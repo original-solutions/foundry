@@ -50,8 +50,10 @@
 //! repo's owner and has the templates ([`crate::factory::vims::rules`] for Vims). It is turned
 //! off, or given other templates, only when the project has no run that has not ended (a run
 //! waiting on a pull request or stuck included) and no workspace is still to be removed from
-//! it. A project is removed, and an owner taken out of the host's owners, only while no host
-//! switch of the project, or of a project of that owner, is on. Each refusal is a fixed phrase
+//! it. A project is removed, or has its repo changed, only while its host switch is off and no
+//! workspace is still to be removed from its host, and an owner is taken out of the host's owners
+//! only while no project of that owner has its host switch on. The calls to the host for a
+//! turn-on end within [`ASK_LIMIT`], else the turn-on is refused. Each refusal is a fixed phrase
 //! that names the rule and no setting value.
 //!
 //! [`Coordinator`] runs this on a machine. Record links hand it every copy of the settings a
@@ -122,6 +124,14 @@ const NUMBERED_KEPT: u64 = 128;
 /// How many times a turn-on is checked with Vims before it is refused for the project changing
 /// under it each time ([`Coordinator::number`]).
 const ASKS: usize = 3;
+
+/// How long the calls to Vims for one turn-on may take together, all the asks of one numbering
+/// included. An edit may have waited [`OFFLINE_AFTER`] before it is numbered, and its sender
+/// gives up [`KEEP_FORWARDED`] after it arrived, twice that, so what is left when Vims is asked
+/// is at least [`OFFLINE_AFTER`]. This sits well under it, so a slow Vims is answered with a
+/// refusal the sender sees, not with the silence of [`CoordinatorError::NoAnswer`], which leaves
+/// open whether the edit was numbered.
+const ASK_LIMIT: Duration = Duration::from_secs(10);
 
 /// Why an edit was not made.
 #[derive(Debug, thiserror::Error)]
@@ -201,6 +211,8 @@ pub struct Coordinator {
     /// The Vims this machine asks before it numbers a turn-on ([`breaks`]). With none, a turn-on
     /// that reaches the checks Vims answers is refused.
     vims: Option<Arc<dyn Vims>>,
+    /// How long the calls to Vims for one turn-on may take together: [`ASK_LIMIT`].
+    ask_limit: Duration,
 }
 
 impl Coordinator {
@@ -215,7 +227,16 @@ impl Coordinator {
             queue: Mutex::new(Queue::default()),
             known: Mutex::new(BTreeMap::new()),
             vims: None,
+            ask_limit: ASK_LIMIT,
         }
+    }
+
+    /// The coordinator giving the calls to Vims for one turn-on `limit` in place of [`ASK_LIMIT`],
+    /// for tests.
+    #[cfg(test)]
+    fn with_ask_limit(mut self, limit: Duration) -> Self {
+        self.ask_limit = limit;
+        self
     }
 
     /// The coordinator asking `vims` whether a project may be turned onto it.
@@ -419,6 +440,9 @@ impl Coordinator {
         let mut write_logged: Option<String> = None;
         let mut ignored = false;
         let mut broke_logged = false;
+        // What Vims said of this edit's turn-on, kept across the rounds so a refusal held back
+        // does not ask Vims again every step.
+        let mut asked: Option<(TurnOn, Result<(), String>)> = None;
         loop {
             let answered = self.known().get(&id).and_then(|known| known.answer.clone());
             if let Some(Outcome::Numbered { stamp }) = answered {
@@ -463,7 +487,7 @@ impl Coordinator {
                         // A failed write here is a cause to refuse; a failed read says nothing
                         // of the id. Any other failure ends only this machine's own edit that
                         // was never sent; otherwise it is logged and tried again.
-                        Next::Number => match self.number(Some(id), &edit).await {
+                        Next::Number => match self.number_with(Some(id), &edit, &mut asked).await {
                             Ok(stamp) => return Ok(self.settled(id, stamp)),
                             // A rule refusal follows the same rule as a failed write; this
                             // machine's own edit never sent fails with it.
@@ -714,25 +738,36 @@ impl Coordinator {
     /// Gives the edit the next number, on the copy held at that moment, unless that copy
     /// already holds a stamp for its `id`, which is returned. An edit with an id that breaks a
     /// project rule in that copy and store ([`breaks`]) is not numbered; one with none is not
-    /// checked.
+    /// checked. See [`Coordinator::number_with`].
+    async fn number(&self, id: Option<EditId>, edit: &Edit) -> Result<Stamp, Unnumbered> {
+        self.number_with(id, edit, &mut None).await
+    }
+
+    /// [`Coordinator::number`], keeping in `answer` what Vims said of a turn-on, so a caller that
+    /// numbers the same edit again does not ask again while the project asks the same.
     ///
     /// A turn-on that passes every rule that reads only this machine's copy and store is checked
-    /// with Vims, which is asked with the store's lock released, as the call can take 30
-    /// seconds. The edit is then judged again on the copy held by then, and the answer is used
-    /// only if what it was asked is what that copy now asks; else Vims is asked again, up to
-    /// [`ASKS`] times.
-    async fn number(&self, id: Option<EditId>, edit: &Edit) -> Result<Stamp, Unnumbered> {
+    /// with Vims, which is asked with the store's lock released, as the calls can take as long
+    /// as [`ASK_LIMIT`]. The edit is then judged again on the copy held by then, and the answer
+    /// is used only if what it was asked is what that copy now asks; else Vims is asked again,
+    /// up to [`ASKS`] times within the one [`ASK_LIMIT`].
+    async fn number_with(
+        &self,
+        id: Option<EditId>,
+        edit: &Edit,
+        answer: &mut Option<(TurnOn, Result<(), String>)>,
+    ) -> Result<Stamp, Unnumbered> {
         let me = self.me;
         let mut protocols = lock(&self.speaks).clone();
         protocols.extend(self.peers.protocols());
-        let mut answer: Option<(TurnOn, Result<(), String>)> = None;
+        let until = Instant::now() + self.ask_limit;
         let mut asks = 0;
         loop {
             let edit = edit.clone();
-            let rules = Rules {
+            let facts = Facts {
                 me,
                 protocols: protocols.clone(),
-                vims: answer.take(),
+                vims: answer.clone(),
             };
             let asked = on_store(&self.store, move |store| {
                 let held = store.settings().map_err(Unnumbered::read)?;
@@ -740,7 +775,7 @@ impl Coordinator {
                     return Ok(Numbering::Numbered(*stamp));
                 }
                 let edit = if id.is_some() {
-                    match breaks(store, &held, &edit, &rules).map_err(Unnumbered::read)? {
+                    match breaks(store, &held, &edit, &facts).map_err(Unnumbered::read)? {
                         Verdict::Holds(edit) => edit,
                         Verdict::Breaks(why) => return Err(Unnumbered::Breaks(why)),
                         Verdict::Ask(turn_on) => return Ok(Numbering::Ask(turn_on)),
@@ -771,11 +806,8 @@ impl Coordinator {
                 return Err(Unnumbered::Breaks(rules::CHANGED_WHILE_ASKED.to_owned()));
             }
             asks += 1;
-            let ask = turn_on.clone();
-            let result = tokio::task::spawn_blocking(move || rules::check_turn_on(&*vims, &ask))
-                .await
-                .unwrap_or_else(|_| Err("cannot turn vims on: Vims could not be asked".to_owned()));
-            answer = Some((turn_on, result));
+            let result = rules::ask_vims(vims, turn_on.clone(), until).await;
+            *answer = Some((turn_on, result));
         }
     }
 
@@ -1072,7 +1104,7 @@ enum Verdict {
 }
 
 /// What [`breaks`] knows beside the copy and the store.
-struct Rules {
+struct Facts {
     /// This machine, which a turn-on does not wait on for its protocol.
     me: MachineId,
     /// The protocol each machine speaks, as far as this machine knows: the newest of its open
@@ -1098,10 +1130,10 @@ fn breaks(
     store: &Store,
     held: &SharedSettings,
     edit: &Edit,
-    rules: &Rules,
+    facts: &Facts,
 ) -> Result<Verdict, StoreError> {
     if let Edit::SetProjectHost { project, host } = edit {
-        return project_host(store, held, *project, host, rules);
+        return project_host(store, held, *project, host, facts);
     }
     Ok(match host_refusal(store, held, edit)? {
         Some(why) => Verdict::Breaks(why),
@@ -1119,6 +1151,13 @@ fn host_refusal(
         Edit::SetProject { project } if !held.projects.iter().any(|p| p.id == project.id) => held
             .project_named(&project.name)
             .map(|_| "holds another project with that name".to_owned()),
+        Edit::SetProject { project } => {
+            let prev = held.projects.iter().find(|p| p.id == project.id);
+            match prev.filter(|prev| repo_key(&prev.repo) != repo_key(&project.repo)) {
+                Some(_) => keeps_repo(store, held, project.id)?,
+                None => None,
+            }
+        }
         Edit::RemoveProject { id } => {
             if !holding(store, *id)?.is_empty() {
                 Some("holds a live workspace made from that project".to_owned())
@@ -1128,7 +1167,10 @@ fn host_refusal(
                     host.kind()
                 ))
             } else if left_on_host(store, *id)? {
-                Some(still_to_remove(held.project_host.get(id)))
+                Some(still_to_remove(
+                    "remove a project",
+                    held.project_host.get(id),
+                ))
             } else {
                 None
             }
@@ -1158,35 +1200,46 @@ fn host_refusal(
     Ok(why)
 }
 
-/// The reason for leaving a project while a workspace of it is still to be removed from its host.
-/// `host` is the project's host setting, which names the kind when there is one.
-fn still_to_remove(host: Option<&ProjectHost>) -> String {
-    match host {
-        Some(host) => format!(
-            "cannot go on while a workspace of the project is still to be removed from {}",
+/// The reason a project may not `action` while a workspace of it is still to be removed from its
+/// host. `host` is the project's host setting, which names the kind when there is one.
+fn still_to_remove(action: &str, host: Option<&ProjectHost>) -> String {
+    let from = host.map_or_else(|| "its host".to_owned(), |host| host.kind().to_string());
+    format!("cannot {action} while a workspace of the project is still to be removed from {from}")
+}
+
+/// The repo at `url` as runs and owners fold it: `owner/name` in lower case for a GitHub clone
+/// URL in any spelling, else the URL trimmed and in lower case.
+fn repo_key(url: &str) -> String {
+    github_repo(url).map_or_else(|| url.trim().to_lowercase(), |repo| repo.to_lowercase())
+}
+
+/// The reason the repo of `project` may not change, when it may not: its host switch is on, or a
+/// workspace of it is still to be removed. A host built a workspace from the repo, and its runs
+/// are read by it.
+fn keeps_repo(
+    store: &Store,
+    held: &SharedSettings,
+    project: ProjectId,
+) -> Result<Option<String>, StoreError> {
+    let host = held.project_host.get(&project);
+    if let Some(host) = host.filter(|host| host.on) {
+        return Ok(Some(format!(
+            "cannot change a project's repo while its {} switch is on",
             host.kind()
-        ),
-        None => {
-            "cannot go on while a workspace of the project is still to be removed from its host"
-                .to_owned()
-        }
+        )));
     }
+    Ok(left_on_host(store, project)?.then(|| still_to_remove("change a project's repo", host)))
 }
 
 /// Whether `new` takes out of the owners Vims builds for one that a project with Vims on has.
 fn owner_in_use(held: &SharedSettings, new: &foundry_proto::factory::VimsSettings) -> bool {
-    let named = |owners: &[String], owner: &str| {
-        owners
-            .iter()
-            .any(|listed| listed.trim().eq_ignore_ascii_case(owner))
-    };
     let was = rules::owners(held);
     held.project_host
         .iter()
         .filter(|(_, host)| host.on && host.kind() == HostKind::Vims)
         .filter_map(|(id, _)| held.projects.iter().find(|p| p.id == *id))
         .filter_map(|project| rules::owner_of(&project.repo))
-        .any(|owner| named(&was, &owner) && !named(&new.owners, &owner))
+        .any(|owner| rules::owner_listed(&was, &owner) && !rules::owner_listed(&new.owners, &owner))
 }
 
 /// Whether the project has a run that has not ended: one with no `finished` event, which a run
@@ -1229,7 +1282,7 @@ fn project_host(
     held: &SharedSettings,
     project: ProjectId,
     new: &ProjectHost,
-    rules: &Rules,
+    facts: &Facts,
 ) -> Result<Verdict, StoreError> {
     let breaks = |why: String| Ok(Verdict::Breaks(why));
     let kind = new.kind();
@@ -1250,7 +1303,11 @@ fn project_host(
         prev.map(|prev| prev.login.clone()).unwrap_or_default()
     };
     let given = new.login.trim();
-    if !given.is_empty() && !given.eq_ignore_ascii_case(&written) {
+    // A turn-on may carry the login the project already has, as an edit that echoes the stored
+    // setting does; the fleet's is written all the same.
+    let stored = prev.map_or("", |prev| prev.login.trim());
+    let echoes = turning_on && !stored.is_empty() && given.eq_ignore_ascii_case(stored);
+    if !given.is_empty() && !given.eq_ignore_ascii_case(&written) && !echoes {
         return breaks(rules::LOGIN_EDITED.to_owned());
     }
     if new.on && options.template().is_none() {
@@ -1268,7 +1325,10 @@ fn project_host(
                 ));
             }
             if left_on_host(store, project)? {
-                return breaks(still_to_remove(Some(prev)));
+                return breaks(still_to_remove(
+                    &format!("turn {kind} off or change its templates"),
+                    Some(prev),
+                ));
             }
         }
     }
@@ -1285,11 +1345,15 @@ fn project_host(
             "cannot turn {kind} on while the fleet switch (factory:<project>) is on"
         ));
     }
+    let dashed = |name: Option<&str>| name.is_some_and(|name| name.starts_with('-'));
+    if dashed(options.template()) || dashed(options.gate_template()) {
+        return breaks(rules::TEMPLATE_DASH.to_owned());
+    }
     if fleet_login.is_empty() {
         return breaks(rules::NO_FLEET_LOGIN.to_owned());
     }
-    for machine in held.machines.iter().filter(|m| m.id != rules.me) {
-        match rules.protocols.get(&machine.id) {
+    for machine in held.machines.iter().filter(|m| m.id != facts.me) {
+        match facts.protocols.get(&machine.id) {
             Some(speaks) if *speaks >= HOSTS_SINCE => {}
             Some(speaks) => {
                 return breaks(format!(
@@ -1311,7 +1375,7 @@ fn project_host(
             "cannot turn {kind} on while the project has a fleet run that has not ended"
         ));
     }
-    let holds_token = store.held(rules.me)?.is_some_and(|held| {
+    let holds_token = store.held(facts.me)?.is_some_and(|held| {
         held.logins
             .iter()
             .any(|login| login.eq_ignore_ascii_case(&fleet_login))
@@ -1329,7 +1393,7 @@ fn project_host(
         template: options.template().unwrap_or_default().to_owned(),
         gate_template: options.gate_template().map(str::to_owned),
     };
-    Ok(match &rules.vims {
+    Ok(match &facts.vims {
         Some((asked, answer)) if *asked == ask => match answer {
             Ok(()) => Verdict::Holds(Edit::SetProjectHost {
                 project,
@@ -4214,6 +4278,15 @@ mod tests {
         change: impl FnOnce(&mut SharedSettings),
         wrap: impl FnOnce(Arc<FakeVims>, Arc<Mutex<Store>>) -> Arc<dyn Vims>,
     ) -> Hosted {
+        hosted_limited(ASK_LIMIT, change, wrap)
+    }
+
+    /// [`hosted_over`] where the calls to Vims for a turn-on may take `limit`.
+    fn hosted_limited(
+        limit: Duration,
+        change: impl FnOnce(&mut SharedSettings),
+        wrap: impl FnOnce(Arc<FakeVims>, Arc<Mutex<Store>>) -> Arc<dyn Vims>,
+    ) -> Hosted {
         let dir = tempfile::tempdir().unwrap();
         let me = MachineId::random();
         let store = Arc::new(Mutex::new(
@@ -4222,7 +4295,11 @@ mod tests {
         let peers = Peers::new(me, store.clone(), Arc::new(NoDial));
         let vims = Arc::new(FakeVims::new());
         let over = wrap(vims.clone(), store.clone());
-        let coordinator = Arc::new(Coordinator::new(me, store, peers).with_vims(over));
+        let coordinator = Arc::new(
+            Coordinator::new(me, store, peers)
+                .with_vims(over)
+                .with_ask_limit(limit),
+        );
         let mut held = SharedSettings {
             seq: 1,
             projects: vec![portal()],
@@ -4937,7 +5014,10 @@ mod tests {
             });
             numbered_ok(&h, &set_repo("https://github.com/Trilogy-Care/other")).await;
             let held = h.coordinator.held().await.unwrap();
-            assert_eq!(held.projects[0].repo, "https://github.com/Trilogy-Care/other");
+            assert_eq!(
+                held.projects[0].repo,
+                "https://github.com/Trilogy-Care/other"
+            );
         }
     }
 
@@ -5002,20 +5082,23 @@ mod tests {
         assert!(h.vims.calls().is_empty());
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn a_vims_that_does_not_answer_in_time_refuses_the_turn_on_and_does_not_hang_it() {
         use crate::factory::vims::rules::testing::Slow;
-        let h = hosted_over(
+        let h = hosted_limited(
+            Duration::from_millis(50),
             |_| {},
             |vims, _| {
                 linked(&vims, "tomkaczocha");
                 Arc::new(Slow {
                     inner: vims,
-                    delay: Duration::from_millis(300),
+                    delay: Duration::from_millis(600),
                 })
             },
         );
+        let started = std::time::Instant::now();
         let why = refused(&h, &turn_on("portal")).await;
+        assert!(started.elapsed() < Duration::from_millis(500));
         assert!(why.contains("did not answer in time"), "{why}");
         assert!(stored_host(&h).await.is_none());
     }

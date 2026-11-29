@@ -6,10 +6,12 @@
 //! after a machine's id and names the rule; none carries a setting value, and none carries what
 //! Vims said, which can quote output.
 
+use std::sync::Arc;
+
 use foundry_proto::factory::{HostKind, HostSettings, VimsSettings};
 use foundry_proto::settings::SharedSettings;
 
-use super::{Vims, VimsError};
+use super::Vims;
 use crate::factory::github_repo;
 
 /// The reason for a host setting of a repo whose owner is not among `host:vims.owners`.
@@ -79,35 +81,98 @@ pub fn owner_of(url: &str) -> Option<String> {
     repo.split_once('/').map(|(owner, _)| owner.to_owned())
 }
 
-/// Whether the owner of the repo at `url` is among `host:vims.owners`, compared without case. A
-/// repo that is not on GitHub has no owner, so is never allowed.
+/// Whether `owner` is among `owners`, compared trimmed and without case: the one match of an
+/// owner against `host:vims.owners`.
+pub fn owner_listed(owners: &[String], owner: &str) -> bool {
+    owners
+        .iter()
+        .any(|listed| listed.trim().eq_ignore_ascii_case(owner))
+}
+
+/// Whether the owner of the repo at `url` is among `host:vims.owners`. A repo that is not on
+/// GitHub has no owner, so is never allowed.
 pub fn allowed(held: &SharedSettings, url: &str) -> bool {
-    owner_of(url).is_some_and(|owner| {
-        owners(held)
-            .iter()
-            .any(|listed| listed.trim().eq_ignore_ascii_case(&owner))
-    })
+    owner_of(url).is_some_and(|owner| owner_listed(&owners(held), &owner))
+}
+
+/// The reason for a turn-on whose Vims calls did not all end by the deadline.
+pub const NOT_IN_TIME: &str = "cannot turn vims on: Vims did not answer in time; try again";
+
+/// The reason for a turn-on whose Vims call gave no answer to decide on, which leaves out the
+/// error's text: it can quote output.
+pub const COULD_NOT_ASK: &str = "cannot turn vims on: Vims could not be asked, so its login and \
+                                 templates are not known; try again";
+
+/// The reason for a turn-on whose template name starts with `-`, which `vims` would read as a
+/// flag.
+pub const TEMPLATE_DASH: &str = "cannot turn vims on with a template name that starts with `-`";
+
+/// Asks Vims whether `ask` may go ahead, as [`check_turn_on`] does, with its calls (the logins,
+/// the template and the gate template) running together, each on a blocking thread, and all
+/// ended by `until`: past it the turn-on is refused as not answered in time. A call still
+/// running then is left to end on its own, within the 30 seconds one call has.
+pub async fn ask_vims(
+    vims: Arc<dyn Vims>,
+    ask: TurnOn,
+    until: tokio::time::Instant,
+) -> Result<(), String> {
+    let together = async {
+        let login = {
+            let (vims, ask) = (vims.clone(), ask.clone());
+            tokio::task::spawn_blocking(move || check_login(&*vims, &ask))
+        };
+        let template = {
+            let (vims, ask) = (vims.clone(), ask.clone());
+            tokio::task::spawn_blocking(move || {
+                check_template(&*vims, &ask.template, &ask.repo, "the template")
+            })
+        };
+        let gate = ask.gate_template.clone().map(|name| {
+            let (vims, repo) = (vims.clone(), ask.repo.clone());
+            tokio::task::spawn_blocking(move || {
+                check_template(&*vims, &name, &repo, "the gate template")
+            })
+        });
+        let mut answers = vec![login.await, template.await];
+        if let Some(gate) = gate {
+            answers.push(gate.await);
+        }
+        for answer in answers {
+            answer.unwrap_or_else(|_| Err(COULD_NOT_ASK.to_owned()))?;
+        }
+        Ok(())
+    };
+    tokio::time::timeout_at(until, together)
+        .await
+        .unwrap_or_else(|_| Err(NOT_IN_TIME.to_owned()))
 }
 
 /// Asks Vims whether `ask` may go ahead: `vims github` must name `ask.login` for the owner, and
 /// each template named must exist, not be retired and have the project's repo as a source.
-/// Blocking: it runs `vims`.
+/// Blocking: it runs `vims`, one call after the other.
 pub fn check_turn_on(vims: &dyn Vims, ask: &TurnOn) -> Result<(), String> {
-    let links = vims.github().map_err(|error| unasked(&error))?;
-    let named = links
-        .login_for(&ask.owner)
-        .is_some_and(|login| login.eq_ignore_ascii_case(&ask.login));
-    if !named {
-        return Err(
-            "cannot turn vims on until Vims names host:vims.login for the repo's organisation"
-                .into(),
-        );
-    }
+    check_login(vims, ask)?;
     check_template(vims, &ask.template, &ask.repo, "the template")?;
     if let Some(gate) = &ask.gate_template {
         check_template(vims, gate, &ask.repo, "the gate template")?;
     }
     Ok(())
+}
+
+/// Checks that `vims github` names `ask.login` for the owner, without case.
+fn check_login(vims: &dyn Vims, ask: &TurnOn) -> Result<(), String> {
+    let links = vims.github().map_err(|_| COULD_NOT_ASK.to_owned())?;
+    let named = links
+        .login_for(&ask.owner)
+        .is_some_and(|login| login.eq_ignore_ascii_case(&ask.login));
+    if named {
+        Ok(())
+    } else {
+        Err(
+            "cannot turn vims on until Vims names host:vims.login for the repo's organisation"
+                .into(),
+        )
+    }
 }
 
 /// Checks that Vims has `name`, that it is not retired and that `repo` is one of its sources;
@@ -124,7 +189,7 @@ fn check_template(vims: &dyn Vims, name: &str, repo: &str, which: &str) -> Resul
                 "cannot turn vims on: {which} does not exist on Vims"
             ));
         }
-        Err(error) => return Err(unasked(&error)),
+        Err(_) => return Err(COULD_NOT_ASK.to_owned()),
     };
     if template.retired {
         return Err(format!("cannot turn vims on: {which} is retired"));
@@ -154,13 +219,6 @@ fn source_repo(source: &str) -> Option<String> {
     let (owner, name) = plain.split_once('/')?;
     (!owner.is_empty() && !name.is_empty() && !name.contains('/'))
         .then(|| format!("{owner}/{name}"))
-}
-
-/// The reason for a call that gave no answer to decide on. It leaves out the error's text.
-fn unasked(_error: &VimsError) -> String {
-    "cannot turn vims on: Vims could not be asked, so its login and templates are not known; \
-     try again"
-        .into()
 }
 
 /// Doubles of Vims for the tests of the turn-on check, here and in the coordinator.
@@ -383,11 +441,19 @@ mod tests {
         let until = || tokio::time::Instant::now() + std::time::Duration::from_secs(5);
         let good = Arc::new(by_template(template("Trilogy-Care/portal", "")));
         assert_eq!(ask_vims(good, gated.clone(), until()).await, Ok(()));
-        let retired = Arc::new(by_template(template("Trilogy-Care/portal", r#","retired":true"#)));
-        let why = ask_vims(retired, gated, until()).await.expect_err("refused");
+        let retired = Arc::new(by_template(template(
+            "Trilogy-Care/portal",
+            r#","retired":true"#,
+        )));
+        let why = ask_vims(retired, gated, until())
+            .await
+            .expect_err("refused");
         assert!(why.contains("the gate template is retired"), "{why}");
         let none = ask_vims(Arc::new(FakeVims::new()), ask(), until()).await;
-        assert!(none.expect_err("refused").contains("Vims could not be asked"));
+        assert!(
+            none.expect_err("refused")
+                .contains("Vims could not be asked")
+        );
     }
 
     #[tokio::test]
