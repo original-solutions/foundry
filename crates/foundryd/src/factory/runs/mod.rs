@@ -3914,4 +3914,33 @@ mod tests {
             );
         }
     }
+
+    mod the_newest_own_comment_of_a_projects_app_bot {
+        use super::*;
+
+        /// A comment the project's GitHub App bot posted with the factory's marker is the
+        /// project's own, as its login's is. Another App's is not, and with no App held for the
+        /// owner neither is the bot's.
+        #[test]
+        fn is_found_when_the_project_has_the_bot() {
+            let marked = format!("said\n\n{MARKER}");
+            let mut rig = Rig::new();
+            rig.project.bot = Some(APP_BOT.into());
+            let id = rig.sim.comment_as(APP_BOT, &marked);
+            let found = newest_own(&rig.ctx(), ISSUE).unwrap();
+            assert_eq!(found.map(|own| own.id), Some(id));
+
+            rig.sim.comment_as("other-app[bot]", &marked);
+            let found = newest_own(&rig.ctx(), ISSUE).unwrap();
+            assert_eq!(
+                found.map(|own| own.id),
+                Some(id),
+                "another App's is no one's"
+            );
+
+            let rig = Rig::new();
+            rig.sim.comment_as(APP_BOT, &marked);
+            assert!(newest_own(&rig.ctx(), ISSUE).unwrap().is_none());
+        }
+    }
 }
