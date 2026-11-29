@@ -46,7 +46,7 @@ The settings every project's factory runs with: **Pause claims**, **Model**, **E
 **Settings → Projects** is where you manage projects. A project is a repo and a name, shared by every machine. Each project has a block with its name, its repo, **Remove**, and its factory settings:
 
 - **Factory**. A switch that reads **Factory off** or **Factory on**. With it on, the factory builds the project's labelled issues.
-- **GitHub login**. The login the project's claims and pull requests act as. Leave it blank and the factory takes the coordinator's default login.
+- **GitHub login**. The login the project's claims and pull requests act as. Leave it blank when you turn the factory on, and the factory takes the coordinator's default login.
 - **Pause claims**. Stops the project from claiming new issues. Runs already going carry on.
 
 ![Settings → Projects with docs-site's factory on as docs-bot, held on studio, and billing-api turned on with the login shop-bot, waiting in the bar as 2 changes](images/settings-projects.png)
@@ -133,7 +133,7 @@ Under **Kept on this machine**, the page shows what the machine holds in its own
 
 ![A machine's page scrolled to Kept on this machine: two GitHub logins, one marked default and one with Make default, the Add token form, and the gateway key Set and the gateway management key Not set](images/settings-machine-kept.png)
 
-- **GitHub logins**. Each login the machine holds a token for, with `default` beside the machine's default login, which a project with a blank login takes while this machine is the coordinator. **Make default** makes another login the default. A default login with no token reads `default, no token held`.
+- **GitHub logins**. Each login the machine holds a token for, with `default` beside the machine's default login, which a project turned on with a blank login takes while this machine is the coordinator. **Make default** makes another login the default. A default login with no token reads `default, no token held`.
 - To add a token, type the **Login** and the **Token**, then click **Add token**. The page says `Token stored for docs-bot.` Both fields clear when you send, whatever the answer, and the token is shown nowhere.
 - **Keys**. **Gateway key** and **Gateway management key**, each `Set` or `Not set`. Type a new key and click **Set**, or **Replace** for one already set. Sessions that start after a new gateway key use it, and running sessions keep the old one until they end, so revoke the old key at the gateway.
 
