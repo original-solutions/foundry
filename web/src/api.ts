@@ -118,9 +118,10 @@ export interface FactorySettings {
 }
 /** How much of the fleet a project's runs may take beside the others': High weighs 4, Normal 2, Low 1. */
 export type Priority = "high" | "normal" | "low";
-/** One project's factory setting: on or off, the GitHub login it acts as, whether its claims are paused, and its priority. */
+/** One project's factory setting: on or off, the GitHub logins it acts as in order (`login` is the first, as the daemon sends it), whether its claims are paused, and its priority. */
 export interface ProjectFactory {
   on: boolean;
+  logins: string[];
   login: string;
   paused: boolean;
   priority: Priority;
@@ -558,8 +559,8 @@ export async function saveFactorySettings(settings: FactorySettings): Promise<Fa
   return json.settings as FactorySettings;
 }
 
-/** Saves a project's factory setting, whole; a blank login names none, and a priority left out keeps the stored one. Gives the setting as the daemon holds it, with the login the coordinator picked when none was named. */
-export async function setProjectFactory(project: string, factory: { on: boolean; paused: boolean; login: string | null; priority?: Priority }): Promise<ProjectFactory> {
+/** Saves a project's factory setting, whole; no logins (or an empty list) names none, and a priority left out keeps the stored one. Gives the setting as the daemon holds it, with the login the coordinator picked when none was named. */
+export async function setProjectFactory(project: string, factory: { on: boolean; paused: boolean; logins: string[] | null; priority?: Priority }): Promise<ProjectFactory> {
   const { status, json } = await post(`/api/projects/${project}/factory`, factory);
   if (status !== 200) throw refused(status, json);
   return json.factory as ProjectFactory;

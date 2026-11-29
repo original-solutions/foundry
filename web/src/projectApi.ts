@@ -19,19 +19,36 @@ export async function removeProject(id: string): Promise<void> {
 }
 
 /** A project's factory setting as a save sends it: with no priority, so the daemon keeps the stored one. */
-export type FactoryEdit = Omit<ProjectFactory, "priority">;
+export interface FactoryEdit {
+  on: boolean;
+  paused: boolean;
+  logins: string[];
+}
+
+/** The logins typed in a text field: split on commas and whitespace, blanks dropped, in order. */
+export function parseLogins(text: string): string[] {
+  return text.split(/[\s,]+/).filter((login) => login !== "");
+}
+
+/** The logins as one text field shows them, in order. */
+export const showLogins = (logins: string[]): string => logins.join(", ");
+
+/** Whether two lists name the same logins in the same order. */
+export const sameLogins = (a: string[], b: string[]): boolean => a.length === b.length && a.every((login, i) => login === b[i]);
 
 /**
- * Saves a project's whole factory setting, with the login trimmed and a blank one sent as none,
- * which takes the coordinator's default; the setting the daemon answers it holds. The daemon hides
- * only strings, when its secret store cannot be read: the switch and pause it answers are what it
- * holds, and a hidden login is given as the one sent, blank when none was. A priority is sent only
+ * Saves a project's whole factory setting, with each login trimmed, blanks dropped and none sent as
+ * null, which takes the coordinator's default; the setting the daemon answers it holds. The daemon
+ * hides only strings, when its secret store cannot be read: the switch and pause it answers are
+ * what it holds, and a hidden login is given as the one sent at its position, none when none was. A priority is sent only
  * when `priority` is given, so a save that leaves it out keeps the stored one.
  */
 export async function saveProjectFactory(id: string, factory: FactoryEdit, priority?: Priority): Promise<ProjectFactory> {
-  const login = factory.login.trim();
-  const answer = await setProjectFactory(id, { on: factory.on, paused: factory.paused, login: login === "" ? null : login, ...(priority === undefined ? {} : { priority }) });
-  return answer.login === HIDDEN ? { ...answer, login } : answer;
+  const logins = factory.logins.map((login) => login.trim()).filter((login) => login !== "");
+  const answer = await setProjectFactory(id, { on: factory.on, paused: factory.paused, logins: logins.length === 0 ? null : logins, ...(priority === undefined ? {} : { priority }) });
+  if (!answer.logins.includes(HIDDEN) && answer.login !== HIDDEN) return answer;
+  const shown = answer.logins.map((login, i) => (login === HIDDEN ? (logins[i] ?? "") : login)).filter((login) => login !== "");
+  return { ...answer, logins: shown, login: shown[0] ?? "" };
 }
 
 /**
