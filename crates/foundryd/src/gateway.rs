@@ -11,7 +11,9 @@
 //! set, so a key set with `foundryd secret set` counts from the next read, and after the
 //! gateway refuses it, when it is sent again once it has changed or after [`RETRY_REFUSED`]. A
 //! store that cannot read it (a secrets file others can read, say) is not asked again, so it
-//! never prompts every few seconds, until a key is stored ([`Reader::stored`]). A read of the key
+//! never prompts every few seconds, until a key is stored from this machine's page
+//! ([`Reader::stored`]) or [`RETRY_UNREADABLE`] has passed, so a key stored with the command line
+//! is read again without a restart. A read of the key
 //! that has not ended within [`READ_EVERY`] (on a disk that does not answer, say) raises the
 //! item until it ends, and no other read starts meanwhile. Neither the key nor a password in the
 //! URL reaches an item or a log line.
@@ -32,6 +34,11 @@ pub const READ_EVERY: Duration = Duration::from_secs(10);
 /// after five refused keys and forgets a refusal after two idle hours, so this never adds up to
 /// a ban, and a gateway fixed to take the key is seen within it.
 pub const RETRY_REFUSED: Duration = Duration::from_secs(3 * 60 * 60);
+
+/// How long a key the store could not read waits before the store is asked again, so a key
+/// stored with `foundryd secret set` is seen without a restart and a store that stays broken
+/// never prompts every few seconds.
+pub const RETRY_UNREADABLE: Duration = Duration::from_secs(5 * 60);
 
 /// How long the gateway has to answer a read.
 pub const ANSWER_WITHIN: Duration = Duration::from_secs(5);
@@ -204,8 +211,11 @@ enum Key {
         key: String,
         at: Instant,
     },
-    /// The secret store could not read it; not asked again until [`Reader::stored`] clears it.
-    Unreadable,
+    /// The secret store could not read it at `at`; not asked again until [`Reader::stored`]
+    /// clears it, or [`RETRY_UNREADABLE`] has passed.
+    Unreadable {
+        at: Instant,
+    },
 }
 
 /// This machine's reader of the gateway, and the newest health it read.
@@ -215,6 +225,8 @@ pub struct Reader {
     key: Mutex<Key>,
     /// [`RETRY_REFUSED`], shorter in tests.
     retry_refused: Duration,
+    /// [`RETRY_UNREADABLE`], shorter in tests.
+    retry_unreadable: Duration,
     /// [`READ_EVERY`], shorter in tests: how long a read runs before it counts as stuck.
     read_within: Duration,
     /// A read that had not ended when last waited on. The next wait is on it, not a new read.
@@ -231,6 +243,7 @@ impl Reader {
             secrets,
             key: Mutex::new(Key::Unread),
             retry_refused: RETRY_REFUSED,
+            retry_unreadable: RETRY_UNREADABLE,
             read_within: READ_EVERY,
             pending: tokio::sync::Mutex::new(None),
             health: Mutex::new(None),
@@ -273,8 +286,12 @@ impl Reader {
         let mut held = self.key.lock().unwrap_or_else(PoisonError::into_inner);
         let key = match &*held {
             Key::Held(key) => Ok(Some(key.clone())),
-            Key::Unreadable => return Health::KeyUnreadable,
-            Key::Unread | Key::Refused { .. } => self.secrets.get(GATEWAY_MANAGEMENT),
+            Key::Unreadable { at } if at.elapsed() < self.retry_unreadable => {
+                return Health::KeyUnreadable;
+            }
+            Key::Unread | Key::Unreadable { .. } | Key::Refused { .. } => {
+                self.secrets.get(GATEWAY_MANAGEMENT)
+            }
         };
         if let (Key::Refused { key: refused, at }, Ok(Some(key))) = (&*held, &key)
             && refused == key
@@ -284,7 +301,7 @@ impl Reader {
         }
         let health = check(self.url.as_deref(), key.as_ref().map(Option::as_deref));
         *held = match (key, &health) {
-            (_, Health::KeyUnreadable) => Key::Unreadable,
+            (_, Health::KeyUnreadable) => Key::Unreadable { at: Instant::now() },
             (Ok(Some(key)), Health::KeyRefused) => Key::Refused {
                 key,
                 at: Instant::now(),
@@ -315,7 +332,7 @@ impl Reader {
         let mut held = self.key.lock().unwrap_or_else(PoisonError::into_inner);
         let clear = match &*held {
             Key::Unread => false,
-            Key::Unreadable => true,
+            Key::Unreadable { .. } => true,
             Key::Held(key) | Key::Refused { key, .. } => key != value,
         };
         if clear {
@@ -363,8 +380,8 @@ impl Source for Reader {
                     "The gateway cannot be checked: the secret {GATEWAY_MANAGEMENT} could not be \
                      read"
                 ),
-                "See the daemon log for why, fix it, then store the management key again from this \
-                     machine's page in Settings \u{2192} Machines"
+                "See the daemon log for why and fix it. The key is read again within 5 minutes, or at \
+                     once when it is stored from this machine's page in Settings \u{2192} Machines"
                     .to_owned(),
             ),
             Some(Health::KeyRefused) => (
@@ -949,7 +966,10 @@ mod tests {
         reader.read_once().await;
         assert_eq!(reads(&secrets), 2, "read again after the bound");
         assert_ne!(reader.health(), Some(Health::KeyUnreadable));
-        assert!(!matches!(*reader.key.lock().unwrap(), Key::Unreadable { .. }));
+        assert!(!matches!(
+            *reader.key.lock().unwrap(),
+            Key::Unreadable { .. }
+        ));
     }
 
     #[test]
