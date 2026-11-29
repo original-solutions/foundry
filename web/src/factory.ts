@@ -31,7 +31,7 @@ export const FactoryContext = createContext<Record<string, ProjectFactory> | und
 export const FACTORY_OFF: ProjectFactory = { on: false, login: "", paused: false, priority: "normal" };
 
 /** A project's factory setting as a key that does not depend on the order of a JSON object's fields. */
-const keyOf = (f: ProjectFactory) => `${f.on}|${f.paused}|${f.login}`;
+const keyOf = (f: ProjectFactory) => `${f.on}|${f.paused}|${f.login}|${f.priority ?? "normal"}`;
 
 /**
  * The daemon's answer to a project's last accepted save, shown until the settings catch up over the

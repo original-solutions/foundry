@@ -411,7 +411,7 @@ describe("SettingsProjects", () => {
       type("GitHub login for foundry", "x");
       fireEvent.click(screen.getByRole("button", { name: "Save 2 changes" }));
       await waitFor(() => expect(posts(calls)).toHaveLength(2));
-      for (const call of posts(calls) as { body: object }[]) expect("priority" in call.body).toBe(false);
+      for (const call of posts(calls) as unknown as { body: object }[]) expect("priority" in call.body).toBe(false);
     });
 
     it("keeps the new value shown after an accepted save while the context still holds the old one", async () => {
