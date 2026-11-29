@@ -1608,19 +1608,56 @@ mod adopt_tests {
     }
 
     #[tokio::test]
-    async fn a_failed_session_is_left_alone() {
+    async fn a_failed_session_whose_files_are_gone_is_left_alone() {
         let exited = Some((false, TerminalState::Exited, Some(0)));
         let failed = Seed {
             state: SessionState::Failed,
             ..WORKING
         };
         let (_data, sessions, id) = with_a_session_record(exited, failed);
+        let (settings, curl, _) = sessions.inner.files(id);
+        std::fs::remove_file(settings).unwrap();
+        std::fs::remove_file(curl).unwrap();
         let before = record(&sessions, id).unwrap();
 
         sessions.adopt().await;
 
         assert_eq!(record(&sessions, id), Some(before));
         assert!(!lock(&sessions.inner.live).contains_key(&id));
+    }
+
+    #[tokio::test]
+    async fn a_failed_session_that_left_its_files_is_ended_again_and_they_are_removed() {
+        let exited = Some((false, TerminalState::Exited, Some(0)));
+        let failed = Seed {
+            state: SessionState::Failed,
+            ..WORKING
+        };
+        let (_data, sessions, id) = with_a_session_record(exited, failed);
+        let (_, _, given) = sessions.inner.files(id);
+        claude::write_new_private(&given, b"{}").unwrap();
+        let before = record(&sessions, id).unwrap();
+
+        sessions.adopt().await;
+
+        assert_eq!(record(&sessions, id), Some(before), "still failed, as it was");
+        assert!(files_gone(&sessions, id));
+        assert!(!lock(&sessions.inner.live).contains_key(&id));
+    }
+
+    #[tokio::test]
+    async fn a_given_file_no_session_record_names_is_removed_and_a_named_one_is_kept() {
+        let running = Some((false, TerminalState::Running, None));
+        let (_data, sessions, id) = with_a_session_record(running, WORKING);
+        let (_, _, named) = sessions.inner.files(id);
+        claude::write_new_private(&named, b"{}").unwrap();
+        let (_, _, orphan) = sessions.inner.files(SessionId::random());
+        claude::write_new_private(&orphan, b"{}").unwrap();
+
+        sessions.adopt().await;
+
+        assert!(!orphan.exists(), "an orphan is left");
+        assert!(named.exists(), "a session's own is removed");
     }
 
     #[tokio::test]
