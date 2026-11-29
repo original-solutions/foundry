@@ -2041,6 +2041,28 @@ mod tests {
             assert!(rig.worker.calls().is_empty());
         }
 
+        /// The project's GitHub App bot is the factory: a label it applied is approved by the
+        /// fresh claim, as the factory's login's is. With no App held for the owner the bot is
+        /// nobody, and the claim is refused.
+        #[test]
+        fn a_fresh_claim_approves_a_label_the_projects_app_bot_applied() {
+            let by_the_bot = || with_the_bot(&approval_answer(LABELED_AT, APP_SLUG, &[]));
+            let mut rig = Rig::new();
+            rig.project.bot = Some(APP_BOT.into());
+            rig.sim.set_approval(by_the_bot());
+            assert!(matches!(
+                claim_it(&rig).unwrap(),
+                ClaimOutcome::Claimed { .. }
+            ));
+
+            let rig = Rig::new();
+            rig.sim.set_approval(by_the_bot());
+            assert!(matches!(
+                claim_it(&rig).unwrap(),
+                ClaimOutcome::Refused { .. }
+            ));
+        }
+
         /// The runner's case "a refusal already explained since the label is not commented
         /// again".
         #[test]
@@ -3371,6 +3393,35 @@ mod tests {
                 goes_stuck_unapproved(&rig, &run);
             }
 
+            /// The project's GitHub App bot posts the claim comment: the takeover finds it as
+            /// the factory's. With no App held for the owner it is another login's comment, no
+            /// claim at all.
+            #[test]
+            fn a_takeover_finds_a_claim_comment_the_projects_app_bot_posted() {
+                let bot_claimed = |rig: &Rig| -> RunId {
+                    let run = run_id(1);
+                    rig.sim.set_labels(&["factory:triage"]);
+                    rig.sim.set_assignees(&[LOGIN]);
+                    rig.sim.comment_as(
+                        APP_BOT,
+                        &crate::factory::github::claim_comment(&run, &Target::Machine(elsewhere())),
+                    );
+                    rig.sim.set_approval(removed_by_the_claim("tom", &[]));
+                    run
+                };
+                let mut rig = Rig::new();
+                rig.project.bot = Some(APP_BOT.into());
+                rig.worker.on_create(Ok(ws_id()));
+                let run = bot_claimed(&rig);
+                assert_eq!(pass(&rig, &run), StartStep::Waiting(Wait::Workspace));
+                assert!(!rig.ledger.read(&run).unwrap().is_empty());
+
+                let rig = Rig::new();
+                let run = bot_claimed(&rig);
+                assert!(matches!(pass(&rig, &run), StartStep::Skipped { .. }));
+                assert!(rig.ledger.read(&run).unwrap().is_empty());
+            }
+
             /// An approval history with a malformed timestamp fails the takeover before it
             /// records or does anything, even where the label is a stranger's: the read checks
             /// every timestamp, and a later pass reads it again.
@@ -3987,6 +4038,34 @@ mod tests {
                 );
                 assert!(start_sessions(&rig).is_empty());
                 assert_eq!(rig.sim.labels(), vec!["factory:stuck"]);
+            }
+
+            /// The project's GitHub App bot is the factory: its edit of the text after the
+            /// approval is no stranger's, so the session starts. With no App held for the owner
+            /// the same edit sends the run stuck.
+            #[test]
+            fn a_text_the_projects_app_bot_edited_after_the_approval_still_starts_the_session() {
+                let edited_by_the_bot = || {
+                    with_the_bot(&approval_answer(
+                        "2026-10-04T12:00:00Z",
+                        "tom",
+                        &[("2026-10-04T10:30:00Z", APP_SLUG)],
+                    ))
+                };
+                let (mut rig, run) = workspace_shown();
+                rig.project.bot = Some(APP_BOT.into());
+                rig.sim.set_approval(edited_by_the_bot());
+                assert_eq!(pass(&rig, &run), StartStep::Started { session: session() });
+
+                let (rig, run) = workspace_shown();
+                rig.sim.set_approval(edited_by_the_bot());
+                assert_eq!(
+                    pass(&rig, &run),
+                    StartStep::Stuck {
+                        reason: TEXT_CHANGED.into()
+                    }
+                );
+                assert!(start_sessions(&rig).is_empty());
             }
 
             /// A text history that cannot be judged whole since the approval counts as changed:
@@ -4655,6 +4734,33 @@ mod tests {
                         name: "fac/8-1".into()
                     }
                 );
+            }
+
+            /// The project's GitHub App opens its pull requests as its bot, which GraphQL
+            /// reads as `app/<slug>`: a second attempt carries on from it. With no App held for
+            /// the owner it is a stranger's.
+            #[test]
+            fn carries_on_from_an_open_pull_request_of_the_projects_app_bot() {
+                let mut rig = rig_for_second_attempt();
+                rig.project.bot = Some(APP_BOT.into());
+                rig.sim.closing_pull_by_the_bot(12, "fac/8-1", "main");
+                let run = second_attempt(&rig);
+                pass(&rig, &run);
+                assert_eq!(
+                    first_create(&rig).checkout,
+                    Checkout::Branch {
+                        name: "fac/8-1".into()
+                    }
+                );
+
+                let rig = rig_for_second_attempt();
+                rig.sim.closing_pull_by_the_bot(12, "fac/8-1", "main");
+                let run = second_attempt(&rig);
+                pass(&rig, &run);
+                assert!(matches!(
+                    first_create(&rig).checkout,
+                    Checkout::NewBranch { .. }
+                ));
             }
 
             /// The runner's case "does not take another login's pull request when no host has

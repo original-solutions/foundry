@@ -3494,6 +3494,51 @@ mod tests {
             );
         }
 
+        /// The project's GitHub App bot posts claim comments as the factory's login did: the
+        /// pass finds a claim of ours in one, and a claim of another factory's in another.
+        /// With no App held for the owner they are another login's comments, no claim at all.
+        #[test]
+        fn a_claim_comment_the_projects_app_bot_posted_is_found_as_the_logins_own() {
+            const BOT: &str = "original-solutions-foundry[bot]";
+            let run = RunId::new(REPO, 5, 1).unwrap();
+            let claim = |rig: &Rig| {
+                rig.hub.issue(5, &["factory:triage"]);
+                rig.hub.issue(4, &["factory:building"]);
+                for number in [4, 5] {
+                    rig.hub
+                        .edit(number, |issue| issue.assignees = vec![LOGIN.into()]);
+                }
+                rig.hub.comment_as(
+                    5,
+                    BOT,
+                    &crate::factory::github::claim_comment(
+                        &run,
+                        &Target::Machine(builder_machine()),
+                    ),
+                );
+                rig.hub.comment_as(
+                    4,
+                    BOT,
+                    "Claimed by machine vps.\n\n<!-- softfac:claim vps -->",
+                );
+            };
+            let mut rig = Rig::new();
+            rig.project.bot = Some(BOT.into());
+            claim(&rig);
+            let report = rig.pass();
+            assert_eq!(
+                report.foreign.iter().map(|f| f.issue).collect::<Vec<_>>(),
+                vec![4]
+            );
+            assert!(!rig.ledger.read(&run).unwrap().is_empty());
+
+            let mut rig = Rig::new();
+            claim(&rig);
+            let report = rig.pass();
+            assert!(report.foreign.is_empty(), "{:?}", report.foreign);
+            assert!(rig.ledger.read(&run).unwrap().is_empty());
+        }
+
         #[test]
         fn a_claim_marker_in_another_logins_comment_is_no_claim_of_ours() {
             let mut rig = Rig::new();

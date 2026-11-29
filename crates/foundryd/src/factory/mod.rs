@@ -2166,6 +2166,64 @@ mod tests {
         assert_eq!(logged.warnings().len(), 3, "{}", logged.text());
     }
 
+    /// An owner whose App is no longer held is read clear: a failure after it is logged again,
+    /// as after a read that succeeded.
+    #[test]
+    fn an_owner_found_to_hold_no_app_is_logged_again_when_it_fails_after() {
+        let logged = crate::test_log::Logged::default();
+        let _capture = logged.capture();
+        let bots = Bots::default();
+        assert_eq!(bots.of("acme", Err(refused("acme"))), None);
+        let none = github::app::MintError::NoApp {
+            owner: "acme".into(),
+        };
+        assert_eq!(bots.of("acme", Err(none)), None);
+        assert_eq!(bots.of("acme", Err(refused("acme"))), None);
+        let warnings = logged.warnings();
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+    }
+
+    /// The daemon's trackers read the bot of an owner through the minter over GitHub: the App
+    /// held for `original-solutions` has its slug from `GET /app`, and an owner with no App
+    /// held has none.
+    #[test]
+    fn the_trackers_bot_is_the_slug_of_the_app_held_for_the_owner() {
+        struct Github;
+        impl github::app::Http for Github {
+            fn send(&self, request: &github::app::Request) -> Result<github::app::Reply, String> {
+                assert_eq!(request.path, "/app", "{request:?}");
+                Ok(github::app::Reply {
+                    status: 200,
+                    body: r#"{"id":5972789,"slug":"original-solutions-foundry"}"#.into(),
+                })
+            }
+
+            fn api(&self) -> &str {
+                "fake"
+            }
+        }
+        let secrets = crate::secrets::MemorySecrets::default();
+        secrets
+            .set(
+                "github-app:original-solutions",
+                &format!("5972789\n{}", crate::secrets::test_app_pem()),
+            )
+            .unwrap();
+        let secrets: Arc<dyn Secrets> = Arc::new(secrets);
+        let wall: crate::factory::ledger::WallClock = Arc::new(|| 1_795_688_592_000);
+        let minter = Arc::new(github::app::AppTokens::new(
+            secrets.clone(),
+            Arc::new(Github),
+            wall,
+        ));
+        let trackers = Trackers::with_app_tokens(secrets, Arc::new(FakeClock::new()), minter);
+        assert_eq!(
+            trackers.bot("original-solutions"),
+            Some("original-solutions-foundry[bot]".to_string())
+        );
+        assert_eq!(trackers.bot("acme"), None);
+    }
+
     /// An owner with no App held is the factory's login alone, as on base: nothing to log.
     #[test]
     fn an_owner_with_no_app_held_has_no_bot_and_logs_nothing() {

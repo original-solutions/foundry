@@ -4596,4 +4596,41 @@ mod tests {
             assert_eq!(feedback_name(&run, 3), "fac/8-1-f3");
         }
     }
+    mod the_text_of_a_building_run {
+        use super::*;
+        use crate::factory::runs::testing::{
+            APP_BOT, APP_SLUG, ISSUE, LABELED_AT, Rig, approval_answer, with_the_bot,
+        };
+
+        fn seen() -> Seen {
+            Seen {
+                approved_at: Some(LABELED_AT.into()),
+                ..Seen::default()
+            }
+        }
+
+        /// The project's GitHub App bot is the factory: its edit of the text after the approval
+        /// leaves the text standing. With no App held for the owner it is a stranger's edit.
+        #[test]
+        fn stands_after_an_edit_by_the_projects_app_bot() {
+            let edited_by_the_bot = || {
+                with_the_bot(&approval_answer(
+                    "2026-10-04T12:00:00Z",
+                    "tom",
+                    &[("2026-10-04T10:30:00Z", APP_SLUG)],
+                ))
+            };
+            let mut rig = Rig::new();
+            rig.project.bot = Some(APP_BOT.into());
+            rig.sim.set_approval(edited_by_the_bot());
+            assert_eq!(text_stop(&rig.ctx(), ISSUE, &seen()).unwrap(), None);
+
+            let rig = Rig::new();
+            rig.sim.set_approval(edited_by_the_bot());
+            assert_eq!(
+                text_stop(&rig.ctx(), ISSUE, &seen()).unwrap(),
+                Some((TEXT_CODE, CHANGED_DURING_BUILD))
+            );
+        }
+    }
 }

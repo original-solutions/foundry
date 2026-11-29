@@ -6798,6 +6798,16 @@ mod tests {
             None,
             APP_BOT
         ));
+        // A name told to be a person's is no App's, whatever it is spelled like.
+        assert!(!is_app_bot(APP_BOT, Some("User"), APP_BOT));
+        assert!(!is_app_bot(
+            "app/original-solutions-foundry",
+            Some("User"),
+            APP_BOT
+        ));
+        // A bot with no slug names nobody.
+        assert!(!is_app_bot("app/", None, "[bot]"));
+        assert!(!is_app_bot("[bot]", None, "[bot]"));
     }
 
     fn approval_as(answer: &str, who: &[&str], bot: Option<&str>) -> Approval {

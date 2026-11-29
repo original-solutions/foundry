@@ -1216,6 +1216,30 @@ pub(crate) mod testing {
     /// When the instructor applied `factory:ready`.
     pub const LABELED_AT: &str = "2026-10-04T10:00:00Z";
     pub const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+    /// The GitHub App bot of the project a test gives one, as REST names it.
+    pub const APP_BOT: &str = "original-solutions-foundry[bot]";
+    /// The same bot's login as GraphQL names it (`__typename: "Bot"`).
+    pub const APP_SLUG: &str = "original-solutions-foundry";
+
+    /// `answer`, an approval read, with every actor or editor whose login is [`APP_SLUG`] a
+    /// `Bot`, as GraphQL gives the App's own acts.
+    pub fn with_the_bot(answer: &str) -> String {
+        fn walk(value: &mut Value) {
+            match value {
+                Value::Object(map) => {
+                    if map.get("login").and_then(Value::as_str) == Some(APP_SLUG) {
+                        map.insert("__typename".into(), json!("Bot"));
+                    }
+                    map.values_mut().for_each(walk);
+                }
+                Value::Array(items) => items.iter_mut().for_each(walk),
+                _ => {}
+            }
+        }
+        let mut value: Value = serde_json::from_str(answer).unwrap();
+        walk(&mut value);
+        value.to_string()
+    }
 
     /// A pull request GitHub shows.
     #[derive(Clone, Debug)]
@@ -1353,6 +1377,20 @@ pub(crate) mod testing {
                 "baseRefName": base,
                 "isCrossRepository": cross,
                 "author": {"__typename": "User", "login": author},
+            }));
+        }
+
+        /// What the closing-pull-requests query answers: one open pull request closing the
+        /// issue, by the GitHub App bot [`APP_SLUG`].
+        pub fn closing_pull_by_the_bot(&self, number: u64, head: &str, base: &str) {
+            self.lock().closing.push(json!({
+                "number": number,
+                "url": format!("https://github.com/{REPO}/pull/{number}"),
+                "state": "OPEN",
+                "headRefName": head,
+                "baseRefName": base,
+                "isCrossRepository": false,
+                "author": {"__typename": "Bot", "login": APP_SLUG},
             }));
         }
 
@@ -3839,6 +3877,41 @@ mod tests {
         #[test]
         fn starts_again_with_no_record() {
             assert_eq!(time_waited(None, 3, 9_000), None);
+        }
+    }
+
+    mod the_status_comment_of_a_projects_app_bot {
+        use super::*;
+
+        /// The status comment the project's GitHub App bot posted is the project's own: the
+        /// next status edits it in place. With no App held for the owner it is another login's,
+        /// and a new comment is posted.
+        #[test]
+        fn is_edited_in_place_when_the_project_has_the_bot() {
+            let old = format!("old\n\n{STATUS_MARKER}");
+            let mut rig = Rig::new();
+            rig.project.bot = Some(APP_BOT.into());
+            let id = rig.sim.comment_as(APP_BOT, &old);
+            rig.ctx().upsert_status(ISSUE, "new").unwrap();
+            assert_eq!(rig.sim.comments().len(), 1);
+            assert!(rig.sim.comments()[0].starts_with("new"));
+            let writes = rig.sim.writes();
+            assert_eq!(writes.len(), 1, "{writes:?}");
+            assert!(
+                writes[0].contains(&format!("PATCH repos/{REPO}/issues/comments/{id}")),
+                "{writes:?}"
+            );
+
+            let rig = Rig::new();
+            rig.sim.comment_as(APP_BOT, &old);
+            rig.ctx().upsert_status(ISSUE, "new").unwrap();
+            assert_eq!(rig.sim.comments().len(), 2);
+            assert_eq!(rig.sim.comments()[0], old);
+            let writes = rig.sim.writes();
+            assert!(
+                writes.len() == 1 && writes[0].starts_with(&format!("issue comment {ISSUE}")),
+                "{writes:?}"
+            );
         }
     }
 }
