@@ -4994,7 +4994,7 @@ mod tests {
                 other_project(),
                 ProjectFactory {
                     on: true,
-                    login: LOGIN.into(),
+                    logins: vec![LOGIN.into()],
                     ..Default::default()
                 },
             );
@@ -8886,7 +8886,7 @@ mod tests {
                 other_project(),
                 ProjectFactory {
                     on: true,
-                    login: LOGIN.into(),
+                    logins: vec![LOGIN.into()],
                     ..Default::default()
                 },
             );
@@ -9752,6 +9752,7 @@ mod tests {
                 shared: &rig.shared,
                 book: &rig.book,
                 clock: &*rig.clock,
+                credential: rig.credential.clone(),
             };
             run(&world, &mut rig.memo)
         }
@@ -9765,7 +9766,7 @@ mod tests {
                 other_project(),
                 ProjectFactory {
                     on: true,
-                    login: LOGIN.into(),
+                    logins: vec![LOGIN.into()],
                     ..Default::default()
                 },
             );
