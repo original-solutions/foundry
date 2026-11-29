@@ -33,9 +33,16 @@ import { ProjectFace } from "./ProjectFace";
  */
 export type Lens = "lanes" | "shipping" | "timeline";
 
-/** The lens a path shows: the board's own paths name one, any other shows the lanes. */
-export function lensOf(path: string): Lens {
-  return path === "/shipping" ? "shipping" : path === "/timeline" ? "timeline" : "lanes";
+/** The board's paths, one per lens: the one place they are named. */
+const lenses = [
+  { lens: "lanes", name: "Lanes", to: "/" },
+  { lens: "shipping", name: "Shipping", to: "/shipping" },
+  { lens: "timeline", name: "Timeline", to: "/timeline" },
+] as const;
+
+/** The lens a path shows: the board's own paths (`/`, `/shipping`, `/timeline`) name one; any other path is not the board. */
+export function lensOf(path: string): Lens | undefined {
+  return lenses.find((l) => l.to === path)?.lens;
 }
 
 export { BOARD_BUSY_EVERY };
@@ -85,7 +92,7 @@ export function Board({
   /** The sessions this machine keeps steps for, which the timeline reads. */
   traced: Set<string>;
 }) {
-  const lens = useRouterState({ select: (s) => lensOf(s.location.pathname) });
+  const lens = useRouterState({ select: (s) => lensOf(s.location.pathname) ?? "lanes" });
   const workspaces = machines.flatMap((m) => m.workspaces);
   const sessions = workspaces.reduce((n, w) => n + w.sessions.length, 0);
   const shells = workspaces.reduce((n, w) => n + w.shells.length, 0);
@@ -454,12 +461,6 @@ function ChangesFooter({ card, onScreen, onOpen }: { card: Card; onScreen: boole
     </button>
   );
 }
-
-const lenses = [
-  { lens: "lanes", name: "Lanes", to: "/" },
-  { lens: "shipping", name: "Shipping", to: "/shipping" },
-  { lens: "timeline", name: "Timeline", to: "/timeline" },
-] as const;
 
 /** The three links that choose how the board is read: its lanes, its shipping grouping and its timeline. */
 function LensLinks({ lens }: { lens: Lens }) {

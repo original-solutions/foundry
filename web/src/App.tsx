@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { createRootRoute, createRoute, createRouter, useNavigate, useParams, useRouterState } from "@tanstack/react-router";
 import { useEffect, useLayoutEffect, useMemo, useState } from "react";
-import { Board } from "./Board";
+import { Board, lensOf } from "./Board";
 // The extension is spelled out: on a case-insensitive disk (macOS) "./Factory" finds factory.ts first.
 import { Factory } from "./Factory.tsx";
 import { FactoryContext } from "./factory";
@@ -192,6 +192,7 @@ function Layout() {
   // A workspace's changes belong to the page they were opened on: moving to another address,
   // Back included, closes them, so they never cover a page they were not opened over.
   const pathname = useRouterState({ select: (s) => s.location.pathname });
+  const lens = lensOf(pathname);
   const [changesAt, setChangesAt] = useState(pathname);
   if (changesAt !== pathname) {
     setChangesAt(pathname);
@@ -324,7 +325,7 @@ function Layout() {
   const standing = useOpenStanding(terminalId, located !== undefined && needsYouIn(located.glyph, located.workspace.factory));
   useShortcut("j", next ? () => show(next.next.terminal) : undefined);
   const commands = useCommands({
-    screen: terminalId ? "terminal" : onMachines ? "machines" : onFactory ? "factory" : onSettings ? "settings" : pathname === "/shipping" ? "shipping" : pathname === "/timeline" ? "timeline" : "board",
+    screen: terminalId ? "terminal" : onMachines ? "machines" : onFactory ? "factory" : onSettings ? "settings" : lens && lens !== "lanes" ? lens : "board",
     next,
     onNext: show,
     onCreate: () => openCreate(),

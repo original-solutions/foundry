@@ -1,6 +1,7 @@
 import { Link, useRouterState } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import type { FactoryStatus } from "./api";
+import { lensOf } from "./Board";
 import { SparkIcon } from "./FirstPrompt";
 import type { MachineView } from "./fleet";
 import { jumpKey, SearchIcon } from "./JumpPalette";
@@ -15,6 +16,13 @@ export const releaseWaiting = (machines: MachineView[]): boolean => machines.som
 /** How many runs are held up across every project's factory. */
 export const heldUp = (factory: Record<string, FactoryStatus> | undefined): number => Object.values(factory ?? {}).reduce((n, status) => n + status.held_up.length, 0);
 
+/** The three marks on the places: how many terminals need you, how many runs are held up, how many machines are offline. */
+export const navMarks = (machines: MachineView[], factory: Record<string, FactoryStatus> | undefined) => ({
+  needs: needing(machines).length,
+  held: heldUp(factory),
+  offline: machines.filter((m) => m.status === "offline").length,
+});
+
 const destination = "relative hidden items-center gap-1.5 rounded-md px-2.5 py-1 text-sm font-medium transition-colors md:flex";
 
 /**
@@ -27,12 +35,10 @@ const destination = "relative hidden items-center gap-1.5 rounded-md px-2.5 py-1
  */
 export function TopBar({ machines, factory, onJump, onCreate }: { machines: MachineView[]; factory: Record<string, FactoryStatus> | undefined; onJump: () => void; onCreate: () => void }) {
   const path = useRouterState({ select: (s) => s.location.pathname });
-  const needs = needing(machines).length;
-  const held = heldUp(factory);
-  const offline = machines.filter((m) => m.status === "offline").length;
+  const { needs, held, offline } = navMarks(machines, factory);
   const release = releaseWaiting(machines);
   const on = (current: boolean) => (current ? "bg-neutral-700 text-neutral-50" : "text-neutral-400 hover:text-neutral-200");
-  const onBoard = path === "/" || path === "/shipping" || path === "/timeline";
+  const onBoard = lensOf(path) !== undefined;
   const here = (current: boolean) => (current ? ("page" as const) : undefined);
   return (
     <header className="flex shrink-0 items-center gap-1 border-b border-neutral-800 bg-neutral-900 px-3 py-2 text-neutral-100">

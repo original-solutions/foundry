@@ -1,11 +1,10 @@
 import { Link, useRouterState } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import type { FactoryStatus } from "./api";
-import { BoardIcon, MachinesIcon } from "./Board";
+import { BoardIcon, lensOf, MachinesIcon } from "./Board";
 import { FactoryIcon } from "./FactoryMark";
 import type { MachineView } from "./fleet";
-import { needing } from "./needing";
-import { heldUp } from "./TopBar";
+import { navMarks } from "./TopBar";
 
 const item = "relative flex flex-col items-center gap-1 pt-2 pb-1.5 text-[11px] font-medium transition-colors";
 
@@ -17,10 +16,8 @@ const item = "relative flex flex-col items-center gap-1 pt-2 pb-1.5 text-[11px] 
  */
 export function PhoneNav({ machines, factory, onMenu }: { machines: MachineView[]; factory: Record<string, FactoryStatus> | undefined; onMenu: () => void }) {
   const path = useRouterState({ select: (s) => s.location.pathname });
-  const needs = needing(machines).length;
-  const held = heldUp(factory);
-  const offline = machines.filter((m) => m.status === "offline").length;
-  const onBoard = path === "/" || path === "/shipping" || path === "/timeline";
+  const { needs, held, offline } = navMarks(machines, factory);
+  const onBoard = lensOf(path) !== undefined;
   return (
     <nav aria-label="Home" className="grid shrink-0 grid-cols-4 border-t border-neutral-800 bg-neutral-900 pb-[env(safe-area-inset-bottom)] md:hidden">
       <Tab to="/" name="Board" on={onBoard} icon={<BoardIcon />} count={needs} tone="bg-amber-400 text-neutral-950" words={`${needs} ${needs === 1 ? "needs" : "need"} you`} />
