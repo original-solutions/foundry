@@ -101,7 +101,9 @@ describe("Factory", () => {
     const { project } = await show(overview(), { p1: holding });
     const p = within(project);
     expect(screen.getByRole("heading", { name: "Factory" })).toBeDefined();
-    expect(screen.getByRole("link", { name: "Board" }).getAttribute("href")).toBe("/");
+    // The top bar carries the Board and Machines links now; the page does not.
+    expect(screen.queryByRole("link", { name: "Board" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "Machines" })).toBeNull();
     expect(p.getByText(/Holds the lease at generation 7, on studio/)).toBeDefined();
     expect(p.getByText("This repo sets factory.owner, which Foundry ignores: the lease decides which machine acts.")).toBeDefined();
 
