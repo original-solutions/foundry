@@ -1109,7 +1109,21 @@ mod tests {
             }
         }
         assert_eq!(seen, written, "the records on the wire");
-        assert!(seen.is_sorted_by(|a, b| a < b), "{seen:?}");
+        let until = Instant::now() + TICK * 3;
+        while let Ok(Some(text)) = timeout(
+            until.saturating_duration_since(Instant::now()),
+            theirs.recv.recv(),
+        )
+        .await
+        {
+            if let PeerMessage::Records { records, .. } = serde_json::from_str(&text).unwrap() {
+                assert!(
+                    records.is_empty(),
+                    "a later round resent records: {:?}",
+                    records.iter().map(AnyRecord::version).collect::<Vec<_>>()
+                );
+            }
+        }
         accept.abort();
     }
 
@@ -1154,5 +1168,22 @@ mod tests {
         );
         dial.abort();
         drop(coordinator);
+    }
+
+    #[tokio::test]
+    async fn a_heartbeat_skips_a_full_queue_and_ends_only_when_the_queue_is_closed() {
+        let open = Open {
+            peer: MachineId::random(),
+            speak: PROTOCOL,
+            sent: 0,
+            factory_sent: 0,
+        };
+        let (send, mut recv) = tokio::sync::mpsc::channel::<String>(1);
+        send.try_send("queued".to_owned()).unwrap();
+        assert!(beat(&send, &open), "a full queue ended the link");
+        assert_eq!(recv.try_recv().as_deref(), Ok("queued"));
+        assert!(recv.try_recv().is_err(), "the heartbeat took a slot");
+        drop(recv);
+        assert!(!beat(&send, &open), "a closed queue did not end the link");
     }
 }
