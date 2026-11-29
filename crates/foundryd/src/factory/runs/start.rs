@@ -57,7 +57,7 @@ use crate::factory::github::read::{
     issue_query_args,
 };
 use crate::factory::github::{
-    Blocker, Claim, IssueDetail, OpenPullRequest, OtherKind, Tracker, TrackerError, newest_claim,
+    Claim, IssueDetail, OpenPullRequest, OtherKind, Tracker, TrackerError, newest_claim,
 };
 use crate::factory::ledger::events::{
     Cause, CauseStep, Event, ModelOption, OptionValue, Outcome, ResumedFrom, names,
@@ -69,7 +69,7 @@ use crate::factory::lifecycle::{
     Action, Event as LifecycleEvent, InvalidTransition, State, transition,
 };
 use crate::factory::messages::{self, CUT_SHORT_COMMENT, Message, ResumeFrom};
-use crate::factory::pass::POSTPONED;
+use crate::factory::pass::{FROM_TEXT, POSTPONED, blocked_by};
 use crate::factory::text;
 use crate::factory::worker::{CreateWorkspace, Target, WorkerError};
 use crate::sessions::factory::{BODY_PATH, FactoryStart, SendRefused};
@@ -124,23 +124,6 @@ pub fn claims_paused(settings: &super::RunSettings) -> Option<ClaimPause> {
     } else {
         None
     }
-}
-
-/// "blocked by #2, other/repo#3", each blocker followed by the note the pass's claims step shows
-/// after a blocker named in `## Depends on` text.
-fn blocked_by_text(repo: &str, blockers: &[Blocker]) -> String {
-    let named: Vec<String> = blockers
-        .iter()
-        .map(|blocker| {
-            let note = " (from Depends on, add the GitHub link)";
-            if blocker.repo.eq_ignore_ascii_case(repo) {
-                format!("#{}{note}", blocker.number)
-            } else {
-                format!("{}#{}{note}", blocker.repo, blocker.number)
-            }
-        })
-        .collect();
-    format!("blocked by {}", named.join(", "))
 }
 
 /// What [`claim`] did.
@@ -204,7 +187,7 @@ pub fn claim(ctx: &RunContext<'_>, issue: u64, target: Target) -> Result<ClaimOu
     let blockers = ctx.tracker.text_blockers(repo, issue, &detail.body)?;
     if !blockers.is_empty() {
         return Ok(ClaimOutcome::Skipped {
-            reason: blocked_by_text(repo, &blockers),
+            reason: blocked_by(repo, &blockers, FROM_TEXT),
         });
     }
     // Before the claim: nothing is written for an issue that is not approved except the
