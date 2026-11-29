@@ -1190,6 +1190,22 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_host_setting_key_that_names_neither_a_kind_nor_a_project_is_refused() {
+        for text in [
+            "host:",
+            "host:not-a-kind-or-id",
+            "host:x:y",
+            "host:Vims",
+            "host:vims:x",
+            "host",
+            "hosts",
+        ] {
+            assert!(text.parse::<SettingKey>().is_err(), "{text}");
+            parse_error::<SettingKey>(&format!("\"{text}\""));
+        }
+    }
+
+    #[test]
     fn each_factory_edit_names_its_setting_and_the_value_it_leaves() {
         let project = ProjectId::random();
         let edits = [
@@ -1529,22 +1545,6 @@ pub(crate) mod tests {
             SettingKey::ProjectFactory(project),
         ] {
             assert!(!key.is_host(), "{key}");
-        }
-    }
-
-    #[test]
-    fn a_host_setting_key_that_names_neither_a_kind_nor_a_project_is_refused() {
-        for text in [
-            "host:",
-            "host:not-a-kind-or-id",
-            "host:x:y",
-            "host:Vims",
-            "host:vims:x",
-            "host",
-            "hosts",
-        ] {
-            assert!(text.parse::<SettingKey>().is_err(), "{text}");
-            parse_error::<SettingKey>(&format!("\"{text}\""));
         }
     }
 
