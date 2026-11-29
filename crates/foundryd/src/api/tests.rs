@@ -3025,6 +3025,7 @@ async fn an_error_response_hides_the_credentials_in_every_text_it_holds() {
         unpushed: vec![format!("abc123 push to {url}")],
         submodules: vec![format!("sub {url}")],
         detached: false,
+        factory_sessions: Vec::new(),
     })))
     .await;
     assert_eq!(status, 409);
