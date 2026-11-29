@@ -42,9 +42,14 @@
 //!    issue it did not claim, whether no slot or no machine was free or its claim was skipped,
 //!    refused, abandoned or failed. A paused project, one with nothing ready or only
 //!    postponed, blocked, gating or unreadable issues, and one whose pass does not hold the
-//!    lease, is not. A claim that reuses the slot of its own cut-short triage run is not held
-//!    back. Feedback rounds, gates and a claimed run that needs a machine are not held back for a waiting
-//!    project: finishing work already started comes first.
+//!    lease, is not. An issue's blockers are read only when a slot is free and no claim of the
+//!    pass has found no machine, so an issue held back for a slot or behind that refusal is not
+//!    known to be blocked and counts as unblocked: a project whose ready issues are all blocked
+//!    can be waiting while the fleet is full, until a pass with a free slot reads them. A claim
+//!    that reuses the slot of its own cut-short triage run is not held back, even after an
+//!    earlier claim of the pass found every machine kept. Feedback rounds, gates and a claimed
+//!    run that needs a machine are not held back for a waiting project: finishing work already
+//!    started comes first.
 //! 7. A machine heard from again (online now, not at the previous pass) has the orphans of
 //!    task 24 archived by force.
 //! 8. The holding status is written.
@@ -501,8 +506,8 @@ impl Book {
         }
     }
 
-    /// The ticket's project is waiting: its pass `pass` left a ready issue unclaimed for want of
-    /// a slot or a machine. A new mark replaces the old. Nothing for a stale ticket.
+    /// The ticket's project is waiting: its pass `pass` left an unblocked ready issue unclaimed
+    /// (see the module's step 6). A new mark replaces the old. Nothing for a stale ticket.
     fn wait(&self, ticket: Ticket, pass: u64, login: &str, name: &str) {
         let mut state = self.lock();
         if state.current(ticket) {
@@ -1608,7 +1613,10 @@ impl<'a, 'w> Pass<'a, 'w> {
         issues.sort_by_key(|issue| issue.number);
         issues.dedup_by_key(|issue| issue.number);
         let paused = start::claims_paused(self.settings);
-        let mut no_machine: Option<String> = None;
+        // Why a claim of this pass found no machine, and whether some machine was kept for a
+        // stronger waiting project. Each later issue waits with it, save one whose claim takes
+        // no new slot when a machine was kept: no machine is kept from that claim.
+        let mut no_machine: Option<(String, bool)> = None;
         // Whether an unblocked ready issue was left unclaimed, which makes the project a waiting
         // one: for want of a slot or a machine, or because its claim failed, was skipped,
         // refused or abandoned.
@@ -1653,11 +1661,6 @@ impl<'a, 'w> Pass<'a, 'w> {
                 wait(self, "labelled postponed, so it is not claimed".into());
                 continue;
             }
-            if let Some(reason) = &no_machine {
-                left = true;
-                wait(self, reason.clone());
-                continue;
-            }
             // The issue's own triage runs that have no session end with this claim, and leave
             // their slot to it.
             let freed = of_issue
@@ -1668,6 +1671,13 @@ impl<'a, 'w> Pass<'a, 'w> {
                         && !k.info.session
                 })
                 .count();
+            if let Some((reason, kept)) = &no_machine
+                && !(freed > 0 && *kept)
+            {
+                left = true;
+                wait(self, reason.clone());
+                continue;
+            }
             // Read before the blockers, so an issue the limit holds back costs no read.
             // That read is skipped, so such an issue is not known to be blocked: it counts as
             // unblocked for the waiting mark.
@@ -1729,7 +1739,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                     give_back(book);
                     left = true;
                     let reason = no_machine_reason(&refused);
-                    no_machine = Some(reason.clone());
+                    no_machine = Some((reason.clone(), !refused.kept_for.is_empty()));
                     wait(self, reason);
                     continue;
                 }
