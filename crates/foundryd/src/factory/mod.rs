@@ -3224,6 +3224,13 @@ mod tests {
         })
         .await
         .unwrap();
+        // The status the pass wrote carries the credential the host's tracker came with.
+        assert_eq!(
+            status_of(&store, project(1)).unwrap().credential,
+            Some(ActingAs::Login {
+                login: LOGIN.into()
+            })
+        );
         clock.advance(Duration::from_secs(44));
         a_while().await;
         assert_eq!(host.passes(LOGIN), 1, "no pass before poll_seconds");
@@ -3906,7 +3913,8 @@ mod tests {
                 flaky2.refused.load(Ordering::SeqCst) >= 2
             });
             let ready = status_of(&store2, project(1)).map(|status| status.ready.len());
-            (first, died, failed, ready)
+            let credential = status_of(&store2, project(1)).and_then(|status| status.credential);
+            (first, died, failed, ready, credential)
         })
         .await
         .unwrap();
@@ -3918,6 +3926,13 @@ mod tests {
             ready_after.3,
             Some(1),
             "the failed pass wrote the last good results, which the dead pass did not drop"
+        );
+        assert_eq!(
+            ready_after.4,
+            Some(ActingAs::Login {
+                login: LOGIN.into()
+            }),
+            "the failed pass names the credential too"
         );
     }
 
@@ -4791,7 +4806,7 @@ mod tests {
             /// One call of a pass over `repo` with `logins`.
             fn call(&self, repo: &str, logins: &[&str]) -> Result<String, TrackerError> {
                 let logins: Vec<String> = logins.iter().map(|l| (*l).to_owned()).collect();
-                let gh = self.trackers.tracker(repo, &logins).expect("a credential");
+                let (gh, _) = self.trackers.tracker(repo, &logins).expect("a credential");
                 gh.gh(&["api".into(), format!("repos/{repo}")])
             }
         }
@@ -4820,12 +4835,8 @@ mod tests {
             assert_eq!(counted(&rig, "rawphp"), 0);
             let credential = rig.trackers.credential(REPO, &names(&["rawphp"])).unwrap();
             assert_eq!(credential.label(), "app:original-solutions");
-            assert_eq!(
-                rig.trackers.chosen(REPO),
-                Some(ActingAs::App {
-                    slug: "original-solutions-foundry".into()
-                })
-            );
+            let (_, acting) = rig.trackers.tracker(REPO, &names(&["rawphp"])).unwrap();
+            assert_eq!(acting.to_string(), "app original-solutions-foundry");
             let shown = format!("{credential:?}");
             assert!(!shown.contains("ghs_"), "{shown}");
             assert!(!shown.contains(LOGIN_TOKEN), "{shown}");
@@ -4866,14 +4877,12 @@ mod tests {
             rig.call(REPO, &["nobody", "rawphp"]).unwrap();
             assert_eq!(rig.ran_with(), [LOGIN_TOKEN]);
             assert_eq!(counted(&rig, "rawphp"), 1);
-            assert_eq!(
-                rig.trackers.chosen(REPO),
-                Some(ActingAs::Login {
-                    login: "rawphp".into()
-                })
-            );
+            let (_, acting) = rig
+                .trackers
+                .tracker(REPO, &names(&["nobody", "rawphp"]))
+                .unwrap();
+            assert_eq!(acting.to_string(), "login rawphp");
             assert!(rig.trackers.credential(REPO, &names(&["nobody"])).is_none());
-            assert_eq!(rig.trackers.chosen(REPO), None);
             assert!(rig.trackers.tracker(REPO, &[]).is_none());
         }
 
@@ -4951,11 +4960,13 @@ mod tests {
             let one = rig
                 .trackers
                 .tracker("original-solutions/one", &logins)
-                .unwrap();
+                .unwrap()
+                .0;
             let two = rig
                 .trackers
                 .tracker("original-solutions/two", &logins)
-                .unwrap();
+                .unwrap()
+                .0;
             assert!(Arc::ptr_eq(one.budget(), two.budget()));
             assert!(Arc::ptr_eq(
                 one.budget(),

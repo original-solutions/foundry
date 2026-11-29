@@ -616,18 +616,59 @@ mod tests {
         }
     }
 
-    fn overview(projects: serde_json::Value) -> FactoryView {
+    /// A project as `GET /api/factory` answers it (`api/factory.rs`), made of the real types.
+    fn entry(name: &str, on: bool, status: Option<Option<ActingAs>>) -> serde_json::Value {
+        use foundry_proto::factory::{FactoryStatus, ProjectFactory};
+        use foundry_proto::ids::ProjectId;
+        let id = ProjectId::random();
+        let status = status.map(|credential| FactoryStatus {
+            project: id,
+            pass: 1,
+            holds: true,
+            generation: 1,
+            not_holding: None,
+            idle: None,
+            owner_ignored: false,
+            ready: vec![],
+            feedback_waiting: vec![],
+            runs: vec![],
+            held_up: vec![],
+            gate_infra: vec![],
+            finished: vec![],
+            foreign: vec![],
+            credential,
+        });
+        serde_json::json!({
+            "id": id,
+            "name": name,
+            "factory": serde_json::to_value(ProjectFactory { on, ..Default::default() }).unwrap(),
+            "writer": null,
+            "status": serde_json::to_value(status).unwrap(),
+        })
+    }
+
+    fn overview(projects: Vec<serde_json::Value>) -> FactoryView {
         serde_json::from_value(serde_json::json!({ "settings": {}, "projects": projects })).unwrap()
+    }
+
+    fn app() -> ActingAs {
+        ActingAs::App {
+            slug: "original-solutions-foundry".into(),
+        }
+    }
+
+    fn login(login: &str) -> ActingAs {
+        ActingAs::Login {
+            login: login.into(),
+        }
     }
 
     #[test]
     fn each_project_with_its_factory_on_names_its_credential() {
-        let view = overview(serde_json::json!([
-            {"id": "p1", "name": "foundry", "factory": {"on": true}, "writer": null,
-             "status": {"credential": {"kind": "app", "slug": "original-solutions-foundry"}}},
-            {"id": "p2", "name": "softfac", "factory": {"on": true}, "writer": null,
-             "status": {"credential": {"kind": "login", "login": "tomkaczocha"}}},
-        ]));
+        let view = overview(vec![
+            entry("foundry", true, Some(Some(app()))),
+            entry("softfac", true, Some(Some(login("tomkaczocha")))),
+        ]);
         assert_eq!(
             factory_text(&view),
             "foundry  factory: app original-solutions-foundry\nsoftfac  factory: login tomkaczocha\n"
@@ -636,14 +677,17 @@ mod tests {
 
     #[test]
     fn a_project_with_no_credential_says_none_and_one_with_its_factory_off_has_no_line() {
-        let view = overview(serde_json::json!([
-            {"id": "p1", "name": "a", "factory": {"on": true}, "writer": null, "status": null},
-            {"id": "p2", "name": "b", "factory": {"on": true}, "writer": null,
-             "status": {"credential": null}},
-            {"id": "p3", "name": "c", "factory": {"on": true}, "writer": null, "status": {}},
-            {"id": "p4", "name": "d", "factory": {"on": false},  "writer": null,
-             "status": {"credential": {"kind": "login", "login": "x"}}},
-        ]));
+        let mut older = entry("c", true, Some(None));
+        older["status"]
+            .as_object_mut()
+            .unwrap()
+            .remove("credential");
+        let view = overview(vec![
+            entry("a", true, None),
+            entry("b", true, Some(None)),
+            older,
+            entry("d", false, Some(Some(login("x")))),
+        ]);
         assert_eq!(
             factory_text(&view),
             "a  factory: none\nb  factory: none\nc  factory: none\n"
