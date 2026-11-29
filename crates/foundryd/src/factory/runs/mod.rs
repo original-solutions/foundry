@@ -1168,8 +1168,9 @@ pub fn go_stuck(
     go_stuck_after(ctx, issue, at, code, stop, after_stop, Ending::Stop)
 }
 
-/// How [`go_stuck_after`] ended the run. The gate's stuck path (`gating.rs`) still drops it and
-/// says Stuck; mapping it there, and `#[must_use]` here, are #535.
+/// How [`go_stuck_after`] ended the run. Every caller reports it as its own step (the gate's
+/// stuck path maps it in `gating.rs`), so it is `#[must_use]`: a caller that drops it says so.
+#[must_use]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StuckEnd {
     /// The run went stuck: labelled, commented on, and finished as stuck.
@@ -3525,7 +3526,8 @@ mod tests {
             let run = run_id(1);
             building(&rig, &run);
             let mut at = progress(&rig, &run, State::Building);
-            go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
+            // Only what it wrote is checked here, not how it ended the run.
+            let _ = go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
             let steps = rig.steps(&run);
             assert!(
                 steps.iter().any(|s| s.starts_with("stuck-commenting")),
@@ -3547,7 +3549,8 @@ mod tests {
             rig.tracker.post_comment(REPO, ISSUE, &said).unwrap();
             let before = rig.sim.comments().len();
             let mut at = progress(&rig, &run, State::Building);
-            go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
+            // Only what it wrote is checked here, not how it ended the run.
+            let _ = go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
             let posted = rig
                 .sim
                 .comments()
@@ -3577,7 +3580,8 @@ mod tests {
                 detail: Some("ghp_abcdef\nghijkl".into()),
                 ..stuck_stop()
             };
-            go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stop, None).unwrap();
+            // Only what it wrote is checked here, not how it ended the run.
+            let _ = go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stop, None).unwrap();
             let steps = rig.steps(&run);
             let decision = steps
                 .iter()
@@ -3612,7 +3616,8 @@ mod tests {
                 detail: Some("the start was refused: ghp_abcdef\nghijkl".into()),
                 ..stuck_stop()
             };
-            go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stop, None).unwrap();
+            // Only what it wrote is checked here, not how it ended the run.
+            let _ = go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stop, None).unwrap();
             let steps = rig.steps(&run);
             let detail = steps
                 .iter()
@@ -3657,7 +3662,8 @@ mod tests {
                 .unwrap();
             rig.step(&run, &format!("stuck-commenting {id}"));
             let mut at = progress(&rig, &run, State::Building);
-            go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
+            // Only what it wrote is checked here, not how it ended the run.
+            let _ = go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
             let posted = rig
                 .sim
                 .comments()
@@ -3674,7 +3680,8 @@ mod tests {
             building(&rig, &run);
             rig.step(&run, "stuck-commenting");
             let mut at = progress(&rig, &run, State::Building);
-            go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
+            // Only what it wrote is checked here, not how it ended the run.
+            let _ = go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
             let posted = rig
                 .sim
                 .comments()
@@ -3779,7 +3786,8 @@ mod tests {
             rig.sim
                 .comment_as("mallory", &as_posted(&rig.ctx(), &stuck));
             let mut at = progress(&rig, &run, State::Building);
-            go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
+            // Only what it wrote is checked here, not how it ended the run.
+            let _ = go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
             let posted = rig
                 .sim
                 .comments()
@@ -3811,7 +3819,8 @@ mod tests {
             let newest = newest_own_id(&rig.ctx(), ISSUE).unwrap();
             assert!(newest > id);
             let mut at = progress(&rig, &run, State::Building);
-            go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
+            // Only what it wrote is checked here, not how it ended the run.
+            let _ = go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
             assert!(
                 rig.steps(&run)
                     .contains(&format!("{STUCK_COMMENTING} {newest}")),
@@ -3852,7 +3861,8 @@ mod tests {
             let run = run_id(1);
             building(&rig, &run);
             let mut at = progress(&rig, &run, State::Building);
-            go_stuck(&rig.ctx(), ISSUE, &mut at, "test-stuck", stuck_stop(), None).unwrap();
+            // Only what it wrote is checked here, not how it ended the run.
+            let _ = go_stuck(&rig.ctx(), ISSUE, &mut at, "test-stuck", stuck_stop(), None).unwrap();
             assert_eq!(rig.worker.calls().len(), 1);
             assert_eq!(rig.sim.labels(), vec!["factory:stuck"]);
             assert!(rig.sim.assignees().is_empty());
@@ -3902,7 +3912,8 @@ mod tests {
             assert_eq!(rig.names(&run), before);
             assert!(!rig.finished(&run));
             let mut at = progress(&rig, &run, State::Building);
-            go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
+            // Only what it wrote is checked here, not how it ended the run.
+            let _ = go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
             assert!(rig.finished(&run));
             assert_eq!(rig.worker.host_calls().len(), 2);
         }
@@ -3936,7 +3947,8 @@ mod tests {
                 },
             );
             let mut at = progress(&rig, &run, State::Building);
-            go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
+            // Only what it wrote is checked here, not how it ended the run.
+            let _ = go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
             assert!(
                 rig.sim
                     .comments()
@@ -3952,7 +3964,8 @@ mod tests {
             let run = run_id(1);
             building(&rig, &run);
             let mut at = progress(&rig, &run, State::Building);
-            go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
+            // Only what it wrote is checked here, not how it ended the run.
+            let _ = go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
             let workspace = workspace_id(WORKSPACE).unwrap();
             let kept = rig.worker.host_calls();
             assert_eq!(kept.len(), 1, "{kept:?}");
@@ -3973,7 +3986,8 @@ mod tests {
             rig.step(&run, "approved x");
             let mut at = progress(&rig, &run, State::Triage);
             assert_eq!(at.worktree, None);
-            go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
+            // Only what it wrote is checked here, not how it ended the run.
+            let _ = go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
             assert!(rig.worker.host_calls().is_empty());
         }
 
@@ -3984,7 +3998,8 @@ mod tests {
             building(&rig, &run);
             rig.moved(&run, State::Building, State::Stuck);
             let mut at = progress(&rig, &run, State::Building);
-            go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
+            // Only what it wrote is checked here, not how it ended the run.
+            let _ = go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
             assert!(rig.worker.host_calls().is_empty());
         }
 
@@ -4112,7 +4127,8 @@ mod tests {
             rig.sim.set_closed(true);
             rig.sim.fail("issue view", 1);
             let mut at = progress(&rig, &run, State::Building);
-            go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
+            // Only what it wrote is checked here, not how it ended the run.
+            let _ = go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
             assert!(rig.sim.labels().iter().any(|l| l == "factory:stuck"));
             assert!(!rig.sim.comments().is_empty());
             let finished = rig.events(&run).pop().unwrap();
@@ -4161,7 +4177,8 @@ mod tests {
             building(&rig, &run);
             rig.sim.set_closed(true);
             let mut at = progress(&rig, &run, State::Building);
-            go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
+            // Only what it wrote is checked here, not how it ended the run.
+            let _ = go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
             assert!(rig.sim.writes().is_empty(), "{:?}", rig.sim.writes());
             let finished = rig.events(&run).pop().unwrap();
             assert_eq!(finished.event, "finished");
@@ -4180,7 +4197,8 @@ mod tests {
             own_merge(&rig, &run);
             rig.sim.set_closed(true);
             let mut at = progress(&rig, &run, State::Building);
-            go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
+            // Only what it wrote is checked here, not how it ended the run.
+            let _ = go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
             assert!(rig.sim.writes().is_empty(), "{:?}", rig.sim.writes());
             let finished = rig.events(&run).pop().unwrap();
             assert_eq!(finished.event, "finished");
@@ -4202,7 +4220,8 @@ mod tests {
             // read comes after it and is not failed.
             rig.sim.fail("issue view", 1);
             let mut at = progress(&rig, &run, State::Building);
-            go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
+            // Only what it wrote is checked here, not how it ended the run.
+            let _ = go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
             assert_eq!(issue_views(&rig.sim.calls(), ISSUE), 2);
             assert!(rig.sim.labels().iter().any(|l| l == "factory:stuck"));
             assert!(
@@ -4221,7 +4240,8 @@ mod tests {
             let (rig, run) = snapped_rig();
             rig.sim.set_closed(true);
             let mut at = progress(&rig, &run, State::Building);
-            go_stuck_after(
+            // Only what it wrote is checked here, not how it ended the run.
+            let _ = go_stuck_after(
                 &rig.ctx(),
                 ISSUE,
                 &mut at,
@@ -4247,7 +4267,8 @@ mod tests {
             own_merge(&rig, &run);
             rig.sim.set_closed(true);
             let mut at = progress(&rig, &run, State::Building);
-            go_stuck_after(
+            // Only what it wrote is checked here, not how it ended the run.
+            let _ = go_stuck_after(
                 &rig.ctx(),
                 ISSUE,
                 &mut at,
@@ -4322,7 +4343,8 @@ mod tests {
             assert!(rig.ctx().seen(&run).unwrap().pass.is_some());
             rig.sim.set_closed(true);
             let mut at = progress(&rig, &run, State::Building);
-            go_stuck_after(
+            // Only what it wrote is checked here, not how it ended the run.
+            let _ = go_stuck_after(
                 &rig.ctx(),
                 ISSUE,
                 &mut at,
@@ -4351,7 +4373,8 @@ mod tests {
             rig.moved(&run, State::Building, State::PrOpen);
             rig.sim.set_closed(true);
             let mut at = progress(&rig, &run, State::Building);
-            go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
+            // Only what it wrote is checked here, not how it ended the run.
+            let _ = go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
             let finished = rig.events(&run).pop().unwrap();
             assert_eq!(finished.data["outcome"], "stuck");
             assert!(rig.sim.labels().iter().any(|l| l == "factory:stuck"));
@@ -4374,7 +4397,8 @@ mod tests {
             let run = run_id(1);
             building(&rig, &run);
             let mut at = progress(&rig, &run, State::Building);
-            go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
+            // Only what it wrote is checked here, not how it ended the run.
+            let _ = go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
             // The stuck path's own read of the labels, and no other.
             assert_eq!(issue_views(&rig.sim.calls(), ISSUE), 1);
             assert!(rig.sim.labels().iter().any(|l| l == "factory:stuck"));
@@ -4393,7 +4417,8 @@ mod tests {
             );
             rig.moved(&run, State::Building, State::PrOpen);
             let mut at = progress(&rig, &run, State::Building);
-            go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
+            // Only what it wrote is checked here, not how it ended the run.
+            let _ = go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
             let writes = rig.sim.writes();
             assert!(writes[0].starts_with("pr ready 12"));
             assert!(writes[0].ends_with("--undo"));
@@ -4411,7 +4436,8 @@ mod tests {
                 commits_ahead: Some(2),
                 ..stuck_stop()
             };
-            go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stop, None).unwrap();
+            // Only what it wrote is checked here, not how it ended the run.
+            let _ = go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stop, None).unwrap();
             assert!(rig.sim.comments()[0].contains("2 commits ahead of `main`"));
             let stuck = rig
                 .events(&run)
@@ -4451,7 +4477,8 @@ mod tests {
             rig.sim.set_labels(&["factory:triage"]);
             rig.sim.set_assignees(&[LOGIN]);
             let mut at = progress(&rig, &run, State::Triage);
-            go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
+            // Only what it wrote is checked here, not how it ended the run.
+            let _ = go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
             assert!(rig.worker.calls().is_empty());
             assert_eq!(rig.sim.labels(), vec!["factory:stuck"]);
         }
