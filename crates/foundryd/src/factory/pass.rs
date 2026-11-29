@@ -5064,28 +5064,30 @@ mod tests {
 
     mod a_spent_github_limit {
         use super::*;
-        use crate::factory::github::{Budgets, Gh};
+        use crate::factory::github::gh::testing::{WALL0, calls_in, limit, limiting_gh};
+        use crate::factory::github::{Budget, Budgets, Gh, Tracker, budget_of};
 
         const TOKEN: &str = "ghp_madeUpToken1234567890abcdefABCDEF";
 
-        /// A `gh` that records each call in `calls.log` beside it and says GitHub's limit is spent.
-        fn limited_gh(dir: &std::path::Path) -> std::path::PathBuf {
-            use std::os::unix::fs::PermissionsExt;
-            let path = dir.join("gh");
-            std::fs::write(
-                &path,
-                "#!/bin/sh\necho \"$@\" >> \"$(dirname \"$0\")/calls.log\"\necho 'gh: API rate limit exceeded (HTTP 403)' >&2\nexit 1\n",
-            )
-            .unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-            path
+        /// The hub, but every call `to_gh` picks goes to a real `Gh` on a fake program instead.
+        struct Routed {
+            hub: Arc<Hub>,
+            gh: Arc<Gh>,
+            to_gh: fn(&[String]) -> bool,
         }
 
-        fn calls(dir: &std::path::Path) -> usize {
-            std::fs::read_to_string(dir.join("calls.log")).map_or(0, |log| log.lines().count())
+        impl Tracker for Routed {
+            fn gh(&self, args: &[String]) -> Result<String, TrackerError> {
+                if (self.to_gh)(args) {
+                    self.gh.gh(args)
+                } else {
+                    self.hub.gh(args)
+                }
+            }
         }
 
-        fn rig_on_gh(dir: &std::path::Path) -> (Rig, Arc<Gh>) {
+        /// A rig whose calls `to_gh` picks run on a real `Gh` with a [`limiting_gh`] in `dir`.
+        fn rig_on_gh(dir: &std::path::Path, to_gh: fn(&[String]) -> bool) -> (Rig, Arc<Gh>) {
             let mut rig = Rig::new();
             let gh = Arc::new(
                 Gh::new(
@@ -5094,48 +5096,107 @@ mod tests {
                     Arc::new(FakeClock::new()),
                     Budgets::default().of(LOGIN),
                 )
-                .with_program(limited_gh(dir))
-                .with_wall(Arc::new(|| 1_795_000_000_000)),
+                .with_program(limiting_gh(dir))
+                .with_wall(Arc::new(|| WALL0)),
             );
-            rig.tracker = Hiding::new(gh.clone(), Arc::new(|text: &str| text.to_string()));
+            let routed = Routed {
+                hub: rig.hub.clone(),
+                gh: gh.clone(),
+                to_gh,
+            };
+            rig.tracker = Hiding::new(Arc::new(routed), Arc::new(|text: &str| text.to_string()));
             (rig, gh)
         }
 
-        #[test]
-        fn ten_passes_inside_one_pause_write_one_warning_and_call_gh_once() {
-            let dir = tempfile::tempdir().unwrap();
-            let (mut rig, gh) = rig_on_gh(dir.path());
+        fn every_call(_: &[String]) -> bool {
+            true
+        }
+
+        fn graphql_calls(args: &[String]) -> bool {
+            budget_of(args) == Budget::Graphql
+        }
+
+        /// The first call a claim makes, reading the whole issue (`read::issue`); the blockers'
+        /// read of its body alone, before the claim, goes on to the hub.
+        fn issue_reads(args: &[String]) -> bool {
+            args.first().map(String::as_str) == Some("issue")
+                && args.get(1).map(String::as_str) == Some("view")
+                && args.iter().any(|arg| arg.starts_with("number,title,"))
+        }
+
+        /// Ten passes inside a pause that `start` began: one warning between them, no `the pass
+        /// ended` line, `gh` run only by `start`, and the reason in the report and the status.
+        fn ten_passes_inside_the_pause(
+            mut rig: Rig,
+            dir: &std::path::Path,
+            budget: &str,
+            start: impl FnOnce(),
+        ) {
             let logged = crate::test_log::Logged::default();
             let _capture = logged.capture();
-            // A REST call starts the pause.
-            assert!(
-                crate::factory::github::Tracker::gh(
-                    gh.as_ref(),
-                    &["api".to_string(), "user".to_string()]
-                )
-                .is_err()
-            );
+            start();
+            assert_eq!(calls_in(dir), 1);
+            let reason = format!("GitHub's {budget} limit for {LOGIN} is spent until ");
             for _ in 0..10 {
                 let report = rig.pass();
                 let failed = report.failed.unwrap_or_default();
-                assert!(failed.contains("is spent until"), "{failed}");
+                assert!(failed.contains(&reason), "{failed}");
             }
             let text = logged.text();
             assert_eq!(logged.warnings().len(), 1, "{text}");
             assert!(!text.contains("the pass ended"), "{text}");
             assert!(!text.contains(TOKEN), "{text}");
-            assert_eq!(calls(dir.path()), 1);
+            assert_eq!(calls_in(dir), 1, "a refused call starts no gh");
             let status = rig.status();
             let idle = status.idle.unwrap_or_default();
+            assert!(idle.contains(&reason), "{idle}");
             assert!(idle.contains("is spent until"), "{idle}");
             assert!(!idle.contains(TOKEN), "{idle}");
             assert_eq!(rig.memo.failures, 10);
         }
 
         #[test]
+        fn ten_passes_inside_one_pause_write_one_warning_and_call_gh_once() {
+            let dir = tempfile::tempdir().unwrap();
+            let (rig, gh) = rig_on_gh(dir.path(), every_call);
+            limit(dir.path(), "rest", true);
+            // A REST call starts the pause; each pass is then refused reading its config.
+            ten_passes_inside_the_pause(rig, dir.path(), "REST", || {
+                assert!(gh.gh(&["api".to_string(), "user".to_string()]).is_err());
+            });
+        }
+
+        #[test]
+        fn a_graphql_pause_ends_each_pass_at_its_first_graphql_call_with_one_warning() {
+            let dir = tempfile::tempdir().unwrap();
+            let (rig, gh) = rig_on_gh(dir.path(), graphql_calls);
+            limit(dir.path(), "graphql", true);
+            // The config is read over REST, which goes on; the issue listing is refused.
+            ten_passes_inside_the_pause(rig, dir.path(), "GraphQL", || {
+                assert!(gh.gh(&["issue".to_string(), "list".to_string()]).is_err());
+            });
+        }
+
+        #[test]
+        fn a_refusal_inside_a_claim_ends_the_pass_with_one_warning() {
+            let dir = tempfile::tempdir().unwrap();
+            let (rig, gh) = rig_on_gh(dir.path(), issue_reads);
+            rig.hub.ready(5);
+            limit(dir.path(), "graphql", true);
+            // The listing goes through; the claim's read of the issue is refused in its step.
+            ten_passes_inside_the_pause(rig, dir.path(), "GraphQL", || {
+                assert!(
+                    gh.gh(&["issue".to_string(), "view".to_string(), "1".to_string()])
+                        .is_err()
+                );
+            });
+        }
+
+        #[test]
         fn a_rate_limit_answer_from_github_still_ends_the_pass_with_its_warning() {
             let dir = tempfile::tempdir().unwrap();
-            let (mut rig, _gh) = rig_on_gh(dir.path());
+            let (mut rig, _gh) = rig_on_gh(dir.path(), every_call);
+            limit(dir.path(), "rest", true);
             let logged = crate::test_log::Logged::default();
             let _capture = logged.capture();
             let report = rig.pass();
