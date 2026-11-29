@@ -3993,6 +3993,21 @@ mod tests {
         );
     }
 
+    /// The test App key is the one `.github/secret_scanning.yml` names by its public key's
+    /// SHA-256: another key written over the fixture fails here.
+    #[test]
+    fn the_test_app_key_is_the_one_the_secret_scanning_exception_names() {
+        let app = GithubApp {
+            app_id: 1,
+            private_key: test_app_pem(),
+        };
+        let public = app.key_pair().unwrap().public().as_ref().to_vec();
+        let digest = ring::digest::digest(&ring::digest::SHA256, &public);
+        let hex: String = digest.as_ref().iter().map(|b| format!("{b:02x}")).collect();
+        let exception = include_str!("../../../.github/secret_scanning.yml");
+        assert!(exception.contains(&format!("sha256:{hex}")), "sha256:{hex}");
+    }
+
     /// A replaced App's key stays hidden in every form a held one is, each line alone too.
     #[test]
     fn hide_known_hides_a_replaced_apps_key_in_each_form() {
