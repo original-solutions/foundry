@@ -13,6 +13,7 @@
 //! code that will (tasks 22 and on) is to pass a hider that calls `secrets::hide_known` on the
 //! machine's store (task 7), and neither that function nor that code exists today.
 
+pub mod app;
 pub mod fake;
 pub mod gh;
 pub mod read;

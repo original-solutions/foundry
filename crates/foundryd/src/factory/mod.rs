@@ -2010,6 +2010,23 @@ mod tests {
         ));
     }
 
+    /// The App token minter is made once with the trackers: every clone, the attention list's
+    /// included, reads one cache of tokens, so an owner's token is minted once for the daemon.
+    #[test]
+    fn every_clone_of_the_trackers_shares_one_app_token_minter() {
+        let trackers = Trackers::new(
+            Arc::new(crate::secrets::MemorySecrets::default()),
+            Arc::new(FakeClock::new()),
+        );
+        let clone = trackers.clone();
+        assert!(Arc::ptr_eq(trackers.app_tokens(), clone.app_tokens()));
+        let other = Trackers::new(
+            Arc::new(crate::secrets::MemorySecrets::default()),
+            Arc::new(FakeClock::new()),
+        );
+        assert!(!Arc::ptr_eq(trackers.app_tokens(), other.app_tokens()));
+    }
+
     #[test]
     fn a_token_git_would_refuse_has_no_mark_so_its_lease_is_not_remade_every_scan() {
         let secrets = crate::secrets::MemorySecrets::default();

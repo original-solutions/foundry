@@ -967,6 +967,15 @@ impl OldStore for Keychain {
     }
 }
 
+/// A PKCS#1 RSA key made for tests and held by no App, as `secret set github-app:` takes it.
+/// The armour is put together here so the fixture file is no key a scanner reads.
+#[cfg(test)]
+pub(crate) fn test_app_pem() -> String {
+    let kind = "RSA PRIVATE KEY";
+    let body = include_str!("factory/github/fixtures/app-key.b64");
+    format!("-----BEGIN {kind}-----\n{body}-----END {kind}-----")
+}
+
 /// Secrets held in memory only: the fake other modules' tests use.
 #[cfg(test)]
 #[derive(Default)]
@@ -2884,5 +2893,302 @@ mod tests {
             "{} steps for {held} partial matches",
             work - before
         );
+    }
+
+    /// What `secret set github-app:<owner>` reads: the App ID line, then the key.
+    fn app_input(id: &str, key: &str) -> String {
+        format!("{id}\n{key}\n")
+    }
+
+    /// The test key's base64 lines, the armour left out.
+    fn key_lines() -> Vec<String> {
+        test_app_pem()
+            .lines()
+            .filter(|line| !line.starts_with("-----"))
+            .map(str::to_owned)
+            .collect()
+    }
+
+    #[test]
+    fn set_from_stores_a_github_app_read_to_the_end_of_stdin() {
+        let (_dir, secrets) = file();
+        let pem = test_app_pem();
+        set_from(
+            &secrets,
+            "github-app:original-solutions",
+            app_input("5972789", &pem).as_bytes(),
+        )
+        .unwrap();
+        let app = github_app(&secrets, "original-solutions").unwrap().unwrap();
+        assert_eq!(app.app_id, 5_972_789);
+        assert_eq!(app.private_key, pem);
+        assert!(app.key_pair().is_some());
+    }
+
+    #[test]
+    fn set_from_takes_a_github_app_written_with_crlf_and_stores_it_as_lines() {
+        let (_dir, secrets) = file();
+        let pem = test_app_pem();
+        let input = app_input("5972789", &pem).replace('\n', "\r\n");
+        set_from(&secrets, "github-app:acme", input.as_bytes()).unwrap();
+        let app = github_app(&secrets, "acme").unwrap().unwrap();
+        assert_eq!(app.app_id, 5_972_789);
+        assert_eq!(app.private_key, pem);
+    }
+
+    #[test]
+    fn set_from_refuses_a_github_app_whose_id_is_not_digits_quoting_nothing() {
+        let (_dir, secrets) = file();
+        let pem = test_app_pem();
+        for id in [
+            "59a2789",
+            "",
+            "-1",
+            " 5972789",
+            "5972789 ",
+            "99999999999999999999999",
+        ] {
+            let input = app_input(id, &pem);
+            let error = set_from(&secrets, "github-app:acme", input.as_bytes()).unwrap_err();
+            assert!(matches!(error, SetError::AppId { .. }), "{id:?}: {error}");
+            let text = error.to_string();
+            assert!(text.contains("digits"), "{text}");
+            if !id.trim().is_empty() {
+                assert!(!text.contains(id.trim()), "{text}");
+            }
+            for line in key_lines() {
+                assert!(!text.contains(&line[..16]), "{text}");
+            }
+        }
+        assert!(secrets.names().unwrap().is_empty());
+    }
+
+    #[test]
+    fn set_from_refuses_a_github_app_key_ring_cannot_load_quoting_nothing() {
+        let (_dir, secrets) = file();
+        let pem = test_app_pem();
+        let lines = key_lines();
+        // Valid base64 whose bytes are no key: the body with one line dropped.
+        let short: String = pem.replacen(&format!("{}\n", lines[3]), "", 1);
+        let pkcs8 = pem.replace("RSA PRIVATE KEY", "PRIVATE KEY");
+        let no_end: String = pem.lines().take(10).collect::<Vec<_>>().join("\n");
+        let not_base64 = pem.replacen(&lines[2], &"!".repeat(64), 1);
+        for key in [
+            short,
+            pkcs8,
+            no_end,
+            not_base64,
+            String::new(),
+            "hello".into(),
+        ] {
+            let input = app_input("5972789", &key);
+            let error = set_from(&secrets, "github-app:acme", input.as_bytes()).unwrap_err();
+            assert!(matches!(error, SetError::AppKey { .. }), "{error}");
+            let text = error.to_string();
+            assert!(!text.contains("5972789"), "{text}");
+            for line in &lines {
+                assert!(!text.contains(&line[..16]), "{text}");
+            }
+        }
+        assert!(secrets.names().unwrap().is_empty());
+    }
+
+    #[test]
+    fn set_from_refuses_an_empty_github_app() {
+        let (_dir, secrets) = file();
+        for input in ["", "\n", "\r\n"] {
+            let error = set_from(&secrets, "github-app:acme", input.as_bytes()).unwrap_err();
+            assert!(error.to_string().contains("no value on stdin"), "{error}");
+        }
+        assert!(secrets.names().unwrap().is_empty());
+    }
+
+    #[test]
+    fn set_from_refuses_a_github_app_of_a_bad_owner_before_it_reads_stdin() {
+        struct Unreadable;
+        impl io::Read for Unreadable {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                panic!("stdin was read");
+            }
+        }
+        let (_dir, secrets) = file();
+        for name in [
+            "github-app:",
+            "github-app:bad/name",
+            "github-app:a b",
+            "github-apps:x",
+        ] {
+            let input = io::BufReader::new(Unreadable);
+            let error = set_from(&secrets, name, input).unwrap_err();
+            assert!(matches!(error, SetError::UnknownName), "{name}");
+            assert!(error.to_string().contains("github-app:<owner>"), "{error}");
+        }
+        assert!(secrets.names().unwrap().is_empty());
+    }
+
+    #[test]
+    fn set_from_keeps_reading_one_line_for_every_other_name() {
+        let (_dir, secrets) = file();
+        set_from(&secrets, "github:octocat", "ghp_x\nsecond\n".as_bytes()).unwrap();
+        assert_eq!(stored(&secrets, "github:octocat").as_deref(), Some("ghp_x"));
+    }
+
+    #[test]
+    fn github_app_owners_lists_only_held_apps_of_valid_owners_sorted() {
+        let (_dir, secrets) = file();
+        for name in [
+            "github:octocat",
+            "github-app:zed",
+            "github-app:original-solutions",
+            "github-app:bad/name",
+            "github-app:",
+            "github-default",
+        ] {
+            secrets.set(name, "1\nkey").unwrap();
+        }
+        assert_eq!(
+            github_app_owners(&secrets).unwrap(),
+            ["original-solutions", "zed"]
+        );
+        assert_eq!(github_logins(&secrets).unwrap(), ["octocat"]);
+        assert!(github_app_owners(&CannotList).is_err());
+    }
+
+    #[test]
+    fn github_app_reads_one_owners_app_and_none_for_unset_or_invalid() {
+        let (_dir, secrets) = file();
+        secrets.set("github-app:acme", "42\nthe key").unwrap();
+        secrets.set("github-app:bad/name", "43\nthe key").unwrap();
+        let app = github_app(&secrets, "acme").unwrap().unwrap();
+        assert_eq!(app.app_id, 42);
+        assert_eq!(app.private_key, "the key");
+        assert!(app.key_pair().is_none());
+        assert_eq!(github_app(&secrets, "nobody").unwrap(), None);
+        assert_eq!(github_app(&secrets, "bad/name").unwrap(), None);
+        assert_eq!(github_app(&secrets, "").unwrap(), None);
+    }
+
+    #[test]
+    fn a_held_app_that_is_no_id_and_key_is_an_error_naming_the_owner_not_the_value() {
+        let (_dir, secrets) = file();
+        secrets
+            .set("github-app:acme", "not-an-id\nsecret-key-part")
+            .unwrap();
+        let error = github_app(&secrets, "acme").unwrap_err();
+        let text = error.to_string();
+        assert!(
+            matches!(error, SecretsError::AppUnreadable { .. }),
+            "{text}"
+        );
+        assert!(text.contains("acme"), "{text}");
+        assert!(!text.contains("not-an-id"), "{text}");
+        assert!(!text.contains("secret-key-part"), "{text}");
+    }
+
+    #[test]
+    fn a_github_apps_debug_form_holds_no_key() {
+        let app = GithubApp {
+            app_id: 7,
+            private_key: test_app_pem(),
+        };
+        let debug = format!("{app:?}");
+        assert!(debug.contains('7'), "{debug}");
+        for line in key_lines() {
+            assert!(!debug.contains(&line[..16]), "{debug}");
+        }
+    }
+
+    fn holding_app() -> MemorySecrets {
+        let secrets = MemorySecrets::default();
+        secrets
+            .set("github-app:acme", &format!("5972789\n{}", test_app_pem()))
+            .unwrap();
+        secrets
+    }
+
+    /// No base64 line of the key, nor any 16 characters of one, is left in `hidden`.
+    fn holds_no_key(hidden: &str) {
+        for line in key_lines() {
+            for window in line.as_bytes().windows(16) {
+                let window = std::str::from_utf8(window).unwrap();
+                assert!(!hidden.contains(window), "{window} in {hidden}");
+            }
+        }
+    }
+
+    #[test]
+    fn hide_known_hides_a_held_apps_whole_key() {
+        let secrets = holding_app();
+        let pem = test_app_pem();
+        let hidden = hide_known(&format!("before {pem} after"), &secrets);
+        assert_eq!(hidden, "before *** after");
+    }
+
+    #[test]
+    fn hide_known_hides_a_held_apps_key_with_its_line_breaks_changed() {
+        let secrets = holding_app();
+        let pem = test_app_pem();
+        for changed in [
+            pem.replace('\n', "\r\n"),
+            pem.replace('\n', " "),
+            pem.replace('\n', "\n    "),
+            pem.replace('\n', ""),
+            // As a JSON string or a Rust debug form writes it.
+            pem.replace('\n', "\\n"),
+            serde_json::to_string(&pem).unwrap(),
+            format!("{pem:?}"),
+        ] {
+            let hidden = hide_known(&format!("key: {changed} end"), &secrets);
+            holds_no_key(&hidden);
+            assert!(hidden.starts_with("key: "), "{hidden}");
+            assert!(hidden.ends_with(" end"), "{hidden}");
+        }
+    }
+
+    #[test]
+    fn hide_known_hides_the_key_body_without_its_armour() {
+        let secrets = holding_app();
+        let body = key_lines().join("");
+        let hidden = hide_known(&format!("body {body} done"), &secrets);
+        assert_eq!(hidden, "body *** done");
+        let wrapped = key_lines().join("\n");
+        let hidden = hide_known(&format!("body {wrapped} done"), &secrets);
+        assert_eq!(hidden, "body *** done");
+    }
+
+    #[test]
+    fn hide_known_hides_any_single_base64_line_of_the_key_of_16_characters_or_more() {
+        let secrets = holding_app();
+        let lines = key_lines();
+        let last = lines.last().unwrap();
+        assert!(last.len() >= 16 && last.len() < 64, "{last}");
+        for line in &lines {
+            let hidden = hide_known(&format!("line {line} seen"), &secrets);
+            assert_eq!(hidden, "line *** seen", "{line}");
+        }
+    }
+
+    #[test]
+    fn hide_known_leaves_text_beside_a_held_app_alone() {
+        let secrets = holding_app();
+        let text = "app 5972789 for acme at -----BEGIN RSA PRIVATE KEY----- in docs";
+        assert_eq!(hide_known(text, &secrets), text);
+    }
+
+    #[test]
+    fn hide_known_hides_the_key_of_an_app_held_under_a_name_that_is_no_login() {
+        let secrets = MemorySecrets::default();
+        secrets
+            .set("github-app:bad/name", &format!("1\n{}", test_app_pem()))
+            .unwrap();
+        let line = &key_lines()[5];
+        assert_eq!(hide_known(&format!("a {line} b"), &secrets), "a *** b");
+    }
+
+    #[test]
+    fn the_refusal_of_an_unknown_name_names_github_app() {
+        let (_dir, secrets) = file();
+        let error = set_from(&secrets, "other", "x\n".as_bytes()).unwrap_err();
+        assert!(error.to_string().contains("github-app:<owner>"), "{error}");
     }
 }
