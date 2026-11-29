@@ -84,6 +84,16 @@ describe("keepAnswer and stillKept", () => {
     expect(stillKept(kept, { paused: false, login: "", on: false })).toBe(true);
   });
 
+  it("keeps a priority-only answer over the setting it was sent from, and drops it once the settings hold it", () => {
+    const normal: ProjectFactory = { on: true, login: "bot", paused: false, priority: "normal" };
+    const high: ProjectFactory = { ...normal, priority: "high" };
+    const kept = keepAnswer(undefined, high, normal);
+    expect(stillKept(kept, normal)).toBe(true);
+    expect(stillKept(kept, high)).toBe(false);
+    // A setting that names no priority is Normal.
+    expect(stillKept(kept, { on: true, login: "bot", paused: false })).toBe(true);
+  });
+
   it("drops an answer once the settings hold it, even one they held when it was sent", () => {
     expect(stillKept(keepAnswer(undefined, a1, a1), { login: "bot", paused: false, on: true })).toBe(false);
   });

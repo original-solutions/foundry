@@ -367,6 +367,77 @@ describe("SettingsProjects", () => {
     });
   });
 
+  describe("priority", () => {
+    const select = (name: string) => screen.getByLabelText(`Priority for ${name}`) as HTMLSelectElement;
+    const choose = (name: string, value: string) => fireEvent.change(select(name), { target: { value } });
+
+    it("shows the stored priority, Normal for a project with none, and says what it does", async () => {
+      await show({ factory: { p1: { ...both.p1, priority: "low" }, p2: { on: true, login: "ops", paused: false } as ProjectFactory } });
+      expect(select("demo").value).toBe("low");
+      expect(select("foundry").value).toBe("normal");
+      expect(Array.from(select("demo").options).map((o) => [o.value, o.text])).toEqual([
+        ["high", "High"],
+        ["normal", "Normal"],
+        ["low", "Low"],
+      ]);
+      expect(within(block("demo")).getByText("A free machine goes to the project furthest below its share. High takes about twice Normal's share, and Low about half.")).toBeDefined();
+      expect(bar()).toBeNull();
+    });
+
+    it("marks the block changed and lists the change in the bar, and puts it back out when set to what is saved", async () => {
+      await show();
+      choose("demo", "high");
+      expect(bar()!.textContent).toContain("1 change");
+      expect(within(bar()!).getByLabelText("demo priority").textContent).toContain("Normal → High");
+      expect(select("demo").closest("[data-row]")!.hasAttribute("data-changed")).toBe(true);
+      choose("demo", "normal");
+      expect(bar()).toBeNull();
+    });
+
+    it("sends the priority with the other edited fields on Save", async () => {
+      const calls = mockFetch(json(200, { factory: { on: true, login: "bot", paused: true, priority: "high" } }));
+      await show();
+      choose("demo", "high");
+      fireEvent.click(input("Pause claims for demo"));
+      fireEvent.click(screen.getByRole("button", { name: "Save 2 changes" }));
+      await waitFor(() => expect(posts(calls)).toHaveLength(1));
+      expect(calls[0].body).toEqual({ on: true, paused: true, login: "bot", priority: "high" });
+    });
+
+    it("sends no priority when only the pause or the login changed", async () => {
+      const calls = mockFetch(json(200, { factory: { on: true, login: "bot", paused: true, priority: "low" } }), json(200, { factory: { on: true, login: "x", paused: false, priority: "low" } }));
+      await show({ factory: { ...both, p1: { ...both.p1, priority: "low" }, p2: { ...both.p2, priority: "low" } } });
+      fireEvent.click(input("Pause claims for demo"));
+      type("GitHub login for foundry", "x");
+      fireEvent.click(screen.getByRole("button", { name: "Save 2 changes" }));
+      await waitFor(() => expect(posts(calls)).toHaveLength(2));
+      for (const call of posts(calls) as { body: object }[]) expect("priority" in call.body).toBe(false);
+    });
+
+    it("keeps the new value shown after an accepted save while the context still holds the old one", async () => {
+      mockFetch(json(200, { factory: { on: true, login: "bot", paused: false, priority: "high" } }));
+      await show();
+      choose("demo", "high");
+      fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
+      await waitFor(() => expect(bar()).toBeNull());
+      expect(select("demo").value).toBe("high");
+      act(() => setGiven({ factory: { ...both, p1: { ...both.p1, priority: "high" } } }));
+      expect(select("demo").value).toBe("high");
+    });
+
+    it("shows a refused priority-only save beside Priority and keeps the edit", async () => {
+      mockFetch(json(409, { error: "the factory is busy" }));
+      await show();
+      choose("demo", "low");
+      fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
+
+      const message = await within(block("demo")).findByText("the factory is busy");
+      expect(select("demo").closest("[data-row]")!.contains(message)).toBe(true);
+      expect(select("demo").value).toBe("low");
+      expect(bar()?.textContent).toContain("demo priority");
+    });
+  });
+
   describe("leaving", () => {
     /** The page with a way in and a way out, and the path it is on: the router asks no blocker about leaving a path it has no route for. */
     function WayOut() {
