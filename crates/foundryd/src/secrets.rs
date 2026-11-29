@@ -675,36 +675,65 @@ fn known_values(secrets: &dyn Secrets) -> Result<Vec<String>, SecretsError> {
 }
 
 /// The forms of a held App's private key [`hide_known`] hides besides the held value itself:
-/// the key from its first line to its last, its base64 body with no line breaks, the key with
-/// its line breaks written as `\n`, and each line of the body of at least [`SPLIT_MIN`]
-/// characters. Whatever sits around the key's characters as gaps (other line breaks, spaces,
-/// controls) is matched by [`hide_values`] already. Read from what is held, whether or not it
-/// is an App that loads, so a hand-edited value is hidden too; one with no base64 body holds no
-/// key and gives none, and is hidden only whole, as held.
+/// the key from its first line to its last, its base64 body with nothing between its runs, the
+/// key with its line breaks written as `\n`, and each run of the body, and each 64 characters
+/// of it (a PEM line), of at least [`SPLIT_MIN`] characters. The body is what is left of the
+/// key once its armour (`-----BEGIN ...-----`, wherever it sits) is taken out, read as runs
+/// between white space, so a key written on one line is read too. Whatever sits around the
+/// key's characters as gaps (other line breaks, spaces, controls) is matched by
+/// [`hide_values`] already. Read from what is held, whether or not it is an App that loads, so
+/// a hand-edited value is hidden too. One with fewer than [`SPLIT_MIN`] characters of body holds
+/// no key and gives no form: only the held value itself is hidden (across gaps when it is
+/// [`SPLIT_MIN`] characters or more).
 fn app_key_values(value: &str) -> Vec<String> {
-    // A value with no line after the ID holds no key; it is still hidden whole as held.
+    // A value with no line after the ID holds no key; it is still hidden as held.
     let key = value.split_once('\n').map_or("", |(_, key)| key);
+    let stripped = without_armour(key);
+    let runs: Vec<&str> = stripped.split_whitespace().collect();
+    let body = runs.concat();
+    if body.chars().count() < SPLIT_MIN {
+        return Vec::new();
+    }
     let lines: Vec<&str> = key
         .lines()
         .map(str::trim)
         .filter(|line| !line.is_empty())
         .collect();
-    let body: Vec<&str> = lines
+    let chars: Vec<char> = body.chars().collect();
+    let pem_lines = chars
+        .chunks(PEM_LINE)
+        .map(|line| line.iter().collect::<String>());
+    let mut values: Vec<String> = runs
         .iter()
-        .copied()
-        .filter(|line| !line.starts_with("-----"))
+        .map(|run| (*run).to_owned())
+        .chain(pem_lines)
+        .filter(|part| part.chars().count() >= SPLIT_MIN)
         .collect();
-    // Armour with no body holds no key, and the armour alone is no secret.
-    if body.is_empty() {
-        return Vec::new();
-    }
-    let mut values = vec![key.trim().to_owned(), body.concat(), lines.join("\\n")];
-    values.extend(
-        body.iter()
-            .filter(|line| line.chars().count() >= SPLIT_MIN)
-            .map(|line| (*line).to_owned()),
-    );
+    values.extend([key.trim().to_owned(), lines.join("\\n"), body]);
+    values.sort_unstable();
+    values.dedup();
     values
+}
+
+/// How many base64 characters a PEM line holds (RFC 7468).
+const PEM_LINE: usize = 64;
+
+/// `text` with each PEM armour line in it, from a run of `-` to the next run of `-` and all of
+/// that run, put as a space. An armour opened and never closed loses only its dashes.
+fn without_armour(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find("-----") {
+        out.push_str(&rest[..start]);
+        out.push(' ');
+        let label = rest[start..].trim_start_matches('-');
+        rest = match label.find("-----") {
+            Some(end) => label[end..].trim_start_matches('-'),
+            None => label,
+        };
+    }
+    out.push_str(rest);
+    out
 }
 
 /// The secret store this machine uses: the file `secrets.json` in `home`, readable only by the
