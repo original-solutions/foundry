@@ -78,7 +78,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use foundry_proto::factory::{ActingAs, FactorySettings};
+use foundry_proto::factory::{ActingAs, FactorySettings, HostOptions, ProjectHost};
 use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::messages::{FACTORY_SINCE, PROTOCOL};
 use foundry_proto::settings::SharedSettings;
@@ -92,7 +92,9 @@ use github::Commenting;
 use lease::{Lease, LeaseState};
 use ledger::Hide;
 use status::Freshness;
-use worker::{Guard, Worker};
+use vims::Vims;
+use vims::worker::{Scope, VimsState, VimsView, VimsWorker};
+use worker::{Guard, HostWorker, HostedView, Routed, Worker};
 
 /// How often a project's lease ticks.
 pub const LEASE_TICK: Duration = Duration::from_secs(10);
@@ -118,6 +120,9 @@ pub struct Watched {
     /// The project's logins in order, those passing [`crate::secrets::is_login`]. They are
     /// the fallback of the project's credential: see [`Trackers::credential`].
     pub logins: Vec<String>,
+    /// The host the project builds on, when its host setting is on and its factory is not: its
+    /// `login` is then the one login of `logins`. `None` for a fleet project.
+    pub host: Option<ProjectHost>,
 }
 
 impl Watched {
@@ -162,18 +167,31 @@ fn watched_and_shared(
 ) -> (Vec<Watched>, BTreeMap<ProjectId, Vec<String>>) {
     let mut found = Vec::new();
     for project in &settings.projects {
-        let Some(factory) = settings.project_factory.get(&project.id) else {
+        let factory = settings.project_factory.get(&project.id);
+        let logins: Vec<String> = factory
+            .map(|factory| {
+                factory
+                    .logins
+                    .iter()
+                    .filter(|login| crate::secrets::is_login(login))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        let fleet_on = factory.is_some_and(|factory| factory.on) && !logins.is_empty();
+        // A project whose host is on and whose factory is off is built on its host, as the
+        // host's login. With both on it stays the fleet project it is: #359 owns that rule.
+        let (logins, host) = if fleet_on {
+            (logins, None)
+        } else if let Some(host) = settings
+            .project_host
+            .get(&project.id)
+            .filter(|host| host.on && crate::secrets::is_login(&host.login))
+        {
+            (vec![host.login.clone()], Some(host.clone()))
+        } else {
             continue;
         };
-        let logins: Vec<String> = factory
-            .logins
-            .iter()
-            .filter(|login| crate::secrets::is_login(login))
-            .cloned()
-            .collect();
-        if !factory.on || logins.is_empty() {
-            continue;
-        }
         let Some(repo) = github_repo(&project.repo) else {
             tracing::warn!(project = %project.id, "factory: the project's repo is not a GitHub repo, so its factory does not run");
             continue;
@@ -183,6 +201,7 @@ fn watched_and_shared(
             repo,
             login: logins[0].clone(),
             logins,
+            host,
         });
     }
     // Repos are compared as a run id folds them: GitHub names are case-insensitive.
@@ -377,6 +396,12 @@ pub trait Host: Send + Sync + 'static {
     fn lease(&self, watched: &Watched) -> Arc<dyn Leasing>;
     /// The worker that calls the fleet.
     fn worker(&self) -> Arc<dyn Worker>;
+    /// The `vims` command line, signed in with this machine's Vims token; `None` when it holds
+    /// none or the secret store cannot be read, and then every call to Vims waits. Asked each
+    /// pass of a project on Vims, so a token that changes is used from the next pass.
+    fn vims(&self) -> Option<Arc<dyn Vims>> {
+        None
+    }
     /// The machines heard from, this one with them.
     fn online(&self) -> BTreeSet<MachineId>;
     /// Hides the machine's known secrets in text the ledger keeps.
@@ -396,6 +421,8 @@ pub struct Factory<H: Host> {
     clock: Arc<dyn Clock>,
     book: Arc<pass::Book>,
     leases: Arc<Leases>,
+    /// What the Vims projects' passes keep from one to the next, one for the daemon.
+    vims: Arc<VimsState>,
 }
 
 impl<H: Host> Factory<H> {
@@ -415,6 +442,7 @@ impl<H: Host> Factory<H> {
             clock,
             book: Arc::default(),
             leases: Arc::default(),
+            vims: Arc::default(),
         }
     }
 
@@ -670,6 +698,7 @@ impl<H: Host> Factory<H> {
                 book: self.book.clone(),
                 clock: self.clock.clone(),
                 offline,
+                vims: self.vims.clone(),
             },
             watched.clone(),
             lease.clone(),
@@ -722,6 +751,7 @@ struct Shared<H: Host> {
     book: Arc<pass::Book>,
     clock: Arc<dyn Clock>,
     offline: Arc<Mutex<Offline>>,
+    vims: Arc<VimsState>,
 }
 
 /// Since when, on the clock, each listed machine has been offline.
@@ -927,21 +957,70 @@ fn one_pass<H: Host>(
         .map_or(default, |f| Duration::from_secs(u64::from(f.poll_seconds)));
     let online = shared.host.online();
     let unreachable = lock(&shared.offline).update(&settings, &online, shared.clock.now());
-    let view = match worker::StoreView::read(&lock(&shared.store), online, unreachable) {
+    let fleet = match worker::StoreView::read(&lock(&shared.store), online, unreachable) {
         Ok(view) => view,
         Err(error) => return Err((poll, format!("the fleet could not be read: {error}"))),
     };
     let (tracker, lease_state, credential) = tracker_of(shared, watched, state);
     let guard = lease.guard();
-    let worker = shared.host.worker();
+    let fleet_worker = shared.host.worker();
     let project = run_project(&*shared.host, watched);
+    // A project on Vims reads Vims once, and its worker calls it; any other has neither.
+    let vims: Option<Arc<dyn Vims>> = watched.host.as_ref().and_then(|_| shared.host.vims());
+    let vims_view = match &watched.host {
+        Some(_) => {
+            let read = VimsView::read(
+                vims.as_deref(),
+                &shared.vims,
+                &lock(&shared.store),
+                &watched.repo,
+                watched.project,
+                shared.me,
+                shared.clock.now(),
+            );
+            match read {
+                Ok(view) => Some(view),
+                Err(error) => {
+                    return Err((
+                        poll,
+                        format!("the Vims host runs could not be read: {error}"),
+                    ));
+                }
+            }
+        }
+        None => None,
+    };
+    let view = HostedView {
+        fleet: &fleet,
+        vims: vims_view.as_ref(),
+    };
+    let vims_worker = watched.host.as_ref().map(|host| {
+        let HostOptions::Vims(options) = &host.options;
+        VimsWorker::new(
+            vims,
+            shared.vims.clone(),
+            &shared.store,
+            &*guard,
+            &*tracker,
+            Scope {
+                me: shared.me,
+                repo: watched.repo.clone(),
+                project: watched.project,
+                options: options.clone(),
+            },
+        )
+    });
+    let worker = Routed {
+        fleet: &*fleet_worker,
+        host: vims_worker.as_ref().map(|w| w as &dyn HostWorker),
+    };
     let world = pass::World {
         credential,
         project: &project,
         lease: &lease_state,
         guard: &*guard,
         tracker: &*tracker,
-        worker: &*worker,
+        worker: &worker,
         view: &view,
         ledger,
         store: &shared.store,
@@ -967,6 +1046,7 @@ fn run_project<H: Host + ?Sized>(host: &H, watched: &Watched) -> runs::RunProjec
         login: watched.login.clone(),
         logins: watched.logins.clone(),
         bot: host.bot(owner),
+        host: watched.host.as_ref().map(ProjectHost::kind),
     }
 }
 
@@ -1007,7 +1087,12 @@ fn not_begun<H: Host>(
     let (tracker, lease_state, credential) = tracker_of(shared, watched, state);
     let guard = lease.guard();
     let project = run_project(&*shared.host, watched);
-    let (view, settings) = (worker::StoreView::default(), SharedSettings::default());
+    let fleet = worker::StoreView::default();
+    let view = HostedView {
+        fleet: &fleet,
+        vims: None,
+    };
+    let settings = SharedSettings::default();
     let world = pass::World {
         credential,
         project: &project,
@@ -1693,6 +1778,21 @@ impl Host for Daemon {
             self.api.clone(),
             self.runtime.clone(),
         ))
+    }
+
+    fn vims(&self) -> Option<Arc<dyn Vims>> {
+        match self.secrets.get(crate::secrets::VIMS) {
+            Ok(Some(token)) if !token.trim().is_empty() => Some(Arc::new(vims::VimsCli::new(
+                token.trim(),
+                self.clock.clone(),
+            ))),
+            Ok(_) => None,
+            // The words of the error name no secret: the token is never in one.
+            Err(error) => {
+                tracing::warn!("factory: the Vims token could not be read: {error}");
+                None
+            }
+        }
     }
 
     fn online(&self) -> BTreeSet<MachineId> {

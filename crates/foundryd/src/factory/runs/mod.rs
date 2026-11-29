@@ -120,6 +120,10 @@ pub struct RunProject {
     /// do not unless the login is an instructor. `None` when no App is held for the owner or
     /// its slug could not be read: the factory is the login alone.
     pub bot: Option<String>,
+    /// The kind of host the project builds on, `None` for a fleet project. A claim of a run of
+    /// this project is placed at the host with no machine asked for, and a claim marker naming
+    /// the host's kind is the project's own.
+    pub host: Option<foundry_proto::factory::HostKind>,
 }
 
 impl RunProject {

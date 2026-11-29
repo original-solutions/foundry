@@ -862,13 +862,15 @@ fn takeover(ctx: &RunContext<'_>, run: &RunId) -> Result<Option<StartStep>, RunE
     }
     let comments = ctx.tracker.issue_comments(repo, issue)?;
     let target = match newest_claim(&comments, &ctx.project.login, ctx.project.bot.as_deref()) {
-        // A claim at a host is another factory's, as the pass reads it (`found_claim`): this
-        // build makes no workspace on a host. #360 lifts this.
-        Some(Claim::Foreign { .. })
-        | Some(Claim::Foundry {
-            target: Target::Host(_),
+        // A claim at a host is the project's own when it is on that kind of host, and another
+        // factory's otherwise, as the pass reads it (`found_claim`).
+        Some(Claim::Foreign { .. }) => {
+            return skipped("the issue's newest claim is another factory's".into());
+        }
+        Some(Claim::Foundry {
+            target: Target::Host(kind),
             ..
-        }) => {
+        }) if ctx.project.host != Some(kind) => {
             return skipped("the issue's newest claim is another factory's".into());
         }
         Some(Claim::Foundry { run: named, target }) if named == *run => target,
@@ -3429,12 +3431,12 @@ mod tests {
                         &Target::Host(foundry_proto::factory::HostKind::Vims),
                     ),
                 );
-                let step = pass(&rig, &run_id(1));
-                assert_ne!(
-                    step,
-                    StartStep::Skipped {
-                        reason: "the issue's newest claim is another factory's".into()
-                    }
+                // The fake fleet worker refuses a create at a host, so the step may end in
+                // that refusal: it must not end as the claim of another factory.
+                let step = advance(&rig.ctx(), &run_id(1));
+                assert!(
+                    !matches!(&step, Ok(StartStep::Skipped { reason }) if reason.contains("another factory's")),
+                    "{step:?}"
                 );
             }
 

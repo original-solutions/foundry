@@ -215,7 +215,7 @@ use super::runs::{
     run_config,
 };
 use super::status::{self, PassResults};
-use super::worker::{FleetView, Guard, Target, Worker, fleet_machine};
+use super::worker::{FleetView, Guard, Target, Worker};
 use crate::clock::Clock;
 use crate::store::{Applied, Store, StoreError};
 
@@ -1470,12 +1470,12 @@ impl<'a, 'w> Pass<'a, 'w> {
             }
         };
         match claim {
-            // A claim at a host is left alone, as before a claim could name one: this build
-            // makes no workspace on a host. #360 lifts this.
+            // A claim at a host is the project's own when the project is on that kind of host,
+            // and another factory's otherwise.
             Some(Claim::Foundry {
-                target: Target::Host(_),
+                target: Target::Host(kind),
                 ..
-            }) => Ok(Found::Foreign),
+            }) if world.project.host != Some(kind) => Ok(Found::Foreign),
             Some(Claim::Foundry { run, .. })
                 if run.repo().eq_ignore_ascii_case(repo) && run.issue() == issue.number =>
             {
@@ -1872,13 +1872,18 @@ impl<'a, 'w> Pass<'a, 'w> {
                     name: name.clone(),
                 })
                 .collect();
-            let target = match placing::place_claim(
-                world.view,
-                world.shared,
-                &world.project.login,
-                reserved,
-                &kept,
-            ) {
+            // Placement is not asked for a project on a host: its claim is at the host.
+            let placed = match world.project.host {
+                Some(kind) => Ok(Target::Host(kind)),
+                None => placing::place_claim(
+                    world.view,
+                    world.shared,
+                    &world.project.login,
+                    reserved,
+                    &kept,
+                ),
+            };
+            let target = match placed {
                 Ok(target) => target,
                 Err(refused) => {
                     give_back(book);
@@ -1911,16 +1916,13 @@ impl<'a, 'w> Pass<'a, 'w> {
                     self.report.claimed.push(run.clone());
                     // Its machine is reserved now, whatever the ledger shows of it later.
                     self.counted.insert(run.clone());
-                    // Placement answers a machine of the fleet: a host is refused as the fleet
-                    // worker refuses one.
+                    // A machine of the fleet is reserved for the run; a host has none to
+                    // reserve.
                     let ctx = self.ctx(self.config);
-                    let started =
-                        fleet_machine(target)
-                            .map_err(RunError::from)
-                            .and_then(|machine| {
-                                book.place(ticket, machine);
-                                start::advance(&ctx, &run)
-                            });
+                    if let Target::Machine(machine) = target {
+                        book.place(ticket, machine);
+                    }
+                    let started = start::advance(&ctx, &run);
                     let said = match started {
                         Ok(step) => match step {
                             StartStep::Started { .. } => "claimed, session started".to_owned(),

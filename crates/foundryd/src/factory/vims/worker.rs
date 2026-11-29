@@ -25,7 +25,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use foundry_proto::factory::{
-    FactoryBody, FactoryRecord, HostRun, HostRunBody, RunId, VimsOptions, VimsRun, VimsWorkspace,
+    FactoryBody, FactoryRecord, HostKind, HostRun, HostRunBody, RunId, VimsOptions, VimsRun,
+    VimsWorkspace,
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::record::{Record, Workspace};
@@ -36,7 +37,7 @@ use super::{Egress, Exec, OpState, Operation, Role, Step, Vims, VimsError, key};
 use crate::factory::github::read::{is_branch_path, is_plain_ref_name};
 use crate::factory::github::{OtherKind, Tracker, TrackerError};
 use crate::factory::messages::Message;
-use crate::factory::worker::{CreateWorkspace, Guard, Target, Worker, WorkerError};
+use crate::factory::worker::{CreateWorkspace, Guard, HostWorker, Target, Worker, WorkerError};
 use crate::factory::{config, github_repo, text};
 use crate::sessions::factory::{FactoryStart, SendRefused};
 use crate::sessions::turns::TurnText;
@@ -852,7 +853,7 @@ impl Worker for VimsWorker<'_> {
     /// first and sends nothing. The answer is the workspace's id once the create is recorded,
     /// whatever Vims answered, since a call with no answer is found by its key later.
     fn create(&self, target: Target, request: CreateWorkspace) -> Result<WorkspaceId, WorkerError> {
-        if target != Target::Host(foundry_proto::factory::HostKind::Vims) {
+        if target != Target::Host(HostKind::Vims) {
             return Err(WorkerError::Failed(format!(
                 "the Vims worker makes no workspace at {target}"
             )));
@@ -973,6 +974,24 @@ impl Worker for VimsWorker<'_> {
     /// `vims stop` is #361's: nothing is done yet.
     fn keep(&self, _workspace: WorkspaceId) -> Result<(), WorkerError> {
         Ok(())
+    }
+}
+
+impl HostWorker for VimsWorker<'_> {
+    fn kind(&self) -> HostKind {
+        HostKind::Vims
+    }
+
+    fn owns_workspace(&self, id: WorkspaceId) -> bool {
+        VimsWorker::owns_workspace(self, id)
+    }
+
+    fn owns_terminal(&self, id: TerminalId) -> bool {
+        VimsWorker::owns_terminal(self, id)
+    }
+
+    fn owns_session(&self, id: SessionId) -> bool {
+        VimsWorker::owns_session(self, id)
     }
 }
 
