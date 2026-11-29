@@ -320,12 +320,20 @@ impl RunContext<'_> {
             .assign(self.repo(), issue, &self.project.login)?)
     }
 
-    /// The project's login taken off `issue`.
+    /// Every login of the project taken off `issue`: the acting login, then each other login of
+    /// its list (one call each, ASCII case-insensitively deduplicated), since a claim may have
+    /// been made as another.
     pub fn unassign(&self, issue: u64) -> Result<(), RunError> {
         self.held()?;
-        Ok(self
-            .tracker
-            .unassign(self.repo(), issue, &self.project.login)?)
+        let mut done: Vec<&str> = Vec::new();
+        for login in std::iter::once(&self.project.login).chain(&self.project.logins) {
+            if done.iter().any(|seen| seen.eq_ignore_ascii_case(login)) {
+                continue;
+            }
+            done.push(login);
+            self.tracker.unassign(self.repo(), issue, login)?;
+        }
+        Ok(())
     }
 
     /// A comment on `issue`.
