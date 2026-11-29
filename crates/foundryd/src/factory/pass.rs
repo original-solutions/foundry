@@ -10448,7 +10448,8 @@ cat "$d/answer""#,
 
     /// What the pass says of a run whose stuck path ended it as `go_stuck_after` found fit
     /// (#516): the stuck path of a stop asked for by hand, with the issue open, closed by a
-    /// person between the stop's read and the stuck path's, or closed by the run's own merge.
+    /// person between the stop's read and the stuck path's, or closed by the run's own merge;
+    /// and that of the time limit, with the issue closed after the limit's own read.
     mod a_run_the_stuck_path_ends {
         use super::*;
         use crate::factory::runs::testing::issue_views;
