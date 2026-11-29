@@ -418,17 +418,24 @@ fn factory_export_opens_a_store_an_older_build_left_as_the_daemon_does_and_keeps
     assert_eq!(kept, 1);
 }
 
-/// A daemon killed in the middle of a write leaves its rollback journal beside the store. The
-/// export rolls that write back first, as the daemon's next start would, and reads the store as
-/// it stood before it.
+/// A daemon killed in the middle of a write leaves the store, its write-ahead log and its
+/// shared-memory index beside it. The log holds the run, committed but not yet copied into
+/// the store file, and after it the unfinished write's pages with no commit. The export reads
+/// the run from the log and leaves the unfinished write out, as the daemon's next start would.
 #[test]
 fn factory_export_reads_a_store_a_killed_daemon_left_in_the_middle_of_a_write() {
     let home = tempfile::tempdir().unwrap();
-    store_runner_run(&home);
     let live = home.path().join("store.sqlite");
+    drop(Store::open(&live).unwrap());
+    // The daemon's connection, open from before the run is written, so no close copies the
+    // log into the store file.
     let writer = rusqlite::Connection::open(&live).unwrap();
+    let _: i64 = writer
+        .query_row("SELECT COUNT(*) FROM factory_records", [], |row| row.get(0))
+        .unwrap();
+    store_runner_run(&home);
     // The unfinished write removes the run's own events, then writes enough beside them that
-    // SQLite moves its changes into the store file before any commit.
+    // SQLite moves its changes into the log before any commit.
     writer
         .execute_batch(
             "PRAGMA cache_size = 2; BEGIN IMMEDIATE; DELETE FROM factory_records;
@@ -440,27 +447,29 @@ fn factory_export_reads_a_store_a_killed_daemon_left_in_the_middle_of_a_write() 
             .execute("INSERT INTO scratch VALUES (zeroblob(4096))", [])
             .unwrap();
     }
-    // The store and its journal as a kill at this moment leaves them.
+    // The store, its log and its index as a kill at this moment leaves them.
     let crashed = tempfile::tempdir().unwrap();
     let store = crashed.path().join("store.sqlite");
-    std::fs::copy(&live, &store).unwrap();
-    std::fs::copy(
-        home.path().join("store.sqlite-journal"),
-        crashed.path().join("store.sqlite-journal"),
-    )
-    .unwrap();
+    for suffix in ["", "-wal", "-shm"] {
+        std::fs::copy(
+            home.path().join(format!("store.sqlite{suffix}")),
+            crashed.path().join(format!("store.sqlite{suffix}")),
+        )
+        .unwrap();
+    }
     writer.execute_batch("ROLLBACK").unwrap();
-    // A read of the store file that skipped the journal would find none of the run's events.
-    let skipping = rusqlite::Connection::open_with_flags(
-        format!("file:{}?immutable=1", store.display()),
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI,
-    )
-    .unwrap();
-    let held: i64 = skipping
+    let logged = std::fs::metadata(crashed.path().join("store.sqlite-wal"))
+        .unwrap()
+        .len();
+    assert!(logged > 200 * 4096, "the unfinished write reached the log");
+    // A read of the store file without its log would find none of the run's events.
+    let alone = tempfile::tempdir().unwrap();
+    std::fs::copy(&store, alone.path().join("store.sqlite")).unwrap();
+    let held: i64 = rusqlite::Connection::open(alone.path().join("store.sqlite"))
+        .unwrap()
         .query_row("SELECT COUNT(*) FROM factory_records", [], |row| row.get(0))
         .unwrap();
-    drop(skipping);
-    assert_eq!(held, 0, "the unfinished write never reached the store file");
+    assert_eq!(held, 0, "the committed run never reached the store file");
     let out = tempfile::tempdir().unwrap();
 
     let ran = export(&crashed, out.path());

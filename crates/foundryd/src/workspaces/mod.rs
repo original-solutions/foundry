@@ -2743,16 +2743,11 @@ mod factory_project {
 
     #[tokio::test]
     async fn a_tagged_create_that_fails_after_its_marker_leaves_no_answer() {
-        use std::os::unix::fs::PermissionsExt as _;
         let fixture = Fixture::new();
         let first = fixture.make("first", tag(fixture.project)).await;
 
-        // The store cannot make its journal in a folder it may not write, after the marker is.
-        let mode = |m| {
-            std::fs::set_permissions(fixture.data.path(), std::fs::Permissions::from_mode(m))
-                .unwrap()
-        };
-        mode(0o500);
+        // The store refuses every write, so the create fails after its marker is written.
+        fixture.store.lock().unwrap().refuse_writes(true);
         let failed = fixture
             .workspaces
             .create_with(
@@ -2766,7 +2761,7 @@ mod factory_project {
                 tag(fixture.project),
             )
             .await;
-        mode(0o700);
+        fixture.store.lock().unwrap().refuse_writes(false);
         assert!(
             matches!(failed, Err(WorkspaceError::Store(_))),
             "{failed:?}"
