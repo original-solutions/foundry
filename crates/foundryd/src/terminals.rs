@@ -1561,6 +1561,54 @@ mod tests {
         holder.abort();
     }
 
+    /// A holder that refuses and closes the connection while the client is still writing, as the
+    /// holder does when it refuses input before the client has sent the status request after it,
+    /// gives the client its refusal, not the broken pipe the write ended with.
+    #[tokio::test]
+    async fn a_refusal_the_holder_sends_as_it_hangs_up_mid_write_is_the_error() {
+        let setup = Setup::new();
+        let (terminals, _) = setup.daemon();
+        let id = TerminalId::random();
+        terminals.inner.insert(
+            Terminal {
+                id,
+                workspace: WorkspaceId::random(),
+                state: TerminalState::Running,
+                exit_code: None,
+            },
+            setup.socket(id),
+        );
+        let socket = setup.socket(id);
+        std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
+        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+        // Refuses once the client has started writing, and closes the connection with the rest
+        // of the input unread, so the client's write cannot finish.
+        let holder = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut len = [0u8; 4];
+            tokio::io::AsyncReadExt::read_exact(&mut stream, &mut len)
+                .await
+                .unwrap();
+            tokio::io::AsyncWriteExt::write_all(
+                &mut stream,
+                &Reply::Refused("input refused".into()).encode(),
+            )
+            .await
+            .unwrap();
+        });
+
+        let flood = Bytes::from(vec![b'x'; MAX_PENDING_INPUT + 1]);
+        let error = terminals.input(id, flood).await.unwrap_err();
+        assert!(
+            matches!(
+                &error,
+                TerminalError::Refused { id: r, reason } if *r == id && reason == "input refused"
+            ),
+            "{error:?}"
+        );
+        holder.await.unwrap();
+    }
+
     /// A holder that reports it could not learn the child's exit code (`UNKNOWN_EXIT`) leaves
     /// the record with no exit code, not a made-up one.
     #[tokio::test]
