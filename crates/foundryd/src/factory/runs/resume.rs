@@ -993,7 +993,7 @@ fn session_owner(ctx: &RunContext<'_>, seen: &Seen) -> Option<MachineId> {
 const STUCK_GONE: &str = "thread-gone";
 const STUCK_ENDED: &str = "session-ended-badly";
 const STUCK_MACHINE: &str = "machine-unreachable";
-const STUCK_UNCONFIRMED: &str = "resume-approval-unconfirmed";
+pub(super) const STUCK_UNCONFIRMED: &str = "resume-approval-unconfirmed";
 const STUCK_LAUNCH: &str = "resume-launch-failed";
 const STUCK_SETUP: &str = "resume-setup-failed";
 const STUCK_TURN: &str = "turn-unreadable";

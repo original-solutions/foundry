@@ -368,6 +368,17 @@ pub struct HeldUp {
     /// built before held-up runs named it.
     #[serde(default)]
     pub sessions: Vec<SessionId>,
+    /// Whether a person may retry the run from its attention item. False for a run that stopped
+    /// on its issue text or its approval, for one whose stop the factory did not record, and in
+    /// a status from a peer built before held-up runs said so.
+    #[serde(default)]
+    pub retryable: bool,
+    /// When the instructor's approval the run was started on was recorded (its `approved`
+    /// step), in GitHub's form. `None` for a run with none recorded and in a status from a peer
+    /// built before held-up runs carried it: such a run is not retried from its item, since a
+    /// retry checks the issue text against this approval.
+    #[serde(default)]
+    pub approved_at: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -890,6 +901,8 @@ pub(crate) mod tests {
                     workspaces: vec![WorkspaceId::random()],
                     pr_url: None,
                     sessions: vec![],
+                    retryable: true,
+                    approved_at: Some("2026-11-20T10:00:00Z".into()),
                 },
                 HeldUp {
                     run: id.clone(),
@@ -898,6 +911,8 @@ pub(crate) mod tests {
                     workspaces: vec![],
                     pr_url: None,
                     sessions: vec![],
+                    retryable: false,
+                    approved_at: None,
                 },
             ],
             gate_infra: vec![other.clone()],
@@ -1371,5 +1386,33 @@ pub(crate) mod tests {
         let read: ProjectFactory =
             serde_json::from_str(r#"{"on":true,"login":"rawphp","paused":false}"#).unwrap();
         assert_eq!(read.priority, Priority::Normal);
+    }
+
+    /// A status from a peer built before held-up runs said whether they can be retried still
+    /// parses, and none of its held-up runs can be: an older factory never checked the stop.
+    #[test]
+    fn a_held_up_run_from_an_older_peer_is_not_retryable() {
+        let mut json = serde_json::to_value(status()).unwrap();
+        assert_eq!(json["held_up"][0]["retryable"], true);
+        for held in json["held_up"].as_array_mut().unwrap() {
+            held.as_object_mut().unwrap().remove("retryable");
+        }
+        let read: FactoryStatus = serde_json::from_value(json).unwrap();
+        assert_eq!(read.held_up.len(), 2);
+        assert!(read.held_up.iter().all(|held| !held.retryable));
+    }
+
+    /// A status from a peer built before held-up runs carried their approval still parses,
+    /// each with none, which no retry goes ahead on.
+    #[test]
+    fn a_held_up_run_from_an_older_peer_has_no_approval() {
+        let mut json = serde_json::to_value(status()).unwrap();
+        assert_eq!(json["held_up"][0]["approved_at"], "2026-11-20T10:00:00Z");
+        for held in json["held_up"].as_array_mut().unwrap() {
+            held.as_object_mut().unwrap().remove("approved_at");
+        }
+        let read: FactoryStatus = serde_json::from_value(json).unwrap();
+        assert_eq!(read.held_up.len(), 2);
+        assert!(read.held_up.iter().all(|held| held.approved_at.is_none()));
     }
 }

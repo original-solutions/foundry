@@ -1,9 +1,15 @@
+import { Link, useRouterState } from "@tanstack/react-router";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Project } from "./api";
-import { Composer, useCreateWorkspace } from "./Composer";
-import { json, mockFetch, renderApp } from "./test-utils";
+import { Composer, useCreateWorkspace, type Launch } from "./Composer";
+import { useComposerDraft } from "./composerDraft";
+import { FactoryContext } from "./factory";
+import { emptyState } from "./fleet";
+import { SettingsProjects } from "./SettingsProjects";
+import { settings } from "./test-fixtures";
+import { json, mockFetch, pageProps, renderApp } from "./test-utils";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -14,18 +20,22 @@ const api = { id: "p9", name: "api", repo: "git@github.com:o/api.git" };
  * The task box as a page holds it, with the projects the settings hold. "Settings arrive" stands in
  * for `/api/events` sending settings that hold `api` too.
  */
-function Harness({ initial }: { initial: Project[] }) {
-  const launch = useCreateWorkspace();
+function Harness({ initial, onDone, onCreated = () => {}, shared }: { initial: Project[]; onDone?: () => void; onCreated?: (session: string) => void; shared?: Launch }) {
+  const own = useCreateWorkspace();
+  const launch = shared ?? own;
   const [projects, setProjects] = useState(initial);
   return (
     <>
       <button type="button" onClick={() => setProjects([...initial, api])}>
         Settings arrive
       </button>
-      <Composer mode="page" id="task" projects={projects} workspaces={[]} launch={launch} onCreated={() => {}} doneLabel="Close" />
+      <Composer mode="page" id="task" projects={projects} workspaces={[]} launch={launch} onCreated={onCreated} onDone={onDone} doneLabel="Close" />
     </>
   );
 }
+
+const taskBox = () => document.getElementById("task") as HTMLTextAreaElement;
+const radio = (name: string) => screen.getByRole("radio", { name }) as HTMLInputElement;
 
 describe("Composer projects", () => {
   it("shows each project with its face, the one its workspaces carry everywhere", async () => {
@@ -109,5 +119,269 @@ describe("Composer projects", () => {
     fireEvent.blur(document.getElementById("bar") as HTMLTextAreaElement, { relatedTarget: within(dialog).getByLabelText("Name") });
 
     expect(screen.getByRole("button", { name: "Projects", hidden: true })).toBeDefined();
+  });
+});
+
+describe("Composer draft", () => {
+  /**
+   * The task box at `/` with a link to Settings, and Settings → Projects anywhere else, so the box
+   * really leaves the screen and comes back. With `shared`, its create is held above the box, as
+   * App holds the launchpad's, so it outlives the box.
+   */
+  function Trip({ initial, shared = false }: { initial: Project[]; shared?: boolean }) {
+    const path = useRouterState({ select: (s) => s.location.pathname });
+    const held = useCreateWorkspace();
+    const [projects, setProjects] = useState(initial);
+    return (
+      <FactoryContext.Provider value={{}}>
+        <output aria-label="Path">{path}</output>
+        <button type="button" onClick={() => setProjects([...initial, api])}>
+          Settings arrive
+        </button>
+        {path === "/" ? (
+          <>
+            <Link to="/settings/$category" params={{ category: "projects" }}>
+              Settings
+            </Link>
+            <Harness initial={projects} shared={shared ? held : undefined} />
+          </>
+        ) : (
+          <>
+            <Link to="/">Back</Link>
+            <SettingsProjects {...pageProps({ state: { ...emptyState, synced: true, settings: settings({ projects }) } })} />
+          </>
+        )}
+      </FactoryContext.Provider>
+    );
+  }
+  const path = () => screen.getByRole("status", { name: "Path" }).textContent;
+
+  it("keeps a typed task and a chosen project through a trip to /settings/projects and back", async () => {
+    mockFetch();
+    await renderApp(<Trip initial={[demo, api]} />);
+    fireEvent.change(taskBox(), { target: { value: "Fix the login redirect" } });
+    fireEvent.click(radio("api"));
+    fireEvent.change(screen.getByLabelText("Base"), { target: { value: "develop" } });
+
+    fireEvent.click(screen.getByRole("link", { name: "Settings" }));
+    await waitFor(() => expect(path()).toBe("/settings/projects"));
+    expect(document.getElementById("task")).toBeNull();
+    fireEvent.click(screen.getByRole("link", { name: "Back" }));
+    await waitFor(() => expect(path()).toBe("/"));
+
+    expect(taskBox().value).toBe("Fix the login redirect");
+    expect(radio("api").checked).toBe(true);
+    expect(radio("demo").checked).toBe(false);
+    expect((screen.getByLabelText("Base") as HTMLInputElement).value).toBe("develop");
+  });
+
+  it("forgets the draft when the box leaves with a start in flight, so coming back cannot send it again", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => new Promise<Response>(() => {})),
+    );
+    await renderApp(<Trip initial={[demo]} />);
+    fireEvent.change(taskBox(), { target: { value: "Fix the login redirect" } });
+    fireEvent.keyDown(taskBox(), { key: "Enter", metaKey: true });
+    await waitFor(() => expect(screen.getByRole("button", { name: /^Start/ }).hasAttribute("disabled")).toBe(true));
+
+    fireEvent.click(screen.getByRole("link", { name: "Settings" }));
+    await waitFor(() => expect(path()).toBe("/settings/projects"));
+    fireEvent.click(screen.getByRole("link", { name: "Back" }));
+    await waitFor(() => expect(path()).toBe("/"));
+
+    expect(taskBox().value).toBe("");
+  });
+
+  it("forgets the draft when the box leaves with a split start in flight", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => new Promise<Response>(() => {})),
+    );
+    await renderApp(<Trip initial={[demo]} />);
+    fireEvent.change(taskBox(), { target: { value: "- Fix the footer\n- Tidy the readme" } });
+    fireEvent.click(screen.getByRole("button", { name: "Split into 2 tasks" }));
+    fireEvent.click(screen.getByRole("button", { name: "Start 2" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: /^Start/ }).hasAttribute("disabled")).toBe(true));
+
+    fireEvent.click(screen.getByRole("link", { name: "Settings" }));
+    await waitFor(() => expect(path()).toBe("/settings/projects"));
+    fireEvent.click(screen.getByRole("link", { name: "Back" }));
+    await waitFor(() => expect(path()).toBe("/"));
+
+    expect(taskBox().value).toBe("");
+  });
+
+  it("forgets the draft when the box leaves after its workspace was made and its session did not start", async () => {
+    mockFetch(json(201, { id: "w9" }), json(500, { error: "the agent did not start" }));
+    await renderApp(<Trip initial={[demo]} />);
+    fireEvent.change(taskBox(), { target: { value: "Fix the login redirect" } });
+    fireEvent.keyDown(taskBox(), { key: "Enter", metaKey: true });
+    await screen.findByText(/The workspace was made, but its session did not start/);
+
+    fireEvent.click(screen.getByRole("link", { name: "Settings" }));
+    await waitFor(() => expect(path()).toBe("/settings/projects"));
+    fireEvent.click(screen.getByRole("link", { name: "Back" }));
+    await waitFor(() => expect(path()).toBe("/"));
+
+    expect(taskBox().value).toBe("");
+  });
+
+  it("keeps a task typed after a start in the same box, without leaving, through a trip", async () => {
+    mockFetch(json(201, { id: "w9" }), json(201, { id: "s9" }));
+    await renderApp(<Trip initial={[demo]} />);
+    fireEvent.change(taskBox(), { target: { value: "First task" } });
+    fireEvent.keyDown(taskBox(), { key: "Enter", metaKey: true });
+    await waitFor(() => expect(taskBox().value).toBe(""));
+    fireEvent.change(taskBox(), { target: { value: "Second task, not sent" } });
+
+    fireEvent.click(screen.getByRole("link", { name: "Settings" }));
+    await waitFor(() => expect(path()).toBe("/settings/projects"));
+    fireEvent.click(screen.getByRole("link", { name: "Back" }));
+    await waitFor(() => expect(path()).toBe("/"));
+
+    expect(taskBox().value).toBe("Second task, not sent");
+  });
+
+  it("keeps a new unsent draft through a trip when a create held above the box succeeded before", async () => {
+    mockFetch(json(201, { id: "w9" }), json(201, { id: "s9" }));
+    await renderApp(<Trip initial={[demo]} shared />);
+    fireEvent.change(taskBox(), { target: { value: "First task" } });
+    fireEvent.keyDown(taskBox(), { key: "Enter", metaKey: true });
+    await waitFor(() => expect(taskBox().value).toBe(""));
+    fireEvent.click(screen.getByRole("link", { name: "Settings" }));
+    await waitFor(() => expect(path()).toBe("/settings/projects"));
+    fireEvent.click(screen.getByRole("link", { name: "Back" }));
+    await waitFor(() => expect(path()).toBe("/"));
+
+    fireEvent.change(taskBox(), { target: { value: "Second task, not sent" } });
+    fireEvent.click(screen.getByRole("link", { name: "Settings" }));
+    await waitFor(() => expect(path()).toBe("/settings/projects"));
+    fireEvent.click(screen.getByRole("link", { name: "Back" }));
+    await waitFor(() => expect(path()).toBe("/"));
+
+    expect(taskBox().value).toBe("Second task, not sent");
+  });
+
+  it("keeps an unsent draft that a refused start left in the box", async () => {
+    mockFetch(json(400, { error: "the base does not exist" }));
+    await renderApp(<Trip initial={[demo]} />);
+    fireEvent.change(taskBox(), { target: { value: "Fix the login redirect" } });
+    fireEvent.keyDown(taskBox(), { key: "Enter", metaKey: true });
+    expect((await screen.findByRole("alert")).textContent).toContain("the base does not exist");
+
+    fireEvent.click(screen.getByRole("link", { name: "Settings" }));
+    await waitFor(() => expect(path()).toBe("/settings/projects"));
+    fireEvent.click(screen.getByRole("link", { name: "Back" }));
+    await waitFor(() => expect(path()).toBe("/"));
+
+    expect(taskBox().value).toBe("Fix the login redirect");
+  });
+
+  it("chooses a project added in Settings when the box is back and the project has arrived", async () => {
+    mockFetch(json(201, { id: "p9" }));
+    await renderApp(<Trip initial={[demo]} />);
+    expect(radio("demo").checked).toBe(true);
+
+    fireEvent.click(screen.getByRole("link", { name: "Settings" }));
+    await waitFor(() => expect(path()).toBe("/settings/projects"));
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "api" } });
+    fireEvent.change(screen.getByLabelText("Repo URL"), { target: { value: "git@github.com:o/api.git" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    await waitFor(() => expect((screen.getByLabelText("Name") as HTMLInputElement).value).toBe(""));
+    fireEvent.click(screen.getByRole("button", { name: "Settings arrive" }));
+    fireEvent.click(screen.getByRole("link", { name: "Back" }));
+    await waitFor(() => expect(path()).toBe("/"));
+
+    expect(radio("api").checked).toBe(true);
+    expect(radio("demo").checked).toBe(false);
+  });
+
+  it("clears the draft when a task starts, so the next opening is empty", async () => {
+    mockFetch(json(201, { id: "w9" }), json(201, { id: "s9" }));
+    const created = vi.fn();
+    function Probe() {
+      return <output aria-label="Kept">{useComposerDraft("task")[0].task}</output>;
+    }
+    await renderApp(
+      <>
+        <Probe />
+        <Harness initial={[demo]} onCreated={created} />
+      </>,
+    );
+    fireEvent.change(taskBox(), { target: { value: "Fix it" } });
+    expect(screen.getByRole("status", { name: "Kept" }).textContent).toBe("Fix it");
+    fireEvent.keyDown(taskBox(), { key: "Enter", metaKey: true });
+
+    await waitFor(() => expect(created).toHaveBeenCalledWith("s9", null));
+    expect(screen.getByRole("status", { name: "Kept" }).textContent).toBe("");
+    expect(taskBox().value).toBe("");
+  });
+
+  it("clears the whole draft when a task starts: project, base, model and machine go back with the task", async () => {
+    mockFetch(json(201, { id: "w9" }), json(201, { id: "s9" }));
+    const created = vi.fn();
+    await renderApp(<Harness initial={[demo, api]} onCreated={created} />);
+    fireEvent.change(taskBox(), { target: { value: "Fix it" } });
+    fireEvent.click(radio("api"));
+    fireEvent.change(screen.getByLabelText("Base"), { target: { value: "develop" } });
+    fireEvent.change(screen.getByLabelText("Model"), { target: { value: "sonnet" } });
+    fireEvent.keyDown(taskBox(), { key: "Enter", metaKey: true });
+
+    await waitFor(() => expect(created).toHaveBeenCalled());
+    expect(radio("demo").checked).toBe(true);
+    expect(radio("api").checked).toBe(false);
+    expect((screen.getByLabelText("Base") as HTMLInputElement).value).toBe("main");
+    expect((screen.getByLabelText("Model") as HTMLInputElement).value).toBe("opus");
+    expect(taskBox().value).toBe("");
+  });
+
+  it("keeps its project and base when it resets in place after a split started every item, with only the task and name cleared", async () => {
+    mockFetch(json(201, { id: "w1" }), json(201, { id: "s1" }), json(201, { id: "w2" }), json(201, { id: "s2" }));
+    await renderApp(<Harness initial={[demo, api]} />);
+    fireEvent.change(taskBox(), { target: { value: "- Fix the footer\n- Tidy the readme" } });
+    fireEvent.click(radio("api"));
+    fireEvent.change(screen.getByLabelText("Base"), { target: { value: "develop" } });
+    fireEvent.click(screen.getByRole("button", { name: "Split into 2 tasks" }));
+    fireEvent.click(screen.getByRole("button", { name: "Start 2" }));
+
+    await waitFor(() => expect(taskBox().value).toBe(""));
+    expect(screen.queryByRole("button", { name: "Start 2" })).toBeNull();
+    expect(radio("api").checked).toBe(true);
+    expect((screen.getByLabelText("Base") as HTMLInputElement).value).toBe("develop");
+  });
+
+  it("clears the draft when a split task has started every item, even though the page handles done itself", async () => {
+    mockFetch(json(201, { id: "w1" }), json(201, { id: "s1" }), json(201, { id: "w2" }), json(201, { id: "s2" }));
+    const done = vi.fn();
+    function Probe() {
+      return <output aria-label="Kept">{useComposerDraft("task")[0].task}</output>;
+    }
+    await renderApp(
+      <>
+        <Probe />
+        <Harness initial={[demo]} onDone={done} />
+      </>,
+    );
+    fireEvent.change(taskBox(), { target: { value: "- Fix the footer\n- Tidy the readme" } });
+    fireEvent.click(screen.getByRole("button", { name: "Split into 2 tasks" }));
+    fireEvent.click(screen.getByRole("button", { name: "Start 2" }));
+
+    await waitFor(() => expect(done).toHaveBeenCalled());
+    expect(screen.getByRole("status", { name: "Kept" }).textContent).toBe("");
+  });
+
+  it("opens on a task it is given, over nothing kept, and keeps what is typed after", async () => {
+    function Open({ task }: { task?: string }) {
+      const launch = useCreateWorkspace();
+      return <Composer mode="page" id="task" projects={[demo]} workspaces={[]} launch={launch} onCreated={() => {}} doneLabel="Close" initialTask={task} />;
+    }
+    const { unmount } = await renderApp(<Open task="fix auth" />);
+    expect(taskBox().value).toBe("fix auth");
+    fireEvent.change(taskBox(), { target: { value: "fix auth now" } });
+    unmount();
+
+    await renderApp(<Open />);
+    expect(taskBox().value).toBe("fix auth now");
   });
 });

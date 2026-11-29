@@ -1013,8 +1013,8 @@ fn a_held_read_that_fails_otherwise_than_on_a_record_is_an_error() {
     let path = dir.path().join("foundry.db");
     let mut store = Store::open(&path).unwrap();
     let (a, b) = (MachineId::random(), MachineId::random());
-    // The rows are read in the order of their ids: the first one fails as JSON, which makes the
-    // read go machine by machine, and the second fails as a column that is no text.
+    // The rows are read in the order of their ids: the first one fails as JSON, which the store's
+    // read leaves out, and the second fails as a column that is no text, which fails the read.
     let (first, second) = if a.to_string() < b.to_string() {
         (a, b)
     } else {
@@ -1042,7 +1042,7 @@ fn a_held_read_that_fails_otherwise_than_on_a_record_is_an_error() {
         [second.to_string()],
     )
     .unwrap();
-    assert!(matches!(store.helds(), Err(StoreError::Json(_))));
+    assert!(matches!(store.helds(), Err(StoreError::Sqlite(_))));
 
     match read_helds(&mut store) {
         Err(StoreError::Sqlite(_)) => {}

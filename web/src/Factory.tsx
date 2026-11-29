@@ -1,10 +1,9 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { useEffect, useRef, useState, type ReactNode } from "react";
-import { factoryOverview, stopRun, type FactoryOverview, type FactoryStatus, type FactoryWaiting, type FinishedRun, type HeldUp, type LiveRun, type SharedSettings } from "./api";
-import { factoryKey, githubRepo, issueUrl, parseRun, projectLine, tally, type Repo, type Tally } from "./factory";
+import { useState, type ReactNode } from "react";
+import { stopRun, type FactoryOverview, type FactoryStatus, type FactoryWaiting, type FinishedRun, type HeldUp, type LiveRun, type SharedSettings } from "./api";
+import { githubRepo, issueUrl, parseRun, projectLine, tally, useFactoryOverview, type Repo, type Tally } from "./factory";
 import { Intro, Line, LineNote, SettingsFold, STATIONS } from "./FactoryLine";
-import { ProjectFactoryControls } from "./FactorySettings";
 import { rows, type MachineView } from "./fleet";
 import { button, dangerButton } from "./Modal";
 
@@ -243,7 +242,15 @@ function Overview({
       <div className="mt-5">
         <SettingsFold settings={overview.settings} />
       </div>
-      {overview.projects.length === 0 && <p className="mt-6 text-neutral-500">No projects yet. Add one from the Projects dialog, then turn its factory on there.</p>}
+      {overview.projects.length === 0 && (
+        <p className="mt-6 text-neutral-500">
+          No projects yet. Add one in{" "}
+          <Link to="/settings/$category" params={{ category: "projects" }} className="text-sky-300 hover:underline">
+            Settings → Projects
+          </Link>
+          , then turn its factory on there.
+        </p>
+      )}
       {overview.projects.map((entry) => {
         const factory = entry.factory;
         const status = statusOf(entry);
@@ -258,13 +265,23 @@ function Overview({
               </h2>
               {factory.on && <Line small tally={tally([status])} label={`Line for ${entry.name}`} />}
             </div>
-            {project && <ProjectFactoryControls project={project} factory={factory} />}
-            {factory.on &&
-              projectLine(entry, status, name).map((line) => (
-                <p key={line} className="mt-2 text-sm text-neutral-300">
-                  {line}
-                </p>
-              ))}
+            {projectLine(entry, status, name).map((line) => (
+              <p key={line} className="mt-2 text-sm text-neutral-300">
+                {line}
+              </p>
+            ))}
+            {/* docs/guide/factory.md still places these controls here; #391 (after #374) moves that guide text to Settings → Projects. */}
+            <p className="mt-2 text-xs">
+              <Link
+                to="/settings/$category"
+                params={{ category: "projects" }}
+                hash={`project-${entry.id}`}
+                aria-label={`Factory settings for ${entry.name}`}
+                className="text-sky-300 hover:underline"
+              >
+                Factory settings
+              </Link>
+            </p>
             {factory.on && status && <Body status={status} repo={repo} machines={machines} name={name} />}
           </section>
         );
@@ -277,7 +294,7 @@ function Overview({
  * The Factory view, headed by the line: how many issues stand ready, building, held up and finished
  * across every project that is on (or, with none on, what the factory does and what it needs), and
  * the fleet's settings folded to one line that opens to their form. Then each project: its own
- * line, its switch, login and pause, what its lease holder says (or why it is idle), the ready
+ * line, a link to its switch, login and pause in Settings → Projects, what its lease holder says (or why it is idle), the ready
  * queue with each issue's reason, feedback rounds that wait, live runs each with a link to its
  * workspace and a Stop that asks first, runs held up, and the last 20 finished. The statuses the events socket sends win over what the
  * overview read. The overview is read again whenever `statuses` changes (a state message resets
@@ -286,15 +303,7 @@ function Overview({
  * listed here; they are an attention item.
  */
 export function Factory({ statuses, settings, machines }: { statuses: Record<string, FactoryStatus> | undefined; settings: SharedSettings; machines: MachineView[] }) {
-  const client = useQueryClient();
-  const { data: overview, error } = useQuery({ queryKey: factoryKey, queryFn: factoryOverview, retry: false });
-  const seen = useRef({ statuses, seq: settings.seq });
-  useEffect(() => {
-    // Not on mount: the first read is the query's own.
-    if (seen.current.statuses === statuses && seen.current.seq === settings.seq) return;
-    seen.current = { statuses, seq: settings.seq };
-    void client.invalidateQueries({ queryKey: factoryKey });
-  }, [client, statuses, settings.seq]);
+  const { data: overview, error } = useFactoryOverview(statuses, settings.seq);
 
   const name = (id: string) => machines.find((m) => m.id === id)?.name ?? settings.machines.find((m) => m.id === id)?.name ?? id;
 

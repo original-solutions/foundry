@@ -8,6 +8,15 @@
 //!
 //! Every call is counted per login in a [`LoginBudget`] the login's trackers share. The first
 //! call after an hour on the clock logs one line with the hour's counts and starts them again.
+//!
+//! A budget that GitHub says is spent is paused for the login: [`Gh`] refuses that budget's
+//! commands with [`TrackerError::Paused`], without starting `gh`, until GitHub's reset time when
+//! it is known and [`UNKNOWN_RESET_WAIT`] otherwise. A secondary limit or HTTP 429 has no known
+//! reset time. The pause is logged once when it starts and once when the first call after it
+//! succeeds. The other budget, and other logins, go on.
+//!
+//! Each label write that succeeded is counted by its repo there too ([`label_write_of`]), and
+//! [`Tracker::label_writes`] reads the count, so a snapshot can tell it moved.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -20,6 +29,7 @@ use std::time::Duration;
 
 use super::{OtherKind, Tracker, TrackerError};
 use crate::clock::Clock;
+use crate::factory::ledger::{WallClock, format_ts, parse_ts, system_ms};
 use crate::factory::process::{drain, kill_group};
 
 /// How long one `gh` call may run before it is killed.
@@ -27,6 +37,11 @@ pub const LIMIT: Duration = Duration::from_secs(30);
 
 /// The most `gh` may print on stdout. Output is never cut short: past this the call fails.
 pub const OUTPUT_LIMIT: usize = 8 * 1024 * 1024;
+
+/// How long a budget stays paused when the time GitHub resets it is not known: after a restart,
+/// for a REST limit, for a secondary limit or HTTP 429, or when the last known reset has passed.
+/// One call then probes.
+pub const UNKNOWN_RESET_WAIT: Duration = Duration::from_secs(5 * 60);
 
 /// How often a running call is looked at.
 const POLL: Duration = Duration::from_millis(10);
@@ -140,6 +155,14 @@ fn rate_limited(stderr: &str) -> bool {
     ["api rate limit", "secondary rate limit", "http 429"]
         .iter()
         .any(|said| lower.contains(said))
+}
+
+/// Whether a rate-limited `stderr` names GitHub's secondary limit or an HTTP 429 rather than
+/// the primary limit alone. Either one wins over "API rate limit" in the same text: the pause
+/// is then the short one, and a probe finds out sooner.
+fn secondary_limit(stderr: &str) -> bool {
+    let lower = stderr.to_ascii_lowercase();
+    lower.contains("secondary rate limit") || lower.contains("http 429")
 }
 
 /// Whether `stderr` says the login's credentials were refused or missing.
@@ -311,6 +334,15 @@ pub enum Budget {
     Rest,
 }
 
+impl fmt::Display for Budget {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Budget::Graphql => "GraphQL",
+            Budget::Rest => "REST",
+        })
+    }
+}
+
 /// The first positional argument after `api`: the path, or `graphql`.
 fn api_path(args: &[String]) -> Option<&str> {
     if args.first().map(String::as_str) != Some("api") {
@@ -385,6 +417,33 @@ pub fn command_key(args: &[String]) -> String {
     }
 }
 
+/// The repo a label write names: `issue edit` with `--add-label` or `--remove-label`, `issue
+/// close` or `issue reopen`, with its `--repo` (or `-R`). `None` for any other call, and for
+/// one that names no repo.
+pub fn label_write_of(args: &[String]) -> Option<&str> {
+    let labels = match (
+        args.first().map(String::as_str),
+        args.get(1).map(String::as_str),
+    ) {
+        (Some("issue"), Some("edit")) => args.iter().any(|arg| {
+            ["--add-label", "--remove-label"].iter().any(|flag| {
+                arg == flag
+                    || arg
+                        .strip_prefix(flag)
+                        .is_some_and(|rest| rest.starts_with('='))
+            })
+        }),
+        (Some("issue"), Some("close" | "reopen")) => true,
+        _ => false,
+    };
+    if !labels {
+        return None;
+    }
+    args.windows(2)
+        .find(|pair| pair[0] == "--repo" || pair[0] == "-R")
+        .map(|pair| pair[1].as_str())
+}
+
 /// The last known GraphQL quota of a login.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Quota {
@@ -396,8 +455,51 @@ pub struct Quota {
     pub reset_at: String,
 }
 
+/// Until when a budget is paused.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Spent {
+    /// The factory clock's reading at which the pause ends, immune to steps of the wall clock.
+    pub until: Duration,
+    /// The same instant as RFC 3339 UTC, for the log, the refusal and the status.
+    pub until_text: String,
+}
+
+/// How a call ended, as the pause reads it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CallEnd {
+    /// GitHub's primary limit is spent: its rate-limit error, or an answer with no points left.
+    /// A GraphQL pause lasts until the known reset, when it is still to come.
+    Spent,
+    /// GitHub's secondary limit, or an HTTP 429. That limit has no reset time the factory
+    /// knows (`resetAt` is the primary quota's), so the pause lasts [`UNKNOWN_RESET_WAIT`].
+    Throttled,
+    /// The call answered.
+    Answered,
+    /// The call failed some other way.
+    Failed,
+}
+
+/// A line the pause writes to the log.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PauseLine {
+    /// A pause started: a warning.
+    Started(String),
+    /// The first call after a pause answered: info.
+    Reset(String),
+}
+
+impl PauseLine {
+    fn log(&self) {
+        match self {
+            PauseLine::Started(line) => tracing::warn!("{line}"),
+            PauseLine::Reset(line) => tracing::info!("{line}"),
+        }
+    }
+}
+
 /// What the calls of one login have spent, shared by every [`Gh`] for the login. It is the
-/// per-login state at the seam, held as `Arc<Mutex<LoginBudget>>`.
+/// per-login state at the seam, held as `Arc<Mutex<LoginBudget>>`. It also holds each budget's
+/// pause: a budget in `spent_until` refuses its commands until the pause has passed.
 #[derive(Debug, Default)]
 pub struct LoginBudget {
     /// Calls since `since`, by budget and command key.
@@ -408,6 +510,12 @@ pub struct LoginBudget {
     pub quota: Option<Quota>,
     /// The clock reading when the current counts started.
     pub since: Option<Duration>,
+    /// The budgets GitHub said are spent, and until when. A record whose time has passed stays
+    /// until a call of its budget succeeds, which logs that the limit has reset.
+    pub spent_until: BTreeMap<Budget, Spent>,
+    /// The label writes that succeeded, by the repo they named: kept across the hours, so a
+    /// count read before a write differs from one read after it.
+    pub label_writes: BTreeMap<String, u64>,
 }
 
 impl LoginBudget {
@@ -435,13 +543,83 @@ impl LoginBudget {
         line
     }
 
+    /// The refusal for a call in `budget` at `now`, while that budget is paused.
+    pub fn refusal(&self, login: &str, now: Duration, budget: Budget) -> Option<TrackerError> {
+        let spent = self.spent_until.get(&budget)?;
+        (now < spent.until).then(|| TrackerError::Paused {
+            login: login.to_string(),
+            budget,
+            until: spent.until_text.clone(),
+        })
+    }
+
+    /// Reads how a call in `budget` ended, at `now` on the factory clock and `wall_now` on the
+    /// wall clock. A spent call with no pause active starts one; an answer after a pause has
+    /// passed ends it. Returns the line to log for either, for the caller to write once it has
+    /// let go of the login's lock, as it does the line of [`LoginBudget::count`].
+    pub fn settle(
+        &mut self,
+        login: &str,
+        now: Duration,
+        wall_now: u64,
+        budget: Budget,
+        ended: CallEnd,
+    ) -> Option<PauseLine> {
+        let pause = self.spent_until.get(&budget).map(|spent| spent.until);
+        match ended {
+            CallEnd::Spent | CallEnd::Throttled => {
+                if pause.is_some_and(|until| now < until) {
+                    return None;
+                }
+                let known = match (&self.quota, budget, ended) {
+                    (Some(quota), Budget::Graphql, CallEnd::Spent) => parse_ts(&quota.reset_at),
+                    _ => None,
+                };
+                let until_ms = known.filter(|reset| *reset > wall_now).unwrap_or_else(|| {
+                    wall_now.saturating_add(
+                        u64::try_from(UNKNOWN_RESET_WAIT.as_millis()).unwrap_or(u64::MAX),
+                    )
+                });
+                let until_text = format_ts(until_ms);
+                let line = format!(
+                    "factory: GitHub's {budget} limit for {} is spent until {until_text}; no {budget} calls until then",
+                    one_line(login)
+                );
+                self.spent_until.insert(
+                    budget,
+                    Spent {
+                        until: now.saturating_add(Duration::from_millis(until_ms - wall_now)),
+                        until_text,
+                    },
+                );
+                Some(PauseLine::Started(line))
+            }
+            CallEnd::Answered if pause.is_some_and(|until| now >= until) => {
+                self.spent_until.remove(&budget);
+                Some(PauseLine::Reset(format!(
+                    "factory: GitHub's {budget} limit for {} has reset",
+                    one_line(login)
+                )))
+            }
+            CallEnd::Answered | CallEnd::Failed => None,
+        }
+    }
+
+    /// Counts the call with `args` as a label write of its repo, if it is one.
+    fn note_label_write(&mut self, args: &[String]) {
+        if let Some(repo) = label_write_of(args) {
+            *self.label_writes.entry(repo.to_owned()).or_insert(0) += 1;
+        }
+    }
+
     /// Adds the cost and keeps the quota of the `rateLimit` in a GraphQL answer, if it has one.
-    fn note_rate_limit(&mut self, stdout: &str) {
+    /// Answers whether this answer says no points are left.
+    fn note_rate_limit(&mut self, stdout: &str) -> bool {
         let Ok(value) = serde_json::from_str::<serde_json::Value>(stdout) else {
-            return;
+            return false;
         };
         let Some(limit) = value.pointer("/data/rateLimit") else {
-            return;
+            return false;
         };
         let number = |name: &str| limit.get(name).and_then(serde_json::Value::as_u64);
         if let Some(cost) = number("cost") {
@@ -458,6 +636,7 @@ impl LoginBudget {
                 reset_at: reset_at.to_string(),
             });
         }
+        number("remaining") == Some(0)
     }
 }
 
@@ -520,6 +699,7 @@ pub struct Gh {
     clock: Arc<dyn Clock>,
     budget: Arc<Mutex<LoginBudget>>,
     program: PathBuf,
+    wall: WallClock,
 }
 
 impl fmt::Debug for Gh {
@@ -546,6 +726,7 @@ impl Gh {
             clock,
             budget,
             program: PathBuf::from("gh"),
+            wall: Arc::new(system_ms),
         }
     }
 
@@ -557,6 +738,13 @@ impl Gh {
     /// The same tracker running `program` in place of `gh`, for tests.
     pub fn with_program(mut self, program: impl Into<PathBuf>) -> Self {
         self.program = program.into();
+        self
+    }
+
+    /// The same tracker reading the wall clock from `wall`, which GitHub's reset times are
+    /// compared with, for tests.
+    pub fn with_wall(mut self, wall: WallClock) -> Self {
+        self.wall = wall;
         self
     }
 
@@ -643,29 +831,120 @@ impl Gh {
 
 impl Tracker for Gh {
     fn gh(&self, args: &[String]) -> Result<String, TrackerError> {
-        let line = self
-            .budget
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .count(
-                &self.login,
-                self.clock.now(),
-                budget_of(args),
-                command_key(args),
-            );
+        let kind = budget_of(args);
+        let line = {
+            let mut budget = self.budget.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(refused) = budget.refusal(&self.login, self.clock.now(), kind) {
+                return Err(refused);
+            }
+            budget.count(&self.login, self.clock.now(), kind, command_key(args))
+        };
         if let Some(line) = line {
             tracing::info!("{line}");
         }
         let answer = self.run(args);
+        let mut no_points_left = false;
         if api_path(args) == Some("graphql")
             && let Answer::Exit { stdout, .. } = &answer
         {
-            self.budget
+            no_points_left = self
+                .budget
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .note_rate_limit(stdout);
         }
-        finish(args, answer)
+        let result = finish(args, answer);
+        let ended = match &result {
+            Err(TrackerError::RateLimited { stderr, .. }) if secondary_limit(stderr) => {
+                CallEnd::Throttled
+            }
+            Err(TrackerError::RateLimited { .. }) => CallEnd::Spent,
+            _ if no_points_left => CallEnd::Spent,
+            Ok(_) => CallEnd::Answered,
+            Err(_) => CallEnd::Failed,
+        };
+        let pause = self
+            .budget
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .settle(&self.login, self.clock.now(), (self.wall)(), kind, ended);
+        if let Some(pause) = pause {
+            pause.log();
+        }
+        if result.is_ok() {
+            self.budget
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .note_label_write(args);
+        }
+        result
+    }
+
+    fn label_writes(&self, repo: &str) -> u64 {
+        self.budget
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .label_writes
+            .get(repo)
+            .copied()
+            .unwrap_or(0)
+    }
+}
+
+/// Fake `gh` programs, for the tests of the crate that run a real [`Gh`].
+#[cfg(test)]
+pub(crate) mod testing {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::{Path, PathBuf};
+
+    /// The wall clock's reading, in milliseconds, where the pause tests start.
+    pub(crate) const WALL0: u64 = 1_795_000_000_000;
+
+    /// A `gh` at `dir/gh` that runs `body` with `sh`.
+    pub(crate) fn fake_gh(dir: &Path, body: &str) -> PathBuf {
+        let path = dir.join("gh");
+        fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    /// A `gh` that records each call in `calls.log` beside it and rate limits a budget while
+    /// `limited-rest` or `limited-graphql` exists (see [`limit`]), printing that file on stderr
+    /// or, when it is empty, GitHub's primary-limit error; any other call prints `answer` when
+    /// that file exists, else `ok`.
+    pub(crate) fn limiting_gh(dir: &Path) -> PathBuf {
+        fake_gh(
+            dir,
+            r#"d=$(dirname "$0"); echo "$@" >> "$d/calls.log"
+if [ "$1" = api ] && [ "$2" != graphql ]; then kind=rest; else kind=graphql; fi
+if [ -s "$d/limited-$kind" ]; then cat "$d/limited-$kind" >&2; exit 1; fi
+if [ -f "$d/limited-$kind" ]; then echo 'gh: API rate limit exceeded (HTTP 403)' >&2; exit 1; fi
+if [ -f "$d/answer" ]; then cat "$d/answer"; exit 0; fi
+echo ok"#,
+        )
+    }
+
+    /// How many calls the `gh` in `dir` has recorded.
+    pub(crate) fn calls_in(dir: &Path) -> usize {
+        fs::read_to_string(dir.join("calls.log")).map_or(0, |log| log.lines().count())
+    }
+
+    /// Makes the [`limiting_gh`] in `dir` rate limit the budget `name` (`rest` or `graphql`)
+    /// with `stderr` as gh's error.
+    pub(crate) fn limit_saying(dir: &Path, name: &str, stderr: &str) {
+        fs::write(dir.join(format!("limited-{name}")), stderr).unwrap();
+    }
+
+    /// Makes the [`limiting_gh`] in `dir` rate limit the budget `name` (`rest` or `graphql`),
+    /// or stop.
+    pub(crate) fn limit(dir: &Path, name: &str, on: bool) {
+        let file = dir.join(format!("limited-{name}"));
+        if on {
+            fs::write(file, "").unwrap();
+        } else {
+            let _ = fs::remove_file(file);
+        }
     }
 }
 
@@ -673,8 +952,7 @@ impl Tracker for Gh {
 mod tests {
     use std::collections::BTreeMap;
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
     use std::sync::Arc;
     use std::sync::Mutex;
     use std::sync::mpsc;
@@ -682,6 +960,7 @@ mod tests {
 
     use nix::unistd::Pid;
 
+    use super::testing::{WALL0, calls_in, fake_gh, limit, limit_saying, limiting_gh};
     use super::*;
     use crate::clock::FakeClock;
 
@@ -689,14 +968,6 @@ mod tests {
 
     fn args(parts: &[&str]) -> Vec<String> {
         parts.iter().map(|part| part.to_string()).collect()
-    }
-
-    /// A `gh` at `dir/gh` that runs `body` with `sh`.
-    fn fake_gh(dir: &Path, body: &str) -> PathBuf {
-        let path = dir.join("gh");
-        fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-        path
     }
 
     fn gh_at(program: &Path, clock: Arc<dyn Clock>) -> Gh {
@@ -926,6 +1197,95 @@ mod tests {
         let held = budget.lock().unwrap();
         assert_eq!(held.points, 4);
         assert_eq!(held.quota.as_ref().unwrap().remaining, 4990);
+    }
+
+    #[test]
+    fn a_label_write_is_an_edit_of_labels_a_close_or_a_reopen_and_names_its_repo() {
+        for (call, repo) in [
+            (
+                "issue edit 5 --repo o/r --add-label factory:triage",
+                Some("o/r"),
+            ),
+            (
+                "issue edit 5 --repo o/r --remove-label factory:ready",
+                Some("o/r"),
+            ),
+            (
+                "issue edit 5 --repo o/r --add-label factory:building --remove-label factory:triage",
+                Some("o/r"),
+            ),
+            ("issue edit 5 -R o/r --add-label=factory:stuck", Some("o/r")),
+            ("issue close 5 --repo o/r", Some("o/r")),
+            ("issue reopen 5 --repo o/r", Some("o/r")),
+            ("issue edit 5 --repo o/r --add-assignee rawphp", None),
+            ("issue edit 5 --repo o/r --remove-assignee rawphp", None),
+            ("issue comment 5 --repo o/r --body x", None),
+            ("issue view 5 --repo o/r --json labels", None),
+            ("pr edit 5 --repo o/r --add-label factory:ready", None),
+            ("issue edit 5 --add-label factory:ready", None),
+            ("api repos/o/r/issues/5/labels -X POST", None),
+        ] {
+            let parts: Vec<&str> = call.split(' ').collect();
+            assert_eq!(label_write_of(&args(&parts)), repo, "{call}");
+        }
+    }
+
+    #[test]
+    fn only_a_label_write_that_succeeded_is_counted_for_its_repo() {
+        let dir = tempfile::tempdir().unwrap();
+        let answer = dir.path().join("status");
+        let program = fake_gh(dir.path(), &format!("exit $(cat '{}')", answer.display()));
+        let budget = Budgets::default().of("rawphp");
+        let gh = Gh::new("rawphp", TOKEN, Arc::new(FakeClock::new()), budget.clone())
+            .with_program(&program);
+        let edit = args(&[
+            "issue",
+            "edit",
+            "5",
+            "--repo",
+            "o/r",
+            "--add-label",
+            "factory:triage",
+        ]);
+        fs::write(&answer, "0").unwrap();
+        gh.gh(&edit).unwrap();
+        gh.gh(&args(&["issue", "close", "6", "--repo", "o/r"]))
+            .unwrap();
+        gh.gh(&args(&["issue", "reopen", "6", "--repo", "o/s"]))
+            .unwrap();
+        gh.gh(&args(&[
+            "issue", "comment", "6", "--repo", "o/r", "--body", "x",
+        ]))
+        .unwrap();
+        fs::write(&answer, "1").unwrap();
+        gh.gh(&edit).unwrap_err();
+        assert_eq!(
+            budget.lock().unwrap().label_writes,
+            BTreeMap::from([("o/r".to_string(), 2), ("o/s".to_string(), 1)])
+        );
+        assert_eq!(gh.label_writes("o/r"), 2);
+        assert_eq!(gh.label_writes("o/s"), 1);
+        assert_eq!(gh.label_writes("o/t"), 0);
+    }
+
+    #[test]
+    fn the_hour_turning_keeps_the_label_writes() {
+        let mut budget = LoginBudget::default();
+        budget.label_writes.insert("o/r".into(), 3);
+        budget.count(
+            "rawphp",
+            Duration::ZERO,
+            Budget::Graphql,
+            "issue view".into(),
+        );
+        let line = budget.count(
+            "rawphp",
+            Duration::from_secs(3600),
+            Budget::Graphql,
+            "issue view".into(),
+        );
+        assert!(line.is_some());
+        assert_eq!(budget.label_writes["o/r"], 3);
     }
 
     #[test]
@@ -1853,5 +2213,450 @@ mod tests {
                 .to_string(),
             "cannot start `gh --body`: nope"
         );
+    }
+
+    struct PauseRig {
+        dir: tempfile::TempDir,
+        clock: Arc<FakeClock>,
+        wall: Arc<std::sync::atomic::AtomicU64>,
+        budgets: Budgets,
+        budget: Arc<Mutex<LoginBudget>>,
+        gh: Gh,
+    }
+
+    impl PauseRig {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let program = limiting_gh(dir.path());
+            let clock = Arc::new(FakeClock::new());
+            let wall = Arc::new(std::sync::atomic::AtomicU64::new(WALL0));
+            let budgets = Budgets::default();
+            let budget = budgets.of("rawphp");
+            let gh = Gh::new("rawphp", TOKEN, clock.clone(), budget.clone())
+                .with_program(&program)
+                .with_wall({
+                    let wall = wall.clone();
+                    Arc::new(move || wall.load(std::sync::atomic::Ordering::SeqCst))
+                });
+            Self {
+                dir,
+                clock,
+                wall,
+                budgets,
+                budget,
+                gh,
+            }
+        }
+
+        fn advance(&self, by: Duration) {
+            self.clock.advance(by);
+            self.wall.fetch_add(
+                u64::try_from(by.as_millis()).unwrap(),
+                std::sync::atomic::Ordering::SeqCst,
+            );
+        }
+
+        fn calls(&self) -> usize {
+            calls_in(self.dir.path())
+        }
+
+        fn limit(&self, name: &str, on: bool) {
+            limit(self.dir.path(), name, on);
+        }
+
+        fn rest(&self) -> Result<String, TrackerError> {
+            self.gh.gh(&args(&["api", "user"]))
+        }
+
+        fn graphql(&self) -> Result<String, TrackerError> {
+            self.gh.gh(&args(&["issue", "view", "1"]))
+        }
+
+        fn reset_at(&self, after: Duration) {
+            let ms = WALL0 + u64::try_from(after.as_millis()).unwrap();
+            self.budget.lock().unwrap().quota = Some(Quota {
+                remaining: 0,
+                limit: 5000,
+                reset_at: crate::factory::ledger::format_ts(ms),
+            });
+        }
+    }
+
+    fn paused_until(result: Result<String, TrackerError>, budget: Budget) -> String {
+        match result {
+            Err(TrackerError::Paused {
+                budget: of, until, ..
+            }) if of == budget => until,
+            other => panic!("not paused on {budget:?}: {other:?}"),
+        }
+    }
+
+    fn rate_limited_error(result: Result<String, TrackerError>) {
+        assert!(
+            matches!(result, Err(TrackerError::RateLimited { .. })),
+            "{result:?}"
+        );
+    }
+
+    #[test]
+    fn a_call_in_flight_before_the_pause_neither_moves_it_nor_clears_it() {
+        let mut budget = LoginBudget::default();
+        let t0 = Duration::from_secs(10);
+        let started = budget.settle("rawphp", t0, WALL0, Budget::Rest, CallEnd::Spent);
+        assert!(
+            matches!(started, Some(PauseLine::Started(_))),
+            "{started:?}"
+        );
+        let first = budget.spent_until.get(&Budget::Rest).unwrap().clone();
+        // Call B was in flight before the pause and is limited too: no second line, no move.
+        assert_eq!(
+            budget.settle("rawphp", t0, WALL0, Budget::Rest, CallEnd::Spent),
+            None
+        );
+        assert_eq!(
+            budget.settle(
+                "rawphp",
+                t0 + Duration::from_secs(5),
+                WALL0 + 5_000,
+                Budget::Rest,
+                CallEnd::Spent,
+            ),
+            None
+        );
+        assert_eq!(budget.spent_until.get(&Budget::Rest), Some(&first));
+        // Call B' answered while the pause still holds: it does not clear it.
+        assert_eq!(
+            budget.settle(
+                "rawphp",
+                t0 + Duration::from_secs(1),
+                WALL0 + 1_000,
+                Budget::Rest,
+                CallEnd::Answered,
+            ),
+            None
+        );
+        assert_eq!(budget.spent_until.get(&Budget::Rest), Some(&first));
+    }
+
+    /// A log writer that notes, for each line, whether the login's lock was free as it wrote.
+    #[derive(Clone)]
+    struct LockProbe {
+        budget: Arc<Mutex<LoginBudget>>,
+        free: Arc<Mutex<Vec<bool>>>,
+    }
+
+    impl std::io::Write for LockProbe {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            let free = self.budget.try_lock().is_ok();
+            self.free.lock().unwrap().push(free);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn the_pause_lines_are_written_after_the_logins_lock_is_let_go() {
+        let spent = PauseRig::new();
+        let probe = LockProbe {
+            budget: spent.budget.clone(),
+            free: Arc::new(Mutex::new(Vec::new())),
+        };
+        let free = probe.free.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || probe.clone())
+            .with_ansi(false)
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+        spent.limit("rest", true);
+        rate_limited_error(spent.rest());
+        spent.advance(UNKNOWN_RESET_WAIT);
+        spent.limit("rest", false);
+        spent.rest().unwrap();
+        assert_eq!(*free.lock().unwrap(), vec![true, true]);
+    }
+
+    #[test]
+    fn a_rest_rate_limit_pauses_rest_for_that_login_only() {
+        let spent = PauseRig::new();
+        spent.limit("rest", true);
+        rate_limited_error(spent.rest());
+        assert_eq!(spent.calls(), 1);
+        paused_until(spent.rest(), Budget::Rest);
+        assert_eq!(spent.calls(), 1, "a refused call starts no gh");
+        // GraphQL still goes through.
+        assert_eq!(spent.graphql().unwrap().trim(), "ok");
+        assert_eq!(spent.calls(), 2);
+        // Another login still goes through to gh, and is limited by gh, not refused.
+        let other = Gh::new(
+            "other",
+            TOKEN,
+            spent.clock.clone(),
+            spent.budgets.of("other"),
+        )
+        .with_program(spent.dir.path().join("gh"));
+        rate_limited_error(other.gh(&args(&["api", "user"])));
+        assert_eq!(spent.calls(), 3);
+    }
+
+    #[test]
+    fn a_secondary_limit_or_http_429_waits_the_unknown_wait_and_a_primary_limit_the_known_reset() {
+        let unknown = WALL0 + u64::try_from(UNKNOWN_RESET_WAIT.as_millis()).unwrap();
+        let known = WALL0 + 50 * 60 * 1000;
+        for (stderr, until) in [
+            (
+                "gh: You have exceeded a secondary rate limit. Please wait a few minutes before you try again. (HTTP 403)",
+                unknown,
+            ),
+            ("gh: HTTP 429: Too Many Requests", unknown),
+            (
+                "GraphQL: API rate limit exceeded for user ID 1. (HTTP 403)",
+                known,
+            ),
+        ] {
+            let spent = PauseRig::new();
+            // The last answer had points left; its reset is the primary quota's.
+            spent.budget.lock().unwrap().quota = Some(Quota {
+                remaining: 4000,
+                limit: 5000,
+                reset_at: crate::factory::ledger::format_ts(known),
+            });
+            limit_saying(spent.dir.path(), "graphql", stderr);
+            rate_limited_error(spent.graphql());
+            assert_eq!(
+                paused_until(spent.graphql(), Budget::Graphql),
+                crate::factory::ledger::format_ts(until),
+                "{stderr}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_graphql_rate_limit_pauses_until_the_known_reset() {
+        let spent = PauseRig::new();
+        spent.reset_at(Duration::from_secs(90));
+        spent.limit("graphql", true);
+        rate_limited_error(spent.graphql());
+        let until = paused_until(spent.graphql(), Budget::Graphql);
+        assert_eq!(until, crate::factory::ledger::format_ts(WALL0 + 90_000));
+        spent.advance(Duration::from_millis(89_999));
+        paused_until(spent.graphql(), Budget::Graphql);
+        assert_eq!(spent.calls(), 1);
+        spent.limit("graphql", false);
+        spent.advance(Duration::from_millis(1));
+        assert_eq!(spent.graphql().unwrap().trim(), "ok");
+        assert_eq!(spent.calls(), 2);
+        // REST was never paused.
+        assert_eq!(spent.rest().unwrap().trim(), "ok");
+    }
+
+    #[test]
+    fn a_graphql_answer_with_no_points_left_pauses_until_its_reset() {
+        let spent = PauseRig::new();
+        let reset = crate::factory::ledger::format_ts(WALL0 + 600_000);
+        fs::write(
+            spent.dir.path().join("answer"),
+            format!(
+                r#"{{"data":{{"rateLimit":{{"cost":1,"remaining":0,"limit":5000,"resetAt":"{reset}"}}}}}}"#
+            ),
+        )
+        .unwrap();
+        let answer = spent.gh.gh(&args(&["api", "graphql", "-f", "query=x"]));
+        assert!(answer.unwrap().contains("remaining"));
+        let until = paused_until(spent.graphql(), Budget::Graphql);
+        assert_eq!(until, reset);
+        assert_eq!(spent.calls(), 1);
+        spent.advance(Duration::from_secs(599));
+        paused_until(spent.graphql(), Budget::Graphql);
+        spent.advance(Duration::from_secs(1));
+        spent.graphql().unwrap();
+    }
+
+    #[test]
+    fn an_answer_with_points_left_pauses_nothing() {
+        let spent = PauseRig::new();
+        let reset = crate::factory::ledger::format_ts(WALL0 + 600_000);
+        fs::write(
+            spent.dir.path().join("answer"),
+            format!(
+                r#"{{"data":{{"rateLimit":{{"cost":1,"remaining":4999,"limit":5000,"resetAt":"{reset}"}}}}}}"#
+            ),
+        )
+        .unwrap();
+        spent
+            .gh
+            .gh(&args(&["api", "graphql", "-f", "query=x"]))
+            .unwrap();
+        spent.graphql().unwrap();
+    }
+
+    #[test]
+    fn with_no_known_reset_or_one_in_the_past_the_pause_lasts_the_unknown_wait() {
+        for known in [false, true] {
+            let spent = PauseRig::new();
+            if known {
+                spent.budget.lock().unwrap().quota = Some(Quota {
+                    remaining: 0,
+                    limit: 5000,
+                    reset_at: crate::factory::ledger::format_ts(WALL0 - 1000),
+                });
+            }
+            spent.limit("graphql", true);
+            rate_limited_error(spent.graphql());
+            let until = paused_until(spent.graphql(), Budget::Graphql);
+            assert_eq!(
+                until,
+                crate::factory::ledger::format_ts(
+                    WALL0 + u64::try_from(UNKNOWN_RESET_WAIT.as_millis()).unwrap()
+                )
+            );
+            spent.advance(UNKNOWN_RESET_WAIT - Duration::from_secs(1));
+            paused_until(spent.graphql(), Budget::Graphql);
+            spent.advance(Duration::from_secs(1));
+            rate_limited_error(spent.graphql());
+            assert_eq!(spent.calls(), 2);
+        }
+    }
+
+    #[test]
+    fn a_rest_pause_ignores_the_graphql_reset() {
+        let spent = PauseRig::new();
+        spent.reset_at(Duration::from_secs(90));
+        spent.limit("rest", true);
+        rate_limited_error(spent.rest());
+        let until = paused_until(spent.rest(), Budget::Rest);
+        assert_eq!(
+            until,
+            crate::factory::ledger::format_ts(
+                WALL0 + u64::try_from(UNKNOWN_RESET_WAIT.as_millis()).unwrap()
+            )
+        );
+    }
+
+    #[test]
+    fn a_probe_that_is_limited_again_restarts_the_pause_and_one_that_succeeds_logs_the_reset() {
+        let spent = PauseRig::new();
+        let logged = crate::test_log::Logged::default();
+        let _capture = logged.capture();
+        spent.limit("rest", true);
+        rate_limited_error(spent.rest());
+        spent.advance(UNKNOWN_RESET_WAIT);
+        rate_limited_error(spent.rest());
+        assert_eq!(logged.warnings().len(), 2, "{}", logged.text());
+        spent.advance(UNKNOWN_RESET_WAIT - Duration::from_secs(1));
+        paused_until(spent.rest(), Budget::Rest);
+        spent.advance(Duration::from_secs(1));
+        spent.limit("rest", false);
+        spent.rest().unwrap();
+        let text = logged.text();
+        let reset = "factory: GitHub's REST limit for rawphp has reset";
+        assert_eq!(text.matches(reset).count(), 1, "{text}");
+        let line = text.lines().find(|line| line.contains(reset)).unwrap();
+        assert!(line.contains("INFO"), "{line}");
+        spent.rest().unwrap();
+        spent.advance(Duration::from_secs(1));
+        spent.rest().unwrap();
+        assert_eq!(logged.text().matches(reset).count(), 1);
+        assert_eq!(logged.warnings().len(), 2);
+    }
+
+    #[test]
+    fn a_failure_after_the_pause_keeps_it_recorded_until_a_call_succeeds() {
+        let spent = PauseRig::new();
+        let logged = crate::test_log::Logged::default();
+        let _capture = logged.capture();
+        spent.limit("rest", true);
+        rate_limited_error(spent.rest());
+        spent.advance(UNKNOWN_RESET_WAIT);
+        // gh fails with something else: no reset line yet.
+        spent.limit("rest", false);
+        fs::write(
+            spent.dir.path().join("gh"),
+            "#!/bin/sh\necho 'gh: HTTP 404' >&2\nexit 1\n",
+        )
+        .unwrap();
+        assert!(spent.rest().is_err());
+        assert!(!logged.text().contains("has reset"), "{}", logged.text());
+        limiting_gh(spent.dir.path());
+        spent.rest().unwrap();
+        assert_eq!(logged.text().matches("has reset").count(), 1);
+    }
+
+    #[test]
+    fn the_pause_lines_read_exactly_hold_no_token_and_are_written_once() {
+        let spent = PauseRig::new();
+        let logged = crate::test_log::Logged::default();
+        let _capture = logged.capture();
+        spent.limit("rest", true);
+        rate_limited_error(spent.rest());
+        for _ in 0..20 {
+            paused_until(spent.rest(), Budget::Rest);
+        }
+        let until = crate::factory::ledger::format_ts(
+            WALL0 + u64::try_from(UNKNOWN_RESET_WAIT.as_millis()).unwrap(),
+        );
+        let warns = logged.warnings();
+        assert_eq!(warns.len(), 1, "{}", logged.text());
+        assert!(
+            warns[0].contains(&format!(
+                "factory: GitHub's REST limit for rawphp is spent until {until}; no REST calls until then"
+            )),
+            "{}",
+            warns[0]
+        );
+        assert!(!logged.text().contains(TOKEN));
+        assert_eq!(logged.text().lines().count(), 1, "{}", logged.text());
+        // GraphQL's line names GraphQL.
+        spent.limit("graphql", true);
+        rate_limited_error(spent.graphql());
+        let warns = logged.warnings();
+        assert_eq!(warns.len(), 2);
+        assert!(
+            warns[1].contains("factory: GitHub's GraphQL limit for rawphp is spent until "),
+            "{}",
+            warns[1]
+        );
+        assert!(
+            warns[1].ends_with("; no GraphQL calls until then"),
+            "{}",
+            warns[1]
+        );
+    }
+
+    #[test]
+    fn a_pause_with_no_known_reset_lasts_five_minutes() {
+        assert_eq!(UNKNOWN_RESET_WAIT, Duration::from_secs(300));
+        let spent = PauseRig::new();
+        spent.limit("rest", true);
+        rate_limited_error(spent.rest());
+        let until = paused_until(spent.rest(), Budget::Rest);
+        assert_eq!(until, crate::factory::ledger::format_ts(WALL0 + 300_000));
+    }
+
+    #[test]
+    fn a_refused_call_is_not_counted() {
+        let spent = PauseRig::new();
+        spent.limit("rest", true);
+        rate_limited_error(spent.rest());
+        for _ in 0..5 {
+            paused_until(spent.rest(), Budget::Rest);
+        }
+        assert_eq!(count(&spent.budget, Budget::Rest, "api user"), 1);
+    }
+
+    #[test]
+    fn a_pause_shows_in_the_error_text_the_status_reason_is() {
+        let error = TrackerError::Paused {
+            login: "rawphp".into(),
+            budget: Budget::Graphql,
+            until: "2026-11-28T12:00:00.000Z".into(),
+        };
+        assert_eq!(
+            error.to_string(),
+            "GitHub's GraphQL limit for rawphp is spent until 2026-11-28T12:00:00.000Z"
+        );
+        assert_eq!(Budget::Rest.to_string(), "REST");
     }
 }

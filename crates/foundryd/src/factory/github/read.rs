@@ -5,6 +5,7 @@
 //! and from `src/tracker/approvalHistory.ts`, the pure half of the approval rule.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::time::Duration;
 
 use serde::de::DeserializeOwned;
 
@@ -245,7 +246,8 @@ pub struct OpenPullRequest {
 /// How one required check stands on a commit: `Passed` when every run completed as `success`
 /// or `neutral`, `Failed` when one completed as anything else, `Pending` when a run has not
 /// completed, and `Missing` when no run of that name has a result or a run was skipped and
-/// none failed or is pending.
+/// none failed or is pending. That is how [`checks`] reads a run; [`actions_checks`] passes a
+/// run on `success` alone, so a `neutral` run is `Failed` there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CheckState {
     Passed,
@@ -553,6 +555,230 @@ pub fn list_issues<G: Tracker + ?Sized>(
         })
         .collect();
     Ok(Listing { items, cut })
+}
+
+/// The labels the snapshot's search asks for, every `factory:*` label, in the order its query
+/// names them.
+pub const SNAPSHOT_LABELS: [&str; 7] = [
+    "factory:ready",
+    "factory:triage",
+    "factory:needs-info",
+    "factory:building",
+    "factory:pr-open",
+    "factory:stuck",
+    "factory:proposed",
+];
+
+/// The most pages one snapshot reads. With more left, every state of it is cut.
+pub const SNAPSHOT_PAGES: usize = 10;
+
+/// The snapshot's search: a page of 100 open issues of the query `$q`, after the cursor
+/// `$after`, each with what the pass and its reads use, and the quota the page spent.
+const SNAPSHOT_QUERY: &str = "query($q: String!, $after: String) { \
+search(type: ISSUE, first: 100, after: $after, query: $q) { \
+pageInfo { hasNextPage endCursor } \
+nodes { ... on Issue { number title body updatedAt author { login } assignees(first: 10) { nodes { login } } labels(first: 30) { nodes { name } } } } } \
+rateLimit { cost remaining limit resetAt } }";
+
+/// One open issue as the snapshot read it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SnapshotIssue {
+    pub number: u64,
+    pub title: String,
+    /// Empty for an issue with no description.
+    pub body: String,
+    /// When GitHub last changed the issue, as GitHub wrote it.
+    pub updated_at: String,
+    /// The author's login; `None` when GitHub gives none (a deleted account).
+    pub author: Option<String>,
+    pub assignees: Vec<String>,
+    /// The label names.
+    pub labels: Vec<String>,
+}
+
+/// A project's open issues that carry any `factory:*` label, as one search read them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IssueSnapshot {
+    /// The clock reading taken as the read began.
+    pub read_at: Duration,
+    /// The tracker's count of the repo's label writes as the read began: a write since moves it.
+    pub label_writes: u64,
+    /// Each issue once, in the order the search answered them.
+    pub issues: Vec<SnapshotIssue>,
+    /// The search had more than [`SNAPSHOT_PAGES`] pages: every state's listing is cut.
+    pub cut: bool,
+}
+
+impl IssueSnapshot {
+    /// The open issues with `state`'s label, at most [`LIST_LIMIT`], as [`list_issues`] answers
+    /// them. An issue with two `factory:*` labels is in both states' listings.
+    pub fn listing(&self, state: State) -> Listing<IssueSummary> {
+        let label = state.label();
+        let mut with: Vec<&SnapshotIssue> = self
+            .issues
+            .iter()
+            .filter(|issue| issue.labels.iter().any(|name| name == label))
+            .collect();
+        let cut = self.cut || with.len() > LIST_LIMIT;
+        with.truncate(LIST_LIMIT);
+        let items = with
+            .into_iter()
+            .map(|issue| IssueSummary {
+                number: issue.number,
+                title: issue.title.clone(),
+                assignees: issue.assignees.clone(),
+                labels: issue.labels.clone(),
+            })
+            .collect();
+        Listing { items, cut }
+    }
+
+    /// The issue numbered `number`, if the snapshot holds it.
+    pub fn issue(&self, number: u64) -> Option<&SnapshotIssue> {
+        self.issues.iter().find(|issue| issue.number == number)
+    }
+
+    /// How long before `now` the snapshot was read, on the clock it was read on.
+    pub fn age(&self, now: Duration) -> Duration {
+        now.saturating_sub(self.read_at)
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct RawSearchAnswer {
+    data: RawSearchData,
+}
+
+#[derive(serde::Deserialize)]
+struct RawSearchData {
+    search: RawSearch,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawSearch {
+    page_info: RawSearchPageInfo,
+    nodes: Vec<RawSearchNode>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawSearchPageInfo {
+    has_next_page: bool,
+    end_cursor: Option<String>,
+}
+
+/// A search result: an issue, or `{}` for anything the `... on Issue` fragment does not cover.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawSearchNode {
+    number: Option<u64>,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    body: Option<String>,
+    #[serde(default)]
+    updated_at: String,
+    #[serde(default)]
+    author: Option<RawLogin>,
+    #[serde(default)]
+    assignees: Option<RawNodes<RawLogin>>,
+    #[serde(default)]
+    labels: Option<RawNodes<RawLabel>>,
+}
+
+#[derive(serde::Deserialize)]
+struct RawNodes<T> {
+    nodes: Vec<T>,
+}
+
+/// The project's open issues with any `factory:*` label: one GraphQL search, read a page of
+/// 100 at a time until GitHub says there are no more, at most [`SNAPSHOT_PAGES`] pages.
+/// `read_at` is the caller's clock reading as the read begins, and the snapshot keeps the
+/// tracker's count of the repo's label writes from before the first page.
+pub fn snapshot<G: Tracker + ?Sized>(
+    gh: &G,
+    repo: &str,
+    read_at: Duration,
+) -> Result<IssueSnapshot, TrackerError> {
+    // The repo goes into the search's query text: anything but a plain `owner/name` could
+    // widen or change the search, so it is refused before any call.
+    let plain = repo
+        .split_once('/')
+        .is_some_and(|(owner, name)| is_plain_segment(owner) && is_plain_segment(name));
+    if !plain {
+        return Err(invalid_argument(repo, "a repo written as owner/name"));
+    }
+    let label_writes = gh.label_writes(repo);
+    let q = format!(
+        "repo:{repo} is:issue is:open label:{}",
+        SNAPSHOT_LABELS.join(",")
+    );
+    let mut issues: Vec<SnapshotIssue> = Vec::new();
+    let mut seen: HashSet<u64> = HashSet::new();
+    let mut after: Option<String> = None;
+    let mut cut = false;
+    for page in 0..SNAPSHOT_PAGES {
+        let mut args = vec![
+            "api".to_string(),
+            "graphql".into(),
+            "-f".into(),
+            format!("query={SNAPSHOT_QUERY}"),
+            "-f".into(),
+            format!("q={q}"),
+        ];
+        if let Some(cursor) = &after {
+            args.push("-f".into());
+            args.push(format!("after={cursor}"));
+        }
+        let answer: RawSearchAnswer =
+            gh_json(gh, &args, "a GraphQL response with a page of the search")?;
+        let search = answer.data.search;
+        for node in search.nodes {
+            // Not an issue, or one an earlier page already gave: GitHub's pages can overlap
+            // when an issue changes between them.
+            let Some(number) = node.number else {
+                continue;
+            };
+            if !seen.insert(number) {
+                continue;
+            }
+            issues.push(SnapshotIssue {
+                number,
+                title: node.title,
+                body: node.body.unwrap_or_default(),
+                updated_at: node.updated_at,
+                author: node.author.map(|a| a.login),
+                assignees: node
+                    .assignees
+                    .map(|a| a.nodes.into_iter().map(|a| a.login).collect())
+                    .unwrap_or_default(),
+                labels: node
+                    .labels
+                    .map(|l| l.nodes.into_iter().map(|l| l.name).collect())
+                    .unwrap_or_default(),
+            });
+        }
+        if !search.page_info.has_next_page {
+            break;
+        }
+        let Some(cursor) = search.page_info.end_cursor else {
+            return Err(parse_error(
+                &args,
+                "a cursor for the next page of the search, since GitHub says there is one",
+            ));
+        };
+        if page + 1 == SNAPSHOT_PAGES {
+            cut = true;
+        }
+        after = Some(cursor);
+    }
+    Ok(IssueSnapshot {
+        read_at,
+        label_writes,
+        issues,
+        cut,
+    })
 }
 
 /// One issue with its labels, assignees, body, author and state.
@@ -910,6 +1136,151 @@ pub fn checks<G: Tracker + ?Sized>(
             let mut found: Option<CheckStatus> = None;
             for run in runs.iter().filter(|run| &run.name == name) {
                 let (state, conclusion) = check_outcome(&run.status, run.conclusion.as_deref());
+                if found
+                    .as_ref()
+                    .is_none_or(|f| check_rank(state) > check_rank(f.state))
+                {
+                    // A link that does not point at GitHub is not passed on.
+                    let url = run
+                        .html_url
+                        .as_ref()
+                        .filter(|url| url.starts_with("https://github.com/"))
+                        .cloned();
+                    found = Some(CheckStatus {
+                        name: name.clone(),
+                        state,
+                        conclusion,
+                        url,
+                    });
+                }
+            }
+            found.unwrap_or_else(|| CheckStatus {
+                name: name.clone(),
+                state: CheckState::Missing,
+                conclusion: String::new(),
+                url: None,
+            })
+        })
+        .collect())
+}
+
+/// The most files GitHub lists for a pull request; a list this long may be cut short.
+pub const MAX_LISTED_FILES: usize = 3000;
+
+/// One file a pull request changes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChangedFile {
+    pub filename: String,
+    /// The path before a rename.
+    pub previous_filename: Option<String>,
+}
+
+/// The files a pull request changes, and whether GitHub listed them all.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChangedFiles {
+    pub files: Vec<ChangedFile>,
+    /// False at `MAX_LISTED_FILES` entries or more.
+    pub complete: bool,
+}
+
+#[derive(serde::Deserialize)]
+struct RawChangedFile {
+    filename: String,
+    #[serde(default)]
+    previous_filename: Option<String>,
+}
+
+/// The files pull request `pr` changes. A blank path in the answer is an unreadable answer.
+pub fn pull_request_files<G: Tracker + ?Sized>(
+    gh: &G,
+    repo: &str,
+    pr: u64,
+) -> Result<ChangedFiles, TrackerError> {
+    let args = vec![
+        "api".to_string(),
+        format!("repos/{repo}/pulls/{pr}/files?per_page=100"),
+        "--paginate".into(),
+        "--jq".into(),
+        "[.[] | {filename, previous_filename}]".into(),
+    ];
+    let raw: Vec<RawChangedFile> = gh_pages(gh, &args, "JSON arrays of changed files")?;
+    if raw
+        .iter()
+        .any(|f| f.filename.is_empty() || f.previous_filename.as_deref() == Some(""))
+    {
+        return Err(parse_error(
+            &args,
+            "JSON arrays of changed files (one had a blank path)",
+        ));
+    }
+    let complete = raw.len() < MAX_LISTED_FILES;
+    let files = raw
+        .into_iter()
+        .map(|f| ChangedFile {
+            filename: f.filename,
+            previous_filename: f.previous_filename,
+        })
+        .collect();
+    Ok(ChangedFiles { files, complete })
+}
+
+/// The id of the GitHub Actions app, as `app.id` on any Actions check run shows.
+pub const ACTIONS_APP_ID: u64 = 15368;
+
+#[derive(serde::Deserialize)]
+struct RawActionsRun {
+    name: String,
+    status: String,
+    #[serde(default)]
+    conclusion: Option<String>,
+    #[serde(default)]
+    html_url: Option<String>,
+    #[serde(default)]
+    app_id: Option<u64>,
+}
+
+/// The state one Actions run decides: only `success` passes.
+fn actions_outcome(status: &str, conclusion: Option<&str>) -> (CheckState, String) {
+    if status != "completed" {
+        return (CheckState::Pending, status.to_string());
+    }
+    match conclusion {
+        Some("success") => (CheckState::Passed, "success".to_string()),
+        Some("skipped") => (CheckState::Missing, "skipped".to_string()),
+        other => (CheckState::Failed, other.unwrap_or("completed").to_string()),
+    }
+}
+
+/// How each check in `names` stands on the commit `sha`, by the GitHub Actions runs alone. A run
+/// passes only when it completed with `success`; a run another app made is not counted.
+pub fn actions_checks<G: Tracker + ?Sized>(
+    gh: &G,
+    repo: &str,
+    sha: &str,
+    names: &[String],
+) -> Result<Vec<CheckStatus>, TrackerError> {
+    if !is_commit_id(sha) {
+        return Err(invalid_argument(sha, "a full commit id"));
+    }
+    let args = vec![
+        "api".to_string(),
+        format!(
+            "repos/{repo}/commits/{sha}/check-runs?per_page=100&filter=latest&app_id={ACTIONS_APP_ID}"
+        ),
+        "--paginate".into(),
+        "--jq".into(),
+        "[.check_runs[] | {name, status, conclusion, html_url, app_id: .app.id}]".into(),
+    ];
+    let runs: Vec<RawActionsRun> = gh_pages(gh, &args, "JSON arrays of check runs")?;
+    Ok(names
+        .iter()
+        .map(|name| {
+            let mut found: Option<CheckStatus> = None;
+            let ours = runs
+                .iter()
+                .filter(|run| &run.name == name && run.app_id == Some(ACTIONS_APP_ID));
+            for run in ours {
+                let (state, conclusion) = actions_outcome(&run.status, run.conclusion.as_deref());
                 if found
                     .as_ref()
                     .is_none_or(|f| check_rank(state) > check_rank(f.state))
@@ -3808,6 +4179,309 @@ mod tests {
         let fake = FakeTracker::answering([Answer::fail(1, "gh: Not Found (HTTP 404)")]);
         let error = checks(&fake, REPO, BASE_SHA, &names(&["gate"])).unwrap_err();
         assert!(matches!(error, TrackerError::NotFound { .. }), "{error}");
+    }
+
+    // Changed files.
+
+    fn files_call() -> Vec<String> {
+        args(&[
+            "api",
+            "repos/rawphp/softfac/pulls/7/files?per_page=100",
+            "--paginate",
+            "--jq",
+            "[.[] | {filename, previous_filename}]",
+        ])
+    }
+
+    fn file_entries(count: usize) -> String {
+        let entries: Vec<serde_json::Value> = (0..count)
+            .map(|n| serde_json::json!({"filename": format!("src/f{n}.rs")}))
+            .collect();
+        serde_json::Value::Array(entries).to_string()
+    }
+
+    fn changed(filename: &str, previous: Option<&str>) -> ChangedFile {
+        ChangedFile {
+            filename: filename.into(),
+            previous_filename: previous.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn pull_request_files_reads_the_files_with_the_exact_call_and_maps_renames() {
+        let fake = FakeTracker::answering([Answer::ok(
+            r#"[{"filename":"a.rs","previous_filename":null},{"filename":"new.rs","previous_filename":"old.rs"},{"filename":"b.rs"}]"#,
+        )]);
+        let got = pull_request_files(&fake, REPO, 7).unwrap();
+        assert_eq!(fake.calls(), vec![files_call()]);
+        assert_eq!(
+            got,
+            ChangedFiles {
+                files: vec![
+                    changed("a.rs", None),
+                    changed("new.rs", Some("old.rs")),
+                    changed("b.rs", None),
+                ],
+                complete: true,
+            }
+        );
+    }
+
+    #[test]
+    fn pull_request_files_reads_every_page() {
+        let fake = FakeTracker::answering([Answer::ok(format!(
+            "{}\n{}",
+            r#"[{"filename":"a.rs"}]"#, r#"[{"filename":"b.rs"}]"#
+        ))]);
+        let got = pull_request_files(&fake, REPO, 7).unwrap();
+        assert_eq!(
+            got.files,
+            vec![changed("a.rs", None), changed("b.rs", None)]
+        );
+    }
+
+    #[test]
+    fn pull_request_files_is_complete_below_3000_entries_and_incomplete_from_3000() {
+        for (count, complete) in [(0, true), (2999, true), (3000, false), (3001, false)] {
+            let fake = FakeTracker::answering([Answer::ok(file_entries(count))]);
+            let got = pull_request_files(&fake, REPO, 7).unwrap();
+            assert_eq!(got.files.len(), count);
+            assert_eq!(got.complete, complete, "{count}");
+        }
+    }
+
+    #[test]
+    fn pull_request_files_refuses_an_answer_it_cannot_read() {
+        for answer in [
+            "{}",
+            "not json",
+            r#"[{"previous_filename":"a"}]"#,
+            r#"[{"filename":""}]"#,
+            r#"[{"filename":"a","previous_filename":""}]"#,
+        ] {
+            let fake = FakeTracker::answering([Answer::ok(answer)]);
+            let error = pull_request_files(&fake, REPO, 7).unwrap_err();
+            assert!(is_parse(&error), "{answer}: {error}");
+        }
+    }
+
+    #[test]
+    fn pull_request_files_that_gh_cannot_read_is_the_gh_failure() {
+        let fake = FakeTracker::answering([Answer::fail(1, "gh: Not Found (HTTP 404)")]);
+        let error = pull_request_files(&fake, REPO, 7).unwrap_err();
+        assert!(matches!(error, TrackerError::NotFound { .. }), "{error}");
+    }
+
+    #[test]
+    fn pull_request_files_is_a_tracker_read() {
+        let fake = FakeTracker::answering([Answer::ok(r#"[{"filename":"a.rs"}]"#)]);
+        let tracker: &dyn Tracker = &fake;
+        let got = tracker.pull_request_files(REPO, 7).unwrap();
+        assert_eq!(got.files, vec![changed("a.rs", None)]);
+        assert_eq!(fake.calls(), vec![files_call()]);
+    }
+
+    // Actions-only checks.
+
+    fn actions_call() -> Vec<String> {
+        args(&[
+            "api",
+            &format!(
+                "repos/rawphp/softfac/commits/{BASE_SHA}/check-runs?per_page=100&filter=latest&app_id=15368"
+            ),
+            "--paginate",
+            "--jq",
+            "[.check_runs[] | {name, status, conclusion, html_url, app_id: .app.id}]",
+        ])
+    }
+
+    /// A run as the actions read's filter writes it, made by the app `app_id`.
+    fn app_run(
+        name: &str,
+        status: &str,
+        conclusion: Option<&str>,
+        app_id: Option<u64>,
+    ) -> serde_json::Value {
+        serde_json::json!({
+            "name": name,
+            "status": status,
+            "conclusion": conclusion,
+            "html_url": format!("https://github.com/rawphp/softfac/actions/runs/1/job/{name}"),
+            "app_id": app_id,
+        })
+    }
+
+    fn actions_run(name: &str, status: &str, conclusion: Option<&str>) -> serde_json::Value {
+        app_run(name, status, conclusion, Some(ACTIONS_APP_ID))
+    }
+
+    /// The one check `gate` over `runs`, by the actions read.
+    fn actions_gate(runs: &[serde_json::Value]) -> CheckStatus {
+        let fake = FakeTracker::answering([Answer::ok(page(runs))]);
+        actions_checks(&fake, REPO, BASE_SHA, &names(&["gate"]))
+            .unwrap()
+            .remove(0)
+    }
+
+    #[test]
+    fn actions_checks_reads_the_actions_runs_with_the_exact_call() {
+        let fake = FakeTracker::answering([Answer::ok(page(&[actions_run(
+            "gate",
+            "completed",
+            Some("success"),
+        )]))]);
+        let got = actions_checks(&fake, REPO, BASE_SHA, &names(&["gate"])).unwrap();
+        assert_eq!(fake.calls(), vec![actions_call()]);
+        assert_eq!(ACTIONS_APP_ID, 15368);
+        assert_eq!(
+            got,
+            vec![CheckStatus {
+                name: "gate".into(),
+                state: CheckState::Passed,
+                conclusion: "success".into(),
+                url: Some("https://github.com/rawphp/softfac/actions/runs/1/job/gate".into()),
+            }]
+        );
+    }
+
+    #[test]
+    fn actions_checks_pass_only_on_success() {
+        let got = actions_gate(&[actions_run("gate", "completed", Some("success"))]);
+        assert_eq!(got.state, CheckState::Passed);
+        for conclusion in [
+            "neutral",
+            "failure",
+            "cancelled",
+            "timed_out",
+            "action_required",
+            "stale",
+            "something_new",
+        ] {
+            let got = actions_gate(&[actions_run("gate", "completed", Some(conclusion))]);
+            assert_eq!(got.state, CheckState::Failed, "{conclusion}");
+            assert_eq!(got.conclusion, conclusion);
+        }
+        let got = actions_gate(&[actions_run("gate", "completed", None)]);
+        assert_eq!(got.state, CheckState::Failed);
+        assert_eq!(got.conclusion, "completed");
+    }
+
+    #[test]
+    fn actions_checks_skipped_is_missing_and_unfinished_is_pending() {
+        let got = actions_gate(&[actions_run("gate", "completed", Some("skipped"))]);
+        assert_eq!(got.state, CheckState::Missing);
+        assert_eq!(got.conclusion, "skipped");
+        for status in ["queued", "in_progress", "waiting", "pending"] {
+            let got = actions_gate(&[actions_run("gate", status, None)]);
+            assert_eq!(got.state, CheckState::Pending, "{status}");
+            assert_eq!(got.conclusion, status);
+        }
+    }
+
+    #[test]
+    fn actions_checks_ignore_a_run_another_app_made() {
+        for app in [Some(99), None] {
+            let got = actions_gate(&[app_run("gate", "completed", Some("success"), app)]);
+            assert_eq!(got.state, CheckState::Missing, "{app:?}");
+            assert_eq!(got.conclusion, "");
+            assert_eq!(got.url, None);
+            let got = actions_gate(&[
+                app_run("gate", "completed", Some("failure"), app),
+                actions_run("gate", "completed", Some("success")),
+            ]);
+            assert_eq!(got.state, CheckState::Passed, "{app:?}");
+        }
+    }
+
+    #[test]
+    fn actions_checks_rank_failed_over_pending_over_missing_over_passed() {
+        let state = |a: serde_json::Value, b: serde_json::Value| actions_gate(&[a, b]).state;
+        let success = || actions_run("gate", "completed", Some("success"));
+        let failure = || actions_run("gate", "completed", Some("failure"));
+        let skipped = || actions_run("gate", "completed", Some("skipped"));
+        let going = || actions_run("gate", "in_progress", None);
+        assert_eq!(state(success(), failure()), CheckState::Failed);
+        assert_eq!(state(failure(), going()), CheckState::Failed);
+        assert_eq!(state(going(), success()), CheckState::Pending);
+        assert_eq!(state(success(), skipped()), CheckState::Missing);
+        assert_eq!(state(skipped(), success()), CheckState::Missing);
+        // Of runs that decide alike the first listed is reported.
+        let mut first = actions_run("gate", "completed", Some("failure"));
+        first["html_url"] = "https://github.com/x/y/runs/1".into();
+        let mut second = actions_run("gate", "completed", Some("cancelled"));
+        second["html_url"] = "https://github.com/x/y/runs/2".into();
+        let got = actions_gate(&[first, second]);
+        assert_eq!(got.conclusion, "failure");
+        assert_eq!(got.url.as_deref(), Some("https://github.com/x/y/runs/1"));
+        // A link that is not GitHub's is dropped.
+        let mut odd = actions_run("gate", "completed", Some("failure"));
+        odd["html_url"] = "https://evil.example/x".into();
+        assert_eq!(actions_gate(&[odd]).url, None);
+    }
+
+    #[test]
+    fn actions_checks_answer_for_each_name_in_order_and_read_every_page() {
+        let fake = FakeTracker::answering([Answer::ok(format!(
+            "{}\n{}",
+            page(&[actions_run("lint", "in_progress", None)]),
+            page(&[actions_run("gate", "completed", Some("success"))])
+        ))]);
+        let got = actions_checks(&fake, REPO, BASE_SHA, &names(&["gate", "lint", "none"])).unwrap();
+        assert_eq!(
+            got.iter().map(|c| c.state).collect::<Vec<_>>(),
+            vec![CheckState::Passed, CheckState::Pending, CheckState::Missing]
+        );
+    }
+
+    #[test]
+    fn actions_checks_refuse_a_commit_that_is_not_a_full_id_before_any_call() {
+        for sha in ["", "main", "9f8e7d6", "../x"] {
+            let fake = FakeTracker::answering([Answer::ok("[]")]);
+            let error = actions_checks(&fake, REPO, sha, &names(&["gate"])).unwrap_err();
+            assert!(is_refused(&error), "{sha}: {error}");
+            assert!(fake.calls().is_empty(), "{sha}");
+        }
+    }
+
+    #[test]
+    fn actions_checks_refuse_an_unreadable_answer_and_pass_on_a_gh_failure() {
+        for answer in ["{}", "not json", "[{\"name\":\"gate\"}]"] {
+            let fake = FakeTracker::answering([Answer::ok(answer)]);
+            let error = actions_checks(&fake, REPO, BASE_SHA, &names(&["gate"])).unwrap_err();
+            assert!(is_parse(&error), "{answer}: {error}");
+        }
+        let fake = FakeTracker::answering([Answer::fail(1, "gh: Not Found (HTTP 404)")]);
+        let error = actions_checks(&fake, REPO, BASE_SHA, &names(&["gate"])).unwrap_err();
+        assert!(matches!(error, TrackerError::NotFound { .. }), "{error}");
+    }
+
+    #[test]
+    fn actions_checks_is_a_tracker_read() {
+        let fake = FakeTracker::answering([Answer::ok(page(&[actions_run(
+            "gate",
+            "completed",
+            Some("success"),
+        )]))]);
+        let tracker: &dyn Tracker = &fake;
+        let got = tracker
+            .actions_checks(REPO, BASE_SHA, &names(&["gate"]))
+            .unwrap();
+        assert_eq!(got[0].state, CheckState::Passed);
+        assert_eq!(fake.calls(), vec![actions_call()]);
+    }
+
+    #[test]
+    fn checks_still_asks_every_app_and_counts_success_and_neutral_of_any_app() {
+        for conclusion in ["success", "neutral"] {
+            let mut other = run("gate", "completed", Some(conclusion));
+            other["app"] = serde_json::json!({"id": 99, "slug": "other"});
+            other["app_id"] = 99.into();
+            let fake = FakeTracker::answering([Answer::ok(page(&[other]))]);
+            let got = checks(&fake, REPO, BASE_SHA, &names(&["gate"])).unwrap();
+            assert_eq!(fake.calls(), vec![checks_call()]);
+            assert!(!fake.calls()[0][1].contains("app_id"));
+            assert_eq!(got[0].state, CheckState::Passed, "{conclusion}");
+        }
     }
 
     // Blockers.
@@ -9351,5 +10025,322 @@ mod tests {
             ),
         ]);
         assert!(is_parse(&feedback_error(&garbled)));
+    }
+
+    // ----- the snapshot -----
+
+    /// One issue as the snapshot's search answers it.
+    fn search_node(number: u64, labels: &[&str]) -> Value {
+        json!({
+            "number": number,
+            "title": format!("Issue {number}"),
+            "body": format!("Body of {number}"),
+            "updatedAt": "2026-11-28T10:00:00Z",
+            "author": {"login": "tomkaczocha"},
+            "assignees": {"nodes": [{"login": "rawphp"}]},
+            "labels": {"nodes": labels.iter().map(|l| json!({"name": l})).collect::<Vec<_>>()},
+        })
+    }
+
+    /// One page of the snapshot's search, with `next` the cursor of a page after it.
+    fn search_page(nodes: Vec<Value>, next: Option<&str>) -> String {
+        json!({"data": {
+            "search": {
+                "pageInfo": {"hasNextPage": next.is_some(), "endCursor": next},
+                "nodes": nodes,
+            },
+            "rateLimit": {"cost": 2, "remaining": 4990, "limit": 5000, "resetAt": "2026-11-28T11:00:00Z"},
+        }})
+        .to_string()
+    }
+
+    fn at(seconds: u64) -> std::time::Duration {
+        std::time::Duration::from_secs(seconds)
+    }
+
+    #[test]
+    fn snapshot_sends_one_search_naming_every_factory_label_and_reads_each_issue() {
+        let fake = FakeTracker::answering([Answer::ok(search_page(
+            vec![search_node(5, &["factory:ready", "phase:1"])],
+            None,
+        ))]);
+        let read = snapshot(&fake, REPO, at(7)).unwrap();
+        let calls = fake.calls();
+        assert_eq!(calls.len(), 1, "{calls:?}");
+        assert_eq!(calls[0][..2], args(&["api", "graphql"])[..]);
+        let query = calls[0]
+            .iter()
+            .find_map(|arg| arg.strip_prefix("query="))
+            .unwrap();
+        for part in [
+            "search(type: ISSUE, first: 100, after: $after, query: $q)",
+            "pageInfo { hasNextPage endCursor }",
+            "number title body updatedAt author { login } assignees(first: 10) { nodes { login } } labels(first: 30) { nodes { name } }",
+            "rateLimit { cost remaining limit resetAt }",
+        ] {
+            assert!(query.contains(part), "{part}: {query}");
+        }
+        let q = format!(
+            "q=repo:{REPO} is:issue is:open label:factory:ready,factory:triage,factory:needs-info,factory:building,factory:pr-open,factory:stuck,factory:proposed"
+        );
+        assert!(calls[0].contains(&q), "{:?}", calls[0]);
+        assert!(
+            !calls[0].iter().any(|arg| arg.starts_with("after=")),
+            "the first page asks for no cursor: {:?}",
+            calls[0]
+        );
+        assert_eq!(read.read_at, at(7));
+        assert!(!read.cut);
+        assert_eq!(
+            read.issues,
+            vec![SnapshotIssue {
+                number: 5,
+                title: "Issue 5".into(),
+                body: "Body of 5".into(),
+                updated_at: "2026-11-28T10:00:00Z".into(),
+                author: Some("tomkaczocha".into()),
+                assignees: vec!["rawphp".into()],
+                labels: vec!["factory:ready".into(), "phase:1".into()],
+            }]
+        );
+        assert_eq!(read.issue(5), read.issues.first());
+        assert_eq!(read.issue(6), None);
+    }
+
+    #[test]
+    fn snapshot_names_every_factory_label_but_none_other() {
+        let names: Vec<&str> = SNAPSHOT_LABELS.to_vec();
+        let mut every: Vec<&str> = State::ALL.iter().map(|state| state.label()).collect();
+        every.sort_unstable();
+        let mut sorted = names.clone();
+        sorted.sort_unstable();
+        assert_eq!(sorted, every);
+    }
+
+    #[test]
+    fn snapshot_reads_every_page_by_its_cursor_as_one_read() {
+        let fake = FakeTracker::answering([
+            Answer::ok(search_page(
+                vec![search_node(5, &["factory:ready"])],
+                Some("c1"),
+            )),
+            Answer::ok(search_page(vec![search_node(6, &["factory:triage"])], None)),
+        ]);
+        let read = snapshot(&fake, REPO, at(0)).unwrap();
+        let calls = fake.calls();
+        assert_eq!(calls.len(), 2, "{calls:?}");
+        assert!(calls[1].contains(&"after=c1".to_string()), "{:?}", calls[1]);
+        assert_eq!(
+            read.issues.iter().map(|i| i.number).collect::<Vec<_>>(),
+            vec![5, 6]
+        );
+        assert!(!read.cut);
+    }
+
+    #[test]
+    fn snapshot_reads_at_most_ten_pages_and_more_left_cuts_every_state() {
+        let fake = FakeTracker::new();
+        for n in 0..11 {
+            fake.then(Answer::ok(search_page(
+                vec![search_node(n, &["factory:ready"])],
+                Some(&format!("c{n}")),
+            )));
+        }
+        let read = snapshot(&fake, REPO, at(0)).unwrap();
+        assert_eq!(fake.calls().len(), SNAPSHOT_PAGES);
+        assert_eq!(SNAPSHOT_PAGES, 10);
+        assert!(read.cut);
+        for state in State::ALL {
+            assert!(read.listing(state).cut, "{state:?}");
+        }
+    }
+
+    #[test]
+    fn snapshot_of_exactly_ten_pages_with_none_left_is_not_cut() {
+        let fake = FakeTracker::new();
+        for n in 0..SNAPSHOT_PAGES as u64 {
+            let next = (n + 1 < SNAPSHOT_PAGES as u64).then(|| format!("c{n}"));
+            fake.then(Answer::ok(search_page(
+                vec![search_node(n, &["factory:ready"])],
+                next.as_deref(),
+            )));
+        }
+        let read = snapshot(&fake, REPO, at(0)).unwrap();
+        assert_eq!(fake.calls().len(), SNAPSHOT_PAGES);
+        assert!(!read.cut);
+        assert_eq!(read.issues.len(), SNAPSHOT_PAGES);
+    }
+
+    #[test]
+    fn snapshot_with_a_page_that_says_more_but_names_no_cursor_is_a_parse_error() {
+        let fake = FakeTracker::answering([Answer::ok(
+            json!({"data": {
+                "search": {"pageInfo": {"hasNextPage": true, "endCursor": null}, "nodes": []},
+                "rateLimit": null,
+            }})
+            .to_string(),
+        )]);
+        let error = snapshot(&fake, REPO, at(0)).unwrap_err();
+        assert!(is_parse(&error), "{error}");
+    }
+
+    #[test]
+    fn snapshot_keeps_an_issue_two_pages_both_name_once_and_skips_what_is_not_an_issue() {
+        let fake = FakeTracker::answering([
+            Answer::ok(search_page(
+                vec![search_node(5, &["factory:ready"]), json!({})],
+                Some("c1"),
+            )),
+            Answer::ok(search_page(vec![search_node(5, &["factory:ready"])], None)),
+        ]);
+        let read = snapshot(&fake, REPO, at(0)).unwrap();
+        assert_eq!(
+            read.issues.iter().map(|i| i.number).collect::<Vec<_>>(),
+            vec![5]
+        );
+    }
+
+    #[test]
+    fn snapshot_reads_an_issue_with_no_author_or_body() {
+        let mut node = search_node(5, &["factory:ready"]);
+        node["author"] = Value::Null;
+        node["body"] = json!("");
+        let fake = FakeTracker::answering([Answer::ok(search_page(vec![node], None))]);
+        let read = snapshot(&fake, REPO, at(0)).unwrap();
+        assert_eq!(read.issues[0].author, None);
+        assert_eq!(read.issues[0].body, "");
+    }
+
+    #[test]
+    fn snapshot_of_a_repo_not_written_as_owner_name_calls_nothing() {
+        for repo in [
+            "softfac",
+            "rawphp/softfac label:x",
+            "rawphp/soft fac",
+            "a/b/c",
+        ] {
+            let fake = FakeTracker::new();
+            let error = snapshot(&fake, repo, at(0)).unwrap_err();
+            assert!(
+                matches!(
+                    error,
+                    TrackerError::Other {
+                        kind: OtherKind::InvalidArgument,
+                        ..
+                    }
+                ),
+                "{repo}: {error}"
+            );
+            assert!(fake.calls().is_empty(), "{repo}");
+        }
+    }
+
+    #[test]
+    fn snapshot_that_is_not_a_search_answer_is_a_parse_error() {
+        let fake = FakeTracker::answering([Answer::ok("{\"data\": {}}")]);
+        let error = snapshot(&fake, REPO, at(0)).unwrap_err();
+        assert!(is_parse(&error), "{error}");
+    }
+
+    #[test]
+    fn snapshot_records_the_label_writes_the_tracker_counted_for_the_repo_before_the_search() {
+        let fake = FakeTracker::new();
+        let edit = args(&[
+            "issue",
+            "edit",
+            "5",
+            "--repo",
+            REPO,
+            "--add-label",
+            "factory:triage",
+        ]);
+        fake.on(edit.clone(), Answer::ok(""))
+            .on(edit.clone(), Answer::ok(""));
+        fake.gh(&edit).unwrap();
+        fake.gh(&edit).unwrap();
+        fake.then(Answer::ok(search_page(vec![], None)));
+        let read = snapshot(&fake, REPO, at(0)).unwrap();
+        assert_eq!(read.label_writes, 2);
+    }
+
+    #[test]
+    fn a_snapshot_lists_each_state_from_its_label_and_an_issue_with_two_in_both() {
+        let fake = FakeTracker::answering([Answer::ok(search_page(
+            vec![
+                search_node(5, &["factory:ready"]),
+                search_node(6, &["factory:triage"]),
+                search_node(7, &["factory:ready", "factory:triage", "postponed"]),
+            ],
+            None,
+        ))]);
+        let read = snapshot(&fake, REPO, at(0)).unwrap();
+        let numbers = |state: State| -> Vec<u64> {
+            read.listing(state).items.iter().map(|i| i.number).collect()
+        };
+        assert_eq!(numbers(State::Ready), vec![5, 7]);
+        assert_eq!(numbers(State::Triage), vec![6, 7]);
+        assert!(numbers(State::Building).is_empty());
+        assert_eq!(
+            read.listing(State::Ready).items[1],
+            IssueSummary {
+                number: 7,
+                title: "Issue 7".into(),
+                assignees: vec!["rawphp".into()],
+                labels: vec![
+                    "factory:ready".into(),
+                    "factory:triage".into(),
+                    "postponed".into()
+                ],
+            }
+        );
+        assert!(!read.listing(State::Ready).cut);
+    }
+
+    #[test]
+    fn a_state_past_the_limit_is_cut_and_the_others_are_not() {
+        let fake = FakeTracker::answering([
+            Answer::ok(search_page(
+                (1..=100)
+                    .map(|n| search_node(n, &["factory:stuck"]))
+                    .collect(),
+                Some("c1"),
+            )),
+            Answer::ok(search_page(
+                (101..=200)
+                    .map(|n| search_node(n, &["factory:stuck"]))
+                    .collect(),
+                Some("c2"),
+            )),
+            Answer::ok(search_page(
+                vec![
+                    search_node(201, &["factory:stuck"]),
+                    search_node(202, &["factory:ready"]),
+                ],
+                None,
+            )),
+        ]);
+        let read = snapshot(&fake, REPO, at(0)).unwrap();
+        let stuck = read.listing(State::Stuck);
+        assert!(stuck.cut);
+        assert_eq!(stuck.items.len(), LIST_LIMIT);
+        assert_eq!(
+            stuck.items.iter().map(|i| i.number).collect::<Vec<_>>(),
+            (1..=200).collect::<Vec<u64>>()
+        );
+        let ready = read.listing(State::Ready);
+        assert!(!ready.cut);
+        assert_eq!(ready.items.len(), 1);
+    }
+
+    #[test]
+    fn a_snapshots_age_is_read_on_the_clock_it_was_read_on() {
+        let read = IssueSnapshot {
+            read_at: at(30),
+            label_writes: 0,
+            issues: vec![],
+            cut: false,
+        };
+        assert_eq!(read.age(at(90)), at(60));
+        assert_eq!(read.age(at(10)), at(0), "a clock behind the read is no age");
     }
 }

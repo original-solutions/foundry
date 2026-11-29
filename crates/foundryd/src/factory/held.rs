@@ -148,11 +148,8 @@ fn check(
     let held = MachineHeld {
         logins,
         skill: skill.is_some_and(|path| path.exists()),
-        // The key `secrets::github_default` reads, read here so that a failed read fails the
-        // check rather than being written as no default. One shared reader for both is #432.
-        default: secrets
-            .get(secrets::GITHUB_DEFAULT)?
-            .filter(|login| secrets::is_login(login)),
+        // Read so that a failed read fails the check rather than being written as no default.
+        default: secrets::try_github_default(secrets)?,
         // The list read again for the keys: when only this read fails, the keys are unknown.
         gateway: secrets.names().ok().map(|names| GatewayKeys {
             key: names.iter().any(|name| name == secrets::GATEWAY),

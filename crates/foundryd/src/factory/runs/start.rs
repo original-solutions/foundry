@@ -80,6 +80,10 @@ pub const SETUP_FAILED: &str = "the build workspace's setup failed";
 /// The count of prompts a session has had before its launch is typed: none.
 pub const FIRST_PROMPT_COUNT: u64 = 0;
 
+/// The code of the stuck path a run takes when its issue text was changed since the approval,
+/// or cannot be judged, just before its session starts.
+pub(super) const TEXT_BEFORE_START_CODE: &str = "text-changed-before-start";
+
 /// The step written when the worker refuses the launch asked for again because the session's
 /// count of prompts rose: `launch-taken <count>`. The launch became a prompt, and the spec's
 /// step 3 sends a message again only when it never did, so it is not asked for again.
@@ -1449,7 +1453,7 @@ fn build(
             ctx,
             issue,
             at,
-            "text-changed-before-start",
+            TEXT_BEFORE_START_CODE,
             Stop::new(messages::TEXT_CHANGED),
             None,
         )?;

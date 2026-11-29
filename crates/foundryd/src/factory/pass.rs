@@ -175,7 +175,9 @@ use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 use foundry_proto::settings::SharedSettings;
 
 use super::config::{self, ProjectConfig};
-use super::github::{Claim, Commenting, IssueSummary, TrackerError, newest_claim};
+use super::github::{
+    Claim, Commenting, IssueSnapshot, IssueSummary, Listing, TrackerError, newest_claim,
+};
 use super::lease::LeaseState;
 use super::ledger::Ledger;
 use super::ledger::events::names;
@@ -216,6 +218,16 @@ const UNREADABLE_SWEPT: &str = "its events cannot be read by this build: the swe
 
 /// What a ready issue waits for when no run slot is free.
 pub const NO_SLOT: &str = "no run slot is free";
+
+/// How old the project's issue snapshot may be, on the pass clock, before a pass reads it again.
+pub const SNAPSHOT_EVERY: Duration = Duration::from_secs(60);
+
+/// The oldest snapshot the claims start a claim from.
+pub const SNAPSHOT_CLAIM_AGE: Duration = Duration::from_secs(120);
+
+/// What a ready issue waits for when the snapshot it was read from is older than
+/// [`SNAPSHOT_CLAIM_AGE`].
+pub const STALE_SNAPSHOT: &str = "the issues were read more than two minutes ago, so nothing is claimed until they are read again";
 
 /// What the pass reads and calls for one project. Everything is borrowed for one pass.
 pub struct World<'a> {
@@ -270,6 +282,11 @@ pub struct Memo {
     /// The runs seen finished, by run id: a finished run's summary never changes, so its
     /// events are read once. `None` for one this build cannot show.
     finished: BTreeMap<RunId, Option<Done>>,
+    /// The project's open `factory:*` issues as the last search that went well read them. Read
+    /// again by the first pass with none, with one [`SNAPSHOT_EVERY`] old, or with one the
+    /// tracker has made a label write of the repo since. Dropped with the memo when this
+    /// machine stops acting.
+    snapshot: Option<IssueSnapshot>,
 }
 
 /// A finished run as the status shows it, with where its `finished` event stands.
@@ -647,18 +664,50 @@ enum Ended {
     /// The lease was lost: nothing more is changed.
     Lost,
     /// GitHub, or the store, failed: the pass ends where it was.
-    Failed(String),
+    Failed(Failure),
+}
+
+/// Why a pass failed, and whether the log has already said so.
+struct Failure {
+    text: String,
+    /// A refusal at the `gh` seam: the log said it once, when the pause began, so the pass
+    /// writes no warning of its own.
+    logged: bool,
+}
+
+impl From<&str> for Failure {
+    fn from(text: &str) -> Self {
+        text.to_string().into()
+    }
+}
+
+impl From<String> for Failure {
+    fn from(text: String) -> Self {
+        Failure {
+            text,
+            logged: false,
+        }
+    }
+}
+
+impl From<TrackerError> for Failure {
+    fn from(error: TrackerError) -> Self {
+        Failure {
+            logged: matches!(error, TrackerError::Paused { .. }),
+            text: error.to_string(),
+        }
+    }
 }
 
 impl From<StoreError> for Ended {
     fn from(error: StoreError) -> Self {
-        Ended::Failed(format!("the store could not be read: {error}"))
+        Ended::Failed(format!("the store could not be read: {error}").into())
     }
 }
 
 impl From<TrackerError> for Ended {
     fn from(error: TrackerError) -> Self {
-        Ended::Failed(error.to_string())
+        Ended::Failed(error.into())
     }
 }
 
@@ -709,7 +758,7 @@ pub fn run(world: &World<'_>, memo: &mut Memo) -> PassReport {
 /// a pass that fails inside it. It changes nothing on GitHub and asks nothing of a worker.
 pub fn fail(world: &World<'_>, memo: &mut Memo, error: String) -> PassReport {
     let pass = next_pass(world, memo);
-    failed(world, memo, PassReport::default(), pass, error)
+    failed(world, memo, PassReport::default(), pass, error.into())
 }
 
 fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> PassReport {
@@ -897,10 +946,14 @@ fn failed(
     memo: &mut Memo,
     mut report: PassReport,
     pass: u64,
-    error: String,
+    failure: Failure,
 ) -> PassReport {
-    let error = world.tracker.hide(&error);
-    tracing::warn!(project = %world.project.id, "factory: the pass ended: {error}");
+    let error = world.tracker.hide(&failure.text);
+    if failure.logged {
+        tracing::debug!(project = %world.project.id, "factory: the pass ended: {error}");
+    } else {
+        tracing::warn!(project = %world.project.id, "factory: the pass ended: {error}");
+    }
     report.failed = Some(error.clone());
     let Ok(generation) = world.guard.check() else {
         // Only the passes that hold the lease count toward the idle reason.
@@ -979,26 +1032,17 @@ fn write(world: &World<'_>, report: &mut PassReport, status: FactoryStatus) {
 fn read_config(
     world: &World<'_>,
     memo: &mut Memo,
-) -> Result<Result<ProjectConfig, String>, String> {
+) -> Result<Result<ProjectConfig, String>, Failure> {
     let repo = &world.project.repo;
     let tracker = world.tracker;
-    let branch = tracker.default_branch(repo).map_err(|e| e.to_string())?;
-    let head = tracker
-        .branch_tip(repo, &branch)
-        .map_err(|e| e.to_string())?;
+    let branch = tracker.default_branch(repo)?;
+    let head = tracker.branch_tip(repo, &branch)?;
     if let Some((at, config)) = &memo.config
         && *at == head
     {
         return Ok(config.clone());
     }
-    let config = match tracker.file_at(repo, config::PATH, &head) {
-        Ok(text) => config::parse(&text)
-            .map_err(|errors| format!("the {} on {branch} does not load: {errors}", config::PATH)),
-        Err(TrackerError::NotFound { .. }) => {
-            Err(format!("the {} on {branch} is missing", config::PATH))
-        }
-        Err(error) => return Err(error.to_string()),
-    };
+    let config = config::read_at(tracker, repo, &branch, &head)?;
     memo.config = Some((head, config.clone()));
     Ok(config)
 }
@@ -1174,7 +1218,6 @@ impl<'a, 'w> Pass<'a, 'w> {
 
     fn go(&mut self) -> Result<(), Ended> {
         let world = self.world;
-        let repo = world.project.repo.clone();
         let known = self.known()?;
         // The fleet's slots: this project's runs hold what their events say, and every other
         // project's entry in the book holds theirs.
@@ -1194,11 +1237,14 @@ impl<'a, 'w> Pass<'a, 'w> {
         }
         self.others = others;
 
+        // The issues every listing below reads: one search a minute, or after a label write.
+        self.refresh()?;
+
         // 3 and 4. The claims on issues in `triage` and `building` that no run of the ledger
         // holds: Foundry's are carried on, another factory's are foreign.
         let mut carry = Vec::new();
         for state in [State::Triage, State::Building] {
-            let listing = world.tracker.list_issues(&repo, state)?;
+            let listing = self.listing(state);
             for issue in listing.items {
                 self.titles.insert(issue.number, issue.title.clone());
                 let ours = known.iter().any(|k| {
@@ -1283,6 +1329,38 @@ impl<'a, 'w> Pass<'a, 'w> {
 
     fn ticket(&self) -> Ticket {
         self.ticket
+    }
+
+    /// Reads the project's snapshot again when there is none, when it is [`SNAPSHOT_EVERY`]
+    /// old, or when the tracker made a label write of the repo since it was read. A read that
+    /// fails keeps the snapshot there was, and ends the pass.
+    fn refresh(&mut self) -> Result<(), Ended> {
+        let world = self.world;
+        let repo = &world.project.repo;
+        let now = world.clock.now();
+        let due = match &self.memo.snapshot {
+            None => true,
+            Some(snapshot) => {
+                snapshot.age(now) >= SNAPSHOT_EVERY
+                    || world.tracker.label_writes(repo) != snapshot.label_writes
+            }
+        };
+        if due {
+            self.memo.snapshot = Some(world.tracker.snapshot(repo, now)?);
+        }
+        Ok(())
+    }
+
+    /// The open issues in `state`, from the snapshot this pass read.
+    fn listing(&self, state: State) -> Listing<IssueSummary> {
+        match &self.memo.snapshot {
+            Some(snapshot) => snapshot.listing(state),
+            // `go` reads the snapshot before any listing, so this is never met.
+            None => Listing {
+                items: Vec::new(),
+                cut: true,
+            },
+        }
     }
 
     /// Whose claim `issue` carries: a run of Foundry's, named by Foundry's newest claim
@@ -1518,7 +1596,14 @@ impl<'a, 'w> Pass<'a, 'w> {
         let max = self.settings.fleet.max_runs;
         let world = self.world;
         let repo = world.project.repo.clone();
-        let listing = world.tracker.list_issues(&repo, State::Ready)?;
+        let listing = self.listing(State::Ready);
+        // A claim fetches its issue live, but a snapshot this old may leave out what is ready
+        // now and offer what is not: nothing is claimed from it.
+        let stale = self
+            .memo
+            .snapshot
+            .as_ref()
+            .is_none_or(|snapshot| snapshot.age(world.clock.now()) > SNAPSHOT_CLAIM_AGE);
         let mut issues = listing.items;
         issues.sort_by_key(|issue| issue.number);
         issues.dedup_by_key(|issue| issue.number);
@@ -1554,6 +1639,10 @@ impl<'a, 'w> Pass<'a, 'w> {
             }
             if let Some(pause) = paused {
                 wait(self, pause.reason().into());
+                continue;
+            }
+            if stale {
+                wait(self, STALE_SNAPSHOT.into());
                 continue;
             }
             if issue
@@ -1850,6 +1939,8 @@ impl<'a, 'w> Pass<'a, 'w> {
                         workspaces: workspaces_of(&k.seen),
                         pr_url: k.seen.last_pr.as_ref().map(|pr| pr.url.clone()),
                         sessions: sessions_of(&k.seen),
+                        retryable: super::runs::retryable(&k.seen),
+                        approved_at: k.seen.approved_at.clone(),
                     });
                 }
                 _ if k.info.unreadable || !k.info.confirmed => {}
@@ -1875,7 +1966,11 @@ impl<'a, 'w> Pass<'a, 'w> {
         }
         self.see_finished(&unfinished)?;
         // A run that finished stuck or needs-info waits for a person while its issue keeps that
-        // label, when it is the issue's newest run. The label is read only when such a run is.
+        // label, when it is the issue's newest run, by the snapshot's listing of the label. A run
+        // that went stuck in this very pass shows once a search has the label: its label write
+        // moved the count, so the next pass searches, but GitHub's search index can lag a label
+        // change, and an answer without it shows the run from the refresh after, at most
+        // `SNAPSHOT_EVERY` later (P2d's "Risks").
         let mut newest: BTreeMap<u64, &RunId> = BTreeMap::new();
         for run in self.memo.finished.keys().chain(&unfinished) {
             let slot = newest.entry(run.issue()).or_insert(run);
@@ -1907,7 +2002,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                 continue;
             }
             let repo = &world.project.repo;
-            let listing = world.tracker.list_issues(repo, state)?;
+            let listing = self.listing(state);
             let mut labelled: BTreeSet<u64> =
                 listing.items.iter().map(|issue| issue.number).collect();
             if listing.cut {
@@ -1953,6 +2048,8 @@ impl<'a, 'w> Pass<'a, 'w> {
                             .map(|pr| pr.url.clone())
                             .or_else(|| done.run.pr_url.clone()),
                         sessions: progress.as_ref().map(sessions_of).unwrap_or_default(),
+                        retryable: progress.as_ref().is_some_and(super::runs::retryable),
+                        approved_at: progress.as_ref().and_then(|seen| seen.approved_at.clone()),
                     });
                 }
             }
@@ -2114,6 +2211,7 @@ pub(crate) mod testing {
 
     use serde_json::{Value, json};
 
+    use crate::factory::github::gh::label_write_of;
     use crate::factory::github::{OtherKind, Tracker, TrackerError};
     use crate::factory::runs::testing::approval_answer;
 
@@ -2153,6 +2251,8 @@ pub(crate) mod testing {
         pub(crate) late_writes: Vec<String>,
         /// Open draft pull requests by number, with their head branch.
         pub(crate) pulls: BTreeMap<u64, String>,
+        /// The label writes that succeeded, by the repo they named.
+        pub(crate) label_writes: BTreeMap<String, u64>,
     }
 
     /// GitHub as one login sees one repo, every issue kept, every call recorded.
@@ -2356,6 +2456,50 @@ pub(crate) mod testing {
                     state.comments.push((id, n, LOGIN.into(), body));
                     Ok(String::new())
                 }
+                (Some("api"), Some("graphql")) if is_search(args) => {
+                    // The snapshot's search: the open issues with any label the query names, a
+                    // page of `SEARCH_PAGE` at a time, the cursor the index of the next.
+                    let flag = |name: &str| {
+                        Self::flag_values(args, "-f")
+                            .into_iter()
+                            .find_map(|f| f.strip_prefix(name).map(str::to_owned))
+                    };
+                    let q = flag("q=").unwrap_or_default();
+                    let labels: Vec<&str> = q
+                        .split_whitespace()
+                        .filter_map(|part| part.strip_prefix("label:"))
+                        .flat_map(|list| list.split(','))
+                        .collect();
+                    let from: usize = flag("after=").and_then(|n| n.parse().ok()).unwrap_or(0);
+                    let matching: Vec<Value> = state
+                        .issues
+                        .iter()
+                        .filter(|(_, issue)| {
+                            !issue.closed && issue.labels.iter().any(|l| labels.contains(&l.as_str()))
+                        })
+                        .map(|(n, issue)| {
+                            json!({
+                                "number": n,
+                                "title": issue.title,
+                                "body": issue.body,
+                                "updatedAt": LABELED_AT,
+                                "author": {"login": "tom"},
+                                "assignees": {"nodes": issue.assignees.iter().map(|l| json!({"login": l})).collect::<Vec<_>>()},
+                                "labels": {"nodes": issue.labels.iter().map(|l| json!({"name": l})).collect::<Vec<_>>()},
+                            })
+                        })
+                        .collect();
+                    let to = (from + SEARCH_PAGE).min(matching.len());
+                    let more = to < matching.len();
+                    Ok(json!({"data": {
+                        "search": {
+                            "pageInfo": {"hasNextPage": more, "endCursor": more.then(|| to.to_string())},
+                            "nodes": matching.get(from..to).unwrap_or_default(),
+                        },
+                        "rateLimit": {"cost": 1, "remaining": 4999, "limit": 5000, "resetAt": "2026-10-04T11:00:00Z"},
+                    }})
+                    .to_string())
+                }
                 (Some("api"), Some("graphql")) if joined.contains("closedByPullRequestsReferences") => {
                     Ok(json!({"data": {"repository": {"issue": {"closedByPullRequestsReferences": {"nodes": []}}}}}).to_string())
                 }
@@ -2480,9 +2624,28 @@ pub(crate) mod testing {
         )
     }
 
+    /// How many issues a page of the hub's search holds, as GitHub's does.
+    pub(crate) const SEARCH_PAGE: usize = 100;
+
+    /// Whether `args` are the snapshot's search.
+    pub(crate) fn is_search(args: &[String]) -> bool {
+        args.iter().any(|arg| arg.contains("search(type: ISSUE"))
+    }
+
     impl Tracker for Hub {
         fn gh(&self, args: &[String]) -> Result<String, TrackerError> {
-            self.answer(args)
+            let answer = self.answer(args);
+            // Counted as the `gh` seam counts them: a label write that succeeded.
+            if answer.is_ok()
+                && let Some(repo) = label_write_of(args)
+            {
+                *self.lock().label_writes.entry(repo.to_owned()).or_insert(0) += 1;
+            }
+            answer
+        }
+
+        fn label_writes(&self, repo: &str) -> u64 {
+            self.lock().label_writes.get(repo).copied().unwrap_or(0)
         }
     }
 }
@@ -2651,7 +2814,7 @@ mod tests {
         view: StoreView,
         guard: Box<dyn Guard>,
         lease: LeaseState,
-        clock: FakeClock,
+        clock: Arc<FakeClock>,
         project: RunProject,
         shared: SharedSettings,
         book: Arc<Book>,
@@ -2753,7 +2916,7 @@ mod tests {
                 view: fleet(),
                 guard: Box::new(AlwaysHeld(1)),
                 lease: LeaseState::Held { generation: 1 },
-                clock: FakeClock::new(),
+                clock: Arc::new(FakeClock::new()),
                 project: RunProject {
                     id: project_id(),
                     repo: REPO.into(),
@@ -2797,7 +2960,7 @@ mod tests {
                 me: me(),
                 shared: &self.shared,
                 book: &self.book,
-                clock: &self.clock,
+                clock: &*self.clock,
             };
             run(&world, &mut self.memo)
         }
@@ -4716,6 +4879,10 @@ mod tests {
                 self.0.gh(args)
             }
 
+            fn label_writes(&self, repo: &str) -> u64 {
+                self.0.label_writes(repo)
+            }
+
             fn pr_feedback(
                 &self,
                 _repo: &str,
@@ -4838,7 +5005,7 @@ mod tests {
                 me: me(),
                 shared: &rig.shared,
                 book: &rig.book,
-                clock: &rig.clock,
+                clock: &*rig.clock,
             };
             run(&world, &mut rig.memo)
         }
@@ -4875,6 +5042,8 @@ mod tests {
             // The round holds one of the two slots and is carried on; the other is free for
             // the claim, which a second slot taken for the round would have refused.
             rig.hub.ready(5);
+            // A change made on GitHub is seen once the snapshot is read again.
+            rig.clock.advance(SNAPSHOT_EVERY);
             let second = pass_reviewed(&mut rig);
             assert!(
                 said(&second, &run)
@@ -5382,7 +5551,7 @@ mod tests {
                 me: me(),
                 shared: &rig.shared,
                 book: &book,
-                clock: &rig.clock,
+                clock: &*rig.clock,
             };
             let report = run(&world, &mut rig.memo);
             assert!(report.lease_lost, "{report:?}");
@@ -6056,6 +6225,160 @@ mod tests {
         }
     }
 
+    mod a_spent_github_limit {
+        use super::*;
+        use crate::factory::github::gh::testing::{WALL0, calls_in, limit, limiting_gh};
+        use crate::factory::github::{Budget, Budgets, Gh, Tracker, budget_of};
+
+        const TOKEN: &str = "ghp_madeUpToken1234567890abcdefABCDEF";
+
+        /// The hub, but every call `to_gh` picks goes to a real `Gh` on a fake program instead.
+        struct Routed {
+            hub: Arc<Hub>,
+            gh: Arc<Gh>,
+            to_gh: fn(&[String]) -> bool,
+        }
+
+        impl Tracker for Routed {
+            fn gh(&self, args: &[String]) -> Result<String, TrackerError> {
+                if (self.to_gh)(args) {
+                    self.gh.gh(args)
+                } else {
+                    self.hub.gh(args)
+                }
+            }
+
+            fn label_writes(&self, repo: &str) -> u64 {
+                self.gh.label_writes(repo) + self.hub.label_writes(repo)
+            }
+        }
+
+        /// A rig whose calls `to_gh` picks run on a real `Gh` with a [`limiting_gh`] in `dir`.
+        fn rig_on_gh(dir: &std::path::Path, to_gh: fn(&[String]) -> bool) -> (Rig, Arc<Gh>) {
+            let mut rig = Rig::new();
+            let gh = Arc::new(
+                Gh::new(
+                    LOGIN,
+                    TOKEN,
+                    Arc::new(FakeClock::new()),
+                    Budgets::default().of(LOGIN),
+                )
+                .with_program(limiting_gh(dir))
+                .with_wall(Arc::new(|| WALL0)),
+            );
+            let routed = Routed {
+                hub: rig.hub.clone(),
+                gh: gh.clone(),
+                to_gh,
+            };
+            rig.tracker = Hiding::new(Arc::new(routed), Arc::new(|text: &str| text.to_string()));
+            (rig, gh)
+        }
+
+        fn every_call(_: &[String]) -> bool {
+            true
+        }
+
+        fn graphql_calls(args: &[String]) -> bool {
+            budget_of(args) == Budget::Graphql
+        }
+
+        /// The first call a claim makes, reading the whole issue (`read::issue`); the blockers'
+        /// read of its body alone, before the claim, goes on to the hub.
+        fn issue_reads(args: &[String]) -> bool {
+            args.first().map(String::as_str) == Some("issue")
+                && args.get(1).map(String::as_str) == Some("view")
+                && args.iter().any(|arg| arg.starts_with("number,title,"))
+        }
+
+        /// Ten passes inside a pause that `start` began: one warning between them, no `the pass
+        /// ended` line, `gh` run only by `start`, and the reason in the report and the status.
+        fn ten_passes_inside_the_pause(
+            mut rig: Rig,
+            dir: &std::path::Path,
+            budget: &str,
+            start: impl FnOnce(),
+        ) {
+            let logged = crate::test_log::Logged::default();
+            let _capture = logged.capture();
+            start();
+            assert_eq!(calls_in(dir), 1);
+            let reason = format!("GitHub's {budget} limit for {LOGIN} is spent until ");
+            for _ in 0..10 {
+                let report = rig.pass();
+                let failed = report.failed.unwrap_or_default();
+                assert!(failed.contains(&reason), "{failed}");
+            }
+            let text = logged.text();
+            assert_eq!(logged.warnings().len(), 1, "{text}");
+            assert!(!text.contains("the pass ended"), "{text}");
+            assert!(!text.contains(TOKEN), "{text}");
+            assert_eq!(calls_in(dir), 1, "a refused call starts no gh");
+            let status = rig.status();
+            let idle = status.idle.unwrap_or_default();
+            assert!(idle.contains(&reason), "{idle}");
+            assert!(idle.contains("is spent until"), "{idle}");
+            assert!(!idle.contains(TOKEN), "{idle}");
+            assert_eq!(rig.memo.failures, 10);
+        }
+
+        #[test]
+        fn ten_passes_inside_one_pause_write_one_warning_and_call_gh_once() {
+            let dir = tempfile::tempdir().unwrap();
+            let (rig, gh) = rig_on_gh(dir.path(), every_call);
+            limit(dir.path(), "rest", true);
+            // A REST call starts the pause; each pass is then refused reading its config.
+            ten_passes_inside_the_pause(rig, dir.path(), "REST", || {
+                assert!(gh.gh(&["api".to_string(), "user".to_string()]).is_err());
+            });
+        }
+
+        #[test]
+        fn a_graphql_pause_ends_each_pass_at_its_first_graphql_call_with_one_warning() {
+            let dir = tempfile::tempdir().unwrap();
+            let (rig, gh) = rig_on_gh(dir.path(), graphql_calls);
+            limit(dir.path(), "graphql", true);
+            // The config is read over REST, which goes on; the snapshot's search is refused.
+            ten_passes_inside_the_pause(rig, dir.path(), "GraphQL", || {
+                assert!(gh.gh(&["issue".to_string(), "list".to_string()]).is_err());
+            });
+        }
+
+        #[test]
+        fn a_refusal_inside_a_claim_ends_the_pass_with_one_warning() {
+            let dir = tempfile::tempdir().unwrap();
+            let (rig, gh) = rig_on_gh(dir.path(), issue_reads);
+            rig.hub.ready(5);
+            limit(dir.path(), "graphql", true);
+            // The snapshot's search goes through; the claim's read of the issue is refused in
+            // its step.
+            ten_passes_inside_the_pause(rig, dir.path(), "GraphQL", || {
+                assert!(
+                    gh.gh(&["issue".to_string(), "view".to_string(), "1".to_string()])
+                        .is_err()
+                );
+            });
+        }
+
+        #[test]
+        fn a_rate_limit_answer_from_github_still_ends_the_pass_with_its_warning() {
+            let dir = tempfile::tempdir().unwrap();
+            let (mut rig, _gh) = rig_on_gh(dir.path(), every_call);
+            limit(dir.path(), "rest", true);
+            let logged = crate::test_log::Logged::default();
+            let _capture = logged.capture();
+            let report = rig.pass();
+            assert!(report.failed.is_some());
+            let ended: Vec<String> = logged
+                .warnings()
+                .into_iter()
+                .filter(|line| line.contains("the pass ended"))
+                .collect();
+            assert_eq!(ended.len(), 1, "{}", logged.text());
+            assert!(ended[0].contains("hit GitHub's rate limit"), "{}", ended[0]);
+        }
+    }
+
     mod the_finished_runs_of_the_status {
         use super::*;
         use crate::factory::ledger::events::Outcome;
@@ -6231,7 +6554,13 @@ mod tests {
 
         /// Attempt `attempt` of `issue`, which built in [`workspace_of`], went `to` (`stuck` or
         /// `needs-info`) saying `reason` and finished.
-        fn held_up_run(rig: &Rig, issue: u64, attempt: u32, to: State, reason: &str) -> RunId {
+        pub(super) fn held_up_run(
+            rig: &Rig,
+            issue: u64,
+            attempt: u32,
+            to: State,
+            reason: &str,
+        ) -> RunId {
             let run = rig.run_in(issue, attempt, State::Building);
             let cause = Cause::new(CauseStep::Start, "test");
             rig.ledger
@@ -6291,6 +6620,8 @@ mod tests {
                     workspaces: vec![workspace_of(5, 1)],
                     pr_url: None,
                     sessions: vec![],
+                    retryable: false,
+                    approved_at: Some(LABELED_AT.into()),
                 }]
             );
         }
@@ -6310,6 +6641,8 @@ mod tests {
                     workspaces: vec![workspace_of(5, 1)],
                     pr_url: None,
                     sessions: vec![],
+                    retryable: false,
+                    approved_at: Some(LABELED_AT.into()),
                 }]
             );
         }
@@ -6334,6 +6667,8 @@ mod tests {
                     workspaces: vec![],
                     pr_url: None,
                     sessions: vec![],
+                    retryable: false,
+                    approved_at: None,
                 }]
             );
         }
@@ -6433,6 +6768,96 @@ mod tests {
             let held = rig.status().held_up;
             assert_eq!(held.len(), 1, "{held:?}");
             held.into_iter().next().unwrap()
+        }
+
+        /// Records `run`'s stuck-stop decision with `code`, as the stuck path writes it.
+        fn decided(rig: &Rig, run: &RunId, code: &str) {
+            let decision = crate::factory::runs::StuckStop {
+                code: code.into(),
+                stop: crate::factory::runs::Stop::new("why"),
+            };
+            let step = format!(
+                "{}{}",
+                crate::factory::runs::progress::STUCK_STOP,
+                serde_json::to_string(&decision).unwrap()
+            );
+            let cause = Cause::new(CauseStep::Start, "test");
+            rig.ledger
+                .write(run, &Event::StepChanged { step }, &cause)
+                .unwrap();
+        }
+
+        /// The codes of the stops on the issue text or its approval, as the ledger spells them.
+        const TEXT_STOPS: [&str; 5] = [
+            "text-changed-during-build",
+            "text-changed-before-start",
+            "edits-unverifiable",
+            "approval-unconfirmed",
+            "resume-approval-unconfirmed",
+        ];
+
+        #[test]
+        fn a_stuck_run_is_retryable_only_when_its_recorded_stop_is_not_on_its_issue_text() {
+            for (code, retryable) in TEXT_STOPS
+                .iter()
+                .map(|code| (*code, false))
+                .chain([("gate-failed", true), ("time-limit", true)])
+            {
+                let mut rig = Rig::new();
+                let run = stuck_run_reporting(&rig, 5, false, None);
+                decided(&rig, &run, code);
+                let held = held_of(&mut rig, 5);
+                assert_eq!(held.retryable, retryable, "{code}");
+                // The approval a retry checks the issue text against.
+                assert_eq!(held.approved_at.as_deref(), Some(LABELED_AT), "{code}");
+            }
+        }
+
+        #[test]
+        fn a_stuck_run_with_no_recorded_stop_or_one_that_does_not_read_is_not_retryable() {
+            let mut rig = Rig::new();
+            stuck_run_reporting(&rig, 5, false, None);
+            assert!(!held_of(&mut rig, 5).retryable);
+            let mut rig = Rig::new();
+            let run = stuck_run_reporting(&rig, 5, false, None);
+            let cause = Cause::new(CauseStep::Start, "test");
+            let step = format!("{}not json", crate::factory::runs::progress::STUCK_STOP);
+            rig.ledger
+                .write(&run, &Event::StepChanged { step }, &cause)
+                .unwrap();
+            assert!(!held_of(&mut rig, 5).retryable);
+        }
+
+        #[test]
+        fn a_finished_stuck_run_is_retryable_by_the_same_rule() {
+            for (code, retryable) in [(TEXT_STOPS[0], false), ("gate-failed", true)] {
+                let mut rig = Rig::new();
+                let run = rig.run_in(5, 1, State::Building);
+                decided(&rig, &run, code);
+                let cause = Cause::new(CauseStep::Start, "test");
+                for event in [
+                    Event::StateChanged {
+                        from: State::Building,
+                        to: State::Stuck,
+                    },
+                    Event::Stuck {
+                        reason: "no".into(),
+                        branch: None,
+                        commits_ahead: None,
+                    },
+                    Event::Finished {
+                        outcome: Outcome::Stuck,
+                        total_ms: 0,
+                        gate_attempts: 0,
+                        review_cycles: None,
+                        pr_url: None,
+                        pr_end: None,
+                    },
+                ] {
+                    rig.ledger.write(&run, &event, &cause).unwrap();
+                }
+                assert_eq!(held_of(&mut rig, 5).retryable, retryable, "{code}");
+            }
         }
 
         #[test]
@@ -6794,6 +7219,8 @@ mod tests {
             rig.pass();
             assert_eq!(rig.status().held_up.len(), 1);
             rig.hub.edit(5, |issue| issue.labels.clear());
+            // A change made on GitHub is seen once the snapshot is read again.
+            rig.clock.advance(SNAPSHOT_EVERY);
             rig.pass();
             assert!(rig.status().held_up.is_empty());
         }
@@ -6826,41 +7253,36 @@ mod tests {
             assert_eq!(held, vec![newer]);
         }
 
-        /// With no run finished stuck or needs-info, neither label is read: a read that would
-        /// fail cannot fail the pass.
+        /// With no run finished stuck or needs-info, nothing past the snapshot is read for
+        /// either label, and no issue is listed by its label.
         #[test]
-        fn with_no_held_up_run_neither_label_is_read() {
+        fn with_no_held_up_run_nothing_past_the_snapshot_is_read() {
             let mut rig = Rig::new();
             rig.hub.issue(5, &["factory:stuck"]);
             rig.hub.issue(6, &["factory:needs-info"]);
-            rig.hub.fail("factory:stuck", 1);
-            rig.hub.fail("factory:needs-info", 1);
             let report = rig.pass();
             assert!(report.failed.is_none(), "{report:?}");
             assert!(rig.status().held_up.is_empty());
-            let listed: Vec<String> = rig
+            let read: Vec<Vec<String>> = rig
                 .hub
                 .calls()
                 .into_iter()
-                .filter(|args| args.iter().any(|a| a == "list"))
-                .flat_map(|args| crate::factory::pass::testing::Hub::flag_values(&args, "--label"))
+                .filter(|args| {
+                    args.iter().any(|a| a == "list") || args.join(" ").contains("resource(url:")
+                })
                 .collect();
-            assert!(
-                !listed
-                    .iter()
-                    .any(|l| l == "factory:stuck" || l == "factory:needs-info"),
-                "{listed:?}"
-            );
+            assert!(read.is_empty(), "{read:?}");
         }
 
-        /// The label is read from GitHub as the claims are: a read that fails ends the pass as
-        /// failed, and the status keeps what the last good pass held up.
+        /// The label is read from the snapshot as the claims are: a refresh that fails ends the
+        /// pass as failed, and the status keeps what the last good pass held up.
         #[test]
         fn a_failed_read_of_the_label_fails_the_pass_and_keeps_the_last_held_up_runs() {
             let mut rig = Rig::new();
             rig.hub.issue(5, &["factory:stuck"]);
             let run = held_up_run(&rig, 5, 1, State::Stuck, "no");
             rig.pass();
+            rig.clock.advance(SNAPSHOT_EVERY);
             rig.hub.fail("factory:stuck", 1);
             let report = rig.pass();
             assert!(report.failed.is_some(), "{report:?}");
@@ -6902,6 +7324,8 @@ mod tests {
                     workspaces: vec![workspace_of(300, 1)],
                     pr_url: None,
                     sessions: vec![],
+                    retryable: false,
+                    approved_at: Some(LABELED_AT.into()),
                 }]
             );
         }
@@ -7085,6 +7509,10 @@ mod tests {
                 self.inner.gh(args)
             }
 
+            fn label_writes(&self, repo: &str) -> u64 {
+                self.inner.label_writes(repo)
+            }
+
             fn pull_request(
                 &self,
                 _: &str,
@@ -7190,7 +7618,7 @@ mod tests {
                 me: me(),
                 shared: &rig.shared,
                 book: &book,
-                clock: &rig.clock,
+                clock: &*rig.clock,
             };
             let report = run(&world, &mut rig.memo);
             assert_eq!(report.failed, None, "{report:?}");
@@ -7239,7 +7667,7 @@ mod tests {
                 me: me(),
                 shared: &rig.shared,
                 book,
-                clock: &rig.clock,
+                clock: &*rig.clock,
             };
             run(&world, &mut rig.memo)
         }
@@ -7303,6 +7731,10 @@ mod tests {
             fn gh(&self, args: &[String]) -> Result<String, TrackerError> {
                 self.0.gh(args)
             }
+
+            fn label_writes(&self, repo: &str) -> u64 {
+                self.0.label_writes(repo)
+            }
         }
 
         impl Commenting for StatusFails {
@@ -7337,7 +7769,7 @@ mod tests {
                 me: me(),
                 shared: &rig.shared,
                 book,
-                clock: &rig.clock,
+                clock: &*rig.clock,
             };
             run(&world, &mut rig.memo)
         }
@@ -7577,6 +8009,10 @@ mod tests {
                     panic!("an answer of a shape nobody expected");
                 }
                 self.hub.gh(args)
+            }
+
+            fn label_writes(&self, repo: &str) -> u64 {
+                self.hub.label_writes(repo)
             }
         }
 
@@ -7900,6 +8336,10 @@ mod tests {
                 }
                 self.hub.gh(args)
             }
+
+            fn label_writes(&self, repo: &str) -> u64 {
+                self.hub.label_writes(repo)
+            }
         }
 
         #[test]
@@ -8103,6 +8543,255 @@ mod tests {
                 again.failed.is_some(),
                 "the next sweep tries run 3 again: {again:?}"
             );
+        }
+    }
+
+    mod the_snapshot {
+        use super::the_held_up_runs_of_the_status::held_up_run;
+        use super::*;
+        use crate::factory::github::Tracker;
+        use crate::factory::github::read::SNAPSHOT_LABELS;
+        use crate::factory::pass::testing::is_search;
+
+        fn searches(rig: &Rig) -> usize {
+            rig.hub
+                .calls()
+                .iter()
+                .filter(|args| is_search(args))
+                .count()
+        }
+
+        fn listings(rig: &Rig) -> usize {
+            rig.hub
+                .calls()
+                .iter()
+                .filter(|args| args.len() > 1 && args[0] == "issue" && args[1] == "list")
+                .count()
+        }
+
+        #[test]
+        fn a_pass_with_no_snapshot_sends_one_search_naming_every_factory_label_and_no_listing() {
+            let mut rig = Rig::new();
+            rig.hub.ready(5);
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            assert_eq!(searches(&rig), 1, "{:?}", rig.hub.calls());
+            assert_eq!(listings(&rig), 0, "{:?}", rig.hub.calls());
+            let search = rig
+                .hub
+                .calls()
+                .into_iter()
+                .find(|args| is_search(args))
+                .unwrap();
+            let labels = SNAPSHOT_LABELS.join(",");
+            assert_eq!(
+                labels,
+                "factory:ready,factory:triage,factory:needs-info,factory:building,factory:pr-open,factory:stuck,factory:proposed"
+            );
+            assert!(
+                search
+                    .iter()
+                    .any(|arg| arg.contains(&format!("label:{labels}"))),
+                "{search:?}"
+            );
+            assert!(rig.memo.snapshot.is_some());
+        }
+
+        #[test]
+        fn with_poll_seconds_at_30_every_other_pass_searches() {
+            let mut rig = Rig::new();
+            rig.fleet_settings(|f| f.poll_seconds = 30);
+            rig.hub.issue(5, &["factory:ready", "postponed"]);
+            rig.pass();
+            rig.clock.advance(Duration::from_secs(30));
+            rig.pass();
+            assert_eq!(searches(&rig), 1);
+            rig.clock.advance(Duration::from_secs(30));
+            rig.pass();
+            assert_eq!(searches(&rig), 2);
+            assert_eq!(SNAPSHOT_EVERY, Duration::from_secs(60));
+        }
+
+        #[test]
+        fn a_ready_issue_is_offered_to_the_claims_a_triage_one_to_steps_3_and_4_and_one_with_both_to_both()
+         {
+            let mut rig = Rig::new();
+            rig.hub.issue(5, &["factory:ready", "postponed"]);
+            rig.hub.issue(6, &["factory:triage"]);
+            rig.hub
+                .issue(7, &["factory:ready", "factory:triage", "postponed"]);
+            for n in [6, 7] {
+                rig.hub.comment_as(
+                    n,
+                    LOGIN,
+                    "Claimed by machine vps.\n\n<!-- softfac:claim vps -->",
+                );
+            }
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            let waiting: Vec<u64> = report.waiting.iter().map(|w| w.issue).collect();
+            assert_eq!(waiting, vec![5, 7], "{report:?}");
+            let foreign: Vec<u64> = report.foreign.iter().map(|c| c.issue).collect();
+            assert_eq!(foreign, vec![6, 7], "{report:?}");
+        }
+
+        #[test]
+        fn a_label_write_makes_the_next_pass_search_and_a_comment_or_a_refused_edit_does_not() {
+            let mut rig = Rig::new();
+            rig.hub.issue(5, &["factory:needs-info"]);
+            rig.pass();
+            assert_eq!(searches(&rig), 1);
+            rig.pass();
+            assert_eq!(searches(&rig), 1, "nothing moved");
+            rig.tracker.post_comment(REPO, 5, "a note").unwrap();
+            rig.pass();
+            assert_eq!(searches(&rig), 1, "a comment does not move it");
+            rig.hub.fail("issue edit", 1);
+            rig.tracker.set_state(REPO, 5, State::Stuck).unwrap_err();
+            rig.pass();
+            assert_eq!(searches(&rig), 1, "a refused edit does not move it");
+            rig.tracker.set_state(REPO, 5, State::Stuck).unwrap();
+            rig.pass();
+            assert_eq!(searches(&rig), 2, "a label write does");
+            rig.pass();
+            assert_eq!(searches(&rig), 2);
+        }
+
+        #[test]
+        fn a_claim_the_pass_makes_moves_a_label_so_the_next_pass_searches() {
+            let mut rig = Rig::new();
+            rig.hub.ready(5);
+            rig.pass();
+            assert_eq!(rig.claimed_issues(), vec![5]);
+            rig.pass();
+            assert_eq!(searches(&rig), 2);
+        }
+
+        #[test]
+        fn a_two_page_answer_is_one_refresh() {
+            let mut rig = Rig::new();
+            for n in 1..=150 {
+                rig.hub.issue(n, &["factory:needs-info"]);
+            }
+            rig.hub.issue(151, &["factory:ready", "postponed"]);
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            assert_eq!(searches(&rig), 2, "two pages");
+            assert!(waiting_reason(&report, 151).is_some(), "{report:?}");
+            rig.pass();
+            assert_eq!(searches(&rig), 2, "one refresh, read once");
+        }
+
+        #[test]
+        fn issues_past_the_limit_in_one_state_cut_that_state_and_no_other() {
+            let mut rig = Rig::new();
+            for n in 1..=201 {
+                rig.hub.issue(n, &["factory:stuck"]);
+            }
+            rig.hub.ready(300);
+            rig.pass();
+            let snapshot = rig.memo.snapshot.as_ref().unwrap();
+            assert!(snapshot.listing(State::Stuck).cut);
+            assert_eq!(snapshot.listing(State::Stuck).items.len(), 200);
+            assert!(!snapshot.listing(State::Ready).cut);
+            assert_eq!(rig.claimed_issues(), vec![300]);
+        }
+
+        #[test]
+        fn a_failed_refresh_keeps_the_old_snapshot_and_ends_the_pass() {
+            let mut rig = Rig::new();
+            rig.hub.issue(5, &["factory:ready", "postponed"]);
+            rig.pass();
+            let kept = rig.memo.snapshot.clone().unwrap();
+            rig.clock.advance(Duration::from_secs(121));
+            rig.hub.ready(6);
+            rig.hub.fail("search(type: ISSUE", 1);
+            let report = rig.pass();
+            assert!(report.failed.is_some(), "{report:?}");
+            assert!(rig.claimed_issues().is_empty());
+            assert_eq!(rig.memo.snapshot.as_ref(), Some(&kept));
+            assert_eq!(searches(&rig), 2);
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            assert_eq!(rig.claimed_issues(), vec![6]);
+        }
+
+        /// GitHub that moves the clock on by `by` at the first call naming `needle`.
+        struct Jumps {
+            hub: Arc<Hub>,
+            clock: Arc<FakeClock>,
+            needle: &'static str,
+            by: Duration,
+            jumped: AtomicBool,
+        }
+
+        impl Tracker for Jumps {
+            fn gh(&self, args: &[String]) -> Result<String, TrackerError> {
+                if args.join(" ").contains(self.needle) && !self.jumped.swap(true, Ordering::SeqCst)
+                {
+                    self.clock.advance(self.by);
+                }
+                self.hub.gh(args)
+            }
+
+            fn label_writes(&self, repo: &str) -> u64 {
+                self.hub.label_writes(repo)
+            }
+        }
+
+        /// A pass whose snapshot was read at its start and is `by` old when the claims come.
+        fn claims_with_a_snapshot_aged(by: Duration) -> (Rig, PassReport) {
+            let mut rig = Rig::new();
+            // An issue in triage that nothing claimed: step 3 reads its comments, after the
+            // snapshot and before the claims.
+            rig.hub.issue(4, &["factory:triage"]);
+            rig.hub.ready(5);
+            let jumps = Jumps {
+                hub: rig.hub.clone(),
+                clock: rig.clock.clone(),
+                needle: "issues/4/comments",
+                by,
+                jumped: AtomicBool::new(false),
+            };
+            rig.tracker = Hiding::new(Arc::new(jumps), Arc::new(|text: &str| text.to_string()));
+            let report = rig.pass();
+            (rig, report)
+        }
+
+        #[test]
+        fn a_snapshot_more_than_two_minutes_old_starts_no_claim() {
+            let (rig, report) = claims_with_a_snapshot_aged(Duration::from_secs(121));
+            assert_eq!(report.failed, None, "{report:?}");
+            assert!(rig.claimed_issues().is_empty(), "{:?}", rig.hub.writes());
+            assert!(report.claimed.is_empty());
+            assert_eq!(
+                waiting_reason(&report, 5).as_deref(),
+                Some(STALE_SNAPSHOT),
+                "{report:?}"
+            );
+            assert_eq!(searches(&rig), 1);
+        }
+
+        #[test]
+        fn a_snapshot_two_minutes_old_still_claims() {
+            let (rig, report) = claims_with_a_snapshot_aged(SNAPSHOT_CLAIM_AGE);
+            assert_eq!(SNAPSHOT_CLAIM_AGE, Duration::from_secs(120));
+            assert_eq!(report.failed, None, "{report:?}");
+            assert_eq!(rig.claimed_issues(), vec![5]);
+        }
+
+        #[test]
+        fn the_stuck_and_needs_info_labels_are_read_from_the_snapshot() {
+            let mut rig = Rig::new();
+            rig.hub.issue(5, &["factory:stuck"]);
+            rig.hub.issue(6, &["factory:needs-info"]);
+            held_up_run(&rig, 5, 1, State::Stuck, "no");
+            held_up_run(&rig, 6, 1, State::NeedsInfo, "which?");
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            assert_eq!(rig.status().held_up.len(), 2);
+            assert_eq!(searches(&rig), 1);
+            assert_eq!(listings(&rig), 0);
         }
     }
 }

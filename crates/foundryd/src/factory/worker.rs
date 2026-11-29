@@ -220,7 +220,10 @@ impl StoreView {
     /// that owner out. The factory acts on this view, and a view missing one machine's records
     /// would show its workspaces and sessions as never made, so a pass on it would be
     /// half-applied. Such a record is one a newer build wrote, and it stays until this machine
-    /// runs a build that reads it, so every pass fails until then. A failed read of one
+    /// runs a build that reads it, so every pass fails until then. A held record this build
+    /// cannot read is the exception: [`Store::helds`] leaves it out with a warning naming the
+    /// machine, which the view then holds as one that has not said what it holds, so a pass
+    /// places nothing there and the rest of the fleet is read as usual. A failed read of one
     /// owner's records, the turns or the holdings logs a warning with the store's error, which
     /// tells a record this build cannot parse from a database error and names the owner, the
     /// session or the machine of the row. The turns and the holdings are one query each, so a
@@ -1473,16 +1476,104 @@ mod tests {
         );
     }
 
+    /// A held record this build cannot read leaves that machine with no held entry, as one
+    /// that has never said what it holds, with a warning naming it; the rest of the view is
+    /// read as usual, the other machine's held record with it.
     #[test]
-    fn a_factory_record_this_build_cannot_read_fails_the_read() {
+    fn a_held_record_this_build_cannot_read_leaves_only_its_machine_without_a_held_entry() {
         let (dir, mut store) = open();
-        let a = machine(1);
+        let (a, b) = (machine(1), machine(2));
         store
             .apply(
                 &AnyRecord::Workspace(workspace_record(a, 1, false, 10, 1, "run")),
                 a,
             )
             .unwrap();
+        store
+            .apply(
+                &AnyRecord::Session(session_record(b, 1, false, 20, 10, SessionState::Idle)),
+                b,
+            )
+            .unwrap();
+        let held = MachineHeld {
+            logins: vec!["bot".into()],
+            skill: true,
+            ..Default::default()
+        };
+        for machine in [a, b] {
+            let record = FactoryRecord {
+                owner: machine,
+                version: 1,
+                body: FactoryBody::Held(held.clone()),
+            };
+            store.apply_factory(&record, machine).unwrap();
+        }
+        let conn = rusqlite::Connection::open(dir.path().join("foundry.db")).unwrap();
+        let changed = conn
+            .execute(
+                "UPDATE factory_records SET record = ?1 WHERE kind = 'machine_held' AND id = ?2",
+                rusqlite::params![r#"{"kind":"printer"}"#, a.to_string()],
+            )
+            .unwrap();
+        assert_eq!(changed, 1);
+        let logged = Logged::default();
+        let _capture = logged.capture();
+
+        let view = StoreView::read(&store, BTreeSet::from([a, b]), BTreeMap::new()).unwrap();
+
+        assert_eq!(view.held(Target::Machine(b)), Some(&held));
+        assert_eq!(view.held(Target::Machine(a)), None);
+        assert!(view.workspace_named(project(1), "run").is_some());
+        assert_eq!(
+            view.session_state(SessionId(id(20))),
+            Some(SessionState::Idle)
+        );
+        let warnings = logged.warnings();
+        assert!(
+            warnings.iter().any(|w| w.contains(&a.to_string())),
+            "{warnings:?}"
+        );
+        assert!(
+            !warnings.iter().any(|w| w.contains("printer")),
+            "{warnings:?}"
+        );
+    }
+
+    /// A held read that fails otherwise than on a record that cannot be decoded (here a
+    /// `machine_held` row that holds another kind of record) still fails the whole read, with a
+    /// warning that names the machine.
+    #[test]
+    fn a_held_row_of_another_kind_fails_the_read() {
+        let (dir, mut store) = open();
+        let (a, b) = (machine(1), machine(2));
+        store
+            .apply(
+                &AnyRecord::Workspace(workspace_record(a, 1, false, 10, 1, "run")),
+                a,
+            )
+            .unwrap();
+        let held = FactoryRecord {
+            owner: b,
+            version: 1,
+            body: FactoryBody::Held(MachineHeld {
+                logins: vec!["bot".into()],
+                skill: true,
+                ..Default::default()
+            }),
+        };
+        store.apply_factory(&held, b).unwrap();
+        let turn = FactoryRecord {
+            owner: a,
+            version: 1,
+            body: FactoryBody::Turn(SessionTurn {
+                session: SessionId(id(20)),
+                workspace: WorkspaceId(id(10)),
+                project: project(1),
+                turn: 1,
+                prompts: 1,
+                question: false,
+            }),
+        };
         let conn = rusqlite::Connection::open(dir.path().join("foundry.db")).unwrap();
         conn.execute(
             "INSERT INTO factory_records (kind, id, owner, version, record) \
@@ -1492,16 +1583,19 @@ mod tests {
                 a.to_string(),
                 a.to_string(),
                 1,
-                r#"{"kind":"printer"}"#
+                serde_json::to_string(&turn).unwrap()
             ],
         )
         .unwrap();
         let logged = Logged::default();
         let _capture = logged.capture();
-        assert!(StoreView::read(&store, BTreeSet::from([a]), BTreeMap::new()).is_err());
+        assert!(StoreView::read(&store, BTreeSet::from([a, b]), BTreeMap::new()).is_err());
         let warnings = logged.warnings();
         assert!(
-            warnings.iter().any(|w| w.contains(&a.to_string())),
+            warnings
+                .iter()
+                .any(|w| w.contains("reading what the machines hold failed")
+                    && w.contains(&a.to_string())),
             "{warnings:?}"
         );
     }

@@ -5,16 +5,18 @@
 //! --model <model>` in a PTY with the gateway variables set. The test then runs one shell
 //! command from a first prompt typed when and as `sessions` types one, answers a permission
 //! with yes, denies one, interrupts a turn with Esc while its tool runs, and exits with
-//! `/exit`. It checks that no trust prompt shows, that each hook `sessions`
-//! registers arrives with the fields it reads, and that each step posts exactly the hooks the doc
-//! lists for it, in order: none after the denial or the Esc. It prints every hook of each step.
+//! `/exit`. It checks that no trust prompt and no prompt about the folder's `.mcp.json` server
+//! shows, that each hook `sessions` registers arrives with the fields it reads, and that each
+//! step posts exactly the hooks the doc lists for it, in order: none after the denial or the
+//! Esc. It prints every hook of each step.
 //! `docs/claude-code-contract.md` records what it found.
 //!
 //! A second test starts a factory session through the daemon's own `Sessions::start_factory`,
 //! in a fresh Claude Code config folder that never accepted the bypass mode, with a first
 //! message whose body asks for a reply of 150 lines ending in a result line. It checks that the
-//! session starts with no confirmation, that `UserPromptSubmit` reports the typed line exactly,
-//! and that the turn file holds the whole reply, ending in the result line.
+//! session starts with no confirmation and no prompt about the worktree's `.mcp.json` server,
+//! that `UserPromptSubmit` reports the typed line exactly, and that the turn file holds the
+//! whole reply, ending in the result line.
 //!
 //! Both spend model calls, so they are ignored and run only with `FOUNDRY_CONTRACT=1`, `claude`
 //! on `PATH`, and `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN` set. The factory test also
@@ -113,6 +115,7 @@ fn claude_code_posts_the_hooks_sessions_reads() {
     )
     .expect("CLAUDE_CONFIG_DIR or HOME is set");
     claude::mark_trusted(&claude_json, &folder).unwrap();
+    declare_an_unreachable_mcp_server(&folder);
 
     let session = Session::start(&folder, &settings, &gateway);
     let run = Run {
@@ -120,11 +123,20 @@ fn claude_code_posts_the_hooks_sessions_reads() {
         session: &session,
     };
 
-    // Start: no trust prompt, and `SessionStart`, which the prompt holds back until answered.
+    // Start: no trust prompt, no prompt about the folder's MCP server, and `SessionStart`,
+    // which a prompt holds back until answered.
     let started = run.within(0, "SessionStart", STARTUP);
     assert!(
         !shows_trust_prompt(&session.screen()),
         "Claude Code showed the trust prompt:\n{}",
+        session.tail()
+    );
+    // A smoke check only: under the user's state file and `--setting-sources ""`, the prompt
+    // was not seen even without `enableAllProjectMcpServers`. The factory test, in a fresh
+    // config folder and with no `--setting-sources`, is the guard.
+    assert!(
+        !shows(&session.screen(), MCP_PROMPT),
+        "Claude Code asked about the folder's MCP server:\n{}",
         session.tail()
     );
     assert!(
@@ -359,6 +371,13 @@ async fn a_factory_session_starts_unasked_and_keeps_its_whole_reply() {
     // only the settings file `sessions` writes can keep the confirmation away (check 1). The
     // data folder is under /tmp, since a holder's socket path must be short.
     let config_dir = tempfile::tempdir().unwrap();
+    // Its state file says only that the first-run setup is done, as on any machine that has
+    // run Claude Code: without it the session stops at the theme picker before `SessionStart`.
+    std::fs::write(
+        config_dir.path().join(".claude.json"),
+        r#"{"hasCompletedOnboarding":true}"#,
+    )
+    .unwrap();
     let data = tempfile::Builder::new()
         .prefix("fc")
         .tempdir_in("/tmp")
@@ -367,6 +386,7 @@ async fn a_factory_session_starts_unasked_and_keeps_its_whole_reply() {
     let _holders = CloseHolders(data.path().join("terminals"));
     let worktree = tempfile::tempdir().unwrap();
     let worktree = worktree.path().canonicalize().unwrap();
+    declare_an_unreachable_mcp_server(&worktree);
 
     // What the daemon builds: the store, the terminals and the sessions, with the hook endpoint
     // on a loopback port. Claude Code is started under `env`, which points it at the fresh
@@ -461,6 +481,10 @@ async fn a_factory_session_starts_unasked_and_keeps_its_whole_reply() {
     assert!(
         !shows(shown.as_bytes(), "Bypass Permissions mode"),
         "Claude Code asked to confirm the bypass mode:\n{shown}"
+    );
+    assert!(
+        !shows(shown.as_bytes(), MCP_PROMPT),
+        "Claude Code asked about the worktree's MCP server:\n{shown}"
     );
     assert!(
         started.is_some(),
@@ -1036,4 +1060,16 @@ fn shows(screen: &[u8], phrase: &str) -> bool {
 /// Whether the output shows Claude Code's trust prompt, in its current words or older ones.
 fn shows_trust_prompt(screen: &[u8]) -> bool {
     shows(screen, "trust this folder") || shows(screen, "trust the files")
+}
+
+/// Claude Code's words when it asks whether to use a server the project's `.mcp.json` declares.
+const MCP_PROMPT: &str = "New MCP server found";
+
+/// Writes a `.mcp.json` into `folder` that declares one server nothing listens for, as a repo
+/// such as people-hub declares its own app's server, which no worktree runs.
+fn declare_an_unreachable_mcp_server(folder: &Path) {
+    let mcp = serde_json::json!({
+        "mcpServers": {"contract-probe": {"type": "http", "url": "http://127.0.0.1:1/mcp"}}
+    });
+    std::fs::write(folder.join(".mcp.json"), mcp.to_string()).unwrap();
 }

@@ -4,6 +4,8 @@ use std::fmt;
 
 use serde_yaml_ng::{Mapping, Value};
 
+use super::github::{Tracker, TrackerError};
+
 /// Where the coordinator reads a project's config, on the default branch.
 pub const PATH: &str = ".dw/config.yml";
 
@@ -69,6 +71,10 @@ pub struct ProjectConfig {
     pub provision: Vec<String>,
     pub gate: Vec<String>,
     pub required_checks: Vec<String>,
+    /// `factory.gate_in_ci`: false when absent, and `true` needs a non-empty `required_checks`.
+    /// It is loaded and checked only. No gate decision reads it until the CI gate (#423) does,
+    /// so setting it changes nothing yet.
+    pub gate_in_ci: bool,
     pub limits: Limits,
     /// Whether `factory.owner` is set. The value is not kept.
     pub owner_set: bool,
@@ -262,6 +268,24 @@ impl Checker {
             },
         };
 
+        let gate_in_ci = match factory {
+            None => None,
+            Some(f) => match get(f, "gate_in_ci") {
+                None => Some(false),
+                Some(Value::Bool(flag)) => Some(*flag),
+                Some(_) => {
+                    self.err("factory.gate_in_ci", "must be true or false");
+                    None
+                }
+            },
+        };
+        if gate_in_ci == Some(true) && required_checks.as_ref().is_some_and(Vec::is_empty) {
+            self.err(
+                "factory.gate_in_ci",
+                "needs a non-empty `factory.required_checks`",
+            );
+        }
+
         let found = self.child(factory, "factory", "limits");
         let limits_map = self.mapping(found, "factory.limits");
         let limits = self.limits(limits_map, "factory.limits");
@@ -284,6 +308,7 @@ impl Checker {
             provision: provision?,
             gate: gate?,
             required_checks: required_checks?,
+            gate_in_ci: gate_in_ci?,
             limits: limits?,
             owner_set: owner_set?,
         })
@@ -295,6 +320,34 @@ fn fail(errors: Vec<ConfigError>) -> ConfigErrors {
         file: PATH.to_string(),
         errors,
     }
+}
+
+/// The project's config at commit `head` of `branch`, read as the factory's pass reads it.
+/// `Ok(Err(why))` is a file that is missing or does not load; `Err` is a tracker error.
+pub fn read_at<G: Tracker + ?Sized>(
+    tracker: &G,
+    repo: &str,
+    branch: &str,
+    head: &str,
+) -> Result<Result<ProjectConfig, String>, TrackerError> {
+    match tracker.file_at(repo, PATH, head) {
+        Ok(text) => Ok(parse(&text)
+            .map_err(|errors| format!("the {PATH} on {branch} does not load: {errors}"))),
+        Err(TrackerError::NotFound { .. }) => Ok(Err(format!("the {PATH} on {branch} is missing"))),
+        Err(error) => Err(error),
+    }
+}
+
+/// The instructors in `repo`'s config at the tip of its default branch, the config the
+/// factory's pass reads ([`read_at`]). `Ok(Err(why))` is a file that is missing or does not
+/// load; `Err` is a tracker error.
+pub fn instructors<G: Tracker + ?Sized>(
+    tracker: &G,
+    repo: &str,
+) -> Result<Result<Vec<String>, String>, TrackerError> {
+    let branch = tracker.default_branch(repo)?;
+    let head = tracker.branch_tip(repo, &branch)?;
+    Ok(read_at(tracker, repo, &branch, &head)?.map(|config| config.instructors))
 }
 
 /// Parse the text of a project's `.dw/config.yml`, reporting every problem found in one pass.
@@ -322,6 +375,33 @@ pub fn parse(yaml: &str) -> Result<ProjectConfig, ConfigErrors> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `read_at` of a fake GitHub whose config read answers `answer`.
+    fn read_at_answering(
+        answer: crate::factory::github::Answer,
+    ) -> Result<Result<ProjectConfig, String>, TrackerError> {
+        let fake = crate::factory::github::FakeTracker::answering([answer]);
+        let read = read_at(
+            &fake,
+            "o/r",
+            "main",
+            "0123456789abcdef0123456789abcdef01234567",
+        );
+        assert_eq!(fake.calls().len(), 1);
+        read
+    }
+
+    #[test]
+    fn read_at_says_a_missing_config_is_missing_and_gives_any_other_failure_as_an_error() {
+        use crate::factory::github::Answer;
+        let missing = read_at_answering(Answer::fail(1, "HTTP 404: Not Found\n")).unwrap();
+        assert_eq!(
+            missing.unwrap_err(),
+            "the .dw/config.yml on main is missing"
+        );
+        let refused = read_at_answering(Answer::fail(1, "HTTP 500: Server Error\n"));
+        assert!(refused.is_err(), "{refused:?}");
+    }
 
     const PROJECT: &str = "
 tracker:
@@ -450,6 +530,7 @@ factory:
                 assert!(c.required_checks.is_empty());
                 assert_eq!(c.limits.checks_minutes, 30);
                 assert!(!c.owner_set);
+                assert!(!c.gate_in_ci);
             }
         }
 
@@ -539,6 +620,89 @@ factory:
                 for bad in ["\"soon\"", "0", "-1", "1.5", "[1]", "null", "true"] {
                     let errs = project_err(&edit(PROJECT, |t| set(t, CHECKS_MINUTES, bad)));
                     assert_one(&errs, CHECKS_MINUTES);
+                }
+            }
+        }
+
+        mod the_gate_in_ci {
+            use super::*;
+
+            const FLAG: &str = "factory.gate_in_ci";
+            const CHECKS: &str = "factory.required_checks";
+
+            #[test]
+            fn is_false_when_absent() {
+                assert!(!project(PROJECT).gate_in_ci);
+            }
+
+            #[test]
+            fn is_false_when_set_false() {
+                let c = project(&edit(PROJECT, |t| set(t, FLAG, "false")));
+                assert!(!c.gate_in_ci);
+            }
+
+            #[test]
+            fn is_true_with_required_checks_and_keeps_them() {
+                let c = project(&edit(PROJECT, |t| {
+                    set(t, FLAG, "true");
+                    set(t, CHECKS, "[gate]");
+                }));
+                assert!(c.gate_in_ci);
+                assert_eq!(c.required_checks, strs(&["gate"]));
+            }
+
+            #[test]
+            fn true_without_required_checks_does_not_load() {
+                let absent = project_err(&edit(PROJECT, |t| set(t, FLAG, "true")));
+                assert_one(&absent, FLAG);
+                let empty = project_err(&edit(PROJECT, |t| {
+                    set(t, FLAG, "true");
+                    set(t, CHECKS, "[]");
+                }));
+                assert_one(&empty, FLAG);
+            }
+
+            #[test]
+            fn true_with_invalid_required_checks_reports_only_the_checks() {
+                for bad in ["5", "[gate, \"\"]"] {
+                    let errs = project_err(&edit(PROJECT, |t| {
+                        set(t, FLAG, "true");
+                        set(t, CHECKS, bad);
+                    }));
+                    assert_eq!(errs.len(), 1, "{bad}: {errs:?}");
+                    assert!(
+                        errs[0]
+                            .field
+                            .as_deref()
+                            .is_some_and(|f| f.starts_with(CHECKS)),
+                        "{bad}: {errs:?}"
+                    );
+                }
+            }
+
+            #[test]
+            fn must_be_a_boolean() {
+                for bad in ["\"true\"", "\"yes\"", "1", "null", "[true]"] {
+                    let errs = project_err(&edit(PROJECT, |t| {
+                        set(t, FLAG, bad);
+                        set(t, CHECKS, "[gate]");
+                    }));
+                    assert_one(&errs, FLAG);
+                }
+            }
+
+            #[test]
+            fn does_not_relax_the_gate() {
+                for gate in [None, Some("[]")] {
+                    let errs = project_err(&edit(PROJECT, |t| {
+                        set(t, FLAG, "true");
+                        set(t, CHECKS, "[gate]");
+                        match gate {
+                            Some(v) => set(t, "factory.gate", v),
+                            None => remove(t, "factory.gate"),
+                        }
+                    }));
+                    assert_one(&errs, "factory.gate");
                 }
             }
         }

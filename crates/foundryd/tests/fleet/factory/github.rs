@@ -13,7 +13,7 @@ use std::process::Command;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use foundryd::factory::github::{OtherKind, Tracker, TrackerError};
+use foundryd::factory::github::{OtherKind, Tracker, TrackerError, label_write_of};
 use serde_json::{Value, json};
 
 /// The factory's labels, as GitHub has them on the repo.
@@ -136,6 +136,8 @@ struct Hub {
     pulls: BTreeMap<u64, Pull>,
     next_comment: u64,
     unknown: Vec<String>,
+    /// The label writes answered well, by the repo they named, as the `gh` seam counts them.
+    label_writes: BTreeMap<String, u64>,
 }
 
 /// GitHub for one repo, shared by the daemons of a fleet test.
@@ -562,7 +564,46 @@ impl FakeTracker {
         let number: u64 = Self::field(args, "-F", "number")
             .and_then(|n| n.parse().ok())
             .unwrap_or(0);
-        let answer = if query.contains("closedByPullRequestsReferences") {
+        let answer = if query.contains("search(type: ISSUE") {
+            // The snapshot's search: the open issues with any label it names, 100 to a page,
+            // the cursor the index of the next.
+            let q = Self::field(args, "-f", "q").unwrap_or_default();
+            let labels: Vec<&str> = q
+                .split_whitespace()
+                .filter_map(|part| part.strip_prefix("label:"))
+                .flat_map(|list| list.split(','))
+                .collect();
+            let from: usize = Self::field(args, "-f", "after")
+                .and_then(|n| n.parse().ok())
+                .unwrap_or(0);
+            let matching: Vec<Value> = hub
+                .issues
+                .iter()
+                .filter(|(_, issue)| {
+                    !issue.closed && issue.labels.iter().any(|l| labels.contains(&l.as_str()))
+                })
+                .map(|(n, issue)| {
+                    json!({
+                        "number": n,
+                        "title": issue.title,
+                        "body": issue.body,
+                        "updatedAt": issue.label_changes.last().map_or_else(now, |c| c.at.clone()),
+                        "author": {"login": "tom"},
+                        "assignees": {"nodes": issue.assignees.iter().map(|l| json!({"login": l})).collect::<Vec<_>>()},
+                        "labels": {"nodes": issue.labels.iter().map(|l| json!({"name": l})).collect::<Vec<_>>()},
+                    })
+                })
+                .collect();
+            let to = (from + 100).min(matching.len());
+            let more = to < matching.len();
+            json!({"data": {
+                "search": {
+                    "pageInfo": {"hasNextPage": more, "endCursor": more.then(|| to.to_string())},
+                    "nodes": matching.get(from..to).unwrap_or_default(),
+                },
+                "rateLimit": {"cost": 1, "remaining": 4999, "limit": 5000, "resetAt": now()},
+            }})
+        } else if query.contains("closedByPullRequestsReferences") {
             let nodes: Vec<Value> = self
                 .open_pulls(hub)
                 .iter()
@@ -634,7 +675,17 @@ impl FakeTracker {
 
 impl Tracker for FakeTracker {
     fn gh(&self, args: &[String]) -> Result<String, TrackerError> {
-        self.answer(args)
+        let answer = self.answer(args);
+        if answer.is_ok()
+            && let Some(repo) = label_write_of(args)
+        {
+            *self.lock().label_writes.entry(repo.to_owned()).or_insert(0) += 1;
+        }
+        answer
+    }
+
+    fn label_writes(&self, repo: &str) -> u64 {
+        self.lock().label_writes.get(repo).copied().unwrap_or(0)
     }
 }
 

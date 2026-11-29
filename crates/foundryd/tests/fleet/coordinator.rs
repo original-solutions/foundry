@@ -170,6 +170,11 @@ async fn stopping_the_coordinator_moves_the_role_in_time_while_a_session_elsewhe
     });
     let ticks = || lock(&printed).matches("tick").count();
     until(WAIT, "the terminal prints", || ticks() > 0).await;
+    // The terminal's own rate on this machine: `sleep 0.1` and a fork a tick run slower than 10
+    // a second on a loaded or hosted runner.
+    let (before, since) = (ticks(), Instant::now());
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let per_second = (ticks() - before) as f64 / since.elapsed().as_secs_f64();
 
     fleet.cut(0);
     let cut_at = Instant::now();
@@ -178,10 +183,11 @@ async fn stopping_the_coordinator_moves_the_role_in_time_while_a_session_elsewhe
     let left = ROLE_MOVES_WITHIN.saturating_sub(cut_at.elapsed());
     acting_becomes(&fleet.daemons[2].coordinator(), second, left).await;
     let at_move = ticks();
-    // Printing went on through the change of role, and goes on after it.
+    // Printing went on through the change of role, at no less than half its rate before, and
+    // goes on after it.
     assert!(
-        at_move >= at_cut + (took.as_millis() / 200) as usize,
-        "{} ticks in {took:?}",
+        (at_move - at_cut) as f64 >= per_second * took.as_secs_f64() / 2.0,
+        "{} ticks in {took:?}, {per_second:.1} a second before",
         at_move - at_cut
     );
     until(Duration::from_secs(5), "the terminal prints on", || {

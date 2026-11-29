@@ -1929,23 +1929,25 @@ fn items_of(fixture: &Fixture, kind: &str) -> Vec<serde_json::Value> {
         .collect()
 }
 
+/// This daemon is the acting coordinator and holds no token for the login, so its first pass,
+/// within a moment of the start, writes a status saying so. A "no status for 10 minutes" item
+/// cannot be waited for here; the 10-minute clock is tested through a peer's status below.
 #[test]
-fn a_factory_on_with_no_status_raises_factory_idle_once_the_clock_is_10_minutes_on() {
+fn a_factory_on_whose_coordinator_holds_no_token_raises_factory_idle_naming_the_login() {
     let mut fixture = Fixture::new();
     let project = named_project();
     fixture.seed(|settings| with_factory_on(settings, &project));
     fixture.start();
 
-    assert_eq!(
-        items_of(&fixture, "factory_idle"),
-        Vec::<serde_json::Value>::new()
-    );
-    fixture.clock_ahead(10 * MINUTE);
-
-    let idle = items_of(&fixture, "factory_idle");
+    let idle = wait_for("the coordinator's status", || {
+        let idle = items_of(&fixture, "factory_idle");
+        (!idle.is_empty()).then_some(idle)
+    });
     assert_eq!(idle.len(), 1, "{idle:?}");
+    let what = idle[0]["what"].as_str().unwrap();
+    assert!(what.contains("foundry"), "{idle:?}");
     assert!(
-        idle[0]["what"].as_str().unwrap().contains("foundry"),
+        what.contains("holds no token for the GitHub login octocat"),
         "{idle:?}"
     );
 }
@@ -1986,6 +1988,8 @@ async fn a_holders_status_received_at_9_minutes_keeps_factory_idle_away_at_10() 
         workspaces: vec![],
         pr_url: None,
         sessions: vec![],
+        retryable: true,
+        approved_at: Some("2026-11-20T10:00:00Z".into()),
     });
     send(
         &conn,
