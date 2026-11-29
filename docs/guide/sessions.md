@@ -8,7 +8,7 @@ A terminal is where you talk to Claude Code, watch what it does, read its change
 
 One bar runs along the top of the terminal. From left to right:
 
-- The workspace name, then the machine it runs on. Point at the name to see its branch and project.
+- The project's two-letter face, the workspace name, then the machine it runs on. Point at the name to see its branch and project. On a phone the face gives way to the name.
 - One tab for each terminal in the workspace, sessions first, then shells. Click a tab to switch. The tab you are on shows its state. When a tab in the background changes state, it shows the new state in bold until you open it.
 - A **+** that starts another terminal in this workspace. See [Start a session or a shell](#start-a-session-or-a-shell).
 - **Changes**, which opens what the workspace changed. Once you have opened it, the button also shows how many lines were added and removed.
@@ -16,7 +16,7 @@ One bar runs along the top of the terminal. From left to right:
 
 On a phone the bar also has a button that opens the workspaces list, and a **Jump to** button.
 
-When the bar is short of room, for example with the sidebar and Steps both open, what you need least gives way first, so nothing spills out of the bar. The next steps go first, then the machine name. Next, **Changes** and **Steps** shrink to their icons. At its narrowest, as on a phone, **Changes** and **Steps** move into **More**, and two or more tabs get a row of their own. The workspace name and the tab you are on always stay.
+When the bar is short of room, for example with the sidebar and Steps both open, what you need least gives way first, so nothing spills out of the bar. First the next steps and the machine name go, and **Changes** and **Steps** shrink to their icons. At its narrowest, as on a phone, **Changes** and **Steps** move into **More**, and two or more tabs get a row of their own. The workspace name and the tab you are on always stay.
 
 **+** only shows for workspaces on this machine. For a workspace on another machine, the menu also leaves out the entries that start a session or a shell.
 
@@ -39,11 +39,11 @@ Press **+**, then choose:
 
 ### Rename a session
 
-A session shows its first prompt beside its model until you name it. Double-click the name in the sidebar or in the tab strip, or pick **Rename** in the terminal's menu anywhere it is listed. Type the name and press `Enter`; `Esc` puts the old one back. The name shows everywhere the session is listed, on every machine. Clear the field and press `Enter` to go back to the first prompt. A shell keeps its name.
+A session shows its first prompt beside its model until you name it. Double-click the name in the sidebar or in the tab strip, or pick **Rename** in the terminal's menu anywhere it is listed. Type the name and press `Enter`, or click away; `Esc` puts the old one back. The name shows everywhere the session is listed, on every machine. Clear the field and press `Enter` to go back to the first prompt. A shell keeps its name.
 
 ## Go through what needs you
 
-While any session needs you, an amber strip heads every page: the board, the timeline, the machines, the factory and an open terminal. It says how many need you, then the workspace of the next one and what it asks. Click it, or press `Cmd+J` anywhere, to open that one. Answer it, then click the strip or press `Cmd+J` again for the one after. Over a terminal that still needs you, the strip counts the others as "1 more needs you" and stays quiet. Once you have answered, it fills and glows once. The order is the board's. After the last, `Cmd+J` goes round to the first.
+While any session needs you, an amber strip heads every page: the board, the timeline, the machines, the factory, Settings and an open terminal. It says how many need you, then the workspace of the next one and what it asks. Click it, or press `Cmd+J` anywhere, to open that one. Answer it, then click the strip or press `Cmd+J` again for the one after. Over a terminal that still needs you, the strip counts the others as "1 more needs you" and stays quiet. Once you have answered, it fills and glows once. The order is the board's. After the last, `Cmd+J` goes round to the first.
 
 ## Session states
 
@@ -184,13 +184,23 @@ Only a workspace on this machine gets the new entries. End, clear and archive sh
 
 ## End, clear and archive
 
-End and clear work for a terminal on any machine Foundry can reach. This machine's daemon passes the request to the machine that runs the terminal. If that machine is offline, a refused End says so in its dialog, and a refused Clear in a line at the foot of the screen. Archive works for a workspace on any machine Foundry can reach, and the request goes to the machine that owns it. For another machine's workspace, the dialog cannot list its changes first.
+End and clear work for a terminal on any machine Foundry can reach. This machine's daemon passes the request to the machine that runs the terminal. If that machine is offline, a refused End says so in its dialog, and a refused Clear in a line at the foot of the screen. Archive works for a workspace on any machine Foundry can reach, and the request goes to the machine that owns it.
 
 - **End** stops a terminal that still runs. Foundry asks first and says what is lost: a turn in progress stops where it is, or Claude closes without your answer. The workspace, its worktree and its branch stay. It is in the terminal's menu.
-- **Clear** removes a terminal that has already ended, with its final screen, without asking. **Clear N ended** does it for every ended terminal of a workspace. Both are in the terminal's menu, and **Clear N ended** is also among the sidebar's workspace actions.
-- **Archive** stops a workspace's terminals and removes its worktree. It is in the terminal's menu, among the sidebar's workspace actions, behind the box button on a board card, and, for a workspace on this machine, on the board card's pull request line once that pull request is merged. Foundry asks first. It names every terminal that stops. For a workspace on this machine it also shows that the branch and its commits stay and lists the uncommitted files that go with the worktree. For another machine's workspace it cannot read those, and says that machine lists any work that would be lost before it archives. If the owning machine holds the archive up, it lists what would be lost, and **Archive anyway** forces it. The branch is always kept.
+- **Clear** removes a terminal that has already ended, with its final screen, without asking. **Clear N ended** does it for every ended terminal of a workspace. Both are in the terminal's menu, and **Clear N ended** is also among the sidebar's workspace actions. Each machine in the sidebar has its own **Clear N ended** for all its workspaces, and the rail's Sessions list has **Clear N** for its **Ended** group. See [The sidebar](board.md#the-sidebar).
+- **Archive** stops a workspace's terminals and removes its worktree. It is in the terminal's menu, among the sidebar's workspace actions, behind the box button on a board card, and, for a workspace on this machine, on the board card's pull request line once that pull request is merged. Foundry asks first. See [Archive a workspace](#archive-a-workspace).
 
 When the open terminal goes, its neighbouring tab shows, or the board if it was the last.
+
+### Archive a workspace
+
+![The archive dialog after the machine held it up: the commits kept, the uncommitted files lost, the terminals that stop, and Archive anyway](images/sessions-archive-held.png)
+
+The dialog names every terminal that stops, and marks one that would stop mid-turn or without your answer. For a workspace on this machine it also lists the commits that stay on the branch and the uncommitted files that go with the worktree. For another machine's workspace it cannot read those, and says that machine lists any work that would be lost before it archives.
+
+Press **Archive** and the dialog closes at once. The archive runs in the background. The workspace's sidebar row and board card read **Archiving…** until it is gone. Then a line at the foot of the screen says it was archived and names the branch it kept. The line goes after a few seconds, or press **Dismiss**.
+
+The machine that owns the workspace checks again before it removes anything. If archiving would lose work, it holds the archive up and the dialog comes back with **Archiving now would lose this work**. That part lists the uncommitted files, the unpushed commits and any submodules, or says the folder is no longer a git worktree, so nothing in it can be checked. **Archive anyway** forces it. If the archive fails, the dialog comes back and says why. The branch is always kept.
 
 ## On a phone
 
@@ -198,7 +208,7 @@ When the open terminal goes, its neighbouring tab shows, or the board if it was 
 
 Where the main pointer is a finger, a bar under the terminal gives you what a phone keyboard lacks: **esc**, **⇧tab**, **tab**, the arrows, **^C** and **⏎**, and a box to write a message in, **Message** and the session's name. Tapping a key does not raise or drop the on-screen keyboard. A message goes in as one paste, and then `Enter`.
 
-While a session **Needs you**, the bar leads with amber **1**, **2** and **3** for Claude Code's numbered answers, so a permission prompt takes one tap.
+While a session **Needs you**, the bar leads with **Answer** and amber **1**, **2** and **3** for Claude Code's numbered answers, so a permission prompt takes one tap. In a shell the box reads **Type a command…**.
 
 ![The key bar for a ready session, led by a Next step](images/sessions-phone-ready.png)
 
@@ -208,7 +218,7 @@ A ready session on this machine leads with its next steps. The paperclip attache
 
 ![The keyboard sheet](images/sessions-keys.png)
 
-Press `?` outside a text field or the terminal, or the sidebar's **Keyboard** button, for the list of every key. `Esc` closes it. On a Mac the keys use `Cmd`. Elsewhere they use `Ctrl`, which the terminal keeps for itself while it has focus.
+Press `?` outside a text field or the terminal, the sidebar's **Keyboard** button, or **Keyboard shortcuts** in the jump palette, for the list of every key. `Esc` closes it. [Settings → Keyboard](settings.md#keyboard) shows the same list. On a Mac the keys use `Cmd`. Elsewhere they use `Ctrl`, which the terminal keeps for itself while it has focus.
 
 | Where | Keys | What it does |
 | --- | --- | --- |
@@ -217,6 +227,7 @@ Press `?` outside a text field or the terminal, or the sidebar's **Keyboard** bu
 | | `Cmd+F` | Find in the open terminal |
 | | `Cmd+\` | Open a terminal beside this one, or close the split |
 | | `Cmd+B` | Collapse the workspaces list to a rail, or expand it |
+| | `Cmd+,` | Open [Settings](settings.md), from outside a text field or the terminal |
 | | `Esc` | Close what is on top: a dialog, sheet, drawer or card |
 | | `?` | The keyboard list |
 | Find | `Enter` / `Shift+Enter` | The older / the newer match |
