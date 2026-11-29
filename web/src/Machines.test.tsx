@@ -81,7 +81,7 @@ describe("Machines", () => {
 
   it("counts the machine's workspaces and sessions in one link to the board filtered to it, offline machines too", async () => {
     await show();
-    const link = within(card("studio")).getByRole("link", { name: "2 workspaces · 2 sessions" });
+    const link = within(card("studio")).getByRole("link", { name: "2 workspaces · 3 sessions" });
     expect(link.getAttribute("href")).toBe(`/?machine=${ME}`);
     expect(within(card("laptop")).getByRole("link", { name: "1 workspace · 1 session" }).getAttribute("href")).toBe(`/?machine=${OTHER}`);
     // The workspaces are listed on the board, not on the card.
