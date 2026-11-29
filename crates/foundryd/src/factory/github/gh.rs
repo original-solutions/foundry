@@ -11,8 +11,9 @@
 //!
 //! A budget that GitHub says is spent is paused for the login: [`Gh`] refuses that budget's
 //! commands with [`TrackerError::Paused`], without starting `gh`, until GitHub's reset time when
-//! it is known and [`UNKNOWN_RESET_WAIT`] otherwise. The pause is logged once when it starts and
-//! once when the first call after it succeeds. The other budget, and other logins, go on.
+//! it is known and [`UNKNOWN_RESET_WAIT`] otherwise. A secondary limit or HTTP 429 has no known
+//! reset time. The pause is logged once when it starts and once when the first call after it
+//! succeeds. The other budget, and other logins, go on.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -35,7 +36,8 @@ pub const LIMIT: Duration = Duration::from_secs(30);
 pub const OUTPUT_LIMIT: usize = 8 * 1024 * 1024;
 
 /// How long a budget stays paused when the time GitHub resets it is not known: after a restart,
-/// for a REST limit, or when the last known reset has passed. One call then probes.
+/// for a REST limit, for a secondary limit or HTTP 429, or when the last known reset has passed.
+/// One call then probes.
 pub const UNKNOWN_RESET_WAIT: Duration = Duration::from_secs(5 * 60);
 
 /// How often a running call is looked at.
@@ -150,6 +152,14 @@ fn rate_limited(stderr: &str) -> bool {
     ["api rate limit", "secondary rate limit", "http 429"]
         .iter()
         .any(|said| lower.contains(said))
+}
+
+/// Whether a rate-limited `stderr` names GitHub's secondary limit or an HTTP 429 rather than
+/// the primary limit alone. Either one wins over "API rate limit" in the same text: the pause
+/// is then the short one, and a probe finds out sooner.
+fn secondary_limit(stderr: &str) -> bool {
+    let lower = stderr.to_ascii_lowercase();
+    lower.contains("secondary rate limit") || lower.contains("http 429")
 }
 
 /// Whether `stderr` says the login's credentials were refused or missing.
@@ -427,8 +437,12 @@ pub struct Spent {
 /// How a call ended, as the pause reads it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CallEnd {
-    /// GitHub rate limited the call, or its answer said no points are left.
+    /// GitHub's primary limit is spent: its rate-limit error, or an answer with no points left.
+    /// A GraphQL pause lasts until the known reset, when it is still to come.
     Spent,
+    /// GitHub's secondary limit, or an HTTP 429. That limit has no reset time the factory
+    /// knows (`resetAt` is the primary quota's), so the pause lasts [`UNKNOWN_RESET_WAIT`].
+    Throttled,
     /// The call answered.
     Answered,
     /// The call failed some other way.
@@ -520,12 +534,12 @@ impl LoginBudget {
     ) -> Option<PauseLine> {
         let pause = self.spent_until.get(&budget).map(|spent| spent.until);
         match ended {
-            CallEnd::Spent => {
+            CallEnd::Spent | CallEnd::Throttled => {
                 if pause.is_some_and(|until| now < until) {
                     return None;
                 }
-                let known = match (&self.quota, budget) {
-                    (Some(quota), Budget::Graphql) => parse_ts(&quota.reset_at),
+                let known = match (&self.quota, budget, ended) {
+                    (Some(quota), Budget::Graphql, CallEnd::Spent) => parse_ts(&quota.reset_at),
                     _ => None,
                 };
                 let until_ms = known.filter(|reset| *reset > wall_now).unwrap_or_else(|| {
@@ -801,6 +815,9 @@ impl Tracker for Gh {
         }
         let result = finish(args, answer);
         let ended = match &result {
+            Err(TrackerError::RateLimited { stderr, .. }) if secondary_limit(stderr) => {
+                CallEnd::Throttled
+            }
             Err(TrackerError::RateLimited { .. }) => CallEnd::Spent,
             _ if no_points_left => CallEnd::Spent,
             Ok(_) => CallEnd::Answered,
@@ -837,13 +854,15 @@ pub(crate) mod testing {
     }
 
     /// A `gh` that records each call in `calls.log` beside it and rate limits a budget while
-    /// `limited-rest` or `limited-graphql` exists (see [`limit`]); any other call prints
-    /// `answer` when that file exists, else `ok`.
+    /// `limited-rest` or `limited-graphql` exists (see [`limit`]), printing that file on stderr
+    /// or, when it is empty, GitHub's primary-limit error; any other call prints `answer` when
+    /// that file exists, else `ok`.
     pub(crate) fn limiting_gh(dir: &Path) -> PathBuf {
         fake_gh(
             dir,
             r#"d=$(dirname "$0"); echo "$@" >> "$d/calls.log"
 if [ "$1" = api ] && [ "$2" != graphql ]; then kind=rest; else kind=graphql; fi
+if [ -s "$d/limited-$kind" ]; then cat "$d/limited-$kind" >&2; exit 1; fi
 if [ -f "$d/limited-$kind" ]; then echo 'gh: API rate limit exceeded (HTTP 403)' >&2; exit 1; fi
 if [ -f "$d/answer" ]; then cat "$d/answer"; exit 0; fi
 echo ok"#,
@@ -853,6 +872,12 @@ echo ok"#,
     /// How many calls the `gh` in `dir` has recorded.
     pub(crate) fn calls_in(dir: &Path) -> usize {
         fs::read_to_string(dir.join("calls.log")).map_or(0, |log| log.lines().count())
+    }
+
+    /// Makes the [`limiting_gh`] in `dir` rate limit the budget `name` (`rest` or `graphql`)
+    /// with `stderr` as gh's error.
+    pub(crate) fn limit_saying(dir: &Path, name: &str, stderr: &str) {
+        fs::write(dir.join(format!("limited-{name}")), stderr).unwrap();
     }
 
     /// Makes the [`limiting_gh`] in `dir` rate limit the budget `name` (`rest` or `graphql`),
@@ -879,7 +904,7 @@ mod tests {
 
     use nix::unistd::Pid;
 
-    use super::testing::{WALL0, calls_in, fake_gh, limit, limiting_gh};
+    use super::testing::{WALL0, calls_in, fake_gh, limit, limit_saying, limiting_gh};
     use super::*;
     use crate::clock::FakeClock;
 
@@ -2229,6 +2254,38 @@ mod tests {
         .with_program(spent.dir.path().join("gh"));
         rate_limited_error(other.gh(&args(&["api", "user"])));
         assert_eq!(spent.calls(), 3);
+    }
+
+    #[test]
+    fn a_secondary_limit_or_http_429_waits_the_unknown_wait_and_a_primary_limit_the_known_reset() {
+        let unknown = WALL0 + u64::try_from(UNKNOWN_RESET_WAIT.as_millis()).unwrap();
+        let known = WALL0 + 50 * 60 * 1000;
+        for (stderr, until) in [
+            (
+                "gh: You have exceeded a secondary rate limit. Please wait a few minutes before you try again. (HTTP 403)",
+                unknown,
+            ),
+            ("gh: HTTP 429: Too Many Requests", unknown),
+            (
+                "GraphQL: API rate limit exceeded for user ID 1. (HTTP 403)",
+                known,
+            ),
+        ] {
+            let spent = PauseRig::new();
+            // The last answer had points left; its reset is the primary quota's.
+            spent.budget.lock().unwrap().quota = Some(Quota {
+                remaining: 4000,
+                limit: 5000,
+                reset_at: crate::factory::ledger::format_ts(known),
+            });
+            limit_saying(spent.dir.path(), "graphql", stderr);
+            rate_limited_error(spent.graphql());
+            assert_eq!(
+                paused_until(spent.graphql(), Budget::Graphql),
+                crate::factory::ledger::format_ts(until),
+                "{stderr}"
+            );
+        }
     }
 
     #[test]
