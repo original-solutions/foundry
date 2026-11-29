@@ -2411,6 +2411,20 @@ mod tests {
             assert_eq!(rig.sim.labels(), vec!["factory:triage"]);
         }
 
+        /// The issue is assigned to the project's first login while the second acts: that is
+        /// still the factory's, so the repair finishes the claim.
+        #[test]
+        fn treats_an_assignee_that_is_another_login_of_the_project_as_ours() {
+            let mut rig = Rig::new();
+            rig.project.login = "second".into();
+            rig.project.logins = vec![LOGIN.into(), "second".into()];
+            rig.sim.set_assignees(&[LOGIN]);
+            let error = RunError::Invalid("the claim call failed".into());
+            repair_claim(&rig.ctx(), ISSUE, &run_id(1), error).unwrap();
+            assert_eq!(rig.sim.labels(), vec!["factory:triage"]);
+            assert_eq!(rig.sim.assignees(), vec![LOGIN]);
+        }
+
         /// The runner's case "assigns and labels when both factory labels are gone and nobody is
         /// assigned".
         #[test]
@@ -2931,6 +2945,16 @@ mod tests {
             assert_eq!(pass(&rig, &run), StartStep::Waiting(Wait::Workspace));
             show_workspace(&mut rig);
             (rig, run)
+        }
+
+        /// The issue is assigned to the project's first login while the second acts: still the
+        /// factory's, so the launch goes on.
+        #[test]
+        fn an_assignee_that_is_another_login_of_the_project_is_the_factorys() {
+            let (mut rig, run) = claimed_rig();
+            rig.project.login = "second".into();
+            rig.project.logins = vec![LOGIN.into(), "second".into()];
+            assert_eq!(pass(&rig, &run), StartStep::Waiting(Wait::Workspace));
         }
 
         /// Claimed and started: the session runs and the issue is building.

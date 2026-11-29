@@ -2752,6 +2752,20 @@ mod tests {
             }
         }
 
+        /// The issue is assigned to the project's first login while the second acts: still the
+        /// factory's, so the old claim is released, every login of the project taken off.
+        #[test]
+        fn an_old_claim_assigned_to_another_login_of_the_project_is_released() {
+            let (mut rig, run) = waiting_in_needs_info();
+            rig.project.login = "second".into();
+            rig.project.logins = vec![LOGIN.into(), "second".into()];
+            rig.sim.set_labels(&["factory:building"]);
+            rig.sim.set_assignees(&[LOGIN]);
+            assert_eq!(pass(&rig, &run), BuildStep::NeedsInfo);
+            assert_eq!(rig.sim.labels(), ["factory:needs-info"]);
+            assert!(rig.sim.assignees().is_empty(), "{:?}", rig.sim.assignees());
+        }
+
         #[test]
         fn that_an_older_version_claimed_back_before_its_marker_is_given_the_issue_back() {
             let (rig, run) = waiting_in_needs_info();
