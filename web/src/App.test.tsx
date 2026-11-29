@@ -1800,6 +1800,48 @@ describe("App", () => {
     await waitFor(() => expect(calls.map((c) => c.url).sort()).toEqual(["/api/terminals/t3/close", "/api/terminals/t4/close", "/api/terminals/t5/close"]));
   });
 
+  it("counts a terminal already gone (404) as cleared, so a batch with one says nothing", async () => {
+    const calls = mockActions(new Response(null, { status: 204 }), json(404, { error: "terminal t4 is not a live terminal of this machine" }), new Response(null, { status: 204 }));
+    await open("/terminals/t1", {
+      ...ended,
+      records: [...ended.records, workspace(ME, "w2", "fix logout"), terminal(ME, "t5", "w2", "exited", { exit_code: 0 })],
+    });
+
+    fireEvent.click(within(screen.getByRole("navigation")).getByRole("button", { name: "Clear 3 ended" }));
+
+    await waitFor(() => expect(calls).toHaveLength(3));
+    await act(async () => {});
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("tries every terminal of a batch and counts only the real failures", async () => {
+    const calls = mockActions(new Response(null, { status: 204 }), json(500, { error: "the holder is gone" }), new Response(null, { status: 204 }));
+    await open("/terminals/t1", {
+      ...ended,
+      records: [...ended.records, workspace(ME, "w2", "fix logout"), terminal(ME, "t5", "w2", "exited", { exit_code: 0 })],
+    });
+
+    fireEvent.click(within(screen.getByRole("navigation")).getByRole("button", { name: "Clear 3 ended" }));
+
+    expect((await screen.findByRole("alert")).textContent).toMatch(/^Could not clear 1 of 3 ended terminals: the holder is gone\./);
+    expect(calls).toHaveLength(3);
+  });
+
+  it("counts a close that never reached the daemon as a failure too, and names the first one", async () => {
+    const lost = Promise.reject(new TypeError("Failed to fetch"));
+    lost.catch(() => {});
+    const calls = mockActions(new Response(null, { status: 204 }), lost, json(500, { error: "the holder is gone" }));
+    await open("/terminals/t1", {
+      ...ended,
+      records: [...ended.records, workspace(ME, "w2", "fix logout"), terminal(ME, "t5", "w2", "exited", { exit_code: 0 })],
+    });
+
+    fireEvent.click(within(screen.getByRole("navigation")).getByRole("button", { name: "Clear 3 ended" }));
+
+    expect((await screen.findByRole("alert")).textContent).toMatch(/^Could not clear 2 of 3 ended terminals: Failed to fetch\./);
+    expect(calls).toHaveLength(3);
+  });
+
   it("clears the ended terminals from the rail's sessions list", async () => {
     const calls = mockActions(new Response(null, { status: 204 }));
     await open("/terminals/t1", ended);
@@ -1987,7 +2029,7 @@ describe("App", () => {
   });
 
   it("says why a terminal could not be ended", async () => {
-    mockActions(json(404, { error: "no such terminal" }));
+    mockActions(json(500, { error: "no such terminal" }));
     await open("/terminals/t1", ended);
     fireEvent.contextMenu(within(screen.getByRole("group", { name: "fix login" })).getByRole("link", { name: /^shell 3 Failed · exit 2/ }));
     fireEvent.click(within(await screen.findByRole("menu")).getByRole("menuitem", { name: "Clear" }));
