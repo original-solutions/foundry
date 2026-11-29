@@ -18,7 +18,9 @@ use std::process::Command;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
-use foundry_proto::factory::{FactoryKey, FactoryRecord, HostKind, NotHolding, RunEvent, RunId};
+use foundry_proto::factory::{
+    ActingAs, FactoryKey, FactoryRecord, HostKind, NotHolding, RunEvent, RunId,
+};
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 use foundry_proto::messages::{PROTOCOL, PeerMessage};
 use foundry_proto::record::{Record, Session};
@@ -259,13 +261,18 @@ impl Host for Rigged {
         self.inner.acting()
     }
 
-    fn tracker(&self, watched: &Watched) -> Option<Arc<dyn Commenting>> {
+    fn tracker(&self, watched: &Watched) -> Option<(Arc<dyn Commenting>, ActingAs)> {
         self.inner.token(&watched.login)?;
         let github: Arc<dyn Tracker> = Arc::new(Trapped {
             inner: self.inner.github.clone(),
             trap: self.trap.clone(),
         });
-        Some(Arc::new(Hiding::new(github, self.inner.hide())))
+        Some((
+            Arc::new(Hiding::new(github, self.inner.hide())),
+            ActingAs::Login {
+                login: watched.login.clone(),
+            },
+        ))
     }
 
     fn acting_login(&self, logins: &[String]) -> Result<Option<String>, String> {

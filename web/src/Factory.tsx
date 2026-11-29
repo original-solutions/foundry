@@ -2,7 +2,7 @@ import { useMutation } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useState, type ReactNode } from "react";
 import { stopRun, type FactoryOverview, type FactoryStatus, type FactoryWaiting, type FinishedRun, type HeldUp, type LiveRun, type SharedSettings } from "./api";
-import { githubRepo, issueUrl, parseRun, projectLine, tally, useFactoryOverview, type Repo, type Tally } from "./factory";
+import { credentialText, githubRepo, issueUrl, parseRun, projectLine, tally, useFactoryOverview, type Repo, type Tally } from "./factory";
 import { Intro, Line, LineNote, SettingsFold, STATIONS } from "./FactoryLine";
 import { rows, type MachineView, type WorkspaceView } from "./fleet";
 import { couldNot } from "./labels";
@@ -291,6 +291,7 @@ function Overview({
                 {line}
               </p>
             ))}
+            {factory.on && <p className="mt-2 text-sm text-neutral-300">{`GitHub credential: ${credentialText(status)}`}</p>}
             {/* docs/guide/factory.md still places these controls here; #391 (after #374) moves that guide text to Settings → Projects. */}
             <p className="mt-2 text-xs">
               <Link

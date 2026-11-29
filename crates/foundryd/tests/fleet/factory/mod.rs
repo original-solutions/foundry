@@ -32,7 +32,8 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
 use foundry_proto::factory::{
-    FactoryBody, FactoryRecord, FactorySettings, MachineHeld, ProjectFactory, RunEvent, RunId,
+    ActingAs, FactoryBody, FactoryRecord, FactorySettings, MachineHeld, ProjectFactory, RunEvent,
+    RunId,
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::record::{AnyRecord, Record, Session, Workspace};
@@ -472,10 +473,15 @@ impl Host for FleetHost {
         })
     }
 
-    fn tracker(&self, watched: &Watched) -> Option<Arc<dyn Commenting>> {
+    fn tracker(&self, watched: &Watched) -> Option<(Arc<dyn Commenting>, ActingAs)> {
         self.token(&watched.login)?;
         let github: Arc<dyn Tracker> = self.github.clone();
-        Some(Arc::new(Hiding::new(github, self.hide())))
+        Some((
+            Arc::new(Hiding::new(github, self.hide())),
+            ActingAs::Login {
+                login: watched.login.clone(),
+            },
+        ))
     }
 
     fn acting_login(&self, logins: &[String]) -> Result<Option<String>, String> {
