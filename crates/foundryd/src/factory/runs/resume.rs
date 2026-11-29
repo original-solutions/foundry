@@ -6752,6 +6752,10 @@ mod tests {
                         let case = format!("{state:?} {turn:?} {answer:?}");
                         let (rig, run) = ended_at_launch(state, turn.clone());
                         rig.worker.on_turn(Err(answer));
+                        // An owner that refuses the probe refuses every call the same way.
+                        rig.worker.on_end_sessions(Err(WorkerError::Failed(
+                            "the owner runs an older Foundry".into(),
+                        )));
                         let reason = messages::session_failed_at_launch(&session());
                         assert_eq!(
                             pass(&rig, &run),
@@ -6772,15 +6776,9 @@ mod tests {
                         assert!(!recorded.contains(messages::TIME_LIMIT), "{recorded}");
                         let comment = the_stuck_comment(&rig);
                         assert!(comment.contains(&reason), "{comment}");
-                        // Its sessions are ended and its workspace kept, as any stuck run's.
-                        assert!(archive_calls(&rig).is_empty(), "{case}");
-                        assert!(
-                            rig.worker
-                                .calls()
-                                .contains(&Call::EndSessions { workspace: old() }),
-                            "{case}: {:?}",
-                            rig.worker.calls()
-                        );
+                        // The session has ended: nothing more is asked of its machine, and
+                        // the workspace is kept, as any stuck run's is.
+                        assert_eq!(rig.worker.calls(), vec![probe(1)], "{case}");
                     }
                 }
             }
@@ -6790,9 +6788,12 @@ mod tests {
         /// synced: the turn is waited for, and nothing is decided or written.
         #[test]
         fn a_first_turn_the_worker_has_written_is_waited_for() {
-            for turn in [None, Some(turn_of(session(), old(), 0, 0))] {
+            let turns = [None, Some(turn_of(session(), old(), 0, 0))];
+            for (turn, said) in turns.into_iter().flat_map(|turn| {
+                [DONE_MESSAGE, "Still working on the tests."].map(|said| (turn.clone(), said))
+            }) {
                 let (rig, run) = ended_at_launch(SessionState::Failed, turn);
-                say(&rig, DONE_MESSAGE);
+                say(&rig, said);
                 let before = event_count(&rig, &run);
                 assert!(is_skipped(&pass(&rig, &run)));
                 assert_eq!(event_count(&rig, &run), before);
@@ -6824,6 +6825,15 @@ mod tests {
             let (code, recorded) = stuck_line(&rig, &run);
             assert_eq!(code, STUCK_AT_LAUNCH);
             assert!(recorded.contains(SESSION), "{recorded}");
+            // The finish asks the ended session's machine for nothing either.
+            assert!(
+                !rig.worker
+                    .calls()
+                    .iter()
+                    .any(|call| matches!(call, Call::EndSessions { .. })),
+                "{:?}",
+                rig.worker.calls()
+            );
         }
 
         #[test]
