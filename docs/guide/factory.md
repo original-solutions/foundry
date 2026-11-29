@@ -44,7 +44,7 @@ The factory calls GitHub with one credential for each project, and picks it agai
 
 Store an App's key as [Set up the factory](../install.md#a-github-app-key) describes. When the App's GitHub limit is spent, the factory does not fall back to a login: its passes wait on the App's pause, as [When GitHub's limit is spent](#when-githubs-limit-is-spent) describes.
 
-The factory's comments, label moves and ready-for-review marks made with the App show on GitHub as the App's bot, `<slug>[bot]`, such as `original-solutions-foundry[bot]`, not as a person. A label the App's bot applies counts as the factory's own. Sessions do not use the App: a run's session opens the run's pull request, pushes and comments with the token of the acting login, so that pull request shows as the login.
+Pull requests and comments made with the App show on GitHub as the App's bot, `<slug>[bot]`, such as `original-solutions-foundry[bot]`, not as a person. The factory makes its own comments, label moves and ready-for-review marks with the App. A label the App's bot applies counts as the factory's own. Sessions do not use the App and still use the acting login's token: a run's session opens the run's pull request, pushes and comments with it, so that pull request and the session's comments show as the login.
 
 To see which credential a project uses, read the **GitHub credential** line in the Factory view or the project's line in `foundryd status`.
 
