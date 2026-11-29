@@ -1,0 +1,330 @@
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { useState } from "react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { MachineHeld } from "./api";
+import type { MachineView } from "./fleet";
+import { MachineKept } from "./MachineKept";
+import { ME, OTHER, sample } from "./test-fixtures";
+import { json, mockFetch, renderApp } from "./test-utils";
+
+afterEach(() => vi.unstubAllGlobals());
+
+const laptop = (update?: string): MachineView => ({
+  id: OTHER,
+  name: "laptop",
+  listed: true,
+  status: "online",
+  sample: update ? { ...(sample(OTHER, 1).body as object), update_ready: update } as MachineView["sample"] : null,
+  workspaces: [],
+});
+
+const held = (over: Partial<MachineHeld> = {}): MachineHeld => ({
+  logins: ["octo"],
+  skill: true,
+  default: "octo",
+  gateway: { key: true, management: false },
+  ...over,
+});
+
+function show(over: { machine?: MachineView; held?: MachineHeld; protocols?: Record<string, number>; here?: string } = {}) {
+  return renderApp(
+    <MachineKept
+      machine={over.machine ?? laptop()}
+      held={"held" in over ? over.held : held()}
+      protocols={over.protocols ?? { [OTHER]: 7 }}
+      here={over.here ?? ME}
+    />,
+  );
+}
+
+const type = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
+const value = (label: string) => (screen.getByLabelText(label) as HTMLInputElement).value;
+
+const noSecret = (client: { getMutationCache(): { getAll(): { state: unknown }[] }; getQueryCache(): { getAll(): { state: unknown }[] } }, secret: string) => {
+  expect(JSON.stringify(client.getMutationCache().getAll().map((m) => m.state))).not.toContain(secret);
+  expect(JSON.stringify(client.getQueryCache().getAll().map((q) => q.state))).not.toContain(secret);
+  expect(JSON.stringify({ ...localStorage, ...sessionStorage })).not.toContain(secret);
+};
+const UNCONFIRMED = "Save could not be confirmed. Check laptop's page once it reports again.";
+
+/** Renders the section with protocols the test can change, as the events socket changes them. */
+async function showLockable() {
+  let setProtocols: (p: Record<string, number>) => void = () => {};
+  function Harness() {
+    const [protocols, set] = useState<Record<string, number>>({ [OTHER]: 7 });
+    setProtocols = set;
+    return <MachineKept machine={laptop()} held={held()} protocols={protocols} here={ME} />;
+  }
+  await renderApp(<Harness />);
+  return (p: Record<string, number>) => act(() => setProtocols(p));
+}
+
+function pending504() {
+  let resolve: (r: Response) => void = () => {};
+  vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((r) => (resolve = r))));
+  return () => resolve(json(504, { error: "link dropped" }));
+}
+
+describe("MachineKept", () => {
+  it("locks while the machine is offline, with the values as last reported", async () => {
+    await show({ protocols: {}, held: held({ logins: ["octo", "work"] }) });
+    const banner = screen.getByRole("status");
+    expect(banner.textContent).toContain("laptop is offline");
+    expect(banner.textContent).toContain("can be changed when it is back");
+    expect(banner.textContent).toContain("as last reported");
+    expect(screen.queryByRole("button", { name: /Add token|Replace|Set|Make/ })).toBeNull();
+    expect(screen.queryByLabelText("Token")).toBeNull();
+    expect(screen.queryByRole("button", { name: /Make .* default/ })).toBeNull();
+    expect(screen.getByText("octo")).toBeTruthy();
+    expect(screen.getByText("Set")).toBeTruthy();
+  });
+
+  it("locks on protocol 6 and offers the update only while one is ready", async () => {
+    const { unmount } = await show({ protocols: { [OTHER]: 6 }, held: held({ logins: ["octo", "work"] }) });
+    expect(screen.getByRole("status").textContent).toContain("Changing this from here needs a newer Foundry on laptop.");
+    expect(screen.getByRole("status").textContent).not.toContain("Install the update above.");
+    expect(screen.queryByLabelText("Token")).toBeNull();
+    expect(screen.queryByRole("button", { name: /Make .* default/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Replace|Set/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Add token" })).toBeNull();
+    unmount();
+    await show({ machine: laptop("v0.9.1"), protocols: { [OTHER]: 6 } });
+    expect(screen.getByRole("status").textContent).toContain("Install the update above.");
+  });
+
+  it("is editable on the machine serving the page with no protocol entry", async () => {
+    await show({ machine: { ...laptop(), id: ME }, protocols: {} });
+    expect(screen.getByLabelText("Token")).toBeTruthy();
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("takes the token and each key in a password field the browser does not fill", async () => {
+    await show();
+    for (const label of ["Token", "New gateway key", "New gateway management key"]) {
+      const input = screen.getByLabelText(label);
+      expect(input.getAttribute("type")).toBe("password");
+      expect(input.getAttribute("autocomplete")).toBe("new-password");
+    }
+  });
+
+  it("gives a key field no top margin, so it lines up with its button", async () => {
+    await show();
+    for (const label of ["New gateway key", "New gateway management key"]) {
+      expect(screen.getByLabelText(label).className.split(/\s+/).filter((c) => /^m[ty]?-/.test(c))).toEqual([]);
+    }
+  });
+
+  it("files a token under the login as typed without its surrounding spaces", async () => {
+    const calls = mockFetch(new Response(null, { status: 204 }));
+    await show();
+    type("Login", " octo ");
+    type("Token", "ghp_secret");
+    fireEvent.click(screen.getByRole("button", { name: "Add token" }));
+    await screen.findByText("Token stored for octo.");
+    expect(calls).toEqual([{ url: `/api/machines/${OTHER}/secrets`, method: "POST", body: { name: "github:octo", value: "ghp_secret" } }]);
+  });
+
+  it("sends nothing for a login of only spaces", async () => {
+    const calls = mockFetch(new Response(null, { status: 204 }));
+    await show();
+    type("Login", "   ");
+    type("Token", "ghp_secret");
+    const add = screen.getByRole("button", { name: "Add token" }) as HTMLButtonElement;
+    expect(add.disabled).toBe(true);
+    fireEvent.submit(add.closest("form")!);
+    await act(async () => {});
+    expect(calls).toEqual([]);
+  });
+
+  it("sends one request for Add token and clears both fields on success", async () => {
+    const calls = mockFetch(new Response(null, { status: 204 }));
+    const { client } = await show();
+    type("Login", "octo");
+    type("Token", "ghp_secret");
+    fireEvent.click(screen.getByRole("button", { name: "Add token" }));
+    await screen.findByText("Token stored for octo.");
+    expect(calls).toEqual([{ url: `/api/machines/${OTHER}/secrets`, method: "POST", body: { name: "github:octo", value: "ghp_secret" } }]);
+    expect(value("Login")).toBe("");
+    expect(value("Token")).toBe("");
+    noSecret(client, "ghp_secret");
+  });
+
+  it("clears both fields on a 400, shows its text and keeps the token out of the page", async () => {
+    const calls = mockFetch(json(400, { error: "the value must be one line" }));
+    const { client } = await show();
+    type("Login", "octo");
+    type("Token", "ghp_secret");
+    fireEvent.click(screen.getByRole("button", { name: "Add token" }));
+    await screen.findByText("the value must be one line");
+    expect(calls).toHaveLength(1);
+    expect(value("Login")).toBe("");
+    expect(value("Token")).toBe("");
+    expect(document.body.innerHTML).not.toContain("ghp_secret");
+    expect(document.body.textContent).not.toContain("ghp_secret");
+    for (const input of document.querySelectorAll("input")) expect(input.value).not.toContain("ghp_secret");
+    noSecret(client, "ghp_secret");
+  });
+
+  it("reads unknown for both keys when the record has no gateway", async () => {
+    await show({ held: { logins: [], skill: false } });
+    expect(screen.getAllByText("unknown")).toHaveLength(2);
+  });
+
+  it("reads the logins as unknown when there is no held record", async () => {
+    await show({ held: undefined });
+    expect(within(screen.getByRole("heading", { name: "GitHub logins" }).parentElement!).getByText("unknown")).toBeTruthy();
+  });
+
+  it("reports a 504 as unconfirmed", async () => {
+    const calls = mockFetch(json(504, { error: "link dropped" }));
+    await show();
+    type("New gateway key", "k-1");
+    fireEvent.click(screen.getByRole("button", { name: "Replace gateway key" }));
+    await screen.findByText("Save could not be confirmed. Check laptop's page once it reports again.");
+    expect(value("New gateway key")).toBe("");
+    expect(calls).toHaveLength(1);
+  });
+
+  it("reports no answer as unconfirmed", async () => {
+    const fetcher = vi.fn(() => Promise.reject(new TypeError("Failed to fetch")));
+    vi.stubGlobal("fetch", fetcher);
+    await show();
+    type("New gateway key", "k-1");
+    fireEvent.click(screen.getByRole("button", { name: "Replace gateway key" }));
+    await screen.findByText("Save could not be confirmed. Check laptop's page once it reports again.");
+    expect(document.body.innerHTML).not.toContain("k-1");
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
+  it("marks the default and sends Make default for another login", async () => {
+    const calls = mockFetch(new Response(null, { status: 204 }));
+    await show({ held: held({ logins: ["octo", "work"] }) });
+    expect(screen.getAllByRole("button", { name: /Make .* default/ })).toHaveLength(1);
+    expect(within(screen.getByText("octo").closest("li")!).getByText("default")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Make work default" }));
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(calls[0]).toEqual({ url: `/api/machines/${OTHER}/github/default`, method: "POST", body: { login: "work" } });
+    await screen.findByText("work is the default once laptop reports again.");
+  });
+
+  it("shows a refusal of Make default and not the success line", async () => {
+    mockFetch(json(400, { error: "no token held for that login" }));
+    await show({ held: held({ logins: ["octo", "work"] }) });
+    fireEvent.click(screen.getByRole("button", { name: "Make work default" }));
+    await screen.findByText("no token held for that login");
+    expect(screen.queryByText(/is the default once/)).toBeNull();
+  });
+
+  it("reports a 504 on Make default as unconfirmed", async () => {
+    mockFetch(json(504, { error: "link dropped" }));
+    await show({ held: held({ logins: ["octo", "work"] }) });
+    fireEvent.click(screen.getByRole("button", { name: "Make work default" }));
+    await screen.findByText(UNCONFIRMED);
+  });
+
+  it("sends one request for two clicks on Make default before the answer", async () => {
+    const answer = pending504();
+    const fetcher = vi.mocked(fetch);
+    await show({ held: held({ logins: ["octo", "work"] }) });
+    const make = screen.getByRole("button", { name: "Make work default" });
+    fireEvent.click(make);
+    fireEvent.click(make);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    await act(async () => answer());
+    await screen.findByText(UNCONFIRMED);
+  });
+
+  it("says a default with no token is held by nobody", async () => {
+    await show({ held: held({ logins: ["work"], default: "octo" }) });
+    expect(screen.getByText("octo").closest("li")!.textContent).toContain("default, no token held");
+  });
+
+  it("says what a stored gateway key means for sessions", async () => {
+    const calls = mockFetch(new Response(null, { status: 204 }));
+    const { client } = await show();
+    type("New gateway key", "k-1");
+    fireEvent.click(screen.getByRole("button", { name: "Replace gateway key" }));
+    await screen.findByText(/Sessions started from now on use the new key\. Running sessions keep the old one until they end\. Revoke the old key at the gateway\./);
+    expect(calls[0].body).toEqual({ name: "gateway", value: "k-1" });
+    noSecret(client, "k-1");
+  });
+
+  it("clears a refused gateway key, shows the daemon's text and keeps the key out of the page", async () => {
+    const calls = mockFetch(json(400, { error: "the value must be one line" }));
+    const { client } = await show();
+    type("New gateway key", "k-secret");
+    fireEvent.click(screen.getByRole("button", { name: "Replace gateway key" }));
+    await screen.findByText("the value must be one line");
+    expect(calls).toHaveLength(1);
+    expect(screen.queryByText(/Sessions started from now on/)).toBeNull();
+    expect(value("New gateway key")).toBe("");
+    expect(document.body.innerHTML).not.toContain("k-secret");
+    noSecret(client, "k-secret");
+  });
+
+  it("does not promise a health check when the management key store answers 204", async () => {
+    mockFetch(new Response(null, { status: 204 }));
+    await show();
+    type("New gateway management key", "m-1");
+    fireEvent.click(screen.getByRole("button", { name: "Set gateway management key" }));
+    await screen.findByText("Stored.");
+    expect(screen.queryByText("The next health check uses the new key.")).toBeNull();
+  });
+
+  it("says the next health check uses a stored management key", async () => {
+    const calls = mockFetch(json(200, { health_check: "next" }));
+    await show();
+    type("New gateway management key", "m-1");
+    fireEvent.click(screen.getByRole("button", { name: "Set gateway management key" }));
+    await screen.findByText("The next health check uses the new key.");
+    expect(calls[0].body).toEqual({ name: "gateway-management", value: "m-1" });
+  });
+
+  it("keeps Add token's unconfirmed line when the section locks while the call is out", async () => {
+    const answer = pending504();
+    const lock = await showLockable();
+    type("Login", "octo");
+    type("Token", "ghp_secret");
+    fireEvent.click(screen.getByRole("button", { name: "Add token" }));
+    lock({});
+    expect(screen.getByRole("status").textContent).toContain("laptop is offline");
+    await act(async () => answer());
+    await screen.findByText(UNCONFIRMED);
+    expect(screen.getByRole("status").textContent).toContain("laptop is offline");
+  });
+
+  it("keeps Add token's unconfirmed line when the section locks after the answer", async () => {
+    const answer = pending504();
+    const lock = await showLockable();
+    type("Login", "octo");
+    type("Token", "ghp_secret");
+    fireEvent.click(screen.getByRole("button", { name: "Add token" }));
+    await act(async () => answer());
+    await screen.findByText(UNCONFIRMED);
+    lock({});
+    expect(screen.getByText(UNCONFIRMED)).toBeTruthy();
+    expect(screen.getByText(/laptop is offline/)).toBeTruthy();
+  });
+
+  it("drops a typed but unsent token when the section locks", async () => {
+    const lock = await showLockable();
+    type("Login", "octo");
+    type("Token", "ghp_typed");
+    await lock({});
+    expect(document.body.innerHTML).not.toContain("ghp_typed");
+    await lock({ [OTHER]: 7 });
+    expect(value("Login")).toBe("");
+    expect(value("Token")).toBe("");
+    expect(document.body.innerHTML).not.toContain("ghp_typed");
+  });
+
+  it("drops a typed but unsent key when the section locks", async () => {
+    const lock = await showLockable();
+    type("New gateway key", "k-typed");
+    await lock({});
+    expect(document.body.innerHTML).not.toContain("k-typed");
+    await lock({ [OTHER]: 7 });
+    expect(value("New gateway key")).toBe("");
+    expect(document.body.innerHTML).not.toContain("k-typed");
+  });
+});

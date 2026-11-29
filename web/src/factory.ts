@@ -28,7 +28,43 @@ export function useFactoryOverview(statuses: Record<string, FactoryStatus> | und
 export const FactoryContext = createContext<Record<string, ProjectFactory> | undefined>(undefined);
 
 /** A project with no factory setting: off. */
-export const FACTORY_OFF: ProjectFactory = { on: false, login: "", paused: false };
+export const FACTORY_OFF: ProjectFactory = { on: false, login: "", paused: false, priority: "normal" };
+
+/** A project's factory setting as a key that does not depend on the order of a JSON object's fields. */
+const keyOf = (f: ProjectFactory) => `${f.on}|${f.paused}|${f.login}`;
+
+/**
+ * The daemon's answer to a project's last accepted save, shown until the settings catch up over the
+ * events socket, and the keys of every setting they may pass through on their way to it: what they
+ * held when each save of the chain was sent, and the answers before.
+ */
+export interface KeptAnswer {
+  value: ProjectFactory;
+  seen: string[];
+}
+
+/**
+ * `value`, the answer to a save sent from `sentFrom`, kept after `prior`, the answer that was kept
+ * when the save was sent, if any. What the settings hold when the answer arrives is not added: if
+ * they moved to an answer of the chain, `prior` already has it; if they moved anywhere else, it was
+ * a change made elsewhere, and without a version it cannot be told whether it came before this save
+ * or after, so the answer gives way to it and the settings are shown.
+ */
+export function keepAnswer(prior: KeptAnswer | undefined, value: ProjectFactory, sentFrom: ProjectFactory): KeptAnswer {
+  return { value, seen: [...new Set([...(prior?.seen ?? []), ...(prior ? [keyOf(prior.value)] : []), keyOf(sentFrom)])] };
+}
+
+/**
+ * Whether `kept` still stands over `held`, what the settings hold for its project now. It is dropped
+ * once they hold the answer, or a setting not seen on the way to it, so it cannot come back if they
+ * go back. The Projects dialog, which saves each control at once, and Settings → Projects, which
+ * saves a batch through its review bar, both take this rule as it is: two saves before the settings
+ * catch up can happen in either, and the settings can then catch up to them one at a time.
+ */
+export function stillKept(kept: KeptAnswer, held: ProjectFactory): boolean {
+  const key = keyOf(held);
+  return key !== keyOf(kept.value) && kept.seen.includes(key);
+}
 
 /** Each project's factory setting by project id, or `undefined` when nothing provides it. */
 export function useProjectFactory(): Record<string, ProjectFactory> | undefined {

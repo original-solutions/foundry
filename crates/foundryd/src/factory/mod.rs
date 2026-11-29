@@ -1361,6 +1361,7 @@ mod tests {
             on: true,
             login: login.into(),
             paused: false,
+            ..Default::default()
         };
         settings.project_factory.insert(project(1), on("bot"));
         settings.project_factory.insert(
@@ -1521,6 +1522,7 @@ mod tests {
                     on: true,
                     login: (*login).into(),
                     paused: false,
+                    ..Default::default()
                 },
             );
         }
@@ -2342,6 +2344,7 @@ mod tests {
                     on: true,
                     login: "bot".into(),
                     paused: false,
+                    ..Default::default()
                 },
             );
         }

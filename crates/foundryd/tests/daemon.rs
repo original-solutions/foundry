@@ -693,6 +693,7 @@ fn a_workspace_of_a_project_whose_factory_is_on_is_made_with_the_logins_token() 
                 on: true,
                 login: "octocat".into(),
                 paused: false,
+                ..Default::default()
             },
         );
     });
@@ -2024,6 +2025,7 @@ fn with_factory_on(settings: &mut SharedSettings, project: &Project) {
             on: true,
             login: "octocat".into(),
             paused: false,
+            ..Default::default()
         },
     );
 }
@@ -2181,6 +2183,7 @@ fn a_session_this_machine_marks_as_a_factory_session_raises_no_waiting_item_and_
                 on: true,
                 login: "octocat".into(),
                 paused: false,
+                ..Default::default()
             },
         );
     });
@@ -2279,6 +2282,7 @@ fn a_workspace_this_machine_marks_as_a_factory_workspace_raises_no_setup_failed_
                 on: true,
                 login: "octocat".into(),
                 paused: false,
+                ..Default::default()
             },
         );
     });
