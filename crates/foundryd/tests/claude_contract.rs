@@ -298,6 +298,21 @@ fn claude_code_posts_the_hooks_sessions_reads() {
         unlisted.is_empty(),
         "a Stop carries no background_tasks array: {unlisted:?}"
     );
+    // The test's turns start no background work and every notification is a permission
+    // dialog, so each `Stop` is a plain one, which makes the session idle, and each
+    // `Notification` asks, which makes it wait: not a held `Stop`, and not the idle notice.
+    for payload in &hooks {
+        let want = match payload["hook_event_name"].as_str() {
+            Some("Stop") => Hook::Stop,
+            Some("Notification") => Hook::Notification,
+            _ => continue,
+        };
+        assert_eq!(
+            Hook::from_payload(payload),
+            Some(want),
+            "sessions does not read this as {want:?}: {payload}"
+        );
+    }
     let end = hooks
         .iter()
         .find(|p| p["hook_event_name"] == "SessionEnd")
