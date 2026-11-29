@@ -551,7 +551,9 @@ impl Hold {
         self.session_at = Some(if owner == self.machine { version } else { 0 });
     }
 
-    /// Notes its session's record when `view` shows it.
+    /// Notes its session's record when `view` shows it. The workspace answers one of its
+    /// sessions, which may be another, such as an earlier one with a turn: the session is then
+    /// noted only once it has ended, when nothing of it runs on the machine.
     fn note(&mut self, view: &dyn FleetView) {
         if self.session_at.is_some() {
             return;
@@ -559,10 +561,21 @@ impl Hold {
         let Some((workspace, id)) = self.session else {
             return;
         };
-        if let Some(record) = view.session_of(workspace)
-            && record.body.id == id
-        {
-            self.noted((record.owner, record.version));
+        match view.session_of(workspace) {
+            Some(record) if record.body.id == id => {
+                self.noted((record.owner, record.version));
+            }
+            _ if matches!(
+                view.session_state(id),
+                Some(
+                    foundry_proto::state::SessionState::Finished
+                        | foundry_proto::state::SessionState::Failed
+                )
+            ) =>
+            {
+                self.session_at = Some(0);
+            }
+            _ => {}
         }
     }
 
