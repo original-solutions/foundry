@@ -191,7 +191,7 @@ use super::resume;
 use super::{
     Closing, Progress, RunContext, RunError, Stop, StuckStop, abandon, closed_issue,
     closed_issue_live, end_own_merge, end_run, go_stuck, issue_detail, moved_on_by_closing,
-    progress_from, recorded_reason, workspace_id,
+    progress_from, recorded_reason, without_session, workspace_id,
 };
 use crate::factory::github::{IssueDetail, TrackerError};
 use crate::factory::ledger::Ledger;
@@ -467,15 +467,6 @@ fn finish_begun(
         None,
     )?;
     Ok(reason.clone())
-}
-
-/// `seen` as of a run whose session cannot be asked to end: the steps that end one find none.
-fn without_session(seen: &Seen) -> Seen {
-    Seen {
-        thread_id: None,
-        launch_sent: false,
-        ..seen.clone()
-    }
 }
 
 /// Whether the machine of the workspace the run's session is in has been unreachable for as

@@ -1127,25 +1127,32 @@ pub enum Ending {
     Ended { keep: Option<WorkspaceId> },
 }
 
-/// What a closed issue means for a run about to go stuck, `None` when it goes stuck: with no
-/// snapshot in the context, for a run at `pr-open` or `stuck` (as [`closed_issue`] reads nothing
-/// for one), for an open issue, and when the issue cannot be read, which is no answer. The rules
-/// of [`closed_issue_live`], except that once the issue reads closed, a failed read of the
-/// run's pull requests is an error (nothing is written or stopped) and not a `None`.
-fn closing_before_stuck(ctx: &RunContext<'_>, at: &Progress) -> Result<Option<Closing>, RunError> {
-    if ctx.snapshot.is_none() || matches!(at.seen.state, Some(State::PrOpen | State::Stuck)) {
-        return Ok(None);
+/// What a closed issue means for a run about to go stuck, [`Closing::Open`] when it goes stuck:
+/// with no snapshot in the context, for a run that reads nothing ([`reads_nothing`]), for an
+/// open issue, and when the issue cannot be read, which is no answer. The rules of
+/// [`closed_issue_live`], except that once the issue reads closed, a failed read of the run's
+/// pull requests is an error (nothing is written or stopped) and not [`Closing::Open`].
+fn closing_before_stuck(ctx: &RunContext<'_>, at: &Progress) -> Result<Closing, RunError> {
+    if ctx.snapshot.is_none() || reads_nothing(&at.seen) {
+        return Ok(Closing::Open);
     }
     let Ok(issue) = issue_detail(ctx, at.run.issue()) else {
-        return Ok(None);
+        return Ok(Closing::Open);
     };
     let Ok(detail) = issue.live(ctx) else {
-        return Ok(None);
+        return Ok(Closing::Open);
     };
-    if !detail.closed {
-        return Ok(None);
+    moved_on_by_closing(ctx, &at.seen, detail.closed)
+}
+
+/// `seen` as of a run whose session cannot be asked to end, or was ended already: the steps
+/// that end one find none.
+fn without_session(seen: &Seen) -> Seen {
+    Seen {
+        thread_id: None,
+        launch_sent: false,
+        ..seen.clone()
     }
-    moved_on_by_closing(ctx, &at.seen, true).map(Some)
 }
 
 /// [`go_stuck`], with the session ended as `ending` says. A run already stuck is only
@@ -1172,24 +1179,26 @@ pub fn go_stuck_after(
     // An issue that has closed is not labelled or commented on: the run ends as the closed-issue
     // path ends it. A failed read of the issue is no answer, and the run goes stuck as it would
     // have; a failed read of its pull requests, once the issue reads closed, is an error with
-    // nothing written, and the next pass retries.
-    if let Some(closing) = closing_before_stuck(ctx, at)? {
-        if ending == Ending::Stop {
-            stop_session(ctx, at)?;
-        }
-        // Stopped above, or by the caller: the helpers stop nothing again.
-        let bare = Seen {
-            thread_id: None,
-            launch_sent: false,
-            ..at.seen.clone()
-        };
-        match closing {
-            Closing::OwnMerge(pull) => end_own_merge(ctx, &at.run, &bare, at.step, &pull)?,
-            _ => {
-                abandon(ctx, &at.run, &bare, at.step)?;
+    // nothing written, and the next pass retries. The session is stopped here or was by the
+    // caller, so the helpers are given none to stop again. A recorded gate pass changes nothing:
+    // `advance` and the gate leave an own merge after one to the gate's finish, but a run going
+    // stuck has no gate left to finish it.
+    match closing_before_stuck(ctx, at)? {
+        Closing::Open => {}
+        Closing::OwnMerge(pull) => {
+            if ending == Ending::Stop {
+                stop_session(ctx, at)?;
             }
+            end_own_merge(ctx, &at.run, &without_session(&at.seen), at.step, &pull)?;
+            return Ok(());
         }
-        return Ok(());
+        Closing::PersonsMove => {
+            if ending == Ending::Stop {
+                stop_session(ctx, at)?;
+            }
+            abandon(ctx, &at.run, &without_session(&at.seen), at.step)?;
+            return Ok(());
+        }
     }
     let keep = match ending {
         Ending::Stop => {
@@ -1297,12 +1306,18 @@ pub fn closed_issue(
     run: &RunId,
     seen: &Seen,
 ) -> Result<(Closing, Option<Issue>), RunError> {
-    if matches!(seen.state, Some(State::PrOpen | State::Stuck)) {
+    if reads_nothing(seen) {
         return Ok((Closing::Open, None));
     }
     let detail = issue_detail(ctx, run.issue())?;
     let closing = moved_on_by_closing(ctx, seen, detail.read().closed)?;
     Ok((closing, Some(detail)))
+}
+
+/// Whether the run has nothing left to write (`pr-open`, `stuck`), so that [`closed_issue`]
+/// asks nothing of GitHub about its issue.
+fn reads_nothing(seen: &Seen) -> bool {
+    matches!(seen.state, Some(State::PrOpen | State::Stuck))
 }
 
 /// [`closed_issue`] for a step about to stop the run: an issue the snapshot holds is read
@@ -4057,6 +4072,88 @@ mod tests {
             assert!(rig.worker.host_calls().is_empty());
             assert!(rig.sim.writes().is_empty(), "{:?}", rig.sim.writes());
             assert!(rig.finished(&run));
+        }
+
+        /// The gate's own stuck path ends the session before it goes stuck: an own merge ends
+        /// the run as merged with nothing stopped again and nothing kept.
+        #[test]
+        fn an_own_merge_with_the_session_already_ended_ends_the_run_as_merged_and_stops_nothing() {
+            let (rig, run) = snapped_rig();
+            own_merge(&rig, &run);
+            rig.sim.set_closed(true);
+            let mut at = progress(&rig, &run, State::Building);
+            go_stuck_after(
+                &rig.ctx(),
+                ISSUE,
+                &mut at,
+                "c",
+                stuck_stop(),
+                None,
+                Ending::Ended {
+                    keep: Some(workspace_id(WORKSPACE).unwrap()),
+                },
+            )
+            .unwrap();
+            assert_eq!(end_sessions(&rig), 0);
+            assert!(rig.worker.host_calls().is_empty());
+            assert!(rig.sim.writes().is_empty(), "{:?}", rig.sim.writes());
+            let finished = rig.events(&run).pop().unwrap();
+            assert_eq!(finished.event, "finished");
+            assert_eq!(finished.data["outcome"], "pr-open");
+            assert_eq!(finished.data["pr_end"], "merged");
+        }
+
+        /// A session that cannot be stopped on a closed issue is an error with nothing written:
+        /// the run is not finished over a live session, and the next pass stops it again.
+        #[test]
+        fn a_closed_issue_whose_session_cannot_be_stopped_writes_nothing_and_fails() {
+            let (rig, run) = snapped_rig();
+            rig.sim.set_closed(true);
+            rig.worker
+                .on_end_sessions(Err(WorkerError::Unreachable("gone".into())));
+            let mut at = progress(&rig, &run, State::Building);
+            let result = go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None);
+            assert!(matches!(result, Err(RunError::Worker(_))), "{result:?}");
+            assert_eq!(end_sessions(&rig), 1);
+            assert!(rig.sim.writes().is_empty(), "{:?}", rig.sim.writes());
+            assert!(rig.worker.host_calls().is_empty());
+            assert!(!rig.finished(&run));
+        }
+
+        /// A recorded gate pass does not hand an own merge to the gate here, as `advance` does:
+        /// the run is going stuck, so no gate is left to finish it, and it ends as merged.
+        #[test]
+        fn an_own_merge_after_a_recorded_gate_pass_ends_the_run_as_merged_and_writes_nothing() {
+            let (rig, run) = snapped_rig();
+            own_merge(&rig, &run);
+            rig.write(
+                &run,
+                Event::GateCommand {
+                    attempt: 1,
+                    command: "cargo test".into(),
+                    exit_code: 0,
+                    duration_ms: 5,
+                },
+            );
+            rig.step(&run, &format!("gate-passed {SHA} 1"));
+            assert!(rig.ctx().seen(&run).unwrap().pass.is_some());
+            rig.sim.set_closed(true);
+            let mut at = progress(&rig, &run, State::Building);
+            go_stuck_after(
+                &rig.ctx(),
+                ISSUE,
+                &mut at,
+                "c",
+                stuck_stop(),
+                None,
+                Ending::Ended { keep: None },
+            )
+            .unwrap();
+            assert!(rig.sim.writes().is_empty(), "{:?}", rig.sim.writes());
+            let finished = rig.events(&run).pop().unwrap();
+            assert_eq!(finished.event, "finished");
+            assert_eq!(finished.data["outcome"], "pr-open");
+            assert_eq!(finished.data["pr_end"], "merged");
         }
 
         /// A run the ledger has at `pr-open` is not read: the issue's closing is no concern of
