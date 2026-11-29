@@ -17,6 +17,7 @@ pub mod cli;
 pub mod fake;
 pub mod ids;
 pub mod keys;
+pub mod worker;
 
 use std::fmt;
 

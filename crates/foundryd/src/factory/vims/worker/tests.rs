@@ -221,7 +221,12 @@ impl Rig {
     }
 
     fn record(&self) -> Vec<VimsWorkspace> {
-        let held = self.store.lock().unwrap().host_runs("acme/widgets").unwrap();
+        let held = self
+            .store
+            .lock()
+            .unwrap()
+            .host_runs("acme/widgets")
+            .unwrap();
         held.into_iter()
             .flat_map(|h| {
                 let HostRunBody::Vims(v) = h.body;
@@ -321,7 +326,10 @@ fn a_create_writes_the_record_before_it_sends_new() {
     assert_eq!(held.source, "golden:abc123");
     assert_eq!(held.commit, BASE);
     assert_eq!(held.attempts, BTreeMap::from([("create".to_owned(), 1)]));
-    assert_eq!(held.setup, [FETCH_MAIN, &checkout_new("fac/7-1"), "cargo fetch"]);
+    assert_eq!(
+        held.setup,
+        [FETCH_MAIN, &checkout_new("fac/7-1"), "cargo fetch"]
+    );
     assert_eq!(held.vims_id, None);
     drop(seen);
     assert_eq!(rig.entry().vims_id.as_deref(), Some("wsp_1"));
@@ -354,7 +362,10 @@ fn an_existing_branch_is_fetched_and_checked_out_with_its_provision_read_at_its_
         .create(VIMS, existing("fac/7-1-f1", "feature/x"))
         .unwrap();
     assert_eq!(id, workspace_id(&run(), Role::Feedback(1)));
-    assert_eq!(rig.hub.reads(), ["tip feature/x", &format!("file {BRANCH}")]);
+    assert_eq!(
+        rig.hub.reads(),
+        ["tip feature/x", &format!("file {BRANCH}")]
+    );
     let entry = rig.entry();
     assert_eq!(entry.role, Role::Feedback(1));
     assert_eq!(entry.commit, BRANCH);
@@ -422,6 +433,7 @@ fn a_tracker_that_cannot_be_reached_is_unreachable_and_one_that_refuses_is_a_fai
         Err(WorkerError::Unreachable(_))
     ));
     rig.hub.tips.lock().unwrap().remove("main");
+    rig.on("templates show", TEMPLATE);
     assert!(matches!(rig.create_build(), Err(WorkerError::Failed(_))));
     assert!(rig.calls_of("new").is_empty());
     assert!(rig.record().is_empty());
@@ -445,7 +457,10 @@ fn a_refused_branch_name_sends_nothing() {
                 },
             ),
         );
-        assert!(matches!(made, Err(WorkerError::Failed(_))), "branch {bad:?}");
+        assert!(
+            matches!(made, Err(WorkerError::Failed(_))),
+            "branch {bad:?}"
+        );
         let made = worker.create(VIMS, existing("fac/7-1-f1", bad));
         assert!(matches!(made, Err(WorkerError::Failed(_))), "name {bad:?}");
     }
@@ -580,7 +595,10 @@ fn a_later_round_reads_the_template_again_and_never_copies_the_key_of_another_ro
         "templates show",
         r#"{"name":"widgets","sourceKey":"golden:newer","sources":[{"repo":"acme/widgets","path":"/workspace/widgets"}]}"#,
     );
-    rig.on("new", r#"{"id":"op_f","status":"running","workspaceId":"wsp_2"}"#);
+    rig.on(
+        "new",
+        r#"{"id":"op_f","status":"running","workspaceId":"wsp_2"}"#,
+    );
     rig.create_build().unwrap();
     rig.worker()
         .create(VIMS, existing("fac/7-1-f1", "feature/x"))
@@ -706,7 +724,10 @@ fn every_changing_call_is_sent_after_the_record_holds_its_attempt_and_one_step_g
         let mut parts = key.rsplit('/');
         let (attempt, step) = (parts.next().unwrap(), parts.next().unwrap());
         let held = held.as_ref().expect("a record before the call");
-        assert_eq!(held.attempts.get(step).map(u32::to_string).as_deref(), Some(attempt));
+        assert_eq!(
+            held.attempts.get(step).map(u32::to_string).as_deref(),
+            Some(attempt)
+        );
     }
     let entry = rig.entry();
     assert_eq!(entry.attempts.len(), 4);
@@ -823,13 +844,18 @@ fn a_refused_create_is_tried_again_under_the_next_attempt() {
 fn a_refused_step_is_tried_again_under_the_next_attempt_on_a_later_pass() {
     let rig = Rig::new();
     rig.script_build(0);
-    rig.fake
-        .on("exec", Reply::refused("PRECONDITION_FAILED", "the workspace is busy"));
+    rig.fake.on(
+        "exec",
+        Reply::refused("PRECONDITION_FAILED", "the workspace is busy"),
+    );
     rig.on("exec", r#"{"id":"op_1","status":"running"}"#);
     rig.create_build().unwrap();
     rig.worker().advance(build_id()).unwrap();
     assert_eq!(rig.entry().attempts["fetch"], 2);
-    assert_eq!(rig.exec_keys(), ["foundry/acme__widgets__7__1/build/fetch/1"]);
+    assert_eq!(
+        rig.exec_keys(),
+        ["foundry/acme__widgets__7__1/build/fetch/1"]
+    );
     rig.worker().advance(build_id()).unwrap();
     assert_eq!(
         rig.exec_keys(),
@@ -839,7 +865,7 @@ fn a_refused_step_is_tried_again_under_the_next_attempt_on_a_later_pass() {
         ]
     );
     assert_eq!(rig.entry().attempts["fetch"], 2);
-    assert!(rig.entry().attempts.get("checkout").is_none());
+    assert!(!rig.entry().attempts.contains_key("checkout"));
 }
 
 #[test]
@@ -868,8 +894,10 @@ fn a_step_that_could_not_run_is_tried_again_under_the_next_attempt() {
 fn a_send_that_gets_no_answer_is_looked_up_by_its_key_before_it_is_sent_again() {
     let rig = Rig::new();
     rig.script_build(0);
-    rig.fake
-        .on("exec", Reply::ok(r#"{"id":"op_1","status":"running"}"#).dropped());
+    rig.fake.on(
+        "exec",
+        Reply::ok(r#"{"id":"op_1","status":"running"}"#).dropped(),
+    );
     rig.create_build().unwrap();
     rig.worker().advance(build_id()).unwrap();
     assert_eq!(rig.exec_keys().len(), 1);
@@ -884,7 +912,11 @@ fn a_coordinator_killed_between_two_setup_commands_runs_neither_twice() {
     let rig = Rig::new();
     rig.script_build(3);
     rig.create_build().unwrap();
-    // Each pass is a coordinator that knows nothing but the record and the keys.
+    // Each pass is a coordinator that knows nothing but the record and the keys, so it reads
+    // the template's checkout path again before each command it sends.
+    for _ in 0..3 {
+        rig.on("templates show", TEMPLATE);
+    }
     for _ in 0..4 {
         rig.worker_with(Arc::default()).advance(build_id()).unwrap();
     }
@@ -911,6 +943,7 @@ fn a_coordinator_killed_after_the_record_and_before_the_send_sends_the_same_key(
     rig.create_build().unwrap();
     rig.worker().advance(build_id()).unwrap();
     assert_eq!(rig.entry().attempts["fetch"], 1);
+    rig.on("templates show", TEMPLATE);
     rig.worker_with(Arc::default()).advance(build_id()).unwrap();
     assert_eq!(
         rig.exec_keys(),
@@ -937,7 +970,8 @@ fn build_ending(rig: &Rig, ended: &str) -> Result<(), WorkerError> {
     rig.worker().advance(build_id())
 }
 
-const NOISY: &str = "downloaded abcdefghij0123456789klmnopqr from https://github.com/o/r/pull/1 failed";
+const NOISY: &str =
+    "downloaded abcdefghij0123456789klmnopqr from https://github.com/o/r/pull/1 failed";
 
 #[test]
 fn a_provision_failure_is_never_run_again_and_reads_as_its_exit_code_with_the_logs_as_its_tail() {
@@ -946,7 +980,10 @@ fn a_provision_failure_is_never_run_again_and_reads_as_its_exit_code_with_the_lo
     build_ending(&rig, r#"{"id":"op_3","status":"succeeded","exitCode":2}"#).unwrap();
     let view = view_of(&rig, Some(rig.spy.clone() as Arc<dyn Vims>), Duration::ZERO);
     let terminal = setup_terminal(&run(), Role::Build);
-    assert_eq!(view.terminal(terminal), Some((TerminalState::Exited, Some(2))));
+    assert_eq!(
+        view.terminal(terminal),
+        Some((TerminalState::Exited, Some(2)))
+    );
     let tail = rig.worker().tail(terminal).unwrap();
     assert!(tail.contains("https://github.com/o/r/pull/1"), "{tail}");
     assert!(!tail.contains("abcdefghij0123456789klmnopqr"), "{tail}");
@@ -962,7 +999,10 @@ fn a_failure_reads_the_same_after_a_restart() {
     rig.on("operation logs", NOISY);
     build_ending(&rig, r#"{"id":"op_3","status":"succeeded","exitCode":2}"#).unwrap();
     let fresh: Arc<VimsState> = Arc::default();
-    rig.on("operation show", r#"{"id":"op_3","status":"succeeded","exitCode":2}"#);
+    rig.on(
+        "operation show",
+        r#"{"id":"op_3","status":"succeeded","exitCode":2}"#,
+    );
     rig.on("operation logs", NOISY);
     rig.worker_with(fresh.clone()).advance(build_id()).unwrap();
     assert!(matches!(
@@ -982,7 +1022,10 @@ fn a_command_past_its_limit_reads_as_124() {
     .unwrap();
     let terminal = setup_terminal(&run(), Role::Build);
     let view = view_of(&rig, None, Duration::ZERO);
-    assert_eq!(view.terminal(terminal), Some((TerminalState::Exited, Some(124))));
+    assert_eq!(
+        view.terminal(terminal),
+        Some((TerminalState::Exited, Some(124)))
+    );
     assert_eq!(rig.exec_keys().len(), 3);
     assert_eq!(rig.worker().tail(terminal).unwrap(), "");
 }
@@ -1010,8 +1053,10 @@ fn an_outcome_that_stays_unknown_reads_as_exited_with_no_code_and_its_reason_is_
     for _ in 0..3 {
         rig.worker().advance(build_id()).unwrap();
     }
-    rig.fake
-        .on("operation show", Reply::refused("NOT_FOUND", "no such operation"));
+    rig.fake.on(
+        "operation show",
+        Reply::refused("NOT_FOUND", "no such operation"),
+    );
     rig.worker().advance(build_id()).unwrap();
     assert!(matches!(
         rig.state.setup(build_id()),
@@ -1144,10 +1189,7 @@ fn a_view_answers_the_workspace_named_from_the_host_run_record() {
     assert_eq!(record.body.id, build_id());
     assert_eq!(record.body.project, project());
     assert_eq!(record.body.branch, "fac/7-1");
-    assert_eq!(
-        record.body.setup,
-        Some(setup_terminal(&run(), Role::Build))
-    );
+    assert_eq!(record.body.setup, Some(setup_terminal(&run(), Role::Build)));
     assert_eq!(record.owner, me());
     assert!(!record.deleted);
     assert!(view.workspaces_named(project(), "fac/8-1").is_empty());
@@ -1164,8 +1206,14 @@ fn a_setup_that_is_still_running_reads_as_running_and_an_unknown_terminal_as_non
     rig.create_build().unwrap();
     let view = read_at(&rig, None, 0);
     let terminal = setup_terminal(&run(), Role::Build);
-    assert_eq!(view.terminal(terminal), Some((TerminalState::Running, None)));
-    assert_eq!(view.terminal(foundry_proto::ids::TerminalId::random()), None);
+    assert_eq!(
+        view.terminal(terminal),
+        Some((TerminalState::Running, None))
+    );
+    assert_eq!(
+        view.terminal(foundry_proto::ids::TerminalId::random()),
+        None
+    );
     assert!(matches!(
         rig.worker().tail(foundry_proto::ids::TerminalId::random()),
         Err(WorkerError::Failed(_))
