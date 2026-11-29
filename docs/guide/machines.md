@@ -2,7 +2,7 @@
 
 The machines view shows every machine in your fleet as a card: whether it is online, how busy it is, and what runs on it. You change nothing about a machine here. Adding, renaming, limiting, updating and removing a machine are all in [Settings](settings.md#machines). See [Change a machine](#change-a-machine).
 
-Open the machines view from the **Machines** switch at the top right of the board, beside **Board** and **Timeline**, or pick **Machines** in the jump palette.
+Open the machines view from **Machines** in the top bar, on every page, or from the **Machines** tab of the bottom bar on a phone. It has its own URL, `/machines`. You can also pick **Machines** in the jump palette.
 
 ![The machines view with one machine: load graph, free memory and disk, and its workspaces](images/machines-overview.png)
 

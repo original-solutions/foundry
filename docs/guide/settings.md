@@ -6,13 +6,13 @@ Settings holds what you can change in Foundry, in one place. Some settings belon
 
 ## Open Settings
 
-- Click the sliders icon beside the theme switch in the sidebar header, or at the foot of the rail.
+- Click the sliders icon at the right of the top bar, on every page.
 - Press `Cmd+,` on a Mac, `Ctrl+,` elsewhere. It does nothing while you type in a field or in the terminal.
 - In the jump palette, pick **Settings**, or **Settings: Machines** and so on to open one category.
 
-Some links open one category or page directly. The bell opens **Notifications**. The `Release waiting` badge opens **Machines**. A machine's name in the sidebar, and **Settings** on its card in the machines view, open that machine's page. On the Factory view, the line of settings under the head opens **Factory**, and each project's **Factory settings** opens that project in **Projects**.
+Some links open one category or page directly. While a release waits, the sliders icon carries a blue dot and opens **Machines**. A machine's name in the sidebar, and **Settings** on its card in the machines view, open that machine's page. On the Factory view, the line of settings under the head opens **Factory**, and each project's **Factory settings** opens that project in **Projects**.
 
-Settings takes the place of the board. **← Board**, at the top of the list, takes you back.
+Settings takes the place of the board, under the top bar. **Board** or **Foundry** in the top bar takes you back. On a phone, **Board** is in the bottom bar.
 
 ## The categories
 
@@ -89,7 +89,7 @@ The new machine shows under its own Tailscale name, which can differ from what y
 
 ### Install a waiting release
 
-Each machine looks for a newer release on its own and keeps it waiting until you install it. While one waits, a badge at the top of the page names it, such as `Release waiting: v0.9.1 on 3 machines`. Click it to come here.
+Each machine looks for a newer release on its own and keeps it waiting until you install it. While one waits, the sliders icon in the top bar carries a blue dot. Click it to come here.
 
 **Install the waiting release** lists each machine with a release waiting, ticked, and the release for it. The machine serving the page reads `this machine, last`. Untick any you want to leave out and click **Install**. Each machine installs its release and restarts, and its terminals keep running. The machine serving the page goes last, so its restart cuts off no other install. Each row then says what became of its install, such as **Restarting** or `Running v0.9.1`, and **Done** puts the list back. **Install** waits while an install is still out, or while the machine serving the page restarts, and says so.
 
@@ -154,7 +154,7 @@ How you hear about a session that finishes its turn or needs you while you are n
 
 ## Appearance
 
-Under **Theme**, pick **Dark** or **Light**. It is the same choice as the theme switch in the sidebar header, so a change in either place shows in the other.
+Under **Theme**, pick **Dark** or **Light**. It is the same choice as **Switch to light theme** or **Switch to dark theme** in the jump palette, so a change in either place shows in the other.
 
 ## Keyboard
 
