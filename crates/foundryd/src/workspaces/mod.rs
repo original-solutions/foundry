@@ -66,24 +66,24 @@
 //! hold the project as it writes the record, so a project removed while its clone, fetch and
 //! worktree were made fails the create, which takes back what it made.
 //!
-//! Archiving refuses while there is uncommitted or unpushed work, unless forced. Uncommitted
-//! work is a changed, deleted or new file that git does not ignore; ignored files, such as build
-//! output, go with the worktree. Unpushed work is a commit on the branch, or on whatever the
-//! worktree has checked out, that no remote branch has. A checked-out submodule is refused too,
-//! as its own work cannot be checked from here. An unforced archive given the factory sessions
-//! that run ([`Workspaces::archive_unless_running`]) refuses too while one of them runs in the
-//! workspace, so a build session that sits idle is not closed under the factory. An archive
-//! checks, closes the workspace's terminals, checks again for what they wrote as they were hung
-//! up, removes the worktree and keeps the branch. A refusal at the first check changes nothing;
-//! a refusal at the second leaves the terminals closed and the worktree as it is. Only a forced
-//! archive passes `--force` to git. The removal does not wait for the worktree's files to go: its folder is moved to
-//! `<data dir>/removing/<workspace id>`, git forgets the worktree, and the folder is deleted in
-//! the background. With the folder moved, git no longer reads it, so the second check is the
-//! last one; it reads what git's own check reads and refuses any checked-out submodule. A
-//! refusal from git, such as of a locked worktree, puts the folder back. A folder left in
-//! `removing/`, by a daemon that stopped before the delete ended or before the record said
-//! archived, is deleted by the next start only when its workspace's record is archived or gone;
-//! a live workspace's folder is put back where its worktree belongs.
+//! Archiving refuses while there is uncommitted or unpushed work, unless forced. Uncommitted work
+//! is a changed, deleted or new file that git does not ignore; ignored files, such as build output,
+//! go with the worktree. Unpushed work is a commit on the branch, or on whatever the worktree has
+//! checked out, that no remote branch has. A checked-out submodule is refused too, as its own work
+//! cannot be checked from here. An unforced archive given the factory sessions that run
+//! ([`Workspaces::archive_unless_running`]) refuses too while one of them runs in the workspace, so
+//! a build session that sits idle is not closed under the factory. An archive checks, closes the
+//! workspace's terminals, checks again for what they wrote as they were hung up, removes the
+//! worktree and keeps the branch. A refusal at the first check changes nothing; a refusal at the
+//! second leaves the terminals closed and the worktree as it is. Only a forced archive passes
+//! `--force` to git. The removal does not wait for the worktree's files to go: its folder is moved
+//! to `<data dir>/removing/<workspace id>`, git forgets the worktree, and the folder is deleted in
+//! the background. With the folder moved, git no longer reads it, so the second check is the last
+//! one; it reads what git's own check reads and refuses any checked-out submodule. A refusal from
+//! git, such as of a locked worktree, puts the folder back. A folder left in `removing/`, by a
+//! daemon that stopped before the delete ended or before the record said archived, is deleted by
+//! the next start only when its workspace's record is archived or gone; a live workspace's folder
+//! is put back where its worktree belongs.
 //!
 //! A create that dies after making its worktree and before writing its record leaves a worktree
 //! no record names. At start, [`Workspaces::sweep`] removes each worktree no live record names,
