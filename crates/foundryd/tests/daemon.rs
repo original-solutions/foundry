@@ -1826,6 +1826,61 @@ fn the_limits_routes_refuse_a_request_from_another_site() {
 }
 
 #[test]
+fn the_machine_settings_routes_are_served_and_refuse_a_request_from_another_site() {
+    use foundryd::secrets::GITHUB_DEFAULT;
+    use std::io::{Read as _, Write as _};
+    let mut fixture = Fixture::new();
+    let secrets = FileSecrets::new(fixture.home.path().join("secrets.json"));
+    secrets.set("github:octocat", "ghp_daemon_held").unwrap();
+    fixture.start();
+    let ask = |path: &str, host: &str, origin: Option<&str>, body: &str| {
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", fixture.port)).unwrap();
+        let origin = origin.map_or_else(String::new, |o| format!("Origin: {o}\r\n"));
+        write!(
+            stream,
+            "POST {path} HTTP/1.1\r\nHost: {host}\r\n{origin}Connection: close\r\n\
+             Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).unwrap();
+        response.split(' ').nth(1).unwrap().parse::<u16>().unwrap()
+    };
+    let (_, machine) = fixture.call("GET", "/api/machine", None);
+    let me = serde_json::from_str::<serde_json::Value>(&machine).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let here = format!("127.0.0.1:{}", fixture.port);
+    let store = format!("/api/machines/{me}/secrets");
+    let default = format!("/api/machines/{me}/github/default");
+    let key = r#"{"name":"gateway","value":"sk-from-another-site"}"#;
+    let login = r#"{"login":"octocat"}"#;
+    // Refused first, so the store shows nothing was kept.
+    for (host, origin) in [
+        (here.as_str(), Some("http://evil.example")),
+        ("evil.example", None),
+    ] {
+        assert_eq!(ask(&store, host, origin, key), 403, "{host} {origin:?}");
+        assert_eq!(ask(&default, host, origin, login), 403, "{host} {origin:?}");
+    }
+    assert_eq!(secrets.get("gateway").unwrap(), None);
+    assert_eq!(secrets.get(GITHUB_DEFAULT).unwrap(), None);
+    // Served here.
+    assert_eq!(ask(&store, &here, None, key), 204);
+    assert_eq!(ask(&default, &here, None, login), 204);
+    assert_eq!(
+        secrets.get("gateway").unwrap().as_deref(),
+        Some("sk-from-another-site")
+    );
+    assert_eq!(
+        secrets.get(GITHUB_DEFAULT).unwrap().as_deref(),
+        Some("octocat")
+    );
+}
+
+#[test]
 fn the_join_and_add_routes_are_served_and_refuse_a_request_from_another_site() {
     use std::io::{Read as _, Write as _};
     let mut fixture = Fixture::new();
