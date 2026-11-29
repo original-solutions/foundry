@@ -916,7 +916,10 @@ mod tests {
         let items = reader.items(&machine.fleet());
         assert!(!one(&items).todo.contains("restart"), "{}", items[0].todo);
         let todo = &items[0].todo;
-        assert!(todo.contains("Settings") && todo.contains("Machines"), "{todo}");
+        assert!(
+            todo.contains("Settings") && todo.contains("Machines"),
+            "{todo}"
+        );
         assert!(!todo.contains("again from the command line"), "{todo}");
     }
 
