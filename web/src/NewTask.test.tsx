@@ -323,7 +323,7 @@ describe("NewTask", () => {
   });
 
   it("points at the project's repo, with Projects one click away, when git cannot fetch it", async () => {
-    mockFetch(json(500, { error: "git fetch failed: fatal: '/nope.git' does not appear to be a git repository" }));
+    mockFetch(json(500, { error: "git fetch failed: fatal: '/nope.git' does not appear to be a git repository", reason: "git_fetch" }));
     await renderApp(<Harness />);
 
     const dialog = await show();
@@ -335,6 +335,19 @@ describe("NewTask", () => {
     expect(alert.textContent).toMatch(/could not fetch the repo of/i);
     fireEvent.click(within(alert).getByRole("button", { name: "Projects" }));
     expect(await screen.findByRole("dialog", { name: "Projects" })).toBeDefined();
+  });
+
+  it("points at the repo only when the daemon names the failure as a fetch, not when its words merely read like one", async () => {
+    mockFetch(json(500, { error: "git fetch failed: fatal: '/nope.git' does not appear to be a git repository" }));
+    await renderApp(<Harness />);
+
+    const dialog = await show();
+    fireEvent.change(taskBox(dialog), { target: { value: "x" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Start" }));
+
+    const alert = await within(dialog).findByRole("alert");
+    expect(alert.textContent).toContain("does not appear to be a git repository");
+    expect(alert.textContent).not.toMatch(/could not fetch the repo of/i);
   });
 
   it("stays open with the daemon's words when the workspace was made but its setup did not start, and still hands over the session", async () => {

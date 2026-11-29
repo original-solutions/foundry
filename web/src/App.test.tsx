@@ -1045,6 +1045,78 @@ describe("App", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
+  describe("gives the keyboard back to what opened a dialog when it closes", () => {
+    /** Lets Radix's close-focus run, which it does once the dialog has left the page. */
+    const settled = () => act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+
+    it("from New task, on Esc", async () => {
+      mockActions();
+      await open("/", live);
+      const opener = screen.getByRole("button", { name: "New task" });
+      opener.focus();
+      fireEvent.click(opener);
+      const dialog = await screen.findByRole("dialog", { name: "New task" });
+      fireEvent.keyDown(within(dialog).getByLabelText("What should Claude work on?"), { key: "Escape" });
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      await settled();
+      expect(document.activeElement).toBe(opener);
+    });
+
+    it("but not from New task once a task has started, whose session takes it", async () => {
+      mockActions(json(201, { id: "w9" }), json(201, { id: "s9" }));
+      await open("/", live);
+      const opener = screen.getByRole("button", { name: "New task" });
+      opener.focus();
+      fireEvent.click(opener);
+      const dialog = await screen.findByRole("dialog", { name: "New task" });
+      fireEvent.change(within(dialog).getByLabelText("What should Claude work on?"), { target: { value: "Add search." } });
+      fireEvent.click(within(dialog).getByRole("button", { name: "Start" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      await settled();
+      expect(document.activeElement).not.toBe(opener);
+    });
+
+    it("from the jump palette, on Esc", async () => {
+      await open("/", live);
+      const opener = screen.getByRole("button", { name: /jump to a session or shell/i });
+      opener.focus();
+      fireEvent.click(opener);
+      const dialog = await screen.findByRole("dialog", { name: "Jump to" });
+      fireEvent.keyDown(within(dialog).getByRole("combobox"), { key: "Escape" });
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      await settled();
+      expect(document.activeElement).toBe(opener);
+    });
+
+    it("but not from the jump palette after a pick, which takes it to what was picked", async () => {
+      const router = await open("/terminals/t1", live);
+      // The sidebar stays on the page as the pick opens another terminal, so it could take the keyboard back.
+      const before = screen.getByRole("button", { name: "New task" });
+      before.focus();
+      fireEvent.keyDown(window, { key: "k", metaKey: true });
+      const dialog = await screen.findByRole("dialog", { name: "Jump to" });
+      fireEvent.change(within(dialog).getByRole("combobox"), { target: { value: "login shell" } });
+      fireEvent.keyDown(within(dialog).getByRole("combobox"), { key: "Enter" });
+      await waitFor(() => expect(router.state.location.pathname).toBe("/terminals/t2"));
+      await settled();
+      expect(before.isConnected).toBe(true);
+      expect(document.activeElement).not.toBe(before);
+    });
+
+    it("from a workspace's changes, on Esc", async () => {
+      mockFetch(json(200, { base: "main", commits: [], files: [] }));
+      await open("/terminals/t1", live);
+      const opener = within(screen.getByLabelText("Open terminal")).getByRole("button", { name: /^Changes/ });
+      opener.focus();
+      fireEvent.click(opener);
+      const dialog = await screen.findByRole("dialog", { name: "Changes in fix login" });
+      fireEvent.keyDown(dialog, { key: "Escape" });
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      await settled();
+      expect(document.activeElement).toBe(opener);
+    });
+  });
+
   it("lands in the new workspace's session once it starts, with its setup shell as a tab beside it", async () => {
     const calls = mockActions(json(201, { id: "w9" }), json(201, { id: "s9" }));
     const router = await open("/", live);
@@ -2126,6 +2198,21 @@ describe("App", () => {
     expect(await screen.findByText("Ended")).toBeDefined();
     fireEvent.click(screen.getByRole("button", { name: "Clear" }));
     await waitFor(() => expect(calls).toEqual([{ url: "/api/terminals/t2/close", method: "POST", body: undefined }]));
+  });
+
+  it("offers no Clear at the foot of a terminal that only lost its connection, nor one that ended with an error whose words read Ended", async () => {
+    mockActions();
+    await open("/terminals/t2", live);
+    const pane = sockets("/api/terminals/t2").at(-1)!;
+    act(() => pane.open());
+    act(() => pane.end(1006, ""));
+    expect(await screen.findByText("Disconnected; reconnecting")).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Clear" })).toBeNull();
+    const again = sockets("/api/terminals/t2").at(-1)!;
+    act(() => again.open());
+    act(() => again.end(1011, "Ended"));
+    expect(await screen.findByText("Ended")).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Clear" })).toBeNull();
   });
 
   it("names Archive without an ellipsis in the menu when it will not ask first", async () => {

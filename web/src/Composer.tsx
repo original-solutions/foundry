@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
-import { listMachines, type Project } from "./api";
+import { cannotFetch, listMachines, type Project } from "./api";
 import { safeBranch, sameBranch } from "./branch";
 import { clearComposerDraft, forgetSentDraft, useComposerDraft, type Draft } from "./composerDraft";
 import { promptOf, sendKey, SparkIcon } from "./FirstPrompt";
@@ -495,7 +495,7 @@ export function Composer({
                   {names.join(", ")}: {why}
                 </p>
               ))}
-              {project && trouble.missed.some((m) => m.why.startsWith("git fetch failed")) && <Unfetched project={project} onProjects={() => setManaging(true)} />}
+              {project && trouble.missed.some((m) => m.unfetched) && <Unfetched project={project} onProjects={() => setManaging(true)} />}
               {trouble.warned.map((w) => (
                 <p key={w} className="text-amber-300">
                   {w}
@@ -511,7 +511,7 @@ export function Composer({
           <div role={create.isError ? "alert" : "status"} className={`flex flex-wrap items-center gap-2 px-1 text-sm ${create.isError ? "text-red-400" : "text-amber-300"}`}>
             <span className="min-w-0 flex-1">{create.isError ? create.error?.message : warning}</span>
             {/* A repo git cannot fetch is the project's address or access, which the task cannot fix: say so, with Projects beside it. */}
-            {create.isError && !made && project && create.error?.message.startsWith("git fetch failed") && (
+            {create.isError && !made && project && cannotFetch(create.error) && (
               <div className="basis-full">
                 <Unfetched project={project} onProjects={() => setManaging(true)} />
               </div>

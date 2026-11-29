@@ -411,8 +411,8 @@ function WorkspaceCard({ card, showMachine, onChanges, arrived = false }: { card
         {rows.length === 0 && (
           <li className="flex flex-wrap items-baseline gap-x-3 px-2 py-1 text-xs text-neutral-500">
             No terminals
-            {/* An empty workspace of this machine says what can start in it, as its menu does. */}
-            {terminals?.here === machine.id && (
+            {/* An empty workspace of this machine says what can start in it, as its menu does, until it is archiving. */}
+            {terminals?.here === machine.id && !leaving && (
               <>
                 <button type="button" aria-label={`New session in ${workspace.name}`} onClick={() => terminals.onNewSession(workspace.id, workspace.name)} className="text-sky-400 hover:text-sky-300">
                   New session

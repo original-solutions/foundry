@@ -121,7 +121,7 @@ describe("a task written as a list", () => {
   });
 
   it("says a reason every item shares once, naming the items, and points at the project's repo when git cannot fetch it", async () => {
-    const fetchFailed = () => json(500, { error: "git fetch failed: fatal: 'notaurl' does not appear to be a git repository" });
+    const fetchFailed = () => json(500, { error: "git fetch failed: fatal: 'notaurl' does not appear to be a git repository", reason: "git_fetch" });
     mockFetch(fetchFailed(), fetchFailed(), fetchFailed());
     await renderApp(<Harness />);
     const dialog = await show();
@@ -137,6 +137,21 @@ describe("a task written as a list", () => {
     expect(alert.textContent).toMatch(/could not fetch the repo of/i);
     fireEvent.click(within(alert).getByRole("button", { name: "Projects" }));
     expect(await screen.findByRole("dialog", { name: "Projects" })).toBeDefined();
+  });
+
+  it("gives each reason its own line, naming its items, in the order each reason first came", async () => {
+    const fetchFailed = () => json(500, { error: "git fetch failed: fatal: 'notaurl' does not appear to be a git repository", reason: "git_fetch" });
+    mockFetch(fetchFailed(), json(500, { error: "no space left on device" }), fetchFailed());
+    await renderApp(<Harness />);
+    const dialog = await show();
+
+    fireEvent.change(taskBox(dialog), { target: { value: list } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Split into 3 tasks" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Start 3" }));
+
+    const alert = await within(dialog).findByRole("alert");
+    const lines = Array.from(alert.querySelectorAll("p"), (p) => p.textContent).filter((t) => t !== null && /: /.test(t) && !t.startsWith("Foundry"));
+    expect(lines).toEqual(["fix the footer, add csv export: git fetch failed: fatal: 'notaurl' does not appear to be a git repository", "tidy the readme: no space left on device"]);
   });
 
   it("numbers an item whose name the daemon refuses as taken, as a single task's suggested name is", async () => {

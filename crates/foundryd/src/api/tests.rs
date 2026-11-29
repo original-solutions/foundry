@@ -2746,6 +2746,27 @@ async fn assert_answered(error: WorkspaceError, status: u16) {
 }
 
 #[tokio::test]
+async fn a_repo_git_cannot_fetch_is_named_as_such_beside_the_text_and_no_other_git_failure_is() {
+    let reason = |command| async move {
+        let (_, body) = answered(ApiError::Workspace(WorkspaceError::Git {
+            command,
+            stderr: "fatal: 'notaurl' does not appear to be a git repository".into(),
+        }))
+        .await;
+        let body: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert!(
+            body["error"].as_str().unwrap().contains("notaurl"),
+            "{body}"
+        );
+        body.get("reason").cloned()
+    };
+    assert_eq!(reason("fetch").await, Some(serde_json::json!("git_fetch")));
+    assert_eq!(reason("worktree add").await, None);
+    let (_, body) = answered(ApiError::Workspace(WorkspaceError::UnknownBase("x".into()))).await;
+    assert!(!body.contains("reason"), "{body}");
+}
+
+#[tokio::test]
 async fn a_branch_name_that_is_no_plain_branch_is_unprocessable() {
     assert_answered(WorkspaceError::BranchRefused("-x/../main".into()), 422).await;
 }
