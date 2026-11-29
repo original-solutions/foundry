@@ -513,10 +513,16 @@ export async function sessionBriefs(): Promise<Briefs> {
   return (await get("/api/briefs")) as Briefs;
 }
 
-/** Ends a terminal: hangs up its child if it still runs and removes it, with its final screen. */
+/**
+ * Ends a terminal: hangs up its child if it still runs and removes it, with its final screen. A
+ * `404` means its owner no longer has it, so it is already gone and counts as ended. The daemon
+ * also answers `404` when the owner is not in the machine list. The sidebar shows none of such a
+ * machine's terminals, so only a failed setup's attention card can send that close; #507 gives
+ * that case its own status.
+ */
 export async function closeTerminal(id: string): Promise<void> {
   const { status, json } = await post(`/api/terminals/${id}/close`);
-  if (status !== 204) throw refused(status, json);
+  if (status !== 204 && status !== 404) throw refused(status, json);
 }
 
 /**
