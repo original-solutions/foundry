@@ -1196,7 +1196,7 @@ pub(crate) mod testing {
     use super::*;
     use crate::clock::FakeClock;
     use crate::factory::config::Limits;
-    use crate::factory::github::{Hiding, OtherKind, Tracker};
+    use crate::factory::github::{Hiding, IssueSnapshot, OtherKind, SnapshotIssue, Tracker};
     use crate::factory::ledger::testing::{T0, open_store, ticking};
     use crate::factory::worker::{AlwaysHeld, FakeWorker, StoreView, Target};
 
@@ -1651,6 +1651,80 @@ pub(crate) mod testing {
         pub settings: RunSettings,
         /// The machine the build is placed on.
         pub machine: MachineId,
+        /// The pass's snapshot the context carries: none unless a test sets one.
+        pub snapshot: Option<Arc<IssueSnapshot>>,
+        /// What the run steps keep from one pass to the next, as the project's memo holds it.
+        pub reads: Arc<Mutex<RunReads>>,
+    }
+
+    /// When GitHub last changed [`ISSUE`], as a snapshot a test builds says.
+    pub const UPDATED: &str = "2026-10-04T10:30:00Z";
+
+    /// A snapshot of [`REPO`] read at `read_at` that holds [`ISSUE`], open, with `labels` and
+    /// `assignees`, last changed at `updated_at`.
+    pub fn snapshot_holding(
+        labels: &[&str],
+        assignees: &[&str],
+        updated_at: &str,
+    ) -> Arc<IssueSnapshot> {
+        Arc::new(IssueSnapshot {
+            read_at: std::time::Duration::ZERO,
+            label_writes: 0,
+            issues: vec![SnapshotIssue {
+                number: ISSUE,
+                title: "Make it faster".into(),
+                body: "Do the thing.".into(),
+                updated_at: updated_at.into(),
+                author: Some("tom".into()),
+                assignees: assignees.iter().map(|a| (*a).to_owned()).collect(),
+                labels: labels.iter().map(|l| (*l).to_owned()).collect(),
+            }],
+            cut: false,
+        })
+    }
+
+    /// A snapshot of [`REPO`] that holds no issue: [`ISSUE`] has left it.
+    pub fn snapshot_without_the_issue() -> Arc<IssueSnapshot> {
+        Arc::new(IssueSnapshot {
+            read_at: std::time::Duration::ZERO,
+            label_writes: 0,
+            issues: vec![],
+            cut: false,
+        })
+    }
+
+    /// The `gh issue view` calls made of [`ISSUE`].
+    pub fn issue_views(calls: &[Vec<String>]) -> usize {
+        calls
+            .iter()
+            .filter(|args| {
+                args.first().is_some_and(|w| w == "issue")
+                    && args.get(1).is_some_and(|w| w == "view")
+                    && args.get(2).is_some_and(|w| *w == ISSUE.to_string())
+            })
+            .count()
+    }
+
+    /// The `gh pr view` calls made.
+    pub fn pull_views(calls: &[Vec<String>]) -> usize {
+        calls
+            .iter()
+            .filter(|args| {
+                args.first().is_some_and(|w| w == "pr") && args.get(1).is_some_and(|w| w == "view")
+            })
+            .count()
+    }
+
+    /// The `gh api graphql` calls made: in a building run's watch, the approval timeline read
+    /// of `text_stop`.
+    pub fn graphql_reads(calls: &[Vec<String>]) -> usize {
+        calls
+            .iter()
+            .filter(|args| {
+                args.first().is_some_and(|w| w == "api")
+                    && args.get(1).is_some_and(|w| w == "graphql")
+            })
+            .count()
     }
 
     pub fn project_id() -> ProjectId {
@@ -1710,6 +1784,8 @@ pub(crate) mod testing {
                     },
                 },
                 machine: MachineId(uuid::Uuid::from_u128(0x2)),
+                snapshot: None,
+                reads: Arc::default(),
             }
         }
 
@@ -1724,6 +1800,8 @@ pub(crate) mod testing {
                 config: &self.config,
                 settings: &self.settings,
                 clock: &self.clock,
+                snapshot: self.snapshot.clone(),
+                reads: self.reads.clone(),
             }
         }
 
@@ -3794,6 +3872,65 @@ mod tests {
             let (closing, detail) = closed_issue(&rig.ctx(), &run, &seen).unwrap();
             assert_eq!(closing, Closing::PersonsMove);
             assert_eq!(detail.unwrap().number, ISSUE);
+        }
+
+        /// The snapshot holds the issue: it is open, and its detail is the snapshot's, with no
+        /// call to GitHub.
+        #[test]
+        fn an_issue_the_snapshot_holds_is_open_with_its_detail_and_no_read() {
+            let mut rig = Rig::new();
+            let run = run_id(1);
+            building(&rig, &run);
+            // GitHub would say closed: the snapshot is what is asked.
+            rig.sim.set_closed(true);
+            rig.snapshot = Some(snapshot_holding(
+                &["factory:building", "bug"],
+                &[LOGIN],
+                UPDATED,
+            ));
+            let seen = rig.ctx().seen(&run).unwrap();
+            let (closing, detail) = closed_issue(&rig.ctx(), &run, &seen).unwrap();
+            assert_eq!(closing, Closing::Open);
+            let detail = detail.unwrap();
+            assert_eq!(detail.number, ISSUE);
+            assert_eq!(detail.title, "Make it faster");
+            assert_eq!(detail.body, "Do the thing.");
+            assert_eq!(detail.labels, vec!["factory:building", "bug"]);
+            assert_eq!(detail.assignees, vec![LOGIN]);
+            assert_eq!(detail.author.as_deref(), Some("tom"));
+            assert_eq!(detail.state, Some(State::Building));
+            assert!(!detail.closed);
+            assert!(rig.sim.calls().is_empty(), "{:?}", rig.sim.calls());
+        }
+
+        /// An issue that has left the snapshot is read live, as with no snapshot.
+        #[test]
+        fn an_issue_that_left_the_snapshot_is_read_live() {
+            let mut rig = Rig::new();
+            let run = run_id(1);
+            building(&rig, &run);
+            rig.sim.set_closed(true);
+            rig.snapshot = Some(snapshot_without_the_issue());
+            let seen = rig.ctx().seen(&run).unwrap();
+            let (closing, detail) = closed_issue(&rig.ctx(), &run, &seen).unwrap();
+            assert_eq!(closing, Closing::PersonsMove);
+            assert!(detail.unwrap().closed);
+            assert_eq!(issue_views(&rig.sim.calls()), 1);
+        }
+
+        /// A run with nothing left to write asks nothing, whatever the snapshot holds.
+        #[test]
+        fn a_run_with_nothing_left_to_write_asks_nothing_with_a_snapshot_either() {
+            let mut rig = Rig::new();
+            let run = run_id(1);
+            building(&rig, &run);
+            rig.moved(&run, State::Building, State::PrOpen);
+            rig.snapshot = Some(snapshot_without_the_issue());
+            let seen = rig.ctx().seen(&run).unwrap();
+            let (closing, detail) = closed_issue(&rig.ctx(), &run, &seen).unwrap();
+            assert_eq!(closing, Closing::Open);
+            assert!(detail.is_none());
+            assert!(rig.sim.calls().is_empty());
         }
     }
 

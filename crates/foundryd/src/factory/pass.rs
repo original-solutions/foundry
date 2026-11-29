@@ -7776,6 +7776,105 @@ mod tests {
         }
     }
 
+    /// The reads of one issue a pass repeats only when the issue's `updatedAt` in the snapshot
+    /// moves.
+    mod reads_on_a_change {
+        use super::*;
+
+        fn comment_reads(rig: &Rig, issue: u64) -> usize {
+            rig.hub
+                .calls()
+                .iter()
+                .filter(|args| {
+                    args.iter()
+                        .any(|a| a.contains(&format!("issues/{issue}/comments")))
+                })
+                .count()
+        }
+
+        fn issue_views(rig: &Rig, issue: u64) -> usize {
+            rig.hub
+                .calls()
+                .iter()
+                .filter(|args| args.join(" ").starts_with(&format!("issue view {issue} ")))
+                .count()
+        }
+
+        #[test]
+        fn an_unheld_building_issue_has_its_comments_read_again_only_when_it_changes() {
+            let mut rig = Rig::new();
+            rig.hub.issue(4, &["factory:building"]);
+            rig.hub
+                .edit(4, |issue| issue.assignees = vec![LOGIN.into()]);
+            rig.hub.comment_as(
+                4,
+                LOGIN,
+                "Claimed by machine vps.\n\n<!-- softfac:claim vps -->",
+            );
+            let foreign = vec![ForeignClaim {
+                issue: 4,
+                title: "Issue 4".into(),
+                state: "building".into(),
+            }];
+            assert_eq!(rig.pass().foreign, foreign);
+            assert_eq!(comment_reads(&rig, 4), 1);
+            // Ten passes, the snapshot read again every other one, and nothing changed.
+            for _ in 0..10 {
+                rig.clock.advance(Duration::from_secs(30));
+                assert_eq!(rig.pass().foreign, foreign);
+            }
+            assert_eq!(comment_reads(&rig, 4), 1);
+            // The issue changed: once the snapshot shows it, the comments are read again.
+            rig.hub
+                .edit(4, |issue| issue.updated_at = "2026-10-04T10:30:00Z".into());
+            rig.clock.advance(SNAPSHOT_EVERY);
+            assert_eq!(rig.pass().foreign, foreign);
+            assert_eq!(comment_reads(&rig, 4), 2);
+            rig.clock.advance(Duration::from_secs(30));
+            rig.pass();
+            assert_eq!(comment_reads(&rig, 4), 2);
+        }
+
+        #[test]
+        fn a_building_run_whose_issue_is_in_the_snapshot_reads_no_issue_across_ten_passes() {
+            let mut rig = Rig::new();
+            rig.hub.issue(5, &["factory:building"]);
+            rig.hub.edit(5, |i| i.assignees = vec![LOGIN.into()]);
+            rig.run_in(5, 1, State::Building);
+            for _ in 0..10 {
+                let report = rig.pass();
+                assert_eq!(report.failed, None, "{report:?}");
+                rig.clock.advance(Duration::from_secs(30));
+            }
+            assert_eq!(issue_views(&rig, 5), 0, "{:?}", rig.hub.calls());
+        }
+
+        #[test]
+        fn a_building_run_whose_issue_left_the_snapshot_reads_it_live() {
+            let mut rig = Rig::new();
+            rig.hub.issue(5, &["factory:building"]);
+            rig.hub.edit(5, |i| i.assignees = vec![LOGIN.into()]);
+            let run = rig.run_in(5, 1, State::Building);
+            rig.pass();
+            assert_eq!(issue_views(&rig, 5), 0);
+            // Closed on GitHub: the next snapshot no longer holds it, and the live read says
+            // it is closed, which abandons the run.
+            rig.hub.edit(5, |i| i.closed = true);
+            rig.clock.advance(SNAPSHOT_EVERY);
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            assert!(issue_views(&rig, 5) >= 1, "{:?}", rig.hub.calls());
+            assert!(
+                rig.ledger
+                    .read(&run)
+                    .unwrap()
+                    .iter()
+                    .any(|e| e.event == "finished"),
+                "{report:?}"
+            );
+        }
+    }
+
     mod the_snapshot {
         use super::the_held_up_runs_of_the_status::held_up_run;
         use super::*;
