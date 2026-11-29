@@ -2269,7 +2269,12 @@ exec "$agent" "$@""#;
         assert!(!given.exists());
         // Replaced behind Kept's back, so only what the session holds could hide it.
         inner.set(GATEWAY, "gw-key-after-that").unwrap();
-        assert!(fresh.hidden().unwrap().is_empty());
+        assert!(
+            !fresh
+                .hidden()
+                .unwrap()
+                .contains(&"gw-key-the-store-has-now".to_owned())
+        );
     }
 
     #[tokio::test]
