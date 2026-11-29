@@ -958,7 +958,6 @@ pub fn set_from(
         });
     }
     if name == VIMS {
-        check_value(value)?;
         return Ok(secrets.set(name, value)?);
     }
     store_value(secrets, name, value).map_err(|error| match error {
