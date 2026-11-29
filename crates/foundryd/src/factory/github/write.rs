@@ -86,6 +86,47 @@ struct LabelRow {
     name: String,
 }
 
+/// The issue's labels, read with one `gh issue view`.
+fn labels<G: Tracker + ?Sized>(
+    gh: &G,
+    repo: &str,
+    issue: u64,
+) -> Result<Vec<String>, TrackerError> {
+    let mut view = repo_args(&["issue", "view", &issue.to_string()], repo);
+    view.extend(["--json".to_string(), "labels".to_string()]);
+    let current: LabelsView = gh_json(gh, &view, "an object with `labels`")?;
+    Ok(current.labels.into_iter().map(|row| row.name).collect())
+}
+
+/// Moves the issue to `state` from the `current` labels: adds its label, removes every other
+/// `factory:*` label, and touches nothing else. Makes no edit when the labels are already so.
+fn move_to<G: Tracker + ?Sized>(
+    gh: &G,
+    repo: &str,
+    issue: u64,
+    current: &[String],
+    state: State,
+) -> Result<(), TrackerError> {
+    let label = state.label();
+    let present = current.iter().any(|name| name == label);
+    let stale: Vec<&str> = current
+        .iter()
+        .map(String::as_str)
+        .filter(|name| name.starts_with("factory:") && *name != label)
+        .collect();
+    if present && stale.is_empty() {
+        return Ok(());
+    }
+    let mut edit = repo_args(&["issue", "edit", &issue.to_string()], repo);
+    if !present {
+        edit.extend(["--add-label".to_string(), label.to_string()]);
+    }
+    for name in stale {
+        edit.extend(["--remove-label".to_string(), name.to_string()]);
+    }
+    call(gh, &edit)
+}
+
 /// Moves the issue to `state`: adds its label, removes every other `factory:*` label, and
 /// touches nothing else. Makes no edit when the labels are already so.
 pub fn set_state<G: Tracker + ?Sized>(
@@ -94,29 +135,32 @@ pub fn set_state<G: Tracker + ?Sized>(
     issue: u64,
     state: State,
 ) -> Result<(), TrackerError> {
-    let number = issue.to_string();
-    let label = state.label();
-    let mut view = repo_args(&["issue", "view", &number], repo);
-    view.extend(["--json".to_string(), "labels".to_string()]);
-    let current: LabelsView = gh_json(gh, &view, "an object with `labels`")?;
-    let present = current.labels.iter().any(|row| row.name == label);
-    let stale: Vec<&str> = current
-        .labels
-        .iter()
-        .map(|row| row.name.as_str())
-        .filter(|name| name.starts_with("factory:") && *name != label)
-        .collect();
-    if present && stale.is_empty() {
-        return Ok(());
+    let current = labels(gh, repo, issue)?;
+    move_to(gh, repo, issue, &current, state)
+}
+
+/// What [`retry_stuck`] did.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum Retried {
+    /// The issue was stuck and now carries `factory:ready` in its place.
+    Ready,
+    /// The issue does not carry `factory:stuck`, so nothing was written.
+    NotStuck,
+}
+
+/// Moves a stuck issue back to ready: reads its labels and, only when it carries
+/// `factory:stuck`, makes the one edit [`set_state`] makes to ready. Writes nothing otherwise.
+pub fn retry_stuck<G: Tracker + ?Sized>(
+    gh: &G,
+    repo: &str,
+    issue: u64,
+) -> Result<Retried, TrackerError> {
+    let current = labels(gh, repo, issue)?;
+    if !current.iter().any(|name| name == State::Stuck.label()) {
+        return Ok(Retried::NotStuck);
     }
-    let mut edit = repo_args(&["issue", "edit", &number], repo);
-    if !present {
-        edit.extend(["--add-label".to_string(), label.to_string()]);
-    }
-    for name in stale {
-        edit.extend(["--remove-label".to_string(), name.to_string()]);
-    }
-    call(gh, &edit)
+    move_to(gh, repo, issue, &current, State::Ready)?;
+    Ok(Retried::Ready)
 }
 
 /// Assigns `login` to the issue.
