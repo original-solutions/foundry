@@ -863,7 +863,7 @@ fn one_pass<H: Host>(
     let (tracker, lease_state) = tracker_of(shared, watched, state);
     let guard = lease.guard();
     let worker = shared.host.worker();
-    let project = run_project(watched, |owner| shared.host.bot(owner));
+    let project = run_project(&*shared.host, watched);
     let world = pass::World {
         project: &project,
         lease: &lease_state,
@@ -883,8 +883,8 @@ fn one_pass<H: Host>(
 }
 
 /// The project of a pass of `watched`: its repo, and who the factory is there, its login and
-/// `bot`'s answer for the repo's owner, the bot of the GitHub App held for that owner.
-fn run_project(watched: &Watched, bot: impl FnOnce(&str) -> Option<String>) -> runs::RunProject {
+/// the bot of the GitHub App `host` holds for the repo's owner ([`Host::bot`]).
+fn run_project<H: Host + ?Sized>(host: &H, watched: &Watched) -> runs::RunProject {
     let owner = watched
         .repo
         .split_once('/')
@@ -893,7 +893,7 @@ fn run_project(watched: &Watched, bot: impl FnOnce(&str) -> Option<String>) -> r
         id: watched.project,
         repo: watched.repo.clone(),
         login: watched.login.clone(),
-        bot: bot(owner),
+        bot: host.bot(owner),
     }
 }
 
@@ -932,7 +932,7 @@ fn not_begun<H: Host>(
 ) {
     let (tracker, lease_state) = tracker_of(shared, watched, state);
     let guard = lease.guard();
-    let project = run_project(watched, |owner| shared.host.bot(owner));
+    let project = run_project(&*shared.host, watched);
     let (view, settings) = (worker::StoreView::default(), SharedSettings::default());
     let world = pass::World {
         project: &project,
