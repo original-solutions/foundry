@@ -2816,6 +2816,15 @@ mod tests {
             "{counts:?}"
         );
         assert_eq!(count(&spent.budget, Budget::Graphql, "issue view"), 2);
+        // The quota stays the last GraphQL answer's: the read only settles the pause.
+        assert_eq!(
+            spent.budget.lock().unwrap().quota,
+            Some(Quota {
+                remaining: 0,
+                limit: 5000,
+                reset_at: crate::factory::ledger::format_ts(WALL0 + 47 * 60 * 1000),
+            })
+        );
         // No pause is left, so no more reads.
         spent.advance(TWO_MINUTES);
         spent.graphql().unwrap();
@@ -2836,6 +2845,17 @@ mod tests {
         );
         assert_eq!(spent.rate_limit_reads().len(), 1);
         assert_eq!(spent.calls(), 1);
+        assert_eq!(
+            spent
+                .budget
+                .lock()
+                .unwrap()
+                .quota
+                .as_ref()
+                .map(|quota| quota.reset_at.clone()),
+            Some(crate::factory::ledger::format_ts(WALL0 + 47 * 60 * 1000)),
+            "the read does not become the quota"
+        );
         spent.advance(Duration::from_secs(8 * 60) - Duration::from_secs(1));
         paused_until(spent.graphql(), Budget::Graphql);
         assert_eq!(spent.calls(), 1, "refused until the new reset");
@@ -2896,6 +2916,31 @@ mod tests {
     }
 
     #[test]
+    fn a_secondary_limit_or_http_429_graphql_pause_reads_no_rate_limit_and_waits_the_unknown_wait()
+    {
+        for stderr in [
+            "gh: You have exceeded a secondary rate limit. Please wait a few minutes before you try again. (HTTP 403)",
+            "gh: HTTP 429: Too Many Requests",
+        ] {
+            let spent = PauseRig::new();
+            // The primary quota has points left, as it does under a secondary limit.
+            spent.rate_limit_answers(4337, Duration::from_secs(47 * 60));
+            limit_saying(spent.dir.path(), "graphql", stderr);
+            rate_limited_error(spent.graphql());
+            spent.advance(TWO_MINUTES);
+            paused_until(spent.graphql(), Budget::Graphql);
+            spent.advance(UNKNOWN_RESET_WAIT - TWO_MINUTES - Duration::from_secs(1));
+            paused_until(spent.graphql(), Budget::Graphql);
+            assert!(spent.rate_limit_reads().is_empty(), "{stderr}");
+            assert_eq!(spent.calls(), 1, "{stderr}");
+            spent.limit("graphql", false);
+            spent.advance(Duration::from_secs(1));
+            assert_eq!(spent.graphql().unwrap().trim(), "ok", "{stderr}");
+            assert!(spent.rate_limit_reads().is_empty(), "{stderr}");
+        }
+    }
+
+    #[test]
     fn a_rest_pause_reads_no_rate_limit_and_does_not_hold_back_the_graphql_read() {
         let spent = PauseRig::new();
         spent.limit("rest", true);
@@ -2909,6 +2954,9 @@ mod tests {
         spent.rate_limit_answers(4337, Duration::from_secs(47 * 60));
         spent.limit("graphql", false);
         spent.advance(TWO_MINUTES);
+        // The GraphQL read is due, but a REST call does not make it.
+        assert_eq!(paused_until(spent.rest(), Budget::Rest), rest_until);
+        assert!(spent.rate_limit_reads().is_empty());
         assert_eq!(spent.graphql().unwrap().trim(), "ok");
         assert_eq!(spent.rate_limit_reads().len(), 1);
         assert_eq!(paused_until(spent.rest(), Budget::Rest), rest_until);
