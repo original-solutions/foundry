@@ -117,6 +117,12 @@ struct Spy {
 
 impl Vims for Spy {
     fn call(&self, call: &Call) -> Result<String, VimsError> {
+        // The store's lock is the whole daemon's: no call to Vims may be made holding it.
+        assert!(
+            self.store.try_lock().is_ok(),
+            "`{}` was sent with the store locked",
+            call.command()
+        );
         if call.key().is_some() {
             let held = self
                 .store
@@ -191,14 +197,14 @@ impl Rig {
 
     /// A worker with a state of its own: a coordinator that was killed and started again.
     fn worker_with(&self, state: Arc<VimsState>) -> VimsWorker<'_> {
-        VimsWorker::new(
+        VimsWorker::read(
             Some(self.spy.clone()),
             state,
             &self.store,
             &AlwaysHeld(3),
             &self.hub,
             Self::scope(),
-        )
+        ).unwrap()
     }
 
     fn on(&self, command: &str, reply: &str) -> &Self {
@@ -483,16 +489,20 @@ fn a_refused_branch_name_sends_nothing() {
 #[test]
 fn a_gate_or_a_commit_is_refused_naming_the_issue_that_builds_it() {
     let rig = Rig::new();
-    for request in [
-        new_branch("fac/7-1-g1", "main"),
-        request("fac/7-1", Checkout::Commit { sha: BASE.into() }),
-        new_branch("fac/9-1", "main"),
-        new_branch("other", "main"),
+    for (request, wanted) in [
+        (new_branch("fac/7-1-g1", "main"), "#363"),
+        (
+            request("fac/7-1", Checkout::Commit { sha: BASE.into() }),
+            "#363",
+        ),
+        (new_branch("fac/9-1", "main"), "no workspace named"),
+        (new_branch("other", "main"), "no workspace named"),
     ] {
         let Err(WorkerError::Failed(said)) = rig.worker().create(VIMS, request) else {
             panic!("refused");
         };
-        assert!(said.contains("#363") || said.contains("name"), "{said}");
+        assert!(said.contains(wanted), "{said}");
+        assert!(said.contains("#363") || said.contains("no workspace named"), "{said}");
     }
     assert!(rig.fake.calls().is_empty());
 }
@@ -505,14 +515,14 @@ fn a_create_for_a_machine_or_without_a_token_does_nothing() {
         rig.worker().create(machine, new_branch("fac/7-1", "main")),
         Err(WorkerError::Failed(_))
     ));
-    let worker = VimsWorker::new(
+    let worker = VimsWorker::read(
         None,
         rig.state.clone(),
         &rig.store,
         &AlwaysHeld(3),
         &rig.hub,
         Rig::scope(),
-    );
+    ).unwrap();
     let Err(WorkerError::Unreachable(said)) = worker.create(VIMS, new_branch("fac/7-1", "main"))
     else {
         panic!("no token is unreachable");
@@ -537,14 +547,14 @@ fn a_template_that_names_no_source_for_the_repo_or_no_key_fails_before_anything_
     let rig = Rig::new();
     let mut scope = Rig::scope();
     scope.options.template = " ".into();
-    let worker = VimsWorker::new(
+    let worker = VimsWorker::read(
         Some(rig.spy.clone()),
         rig.state.clone(),
         &rig.store,
         &AlwaysHeld(3),
         &rig.hub,
         scope,
-    );
+    ).unwrap();
     assert!(matches!(
         worker.create(VIMS, new_branch("fac/7-1", "main")),
         Err(WorkerError::Failed(_))
@@ -617,14 +627,14 @@ fn a_later_round_reads_the_template_again_and_never_copies_the_key_of_another_ro
 fn a_record_that_cannot_be_written_sends_nothing() {
     let rig = Rig::new();
     rig.script_build(0);
-    let worker = VimsWorker::new(
+    let worker = VimsWorker::read(
         Some(rig.spy.clone()),
         rig.state.clone(),
         &rig.store,
         &Lost,
         &rig.hub,
         Rig::scope(),
-    );
+    ).unwrap();
     assert!(matches!(
         worker.create(VIMS, new_branch("fac/7-1", "main")),
         Err(WorkerError::Failed(_))
@@ -638,14 +648,14 @@ fn a_record_of_an_older_generation_is_carried_into_the_new_generations() {
     let rig = Rig::new();
     rig.script_build(0);
     rig.create_build().unwrap();
-    let worker = VimsWorker::new(
+    let worker = VimsWorker::read(
         Some(rig.spy.clone()),
         Arc::default(),
         &rig.store,
         &AlwaysHeld(9),
         &rig.hub,
         Rig::scope(),
-    );
+    ).unwrap();
     rig.on("templates show", TEMPLATE);
     rig.on("new", NEW_OP);
     worker
@@ -869,28 +879,6 @@ fn a_refused_step_is_tried_again_under_the_next_attempt_on_a_later_pass() {
 }
 
 #[test]
-fn a_step_that_could_not_run_is_tried_again_under_the_next_attempt() {
-    let rig = Rig::new();
-    rig.on("templates show", TEMPLATE).on("new", NEW_OP);
-    rig.on("operation show", NEW_DONE);
-    rig.on("exec", r#"{"id":"op_1","status":"running"}"#);
-    rig.on("operation show", r#"{"id":"op_1","status":"failed"}"#);
-    rig.on("exec", r#"{"id":"op_2","status":"running"}"#);
-    rig.create_build().unwrap();
-    rig.worker().advance(build_id()).unwrap();
-    rig.worker().advance(build_id()).unwrap();
-    assert_eq!(
-        rig.exec_keys(),
-        [
-            "foundry/acme__widgets__7__1/build/fetch/1",
-            "foundry/acme__widgets__7__1/build/fetch/2"
-        ]
-    );
-    assert_eq!(rig.entry().attempts["fetch"], 2);
-    assert_eq!(rig.state.setup(build_id()), SetupState::Running);
-}
-
-#[test]
 fn a_send_that_gets_no_answer_is_looked_up_by_its_key_before_it_is_sent_again() {
     let rig = Rig::new();
     rig.script_build(0);
@@ -1027,7 +1015,9 @@ fn a_command_past_its_limit_reads_as_124() {
         Some((TerminalState::Exited, Some(124)))
     );
     assert_eq!(rig.exec_keys().len(), 3);
-    assert_eq!(rig.worker().tail(terminal).unwrap(), "");
+    // The logs could not be read: the output still names the step and its code.
+    let tail = rig.worker().tail(terminal).unwrap();
+    assert!(tail.contains("provision:1") && tail.contains("124"), "{tail}");
 }
 
 #[test]
@@ -1101,17 +1091,8 @@ fn an_operation_vims_no_longer_knows_is_an_unknown_outcome() {
 // What the run reads.
 
 fn view_of(rig: &Rig, vims: Option<Arc<dyn Vims>>, now: Duration) -> VimsView {
-    let store = rig.store.lock().unwrap();
-    VimsView::read(
-        vims.as_deref(),
-        &rig.state,
-        &store,
-        "acme/widgets",
-        project(),
-        me(),
-        now,
-    )
-    .unwrap()
+    let runs = rig.store.lock().unwrap().host_runs("acme/widgets").unwrap();
+    VimsView::read(vims.as_deref(), &rig.state, &runs, project(), me(), now)
 }
 
 fn read_at(rig: &Rig, answer: Option<Reply>, now: u64) -> VimsView {
@@ -1286,4 +1267,292 @@ fn the_ids_and_the_vims_id_stay_out_of_what_a_failure_says() {
         .unwrap();
     assert!(!tail.contains("wsp_1"));
     assert!(!tail.contains(&build_id().to_string()));
+}
+
+// A create tried again keeps no workspace of an earlier attempt.
+
+#[test]
+fn a_create_tried_again_uses_the_workspace_its_new_attempt_names() {
+    let rig = Rig::new();
+    rig.on("templates show", TEMPLATE);
+    rig.on("new", r#"{"id":"op_a","status":"running","workspaceId":"wsp_A"}"#);
+    rig.on("operation show", r#"{"id":"op_a","status":"failed"}"#);
+    rig.on("new", r#"{"id":"op_b","status":"running","workspaceId":"wsp_B"}"#);
+    rig.on(
+        "operation show",
+        r#"{"id":"op_b","status":"succeeded","workspaceId":"wsp_B"}"#,
+    );
+    rig.on("exec", r#"{"id":"op_1","status":"running"}"#);
+    rig.create_build().unwrap();
+    assert_eq!(rig.entry().vims_id.as_deref(), Some("wsp_A"));
+    rig.worker().advance(build_id()).unwrap();
+    let entry = rig.entry();
+    assert_eq!(entry.attempts["create"], 2);
+    assert_eq!(entry.vims_id.as_deref(), Some("wsp_B"));
+    rig.worker().advance(build_id()).unwrap();
+    assert_eq!(rig.entry().vims_id.as_deref(), Some("wsp_B"));
+    let argv = rig.calls_of("exec")[0].argv();
+    assert_eq!(argv[1], "wsp_B");
+}
+
+#[test]
+fn a_retried_create_whose_answer_names_no_workspace_is_never_sent_to_the_old_one() {
+    let rig = Rig::new();
+    rig.on("templates show", TEMPLATE);
+    rig.on("new", r#"{"id":"op_a","status":"running","workspaceId":"wsp_A"}"#);
+    rig.on("operation show", r#"{"id":"op_a","status":"failed"}"#);
+    rig.fake.on("new", Reply::timeout());
+    rig.create_build().unwrap();
+    rig.worker().advance(build_id()).unwrap();
+    assert_eq!(rig.entry().attempts["create"], 2);
+    assert_eq!(rig.entry().vims_id, None);
+}
+
+// The one rule for what is tried again (P2c, "Keys" and V10).
+
+const FETCH_1: &str = "foundry/acme__widgets__7__1/build/fetch/1";
+
+#[test]
+fn a_precondition_that_fails_every_time_ends_the_setup_after_three_attempts() {
+    let rig = Rig::new();
+    rig.script_build(0);
+    for _ in 0..3 {
+        rig.fake
+            .on("exec", Reply::refused("PRECONDITION_FAILED", "the workspace is busy"));
+    }
+    rig.create_build().unwrap();
+    for _ in 0..3 {
+        rig.worker().advance(build_id()).unwrap();
+    }
+    assert_eq!(
+        rig.exec_keys(),
+        [
+            FETCH_1.to_owned(),
+            FETCH_1.replace("/1", "/2"),
+            FETCH_1.replace("/1", "/3")
+        ]
+    );
+    let SetupState::Failed { output, .. } = rig.state.setup(build_id()) else {
+        panic!("setup failed");
+    };
+    assert!(output.contains("PRECONDITION_FAILED"), "{output}");
+    let before = rig.fake.calls().len();
+    rig.worker().advance(build_id()).unwrap();
+    assert_eq!(rig.fake.calls().len(), before);
+    let view = view_of(&rig, None, Duration::ZERO);
+    let terminal = setup_terminal(&run(), Role::Build);
+    assert_eq!(view.terminal(terminal), Some((TerminalState::Exited, Some(1))));
+}
+
+#[test]
+fn a_lasting_refusal_ends_the_setup_at_once_with_no_resend() {
+    let rig = Rig::new();
+    rig.script_build(0);
+    rig.fake.on("exec", Reply::refused("FORBIDDEN", "no"));
+    rig.create_build().unwrap();
+    rig.worker().advance(build_id()).unwrap();
+    assert_eq!(rig.exec_keys(), [FETCH_1]);
+    let SetupState::Failed { output, .. } = rig.state.setup(build_id()) else {
+        panic!("setup failed");
+    };
+    assert!(output.contains("FORBIDDEN"), "{output}");
+    rig.worker().advance(build_id()).unwrap();
+    assert_eq!(rig.exec_keys(), [FETCH_1]);
+}
+
+#[test]
+fn a_create_refused_for_good_ends_the_setup_when_it_is_sent() {
+    let rig = Rig::new();
+    rig.on("templates show", TEMPLATE);
+    rig.fake
+        .on("new", Reply::refused("UNAUTHORIZED", "bad token"));
+    assert_eq!(rig.create_build().unwrap(), build_id());
+    assert!(matches!(
+        rig.state.setup(build_id()),
+        SetupState::Failed { .. }
+    ));
+    rig.worker().advance(build_id()).unwrap();
+    assert_eq!(rig.calls_of("new").len(), 1);
+}
+
+#[test]
+fn a_create_refused_for_a_limit_waits_and_is_tried_again_under_each_next_attempt() {
+    let rig = Rig::new();
+    rig.on("templates show", TEMPLATE);
+    for _ in 0..5 {
+        rig.fake
+            .on("new", Reply::refused("QUOTA_EXCEEDED", "the quota is spent"));
+    }
+    rig.create_build().unwrap();
+    for _ in 0..4 {
+        rig.worker().advance(build_id()).unwrap();
+    }
+    assert_eq!(rig.calls_of("new").len(), 5);
+    assert_eq!(rig.entry().attempts["create"], 6);
+    assert_eq!(rig.state.setup(build_id()), SetupState::Running);
+}
+
+#[test]
+fn a_create_that_could_not_run_three_times_ends_the_setup() {
+    let rig = Rig::new();
+    rig.on("templates show", TEMPLATE);
+    for n in 1..=3 {
+        rig.on(
+            "new",
+            &format!(r#"{{"id":"op_{n}","status":"running","workspaceId":"wsp_{n}"}}"#),
+        );
+        rig.on("operation show", &format!(r#"{{"id":"op_{n}","status":"failed"}}"#));
+    }
+    rig.create_build().unwrap();
+    for _ in 0..3 {
+        rig.worker().advance(build_id()).unwrap();
+    }
+    assert_eq!(rig.calls_of("new").len(), 3);
+    assert!(matches!(
+        rig.state.setup(build_id()),
+        SetupState::Failed { .. }
+    ));
+}
+
+#[test]
+fn a_command_whose_operation_ended_with_no_exit_code_is_never_sent_again() {
+    let rig = Rig::new();
+    rig.on("templates show", TEMPLATE).on("new", NEW_OP);
+    rig.on("operation show", NEW_DONE);
+    rig.on("exec", r#"{"id":"op_1","status":"running"}"#);
+    rig.on(
+        "operation show",
+        r#"{"id":"op_1","status":"failed","error":{"code":"WORKSPACE_LOST","message":"gone"}}"#,
+    );
+    rig.create_build().unwrap();
+    rig.worker().advance(build_id()).unwrap();
+    rig.worker().advance(build_id()).unwrap();
+    let SetupState::Unknown { reason } = rig.state.setup(build_id()) else {
+        panic!("an unknown outcome");
+    };
+    assert!(reason.contains("fetch") && reason.contains("WORKSPACE_LOST"), "{reason}");
+    assert_eq!(rig.exec_keys(), [FETCH_1]);
+    let view = view_of(&rig, None, Duration::ZERO);
+    assert_eq!(
+        view.terminal(setup_terminal(&run(), Role::Build)),
+        Some((TerminalState::Exited, None))
+    );
+}
+
+// What a restarted holder reads again, and a second workspace of a run.
+
+#[test]
+fn a_restarted_worker_reads_the_checkout_path_of_a_retired_template_and_goes_on() {
+    let rig = Rig::new();
+    rig.script_build(1);
+    rig.create_build().unwrap();
+    rig.on(
+        "templates show",
+        r#"{"name":"widgets","retired":true,"sources":[{"repo":"acme/widgets","path":"/moved/widgets"}]}"#,
+    );
+    rig.worker_with(Arc::default()).advance(build_id()).unwrap();
+    let argv = rig.calls_of("exec")[0].argv();
+    let at = argv.iter().position(|a| a == "--cwd").unwrap();
+    assert_eq!(argv[at + 1], "moved/widgets");
+}
+
+#[test]
+fn a_restarted_worker_waits_for_a_template_it_cannot_read_and_fails_one_that_lost_the_repo() {
+    let rig = Rig::new();
+    rig.script_build(1);
+    rig.create_build().unwrap();
+    rig.fake.on("templates show", Reply::timeout());
+    let Err(WorkerError::Unreachable(_)) = rig.worker_with(Arc::default()).advance(build_id())
+    else {
+        panic!("an unreadable template waits");
+    };
+    assert!(rig.exec_keys().is_empty());
+    rig.on(
+        "templates show",
+        r#"{"name":"widgets","sources":[{"repo":"acme/other","path":"/o"}]}"#,
+    );
+    let state: Arc<VimsState> = Arc::default();
+    rig.worker_with(state.clone()).advance(build_id()).unwrap();
+    let SetupState::Failed { output, .. } = state.setup(build_id()) else {
+        panic!("setup failed");
+    };
+    assert!(output.contains("acme/widgets"), "{output}");
+    assert!(rig.exec_keys().is_empty());
+}
+
+#[test]
+fn a_second_workspace_of_a_run_is_made_and_set_up_beside_the_first() {
+    let rig = Rig::new();
+    rig.script_build(3);
+    rig.create_build().unwrap();
+    for _ in 0..4 {
+        rig.worker().advance(build_id()).unwrap();
+    }
+    let build_before = rig.record()[0].clone();
+    rig.on("templates show", TEMPLATE);
+    rig.on("new", r#"{"id":"op_f","status":"running","workspaceId":"wsp_2"}"#);
+    rig.on(
+        "operation show",
+        r#"{"id":"op_f","status":"succeeded","workspaceId":"wsp_2"}"#,
+    );
+    rig.on("exec", r#"{"id":"op_f1","status":"running"}"#);
+    let feedback = workspace_id(&run(), Role::Feedback(1));
+    let templates = rig.calls_of("templates show").len();
+    assert_eq!(
+        rig.worker()
+            .create(VIMS, existing("fac/7-1-f1", "feature/x"))
+            .unwrap(),
+        feedback
+    );
+    assert_eq!(rig.calls_of("templates show").len(), templates + 1);
+    // A restarted holder: only the new workspace's keys are looked up and written.
+    rig.on("templates show", TEMPLATE);
+    rig.worker_with(Arc::default()).advance(feedback).unwrap();
+    let record = rig.record();
+    assert_eq!(record.len(), 2);
+    assert_eq!(record[0], build_before);
+    assert_eq!(record[1].role, Role::Feedback(1));
+    assert_eq!(record[1].attempts.len(), 2);
+    assert_eq!(record[1].vims_id.as_deref(), Some("wsp_2"));
+    let lookups: Vec<String> = rig
+        .calls_of("operation list")
+        .iter()
+        .flat_map(|c| c.argv())
+        .filter(|a| a.starts_with("foundry/"))
+        .collect();
+    assert!(lookups.iter().all(|k| k.contains("/f1/")), "{lookups:?}");
+    let last = rig.calls_of("exec").pop().unwrap();
+    assert_eq!(last.key(), Some("foundry/acme__widgets__7__1/f1/fetch/1"));
+    assert_eq!(last.argv()[1], "wsp_2");
+}
+
+// Routing reads one snapshot of the records.
+
+#[test]
+fn what_the_worker_owns_is_known_from_the_records_it_started_with_whatever_the_store_does() {
+    let rig = Rig::new();
+    rig.script_build(0);
+    rig.create_build().unwrap();
+    let worker = rig.worker();
+    // A row the store cannot read turns up after the pass began.
+    let conn = rusqlite::Connection::open(rig._dir.path().join("foundry.db")).unwrap();
+    conn.execute(
+        "INSERT INTO factory_records (kind, id, owner, version, record)
+         VALUES ('host_run', 'acme__widgets__9__1/1', ?1, 99, 'not json')",
+        rusqlite::params![me().to_string()],
+    )
+    .unwrap();
+    assert!(worker.owns_workspace(build_id()));
+    assert!(worker.owns_terminal(setup_terminal(&run(), Role::Build)));
+    assert!(worker.owns_session(session_id(&run(), Role::Build)));
+}
+
+#[test]
+fn a_worker_keeps_its_own_writes_for_the_pass() {
+    let rig = Rig::new();
+    rig.script_build(0);
+    let worker = rig.worker();
+    assert!(!worker.owns_workspace(build_id()));
+    worker.create(VIMS, new_branch("fac/7-1", "main")).unwrap();
+    assert!(worker.owns_workspace(build_id()));
 }
