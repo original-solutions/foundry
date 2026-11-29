@@ -1388,6 +1388,44 @@ pub(crate) mod tests {
         assert_eq!(read.priority, Priority::Normal);
     }
 
+    #[test]
+    fn a_project_setting_with_login_only_reads_a_one_item_list() {
+        let read: ProjectFactory =
+            serde_json::from_str(r#"{"on":true,"login":"rawphp","paused":false}"#).unwrap();
+        assert_eq!(read.logins, vec!["rawphp".to_owned()]);
+        assert_eq!(read.login(), "rawphp");
+        let none: ProjectFactory = serde_json::from_str(r#"{"on":true,"login":""}"#).unwrap();
+        assert!(none.logins.is_empty());
+        assert_eq!(none.login(), "");
+    }
+
+    #[test]
+    fn a_project_setting_with_logins_writes_the_list_and_the_first_login() {
+        let setting = ProjectFactory {
+            on: true,
+            logins: vec!["tomkaczocha".into(), "rawphp".into()],
+            ..ProjectFactory::default()
+        };
+        let json = serde_json::to_value(&setting).unwrap();
+        assert_eq!(json["logins"], serde_json::json!(["tomkaczocha", "rawphp"]));
+        assert_eq!(json["login"], "tomkaczocha");
+        let back: ProjectFactory = serde_json::from_value(json).unwrap();
+        assert_eq!(back, setting);
+        let wins: ProjectFactory =
+            serde_json::from_str(r#"{"login":"old","logins":["a","b"]}"#).unwrap();
+        assert_eq!(wins.logins, vec!["a".to_owned(), "b".to_owned()]);
+    }
+
+    #[test]
+    fn a_project_setting_with_an_empty_list_writes_an_empty_login() {
+        let setting = ProjectFactory::default();
+        let json = serde_json::to_value(&setting).unwrap();
+        assert_eq!(json["logins"], serde_json::json!([]));
+        assert_eq!(json["login"], "");
+        let back: ProjectFactory = serde_json::from_value(json).unwrap();
+        assert_eq!(back, setting);
+    }
+
     /// A status from a peer built before held-up runs said whether they can be retried still
     /// parses, and none of its held-up runs can be: an older factory never checked the stop.
     #[test]
