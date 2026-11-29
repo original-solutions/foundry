@@ -312,7 +312,7 @@ describe("Factory", () => {
   });
 
   it("gives each project a link to its block in Settings → Projects in place of its controls, whether its factory is on or off", async () => {
-    const { project } = await show(overview({ factory: { on: true, login: "bot", paused: true } }), { p1: holding });
+    const { project } = await show(overview({ factory: { on: true, login: "bot", paused: true, priority: "normal" } }), { p1: holding });
     expect(within(project).getByRole("link", { name: "Factory settings for foundry" }).getAttribute("href")).toBe("/settings/projects#project-p1");
     expect(within(project).getByText("Claims paused")).toBeDefined();
     expect(within(project).queryByRole("switch")).toBeNull();
@@ -320,7 +320,7 @@ describe("Factory", () => {
     expect(within(project).queryByRole("checkbox")).toBeNull();
     expect(within(project).queryByLabelText(/GitHub login/)).toBeNull();
     document.body.innerHTML = "";
-    const off = await show(overview({ factory: { on: false, login: "", paused: false }, status: null }));
+    const off = await show(overview({ factory: { on: false, login: "", paused: false, priority: "normal" }, status: null }));
     expect(within(off.project).getByRole("link", { name: "Factory settings for foundry" })).toBeDefined();
     expect(within(off.project).getByText("Factory off")).toBeDefined();
   });
