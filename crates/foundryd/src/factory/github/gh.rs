@@ -16,13 +16,14 @@
 //! call after it succeeds, or when a rate-limit read below finds points left. The other
 //! budget, and other logins, go on.
 //!
-//! A GraphQL pause that GitHub's primary limit started does not trust the reset it started
-//! with. While it holds, a GraphQL call first reads `gh api rate_limit` with the login's token,
-//! at most once every [`RATE_LIMIT_READ_EVERY`] from the pause's start; GitHub does not charge
-//! that read, and neither budget counts or refuses it. Points left end the pause at once, none
-//! left move its end to the reset that answer names, and a read that fails changes nothing. The
-//! read only settles the pause: the quota stays the last GraphQL answer's. A secondary limit
-//! has no read, since that endpoint reports only the primary quota.
+//! A GraphQL pause, whatever started it, does not trust the end it started with. While it
+//! holds, a GraphQL call first reads `gh api rate_limit` with the login's token, at most once
+//! every [`RATE_LIMIT_READ_EVERY`] from the pause's start; GitHub does not charge that read, and
+//! neither budget counts or refuses it. Points left end the pause at once, none left move its
+//! end to the reset that answer names, and a read that fails changes nothing. The read only
+//! settles the pause: the quota stays the last GraphQL answer's. That endpoint reports only the
+//! primary quota, so a secondary limit's pause can end on it too, though never before the
+//! first read at [`RATE_LIMIT_READ_EVERY`], past the minute GitHub asks a client to wait.
 //!
 //! Each label write that succeeded is counted by its repo there too ([`label_write_of`]), and
 //! [`Tracker::label_writes`] reads the count, so a snapshot can tell it moved.
@@ -485,7 +486,8 @@ pub enum CallEnd {
     /// rate-limit read finds points left or names another reset.
     Spent,
     /// GitHub's secondary limit, or an HTTP 429. That limit has no reset time the factory
-    /// knows (`resetAt` is the primary quota's), so the pause lasts [`UNKNOWN_RESET_WAIT`].
+    /// knows (`resetAt` is the primary quota's), so the pause lasts [`UNKNOWN_RESET_WAIT`],
+    /// unless a GraphQL pause's rate-limit read ends it or moves it first.
     Throttled,
     /// The call answered.
     Answered,
@@ -531,10 +533,9 @@ pub struct LoginBudget {
     /// The label writes that succeeded, by the repo they named: kept across the hours, so a
     /// count read before a write differs from one read after it.
     pub label_writes: BTreeMap<String, u64>,
-    /// While GraphQL is paused by its primary limit, the clock reading from which the next
-    /// `GET /rate_limit` may go out: [`RATE_LIMIT_READ_EVERY`] after the pause started or the
-    /// last read went out. `None` when no such pause holds, and for a secondary limit's pause,
-    /// which has no read.
+    /// While GraphQL is paused, the clock reading from which the next `GET /rate_limit` may go
+    /// out: [`RATE_LIMIT_READ_EVERY`] after the pause started or the last read went out. `None`
+    /// when no GraphQL pause has started since the last one ended.
     pub graphql_read_at: Option<Duration>,
 }
 
@@ -613,8 +614,7 @@ impl LoginBudget {
                     },
                 );
                 if budget == Budget::Graphql {
-                    self.graphql_read_at = (ended == CallEnd::Spent)
-                        .then(|| now.saturating_add(RATE_LIMIT_READ_EVERY));
+                    self.graphql_read_at = Some(now.saturating_add(RATE_LIMIT_READ_EVERY));
                 }
                 Some(PauseLine::Started(line))
             }
@@ -638,7 +638,7 @@ impl LoginBudget {
     }
 
     /// Whether a call in `budget` at `now` first reads `GET /rate_limit`: the budget is
-    /// GraphQL, its primary limit's pause still holds, and [`RATE_LIMIT_READ_EVERY`] has passed
+    /// GraphQL, its pause still holds, and [`RATE_LIMIT_READ_EVERY`] has passed
     /// since the pause started or the last read went out. A read that is due is claimed here,
     /// so calls that arrive together make one read between them.
     pub fn rate_limit_read_due(&mut self, now: Duration, budget: Budget) -> bool {
