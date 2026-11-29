@@ -3406,13 +3406,34 @@ mod tests {
         assert_eq!(hide_known(&format!("a {line} b"), &secrets), "a *** b");
     }
 
+    /// A held value with no base64 body, which only a hand edit could leave, holds no key: it
+    /// adds no form of one, so `hide_known` hides it whole and nothing else.
     #[test]
-    fn a_held_app_with_no_key_body_hides_nothing_else() {
-        for value in ["1\n", "1", "1\n\n-----BEGIN RSA PRIVATE KEY-----\n"] {
+    fn a_held_app_value_with_no_key_body_gives_no_key_form() {
+        for value in [
+            "1",
+            "1 ",
+            "1\n",
+            "1\n\n",
+            "1\n\n-----BEGIN RSA PRIVATE KEY-----\n",
+            "1\n-----BEGIN RSA PRIVATE KEY-----\n-----END RSA PRIVATE KEY-----",
+        ] {
+            let values = app_key_values(value);
+            assert!(values.is_empty(), "{value:?}: {values:?}");
+        }
+    }
+
+    #[test]
+    fn a_held_app_with_no_key_body_leaves_the_armour_in_other_text_alone() {
+        let text = "app 1 for acme: -----BEGIN RSA PRIVATE KEY----- and -----END RSA PRIVATE KEY----- \
+                    in the docs";
+        for held in [
+            "1\n\n-----BEGIN RSA PRIVATE KEY-----\n",
+            "1\n-----BEGIN RSA PRIVATE KEY-----\n-----END RSA PRIVATE KEY-----",
+        ] {
             let secrets = MemorySecrets::default();
-            secrets.set("github-app:acme", value).unwrap();
-            let text = "plain text, nothing held";
-            assert_eq!(hide_known(text, &secrets), text, "{value:?}");
+            secrets.set("github-app:acme", held).unwrap();
+            assert_eq!(hide_known(text, &secrets), text, "{held:?}");
         }
     }
 
