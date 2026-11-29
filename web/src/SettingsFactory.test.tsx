@@ -389,4 +389,24 @@ describe("SettingsFactory", () => {
     expect((screen.getByLabelText("Max runs") as HTMLInputElement).value).toBe("3");
     expect(bar()?.textContent).toContain("Runs at once 5 → 3");
   });
+
+  it("releases a number typed back as another form of its saved value, so it follows the overview again", async () => {
+    const { client } = await show();
+    type("Max runs", "03");
+    await overviewChanges(client, { max_runs: 6 });
+    expect((screen.getByLabelText("Max runs") as HTMLInputElement).value).toBe("6");
+    expect(bar()).toBeNull();
+  });
+
+  it("drops a number typed as another form of the newest saved value when its save is refused", async () => {
+    const { answer, client } = await showHeld();
+    type("Max runs", "4");
+    fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
+    type("Max runs", "03");
+    await answer(json(409, { error: "the coordinator holds the settings" }));
+
+    await overviewChanges(client, { max_runs: 6 });
+    expect((screen.getByLabelText("Max runs") as HTMLInputElement).value).toBe("6");
+    expect(bar()).toBeNull();
+  });
 });
