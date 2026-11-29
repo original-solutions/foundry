@@ -1914,7 +1914,7 @@ mod tests {
             Overwritten {
                 kept: Some(SettingValue::ProjectFactory(ProjectFactory {
                     on: true,
-                    logins: vec!["rawphp".into()],
+                    logins: vec!["rawphp".into(), "octocat".into()],
                     paused: false,
                     ..Default::default()
                 })),
@@ -1954,7 +1954,7 @@ mod tests {
             .unwrap();
         assert!(
             one.what.contains(
-                "edited the factory of the project foundry: kept on as rawphp; replaced off, \
+                "edited the factory of the project foundry: kept on as rawphp, octocat; replaced off, \
                  claims paused"
             ),
             "{}",
