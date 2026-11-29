@@ -85,8 +85,10 @@ pub trait Secrets: Send + Sync {
         Err(SecretsError::CannotList)
     }
     /// The values [`hide_known`] hides, none of them empty, from one read of the store. The
-    /// default is the gateway keys, the Vims token and every `github:*` token the store holds
-    /// now. [`Kept`] adds the values it saw replaced and the values live sessions were given.
+    /// default is the gateway keys, the Vims token, every `github:*` token and every
+    /// `github-app:*` App the store holds now, an App's private key in each form
+    /// [`app_key_values`] gives. [`Kept`] adds the values it saw replaced, in the same forms, and
+    /// the values live sessions were given.
     fn hidden(&self) -> Result<Vec<String>, SecretsError> {
         known_values(self)
     }
@@ -128,6 +130,12 @@ pub enum SecretsError {
     NotMoved,
     #[error("this secret store cannot list its names")]
     CannotList,
+    // The owner is a login, never a value; what is held is never quoted.
+    #[error(
+        "the GitHub App held as {GITHUB_APP_PREFIX}{owner} is not an App ID line followed by its \
+         private key; set it again with `foundryd secret set {GITHUB_APP_PREFIX}{owner}`"
+    )]
+    AppUnreadable { owner: String },
     #[error("the keychain could not {action} the secret {name}: {reason}")]
     Keychain {
         action: &'static str,
@@ -149,6 +157,17 @@ pub const VIMS: &str = "vims";
 
 /// The prefix of the secret a GitHub token is held under: `github:<login>`.
 pub const GITHUB_PREFIX: &str = "github:";
+
+/// The prefix of the secret a GitHub App is held under: `github-app:<owner>`, where the owner is
+/// the account (a login) the App is installed on. It holds the App ID on its first line and the
+/// App's PKCS#1 private key, PEM, on the lines after it.
+pub const GITHUB_APP_PREFIX: &str = "github-app:";
+
+/// The first line of the PEM private key a GitHub App is held with: PKCS#1, as GitHub makes it.
+const RSA_KEY_BEGIN: &str = "-----BEGIN RSA PRIVATE KEY-----";
+
+/// The last line of that key.
+const RSA_KEY_END: &str = "-----END RSA PRIVATE KEY-----";
 
 /// The secret the machine's default GitHub login is held under. It holds a login, not a token.
 pub const GITHUB_DEFAULT: &str = "github-default";
@@ -195,6 +214,103 @@ pub fn github_token(secrets: &dyn Secrets, login: &str) -> Result<Option<String>
     secrets.get(&format!("{GITHUB_PREFIX}{login}"))
 }
 
+/// A GitHub App this machine holds for one owner: its ID and its PKCS#1 private key, PEM, as
+/// [`set_from`] stored them. Its debug form shows the ID and never the key.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct GithubApp {
+    pub app_id: u64,
+    pub private_key: String,
+}
+
+impl std::fmt::Debug for GithubApp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GithubApp")
+            .field("app_id", &self.app_id)
+            .field("private_key", &"[hidden]")
+            .finish()
+    }
+}
+
+impl GithubApp {
+    /// The key as `ring` signs with it: `None` unless [`Self::private_key`] is one PEM block
+    /// armoured `-----BEGIN RSA PRIVATE KEY-----` whose base64 body is a PKCS#1 RSA key that
+    /// `ring` loads. Why it did not load is never said: the reason could quote the key.
+    pub fn key_pair(&self) -> Option<ring::signature::RsaKeyPair> {
+        let der = pkcs1_der(&self.private_key)?;
+        ring::signature::RsaKeyPair::from_der(&der).ok()
+    }
+
+    /// The App as it is held: the ID on the first line, the key on the lines after it.
+    fn held(&self) -> String {
+        format!("{}\n{}", self.app_id, self.private_key)
+    }
+
+    /// The App held as `value`: `None` when its first line is no App ID.
+    fn from_held(value: &str) -> Option<Self> {
+        let (id, key) = value.split_once('\n').unwrap_or((value, ""));
+        Some(Self {
+            app_id: app_id(id)?,
+            private_key: key.to_owned(),
+        })
+    }
+}
+
+/// An App ID: digits only, at least one, and within a `u64`.
+fn app_id(line: &str) -> Option<u64> {
+    if line.is_empty() || !line.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    line.parse().ok()
+}
+
+/// The DER bytes inside a PEM PKCS#1 private key: its lines, line endings and blank lines aside,
+/// must be the RSA armour around a base64 body and nothing else.
+fn pkcs1_der(pem: &str) -> Option<Vec<u8>> {
+    let lines: Vec<&str> = pem
+        .lines()
+        .map(|line| line.trim_end_matches('\r'))
+        .filter(|line| !line.is_empty())
+        .collect();
+    let (first, rest) = lines.split_first()?;
+    let (last, body) = rest.split_last()?;
+    if *first != RSA_KEY_BEGIN || *last != RSA_KEY_END || body.is_empty() {
+        return None;
+    }
+    crate::base64::decode(&body.concat())
+}
+
+/// The owners a GitHub App is held for, sorted. A `github-app:` name whose rest is no login is
+/// not listed.
+pub fn github_app_owners(secrets: &dyn Secrets) -> Result<Vec<String>, SecretsError> {
+    let mut owners: Vec<String> = secrets
+        .names()?
+        .iter()
+        .filter_map(|name| name.strip_prefix(GITHUB_APP_PREFIX))
+        .filter(|owner| is_login(owner))
+        .map(str::to_owned)
+        .collect();
+    owners.sort();
+    Ok(owners)
+}
+
+/// The GitHub App held for `owner`: `None` when none is set, and for an `owner` that is no
+/// login, which reads nothing. A held value whose first line is no App ID, which only a hand
+/// edit of the store could leave, is [`SecretsError::AppUnreadable`], which quotes none of it.
+/// Whether its key loads is not checked here: [`GithubApp::key_pair`] says.
+pub fn github_app(secrets: &dyn Secrets, owner: &str) -> Result<Option<GithubApp>, SecretsError> {
+    if !is_login(owner) {
+        return Ok(None);
+    }
+    let Some(value) = secrets.get(&format!("{GITHUB_APP_PREFIX}{owner}"))? else {
+        return Ok(None);
+    };
+    GithubApp::from_held(&value)
+        .map(Some)
+        .ok_or_else(|| SecretsError::AppUnreadable {
+            owner: owner.to_owned(),
+        })
+}
+
 /// This machine's default GitHub login: `None` when none is stored and when what is stored is
 /// no login, and the store's error when it cannot be read.
 pub fn try_github_default(secrets: &dyn Secrets) -> Result<Option<String>, SecretsError> {
@@ -213,10 +329,11 @@ pub fn github_default(secrets: &dyn Secrets) -> Option<String> {
     }
 }
 
-/// `text` with the gateway keys, the Vims token and every `github:*` token this store holds now
-/// hidden as `***` (whatever follows `github:`, a login or not), read at this call so a token
-/// set after the daemon started is hidden too, and then the passwords of URLs as [`redact`]
-/// hides them. When
+/// `text` with the gateway keys, the Vims token, every `github:*` token and every `github-app:*`
+/// App this store holds now hidden as `***` (whatever follows the prefix, a login or not), read
+/// at this call so a secret set after the daemon started is hidden too, and then the passwords
+/// of URLs as [`redact`] hides them. An App's private key is hidden in each of the forms
+/// [`app_key_values`] gives. When
 /// the store cannot be read, none of `text` is shown: [`HIDDEN_UNREADABLE`] is given instead.
 ///
 /// A held value of at least [`SPLIT_MIN`] characters is hidden also when gaps sit inside it,
@@ -550,18 +667,102 @@ impl Pattern {
 /// The values of the secrets `hide_known` hides, none of them empty, from one read of the
 /// store.
 fn known_values<S: Secrets + ?Sized>(secrets: &S) -> Result<Vec<String>, SecretsError> {
-    Ok(secrets
-        .entries()?
-        .into_iter()
-        .filter(|(name, value)| !value.is_empty() && is_hidden_name(name))
-        .map(|(_, value)| value)
-        .collect())
+    let mut values = Vec::new();
+    for (name, value) in secrets.entries()? {
+        if !value.is_empty() && is_hidden_name(&name) {
+            values.extend(hidden_forms(&name, value));
+        }
+    }
+    Ok(values)
 }
 
 /// Whether the secret called `name` is one [`hide_known`] hides.
 fn is_hidden_name(name: &str) -> bool {
-    name == GATEWAY || name == GATEWAY_MANAGEMENT || name == VIMS || name.starts_with(GITHUB_PREFIX)
+    name == GATEWAY
+        || name == GATEWAY_MANAGEMENT
+        || name == VIMS
+        || name.starts_with(GITHUB_PREFIX)
+        || name.starts_with(GITHUB_APP_PREFIX)
 }
+
+/// The forms of `value`, held as the secret `name`, that [`hide_known`] hides: the value
+/// itself, and for a GitHub App the forms of its private key [`app_key_values`] gives.
+fn hidden_forms(name: &str, value: String) -> Vec<String> {
+    let mut forms = if name.starts_with(GITHUB_APP_PREFIX) {
+        app_key_values(&value)
+    } else {
+        Vec::new()
+    };
+    forms.push(value);
+    forms
+}
+
+/// The forms of a held App's private key [`hide_known`] hides besides the held value itself:
+/// the key from its first line to its last, the key with its line breaks written as `\n`, its
+/// base64 body with nothing between its runs, and each run of the body, and each 64 characters
+/// of it (a PEM line), of at least [`SPLIT_MIN`] characters. Whatever sits around the key's
+/// characters as gaps (other line breaks, spaces, controls) is matched by [`hide_values`]
+/// already.
+///
+/// The body is read from the base64 itself, never from the shape of the armour: the key is cut
+/// at white space and at `-`, which standard base64 never holds, and the armour's label words
+/// ([`ARMOUR_WORDS`]) are left out. What is left is every run of base64 however the armour was
+/// written, short of dashes, with too many, on one line with the body, or not at all. Read from
+/// what is held, whether or not it is an App that loads, so a hand-edited value is hidden too.
+/// One with fewer than [`SPLIT_MIN`] characters of body holds no key and gives no form: only the
+/// held value itself is hidden (across gaps when it is [`SPLIT_MIN`] characters or more).
+fn app_key_values(value: &str) -> Vec<String> {
+    // A value with no line after the ID holds no key; it is still hidden as held.
+    let key = value.split_once('\n').map_or("", |(_, key)| key);
+    let runs: Vec<&str> = key
+        .split(|c: char| c.is_whitespace() || c == '-')
+        .filter(|run| !run.is_empty() && !ARMOUR_WORDS.contains(run))
+        .collect();
+    let body = runs.concat();
+    if body.chars().count() < SPLIT_MIN {
+        return Vec::new();
+    }
+    let lines: Vec<&str> = key
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    let chars: Vec<char> = body.chars().collect();
+    let pem_lines = chars
+        .chunks(PEM_LINE)
+        .map(|line| line.iter().collect::<String>());
+    let mut values: Vec<String> = runs
+        .iter()
+        .map(|run| (*run).to_owned())
+        .chain(pem_lines)
+        .filter(|part| part.chars().count() >= SPLIT_MIN)
+        .collect();
+    values.extend([key.trim().to_owned(), lines.join("\\n"), body]);
+    values.sort_unstable();
+    values.dedup();
+    values
+}
+
+/// How many base64 characters a PEM line holds (RFC 7468).
+const PEM_LINE: usize = 64;
+
+/// The words of a PEM armour's label (`-----BEGIN RSA PRIVATE KEY-----` and its kin), which are
+/// no part of a key's body. None is as long as a multiple of four characters, so no line of a
+/// key wrapped at such a width can be one. A key wrapped at a width that is no multiple of four
+/// may hold a line equal to one; such a line, nine characters at most, is then left out of the
+/// body forms.
+const ARMOUR_WORDS: [&str; 10] = [
+    "BEGIN",
+    "END",
+    "RSA",
+    "EC",
+    "DSA",
+    "OPENSSH",
+    "ENCRYPTED",
+    "PRIVATE",
+    "PUBLIC",
+    "KEY",
+];
 
 /// A store that remembers, for this process, what [`hide_known`] must go on hiding after the
 /// store has let it go: each secret value a [`set`](Secrets::set) or an
@@ -585,7 +786,8 @@ impl<S: Secrets> Kept<S> {
         }
     }
 
-    /// Remembers `old`, the value `name` held before a change, when it is one to hide.
+    /// Remembers `old`, the value `name` held before a change, when it is one to hide, in each
+    /// form [`hidden_forms`] gives.
     fn replaced(&self, name: &str, old: Option<String>, new: Option<&str>) {
         let Some(old) = old.filter(|old| !old.is_empty() && is_hidden_name(name)) else {
             return;
@@ -594,8 +796,10 @@ impl<S: Secrets> Kept<S> {
             return;
         }
         let mut replaced = self.replaced.lock().unwrap_or_else(PoisonError::into_inner);
-        if !replaced.contains(&old) {
-            replaced.push(old);
+        for form in hidden_forms(name, old) {
+            if !replaced.contains(&form) {
+                replaced.push(form);
+            }
         }
     }
 }
@@ -810,12 +1014,24 @@ fn move_secrets(old: &dyn OldStore, new: &FileSecrets) -> Result<(), SecretsErro
 pub enum SetError {
     #[error(
         "the name is not a secret to set here; the names are {GATEWAY}, {GATEWAY_MANAGEMENT}, \
-         {VIMS} and {GITHUB_PREFIX}<login>, where a login is {LOGIN_RULE}"
+         {VIMS} and {GITHUB_PREFIX}<login>, where a login is {LOGIN_RULE}, and \
+         {GITHUB_APP_PREFIX}<owner>, where the owner is a login too"
     )]
     // No field: the refused name may be a token pasted in place of a login, so it is never quoted.
     UnknownName,
     #[error("no value on stdin for {name}")]
     NoValue { name: String },
+    // What was read is never quoted: the line may be part of the key.
+    #[error(
+        "the first line on stdin for {name} is not a GitHub App ID, which is digits only; \
+         nothing was stored"
+    )]
+    AppId { name: String },
+    #[error(
+        "the lines after the App ID on stdin for {name} are not a PKCS#1 private key that loads \
+         (PEM, from {RSA_KEY_BEGIN} to {RSA_KEY_END}); nothing was stored"
+    )]
+    AppKey { name: String },
     #[error("cannot read stdin for {name}: {source}")]
     Stdin { name: String, source: io::Error },
     #[error(transparent)]
@@ -874,8 +1090,8 @@ pub fn store_value(secrets: &dyn Secrets, name: &str, value: &str) -> Result<(),
     secrets.set(name, value).map_err(StoreError::Store)
 }
 
-/// `foundryd secret set <name>`: reads one line from stdin and stores it in this machine's
-/// secret store. It never prints the value.
+/// `foundryd secret set <name>`: reads one line from stdin, or all of it for a GitHub App, and
+/// stores it in this machine's secret store. It never prints the value.
 pub fn set_command(name: &str) -> ExitCode {
     let result = match crate::daemon::home() {
         Some(home) => for_this_machine(&home)
@@ -888,26 +1104,31 @@ pub fn set_command(name: &str) -> ExitCode {
     };
     match result {
         Ok(()) => {
-            if name == VIMS {
-                println!(
-                    "foundryd secret set {name}: stored; restart foundryd so new sessions use it"
-                );
-            } else if name == GATEWAY_MANAGEMENT {
-                // The gateway reader keeps a key the gateway takes, and reads the store again
-                // while it holds none or once the gateway refuses the one it holds.
-                println!(
-                    "foundryd secret set {name}: stored; a running foundryd checks the gateway \
-                     with it next, unless it already holds a key the gateway takes"
-                );
-            } else {
-                println!("foundryd secret set {name}: stored; no restart is needed");
-            }
+            println!("{}", stored_message(name));
             ExitCode::SUCCESS
         }
         Err(error) => {
             eprintln!("foundryd secret set: {error}");
             ExitCode::FAILURE
         }
+    }
+}
+
+/// What `secret set` prints once `name` is stored: the Vims token is read by sessions the
+/// daemon starts after a restart, the gateway's management key by the next gateway check, and
+/// every other secret, a GitHub token or App among them, at each use, so it needs no restart.
+fn stored_message(name: &str) -> String {
+    if name == VIMS {
+        format!("foundryd secret set {name}: stored; restart foundryd so new sessions use it")
+    } else if name == GATEWAY_MANAGEMENT {
+        // The gateway reader keeps a key the gateway takes, and reads the store again while it
+        // holds none or once the gateway refuses the one it holds.
+        format!(
+            "foundryd secret set {name}: stored; a running foundryd checks the gateway with it \
+             next, unless it already holds a key the gateway takes"
+        )
+    } else {
+        format!("foundryd secret set {name}: stored; no restart is needed")
     }
 }
 
@@ -938,14 +1159,22 @@ pub fn github_default_command(login: &str) -> ExitCode {
 }
 
 /// Stores the first line of `input` as the secret `name`, without its line ending. Only the
-/// gateway secrets, the Vims token and `github:<login>` tokens can be set: the name is checked
-/// before `input` is read, so any other name leaves the store untouched, and the machine's own
-/// identity and key table stay out of reach.
+/// gateway secrets, the Vims token, `github:<login>` tokens and `github-app:<owner>` Apps can be
+/// set: the name is checked before `input` is read, so any other name leaves the store
+/// untouched, and the machine's own identity and key table stay out of reach.
+///
+/// A `github-app:<owner>` App is read to the end of `input`: its first line is the App ID,
+/// digits only, and the lines after it are the App's PKCS#1 private key, PEM. One whose ID is
+/// not digits, or whose key `ring` cannot load, is refused with an error that quotes none of
+/// it, and nothing is stored. The App is stored as its ID line and the key's lines, LF-ended.
 pub fn set_from(
     secrets: &dyn Secrets,
     name: &str,
     mut input: impl BufRead,
 ) -> Result<(), SetError> {
+    if name.starts_with(GITHUB_APP_PREFIX) {
+        return set_app_from(secrets, name, input);
+    }
     let github = name.strip_prefix(GITHUB_PREFIX).is_some_and(is_login);
     if name != GATEWAY && name != GATEWAY_MANAGEMENT && name != VIMS && !github {
         return Err(SetError::UnknownName);
@@ -973,6 +1202,46 @@ pub fn set_from(
         StoreError::Store(why) => SetError::Secrets(why),
         other => SetError::Store(other),
     })
+}
+
+/// [`set_from`] for a `github-app:<owner>` name: reads `input` to its end.
+fn set_app_from(secrets: &dyn Secrets, name: &str, mut input: impl Read) -> Result<(), SetError> {
+    let owner = name.strip_prefix(GITHUB_APP_PREFIX).unwrap_or_default();
+    if !is_login(owner) {
+        return Err(SetError::UnknownName);
+    }
+    let mut all = String::new();
+    input
+        .read_to_string(&mut all)
+        .map_err(|source| SetError::Stdin {
+            name: name.to_owned(),
+            source,
+        })?;
+    if all.trim().is_empty() {
+        return Err(SetError::NoValue {
+            name: name.to_owned(),
+        });
+    }
+    let mut lines = all
+        .lines()
+        .map(|line| line.strip_suffix('\r').unwrap_or(line));
+    let app_id = lines
+        .next()
+        .and_then(app_id)
+        .ok_or_else(|| SetError::AppId {
+            name: name.to_owned(),
+        })?;
+    let key: Vec<&str> = lines.filter(|line| !line.is_empty()).collect();
+    let app = GithubApp {
+        app_id,
+        private_key: key.join("\n"),
+    };
+    if app.key_pair().is_none() {
+        return Err(SetError::AppKey {
+            name: name.to_owned(),
+        });
+    }
+    Ok(secrets.set(name, &app.held())?)
 }
 
 /// Secrets in one JSON file that only its owner may read or write. The file is created 0600,
@@ -1179,6 +1448,23 @@ impl OldStore for Keychain {
             Err(error) => Err(failed(error.to_string())),
         }
     }
+}
+
+/// A PKCS#1 RSA key made for tests and held by no App, as `secret set github-app:` takes it.
+/// `.github/secret_scanning.yml` names its file, so GitHub's secret scanning passes it over.
+#[cfg(test)]
+pub(crate) fn test_app_pem() -> String {
+    include_str!("fixtures/app-key.pem").trim_end().to_owned()
+}
+
+/// The base64 lines of [`test_app_pem`], the armour left out.
+#[cfg(test)]
+pub(crate) fn test_app_key_lines() -> Vec<String> {
+    test_app_pem()
+        .lines()
+        .filter(|line| !line.starts_with("-----"))
+        .map(str::to_owned)
+        .collect()
 }
 
 /// Secrets held in memory only: the fake other modules' tests use.
@@ -3034,6 +3320,33 @@ mod tests {
         }
     }
 
+    /// A held App's key forms keep the work linear in the text, as any value does: each form
+    /// is one more value, never a cost that grows with the text.
+    #[test]
+    fn hide_known_reads_64_kb_with_an_app_held_in_bounded_work() {
+        let held = format!("5972789\n{}", test_app_pem());
+        let mut values = vec![TOKEN.to_owned()];
+        values.extend(hidden_forms("github-app:acme", held));
+        // Each line of the key and each 64 characters of its body, the key, the key with its
+        // breaks written as `\n`, its body and the value as held: no more forms than that.
+        let lines = test_app_key_lines();
+        let forms_max = 2 * lines.len() + 4;
+        assert!(values.len() <= forms_max + 1, "{} forms", values.len() - 1);
+        let line = &lines[3];
+        for unit in [" ", "\n", "\u{1b}[", "a", "MIIE", &line[..20]] {
+            let mut text = String::new();
+            while text.len() < 64 * 1024 - 100 {
+                text.push_str(unit);
+            }
+            text.push_str(&format!("\n{line}\n"));
+            let mut work = 0;
+            let hidden = hide_values(&text, &values, &mut work);
+            assert!(hidden.ends_with("\n***\n"), "{unit:?}");
+            let bound = 8 * text.chars().count() * (forms_max + 2);
+            assert!(work <= bound, "{unit:?}: {work} steps");
+        }
+    }
+
     /// The steps `hide_values` takes on `text`, and the most places of matched characters
     /// that each value's [`Split`] holds at once, summed over the values.
     fn work_and_held(text: &str, values: &[String]) -> (usize, usize) {
@@ -3131,6 +3444,483 @@ mod tests {
         );
     }
 
+    /// What `secret set github-app:<owner>` reads: the App ID line, then the key.
+    fn app_input(id: &str, key: &str) -> String {
+        format!("{id}\n{key}\n")
+    }
+
+    #[test]
+    fn set_from_stores_a_github_app_read_to_the_end_of_stdin() {
+        let (_dir, secrets) = file();
+        let pem = test_app_pem();
+        set_from(
+            &secrets,
+            "github-app:original-solutions",
+            app_input("5972789", &pem).as_bytes(),
+        )
+        .unwrap();
+        let app = github_app(&secrets, "original-solutions").unwrap().unwrap();
+        assert_eq!(app.app_id, 5_972_789);
+        assert_eq!(app.private_key, pem);
+        assert!(app.key_pair().is_some());
+    }
+
+    #[test]
+    fn set_from_takes_a_github_app_written_with_crlf_and_stores_it_as_lines() {
+        let (_dir, secrets) = file();
+        let pem = test_app_pem();
+        let input = app_input("5972789", &pem).replace('\n', "\r\n");
+        set_from(&secrets, "github-app:acme", input.as_bytes()).unwrap();
+        let app = github_app(&secrets, "acme").unwrap().unwrap();
+        assert_eq!(app.app_id, 5_972_789);
+        assert_eq!(app.private_key, pem);
+    }
+
+    #[test]
+    fn set_from_refuses_a_github_app_whose_id_is_not_digits_quoting_nothing() {
+        let (_dir, secrets) = file();
+        let pem = test_app_pem();
+        for id in [
+            "59a2789",
+            "",
+            "-1",
+            " 5972789",
+            "5972789 ",
+            "+5972789",
+            "99999999999999999999999",
+        ] {
+            let input = app_input(id, &pem);
+            let error = set_from(&secrets, "github-app:acme", input.as_bytes()).unwrap_err();
+            assert!(matches!(error, SetError::AppId { .. }), "{id:?}: {error}");
+            let text = error.to_string();
+            assert!(text.contains("digits"), "{text}");
+            if !id.trim().is_empty() {
+                assert!(!text.contains(id.trim()), "{text}");
+            }
+            for line in test_app_key_lines() {
+                assert!(!text.contains(&line[..16]), "{text}");
+            }
+        }
+        assert!(secrets.names().unwrap().is_empty());
+    }
+
+    #[test]
+    fn set_from_refuses_a_github_app_key_ring_cannot_load_quoting_nothing() {
+        let (_dir, secrets) = file();
+        let pem = test_app_pem();
+        let lines = test_app_key_lines();
+        // Valid base64 whose bytes are no key: the body with one line dropped.
+        let short: String = pem.replacen(&format!("{}\n", lines[3]), "", 1);
+        let pkcs8 = pem.replace("RSA PRIVATE KEY", "PRIVATE KEY");
+        let no_end: String = pem.lines().take(10).collect::<Vec<_>>().join("\n");
+        let not_base64 = pem.replacen(&lines[2], &"!".repeat(64), 1);
+        for key in [
+            short,
+            pkcs8,
+            no_end,
+            not_base64,
+            String::new(),
+            "hello".into(),
+        ] {
+            let input = app_input("5972789", &key);
+            let error = set_from(&secrets, "github-app:acme", input.as_bytes()).unwrap_err();
+            assert!(matches!(error, SetError::AppKey { .. }), "{error}");
+            let text = error.to_string();
+            assert!(!text.contains("5972789"), "{text}");
+            for line in &lines {
+                assert!(!text.contains(&line[..16]), "{text}");
+            }
+        }
+        assert!(secrets.names().unwrap().is_empty());
+    }
+
+    #[test]
+    fn set_from_refuses_an_empty_github_app() {
+        let (_dir, secrets) = file();
+        for input in ["", "\n", "\r\n"] {
+            let error = set_from(&secrets, "github-app:acme", input.as_bytes()).unwrap_err();
+            assert!(error.to_string().contains("no value on stdin"), "{error}");
+        }
+        assert!(secrets.names().unwrap().is_empty());
+    }
+
+    #[test]
+    fn set_from_refuses_a_github_app_of_a_bad_owner_before_it_reads_stdin() {
+        struct Unreadable;
+        impl io::Read for Unreadable {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                panic!("stdin was read");
+            }
+        }
+        let (_dir, secrets) = file();
+        for name in [
+            "github-app:",
+            "github-app:bad/name",
+            "github-app:a b",
+            "github-apps:x",
+        ] {
+            let input = io::BufReader::new(Unreadable);
+            let error = set_from(&secrets, name, input).unwrap_err();
+            assert!(matches!(error, SetError::UnknownName), "{name}");
+            assert!(error.to_string().contains("github-app:<owner>"), "{error}");
+        }
+        assert!(secrets.names().unwrap().is_empty());
+    }
+
+    #[test]
+    fn set_from_keeps_reading_one_line_for_every_other_name() {
+        let (_dir, secrets) = file();
+        set_from(&secrets, "github:octocat", "ghp_x\nsecond\n".as_bytes()).unwrap();
+        assert_eq!(stored(&secrets, "github:octocat").as_deref(), Some("ghp_x"));
+    }
+
+    #[test]
+    fn github_app_owners_lists_only_held_apps_of_valid_owners_sorted() {
+        let (_dir, secrets) = file();
+        for name in [
+            "github:octocat",
+            "github-app:zed",
+            "github-app:original-solutions",
+            "github-app:bad/name",
+            "github-app:",
+            "github-default",
+        ] {
+            secrets.set(name, "1\nkey").unwrap();
+        }
+        assert_eq!(
+            github_app_owners(&secrets).unwrap(),
+            ["original-solutions", "zed"]
+        );
+        assert_eq!(github_logins(&secrets).unwrap(), ["octocat"]);
+        assert!(github_app_owners(&CannotList).is_err());
+    }
+
+    #[test]
+    fn github_app_reads_one_owners_app_and_none_for_unset_or_invalid() {
+        let (_dir, secrets) = file();
+        secrets.set("github-app:acme", "42\nthe key").unwrap();
+        secrets.set("github-app:bad/name", "43\nthe key").unwrap();
+        let app = github_app(&secrets, "acme").unwrap().unwrap();
+        assert_eq!(app.app_id, 42);
+        assert_eq!(app.private_key, "the key");
+        assert!(app.key_pair().is_none());
+        assert_eq!(github_app(&secrets, "nobody").unwrap(), None);
+        assert_eq!(github_app(&secrets, "bad/name").unwrap(), None);
+        assert_eq!(github_app(&secrets, "").unwrap(), None);
+    }
+
+    #[test]
+    fn a_held_app_that_is_no_id_and_key_is_an_error_naming_the_owner_not_the_value() {
+        let (_dir, secrets) = file();
+        secrets
+            .set("github-app:acme", "not-an-id\nsecret-key-part")
+            .unwrap();
+        let error = github_app(&secrets, "acme").unwrap_err();
+        let text = error.to_string();
+        assert!(
+            matches!(error, SecretsError::AppUnreadable { .. }),
+            "{text}"
+        );
+        assert!(text.contains("acme"), "{text}");
+        assert!(!text.contains("not-an-id"), "{text}");
+        assert!(!text.contains("secret-key-part"), "{text}");
+    }
+
+    #[test]
+    fn a_github_apps_debug_form_holds_no_key() {
+        let app = GithubApp {
+            app_id: 7,
+            private_key: test_app_pem(),
+        };
+        let debug = format!("{app:?}");
+        assert!(debug.contains('7'), "{debug}");
+        for line in test_app_key_lines() {
+            assert!(!debug.contains(&line[..16]), "{debug}");
+        }
+    }
+
+    fn holding_app() -> MemorySecrets {
+        let secrets = MemorySecrets::default();
+        secrets
+            .set("github-app:acme", &format!("5972789\n{}", test_app_pem()))
+            .unwrap();
+        secrets
+    }
+
+    /// No base64 line of the key, nor any 16 characters of one, is left in `hidden`.
+    fn holds_no_key(hidden: &str) {
+        for line in test_app_key_lines() {
+            for window in line.as_bytes().windows(16) {
+                let window = std::str::from_utf8(window).unwrap();
+                assert!(!hidden.contains(window), "{window} in {hidden}");
+            }
+        }
+    }
+
+    #[test]
+    fn hide_known_hides_a_held_apps_whole_key() {
+        let secrets = holding_app();
+        let pem = test_app_pem();
+        let hidden = hide_known(&format!("before {pem} after"), &secrets);
+        assert_eq!(hidden, "before *** after");
+    }
+
+    #[test]
+    fn hide_known_hides_a_held_apps_key_with_its_line_breaks_changed() {
+        let secrets = holding_app();
+        let pem = test_app_pem();
+        // Written with `\n`, as JSON and a debug form write it, the key is one span.
+        let escaped = pem.replace('\n', "\\n");
+        assert_eq!(
+            hide_known(&format!("key: {escaped} end"), &secrets),
+            "key: *** end"
+        );
+        for changed in [
+            pem.replace('\n', "\r\n"),
+            pem.replace('\n', " "),
+            pem.replace('\n', "\n    "),
+            pem.replace('\n', ""),
+            // As a JSON string or a Rust debug form writes it.
+            pem.replace('\n', "\\n"),
+            serde_json::to_string(&pem).unwrap(),
+            format!("{pem:?}"),
+        ] {
+            let hidden = hide_known(&format!("key: {changed} end"), &secrets);
+            holds_no_key(&hidden);
+            assert!(hidden.starts_with("key: "), "{hidden}");
+            assert!(hidden.ends_with(" end"), "{hidden}");
+        }
+    }
+
+    #[test]
+    fn hide_known_hides_the_key_body_without_its_armour() {
+        let secrets = holding_app();
+        let body = test_app_key_lines().join("");
+        let hidden = hide_known(&format!("body {body} done"), &secrets);
+        assert_eq!(hidden, "body *** done");
+        let wrapped = test_app_key_lines().join("\n");
+        let hidden = hide_known(&format!("body {wrapped} done"), &secrets);
+        assert_eq!(hidden, "body *** done");
+    }
+
+    #[test]
+    fn hide_known_hides_any_single_base64_line_of_the_key_of_16_characters_or_more() {
+        let secrets = holding_app();
+        let lines = test_app_key_lines();
+        let last = lines.last().unwrap();
+        assert!(last.len() >= 16 && last.len() < 64, "{last}");
+        for line in &lines {
+            let hidden = hide_known(&format!("line {line} seen"), &secrets);
+            assert_eq!(hidden, "line *** seen", "{line}");
+        }
+    }
+
+    #[test]
+    fn hide_known_leaves_text_beside_a_held_app_alone() {
+        let secrets = holding_app();
+        let text = "app 5972789 for acme at -----BEGIN RSA PRIVATE KEY----- in docs";
+        assert_eq!(hide_known(text, &secrets), text);
+    }
+
+    #[test]
+    fn hide_known_hides_the_key_of_an_app_held_under_a_name_that_is_no_login() {
+        let secrets = MemorySecrets::default();
+        secrets
+            .set("github-app:bad/name", &format!("1\n{}", test_app_pem()))
+            .unwrap();
+        let line = &test_app_key_lines()[5];
+        assert_eq!(hide_known(&format!("a {line} b"), &secrets), "a *** b");
+    }
+
+    /// A held value with no base64 body, which only a hand edit could leave, holds no key: it
+    /// adds no form of one, so `hide_known` hides only the held value itself (across gaps when
+    /// it is 16 characters or more).
+    #[test]
+    fn a_held_app_value_with_no_key_body_gives_no_key_form() {
+        for value in [
+            "1",
+            "1 ",
+            "1\n",
+            "1\n\n",
+            "1\n\n-----BEGIN RSA PRIVATE KEY-----\n",
+            "1\n-----BEGIN RSA PRIVATE KEY-----\n-----END RSA PRIVATE KEY-----",
+        ] {
+            let values = app_key_values(value);
+            assert!(values.is_empty(), "{value:?}: {values:?}");
+        }
+    }
+
+    #[test]
+    fn a_held_app_with_no_key_body_leaves_armour_not_after_its_id_alone() {
+        let text = "app 1 for acme: -----BEGIN RSA PRIVATE KEY----- and -----END RSA PRIVATE KEY----- \
+                    in the docs";
+        for held in [
+            "1\n\n-----BEGIN RSA PRIVATE KEY-----\n",
+            "1\n-----BEGIN RSA PRIVATE KEY-----\n-----END RSA PRIVATE KEY-----",
+        ] {
+            let secrets = MemorySecrets::default();
+            secrets.set("github-app:acme", held).unwrap();
+            assert_eq!(hide_known(text, &secrets), text, "{held:?}");
+        }
+    }
+
+    /// A hand-edited key on one line, its armour and body run together, is still a key: every
+    /// form of it is hidden, also in text that leaves out the held ID.
+    #[test]
+    fn hide_known_hides_a_held_key_written_on_one_line() {
+        let pem = test_app_pem();
+        for glue in [" ", ""] {
+            let one_line = pem.lines().collect::<Vec<_>>().join(glue);
+            let secrets = MemorySecrets::default();
+            secrets
+                .set("github-app:acme", &format!("1\n{one_line}"))
+                .unwrap();
+            holds_no_key(&hide_known(&format!("quoted: {one_line} end"), &secrets));
+            for line in test_app_key_lines() {
+                assert_eq!(
+                    hide_known(&format!("line {line} seen"), &secrets),
+                    "line *** seen",
+                    "{glue:?}"
+                );
+            }
+        }
+    }
+
+    /// A body too short to be split matched is no key form: the held value is still hidden
+    /// whole, but its few characters are not hidden wherever they appear.
+    #[test]
+    fn a_held_app_with_a_short_body_hides_no_fragment_of_it() {
+        let secrets = MemorySecrets::default();
+        secrets.set("github-app:acme", "1\nab").unwrap();
+        assert!(app_key_values("1\nab").is_empty());
+        assert_eq!(hide_known("a tab of ab", &secrets), "a tab of ab");
+    }
+
+    /// Every base64 line of `held`'s key is hidden on its own, and its body joined with nothing
+    /// between leaves no 16 characters of the key.
+    fn hides_each_line_and_the_body(held: &str, lines: &[String]) {
+        let secrets = MemorySecrets::default();
+        secrets.set("github-app:acme", held).unwrap();
+        for line in lines {
+            assert_eq!(
+                hide_known(&format!("line {line} seen"), &secrets),
+                "line *** seen",
+                "{held:?}"
+            );
+        }
+        holds_no_key(&hide_known(
+            &format!("body {} end", lines.concat()),
+            &secrets,
+        ));
+    }
+
+    /// A hand edit that leaves the armour short of dashes, or with too many, leaves the key a
+    /// key: every line of it is still hidden.
+    #[test]
+    fn hide_known_hides_every_line_of_a_held_key_whose_armour_is_malformed() {
+        let lines = test_app_key_lines();
+        let body = lines.join("\n");
+        let (begin, end) = ("BEGIN RSA PRIVATE KEY", "END RSA PRIVATE KEY");
+        for key in [
+            format!("-----{begin}\n{body}\n-----{end}-----"),
+            format!("-----{begin}-----\n{body}\n{end}-----"),
+            format!("----{begin}----\n{body}\n----{end}----"),
+            format!("------{begin}------\n{body}\n------{end}------"),
+            format!("{begin}\n{body}\n{end}"),
+        ] {
+            hides_each_line_and_the_body(&format!("1\n{key}"), &lines);
+        }
+    }
+
+    /// `secret set` takes a key wrapped at any width; each of its lines is hidden as it is.
+    #[test]
+    fn hide_known_hides_every_line_of_a_held_key_wrapped_at_76() {
+        let joined = test_app_key_lines().concat();
+        let chars: Vec<char> = joined.chars().collect();
+        let lines: Vec<String> = chars.chunks(76).map(|line| line.iter().collect()).collect();
+        let key = format!(
+            "-----BEGIN RSA PRIVATE KEY-----\n{}\n-----END RSA PRIVATE KEY-----",
+            lines.join("\n")
+        );
+        let app = GithubApp {
+            app_id: 1,
+            private_key: key.clone(),
+        };
+        assert!(app.key_pair().is_some());
+        hides_each_line_and_the_body(&format!("1\n{key}"), &lines);
+    }
+
+    /// A body of 16 characters is a key form and one of 15 is not; a run of the body shorter than
+    /// 16, such as a key's last line, is hidden only as part of the body.
+    #[test]
+    fn a_held_keys_forms_start_at_16_characters_of_body() {
+        let secrets = MemorySecrets::default();
+        secrets
+            .set(
+                "github-app:acme",
+                "1\n-----BEGIN RSA PRIVATE KEY-----\nABCDEFGHIJKLMNOP\nAw==\n-----END RSA PRIVATE KEY-----",
+            )
+            .unwrap();
+        assert_eq!(hide_known("x ABCDEFGHIJKLMNOP y", &secrets), "x *** y");
+        assert_eq!(hide_known("x ABCDEFGHIJKLMNOPAw== y", &secrets), "x *** y");
+        assert_eq!(
+            hide_known("padding Aw== stays", &secrets),
+            "padding Aw== stays"
+        );
+
+        assert!(!app_key_values("1\nABCDEFGHIJKLMNOP").is_empty());
+        assert!(app_key_values("1\nABCDEFGHIJKLMNO").is_empty());
+        let fifteen = MemorySecrets::default();
+        fifteen
+            .set("github-app:acme", "1\nABCDEFGHIJKLMNO")
+            .unwrap();
+        assert_eq!(
+            hide_known("x ABCDEFGHIJKLMNO y", &fifteen),
+            "x ABCDEFGHIJKLMNO y"
+        );
+    }
+
+    /// Armour opened and never closed holds no key: its label is no form.
+    #[test]
+    fn a_held_app_with_unclosed_armour_hides_no_label() {
+        for held in [
+            "1\n-----BEGIN RSA PRIVATE KEY",
+            "1\n-----BEGIN RSA PRIVATE KEY----",
+        ] {
+            assert!(app_key_values(held).is_empty(), "{held:?}");
+            let secrets = MemorySecrets::default();
+            secrets.set("github-app:acme", held).unwrap();
+            let text = "expected -----BEGIN RSA PRIVATE KEY-----";
+            assert_eq!(hide_known(text, &secrets), text, "{held:?}");
+        }
+    }
+
+    #[test]
+    fn storing_an_app_a_token_or_the_gateway_key_needs_no_restart_and_vims_does() {
+        for name in ["github-app:acme", "github:octocat", GATEWAY] {
+            assert_eq!(
+                stored_message(name),
+                format!("foundryd secret set {name}: stored; no restart is needed")
+            );
+        }
+        assert_eq!(
+            stored_message(VIMS),
+            "foundryd secret set vims: stored; restart foundryd so new sessions use it"
+        );
+        assert!(
+            stored_message(GATEWAY_MANAGEMENT).contains("checks the gateway with it next"),
+            "{}",
+            stored_message(GATEWAY_MANAGEMENT)
+        );
+    }
+
+    #[test]
+    fn the_refusal_of_an_unknown_name_names_github_app() {
+        let (_dir, secrets) = file();
+        let error = set_from(&secrets, "other", "x\n".as_bytes()).unwrap_err();
+        assert!(error.to_string().contains("github-app:<owner>"), "{error}");
+    }
+
     #[test]
     fn store_value_stores_the_three_names_and_refuses_the_rest_with_no_value_in_the_text() {
         let secrets = MemorySecrets::default();
@@ -3200,6 +3990,41 @@ mod tests {
         assert_eq!(
             hide_known("a old-key-1 b new-key-2 c given-9", &kept),
             "a *** b *** c ***"
+        );
+    }
+
+    /// The test App key is the one `.github/secret_scanning.yml` names by its public key's
+    /// SHA-256: another key written over the fixture fails here.
+    #[test]
+    fn the_test_app_key_is_the_one_the_secret_scanning_exception_names() {
+        let app = GithubApp {
+            app_id: 1,
+            private_key: test_app_pem(),
+        };
+        let public = app.key_pair().unwrap().public().as_ref().to_vec();
+        let digest = ring::digest::digest(&ring::digest::SHA256, &public);
+        let hex: String = digest.as_ref().iter().map(|b| format!("{b:02x}")).collect();
+        let exception = include_str!("../../../.github/secret_scanning.yml");
+        assert!(exception.contains(&format!("sha256:{hex}")), "sha256:{hex}");
+    }
+
+    /// A replaced App's key stays hidden in every form a held one is, each line alone too.
+    #[test]
+    fn hide_known_hides_a_replaced_apps_key_in_each_form() {
+        let kept = Kept::new(MemorySecrets::default());
+        kept.set("github-app:acme", &format!("5972789\n{}", test_app_pem()))
+            .unwrap();
+        kept.set("github-app:acme", "42\nanother key").unwrap();
+        for line in test_app_key_lines() {
+            assert_eq!(
+                hide_known(&format!("line {line} seen"), &kept),
+                "line *** seen"
+            );
+        }
+        let body = test_app_key_lines().concat();
+        assert_eq!(
+            hide_known(&format!("body {body} done"), &kept),
+            "body *** done"
         );
     }
 }
