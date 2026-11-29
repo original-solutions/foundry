@@ -1741,6 +1741,33 @@ mod tests {
         );
     }
 
+    /// A retry reaches GitHub only as a login the store holds a usable token for, and a GitHub
+    /// error that echoes that token reaches no answer with it.
+    #[test]
+    fn a_retry_reaches_github_only_as_a_login_with_a_token_and_hides_that_token() {
+        let token = "ghp_0123456789abcdefghijklmnopqrstuvwxyz";
+        use crate::secrets::Secrets as _;
+        let secrets = crate::secrets::MemorySecrets::default();
+        secrets.set("github:octocat", token).unwrap();
+        let secrets: Arc<dyn crate::secrets::Secrets> = Arc::new(secrets);
+        let retrier = FactoryRetrier {
+            trackers: crate::factory::Trackers::new(
+                secrets.clone(),
+                Arc::new(crate::clock::FakeClock::new()),
+            ),
+            secrets,
+        };
+        assert!(retrier.tracker("octocat").is_some());
+        assert!(retrier.tracker("nobody").is_none());
+        let hidden = retrier.hide(&format!(
+            "gh issue edit failed: HTTP 401 for https://x-access-token:{token}@github.com and \
+             Bearer {token}"
+        ));
+        assert!(!hidden.contains(token), "{hidden}");
+        assert!(!hidden.contains("0123456789abcdef"), "{hidden}");
+        assert!(hidden.contains("HTTP 401"), "{hidden}");
+    }
+
     /// Marks nothing, for a test of the list that has no sessions.
     struct MarksNothing;
 

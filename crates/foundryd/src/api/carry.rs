@@ -305,7 +305,7 @@ async fn owner(api: &Api, target: Target, body: &Bytes) -> Result<Option<Machine
 }
 
 /// The owner's answer, as it gave it.
-pub(super) fn answered(answer: Answer) -> Response {
+pub(crate) fn answered(answer: Answer) -> Response {
     let Ok(status) = StatusCode::from_u16(answer.status) else {
         return error(
             StatusCode::BAD_GATEWAY,
@@ -324,7 +324,7 @@ pub(super) fn answered(answer: Answer) -> Response {
 }
 
 /// The answer to a call that its owner did not answer.
-pub(super) fn not_carried(refused: &CallError) -> Response {
+pub(crate) fn not_carried(refused: &CallError) -> Response {
     let status = match refused {
         CallError::NotListed(_) => StatusCode::NOT_FOUND,
         CallError::Offline(_) | CallError::Older(_) | CallError::Down(_) => {
@@ -360,6 +360,47 @@ mod tests {
         }
         let lost = CallError::Lost(name()).to_string();
         assert!(lost.contains("may have run"), "{lost}");
+    }
+
+    #[tokio::test]
+    async fn the_owners_answer_is_given_as_it_gave_it_and_a_status_that_is_none_is_502() {
+        let given = |status, body: &'static str| Answer {
+            status,
+            body: axum::body::Bytes::from_static(body.as_bytes()),
+        };
+        let cases = [
+            (given(204, ""), 204, None, ""),
+            (
+                given(409, r#"{"error":"no"}"#),
+                409,
+                Some("application/json"),
+                r#"{"error":"no"}"#,
+            ),
+            (given(504, ""), 504, None, ""),
+        ];
+        for (answer, status, content_type, body) in cases {
+            let response = answered(answer);
+            assert_eq!(response.status().as_u16(), status);
+            assert_eq!(
+                response
+                    .headers()
+                    .get(header::CONTENT_TYPE)
+                    .map(|v| v.to_str().unwrap()),
+                content_type,
+                "{status}"
+            );
+            let read = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            assert_eq!(read, body.as_bytes(), "{status}");
+        }
+        let response = answered(given(1000, r#"{"error":"no"}"#));
+        assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+        let read = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let read = String::from_utf8(read.to_vec()).unwrap();
+        assert!(read.contains("status 1000"), "{read}");
     }
 
     #[test]
