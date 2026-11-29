@@ -10,7 +10,7 @@ Settings holds what you can change in Foundry, in one place. Some settings belon
 - Press `Cmd+,` on a Mac, `Ctrl+,` elsewhere. It does nothing while you type in a field or in the terminal.
 - In the jump palette, pick **Settings**, or **Settings: Machines** and so on to open one category.
 
-Some links open one category or page directly. The bell opens **Notifications**. The `Release waiting` badge opens **Machines**. A machine's name in the sidebar, and **Settings** on its card in the machines view, open that machine's page. On the Factory view, the line of settings under the head opens **Factory**.
+Some links open one category or page directly. The bell opens **Notifications**. The `Release waiting` badge opens **Machines**. A machine's name in the sidebar, and **Settings** on its card in the machines view, open that machine's page. On the Factory view, the line of settings under the head opens **Factory**, and each project's **Factory settings** opens that project in **Projects**.
 
 Settings takes the place of the board. **← Board**, at the top of the list, takes you back.
 
@@ -43,7 +43,24 @@ The settings every project's factory runs with: **Pause claims**, **Model**, **E
 
 ## Projects
 
-This page has no settings of its own yet. It sends you to the **Projects** dialog, which you open from the task box on the board. That dialog adds and removes projects and turns a project's factory on. See [Projects](getting-started.md#projects) and [Turn a project's factory on](factory.md#turn-a-projects-factory-on).
+**Settings → Projects** is where you manage projects. A project is a repo and a name, shared by every machine. Each project has a block with its name, its repo, **Remove**, and its factory settings:
+
+- **Factory**. A switch that reads **Factory off** or **Factory on**. With it on, the factory builds the project's labelled issues.
+- **GitHub logins**. The logins the project's claims and pull requests act as, in order, separated by commas or spaces. The first one the coordinator holds a token for acts, and the others stand in when it holds none for the earlier ones. Where the coordinator holds the GitHub App of the repo's owner and the App is installed on the repo, the factory's own GitHub calls go through the App instead. Leave it blank when you turn the factory on, and the factory takes the coordinator's default login.
+- **Pause claims**. Stops the project from claiming new issues. Runs already going carry on.
+- **Priority**. **High**, **Normal** or **Low**: the project's share of the fleet beside the others'. A free machine goes to the project furthest below its share, so High takes about twice Normal's share, and Low about half. A project that never set one is Normal. A machine on an older Foundry that relays or saves a project's setting puts its priority back to Normal, so set it again once every machine is updated.
+
+![Settings → Projects with docs-site's factory on with the logins docs-bot and ops-bot, each held on studio, and billing-api turned on with the login shop-bot, waiting in the bar as 2 changes](images/settings-projects.png)
+
+These four wait in the bar at the foot until you save them, such as `2 changes · billing-api factory off → on · billing-api logins (none) → shop-bot`. Save sends each project you changed. If Foundry refuses one, the reason shows beside its field and the change stays in the bar. [Turn a project's factory on](factory.md#turn-a-projects-factory-on) says what a project needs first.
+
+While a project's factory is on, a line under its logins says, for each login, which machines hold a token for it, such as `docs-bot · held on studio`. It can also name machines the login is `not on`, and machines it is `unknown on` because they have not said. Click a machine's name to open its page, where you can add the token. When no online machine reports holding the login, the line turns amber and reads `No online machine reports holding this login.`
+
+**Remove** asks first. Click **Remove from every machine** to confirm, or **Cancel**. Foundry refuses while a live workspace made from the project exists, and says why beside the project.
+
+Under the projects, **Add a project** takes a **Name** and a **Repo URL**. Click **Add**, and the new project is picked in the task box. If Foundry refuses, the reason shows under the form and what you typed stays.
+
+**Remove** and **Add** are sent at once, not through the bar. The **Projects** dialog in the task box is a shortcut to the same list. See [Projects](getting-started.md#projects).
 
 ## Machines
 
@@ -84,6 +101,7 @@ A machine's page has its name as its title, and these sections, in this order:
 
 - **Update**, only while a release waits on the machine.
 - **In the shared settings**: its name and its limits.
+- **Kept on this machine**: the GitHub logins and gateway keys the machine holds in its own secret store.
 - **Remove from the fleet**, except on the machine serving the page, and on a machine not in the machine list yet.
 
 ![A machine's page with three limits typed and the bar at the foot listing the 3 changes, with Discard and Save 3 changes](images/settings-machine.png)
@@ -109,6 +127,18 @@ Limits keep a machine from taking more work than you want. They apply when Found
 Give all three, then save them from the bar. **Clear limits** empties the fields, and the bar shows that as one change, `Limits … → none`. Foundry refuses a value that does not fit, such as 0 sessions, a load of 0 or a blank field, and the row says why. You can change the limits while the machine is offline, because the fleet's coordinator keeps them.
 
 The machine's card then shows them, such as `At most 3 sessions · load 1.5 per core · 10 GB disk free`, or **No limits**.
+
+### What a machine keeps
+
+Under **Kept on this machine**, the page shows what the machine holds in its own secret store. Unlike its name and limits, these stay on that machine, and you change them one at a time, with no bar.
+
+![A machine's page scrolled to Kept on this machine: two GitHub logins, one marked default and one with Make default, the Add token form, and the gateway key Set and the gateway management key Not set](images/settings-machine-kept.png)
+
+- **GitHub logins**. Each login the machine holds a token for, with `default` beside the machine's default login, which a project turned on with a blank login takes while this machine is the coordinator. **Make default** makes another login the default. A default login with no token reads `default, no token held`.
+- To add a token, type the **Login** and the **Token**, then click **Add token**. The page says `Token stored for docs-bot.` Both fields clear when you send, whatever the answer, and the token is shown nowhere.
+- **Keys**. **Gateway key** and **Gateway management key**, each `Set` or `Not set`. Type a new key and click **Set**, or **Replace** for one already set. Sessions that start after a new gateway key use it, and running sessions keep the old one until they end, so revoke the old key at the gateway.
+
+The machine serving the page can always be changed here. Another machine can be changed only while it is online and runs a Foundry new enough to take the change. Otherwise a banner says why, such as `build-box is offline. Its tokens and keys can be changed when it is back. What it keeps shows as last reported.`, and the section shows its last values with no controls. A machine that is older says `Changing this from here needs a newer Foundry on build-box.`, and adds `Install the update above.` when one is waiting.
 
 ### Remove a machine
 

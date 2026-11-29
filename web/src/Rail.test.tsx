@@ -22,7 +22,7 @@ function machines() {
   return fleet(records, settings({ machines: [{ id: ME, name: "studio", address: "" }, { id: OTHER, name: "laptop", address: "" }] }));
 }
 
-const handlers = () => ({ onExpand: vi.fn(), onJump: vi.fn(), onCreate: vi.fn() });
+const handlers = () => ({ onExpand: vi.fn() });
 
 afterEach(() => localStorage.clear());
 
@@ -142,30 +142,18 @@ describe("Rail", () => {
     expect(document.activeElement).toBe(links[0]);
   });
 
-  it("links to the factory beside the board", async () => {
+  it("holds only the Sessions button and Expand sidebar: the places, the actions, the bell, the theme and Settings are the top bar's", async () => {
     await renderApp(<Rail machines={machines()} {...handlers()} />);
-    expect(screen.getByRole("link", { name: "The factory" }).getAttribute("href")).toBe("/factory");
+    expect(within(rail()).getAllByRole("button").map((b) => b.getAttribute("aria-label"))).toEqual([expect.stringMatching(/^Sessions/), "Expand sidebar"]);
+    expect(within(rail()).queryAllByRole("link")).toEqual([]);
   });
 
-  it("puts the Settings link beside the theme button, at the foot", async () => {
-    await renderApp(<Rail machines={machines()} {...handlers()} />);
-    const link = screen.getByRole("link", { name: "Settings" });
-    expect(link.getAttribute("href")).toBe("/settings");
-    const theme = screen.getByRole("button", { name: /theme/ });
-    expect(link.parentElement).toBe(theme.parentElement);
-  });
-
-  it("expands to the full list, jumps and starts a task from its buttons", async () => {
+  it("expands to the full list from its button", async () => {
     const on = handlers();
     await renderApp(<Rail machines={machines()} {...on} />);
 
     fireEvent.click(screen.getByRole("button", { name: "Expand sidebar" }));
-    fireEvent.click(screen.getByRole("button", { name: "Jump to" }));
-    fireEvent.click(screen.getByRole("button", { name: "New task" }));
     expect(on.onExpand).toHaveBeenCalledOnce();
-    expect(on.onJump).toHaveBeenCalledOnce();
-    expect(on.onCreate).toHaveBeenCalledOnce();
-    expect(screen.getByRole("link", { name: "The board" }).getAttribute("href")).toBe("/");
   });
 });
 

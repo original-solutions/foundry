@@ -8,10 +8,11 @@
 #   test     cargo nextest run --workspace, split over eight runners; the doc tests
 #            (cargo test --workspace --doc), which nextest does not run, are in the e2e job
 #   web      npm --prefix web run check
-#   macos-check  cargo clippy, cargo nextest run --workspace and the doc tests on one macOS runner,
-#            so the #[cfg(target_os = "macos")] code and tests are checked in CI too. It is not
-#            named macos: release.yml has a job of that name, and required check names must be
-#            unique across workflows
+#   macos-check  cargo nextest run --workspace split over two macOS runners, with cargo clippy and
+#            the doc tests on the first, so the #[cfg(target_os = "macos")] code and tests are
+#            checked in CI too. Two, not more: the free plan runs at most five macOS jobs at once
+#            across every pull request. It is not named macos: release.yml has a job of that name,
+#            and required check names must be unique across workflows
 #
 # Three things are CI only and not in factory.gate:
 #
@@ -147,20 +148,27 @@ jobs:
         run: npm --prefix web run check
 
   macos-check:
-    name: macos-check
     runs-on: macos-15
-    timeout-minutes: 45
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        partition: [1, 2]
     steps:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup
+        with:
+          save-cache: ${{ matrix.partition == 1 }}
       - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
         with:
           tool: cargo-nextest@0.9.151
       - name: cargo clippy --workspace --all-targets --locked -- -D warnings
+        if: matrix.partition == 1
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - name: cargo nextest run --workspace --locked
-        run: cargo nextest run --workspace --locked
+      - name: cargo nextest run --workspace --locked --partition hash:${{ matrix.partition }}/2
+        run: cargo nextest run --workspace --locked --partition hash:${{ matrix.partition }}/2
       - name: cargo test --workspace --doc --locked
+        if: matrix.partition == 1
         run: cargo test --workspace --doc --locked

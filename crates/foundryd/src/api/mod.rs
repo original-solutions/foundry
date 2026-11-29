@@ -1513,6 +1513,7 @@ mod factory_events {
             gate_infra: Vec::new(),
             finished: Vec::new(),
             foreign: Vec::new(),
+            credential: None,
         }
     }
 

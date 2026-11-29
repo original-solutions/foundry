@@ -116,7 +116,8 @@ impl PassResults {
 }
 
 /// The status a holder of the lease writes after a pass: it holds the lease, at the pass's
-/// generation, with the newest [`FINISHED_KEPT`] finished runs.
+/// generation, with the newest [`FINISHED_KEPT`] finished runs. It names no credential: the
+/// pass stamps the one it acted with when it writes the status.
 pub fn build(results: PassResults) -> FactoryStatus {
     let PassResults {
         project,
@@ -148,6 +149,7 @@ pub fn build(results: PassResults) -> FactoryStatus {
         gate_infra,
         finished,
         foreign,
+        credential: None,
     }
 }
 
@@ -176,6 +178,7 @@ pub fn not_holding(project: ProjectId, why: NotHolding) -> FactoryStatus {
         gate_infra: Vec::new(),
         finished: Vec::new(),
         foreign: Vec::new(),
+        credential: None,
     }
 }
 
@@ -714,6 +717,7 @@ mod tests {
                 gate_infra: vec![run(9)],
                 finished: vec![finished(10)],
                 foreign,
+                credential: None,
             }
         );
     }
@@ -774,6 +778,7 @@ mod tests {
                 gate_infra: vec![],
                 finished: vec![],
                 foreign: vec![],
+                credential: None,
             }
         );
     }

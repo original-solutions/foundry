@@ -224,20 +224,20 @@ describe("Projects", () => {
   });
 
   it("shows each row's factory switch, login and pause as the context holds them, and sends the whole value on a change", async () => {
-    const calls = mockFetch(json(200, { factory: { on: true, login: "bot", paused: true, priority: "normal" } }));
+    const calls = mockFetch(json(200, { factory: { on: true, logins: ["bot"], login: "bot", paused: true, priority: "normal" } }));
     await renderApp(
-      <FactoryContext.Provider value={{ p1: { on: true, login: "bot", paused: false, priority: "normal" } }}>
+      <FactoryContext.Provider value={{ p1: { on: true, logins: ["bot"], login: "bot", paused: false, priority: "normal" } }}>
         <Projects open onOpenChange={() => {}} projects={projects} onAdded={() => {}} />
       </FactoryContext.Provider>,
     );
     const first = row("demo");
     expect(within(first).getByRole("switch", { name: "Factory for demo" }).getAttribute("aria-checked")).toBe("true");
-    expect((within(first).getByLabelText("GitHub login for demo") as HTMLInputElement).value).toBe("bot");
+    expect((within(first).getByLabelText("GitHub logins for demo") as HTMLInputElement).value).toBe("bot");
     expect(within(row("foundry")).getByRole("switch", { name: "Factory for foundry" }).getAttribute("aria-checked")).toBe("false");
 
     fireEvent.click(within(first).getByLabelText("Pause claims for demo"));
     await waitFor(() => expect(calls).toHaveLength(1));
-    expect(calls[0]).toEqual({ url: "/api/projects/p1/factory", method: "POST", body: { on: true, paused: true, login: "bot" } });
+    expect(calls[0]).toEqual({ url: "/api/projects/p1/factory", method: "POST", body: { on: true, paused: true, logins: ["bot"] } });
   });
 
   it("offers no factory controls before the settings arrive, so nothing is sent from a guess, and fetches nothing on open", async () => {

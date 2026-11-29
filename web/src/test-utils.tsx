@@ -18,16 +18,21 @@ export function pageProps(over: Partial<PageProps> = {}): PageProps {
   };
 }
 
-/** Renders `ui` inside a query client and a router that knows the terminal and settings routes, so links resolve. Gives back the query client too. */
-export async function renderApp(ui: ReactNode) {
+/** Renders `ui` inside a query client and a router that knows the app's routes, so links resolve, starting at `path`. Gives back the query client too. */
+export async function renderApp(ui: ReactNode, path = "/") {
   const root = createRootRoute({ component: () => <>{ui}</> });
+  const index = createRoute({ getParentRoute: () => root, path: "/" });
+  const shipping = createRoute({ getParentRoute: () => root, path: "/shipping" });
+  const timeline = createRoute({ getParentRoute: () => root, path: "/timeline" });
+  const machines = createRoute({ getParentRoute: () => root, path: "/machines" });
+  const factory = createRoute({ getParentRoute: () => root, path: "/factory" });
   const terminal = createRoute({ getParentRoute: () => root, path: "/terminals/$terminalId" });
   const settings = createRoute({ getParentRoute: () => root, path: "/settings" });
   const category = createRoute({ getParentRoute: () => root, path: "/settings/$category" });
   const machine = createRoute({ getParentRoute: () => root, path: "/settings/machines/$machine" });
   const router = createRouter({
-    routeTree: root.addChildren([terminal, settings, category, machine]),
-    history: createMemoryHistory({ initialEntries: ["/"] }),
+    routeTree: root.addChildren([index, shipping, timeline, machines, factory, terminal, settings, category, machine]),
+    history: createMemoryHistory({ initialEntries: [path] }),
   });
   await router.load();
   const client = new QueryClient({ defaultOptions: { mutations: { retry: false } } });

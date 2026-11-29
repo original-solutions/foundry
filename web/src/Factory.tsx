@@ -2,7 +2,7 @@ import { useMutation } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useState, type ReactNode } from "react";
 import { stopRun, type FactoryOverview, type FactoryStatus, type FactoryWaiting, type FinishedRun, type HeldUp, type LiveRun, type SharedSettings } from "./api";
-import { githubRepo, issueUrl, parseRun, projectLine, tally, useFactoryOverview, type Repo, type Tally } from "./factory";
+import { credentialText, githubRepo, issueUrl, parseRun, projectLine, tally, useFactoryOverview, type Repo, type Tally } from "./factory";
 import { Intro, Line, LineNote, SettingsFold, STATIONS } from "./FactoryLine";
 import { rows, type MachineView } from "./fleet";
 import { couldNot } from "./labels";
@@ -271,6 +271,7 @@ function Overview({
                 {line}
               </p>
             ))}
+            {factory.on && <p className="mt-2 text-sm text-neutral-300">{`GitHub credential: ${credentialText(status)}`}</p>}
             {/* docs/guide/factory.md still places these controls here; #391 (after #374) moves that guide text to Settings → Projects. */}
             <p className="mt-2 text-xs">
               <Link
@@ -312,14 +313,6 @@ export function Factory({ statuses, settings, machines }: { statuses: Record<str
     <div className="h-full overflow-y-auto px-6 py-5">
       <header className="flex flex-wrap items-center gap-4">
         <h1 className="text-lg font-semibold text-neutral-100">Factory</h1>
-        <nav aria-label="Views" className="flex gap-3 text-xs">
-          <Link to="/" className="text-sky-300 hover:underline">
-            Board
-          </Link>
-          <Link to="/machines" className="text-sky-300 hover:underline">
-            Machines
-          </Link>
-        </nav>
       </header>
       {error && (
         <p role="alert" className="mt-3 text-sm text-red-400">
