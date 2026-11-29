@@ -4120,6 +4120,24 @@ mod tests {
             assert!(!rig.finished(&run));
         }
 
+        /// The same on an issue closed by the run's own merge: no merged finish over a live
+        /// session.
+        #[test]
+        fn an_own_merge_whose_session_cannot_be_stopped_writes_nothing_and_fails() {
+            let (rig, run) = snapped_rig();
+            own_merge(&rig, &run);
+            rig.sim.set_closed(true);
+            rig.worker
+                .on_end_sessions(Err(WorkerError::Unreachable("gone".into())));
+            let mut at = progress(&rig, &run, State::Building);
+            let result = go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None);
+            assert!(matches!(result, Err(RunError::Worker(_))), "{result:?}");
+            assert_eq!(end_sessions(&rig), 1);
+            assert!(rig.sim.writes().is_empty(), "{:?}", rig.sim.writes());
+            assert!(rig.worker.host_calls().is_empty());
+            assert!(!rig.finished(&run));
+        }
+
         /// A recorded gate pass does not hand an own merge to the gate here, as `advance` does:
         /// the run is going stuck, so no gate is left to finish it, and it ends as merged.
         #[test]
