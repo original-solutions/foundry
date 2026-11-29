@@ -2516,6 +2516,32 @@ mod tests {
     }
 
     #[test]
+    fn a_reason_in_a_status_that_does_not_hold_the_lease_raises_factory_idle_at_once() {
+        let mut world = World::new();
+        let project = world.factory_project(true);
+        // The shape the factory writes for a project it leaves out of its watch.
+        let mut status = not_holding(
+            project,
+            NotHolding::NoToken {
+                login: String::new(),
+            },
+        );
+        status.not_holding = None;
+        status.idle = Some("both its fleet switch and its vims switch are on".into());
+        world.status(world.me, status);
+        let items = world.of(Kind::FactoryIdle);
+        assert_eq!(items.len(), 1, "{items:?}");
+        assert_eq!(items[0].machine, world.me);
+        assert!(
+            items[0]
+                .what
+                .contains("both its fleet switch and its vims switch"),
+            "{}",
+            items[0].what
+        );
+    }
+
+    #[test]
     fn the_reason_going_clears_factory_idle() {
         let mut world = World::new();
         let project = world.factory_project(true);

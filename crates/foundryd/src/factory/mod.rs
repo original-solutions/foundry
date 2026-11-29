@@ -3617,6 +3617,97 @@ mod tests {
         assert!(!third.idle.unwrap_or_default().contains("neither"));
     }
 
+    /// Project 2 of `settings_with(&[(1, LOGIN), (2, "b-bot")])` with its host switch on too,
+    /// and project 1 naming its repo, which only a project the factory watches would share.
+    fn project_two_on_both_switches() -> SharedSettings {
+        let mut settings = settings_with(&[(1, LOGIN), (2, "b-bot")]);
+        settings.projects[1].repo = settings.projects[0].repo.clone();
+        settings.project_host.insert(
+            project(2),
+            foundry_proto::factory::ProjectHost {
+                on: true,
+                paused: false,
+                login: "tomkaczocha".into(),
+                options: foundry_proto::factory::HostOptions::Vims(
+                    foundry_proto::factory::VimsOptions::default(),
+                ),
+            },
+        );
+        settings
+    }
+
+    #[test]
+    fn a_project_with_both_switches_on_is_left_out_with_a_reason_and_shares_no_repo() {
+        let settings = project_two_on_both_switches();
+        let (watched, left_out) = watched_and_left_out(&settings);
+        // Project 1 names the same repo, and is still watched.
+        assert_eq!(
+            watched.iter().map(|w| w.project).collect::<Vec<_>>(),
+            [project(1)]
+        );
+        assert_eq!(left_out.keys().copied().collect::<Vec<_>>(), [project(2)]);
+        let reason = &left_out[&project(2)];
+        for words in ["factory:<project>", "host:<project>", "vims", "neither"] {
+            assert!(reason.contains(words), "{words} in {reason}");
+        }
+        // Whatever its logins.
+        let mut settings = settings;
+        settings
+            .project_factory
+            .get_mut(&project(2))
+            .unwrap()
+            .logins
+            .clear();
+        assert!(watched_and_left_out(&settings).1.contains_key(&project(2)));
+        // A project with only one switch on is left out for neither.
+        settings.project_host.get_mut(&project(2)).unwrap().on = false;
+        let (watched, left_out) = watched_and_left_out(&settings);
+        assert_eq!(watched.len(), 1);
+        assert!(left_out.is_empty(), "{left_out:?}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_project_with_both_switches_on_gets_no_pass_and_a_status_naming_the_rule() {
+        let (_dir, store) = open_store();
+        store
+            .lock()
+            .unwrap()
+            .apply_settings(project_two_on_both_switches())
+            .unwrap();
+        let host = fake_host();
+        for login in [LOGIN, "b-bot"] {
+            host.trackers
+                .lock()
+                .unwrap()
+                .insert(login.into(), Arc::new(Hiding::new(Hub::new(), shown())));
+        }
+        let clock = Arc::new(FakeClock::new());
+        let freshness = Arc::new(Freshness::new(clock.clone()));
+        let service = Factory::new(store.clone(), me(), host.clone(), freshness, clock.clone());
+        let running = tokio::spawn(service.serve());
+        let (store2, host2) = (store.clone(), host.clone());
+        let said = tokio::task::spawn_blocking(move || {
+            let both = came(|| {
+                status_of(&store2, project(1)).is_some() && status_of(&store2, project(2)).is_some()
+            });
+            (both, host2.made.lock().unwrap().len())
+        })
+        .await
+        .unwrap();
+        running.abort();
+        assert!(said.0, "each project has a status");
+        assert_eq!(said.1, 1, "only project 1 has a lease");
+        let status = status_of(&store, project(2)).unwrap();
+        assert!(!status.holds, "{status:?}");
+        assert_eq!(status.pass, 0, "{status:?}");
+        assert_eq!(status.not_holding, None, "{status:?}");
+        let idle = status.idle.unwrap_or_default();
+        assert!(idle.contains("factory:<project>"), "{idle}");
+        assert!(idle.contains("host:<project>"), "{idle}");
+        let one = status_of(&store, project(1)).unwrap();
+        assert!(!one.idle.unwrap_or_default().contains("neither"));
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_status_of_a_shared_repo_is_written_once_and_not_every_scan() {
         let (_dir, store) = open_store();
