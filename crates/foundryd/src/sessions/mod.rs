@@ -10,8 +10,11 @@
 //! working with no hook and no output for [`STUCK_AFTER`] is stuck.
 //!
 //! A session's record is written whenever its state changes, under the session's own lock, so
-//! one session's writes never cross. The gateway key reaches the child's environment only: it
-//! is in no file and no log line, and [`Gateway`]'s `Debug` hides it.
+//! one session's writes never cross. The gateway key is read from the secret store at each start
+//! and reaches the child's environment; it is in no log line, and [`Gateway`]'s `Debug` hides
+//! it. The one file that holds it, with a factory session's `GH_TOKEN`, is the session's
+//! `{id}.given` file, `0600`, which lives as long as the session's other files and lets a daemon
+//! that adopts the session go on hiding what the session was given after the store has changed.
 //!
 //! A daemon that starts again takes up the sessions the one before it left running
 //! ([`Sessions::adopt`]): the terminal holders outlive the daemon, so their sessions go on, and
@@ -36,7 +39,7 @@ use tokio::sync::watch;
 use tokio::task::AbortHandle;
 use tokio::time::Instant;
 
-use crate::secrets::Secrets;
+use crate::secrets::{GATEWAY, Secrets, SecretsError};
 use crate::store::{Store, StoreError};
 use crate::terminals::{TerminalError, Terminals};
 use factory::FactoryLaunch;
@@ -123,6 +126,10 @@ pub enum SessionError {
         "sessions: a message body was not written: the secret store cannot be read, so its secrets cannot be hidden"
     )]
     SecretsUnreadable,
+    /// The start was refused before it began; the text says why, in plain words that hold no
+    /// secret.
+    #[error("{0}")]
+    Refused(String),
     #[error("sessions: the workspace's factory sessions were ended while this one was starting")]
     Ended,
     #[error(transparent)]
@@ -143,7 +150,8 @@ fn first_prompt(text: &str) -> Option<String> {
 pub struct Gateway {
     /// `ANTHROPIC_BASE_URL` in the child.
     pub base_url: String,
-    /// `ANTHROPIC_AUTH_TOKEN` in the child. Never logged, never written to a file.
+    /// `ANTHROPIC_AUTH_TOKEN` in the child. Never logged. The only file it is written to is the
+    /// session's `{id}.given` file (`0600`), which is removed with the session's other files.
     pub key: String,
 }
 
@@ -153,6 +161,59 @@ impl fmt::Debug for Gateway {
             .field("base_url", &self.base_url)
             .field("key", &"<redacted>")
             .finish()
+    }
+}
+
+/// Why there is no gateway: what is missing, said two ways.
+#[derive(Debug)]
+pub(crate) struct Missing {
+    /// Plain words for a client that asked to start a session. It names the secret but holds
+    /// nothing from the secret store's error, which can name a path.
+    pub(crate) said: String,
+    /// The full reason, for the daemon's log.
+    pub(crate) log: String,
+}
+
+/// What `FOUNDRY_GATEWAY_URL` and the `gateway` secret make: the gateway sessions use, or why
+/// there is none. Neither text holds the key.
+pub(crate) fn gateway(
+    url: Option<String>,
+    key: Result<Option<String>, SecretsError>,
+) -> Result<Gateway, Missing> {
+    let url = url.filter(|url| !url.is_empty());
+    let (key, key_said, key_log) = match key {
+        Ok(key) => match key.filter(|key| !key.is_empty()) {
+            Some(key) => (Some(key), String::new(), String::new()),
+            None => {
+                let text = format!(
+                    "the secret {GATEWAY} is not set (run `foundryd secret set {GATEWAY}`)"
+                );
+                (None, text.clone(), text)
+            }
+        },
+        Err(error) => (
+            None,
+            format!("the secret {GATEWAY} could not be read; see the daemon log"),
+            format!("the secret {GATEWAY} cannot be read: {error}"),
+        ),
+    };
+    match (url, key) {
+        (Some(base_url), Some(key)) => Ok(Gateway { base_url, key }),
+        (url, key) => {
+            let (mut said, mut log) = (Vec::new(), Vec::new());
+            if url.is_none() {
+                said.push("FOUNDRY_GATEWAY_URL is not set".to_owned());
+                log.push("FOUNDRY_GATEWAY_URL is not set".to_owned());
+            }
+            if key.is_none() {
+                said.push(key_said);
+                log.push(key_log);
+            }
+            Err(Missing {
+                said: format!("sessions cannot start: {}", said.join("; ")),
+                log: format!("sessions cannot start: {}", log.join("; ")),
+            })
+        }
     }
 }
 
@@ -166,7 +227,8 @@ pub struct Config {
     pub claude_json: PathBuf,
     /// The loopback port [`Sessions::router`] is served on.
     pub hook_port: u16,
-    pub gateway: Gateway,
+    /// `FOUNDRY_GATEWAY_URL`, when set. The key is read from the secret store at each start.
+    pub gateway_url: Option<String>,
 }
 
 /// This machine's sessions.
@@ -220,9 +282,10 @@ struct Live {
     id: SessionId,
     /// What the session's hooks present as a bearer token.
     token: String,
-    settings: PathBuf,
-    /// The curl config that holds the token, beside the settings file.
-    curl: PathBuf,
+    /// What the session was given and the store may since have let go of: the gateway key and,
+    /// on a factory session, `GH_TOKEN`. Read back from the given file when a daemon takes the
+    /// session up. Never logged.
+    given: Vec<String>,
     /// The body of the session's newest record. Held across each write of the record, so one
     /// session's writes never cross.
     body: tokio::sync::Mutex<Session>,
@@ -377,7 +440,7 @@ impl Sessions {
     /// not this machine's or its record is deleted.
     pub async fn rename(&self, id: SessionId, name: &str) -> Result<bool, SessionError> {
         let inner = &self.inner;
-        let memory = inner.memory_secrets();
+        let memory = inner.memory_secrets().await;
         let secrets: Vec<&str> = memory.iter().map(String::as_str).collect();
         let name = Some(brief::shown(name, &secrets)).filter(|name| !name.is_empty());
         // A live session's record is written only under its lock, so a rename never crosses a
@@ -442,12 +505,25 @@ impl Inner {
         prompt: Option<&str>,
         factory: Option<&FactoryLaunch>,
     ) -> Result<SessionId, SessionError> {
+        // The key is read now, so one stored since the daemon started is used, and a start with
+        // none stops before it writes anything.
+        let gateway = self.gateway_now().await?;
         let id = SessionId::random();
         let token = new_token();
-        let (settings, curl) = self.files(id);
+        let (settings, curl, given) = self.files(id);
         let url = self.hook_url(id);
+        let gh_token = factory
+            .into_iter()
+            .flat_map(|f| f.env.iter())
+            .find(|(name, _)| name == "GH_TOKEN")
+            .map(|(_, value)| value.clone());
+        let given_json = claude::given_json(&gateway.key, gh_token.as_deref());
+        let given_values: Vec<String> = std::iter::once(gateway.key.clone())
+            .chain(gh_token)
+            .collect();
         let written = {
             let (settings, curl, token) = (settings.clone(), curl.clone(), token.clone());
+            let given = given.clone();
             let marked = factory.map(|f| {
                 (
                     factory::folder(&self.dir, id),
@@ -464,6 +540,7 @@ impl Inner {
                     claude::settings_json(&curl)
                 };
                 claude::write_settings(&settings, &json)?;
+                claude::write_new_private(&given, given_json.to_string().as_bytes())?;
                 match marked {
                     Some((folder, project, body, hider)) => {
                         factory::write_files(&folder, project, workspace, body.as_deref(), &hider)
@@ -476,10 +553,13 @@ impl Inner {
         let body_path = match written.and_then(|r| r) {
             Ok(path) => path,
             Err(error) => {
-                self.discard(id, &settings, &curl).await;
+                self.discard(id).await;
                 return Err(error);
             }
         };
+        if let Some(secrets) = self.secrets.get() {
+            secrets.hold(&id.to_string(), given_values.clone());
+        }
         // The line names the body's file, which is only known now.
         let prompt = match (prompt, body_path) {
             (Some(line), Some(path)) => Some(factory::with_body_path(line, &path)),
@@ -494,7 +574,7 @@ impl Inner {
             blocking(move || claude::mark_trusted_locked(&me.trust, &json, &worktree)).await
         };
         if let Err(error) = trusted.and_then(|r| r) {
-            self.discard(id, &settings, &curl).await;
+            self.discard(id).await;
             return Err(error);
         }
 
@@ -502,8 +582,7 @@ impl Inner {
         let live = Arc::new(Live {
             id,
             token,
-            settings: settings.clone(),
-            curl: curl.clone(),
+            given: given_values.clone(),
             body: tokio::sync::Mutex::new(Session {
                 id,
                 workspace,
@@ -540,14 +619,14 @@ impl Inner {
             if ended {
                 lock(&self.live).remove(&id);
                 drop(body);
-                self.discard(id, &settings, &curl).await;
+                self.discard(id).await;
                 return Err(SessionError::Ended);
             }
             self.ensure_sweeper();
         }
 
         let started = self
-            .launch(&settings, workspace, worktree, model, factory)
+            .launch(&settings, workspace, worktree, model, &gateway, factory)
             .await;
         let (terminal, floor) = match started {
             Ok(started) => started,
@@ -555,7 +634,7 @@ impl Inner {
                 lock(&self.live).remove(&id);
                 lock(&self.factory).forget(id);
                 drop(body);
-                self.discard(id, &settings, &curl).await;
+                self.discard(id).await;
                 return Err(error);
             }
         };
@@ -565,7 +644,7 @@ impl Inner {
             lock(&self.factory).forget(id);
             drop(body);
             let _ = self.terminals.close(terminal).await;
-            self.discard(id, &settings, &curl).await;
+            self.discard(id).await;
             return Err(error);
         }
         drop(body);
@@ -629,7 +708,7 @@ impl Inner {
         self.load_behind(None).await;
     }
 
-    /// This machine's sessions that are not deleted, have not failed and, when finished, still
+    /// This machine's sessions that are not deleted and, when finished or failed, still
     /// have a file, each with its terminal's exit code when the terminal is gone or has
     /// exited, and this machine's newest version. One store call reads them all, so an exit
     /// recorded after it is above that version, and a follower reading from there does not
@@ -642,16 +721,27 @@ impl Inner {
             return Err(busy().into());
         }
         let (me, dir) = (self.me, self.dir.clone());
+        // A start under way has its given file before its record.
+        let starting: Vec<SessionId> = lock(&self.live).keys().copied().collect();
         self.on_store(move |store| {
             let cursor = store.versions()?.get(&me).copied().unwrap_or(0);
             let mut open = Vec::new();
-            for record in store.sessions_of(me)? {
+            let sessions = store.sessions_of(me)?;
+            remove_orphan_given(
+                &dir,
+                sessions
+                    .iter()
+                    .map(|record| record.body.id)
+                    .chain(starting.iter().copied()),
+            );
+            for record in sessions {
                 let done = match record.body.state {
-                    SessionState::Failed => true,
                     // Its exit was applied once its files are gone: `event` removes them then.
-                    SessionState::Finished => {
-                        let (settings, curl) = files(&dir, record.body.id);
-                        !settings.exists() && !curl.exists()
+                    // A daemon that stopped between a failure's record and that removal left
+                    // them, and its given file holds a key: the exit is applied again.
+                    SessionState::Failed | SessionState::Finished => {
+                        let (settings, curl, given) = files(&dir, record.body.id);
+                        !settings.exists() && !curl.exists() && !given.exists()
                     }
                     _ => false,
                 };
@@ -682,7 +772,7 @@ impl Inner {
     /// take is tried again in a task of the session's own until it holds.
     async fn end(self: &Arc<Self>, session: Session, code: Option<i32>) {
         // The child is gone, so no hook can come: nobody holds this token.
-        let live = self.adopted(session, new_token());
+        let live = self.adopted(session, new_token(), Vec::new());
         if self.event(&live, Event::Exited(code)).await.is_err() {
             let task = tokio::spawn({
                 let (inner, live) = (self.clone(), live.clone());
@@ -698,7 +788,7 @@ impl Inner {
     /// one, so the hooks reach this daemon on whatever port it took.
     async fn take_up(self: &Arc<Self>, session: Session, cursor: u64) {
         let (id, terminal) = (session.id, session.terminal);
-        let (_, curl) = self.files(id);
+        let (_, curl, given) = self.files(id);
         let url = self.hook_url(id);
         let token = blocking(move || {
             let token = claude::curl_token(&curl)?;
@@ -707,6 +797,14 @@ impl Inner {
         .await
         .ok()
         .flatten();
+        // What the session was given, so it stays hidden though the store has since changed.
+        let secrets = self.secrets.get().cloned();
+        let given = blocking(move || given_or_write(&id, &given, secrets.as_deref()))
+            .await
+            .unwrap_or_default();
+        if let Some(secrets) = self.secrets.get() {
+            secrets.hold(&id.to_string(), given.clone());
+        }
         // No hook can present a token nobody has, so its hooks stay refused.
         let token = match token {
             Some((written, token)) => {
@@ -720,20 +818,18 @@ impl Inner {
                 new_token()
             }
         };
-        let live = self.adopted(session, token);
+        let live = self.adopted(session, token, given);
         self.run(&live, terminal, cursor, FirstPrompt::new(None));
         tracing::info!(session = %id, "session taken up from the daemon before");
     }
 
     /// Makes `session`, from a daemon before this one, live again with `token`.
-    fn adopted(&self, session: Session, token: String) -> Arc<Live> {
+    fn adopted(&self, session: Session, token: String, given: Vec<String>) -> Arc<Live> {
         let id = session.id;
-        let (settings, curl) = self.files(id);
         let live = Arc::new(Live {
             id,
             token,
-            settings,
-            curl,
+            given,
             body: tokio::sync::Mutex::new(session),
             activity: watch::Sender::new(Instant::now()),
             started: watch::Sender::new(None),
@@ -750,9 +846,26 @@ impl Inner {
         format!("http://127.0.0.1:{}/hooks/{id}", self.config.hook_port)
     }
 
-    /// The settings file and curl config of session `id`.
-    fn files(&self, id: SessionId) -> (PathBuf, PathBuf) {
+    /// The settings file, curl config and given file of session `id`.
+    fn files(&self, id: SessionId) -> (PathBuf, PathBuf, PathBuf) {
         files(&self.dir, id)
+    }
+
+    /// The gateway a start uses: `FOUNDRY_GATEWAY_URL` and the key in the secret store now, so
+    /// a key stored since the daemon started counts. A missing URL or key, or a store that
+    /// cannot be read, is [`SessionError::Refused`] with the text [`gateway`] says.
+    async fn gateway_now(&self) -> Result<Gateway, SessionError> {
+        let url = self.config.gateway_url.clone();
+        let secrets = self.secrets.get().cloned();
+        let key = blocking(move || match secrets {
+            Some(secrets) => secrets.get(GATEWAY),
+            None => Ok(None),
+        })
+        .await?;
+        gateway(url, key).map_err(|missing| {
+            tracing::warn!("{}", missing.log);
+            SessionError::Refused(missing.said)
+        })
     }
 
     /// Starts the terminal, and gives it with the highest version this machine has written
@@ -763,6 +876,7 @@ impl Inner {
         workspace: WorkspaceId,
         worktree: &Path,
         model: &str,
+        gateway: &Gateway,
         factory: Option<&FactoryLaunch>,
     ) -> Result<(TerminalId, u64), SessionError> {
         let me = self.me;
@@ -777,14 +891,8 @@ impl Inner {
             model.to_string(),
         ]);
         let mut env = vec![
-            (
-                "ANTHROPIC_BASE_URL".to_string(),
-                self.config.gateway.base_url.clone(),
-            ),
-            (
-                "ANTHROPIC_AUTH_TOKEN".to_string(),
-                self.config.gateway.key.clone(),
-            ),
+            ("ANTHROPIC_BASE_URL".to_string(), gateway.base_url.clone()),
+            ("ANTHROPIC_AUTH_TOKEN".to_string(), gateway.key.clone()),
         ];
         if let Some(factory) = factory {
             argv.extend(claude::factory_args(&factory.effort));
@@ -845,7 +953,7 @@ impl Inner {
                 // The child is gone: nothing more can come from it, so a late hook is refused
                 // like one for an unknown session.
                 lock(&self.live).remove(&live.id);
-                self.remove_files(&live.settings, &live.curl).await;
+                self.remove_files(live.id).await;
             }
         }
         Ok(next)
@@ -880,18 +988,22 @@ impl Inner {
         Ok(blocking(move || work(&mut lock(&store))).await??)
     }
 
-    /// Removes everything a start that failed wrote: the settings file, the curl config and a
-    /// factory session's folder.
-    async fn discard(&self, id: SessionId, settings: &Path, curl: &Path) {
-        self.remove_files(settings, curl).await;
+    /// Removes everything a start that failed wrote: the settings file, the curl config, the
+    /// given file and a factory session's folder.
+    async fn discard(&self, id: SessionId) {
+        self.remove_files(id).await;
         let folder = factory::folder(&self.dir, id);
         let _ = blocking(move || std::fs::remove_dir_all(folder)).await;
     }
 
-    /// Removes a session's settings file and curl config. Missing is fine, and nothing else can
-    /// be done about a failure.
-    async fn remove_files(&self, settings: &Path, curl: &Path) {
-        let paths = [settings.to_path_buf(), curl.to_path_buf()];
+    /// Removes a session's settings file, curl config and given file, and lets go of what it
+    /// was given. Missing is fine, and nothing else can be done about a failure.
+    async fn remove_files(&self, id: SessionId) {
+        if let Some(secrets) = self.secrets.get() {
+            secrets.release(&id.to_string());
+        }
+        let (settings, curl, given) = self.files(id);
+        let paths = [settings, curl, given];
         let _ = blocking(move || {
             for path in paths {
                 let _ = std::fs::remove_file(path);
@@ -1261,12 +1373,62 @@ fn has_ended(terminal: &Record<Terminal>) -> bool {
     terminal.deleted || terminal.body.state == TerminalState::Exited
 }
 
-/// The settings file and curl config of session `id`, in the sessions folder `dir`.
-fn files(dir: &Path, id: SessionId) -> (PathBuf, PathBuf) {
+/// The settings file, curl config and given file of session `id`, in the sessions folder `dir`.
+fn files(dir: &Path, id: SessionId) -> (PathBuf, PathBuf, PathBuf) {
     (
         dir.join(format!("{id}.json")),
         dir.join(format!("{id}.curl")),
+        dir.join(format!("{id}.given")),
     )
+}
+
+/// The values a taken-up session `id` was given, from its given file at `path`. A session that
+/// a release before the given file started has none: one is written from the key the store
+/// holds now, which is the key the session started with unless it was replaced since, and the
+/// session's `GH_TOKEN` is left out, since a session's record does not say which login it
+/// acts as. A file that cannot be read is warned of, naming the session and never a value.
+fn given_or_write(id: &SessionId, path: &Path, secrets: Option<&dyn Secrets>) -> Vec<String> {
+    match claude::read_given(path) {
+        Ok(values) => values,
+        Err(claude::GivenError::Unreadable(why)) => {
+            tracing::warn!(session = %id, "the session's given file {why}, so what it was given is not held");
+            Vec::new()
+        }
+        Err(claude::GivenError::Missing) => {
+            let key = match secrets.map(|secrets| secrets.get(GATEWAY)) {
+                Some(Ok(Some(key))) if !key.is_empty() => key,
+                _ => return Vec::new(),
+            };
+            let json = claude::given_json(&key, None);
+            if let Err(error) = claude::write_new_private(path, json.to_string().as_bytes()) {
+                tracing::warn!(session = %id, %error, "the session's given file was not written, so the key it started with may show once replaced");
+            }
+            vec![key]
+        }
+    }
+}
+
+/// Removes each `*.given` file in `dir` whose session id is not one of `known`. A start writes
+/// the file before its first record, so a daemon that stopped between the two left one that no
+/// record names and nothing else would remove.
+fn remove_orphan_given(dir: &Path, known: impl Iterator<Item = SessionId>) {
+    let known: std::collections::HashSet<String> = known.map(|id| id.to_string()).collect();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(id) = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.strip_suffix(".given"))
+        else {
+            continue;
+        };
+        if !known.contains(id) {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
 }
 
 /// Whether `error` is the store being busy, which passes, rather than one that comes back on
@@ -1390,13 +1552,10 @@ mod adopt_tests {
             claude: vec!["claude".into()],
             claude_json: data.path().join(".claude.json"),
             hook_port: 9,
-            gateway: Gateway {
-                base_url: String::new(),
-                key: String::new(),
-            },
+            gateway_url: None,
         };
         let sessions = Sessions::new(me, store, terminals, data.path(), config);
-        let (settings, curl) = sessions.inner.files(id);
+        let (settings, curl, _) = sessions.inner.files(id);
         claude::write_curl_config(&curl, "http://127.0.0.1:9/hooks/x", "t0ken").unwrap();
         claude::write_settings(&settings, &claude::settings_json(&curl)).unwrap();
         (data, sessions, id)
@@ -1419,8 +1578,8 @@ mod adopt_tests {
     }
 
     fn files_gone(sessions: &Sessions, id: SessionId) -> bool {
-        let (settings, curl) = sessions.inner.files(id);
-        !settings.exists() && !curl.exists()
+        let (settings, curl, given) = sessions.inner.files(id);
+        !settings.exists() && !curl.exists() && !given.exists()
     }
 
     #[tokio::test]
@@ -1456,7 +1615,7 @@ mod adopt_tests {
         sessions.adopt().await;
 
         assert_eq!(state(&sessions, id), Some(SessionState::Working));
-        let (settings, curl) = sessions.inner.files(id);
+        let (settings, curl, _) = sessions.inner.files(id);
         assert!(settings.exists() && curl.exists());
         assert!(!lock(&sessions.inner.live).contains_key(&id));
     }
@@ -1510,19 +1669,60 @@ mod adopt_tests {
     }
 
     #[tokio::test]
-    async fn a_failed_session_is_left_alone() {
+    async fn a_failed_session_whose_files_are_gone_is_left_alone() {
         let exited = Some((false, TerminalState::Exited, Some(0)));
         let failed = Seed {
             state: SessionState::Failed,
             ..WORKING
         };
         let (_data, sessions, id) = with_a_session_record(exited, failed);
+        let (settings, curl, _) = sessions.inner.files(id);
+        std::fs::remove_file(settings).unwrap();
+        std::fs::remove_file(curl).unwrap();
         let before = record(&sessions, id).unwrap();
 
         sessions.adopt().await;
 
         assert_eq!(record(&sessions, id), Some(before));
         assert!(!lock(&sessions.inner.live).contains_key(&id));
+    }
+
+    #[tokio::test]
+    async fn a_failed_session_that_left_its_files_is_ended_again_and_they_are_removed() {
+        let exited = Some((false, TerminalState::Exited, Some(0)));
+        let failed = Seed {
+            state: SessionState::Failed,
+            ..WORKING
+        };
+        let (_data, sessions, id) = with_a_session_record(exited, failed);
+        let (_, _, given) = sessions.inner.files(id);
+        claude::write_new_private(&given, b"{}").unwrap();
+        let before = record(&sessions, id).unwrap();
+
+        sessions.adopt().await;
+
+        assert_eq!(
+            record(&sessions, id),
+            Some(before),
+            "still failed, as it was"
+        );
+        assert!(files_gone(&sessions, id));
+        assert!(!lock(&sessions.inner.live).contains_key(&id));
+    }
+
+    #[tokio::test]
+    async fn a_given_file_no_session_record_names_is_removed_and_a_named_one_is_kept() {
+        let running = Some((false, TerminalState::Running, None));
+        let (_data, sessions, id) = with_a_session_record(running, WORKING);
+        let (_, _, named) = sessions.inner.files(id);
+        claude::write_new_private(&named, b"{}").unwrap();
+        let (_, _, orphan) = sessions.inner.files(SessionId::random());
+        claude::write_new_private(&orphan, b"{}").unwrap();
+
+        sessions.adopt().await;
+
+        assert!(!orphan.exists(), "an orphan is left");
+        assert!(named.exists(), "a session's own is removed");
     }
 
     #[tokio::test]
@@ -1537,7 +1737,7 @@ mod adopt_tests {
         sessions.adopt().await;
 
         assert_eq!(record(&sessions, id), Some(before));
-        let (settings, curl) = sessions.inner.files(id);
+        let (settings, curl, _) = sessions.inner.files(id);
         assert!(settings.exists() && curl.exists());
         assert!(!lock(&sessions.inner.live).contains_key(&id));
     }
@@ -1581,7 +1781,7 @@ mod adopt_tests {
         sessions.adopt().await;
 
         assert!(lock(&sessions.inner.live).contains_key(&id));
-        let (_, curl) = sessions.inner.files(id);
+        let (_, curl, _) = sessions.inner.files(id);
         assert_eq!(claude::curl_token(&curl).as_deref(), Some("t0ken"));
         let config = std::fs::read_to_string(&curl).unwrap();
         let url = format!("url = \"http://127.0.0.1:9/hooks/{id}\"\n");
@@ -1646,7 +1846,7 @@ mod adopt_tests {
             ..WORKING
         };
         let (_data, sessions, id) = with_a_session_record(running, finished);
-        let (settings, curl) = sessions.inner.files(id);
+        let (settings, curl, _) = sessions.inner.files(id);
         std::fs::remove_file(settings).unwrap();
         std::fs::remove_file(curl).unwrap();
 

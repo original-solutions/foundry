@@ -238,21 +238,40 @@ impl Sessions {
 }
 
 impl Inner {
-    /// The secrets this daemon holds in memory: every live session's hook token and the
-    /// gateway key. [`crate::secrets::hide_known`] does not know them.
-    pub(super) fn memory_secrets(&self) -> Vec<String> {
-        let mut secrets: Vec<String> = lock(&self.live)
+    /// Every live session's hook token and what it was given: its gateway key and, on a
+    /// factory session, `GH_TOKEN`.
+    fn live_secrets(&self) -> Vec<String> {
+        lock(&self.live)
             .values()
-            .map(|live| live.token.clone())
-            .collect();
-        secrets.push(self.config.gateway.key.clone());
+            .flat_map(|live| std::iter::once(live.token.clone()).chain(live.given.clone()))
+            .collect()
+    }
+
+    /// Every secret to hide in text this daemon keeps without reading the store through
+    /// [`crate::secrets::hide_known`]: [`Inner::live_secrets`] and what the store's
+    /// [`Secrets::hidden`] names, which is every value it holds, every value a live session was
+    /// given and every value this process replaced. When the store cannot be read this logs
+    /// that, never a value, and gives the rest. The store is read on the blocking pool.
+    pub(super) async fn memory_secrets(&self) -> Vec<String> {
+        let mut secrets = self.live_secrets();
+        if let Some(store) = self.secrets.get().cloned() {
+            match blocking(move || store.hidden()).await {
+                Ok(Ok(hidden)) => secrets.extend(hidden),
+                Ok(Err(error)) => {
+                    tracing::warn!(%error, "sessions: the secret store could not be read to hide its values");
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "sessions: the read of the secret store did not finish");
+                }
+            }
+        }
         secrets
     }
 
     /// What hides secrets in what is written to disk, as of now.
     pub(super) fn hider(&self) -> Hider {
         Hider {
-            memory: self.memory_secrets(),
+            memory: self.live_secrets(),
             secrets: self.secrets.get().cloned(),
         }
     }

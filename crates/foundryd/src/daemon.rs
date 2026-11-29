@@ -34,8 +34,8 @@ use crate::join::{self, JoinError, KeyedDialer, Keys};
 use crate::lister::Lister;
 use crate::machine;
 use crate::placement;
-use crate::secrets::{self, GATEWAY, SecretsError};
-use crate::sessions::{self, Gateway, Sessions};
+use crate::secrets::{self, GATEWAY, Secrets, SecretsError};
+use crate::sessions::{self, Sessions};
 use crate::store::{Store, StoreError};
 use crate::sync::Peers;
 use crate::sync::call::Stop;
@@ -211,6 +211,13 @@ fn lock(home: &Path) -> Result<Flock<File>, DaemonError> {
     })
 }
 
+/// The one store every holder shares, `inner` kept: it remembers what a set replaces and what
+/// live sessions were given, so that stays hidden. Wrapped once, and every holder gets this
+/// `Arc`, so no holder reads or changes `inner` behind it.
+fn shared_store<S: Secrets + 'static>(inner: S) -> Arc<dyn Secrets> {
+    Arc::new(secrets::Kept::new(inner))
+}
+
 /// Builds every module, starts them and waits for a signal or for one to end.
 async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
     let store = Arc::new(Mutex::new(Store::open(home.join("store.sqlite"))?));
@@ -221,7 +228,9 @@ async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
     tracing::info!("opening the secret store");
     let secrets = {
         let home = home.clone();
-        tokio::task::spawn_blocking(move || secrets::for_this_machine(&home)).await??
+        let secrets =
+            tokio::task::spawn_blocking(move || secrets::for_this_machine(&home)).await??;
+        shared_store(secrets)
     };
     let keys = {
         let secrets = secrets.clone();
@@ -243,17 +252,12 @@ async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
     );
     workspaces.sweep().await?;
 
-    let (gateway, missing) = match gateway(std::env::var("FOUNDRY_GATEWAY_URL").ok(), key) {
-        Ok(gateway) => (gateway, None),
-        Err(missing) => {
-            tracing::warn!("{}", missing.log);
-            let placeholder = Gateway {
-                base_url: String::new(),
-                key: String::new(),
-            };
-            (placeholder, Some(missing))
-        }
-    };
+    // Whether the key is stored is read again at each start: a key stored later, from the
+    // Settings page or `foundryd secret set`, works with no restart.
+    let gateway_url = std::env::var("FOUNDRY_GATEWAY_URL").ok();
+    if let Err(missing) = sessions::gateway(gateway_url.clone(), key) {
+        tracing::warn!("{}", missing.log);
+    }
     let claude_json = sessions::claude::claude_json(
         std::env::var_os("CLAUDE_CONFIG_DIR"),
         std::env::var_os("HOME"),
@@ -269,7 +273,7 @@ async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
                 claude: vec!["claude".into()],
                 claude_json,
                 hook_port: port,
-                gateway,
+                gateway_url: gateway_url.clone(),
             },
         )
         .with_secrets(secrets.clone()),
@@ -300,16 +304,10 @@ async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
         sessions.clone(),
         host_names(),
     );
-    // Refused in the API, behind the layer that carries a start for another machine's
-    // workspace there: shells, sync and that machine's sessions still work.
-    api.sessions_refused = missing.map(|missing| missing.said);
     api.secrets = Some(secrets.clone());
     // The leases of the projects the factory runs here, which the factory routes read.
     let leases = Arc::new(crate::factory::Leases::default());
-    let gateway_reader = Arc::new(gateway::Reader::new(
-        std::env::var("FOUNDRY_GATEWAY_URL").ok(),
-        secrets.clone(),
-    ));
+    let gateway_reader = Arc::new(gateway::Reader::new(gateway_url, secrets.clone()));
     // Every GitHub call of a login, the factory's and a stuck run's retry, counts in one budget.
     let trackers = crate::factory::Trackers::new(secrets.clone(), clock.clone());
     let attention = attention(
@@ -350,6 +348,9 @@ async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
     peers.stop_after_calls(stop.clone());
     let machine_update_routes = api::machine_update::router(api.clone(), home.clone(), stop)
         .layer(middleware::from_fn_with_state(api.clone(), api::same_site));
+    let machine_settings_routes =
+        api::machine_settings::router(api.clone(), gateway_reader.clone())
+            .layer(middleware::from_fn_with_state(api.clone(), api::same_site));
     let machine_priority_routes = api::machine_priority::router(coordinator.clone(), store.clone())
         .layer(middleware::from_fn_with_state(api.clone(), api::same_site));
     let factory_routes = api::factory::view_router(api::factory::View {
@@ -370,6 +371,7 @@ async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
         .merge(machine_limit_routes)
         .merge(machine_remove_routes)
         .merge(machine_update_routes)
+        .merge(machine_settings_routes)
         .merge(machine_priority_routes)
         .merge(factory_routes)
         .merge(ws::keyed_router(peers.clone(), keys.clone()));
@@ -570,59 +572,6 @@ impl Clock for AheadClock {
 async fn named(name: &'static str, service: impl Future<Output = ()>) -> &'static str {
     service.await;
     name
-}
-
-/// Why there is no gateway: what is missing, said two ways.
-#[derive(Debug)]
-struct Missing {
-    /// Plain words for a client that asked to start a session. It names the secret but holds
-    /// nothing from the secret store's error, which can name a path.
-    said: String,
-    /// The full reason, for the daemon's log.
-    log: String,
-}
-
-/// What `FOUNDRY_GATEWAY_URL` and the `gateway` secret make: the gateway sessions use, or why
-/// there is none. Neither text holds the key.
-fn gateway(
-    url: Option<String>,
-    key: Result<Option<String>, SecretsError>,
-) -> Result<Gateway, Missing> {
-    let url = url.filter(|url| !url.is_empty());
-    let (key, key_said, key_log) = match key {
-        Ok(key) => match key.filter(|key| !key.is_empty()) {
-            Some(key) => (Some(key), String::new(), String::new()),
-            None => {
-                let text = format!(
-                    "the secret {GATEWAY} is not set (run `foundryd secret set {GATEWAY}`)"
-                );
-                (None, text.clone(), text)
-            }
-        },
-        Err(error) => (
-            None,
-            format!("the secret {GATEWAY} could not be read; see the daemon log"),
-            format!("the secret {GATEWAY} cannot be read: {error}"),
-        ),
-    };
-    match (url, key) {
-        (Some(base_url), Some(key)) => Ok(Gateway { base_url, key }),
-        (url, key) => {
-            let (mut said, mut log) = (Vec::new(), Vec::new());
-            if url.is_none() {
-                said.push("FOUNDRY_GATEWAY_URL is not set".to_owned());
-                log.push("FOUNDRY_GATEWAY_URL is not set".to_owned());
-            }
-            if key.is_none() {
-                said.push(key_said);
-                log.push(key_log);
-            }
-            Err(Missing {
-                said: format!("sessions cannot start: {}", said.join("; ")),
-                log: format!("sessions cannot start: {}", log.join("; ")),
-            })
-        }
-    }
 }
 
 /// The loopback address the daemon always listens on.
@@ -1001,9 +950,38 @@ mod tests {
     use foundry_proto::settings::{SettingKey, SharedSettings, StampKey};
 
     use super::*;
-    use crate::secrets::SecretsError;
     use crate::tailscale::AskError;
     use crate::test_log::Logged;
+
+    #[test]
+    fn the_shared_store_hides_a_replaced_value_and_a_held_one() {
+        let store = shared_store(secrets::MemorySecrets::default());
+        store.set(secrets::GATEWAY, "gw-key-old-0123").unwrap();
+        store.set(secrets::GATEWAY, "gw-key-new-4567").unwrap();
+        assert_eq!(
+            secrets::hide_known("a gw-key-old-0123 b", &*store),
+            "a *** b"
+        );
+        assert_eq!(
+            secrets::hide_known("a gw-key-new-4567 b", &*store),
+            "a *** b"
+        );
+
+        store.hold("session-1", vec!["given-value-89".to_owned()]);
+        assert!(
+            store
+                .hidden()
+                .unwrap()
+                .contains(&"given-value-89".to_owned())
+        );
+        store.release("session-1");
+        assert!(
+            !store
+                .hidden()
+                .unwrap()
+                .contains(&"given-value-89".to_owned())
+        );
+    }
 
     fn os(text: &str) -> Option<OsString> {
         Some(text.into())
@@ -1177,77 +1155,6 @@ mod tests {
         std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
 
         make_home(&home).unwrap();
-    }
-
-    const KEY: &str = "sk-distinct-0123456789";
-
-    #[test]
-    fn a_url_and_a_key_make_the_gateway() {
-        let gateway = gateway(Some("http://gw.test".into()), Ok(Some(KEY.into()))).unwrap();
-        assert_eq!(gateway.base_url, "http://gw.test");
-        assert_eq!(gateway.key, KEY);
-    }
-
-    #[test]
-    fn a_missing_url_names_foundry_gateway_url() {
-        for url in [None, Some(String::new())] {
-            let missing = gateway(url, Ok(Some(KEY.into()))).unwrap_err().said;
-            assert!(missing.contains("FOUNDRY_GATEWAY_URL"), "{missing}");
-            assert!(!missing.contains(KEY), "{missing}");
-        }
-    }
-
-    #[test]
-    fn a_missing_key_names_the_secret_and_how_to_set_it() {
-        let missing = gateway(Some("http://gw.test".into()), Ok(None))
-            .unwrap_err()
-            .said;
-        assert!(missing.contains("foundryd secret set gateway"), "{missing}");
-        assert!(!missing.contains("FOUNDRY_GATEWAY_URL"), "{missing}");
-    }
-
-    #[test]
-    fn both_missing_names_both() {
-        let missing = gateway(None, Ok(None)).unwrap_err().said;
-        assert!(missing.contains("FOUNDRY_GATEWAY_URL"), "{missing}");
-        assert!(missing.contains("foundryd secret set gateway"), "{missing}");
-    }
-
-    #[test]
-    fn a_secrets_error_is_named_in_the_log_but_not_in_what_a_client_is_told() {
-        let error = SecretsError::Unreadable {
-            path: PathBuf::from("/data/secrets.json"),
-        };
-        let missing = gateway(Some("http://gw.test".into()), Err(error)).unwrap_err();
-
-        assert!(missing.said.contains("gateway"), "{}", missing.said);
-        assert!(missing.said.contains("daemon log"), "{}", missing.said);
-        assert!(!missing.said.contains("secrets.json"), "{}", missing.said);
-        assert!(!missing.said.contains("/data"), "{}", missing.said);
-        assert!(missing.log.contains("gateway"), "{}", missing.log);
-        assert!(
-            missing.log.contains("/data/secrets.json"),
-            "{}",
-            missing.log
-        );
-    }
-
-    #[test]
-    fn the_said_text_says_what_is_missing_in_plain_words() {
-        let missing = gateway(None, Ok(None)).unwrap_err();
-
-        assert!(
-            missing.said.contains("FOUNDRY_GATEWAY_URL is not set"),
-            "{}",
-            missing.said
-        );
-        assert!(
-            missing
-                .said
-                .contains("the secret gateway is not set (run `foundryd secret set gateway`)"),
-            "{}",
-            missing.said
-        );
     }
 
     fn addr(text: &str) -> SocketAddr {

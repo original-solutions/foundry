@@ -20,6 +20,7 @@ use futures::future::BoxFuture;
 use tempfile::TempDir;
 
 use super::*;
+use crate::secrets::{GATEWAY, Kept, MemorySecrets, SecretsError};
 use crate::store::Store;
 use crate::sync::{Conn, Dialer, Peers};
 use crate::terminals::Output;
@@ -58,6 +59,10 @@ struct Fixture {
     home: TempDir,
     me: MachineId,
     key: String,
+    /// The store the sessions read the gateway key from.
+    secrets: Arc<Kept<Arc<MemorySecrets>>>,
+    /// What `secrets` keeps, for a change that `secrets` does not see.
+    inner: Arc<MemorySecrets>,
     store: Arc<Mutex<Store>>,
     terminals: Arc<Terminals>,
     sessions: Sessions,
@@ -74,6 +79,25 @@ impl Fixture {
     /// bytes, which the system's own temporary folder on macOS would take most of, so the
     /// folder is made under `/tmp`.
     async fn with_prefix(script: &str, prefix: &str) -> Self {
+        Self::build(script, prefix, true).await
+    }
+
+    /// A fixture whose secret store holds no gateway key.
+    async fn keyless(script: &str) -> Self {
+        Self::build(script, "fk", false).await
+    }
+
+    async fn build(script: &str, prefix: &str, with_key: bool) -> Self {
+        Self::build_gated(script, prefix, with_key, None).await
+    }
+
+    /// With `gate`, the sessions read the store through a [`GatedStore`] held by `gate`.
+    async fn build_gated(
+        script: &str,
+        prefix: &str,
+        with_key: bool,
+        gate: Option<Arc<GatedStore>>,
+    ) -> Self {
         let data = tempfile::Builder::new()
             .prefix(prefix)
             .tempdir_in("/tmp")
@@ -97,12 +121,22 @@ impl Fixture {
             ],
             claude_json: home.path().join(".claude.json"),
             hook_port: port,
-            gateway: Gateway {
-                base_url: "http://127.0.0.1:9/gateway".into(),
-                key: key.clone(),
-            },
+            gateway_url: Some("http://127.0.0.1:9/gateway".into()),
         };
-        let sessions = Sessions::new(me, store.clone(), terminals.clone(), data.path(), config);
+        let inner = Arc::new(MemorySecrets::default());
+        let secrets = Arc::new(Kept::new(inner.clone()));
+        if with_key {
+            secrets.set(GATEWAY, &key).unwrap();
+        }
+        let seen: Arc<dyn Secrets> = match gate {
+            Some(gated) => {
+                *lock(&gated.inner) = Some(secrets.clone());
+                gated
+            }
+            None => secrets.clone(),
+        };
+        let sessions = Sessions::new(me, store.clone(), terminals.clone(), data.path(), config)
+            .with_secrets(seen);
         let router = sessions.router();
         let server = tokio::spawn(async move {
             axum::serve(
@@ -118,6 +152,8 @@ impl Fixture {
             home,
             me,
             key,
+            secrets,
+            inner,
             store,
             terminals,
             sessions,
@@ -171,9 +207,18 @@ impl Fixture {
         after.split('"').next().unwrap().to_string()
     }
 
+    fn given_file(&self, id: SessionId) -> PathBuf {
+        self.data
+            .path()
+            .join("sessions")
+            .join(format!("{id}.given"))
+    }
+
     /// Whether the session has left no file of its own behind.
     fn files_gone(&self, id: SessionId) -> bool {
-        !self.settings_file(id).exists() && !self.curl_file(id).exists()
+        !self.settings_file(id).exists()
+            && !self.curl_file(id).exists()
+            && !self.given_file(id).exists()
     }
 
     /// Types a line into the session's terminal.
@@ -1138,6 +1183,10 @@ async fn the_gateway_key_is_in_the_childs_environment_and_in_no_log_line_or_file
         base_url: "http://x".into(),
         key: f.key.clone(),
     };
+    assert!(
+        !format!("{:?}", f.sessions.inner.config).contains(&f.key),
+        "the config holds no key"
+    );
     let shown = format!("{gateway:?}");
     assert!(
         !shown.contains(&f.key) && shown.contains("<redacted>"),
@@ -1182,10 +1231,7 @@ async fn a_command_that_cannot_start_fails_the_start_and_leaves_no_session_or_se
         claude: vec!["/nonexistent/claude".into()],
         claude_json: f.claude_json(),
         hook_port: f.port,
-        gateway: Gateway {
-            base_url: "http://127.0.0.1:9".into(),
-            key: "k".into(),
-        },
+        gateway_url: Some("http://127.0.0.1:9".into()),
     };
     f.sessions = Sessions::new(
         f.me,
@@ -1193,7 +1239,8 @@ async fn a_command_that_cannot_start_fails_the_start_and_leaves_no_session_or_se
         f.terminals.clone(),
         f.data.path(),
         config,
-    );
+    )
+    .with_secrets(f.secrets.clone());
 
     let error = f
         .sessions
@@ -1558,4 +1605,397 @@ async fn a_refused_hook_leaves_the_brief_alone() {
     let body = r#"{"hook_event_name":"UserPromptSubmit","prompt":"sneaky"}"#;
     assert_eq!(post(f.url(id), Some("wrong".into()), body).await, 403);
     assert_eq!(f.sessions.briefs()[&id], brief::Brief::default());
+}
+
+const GIVEN_SCRIPT: &str = "
+- hook: {event: SessionStart}
+- print_env: ANTHROPIC_AUTH_TOKEN
+- wait_input
+- exit: 0
+";
+
+/// The text the sessions folder holds, every file under it, joined.
+fn folder_text(f: &Fixture) -> String {
+    let mut text = String::new();
+    for entry in std::fs::read_dir(f.data.path().join("sessions"))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        text.push_str(&std::fs::read_to_string(entry.path()).unwrap_or_default());
+    }
+    text
+}
+
+#[tokio::test]
+async fn a_start_with_no_key_is_refused_with_the_missing_text_and_starts_once_the_key_is_stored() {
+    let f = Fixture::keyless("- wait_input\n").await;
+
+    let error = f
+        .sessions
+        .start(WorkspaceId::random(), f.worktree.path(), MODEL)
+        .await
+        .unwrap_err();
+
+    let SessionError::Refused(said) = &error else {
+        panic!("{error:?}");
+    };
+    assert_eq!(
+        said,
+        "sessions cannot start: the secret gateway is not set (run `foundryd secret set gateway`)"
+    );
+    assert_eq!(session_records(&f.store, f.me), 0);
+    let terminals = std::fs::read_dir(f.data.path().join("terminals"))
+        .map(|dir| dir.flatten().count())
+        .unwrap_or(0);
+    assert_eq!(terminals, 0, "a terminal was started");
+    assert_eq!(folder_text(&f), "");
+
+    f.secrets.set(GATEWAY, "gw-key-stored-later-1").unwrap();
+    let id = f.start().await;
+    assert!(f.record(id).is_some());
+}
+
+#[tokio::test]
+async fn a_start_with_no_url_or_no_store_is_refused_naming_what_is_missing() {
+    let mut f = Fixture::new("- wait_input\n").await;
+    let config = Config {
+        gateway_url: None,
+        ..f.sessions.inner.config.clone()
+    };
+    f.sessions = Sessions::new(
+        f.me,
+        f.store.clone(),
+        f.terminals.clone(),
+        f.data.path(),
+        config.clone(),
+    )
+    .with_secrets(f.secrets.clone());
+    let error = f
+        .sessions
+        .start(WorkspaceId::random(), f.worktree.path(), MODEL)
+        .await
+        .unwrap_err();
+    let SessionError::Refused(said) = &error else {
+        panic!("{error:?}");
+    };
+    assert_eq!(
+        said,
+        "sessions cannot start: FOUNDRY_GATEWAY_URL is not set"
+    );
+
+    // No store at all counts as no key.
+    f.sessions = Sessions::new(
+        f.me,
+        f.store.clone(),
+        f.terminals.clone(),
+        f.data.path(),
+        Config {
+            gateway_url: Some("http://127.0.0.1:9".into()),
+            ..config
+        },
+    );
+    let error = f
+        .sessions
+        .start(WorkspaceId::random(), f.worktree.path(), MODEL)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, SessionError::Refused(_)), "{error:?}");
+}
+
+#[tokio::test]
+async fn a_session_started_before_a_replace_keeps_the_old_key_and_one_after_gets_the_new() {
+    let f = Fixture::new(GIVEN_SCRIPT).await;
+    let old = f.start().await;
+    f.secrets.set(GATEWAY, "gw-key-the-new-one-2").unwrap();
+    let new = f.start().await;
+
+    for (id, want) in [
+        (old, f.key.clone()),
+        (new, "gw-key-the-new-one-2".to_owned()),
+    ] {
+        let terminal = f.record(id).unwrap().body.terminal;
+        let (snapshot, mut output) = f.terminals.attach(terminal).await.unwrap();
+        let want = format!("ANTHROPIC_AUTH_TOKEN={want}");
+        read_until(&snapshot.bytes, &mut output, |seen| seen.contains(&want)).await;
+    }
+    // The replaced key stays hidden for this process, and so does the new one.
+    let hidden = f.secrets.hidden().unwrap();
+    assert!(hidden.contains(&f.key), "the replaced key is hidden");
+    assert_eq!(
+        crate::secrets::hide_known(&format!("a {} b", f.key), &*f.secrets),
+        "a *** b"
+    );
+}
+
+#[tokio::test]
+async fn the_given_file_is_0600_holds_the_key_and_is_gone_after_the_session_ends() {
+    let f = Fixture::new(GIVEN_SCRIPT).await;
+    let id = f.start().await;
+
+    let given = f.given_file(id);
+    assert_eq!(
+        std::fs::metadata(&given).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let json: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&given).unwrap()).unwrap();
+    assert!(json.to_string().contains(&f.key), "{json}");
+    assert!(f.sessions.inner.memory_secrets().await.contains(&f.key));
+    // Changed behind Kept's back, so only the hold keeps the key hidden.
+    f.inner.set(GATEWAY, "gw-key-behind-the-back-9").unwrap();
+    assert!(f.secrets.hidden().unwrap().contains(&f.key), "held");
+    // The key is in no other file of the session.
+    for path in [f.settings_file(id), f.curl_file(id)] {
+        assert!(!std::fs::read_to_string(path).unwrap().contains(&f.key));
+    }
+
+    f.enter(id).await;
+    until("the exit to be seen", || f.files_gone(id)).await;
+
+    assert!(!given.exists());
+    // Released: with the store now holding another key, nothing keeps this one.
+    assert!(!f.secrets.hidden().unwrap().contains(&f.key), "released");
+    assert!(!f.sessions.inner.memory_secrets().await.contains(&f.key));
+}
+
+#[tokio::test]
+async fn the_given_file_is_gone_after_a_failed_start_and_its_key_is_no_longer_held() {
+    let f = Fixture::new("- wait_input\n").await;
+    fail_next_writes(&f, 1);
+
+    let error = f
+        .sessions
+        .start(WorkspaceId::random(), f.worktree.path(), MODEL)
+        .await
+        .unwrap_err();
+
+    assert!(matches!(error, SessionError::Store(_)), "{error:?}");
+    let left = std::fs::read_dir(f.data.path().join("sessions"))
+        .map(|dir| dir.flatten().count())
+        .unwrap_or(0);
+    assert_eq!(left, 0, "a file is left");
+    f.inner.set(GATEWAY, "gw-key-behind-the-back-9").unwrap();
+    assert!(!f.secrets.hidden().unwrap().contains(&f.key), "released");
+    assert!(!f.sessions.inner.memory_secrets().await.contains(&f.key));
+}
+
+#[tokio::test]
+async fn a_rename_hides_the_stored_key_and_a_replaced_one_with_no_live_session() {
+    let f = Fixture::new(GIVEN_SCRIPT).await;
+    let id = f.start().await;
+    f.enter(id).await;
+    until("the exit to be seen", || f.files_gone(id)).await;
+    // A short key `tokens_hidden` would not catch; the fixture's key is now a replaced one.
+    f.secrets.set(GATEWAY, "gwkey").unwrap();
+    assert!(lock(&f.sessions.inner.live).is_empty());
+
+    let renamed = f
+        .sessions
+        .rename(id, &format!("a gwkey b {} c", f.key))
+        .await
+        .unwrap();
+
+    assert!(renamed);
+    let name = f.record(id).unwrap().body.name.unwrap();
+    assert!(!name.contains("gwkey") && !name.contains(&f.key), "{name}");
+}
+
+#[test]
+fn a_url_and_a_key_make_the_gateway() {
+    let gateway = gateway(Some("http://gw.test".into()), Ok(Some(KEY.into()))).unwrap();
+    assert_eq!(gateway.base_url, "http://gw.test");
+    assert_eq!(gateway.key, KEY);
+}
+
+const KEY: &str = "sk-distinct-0123456789";
+
+#[test]
+fn a_missing_url_names_foundry_gateway_url() {
+    for url in [None, Some(String::new())] {
+        let missing = gateway(url, Ok(Some(KEY.into()))).unwrap_err().said;
+        assert!(missing.contains("FOUNDRY_GATEWAY_URL"), "{missing}");
+        assert!(!missing.contains(KEY), "{missing}");
+    }
+}
+
+#[test]
+fn a_missing_key_names_the_secret_and_how_to_set_it() {
+    let missing = gateway(Some("http://gw.test".into()), Ok(None))
+        .unwrap_err()
+        .said;
+    assert!(missing.contains("foundryd secret set gateway"), "{missing}");
+    assert!(!missing.contains("FOUNDRY_GATEWAY_URL"), "{missing}");
+}
+
+#[test]
+fn both_missing_names_both() {
+    let missing = gateway(None, Ok(None)).unwrap_err().said;
+    assert!(missing.contains("FOUNDRY_GATEWAY_URL"), "{missing}");
+    assert!(missing.contains("foundryd secret set gateway"), "{missing}");
+}
+
+#[test]
+fn a_secrets_error_is_named_in_the_log_but_not_in_what_a_client_is_told() {
+    let error = SecretsError::Unreadable {
+        path: PathBuf::from("/data/secrets.json"),
+    };
+    let missing = gateway(Some("http://gw.test".into()), Err(error)).unwrap_err();
+
+    assert!(missing.said.contains("gateway"), "{}", missing.said);
+    assert!(missing.said.contains("daemon log"), "{}", missing.said);
+    assert!(!missing.said.contains("secrets.json"), "{}", missing.said);
+    assert!(!missing.said.contains("/data"), "{}", missing.said);
+    assert!(missing.log.contains("gateway"), "{}", missing.log);
+    assert!(
+        missing.log.contains("/data/secrets.json"),
+        "{}",
+        missing.log
+    );
+}
+
+#[test]
+fn the_said_text_says_what_is_missing_in_plain_words() {
+    let missing = gateway(None, Ok(None)).unwrap_err();
+
+    assert!(
+        missing.said.contains("FOUNDRY_GATEWAY_URL is not set"),
+        "{}",
+        missing.said
+    );
+    assert!(
+        missing
+            .said
+            .contains("the secret gateway is not set (run `foundryd secret set gateway`)"),
+        "{}",
+        missing.said
+    );
+}
+
+/// A store that notes which thread answered `hidden`.
+struct ThreadSpy {
+    inner: Arc<Kept<Arc<MemorySecrets>>>,
+    hidden_on: Mutex<Vec<std::thread::ThreadId>>,
+}
+
+impl Secrets for ThreadSpy {
+    fn get(&self, name: &str) -> Result<Option<String>, SecretsError> {
+        self.inner.get(name)
+    }
+    fn set(&self, name: &str, value: &str) -> Result<(), SecretsError> {
+        self.inner.set(name, value)
+    }
+    fn update(&self, name: &str, edit: crate::secrets::Edit<'_>) -> Result<(), SecretsError> {
+        self.inner.update(name, edit)
+    }
+    fn names(&self) -> Result<Vec<String>, SecretsError> {
+        self.inner.names()
+    }
+    fn entries(&self) -> Result<std::collections::BTreeMap<String, String>, SecretsError> {
+        self.inner.entries()
+    }
+    fn hidden(&self) -> Result<Vec<String>, SecretsError> {
+        lock(&self.hidden_on).push(std::thread::current().id());
+        self.inner.hidden()
+    }
+}
+
+#[tokio::test]
+async fn a_rename_reads_the_store_off_the_runtime() {
+    // The test runtime has one thread, the one this test runs on: a read on it is a read on
+    // the runtime, which the module keeps to the blocking pool.
+    let mut f = Fixture::new("- wait_input\n").await;
+    let spy = Arc::new(ThreadSpy {
+        inner: f.secrets.clone(),
+        hidden_on: Mutex::new(Vec::new()),
+    });
+    f.sessions = Sessions::new(
+        f.me,
+        f.store.clone(),
+        f.terminals.clone(),
+        f.data.path(),
+        f.sessions.inner.config.clone(),
+    )
+    .with_secrets(spy.clone());
+
+    f.sessions
+        .rename(SessionId::random(), "a name")
+        .await
+        .unwrap();
+
+    let reads = lock(&spy.hidden_on).clone();
+    assert!(!reads.is_empty(), "the store was not asked what to hide");
+    assert!(
+        !reads.contains(&std::thread::current().id()),
+        "the store was read on the runtime's thread"
+    );
+}
+
+/// A store whose `hidden` waits for a release once it is closed.
+struct GatedStore {
+    inner: Mutex<Option<Arc<Kept<Arc<MemorySecrets>>>>>,
+    closed: std::sync::atomic::AtomicBool,
+    release: Mutex<std::sync::mpsc::Receiver<()>>,
+}
+
+impl GatedStore {
+    fn kept(&self) -> Arc<Kept<Arc<MemorySecrets>>> {
+        lock(&self.inner).clone().expect("the fixture sets it")
+    }
+}
+
+impl Secrets for GatedStore {
+    fn get(&self, name: &str) -> Result<Option<String>, SecretsError> {
+        self.kept().get(name)
+    }
+    fn set(&self, name: &str, value: &str) -> Result<(), SecretsError> {
+        self.kept().set(name, value)
+    }
+    fn update(&self, name: &str, edit: crate::secrets::Edit<'_>) -> Result<(), SecretsError> {
+        self.kept().update(name, edit)
+    }
+    fn names(&self) -> Result<Vec<String>, SecretsError> {
+        self.kept().names()
+    }
+    fn entries(&self) -> Result<std::collections::BTreeMap<String, String>, SecretsError> {
+        self.kept().entries()
+    }
+    fn hidden(&self) -> Result<Vec<String>, SecretsError> {
+        if self.closed.load(std::sync::atomic::Ordering::SeqCst) {
+            let _ = lock(&self.release).recv();
+        }
+        self.kept().hidden()
+    }
+}
+
+#[tokio::test]
+async fn a_hook_whose_caller_stops_waiting_during_a_slow_store_read_is_still_noted_and_applied() {
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let gate = Arc::new(GatedStore {
+        inner: Mutex::new(None),
+        closed: std::sync::atomic::AtomicBool::new(false),
+        release: Mutex::new(release_rx),
+    });
+    let f = Fixture::build_gated(
+        "- hook: {event: SessionStart}\n- wait_input\n",
+        "fs",
+        true,
+        Some(gate.clone()),
+    )
+    .await;
+    let id = f.start().await;
+    f.until_state(id, SessionState::Idle).await;
+
+    gate.closed.store(true, std::sync::atomic::Ordering::SeqCst);
+    let body = r#"{"hook_event_name":"UserPromptSubmit","prompt":"keep me"}"#;
+    let gave_up =
+        tokio::time::timeout(Duration::from_millis(300), loopback_hook(&f, id, body)).await;
+    assert!(gave_up.is_err(), "the hook was answered during the read");
+    release_tx.send(()).unwrap();
+
+    f.until_state(id, SessionState::Working).await;
+    until("the brief to name the prompt", || {
+        f.sessions.briefs()[&id].title.as_deref() == Some("keep me")
+    })
+    .await;
 }
