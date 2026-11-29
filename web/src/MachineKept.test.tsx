@@ -254,4 +254,26 @@ describe("MachineKept", () => {
     expect(screen.getByText(UNCONFIRMED)).toBeTruthy();
     expect(screen.getByText(/laptop is offline/)).toBeTruthy();
   });
+
+  it("drops a typed but unsent token when the section locks", async () => {
+    const lock = await showLockable();
+    type("Login", "octo");
+    type("Token", "ghp_typed");
+    await lock({});
+    expect(document.body.innerHTML).not.toContain("ghp_typed");
+    await lock({ [OTHER]: 7 });
+    expect(value("Login")).toBe("");
+    expect(value("Token")).toBe("");
+    expect(document.body.innerHTML).not.toContain("ghp_typed");
+  });
+
+  it("drops a typed but unsent key when the section locks", async () => {
+    const lock = await showLockable();
+    type("New gateway key", "k-typed");
+    await lock({});
+    expect(document.body.innerHTML).not.toContain("k-typed");
+    await lock({ [OTHER]: 7 });
+    expect(value("New gateway key")).toBe("");
+    expect(document.body.innerHTML).not.toContain("k-typed");
+  });
 });
