@@ -380,7 +380,7 @@ pub struct Seen {
     pub questions_posted: bool,
     /// The `questions-commenting` step since the questions were last posted or the run last
     /// entered `building`: the comment may be on the issue with no line yet.
-    /// The id of the newest marked comment of the login when the step was written (0 if none).
+    /// The id of the newest marked comment of the factory when the step was written (0 if none).
     pub questions_commenting: Option<u64>,
     /// A `questions-commenting` step follows the newest `session_launched` line (or there is
     /// none): the questions comment was begun by the session on record. Unlike
@@ -390,7 +390,7 @@ pub struct Seen {
     /// after the newest `session_launched` line, `n` written as [`canonical`] reads it.
     pub turn_read: Option<u64>,
     /// The `stuck-commenting` step: the stuck comment may be on the issue with no `stuck` line.
-    /// The id of the newest marked comment of the login when the step was written (0 if none).
+    /// The id of the newest marked comment of the factory when the step was written (0 if none).
     pub stuck_commenting: Option<u64>,
     /// The text after the `stuck-stop` step: the recorded decision to go stuck, with no `stuck`
     /// line yet when `stuck` is `None`.

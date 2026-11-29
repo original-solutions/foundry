@@ -1205,8 +1205,8 @@ fn resume_from(ctx: &RunContext<'_>, run: &RunId, base: &str) -> Result<Option<R
 /// The open pull request an earlier attempt of the issue left, if any, and its branch. The
 /// ledger first (newest `pr_opened`, then `pr_left`, of each earlier run) when GitHub still has
 /// it open in this repo onto `base` on a branch a session can push to ([`is_resumable_pull`]).
-/// Then the newest open one by the project's login that closes the issue, which GitHub links
-/// only onto the default.
+/// Then the newest open one by the factory (the project's login or its App bot, [`is_own_pull`])
+/// that closes the issue, which GitHub links only onto the default.
 fn existing_pull_request(
     ctx: &RunContext<'_>,
     earlier: &[(RunId, Vec<RunEvent>)],

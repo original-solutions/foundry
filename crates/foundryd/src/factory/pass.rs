@@ -15,11 +15,12 @@
 //!    on issues in `triage` or `building` that have no confirmed run, and the runs the fleet's
 //!    workspace names (`fac/<N>-<attempt>`) name on such issues, before any event. A run with
 //!    no event is carried on by `start::advance`, which reads the claim comment (the takeover).
-//! 4. An issue in `triage` or `building` whose newest claim comment by the project's login is
-//!    not Foundry's (the runner's marker, or a Foundry marker that does not parse), and that no
-//!    run of Foundry's holds, is a foreign claim: listed, and left alone. An issue with no claim
-//!    comment of the login and no workspace of a run is neither: it is left alone and not
-//!    listed, since nothing claimed it (a marker in another login's comment counts for nothing).
+//! 4. An issue in `triage` or `building` whose newest claim comment by the factory (the
+//!    project's login or its App bot, `newest_claim`) is not Foundry's (the runner's marker, or a
+//!    Foundry marker that does not parse), and that no run of Foundry's holds, is a foreign
+//!    claim: listed, and left alone. An issue with no claim comment of the factory and no
+//!    workspace of a run is neither: it is left alone and not listed, since nothing claimed it
+//!    (a marker in anyone else's comment counts for nothing).
 //! 5. Every run is advanced through tasks 22 to 28, routed as each step's module says the pass
 //!    must ([`work_run`]): a stop asked for first, the gate's runs to the gate, the time limit,
 //!    the resume before the start and the build, the reconcile before the build, the build
