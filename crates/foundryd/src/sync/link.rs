@@ -770,4 +770,217 @@ mod tests {
         assert!(!link.accepted().await, "the link was accepted");
         link.accepting.await.unwrap();
     }
+
+    /// A machine with a store of its own whose list holds only itself.
+    fn node() -> (tempfile::TempDir, MachineId, Arc<Mutex<Store>>, Peers) {
+        let data = tempfile::tempdir().unwrap();
+        let me = MachineId::random();
+        let mut store = Store::open(data.path().join("foundry.db")).unwrap();
+        let mut held = store.settings().unwrap();
+        held.seq += 1;
+        held.machines = vec![Machine {
+            id: me,
+            name: "me".into(),
+            address: "100.64.0.1".into(),
+            key: String::new(),
+        }];
+        store.apply_settings(held).unwrap();
+        let store = Arc::new(Mutex::new(store));
+        let peers = Peers::new(me, store.clone(), Arc::new(NoDial));
+        (data, me, store, peers)
+    }
+
+    /// Locks `store` on a thread of its own, runs `held` under the lock, then keeps the lock
+    /// for `hold` more. Returns once the lock is taken and `held` has run.
+    async fn hold_store(
+        store: &Arc<Mutex<Store>>,
+        hold: Duration,
+        held: impl FnOnce(&mut Store) + Send + 'static,
+    ) -> std::thread::JoinHandle<()> {
+        let store = store.clone();
+        let (ready, locked) = std::sync::mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            let mut guard = store.lock().unwrap();
+            held(&mut guard);
+            ready.send(()).unwrap();
+            std::thread::sleep(hold);
+        });
+        tokio::task::spawn_blocking(move || locked.recv().unwrap())
+            .await
+            .unwrap();
+        thread
+    }
+
+    fn workspace_record(store: &mut Store, owner: MachineId) -> AnyRecord {
+        use foundry_proto::ids::{ProjectId, WorkspaceId};
+        use foundry_proto::record::{Record, Workspace};
+        let record = AnyRecord::Workspace(Record {
+            owner,
+            version: store.own_next_version().unwrap(),
+            deleted: false,
+            body: Workspace {
+                id: WorkspaceId::random(),
+                project: ProjectId(uuid::Uuid::from_u128(1)),
+                name: "fix login".into(),
+                branch: "fix-login".into(),
+                base: "main".into(),
+                setup: None,
+            },
+        });
+        store.apply(&record, owner).unwrap();
+        record
+    }
+
+    async fn until(what: &str, mut done: impl FnMut() -> bool) {
+        let deadline = Instant::now() + WAIT;
+        while !done() {
+            assert!(Instant::now() < deadline, "{what}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    fn hello_as(peer: MachineId, protocol: u16) -> String {
+        serde_json::to_string(&PeerMessage::Hello {
+            protocol,
+            machine: peer,
+            versions: BTreeMap::new(),
+            factory_versions: BTreeMap::new(),
+        })
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_machine_whose_store_is_held_past_offline_after_stays_online_to_its_peer() {
+        let (_da, a_id, a_store, a) = node();
+        let (_db, b_id, b_store, b) = node();
+        let (ours, theirs) = Conn::pair();
+        let dialing = a.clone();
+        let dial = tokio::spawn(async move {
+            run(&dialing.inner, ours, Some(b_id), None).await;
+        });
+        let accepting = b.clone();
+        let accept = tokio::spawn(async move { accepting.accept(theirs).await });
+        until("B never heard A", || b.online().contains(&a_id)).await;
+
+        let held = hold_store(
+            &a_store,
+            OFFLINE_AFTER + Duration::from_secs(2),
+            move |store| {
+                for _ in 0..3 {
+                    workspace_record(store, a_id);
+                }
+            },
+        )
+        .await;
+        let start = Instant::now();
+        while start.elapsed() < OFFLINE_AFTER + Duration::from_secs(1) {
+            assert!(
+                b.online().contains(&a_id),
+                "B shows A offline {:?} into the hold",
+                start.elapsed()
+            );
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        tokio::task::spawn_blocking(move || held.join().unwrap())
+            .await
+            .unwrap();
+
+        until("A's records did not reach B", || {
+            b_store.lock().unwrap().since(a_id, 0).unwrap().len() == 3
+        })
+        .await;
+        let versions: Vec<u64> = b_store
+            .lock()
+            .unwrap()
+            .since(a_id, 0)
+            .unwrap()
+            .iter()
+            .map(AnyRecord::version)
+            .collect();
+        assert!(versions.is_sorted(), "{versions:?}");
+        dial.abort();
+        accept.abort();
+    }
+
+    #[tokio::test]
+    async fn an_empty_records_message_is_heard_without_the_store() {
+        let (_data, _me, store, peers) = node();
+        let a_id = MachineId::random();
+        let (ours, mut theirs) = Conn::pair();
+        let accepting = peers.clone();
+        let accept = tokio::spawn(async move { accepting.accept(ours).await });
+        theirs.send.send(hello_as(a_id, PROTOCOL)).await.unwrap();
+        let reply = timeout(WAIT, theirs.recv.recv()).await.unwrap().unwrap();
+        assert!(matches!(
+            serde_json::from_str(&reply),
+            Ok(PeerMessage::Hello { .. })
+        ));
+        assert!(!peers.online().contains(&a_id), "a hello was heard");
+
+        let held = hold_store(&store, Duration::from_secs(4), |_| {}).await;
+        let empty = PeerMessage::Records {
+            protocol: PROTOCOL,
+            records: Vec::new(),
+        };
+        theirs
+            .send
+            .send(serde_json::to_string(&empty).unwrap())
+            .await
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !peers.online().contains(&a_id) {
+            assert!(
+                Instant::now() < deadline,
+                "an empty Records was not heard while the store was held"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        accept.abort();
+        tokio::task::spawn_blocking(move || held.join().unwrap())
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_link_in_the_lowest_protocol_sends_empty_records_while_its_round_waits_on_the_store()
+    {
+        let (_data, _me, store, peers) = node();
+        let a_id = MachineId::random();
+        let (ours, mut theirs) = Conn::pair();
+        let accept = tokio::spawn(async move { peers.accept(ours).await });
+        theirs.send.send(hello_as(a_id, 1)).await.unwrap();
+        let reply = timeout(WAIT, theirs.recv.recv()).await.unwrap().unwrap();
+        assert!(matches!(
+            serde_json::from_str(&reply),
+            Ok(PeerMessage::Hello { protocol: 1, .. })
+        ));
+
+        let held_for = Duration::from_millis(3500);
+        let held = hold_store(&store, held_for + Duration::from_millis(500), |_| {}).await;
+        let start = Instant::now();
+        let mut last = start;
+        let mut beats = 0;
+        while let Ok(Some(text)) =
+            timeout(held_for.saturating_sub(start.elapsed()), theirs.recv.recv()).await
+        {
+            if let PeerMessage::Records { protocol, records } = serde_json::from_str(&text).unwrap()
+            {
+                assert_eq!(protocol, 1);
+                assert!(records.is_empty());
+                assert!(
+                    last.elapsed() <= TICK * 2,
+                    "no heartbeat for {:?}",
+                    last.elapsed()
+                );
+                last = Instant::now();
+                beats += 1;
+            }
+        }
+        assert!(last.elapsed() <= TICK * 2, "no heartbeat at the end");
+        assert!(beats >= 3, "{beats} heartbeats in {held_for:?}");
+        accept.abort();
+        tokio::task::spawn_blocking(move || held.join().unwrap())
+            .await
+            .unwrap();
+    }
 }
