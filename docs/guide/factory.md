@@ -20,11 +20,12 @@ You turn a project's factory on in **Settings → Projects**. On the Factory vie
 
 ![Settings → Projects with docs-site's factory on as docs-bot, held on studio, and billing-api turned on with the login shop-bot, waiting in the bar as 2 changes](images/settings-projects.png)
 
-Each project has three settings:
+Each project has these settings:
 
 - **Factory**. A switch that reads **Factory off** or **Factory on**.
 - **GitHub login**. The GitHub account the factory acts as for this project. Leave it blank and the factory takes the coordinator's default login when you turn it on. The factory pushes and comments as this login, so a machine needs a token for it. While the factory is on, a line under the login says which machines hold one.
 - **Pause claims**. Stops the project from claiming new issues. A project that is on keeps its login when you pause or resume it.
+- **Priority**, in Settings → Projects only. **High**, **Normal** or **Low**: the project's share of the fleet beside the others', as [Projects](settings.md#projects) describes.
 
 In **Settings → Projects**, a change waits in the bar at the foot until you save it, as [Save your changes](settings.md#save-your-changes) describes. In the dialog, the switch and the pause are sent at once. A login typed there needs **Save login**, which shows once you type, and the switch always sends the saved login, never one you typed but did not save.
 
