@@ -275,7 +275,7 @@ function Overview({
                 to="/settings/$category"
                 params={{ category: "projects" }}
                 hash={`project-${entry.id}`}
-                aria-label={`Settings for ${entry.name}`}
+                aria-label={`Factory settings for ${entry.name}`}
                 className="text-sky-300 hover:underline"
               >
                 Factory settings

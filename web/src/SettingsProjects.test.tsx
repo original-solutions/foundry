@@ -1,18 +1,16 @@
+import { Link, useRouterState } from "@tanstack/react-router";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { useEffect, useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { HIDDEN, type MachineHeld, type ProjectFactory } from "./api";
-import { resetComposerDrafts, useComposerDraft } from "./composerDraft";
+import { useComposerDraft } from "./composerDraft";
 import { FactoryContext } from "./factory";
 import { emptyState, type MachineView } from "./fleet";
 import { SettingsProjects } from "./SettingsProjects";
 import { settings } from "./test-fixtures";
 import { json, mockFetch, pageProps, renderApp } from "./test-utils";
 
-afterEach(() => {
-  vi.unstubAllGlobals();
-  resetComposerDrafts();
-});
+afterEach(() => vi.unstubAllGlobals());
 
 /** As `/api/events` sends them: a repo's password is already hidden. */
 const projects = [
@@ -258,6 +256,30 @@ describe("SettingsProjects", () => {
       expect(within(block("foundry")).queryByText("no machine holds a token for robot")).toBeNull();
     });
 
+    it("shows a refused switch-only change beside the Factory row, not the login, and keeps it in the bar", async () => {
+      mockFetch(json(400, { error: "the repo is not a GitHub https URL" }));
+      await show({ factory: { ...both, p1: off } });
+      flip("demo");
+      fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
+
+      const message = await within(block("demo")).findByText("the repo is not a GitHub https URL");
+      const row = within(block("demo")).getByRole("switch", { name: "Factory for demo" }).closest("[data-row]")!;
+      expect(row.contains(message)).toBe(true);
+      expect(input("GitHub login for demo").closest("[data-row]")!.contains(message)).toBe(false);
+      expect(bar()?.textContent).toContain("demo factory");
+    });
+
+    it("shows a refused pause-only change beside the Pause row", async () => {
+      mockFetch(json(409, { error: "the factory is busy" }));
+      await show();
+      fireEvent.click(input("Pause claims for demo"));
+      fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
+
+      const message = await within(block("demo")).findByText("the factory is busy");
+      expect(input("Pause claims for demo").closest("[data-row]")!.contains(message)).toBe(true);
+      expect(input("GitHub login for demo").closest("[data-row]")!.contains(message)).toBe(false);
+    });
+
     it("marks a row whose value changed elsewhere since it was edited, and asks for a look before it sends", async () => {
       const calls = mockFetch();
       await show();
@@ -271,6 +293,54 @@ describe("SettingsProjects", () => {
       expect(calls).toHaveLength(0);
       expect(row.getAttribute("data-stale")).toBeNull();
       expect(screen.getByRole("button", { name: "Save 1 change" })).toBeDefined();
+    });
+  });
+
+  describe("leaving", () => {
+    /** The page with a way in and a way out, and the path it is on: the router asks no blocker about leaving a path it has no route for. */
+    function WayOut() {
+      const path = useRouterState({ select: (s) => s.location.pathname });
+      return (
+        <>
+          <output aria-label="Path">{path}</output>
+          <Link to="/settings/$category" params={{ category: "projects" }}>
+            In
+          </Link>
+          <Link to="/settings">Away</Link>
+          <Harness initial={{ factory: both }} />
+        </>
+      );
+    }
+    async function opened() {
+      await renderApp(<WayOut />);
+      fireEvent.click(screen.getByRole("link", { name: "In" }));
+      await waitFor(() => expect(path()).toBe("/settings/projects"));
+    }
+    const path = () => screen.getByRole("status", { name: "Path" }).textContent;
+
+    it("asks before leaving with an unsaved edit, and Cancel stays with the edit", async () => {
+      const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+      await opened();
+      type("GitHub login for demo", "robot");
+
+      fireEvent.click(screen.getByRole("link", { name: "Away" }));
+      await waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
+      expect(path()).toBe("/settings/projects");
+      expect(input("GitHub login for demo").value).toBe("robot");
+
+      confirm.mockReturnValue(true);
+      fireEvent.click(screen.getByRole("link", { name: "Away" }));
+      await waitFor(() => expect(path()).toBe("/settings"));
+      confirm.mockRestore();
+    });
+
+    it("leaves without asking when nothing is unsaved", async () => {
+      const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+      await opened();
+      fireEvent.click(screen.getByRole("link", { name: "Away" }));
+      await waitFor(() => expect(path()).toBe("/settings"));
+      expect(confirm).not.toHaveBeenCalled();
+      confirm.mockRestore();
     });
   });
 
@@ -294,6 +364,31 @@ describe("SettingsProjects", () => {
       expect(addButton().disabled).toBe(false);
       fireEvent.change(nameField(), { target: { value: "   " } });
       expect(addButton().disabled).toBe(true);
+    });
+
+    it("picks the new project in a task box first shown after the add, as when the page was loaded on Settings", async () => {
+      mockFetch(json(201, { id: "p9" }));
+      function Box() {
+        return <output aria-label="Picked">{useComposerDraft("board-task")[0].projectId}</output>;
+      }
+      function Later() {
+        const [shown, setShown] = useState(false);
+        return shown ? <Box /> : <button onClick={() => setShown(true)}>Show the box</button>;
+      }
+      await renderApp(
+        <>
+          <Later />
+          <FactoryContext.Provider value={both}>
+            <SettingsProjects {...pageProps({ state: { ...emptyState, synced: true, settings: settings({ projects }) } })} />
+          </FactoryContext.Provider>
+        </>,
+      );
+      fill("api", "git@github.com:o/api.git");
+      fireEvent.click(addButton());
+      await waitFor(() => expect(nameField().value).toBe(""));
+
+      fireEvent.click(screen.getByRole("button", { name: "Show the box" }));
+      expect(screen.getByRole("status", { name: "Picked" }).textContent).toBe("p9");
     });
 
     it("posts the name and repo under a new id at once, with no bar, then clears the form and picks the new project in the task box", async () => {

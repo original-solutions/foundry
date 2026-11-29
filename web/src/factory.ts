@@ -27,6 +27,9 @@ export function useFactoryOverview(statuses: Record<string, FactoryStatus> | und
 /** Each project's factory setting as the settings last sent it; `undefined` where nothing provides it. */
 export const FactoryContext = createContext<Record<string, ProjectFactory> | undefined>(undefined);
 
+/** A project with no factory setting: off. */
+export const FACTORY_OFF: ProjectFactory = { on: false, login: "", paused: false };
+
 /** Each project's factory setting by project id, or `undefined` when nothing provides it. */
 export function useProjectFactory(): Record<string, ProjectFactory> | undefined {
   return useContext(FactoryContext);

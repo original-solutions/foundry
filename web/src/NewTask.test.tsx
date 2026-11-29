@@ -1,17 +1,14 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { useState, type ComponentProps } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { resetComposerDrafts, useComposerDraft } from "./composerDraft";
+import { useComposerDraft } from "./composerDraft";
 import { fleet } from "./fleet";
 import { field, fieldLook, inlineField } from "./Modal";
 import { NewTask } from "./NewTask";
 import { ME, session, settings, terminal, workspace } from "./test-fixtures";
 import { json, mockFetch, renderApp, type Call } from "./test-utils";
 
-afterEach(() => {
-  vi.unstubAllGlobals();
-  resetComposerDrafts();
-});
+afterEach(() => vi.unstubAllGlobals());
 
 const projects = [...settings().projects, { id: "p2", name: "other", repo: "/tmp/other.git" }];
 const open = fleet(

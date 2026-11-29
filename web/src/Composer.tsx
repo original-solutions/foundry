@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { listMachines, type Project } from "./api";
 import { safeBranch, sameBranch } from "./branch";
 import { clearComposerDraft, useComposerDraft } from "./composerDraft";
@@ -153,8 +153,9 @@ function planOf(items: string[], project: Project | undefined, workspaces: Works
  * What is written (task, name, base, model, project and machine) is a draft kept outside the box
  * (`useComposerDraft`, by `id`), so it survives the box leaving the screen (a trip to Settings)
  * and the box comes back as it was left. A task starting clears the whole draft (task, name,
- * project, base, model and machine) when the box goes away: a session started, or the page's
- * `onDone` took it away. A box that stays and resets in place clears only its task and name,
+ * project, base, model and machine) when the box goes away: a session started, the page's
+ * `onDone` took it away, or the box left while a start was in flight or after its workspace was
+ * made. A box that stays and resets in place clears only its task and name,
  * keeping its project, base, model and machine. A box in a dialog passes `keep={false}`: each
  * opening starts from what it is given. The Projects chip and "Add a project" open the Projects
  * dialog, and a project added there is the one chosen.
@@ -233,6 +234,19 @@ export function Composer({
   const trouble = ended && (ended.missed.length > 0 || ended.warned.length > 0) ? ended : undefined;
   // Read only once the box is open: the board's closed bar shows no machine.
   const listed = useQuery({ queryKey: ["machines"], queryFn: listMachines, retry: false, enabled: open });
+  // A box that goes away with a start in flight, or with a workspace made from what it holds, forgets
+  // its draft: what it held was sent, a start's own callbacks do not run once the box is gone, and
+  // the box that comes back must not send it again.
+  const spent = useRef(false);
+  useEffect(() => {
+    spent.current = busy || made;
+  }, [busy, made]);
+  useEffect(
+    () => () => {
+      if (spent.current) clearComposerDraft(id);
+    },
+    [id],
+  );
   const others = listed.data ? listed.data.machines.filter((m) => m.id !== listed.data.me) : [];
 
   const submit = () => {

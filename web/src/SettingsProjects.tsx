@@ -1,19 +1,17 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { Fragment, useId, useRef, useState, type FC, type FormEvent } from "react";
+import { Fragment, useId, useState, type FC } from "react";
 import { HIDDEN, setProjectFactory, type Project, type ProjectFactory } from "./api";
 import { setComposerProject } from "./composerDraft";
 import { coverage } from "./coverage";
-import { factoryKey, useProjectFactory } from "./factory";
+import { FACTORY_OFF, factoryKey, useProjectFactory } from "./factory";
 import type { MachineView } from "./fleet";
-import { button, dangerButton, field, primaryButton } from "./Modal";
-import { addProject, newId, removeProject } from "./projectApi";
+import { button, field } from "./Modal";
+import { useRemoval } from "./projectApi";
+import { AddProjectForm, RemoveButtons, RemoveRefusal } from "./Projects";
 import { diff, type Field, type Refusal } from "./reviewDiff";
 import { ReviewBar, useLeaveGuard } from "./ReviewBar";
 import { Page, Row, type PageProps } from "./SettingsPage";
-
-/** A project with no factory setting: off. */
-const FACTORY_OFF: ProjectFactory = { on: false, login: "", paused: false };
 
 /** What each project's rows hold, as `{id}:on`, `{id}:login` and `{id}:paused`, so edits and changes are keyed alike. */
 type Values = Record<string, boolean | string>;
@@ -111,7 +109,7 @@ export const SettingsProjects: FC<PageProps> = ({ state, machines }) => {
       <p className="text-sm text-neutral-400">A project is a repo and a name, shared by every machine. A machine clones it the first time it hosts a workspace for it.</p>
       {projects.length === 0 && <p className="mt-4 text-neutral-500">No projects yet.</p>}
       <Blocks projects={projects} context={context} state={state} machines={machines} />
-      <AddForm />
+      <AddProjectForm onAdded={setComposerProject} className="mt-6" heading={<h3 className="text-sm font-medium text-neutral-200">Add a project</h3>} />
     </Page>
   );
 };
@@ -134,9 +132,7 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
    * value while the new one is on its way over the events socket.
    */
   const [answered, setAnswered] = useState<Record<string, { at: ProjectFactory; value: ProjectFactory }>>({});
-  /** The project whose Remove was clicked once and waits to be confirmed. */
-  const [confirming, setConfirming] = useState<string | null>(null);
-  const remove = useMutation({ mutationFn: removeProject, onSettled: () => setConfirming(null) });
+  const removal = useRemoval();
 
   // An answer is kept only while the settings still hold what they held when it was made: once they
   // move, to the answer or anywhere else, it is dropped, so it cannot come back if they go back.
@@ -261,35 +257,9 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
                   {p.repo}
                 </p>
               </div>
-              {confirming === p.id ? (
-                <>
-                  <button type="button" onClick={() => setConfirming(null)} disabled={remove.isPending} className={button}>
-                    Cancel
-                  </button>
-                  <button type="button" onClick={() => remove.mutate(p.id)} disabled={remove.isPending} className={dangerButton}>
-                    Remove from every machine
-                  </button>
-                </>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => {
-                    remove.reset();
-                    setConfirming(p.id);
-                  }}
-                  disabled={remove.isPending}
-                  aria-label={`Remove ${p.name}`}
-                  className={button}
-                >
-                  Remove
-                </button>
-              )}
+              <RemoveButtons project={p} removal={removal} />
             </div>
-            {remove.isError && remove.variables === p.id && (
-              <p role="alert" className="mt-1 text-xs text-red-400">
-                {remove.error.message}
-              </p>
-            )}
+            <RemoveRefusal project={p} removal={removal} />
             {saved ? (
               <div className="mt-2">
                 <Row label="Factory" help="Build this project's labelled issues." htmlFor={`${id}-${p.id}-on`} changed={isChanged(keyOn(p.id))} stale={isStale(keyOn(p.id))} note={noteFor(keyOn(p.id))}>
@@ -348,63 +318,5 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
       })}
       <ReviewBar changes={changes} onSave={save} onDiscard={discard} stale={stale} onLook={look} />
     </>
-  );
-}
-
-/**
- * The form that adds a project. A refused add keeps what was typed and says why under the form;
- * an add sent again with nothing retyped goes under the same id, so an add whose answer came too
- * late is not made twice. A project added is picked in the task box.
- */
-function AddForm() {
-  const [name, setName] = useState("");
-  const [repo, setRepo] = useState("");
-  /** The id the typed project is added under, until it is added or the typing changes. */
-  const pendingId = useRef<string | null>(null);
-  const add = useMutation({
-    mutationFn: addProject,
-    onSuccess: (id) => {
-      setName("");
-      setRepo("");
-      pendingId.current = null;
-      setComposerProject(id);
-    },
-  });
-  const ready = name.trim() !== "" && repo.trim() !== "" && !add.isPending;
-
-  const typed = (set: (value: string) => void) => (value: string) => {
-    pendingId.current = null;
-    set(value);
-  };
-
-  const submit = (event: FormEvent) => {
-    event.preventDefault();
-    if (!ready) return;
-    pendingId.current ??= newId();
-    add.mutate({ name: name.trim(), repo: repo.trim(), id: pendingId.current });
-  };
-
-  return (
-    <form onSubmit={submit} className="mt-6 space-y-3">
-      <h3 className="text-sm font-medium text-neutral-200">Add a project</h3>
-      <label className="block text-xs text-neutral-400">
-        Name
-        <input name="name" autoComplete="off" spellCheck={false} value={name} onChange={(e) => typed(setName)(e.target.value)} placeholder="foundry" className={field} />
-      </label>
-      <label className="block text-xs text-neutral-400">
-        Repo URL
-        <input name="repo" autoComplete="off" spellCheck={false} value={repo} onChange={(e) => typed(setRepo)(e.target.value)} placeholder="git@github.com:org/repo.git" className={`${field} font-mono`} />
-      </label>
-      {add.isError && (
-        <p role="alert" className="text-xs text-red-400">
-          {add.error.message}
-        </p>
-      )}
-      <div className="flex justify-end">
-        <button type="submit" disabled={!ready} className={primaryButton}>
-          Add
-        </button>
-      </div>
-    </form>
   );
 }

@@ -12,7 +12,10 @@ export interface Draft {
   machine: string;
 }
 
-const fresh = (): Draft => ({ task: "", name: "", base: "main", model: "opus", projectId: "", machine: "" });
+/** The project added last (`setComposerProject`): a draft made after the add starts on it. */
+let added = "";
+
+const fresh = (): Draft => ({ task: "", name: "", base: "main", model: "opus", projectId: added, machine: "" });
 
 /** The drafts kept, by the task box's id. A draft is replaced, never changed, so a snapshot is stable until it changes. */
 const drafts = new Map<string, Draft>();
@@ -58,8 +61,12 @@ export function useComposerDraft(id: string, initial: Partial<Draft> = {}, keep 
   return [draft, change];
 }
 
-/** Picks `projectId` in every draft kept, so a project just added is the one chosen when its box is back. */
+/**
+ * Picks `projectId` in every draft kept, so a project just added is the one chosen when its box is
+ * back, and in every draft made after, for a box not shown since the page loaded.
+ */
 export function setComposerProject(projectId: string): void {
+  added = projectId;
   for (const [id, draft] of drafts) drafts.set(id, { ...draft, projectId });
   notify();
 }
@@ -73,5 +80,6 @@ export function clearComposerDraft(id: string): void {
 /** Forgets every draft; for tests, so none leaks into the next. */
 export function resetComposerDrafts(): void {
   drafts.clear();
+  added = "";
   notify();
 }

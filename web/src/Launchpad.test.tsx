@@ -5,7 +5,6 @@ import type { Project } from "./api";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { safeBranch } from "./branch";
 import { taskName, useCreateWorkspace } from "./Composer";
-import { resetComposerDrafts } from "./composerDraft";
 import { repoName } from "./FirstRepo";
 import type { WorkspaceView } from "./fleet";
 import { Launchpad } from "./Launchpad";
@@ -13,10 +12,7 @@ import { primaryButton } from "./Modal";
 import { ME, settings } from "./test-fixtures";
 import { json, mockFetch, renderApp, type Call } from "./test-utils";
 
-afterEach(() => {
-  vi.unstubAllGlobals();
-  resetComposerDrafts();
-});
+afterEach(() => vi.unstubAllGlobals());
 
 const projects = [...settings().projects, { id: "p2", name: "other", repo: "/tmp/other.git" }];
 

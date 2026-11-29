@@ -4,17 +4,14 @@ import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Project } from "./api";
 import { Composer, useCreateWorkspace } from "./Composer";
-import { resetComposerDrafts, useComposerDraft } from "./composerDraft";
+import { useComposerDraft } from "./composerDraft";
 import { FactoryContext } from "./factory";
 import { emptyState } from "./fleet";
 import { SettingsProjects } from "./SettingsProjects";
 import { settings } from "./test-fixtures";
 import { json, mockFetch, pageProps, renderApp } from "./test-utils";
 
-afterEach(() => {
-  vi.unstubAllGlobals();
-  resetComposerDrafts();
-});
+afterEach(() => vi.unstubAllGlobals());
 
 const demo = { id: "p1", name: "demo", repo: "/tmp/demo.git" };
 const api = { id: "p9", name: "api", repo: "git@github.com:o/api.git" };
@@ -170,6 +167,54 @@ describe("Composer draft", () => {
     expect(radio("api").checked).toBe(true);
     expect(radio("demo").checked).toBe(false);
     expect((screen.getByLabelText("Base") as HTMLInputElement).value).toBe("develop");
+  });
+
+  it("forgets the draft when the box leaves with a start in flight, so coming back cannot send it again", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => new Promise<Response>(() => {})),
+    );
+    await renderApp(<Trip initial={[demo]} />);
+    fireEvent.change(taskBox(), { target: { value: "Fix the login redirect" } });
+    fireEvent.keyDown(taskBox(), { key: "Enter", metaKey: true });
+    await waitFor(() => expect(screen.getByRole("button", { name: /^Start/ }).hasAttribute("disabled")).toBe(true));
+
+    fireEvent.click(screen.getByRole("link", { name: "Settings" }));
+    await waitFor(() => expect(path()).toBe("/settings/projects"));
+    fireEvent.click(screen.getByRole("link", { name: "Back" }));
+    await waitFor(() => expect(path()).toBe("/"));
+
+    expect(taskBox().value).toBe("");
+  });
+
+  it("forgets the draft when the box leaves after its workspace was made and its session did not start", async () => {
+    mockFetch(json(201, { id: "w9" }), json(500, { error: "the agent did not start" }));
+    await renderApp(<Trip initial={[demo]} />);
+    fireEvent.change(taskBox(), { target: { value: "Fix the login redirect" } });
+    fireEvent.keyDown(taskBox(), { key: "Enter", metaKey: true });
+    await screen.findByText(/The workspace was made, but its session did not start/);
+
+    fireEvent.click(screen.getByRole("link", { name: "Settings" }));
+    await waitFor(() => expect(path()).toBe("/settings/projects"));
+    fireEvent.click(screen.getByRole("link", { name: "Back" }));
+    await waitFor(() => expect(path()).toBe("/"));
+
+    expect(taskBox().value).toBe("");
+  });
+
+  it("keeps an unsent draft that a refused start left in the box", async () => {
+    mockFetch(json(400, { error: "the base does not exist" }));
+    await renderApp(<Trip initial={[demo]} />);
+    fireEvent.change(taskBox(), { target: { value: "Fix the login redirect" } });
+    fireEvent.keyDown(taskBox(), { key: "Enter", metaKey: true });
+    expect((await screen.findByRole("alert")).textContent).toContain("the base does not exist");
+
+    fireEvent.click(screen.getByRole("link", { name: "Settings" }));
+    await waitFor(() => expect(path()).toBe("/settings/projects"));
+    fireEvent.click(screen.getByRole("link", { name: "Back" }));
+    await waitFor(() => expect(path()).toBe("/"));
+
+    expect(taskBox().value).toBe("Fix the login redirect");
   });
 
   it("chooses a project added in Settings when the box is back and the project has arrived", async () => {

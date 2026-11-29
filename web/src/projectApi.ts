@@ -1,3 +1,5 @@
+import { useMutation } from "@tanstack/react-query";
+import { useState } from "react";
 import { post, refused } from "./api";
 
 /**
@@ -27,3 +29,16 @@ export function newId(): string {
   const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
+
+/**
+ * A list's Remove, which asks once more before it sends: the project whose Remove was clicked once
+ * and waits to be confirmed, and the remove itself, which ends the asking however it ends.
+ */
+export function useRemoval() {
+  const [confirming, setConfirming] = useState<string | null>(null);
+  const remove = useMutation({ mutationFn: removeProject, onSettled: () => setConfirming(null) });
+  return { confirming, setConfirming, remove };
+}
+
+/** A list's Remove in hand. */
+export type Removal = ReturnType<typeof useRemoval>;

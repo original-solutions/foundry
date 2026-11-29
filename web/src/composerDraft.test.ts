@@ -1,8 +1,6 @@
 import { act, renderHook } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
-import { clearComposerDraft, resetComposerDrafts, setComposerProject, useComposerDraft } from "./composerDraft";
-
-afterEach(() => resetComposerDrafts());
+import { describe, expect, it } from "vitest";
+import { clearComposerDraft, setComposerProject, useComposerDraft } from "./composerDraft";
 
 describe("composerDraft", () => {
   it("starts from the defaults and keeps a change across mounts", () => {
@@ -49,6 +47,12 @@ describe("composerDraft", () => {
     act(() => setComposerProject("p9"));
     expect(a.result.current[0].projectId).toBe("p9");
     expect(b.result.current[0].projectId).toBe("p9");
+  });
+
+  it("starts a draft made after a project was added on that project", () => {
+    act(() => setComposerProject("p9"));
+    const { result } = renderHook(() => useComposerDraft("board-task"));
+    expect(result.current[0].projectId).toBe("p9");
   });
 
   it("forgets a cleared draft", () => {
