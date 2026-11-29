@@ -330,6 +330,16 @@ describe("Sidebar", () => {
     expect(title.className).toMatch(/(^| )min-w-0( |$)/);
   });
 
+  it("shows the mark alone when the header has no room for the word, never a cut \"F…\", and keeps the word for a screen reader", async () => {
+    await renderApp(<Sidebar machines={machines()} {...props} />);
+    const title = screen.getByRole("heading", { name: "Foundry" });
+    expect(title.className).toMatch(/(^| )@container( |$)/);
+    const word = within(title).getByText("Foundry");
+    expect(word.className).toMatch(/(^| )sr-only( |$)/);
+    expect(word.className).toMatch(/(^| )@\[6rem\]:not-sr-only( |$)/);
+    expect(word.className).not.toMatch(/(^| )truncate( |$)/);
+  });
+
   it("puts an unfolded workspace's actions in its header row, between the name and the factory mark, shown on hover or focus on a fine pointer", async () => {
     await renderApp(<Sidebar machines={machines()} {...props} />);
     const group = screen.getByRole("group", { name: "fix login" });

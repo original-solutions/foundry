@@ -228,6 +228,8 @@ export function Composer({
   const ready = plan
     ? Boolean(project && base.trim() && model.trim()) && plan.every((p) => p.name) && !busy
     : Boolean(project && chosen && base.trim() && model.trim()) && !taken && !busy && !made;
+  // Why Start is off, on its tooltip, for the gaps the box does not already point at (a taken name has its amber line, and no project its own).
+  const startOff = ready || busy || made || !project ? undefined : !plan && !chosen ? "Write a task, or name the workspace, to start" : !base.trim() ? "Name the branch to start from" : !model.trim() ? "Name the model to run" : undefined;
   const bar = mode === "bar";
   const open = !bar || focused || managing || task !== "" || name !== "" || busy || create.isError || each.run.isSuccess;
   const ended = each.run.data;
@@ -421,7 +423,7 @@ export function Composer({
               )}
               <span className="ml-auto flex items-center gap-2">
                 <kbd className="rounded border border-neutral-700 px-1.5 py-0.5 text-[10px] text-neutral-500 pointer-coarse:hidden">{sendKey}</kbd>
-                <button type="submit" disabled={!ready} className={`${primaryButton} px-3 py-1`}>
+                <button type="submit" disabled={!ready} title={startOff} className={`${primaryButton} px-3 py-1`}>
                   {plan ? `Start ${plan.length}` : "Start"}
                 </button>
               </span>
@@ -506,6 +508,16 @@ export function Composer({
         {(create.isError || warning) && (
           <div role={create.isError ? "alert" : "status"} className={`flex flex-wrap items-center gap-2 px-1 text-sm ${create.isError ? "text-red-400" : "text-amber-300"}`}>
             <span className="min-w-0 flex-1">{create.isError ? create.error?.message : warning}</span>
+            {/* A repo git cannot fetch is the project's address or access, which the task cannot fix: say so, with Projects beside it. */}
+            {create.isError && !made && project && create.error?.message.startsWith("git fetch failed") && (
+              <span className="basis-full text-neutral-300">
+                Foundry could not fetch the repo of {project.name}, <code className="font-mono text-neutral-200">{project.repo}</code>. Check the address and that this machine can reach it. A wrong address is fixed in{" "}
+                <button type="button" onClick={() => setManaging(true)} className="underline decoration-neutral-600 underline-offset-4 hover:text-neutral-100">
+                  Projects
+                </button>
+                , by removing the project and adding it again.
+              </span>
+            )}
             {made && (
               <button type="button" onClick={done} className="text-neutral-300 underline decoration-neutral-600 underline-offset-4 hover:text-neutral-100">
                 {doneLabel}
