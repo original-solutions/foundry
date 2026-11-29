@@ -212,6 +212,13 @@ fn lock(home: &Path) -> Result<Flock<File>, DaemonError> {
 }
 
 /// Builds every module, starts them and waits for a signal or for one to end.
+/// The one store every holder shares, `inner` kept: it remembers what a set replaces and what
+/// live sessions were given, so that stays hidden. Wrapped once, and every holder gets this
+/// `Arc`, so no holder reads or changes `inner` behind it.
+fn shared_store<S: Secrets + 'static>(inner: S) -> Arc<dyn Secrets> {
+    Arc::new(secrets::Kept::new(inner))
+}
+
 async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
     let store = Arc::new(Mutex::new(Store::open(home.join("store.sqlite"))?));
     // SIGTERM and SIGINT are not watched until startup is done, so until then they stop the
@@ -223,9 +230,7 @@ async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
         let home = home.clone();
         let secrets =
             tokio::task::spawn_blocking(move || secrets::for_this_machine(&home)).await??;
-        // The one store every holder shares: it remembers what a set replaces and what live
-        // sessions were given, so that stays hidden.
-        Arc::new(secrets::Kept::new(secrets)) as Arc<dyn Secrets>
+        shared_store(secrets)
     };
     let keys = {
         let secrets = secrets.clone();
@@ -922,6 +927,36 @@ mod tests {
     use super::*;
     use crate::tailscale::AskError;
     use crate::test_log::Logged;
+
+    #[test]
+    fn the_shared_store_hides_a_replaced_value_and_a_held_one() {
+        let store = shared_store(secrets::MemorySecrets::default());
+        store.set(secrets::GATEWAY, "gw-key-old-0123").unwrap();
+        store.set(secrets::GATEWAY, "gw-key-new-4567").unwrap();
+        assert_eq!(
+            secrets::hide_known("a gw-key-old-0123 b", &*store),
+            "a *** b"
+        );
+        assert_eq!(
+            secrets::hide_known("a gw-key-new-4567 b", &*store),
+            "a *** b"
+        );
+
+        store.hold("session-1", vec!["given-value-89".to_owned()]);
+        assert!(
+            store
+                .hidden()
+                .unwrap()
+                .contains(&"given-value-89".to_owned())
+        );
+        store.release("session-1");
+        assert!(
+            !store
+                .hidden()
+                .unwrap()
+                .contains(&"given-value-89".to_owned())
+        );
+    }
 
     fn os(text: &str) -> Option<OsString> {
         Some(text.into())
