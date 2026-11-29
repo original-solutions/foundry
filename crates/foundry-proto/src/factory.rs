@@ -571,7 +571,7 @@ pub struct ProjectFactory {
 
 impl ProjectFactory {
     /// The first login, or empty when none.
-    pub fn login(&self) -> &str {
+    pub fn first_login(&self) -> &str {
         self.logins.first().map_or("", String::as_str)
     }
 }
@@ -617,7 +617,7 @@ impl Serialize for ProjectFactory {
         ProjectFactoryWrite {
             on: self.on,
             logins: &self.logins,
-            login: self.login(),
+            login: self.first_login(),
             paused: self.paused,
             priority: self.priority,
         }
@@ -1452,10 +1452,10 @@ pub(crate) mod tests {
         let read: ProjectFactory =
             serde_json::from_str(r#"{"on":true,"login":"rawphp","paused":false}"#).unwrap();
         assert_eq!(read.logins, vec!["rawphp".to_owned()]);
-        assert_eq!(read.login(), "rawphp");
+        assert_eq!(read.first_login(), "rawphp");
         let none: ProjectFactory = serde_json::from_str(r#"{"on":true,"login":""}"#).unwrap();
         assert!(none.logins.is_empty());
-        assert_eq!(none.login(), "");
+        assert_eq!(none.first_login(), "");
     }
 
     #[test]

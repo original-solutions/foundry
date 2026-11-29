@@ -2622,7 +2622,7 @@ fn login_of(settings: &SharedSettings, n: u128) -> Option<String> {
     settings
         .project_factory
         .get(&project(n, "").id)
-        .map(|f| f.login().to_owned())
+        .map(|f| f.first_login().to_owned())
 }
 
 /// `settings` as a machine on the protocol before factory settings sends them.

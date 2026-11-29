@@ -2316,7 +2316,7 @@ mod view_tests {
             json!(crate::secrets::HIDDEN_UNREADABLE)
         );
         assert_eq!(
-            factory_of(alone).map(|f| f.login().to_owned()),
+            factory_of(alone).map(|f| f.first_login().to_owned()),
             Some("softfac-bot".into())
         );
 
