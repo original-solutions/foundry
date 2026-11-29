@@ -15,7 +15,7 @@ use foundry_proto::settings::Machine;
 use foundry_proto::state::{SessionState, TerminalState};
 use foundryd::sync::factory::FACTORY_BATCH_BYTES;
 use foundryd::sync::ws::{WsDialer, router};
-use foundryd::sync::{BATCH, Conn, Dialer, OFFLINE_AFTER, Peers, RETRY_REFUSED};
+use foundryd::sync::{BATCH, Check, Conn, Dialer, OFFLINE_AFTER, Peers, RETRY_REFUSED};
 use futures::future::BoxFuture;
 use tokio::sync::mpsc;
 use tokio::sync::mpsc::error::TryRecvError;
@@ -2024,4 +2024,165 @@ async fn a_machine_holding_a_factory_row_it_cannot_read_says_hello_with_its_real
         BTreeMap::from([(x_id, from_x.version), (y_id, from_y[1].version)]),
         "x's hello names the factory versions it holds"
     );
+}
+
+// --- why a peer is offline ---
+
+/// A dialer whose every dial never finishes.
+struct Hang;
+
+impl Dialer for Hang {
+    fn dial(&self, _: &Machine) -> BoxFuture<'static, io::Result<Conn>> {
+        Box::pin(futures::future::pending())
+    }
+}
+
+/// The last trouble `daemon` noted with `peer`, as its reason, or `None`.
+fn why(daemon: &Daemon, peer: MachineId) -> Option<String> {
+    daemon.peers.trouble(peer).map(|trouble| trouble.why)
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_peer_that_cannot_be_dialed_says_why() {
+    let (me, peer) = (MachineId::random(), MachineId::random());
+    let daemon = Daemon::start(me, &settings_for(&[me, peer]), Arc::new(NoDial));
+
+    until(Duration::from_secs(3), "a reason", || {
+        why(&daemon, peer).is_some()
+    })
+    .await;
+    let trouble = daemon.peers.trouble(peer).unwrap();
+    assert!(
+        trouble.why.contains("this daemon dials no one"),
+        "{}",
+        trouble.why
+    );
+    assert!(trouble.ago <= Duration::from_secs(2), "{:?}", trouble.ago);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_dial_that_never_finishes_says_it_had_no_answer() {
+    let (me, peer) = (MachineId::random(), MachineId::random());
+    let (daemon, _tap) = tapped(&[me, peer], true);
+
+    until(Duration::from_secs(7), "a reason", || {
+        why(&daemon, peer).is_some()
+    })
+    .await;
+    assert_eq!(why(&daemon, peer).unwrap(), "no answer within 5 s");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_dialed_peer_that_goes_silent_says_so() {
+    let (me, peer) = (MachineId::random(), MachineId::random());
+    let (daemon, mut tap) = tapped(&[me, peer], false);
+
+    let (_, mut conn) = dialed(&mut tap, Duration::from_secs(5)).await;
+    next(&mut conn).await.expect("the dialer says hello first");
+    send(&conn, &hello(PROTOCOL, peer)).await;
+    send(
+        &conn,
+        &PeerMessage::Records {
+            protocol: PROTOCOL,
+            records: Vec::new(),
+        },
+    )
+    .await;
+    until(Duration::from_secs(3), "online", || {
+        daemon.peers.online().contains(&peer)
+    })
+    .await;
+    assert_eq!(why(&daemon, peer), None, "no trouble while it talks");
+
+    // It goes silent but keeps the link open.
+    until(OFFLINE_AFTER * 2, "a reason", || {
+        why(&daemon, peer).is_some()
+    })
+    .await;
+    assert_eq!(why(&daemon, peer).unwrap(), "it sent nothing for 15 s");
+    drop(conn);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_dialed_address_that_answers_as_another_machine_says_so() {
+    let (me, wanted, other) = (
+        MachineId::random(),
+        MachineId::random(),
+        MachineId::random(),
+    );
+    let (daemon, mut tap) = tapped(&[me, wanted, other], false);
+
+    loop {
+        let (machine, mut conn) = dialed(&mut tap, Duration::from_secs(5)).await;
+        if machine.id != wanted {
+            continue;
+        }
+        next(&mut conn).await.expect("the dialer says hello first");
+        send(&conn, &hello(PROTOCOL, other)).await;
+        assert_eq!(next(&mut conn).await, None, "closed with nothing sent");
+        break;
+    }
+    let reason = why(&daemon, wanted).expect("a reason");
+    assert!(reason.contains("answered as another machine"), "{reason}");
+    assert!(reason.contains(&other.to_string()), "{reason}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_peer_whose_record_is_refused_says_why_at_once() {
+    let (me, peer) = (MachineId::random(), MachineId::random());
+    // Its own dials never finish, so for 5 s nothing but the refusal is noted.
+    let a = &Daemon::start(me, &settings_for(&[me, peer]), Arc::new(Hang));
+
+    let mut conn = raw_link(&a.peers);
+    send(&conn, &hello(PROTOCOL, peer)).await;
+    next(&mut conn).await.expect("a hello back");
+    // The store holds versions only up to i64::MAX, so this record cannot be stored.
+    send(
+        &conn,
+        &PeerMessage::Records {
+            protocol: PROTOCOL,
+            records: vec![workspace(WorkspaceId::random(), false)(peer, u64::MAX)],
+        },
+    )
+    .await;
+
+    until(Duration::from_secs(3), "a reason", || {
+        why(a, peer).is_some()
+    })
+    .await;
+    let reason = why(a, peer).unwrap();
+    assert!(
+        reason.starts_with("this machine refused its records"),
+        "{reason}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn checking_a_peer_dials_it_now_and_says_whether_it_answered() {
+    let (me, peer, stranger) = (
+        MachineId::random(),
+        MachineId::random(),
+        MachineId::random(),
+    );
+    let refusing = Daemon::start(me, &settings_for(&[me, peer]), Arc::new(NoDial));
+    match refusing.peers.check(peer).await {
+        Check::Unreached(reason) => {
+            assert!(reason.contains("this daemon dials no one"), "{reason}");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(
+        why(&refusing, peer)
+            .unwrap()
+            .contains("this daemon dials no one"),
+        "a failed check is noted as the latest trouble"
+    );
+    assert_eq!(refusing.peers.check(stranger).await, Check::NotListed);
+
+    let (answering, mut tap) = tapped(&[me, peer], false);
+    // The dial loop's own dial goes first; the check makes one more.
+    dialed(&mut tap, Duration::from_secs(5)).await;
+    assert_eq!(answering.peers.check(peer).await, Check::Reached);
+    let (machine, _) = dialed(&mut tap, Duration::from_secs(1)).await;
+    assert_eq!(machine.id, peer, "the check dialed the peer");
 }

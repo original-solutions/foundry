@@ -1,4 +1,4 @@
-import { post, refused, type Limits } from "./api";
+import { get, post, refused, type Limits } from "./api";
 import { plural } from "./labels";
 
 /** Renames machine `id` through the daemon, which sends the name to the acting coordinator. */
@@ -49,4 +49,22 @@ export async function addMachine(name: string): Promise<Added> {
 export async function movePriority(order: string[]): Promise<void> {
   const { status, json } = await post("/api/machines/priority", { order });
   if (status !== 204) throw refused(status, json);
+}
+
+/** Why this machine last failed to reach machine `id`, and how many seconds ago; both null when it has not failed. */
+export interface MachineLink {
+  online: boolean;
+  why: string | null;
+  ago_secs: number | null;
+}
+
+export async function machineLink(id: string): Promise<MachineLink> {
+  return (await get(`/api/machines/${encodeURIComponent(id)}/link`)) as unknown as MachineLink;
+}
+
+/** Dials machine `id` now: whether it answered, and the dial's error when it did not. */
+export async function checkMachine(id: string): Promise<{ reached: boolean; why: string | null }> {
+  const { status, json } = await post(`/api/machines/${encodeURIComponent(id)}/check`);
+  if (status !== 200) throw refused(status, json);
+  return { reached: json.reached === true, why: typeof json.why === "string" ? json.why : null };
 }

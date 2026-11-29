@@ -34,6 +34,8 @@
 //! - `POST /api/machines/{id}/limits` and `POST /api/machines/{id}/limits/clear`: set and clear a
 //!   machine's placement limits, see [`machine_limits`].
 //! - `POST /api/machines/{id}/remove`: removes a machine from the fleet, see [`machine_remove`].
+//! - `GET /api/machines/{id}/link` and `POST /api/machines/{id}/check`: why a machine is offline,
+//!   and a dial to it now, see [`machine_link`].
 //! - `POST /api/machines/{id}/update` `{tag}`: installs the machine's ready release, from any
 //!   machine, see [`machine_update`].
 //! - `POST /api/machines/{id}/secrets` `{name, value}` and `POST /api/machines/{id}/github/default`
@@ -152,6 +154,7 @@ mod files;
 mod machine;
 pub mod machine_add;
 pub mod machine_limits;
+mod machine_link;
 pub mod machine_names;
 pub mod machine_priority;
 pub mod machine_remove;
@@ -214,6 +217,8 @@ pub fn router(api: Api) -> Router {
     Router::new()
         .route("/api/state", get(state))
         .route("/api/machines", get(machines))
+        .route("/api/machines/{id}/link", get(machine_link::link))
+        .route("/api/machines/{id}/check", post(machine_link::check))
         .route("/api/events", get(events))
         .route("/api/terminals/{id}", get(terminals::socket))
         .route("/api/terminals/{id}/close", post(close_terminal))

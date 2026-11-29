@@ -53,23 +53,27 @@ use super::{BATCH, Conn, Inner, OFFLINE_AFTER, RETRY_REFUSED, TICK, WARN_EVERY, 
 /// list holds no machine but itself), or the peer takes nothing for [`OFFLINE_AFTER`].
 /// `dialed` is the machine this end dialed, or `None` for a link a peer opened. `first` is the
 /// peer's first message when the caller has already read and parsed it, so the hello is
-/// neither read nor parsed again.
+/// neither read nor parsed again. Gives back why the link ended, in words for a person.
 pub(super) async fn run(
     inner: &Inner,
     conn: Conn,
     dialed: Option<MachineId>,
     first: Option<PeerMessage>,
-) {
+) -> String {
     let Conn { send, mut recv } = conn;
-    let Some(open) = hello(inner, &send, &mut recv, dialed, first).await else {
-        return;
+    let open = match hello(inner, &send, &mut recv, dialed, first).await {
+        Ok(open) => open,
+        Err(why) => return why,
     };
     let _opened = inner.opened(open.peer, open.speak, send.clone());
     tokio::select! {
-        () = sending(inner, &send, &open) => {}
-        () = reading(inner, &mut recv, open.peer, open.speak) => {}
+        why = sending(inner, &send, &open) => why,
+        why = reading(inner, &mut recv, open.peer, open.speak) => why,
     }
 }
+
+/// Why a link ended when it closed under it.
+const CLOSED: &str = "the link closed";
 
 /// Sends this machine's new records every [`TICK`] until the peer is no longer one this machine
 /// links with ([`links_with`]: it is listed, or this machine's list holds no machine but
@@ -83,7 +87,7 @@ pub(super) async fn run(
 /// is still running when a tick passes, because it waits on the store or on anything else, is
 /// covered by a heartbeat on that tick ([`beat`]), so a slow round never makes this machine
 /// look offline.
-async fn sending(inner: &Inner, send: &Sender<String>, open: &Open) {
+async fn sending(inner: &Inner, send: &Sender<String>, open: &Open) -> String {
     let mut cursors = Cursors {
         sent: open.sent,
         factory_sent: Cursor::new(open.factory_sent),
@@ -91,7 +95,7 @@ async fn sending(inner: &Inner, send: &Sender<String>, open: &Open) {
         warned: None,
     };
     if !send_settings(inner, send, open, &mut cursors.settings_sent).await {
-        return;
+        return CLOSED.to_owned();
     }
     let mut every = tokio::time::interval(TICK);
     loop {
@@ -105,13 +109,14 @@ async fn sending(inner: &Inner, send: &Sender<String>, open: &Open) {
                 next = &mut round => break next,
                 _ = every.tick() => {
                     if !beat(send, open) {
-                        return;
+                        return CLOSED.to_owned();
                     }
                 }
             }
         };
         match next {
-            Next::Closed => return,
+            Next::Closed => return CLOSED.to_owned(),
+            Next::Left => return "it left the machine list".to_owned(),
             Next::Now => every.reset_immediately(),
             Next::Tick => {}
         }
@@ -133,6 +138,8 @@ struct Cursors {
 enum Next {
     /// The link is closed.
     Closed,
+    /// The peer is no longer one this machine links with.
+    Left,
     /// The next round starts at the next tick.
     Tick,
     /// The next round starts now.
@@ -154,7 +161,7 @@ async fn round(
     }
     if !links_with(inner, open.peer).await {
         tracing::info!("sync: {} left the machine list; link closed", open.peer);
-        return Next::Closed;
+        return Next::Left;
     }
     if !send_own(inner, send, open, &mut cursors.sent, &mut cursors.warned).await {
         return Next::Closed;
@@ -269,16 +276,21 @@ async fn send_settings(
 /// from the peer, so the store keeps a prefix of them, but it goes on taking everything else
 /// and counting the peer as heard. It ends [`RETRY_REFUSED`] later all the same, so the next
 /// link's hello asks again for the factory records past that prefix.
-async fn reading(inner: &Inner, recv: &mut Receiver<String>, peer: MachineId, speak: u16) {
+async fn reading(
+    inner: &Inner,
+    recv: &mut Receiver<String>,
+    peer: MachineId,
+    speak: u16,
+) -> String {
     let mut refused: Option<Instant> = None;
     let mut factory_refused: Option<Instant> = None;
     loop {
         let text = match timeout(OFFLINE_AFTER, recv.recv()).await {
             Ok(Some(text)) => text,
-            Ok(None) => return,
+            Ok(None) => return CLOSED.to_owned(),
             Err(_) => {
                 tracing::debug!("sync: {peer} has been silent for {OFFLINE_AFTER:?}");
-                return;
+                return format!("it sent nothing for {} s", OFFLINE_AFTER.as_secs());
             }
         };
         if let Some(at) = refused {
@@ -294,7 +306,8 @@ async fn reading(inner: &Inner, recv: &mut Receiver<String>, peer: MachineId, sp
             }
             if at.elapsed() >= RETRY_REFUSED {
                 tracing::info!("sync: link to {peer} closed to ask again for what it refused");
-                return;
+                return "the link closed to ask again for the records this machine refused"
+                    .to_owned();
             }
             continue;
         }
@@ -332,6 +345,7 @@ async fn reading(inner: &Inner, recv: &mut Receiver<String>, peer: MachineId, sp
                      closes in {RETRY_REFUSED:?} to ask again, and it shows offline until a link \
                      takes its records"
                 );
+                inner.note(peer, format!("this machine refused its records: {error}"));
                 refused = Some(Instant::now());
             }
         }
@@ -339,7 +353,8 @@ async fn reading(inner: &Inner, recv: &mut Receiver<String>, peer: MachineId, sp
             tracing::info!(
                 "sync: link to {peer} closed to ask again for the factory records it refused"
             );
-            return;
+            return "the link closed to ask again for the factory records this machine refused"
+                .to_owned();
         }
     }
 }
@@ -444,16 +459,26 @@ async fn hello(
     recv: &mut Receiver<String>,
     dialed: Option<MachineId>,
     first: Option<PeerMessage>,
-) -> Option<Open> {
-    if dialed.is_some() && !send_message(send, &own_hello(inner, PROTOCOL).await?).await {
-        return None;
+) -> Result<Open, String> {
+    const UNREADABLE: &str = "this machine cannot read the versions it holds";
+    if dialed.is_some() {
+        let own = own_hello(inner, PROTOCOL).await.ok_or(UNREADABLE)?;
+        if !send_message(send, &own).await {
+            return Err(CLOSED.to_owned());
+        }
     }
     let first = match first {
         Some(message) => Some(message),
         None => {
             let text = timeout_at(Instant::now() + OFFLINE_AFTER, recv.recv())
                 .await
-                .ok()??;
+                .map_err(|_| {
+                    format!(
+                        "it said no hello within {} s of the link opening",
+                        OFFLINE_AFTER.as_secs()
+                    )
+                })?
+                .ok_or(CLOSED)?;
             serde_json::from_str(&text).ok()
         }
     };
@@ -465,7 +490,7 @@ async fn hello(
     }) = first
     else {
         tracing::warn!("sync: a link opened without a hello");
-        return None;
+        return Err("it opened the link without a hello".to_owned());
     };
     let allowed = match dialed {
         Some(expected) => machine == expected,
@@ -473,13 +498,19 @@ async fn hello(
     };
     if !allowed {
         tracing::warn!("sync: refused a link from {machine}: not a peer of this machine");
-        return None;
+        return Err(match dialed {
+            Some(_) => format!("its address answered as another machine, {machine}"),
+            None => format!("{machine} is not a peer of this machine"),
+        });
     }
     let speak = protocol.min(PROTOCOL);
-    if dialed.is_none() && !send_message(send, &own_hello(inner, speak).await?).await {
-        return None;
+    if dialed.is_none() {
+        let own = own_hello(inner, speak).await.ok_or(UNREADABLE)?;
+        if !send_message(send, &own).await {
+            return Err(CLOSED.to_owned());
+        }
     }
-    Some(Open {
+    Ok(Open {
         peer: machine,
         speak,
         sent: versions.get(&inner.me).copied().unwrap_or(0),
