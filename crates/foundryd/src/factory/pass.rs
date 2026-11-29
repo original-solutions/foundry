@@ -5756,6 +5756,92 @@ mod tests {
         }
 
         #[test]
+        fn a_machine_kept_for_an_earlier_issue_does_not_hold_back_a_claim_that_reuses_its_own_slot()
+        {
+            // Issue 4 takes a new slot and finds the one machine kept for Y. Issue 5 reuses the
+            // slot of its own cut-short triage run, so nothing is kept from it.
+            let mut x = Rig::new();
+            x.hub.ready(4);
+            x.hub.ready(5);
+            x.run_in(5, 1, State::Triage);
+            waits(&mut x, other_project(), Priority::High, 0, "Y");
+            builder_holding(&mut x, &[LOGIN, RIVAL]);
+            let report = x.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            assert_eq!(
+                waiting_reason(&report, 4).as_deref(),
+                Some("waiting behind Y")
+            );
+            assert_eq!(x.claimed_issues(), vec![5], "{report:?}");
+        }
+
+        #[test]
+        fn a_machine_no_limit_lets_through_still_holds_back_a_claim_that_reuses_its_own_slot() {
+            let mut x = Rig::new();
+            x.hub.ready(4);
+            x.hub.ready(5);
+            x.run_in(5, 1, State::Triage);
+            x.view = StoreView::builder().online(me()).build();
+            let report = x.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            assert!(x.claimed_issues().is_empty(), "{report:?}");
+            for n in [4, 5] {
+                assert!(
+                    waiting_reason(&report, n).is_some_and(|r| r.contains("no machine")),
+                    "{report:?}"
+                );
+            }
+        }
+
+        #[test]
+        fn a_ready_issue_whose_claim_is_refused_or_fails_makes_the_project_wait() {
+            // Refused: the label was set by someone who is not an instructor. Abandoned shares
+            // this arm of the claim.
+            let mut refused = Rig::new();
+            refused.hub.ready(5);
+            refused.hub.lock().config = CONFIG.replace("[tom]", "[ann]");
+            let report = refused.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            assert!(refused.claimed_issues().is_empty(), "{report:?}");
+            assert_eq!(
+                refused.book.waiting_pass(project_id()),
+                Some(status_pass(&refused, project_id())),
+                "{report:?}"
+            );
+
+            // Fails: an older run's gate checkout has no gate request the pass sees, and the
+            // claim, which reads the checkout, refuses to touch it. The pass goes on.
+            let mut fails = Rig::new();
+            let older = fails.run_in(5, 1, State::Building);
+            fails
+                .ledger
+                .write(
+                    &older,
+                    &Event::GateCheckout {
+                        attempt: 1,
+                        dir: "/gate".into(),
+                        sha: SHA.into(),
+                        base_sha: SHA.into(),
+                    },
+                    &Cause::new(CauseStep::Gate, "test"),
+                )
+                .unwrap();
+            fails.hub.ready(5);
+            let report = fails.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            assert!(fails.claimed_issues().is_empty(), "{report:?}");
+            assert!(
+                waiting_reason(&report, 5).is_some_and(|r| r.contains("is running")),
+                "{report:?}"
+            );
+            assert_eq!(
+                fails.book.waiting_pass(project_id()),
+                Some(status_pass(&fails, project_id())),
+                "{report:?}"
+            );
+        }
+
+        #[test]
         fn a_ready_issue_whose_claim_is_skipped_makes_the_project_wait() {
             let mut x = Rig::new();
             x.hub.ready(5);
