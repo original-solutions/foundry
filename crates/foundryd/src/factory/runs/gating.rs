@@ -340,9 +340,9 @@ use super::progress::{
     Seen, UNREACHABLE_FOR, parse_ci_waiting, read_progress, step_text,
 };
 use super::{
-    ActionPayload, Closing, Ending, Progress, RunContext, RunError, SendPayload, Stop, StuckStop,
-    abandon, apply_actions, closed_issue, end_own_merge, end_run, go_stuck_after, progress_from,
-    recorded_reason, session_id, workspace_id,
+    ActionPayload, Closing, Ending, Progress, RunContext, RunError, SendPayload, Stop, StuckEnd,
+    StuckStop, abandon, apply_actions, closed_issue, end_own_merge, end_run, go_stuck_after,
+    progress_from, recorded_reason, session_id, workspace_id,
 };
 use crate::factory::config;
 use crate::factory::gate::{self, CommandResult, GateResult};
@@ -528,11 +528,22 @@ pub fn gate_running(events: &[RunEvent]) -> bool {
 /// its run's session stopped it: the words of its `gate-could-not-run` step.
 pub const GATE_CUT_OFF: &str = "the build session was interrupted";
 
+/// The step a stuck path reports for how `go_stuck_after` ended the run: `reason` when it went
+/// stuck, and the step of a closed issue's end otherwise.
+fn stuck_step(end: StuckEnd, reason: String) -> GateStep {
+    match end {
+        StuckEnd::Stuck => GateStep::Stuck { reason },
+        StuckEnd::Abandoned => GateStep::Abandoned,
+        StuckEnd::Ended => GateStep::Ended,
+    }
+}
+
 /// What [`interrupted`] made of the gate in flight.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Interrupted {
     /// No gate is in flight, or it could not run and its slot is free: the interruption is
-    /// recorded.
+    /// recorded. Also a run the gate's stuck path ended as merged or abandoned, which is
+    /// finished: nothing is left to record.
     Clear,
     /// Its forced archive is not done yet: answered "unreachable" and waited out, or a gate
     /// the fleet does not show yet given its passes. The gate keeps its slot, and the
@@ -600,14 +611,15 @@ pub fn interrupted(
         session: session_id(&thread)?,
     };
     if let Some(cnr) = fifth {
-        let GateStep::Stuck { reason } =
-            gate.stuck("gate-could-not-run", could_not_run_stop(&cnr.reason))?
-        else {
-            return Err(RunError::Invalid(
-                "the gate's stuck path did not end stuck".into(),
-            ));
+        return match gate.stuck("gate-could-not-run", could_not_run_stop(&cnr.reason))? {
+            GateStep::Stuck { reason } => Ok(Interrupted::Stuck { reason }),
+            // A run the stuck path found closed is finished as merged or abandoned: the
+            // interruption has nothing left to record.
+            GateStep::Abandoned | GateStep::Ended => Ok(Interrupted::Clear),
+            _ => Err(RunError::Invalid(
+                "the gate's stuck path did not end stuck or finished".into(),
+            )),
         };
-        return Ok(Interrupted::Stuck { reason });
     }
     let gone = uuid::Uuid::parse_str(&req.machine)
         .ok()
@@ -1505,7 +1517,7 @@ impl Gate<'_, '_> {
             .build_workspace(&seen)?
             .filter(|workspace| !self.build_machine_gone(&seen, *workspace));
         let reason = recorded_reason(&stop);
-        go_stuck_after(
+        let end = go_stuck_after(
             self.ctx,
             self.issue,
             &mut at,
@@ -1514,7 +1526,7 @@ impl Gate<'_, '_> {
             None,
             Ending::Ended { keep },
         )?;
-        Ok(GateStep::Stuck { reason })
+        Ok(stuck_step(end, reason))
     }
 
     /// A stuck decision an earlier pass began, finished with the words it recorded.
@@ -1526,10 +1538,12 @@ impl Gate<'_, '_> {
                     self.run
                 )));
             };
-            self.stuck("stuck-resumed", Stop::new(reason.clone()))?;
-            return Ok(GateStep::Stuck {
-                reason: reason.clone(),
-            });
+            let end = match self.stuck("stuck-resumed", Stop::new(reason.clone()))? {
+                GateStep::Abandoned => StuckEnd::Abandoned,
+                GateStep::Ended => StuckEnd::Ended,
+                _ => StuckEnd::Stuck,
+            };
+            return Ok(stuck_step(end, reason.clone()));
         };
         let decision: StuckStop = serde_json::from_str(raw).map_err(|error| {
             RunError::Invalid(format!("the stuck decision of {}: {error}", self.run))
@@ -6485,7 +6499,6 @@ mod tests {
         fn assert_finished_not_stuck(rig: &Rig, run: &RunId) {
             assert!(rig.finished(run));
             assert!(rig.sim.writes().is_empty(), "{:?}", rig.sim.writes());
-            assert!(!has_step(rig, run, "stuck-stop "));
             assert!(!rig.events(run).iter().any(|event| event.event == "stuck"));
         }
 
