@@ -1006,6 +1006,34 @@ impl Worker for NoWorker {
     }
 }
 
+/// What the host makes each login's tracker from. It is made once with the host, so every
+/// tracker of a login counts in the one budget `budgets` holds for it.
+struct Trackers {
+    secrets: Arc<dyn Secrets>,
+    clock: Arc<dyn Clock>,
+    budgets: github::Budgets,
+}
+
+impl Trackers {
+    /// The tracker for `login` with its token, counting in the login's budget; `None` when no
+    /// usable token is held or the secret store cannot be read.
+    fn gh(&self, login: &str) -> Option<github::Gh> {
+        let token = match usable_token(&*self.secrets, login) {
+            Ok(token) => token?,
+            Err(error) => {
+                tracing::warn!("factory: the token for {login} could not be read: {error}");
+                return None;
+            }
+        };
+        Some(github::Gh::new(
+            login,
+            token,
+            self.clock.clone(),
+            self.budgets.of(login),
+        ))
+    }
+}
+
 /// The token held for `login`, trimmed, when git can be given it: none held, a blank one and one
 /// with a control character, which an environment variable could not carry whole, are `None`.
 /// The rule is `GitAuth::for_login`'s, whose token this module cannot read: it is copied here,
@@ -1041,6 +1069,7 @@ pub struct Daemon {
     coordinator: Arc<Coordinator>,
     secrets: Arc<dyn Secrets>,
     clock: Arc<dyn Clock>,
+    trackers: Trackers,
     home: PathBuf,
     runtime: tokio::runtime::Handle,
 }
@@ -1059,14 +1088,7 @@ impl Host for Daemon {
     }
 
     fn tracker(&self, login: &str) -> Option<Arc<dyn Commenting>> {
-        let token = match usable_token(&*self.secrets, login) {
-            Ok(token) => token?,
-            Err(error) => {
-                tracing::warn!("factory: the token for {login} could not be read: {error}");
-                return None;
-            }
-        };
-        let gh = github::Gh::new(login, token, self.clock.clone());
+        let gh = self.trackers.gh(login)?;
         Some(Arc::new(github::Hiding::new(Arc::new(gh), self.hide())))
     }
 
@@ -1131,11 +1153,17 @@ impl Factory<Daemon> {
         leases: Arc<Leases>,
     ) {
         let (store, me) = (api.store.clone(), api.peers.me());
+        let trackers = Trackers {
+            secrets: secrets.clone(),
+            clock: clock.clone(),
+            budgets: github::Budgets::default(),
+        };
         let host = Arc::new(Daemon {
             api,
             coordinator,
             secrets,
             clock: clock.clone(),
+            trackers,
             home,
             runtime: tokio::runtime::Handle::current(),
         });
@@ -1867,6 +1895,45 @@ mod tests {
         assert!(!leases[0].1.released.load(Ordering::SeqCst));
         drop(leases);
         running.abort();
+    }
+
+    #[test]
+    fn every_gh_of_a_login_shares_the_hosts_budget_for_it() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let secrets = crate::secrets::MemorySecrets::default();
+        secrets.set("github:tomkaczocha", "ghp_one").unwrap();
+        secrets.set("github:rawphp", "ghp_two").unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("gh");
+        std::fs::write(&program, "#!/bin/sh\necho ok\n").unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let clock = Arc::new(FakeClock::new());
+        let trackers = Trackers {
+            secrets: Arc::new(secrets),
+            clock: clock.clone(),
+            budgets: github::Budgets::default(),
+        };
+        let call: Vec<String> = ["issue", "view", "1"].map(String::from).to_vec();
+        let started = clock.now();
+        let first = trackers.gh("tomkaczocha").unwrap().with_program(&program);
+        first.gh(&call).unwrap();
+        clock.advance(Duration::from_secs(60));
+        let second = trackers.gh("tomkaczocha").unwrap().with_program(&program);
+        second.gh(&call).unwrap();
+
+        let hosts = trackers.budgets.of("tomkaczocha");
+        assert!(Arc::ptr_eq(first.budget(), &hosts));
+        assert!(Arc::ptr_eq(second.budget(), &hosts));
+        {
+            let held = hosts.lock().unwrap();
+            assert_eq!(held.counts.values().sum::<u64>(), 2);
+            assert_eq!(held.since, Some(started));
+        }
+        let other = trackers.gh("rawphp").unwrap();
+        assert!(!Arc::ptr_eq(other.budget(), &hosts));
+        assert!(Arc::ptr_eq(other.budget(), &trackers.budgets.of("rawphp")));
+        assert!(trackers.gh("nobody").is_none());
     }
 
     #[test]
