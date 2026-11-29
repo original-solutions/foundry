@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { createRootRoute, createRoute, createRouter, useNavigate, useParams, useRouterState } from "@tanstack/react-router";
-import { useEffect, useLayoutEffect, useMemo, useState } from "react";
+import { type ComponentProps, useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { Board, lensOf } from "./Board";
 // The extension is spelled out: on a case-insensitive disk (macOS) "./Factory" finds factory.ts first.
 import { Factory } from "./Factory.tsx";
@@ -461,14 +461,7 @@ function Layout() {
                       {firstRun && <Launchpad projects={state.settings.projects} workspaces={workspaces} launch={launch} onCreated={started} onMenu={() => setDrawer(true)} />}
                       {!terminalId && onFactory && state.synced && <Factory statuses={state.factory} settings={state.settings} machines={machines} />}
                       {!terminalId && onSettings && state.synced && <SettingsPage notify={notify} machines={machines} here={here} state={state} />}
-                      {!terminalId && onMachines && (
-                        <div className="absolute inset-0 overflow-y-auto">
-                          <div className="mx-auto flex max-w-7xl flex-col gap-5 px-4 pt-4 pb-16 md:px-6 md:pt-6">
-                            <h1 className="px-1 text-lg font-semibold">Machines</h1>
-                            <Machines machines={machines} history={samples} here={here} connected={connected} onCreate={(machine) => openCreate("", machine)} />
-                          </div>
-                        </div>
-                      )}
+                      {!terminalId && onMachines && <MachinesPage machines={machines} history={samples} here={here} connected={connected} onCreate={(machine) => openCreate("", machine)} />}
                       {/* The lanes, the shipping grouping and the timeline are one element, so their shared head is never remounted. */}
                       {board && state.synced && (
                         <Board
@@ -550,6 +543,18 @@ function Layout() {
         </SplitEnded.Provider>
       </Faces.Provider>
     </FactoryContext.Provider>
+  );
+}
+
+/** The machines on a page of their own, under a "Machines" heading, as `/machines` shows them. */
+function MachinesPage(props: ComponentProps<typeof Machines>) {
+  return (
+    <div className="absolute inset-0 overflow-y-auto">
+      <div className="mx-auto flex max-w-7xl flex-col gap-5 px-4 pt-4 pb-16 md:px-6 md:pt-6">
+        <h1 className="px-1 text-lg font-semibold">Machines</h1>
+        <Machines {...props} />
+      </div>
+    </div>
   );
 }
 

@@ -4,7 +4,7 @@ The board is the home of Foundry once any workspace exists. It shows every works
 
 ![The board grouped by attention: the strip to what needs you, the task line, the counts, and workspace cards in Needs you, Working and Quiet](images/board-attention.png)
 
-To get back to the board from anywhere, click **Foundry** at the top of the sidebar, or the mark at the top of the rail.
+To get back to the board from anywhere, click **Foundry** or **Board** in the bar across the top of every page. On a phone, **Board** is in the bar at the bottom.
 
 ## Project faces
 
@@ -37,9 +37,9 @@ On cards of this machine, a line under the changes says how far the branch has t
 
 ## Group the board
 
-**Group by** above the cards switches between two ways to sort them. The choice is kept in this browser.
+Two of the board's links sort the cards, and each has an address of its own, so a reload or a shared link keeps the grouping. See [Counts and views](#counts-and-views).
 
-**Attention** is the default. It sorts by what each workspace needs, and leaves out empty groups.
+**Lanes** (`/`) is the default. It sorts by what each workspace needs, and leaves out empty groups.
 
 - **Needs you.** A session asked something, is stuck or failed.
 - **Working.** An agent is working or starting.
@@ -49,7 +49,7 @@ A factory run's card follows its run, not its sessions. While the run is live, t
 
 Inside a group, the most urgent card comes first. The amber strip at the top of the page opens the first session that needs you, and from there leads to the rest. See [Go through what needs you](sessions.md#go-through-what-needs-you).
 
-**Shipping** sorts by how far each workspace's work has gone on its way to the main branch.
+**Shipping** (`/shipping`) sorts by how far each workspace's work has gone on its way to the main branch.
 
 ![The board grouped by shipping, with a count line and workspaces in Only here and Pushed](images/board-shipping.png)
 
@@ -60,11 +60,11 @@ Inside a group, the most urgent card comes first. The amber strip at the top of 
 - **No changes yet.** No edits or commits since the workspace left its base branch.
 - **Not read from here.** Another machine's workspace, or one whose changes could not be read.
 
-Beside the buttons, a line counts each stage and sums the work, for example "3 only here › 1 pushed › 0 in review › 0 merged · +136 −0 · 2 commits". While Foundry is still reading the workspaces it says "Reading where each workspace's work stands…".
+Above the cards, a line counts each stage and sums the work, for example "3 only here › 1 pushed › 0 in review › 0 merged · +136 −0 · 2 commits". While Foundry is still reading the workspaces it says "Reading where each workspace's work stands…".
 
 ## Cards or a list
 
-**Cards** and **List**, at the right of **Group by**, switch how each workspace is drawn. The choice is kept in this browser.
+**Cards** and **List**, at the right above the cards, switch how each workspace is drawn. The choice is kept in this browser.
 
 A card shows everything above. The list puts each workspace on one line, so a fleet of dozens fits on a screen, in the same groups and order:
 
@@ -195,8 +195,8 @@ Type a few words. A row matches when it holds every word, in any of its workspac
 - `Shift+Enter`, or `Shift` and a click, opens it beside the terminal you already have open, in a split. See [Two terminals side by side](sessions.md#two-terminals-side-by-side).
 - `Tab` lists what you can do with the picked terminal, as its right-click menu does. Type to narrow that list and press `Enter` to do the picked one. `Esc`, `Shift+Tab` or `Backspace` in an empty box goes back.
 - On a wide screen, a preview beside the list shows what the highlighted session was asked, its last turn, what Claude said and what its workspace changed. For a session on another machine it says which machine keeps them.
-- With nothing typed, the views sit in a row over the list: **Board**, **Timeline**, **Machines**, **Factory** and **Settings**, the one you are on marked. Pick one to go there, from a terminal or a phone too.
-- **Do** lists the app's actions, each with the key that does it from anywhere: **New task**, **Next that needs you** (with how many need you), **Changes in** the open terminal's workspace while a terminal is open, **Collapse sidebar** or **Expand sidebar** on a wide screen, and **Keyboard shortcuts**. After them, **Settings: Factory**, **Settings: Notifications** and the like open each page of Settings. They come after the sessions and shells.
+- With nothing typed, the views sit in a row over the list: **Board**, **Shipping**, **Timeline**, **Machines**, **Factory** and **Settings**, the one you are on marked **Here**. Pick one to go there, from a terminal or a phone too.
+- **Do** lists the app's actions, each with the key that does it from anywhere: **New task**, **Next that needs you** (with how many need you), **Changes in** the open terminal's workspace while a terminal is open, **Collapse sidebar** or **Expand sidebar** on a wide screen, **Switch to light theme** or **Switch to dark theme**, and **Keyboard shortcuts**. After them, **Settings: Factory**, **Settings: Notifications** and the like open each page of Settings. They come after the sessions and shells.
 - After the actions come **New shell in** each workspace. Pick one to open a shell there.
 - Once you type, the views and actions that match come first, so `mach` then `Enter` opens the machines view and `keys` the list of keys.
 - The last row, **New task "your words"**, opens the New task dialog with what you typed. If nothing matches, the palette says "Nothing matches" and that `Enter` makes it a task for Claude.

@@ -6,7 +6,7 @@ import { SparkIcon } from "./FirstPrompt";
 import type { MachineView } from "./fleet";
 import { jumpKey, SearchIcon } from "./JumpPalette";
 import { Mark } from "./Mark";
-import { button } from "./Modal";
+import { button, viewLook } from "./Modal";
 import { needing } from "./needing";
 import { SettingsIcon } from "./ThemeButton";
 
@@ -23,6 +23,25 @@ export const navMarks = (machines: MachineView[], factory: Record<string, Factor
   offline: machines.filter((m) => m.status === "offline").length,
 });
 
+/** What a place carries: how many terminals need you, how many runs are held up, or whether a machine is offline. */
+export type PlaceMark = "needs" | "held" | "offline";
+
+/** Where the three places are. */
+export type PlacePath = "/" | "/factory" | "/machines";
+
+/** The three places both bars name, in order: where each goes, what it carries, and the paths it is the current page on. */
+export const places: { to: PlacePath; name: string; mark: PlaceMark; current: (path: string) => boolean }[] = [
+  { to: "/", name: "Board", mark: "needs", current: (path) => lensOf(path) !== undefined },
+  { to: "/factory", name: "Factory", mark: "held", current: (path) => path === "/factory" },
+  { to: "/machines", name: "Machines", mark: "offline", current: (path) => path === "/machines" },
+];
+
+/** The colours of a place's count: amber on the board, muted on the factory. The machines carry a dot, not a count. */
+export const markTone: Record<PlaceMark, string> = { needs: "bg-amber-400 text-neutral-950", held: "bg-neutral-700 text-neutral-200", offline: "bg-red-400" };
+
+/** What a screen reader hears for a place's mark of `n`. */
+export const markWords = (mark: PlaceMark, n: number): string => (mark === "needs" ? `${n} ${n === 1 ? "needs" : "need"} you` : mark === "held" ? `${n} held up` : `${n} offline`);
+
 const destination = "relative hidden items-center gap-1.5 rounded-md px-2.5 py-1 text-sm font-medium transition-colors md:flex";
 
 /**
@@ -35,11 +54,8 @@ const destination = "relative hidden items-center gap-1.5 rounded-md px-2.5 py-1
  */
 export function TopBar({ machines, factory, onJump, onCreate }: { machines: MachineView[]; factory: Record<string, FactoryStatus> | undefined; onJump: () => void; onCreate: () => void }) {
   const path = useRouterState({ select: (s) => s.location.pathname });
-  const { needs, held, offline } = navMarks(machines, factory);
+  const marks = navMarks(machines, factory);
   const release = releaseWaiting(machines);
-  const on = (current: boolean) => (current ? "bg-neutral-700 text-neutral-50" : "text-neutral-400 hover:text-neutral-200");
-  const onBoard = lensOf(path) !== undefined;
-  const here = (current: boolean) => (current ? ("page" as const) : undefined);
   return (
     <header className="flex shrink-0 items-center gap-1 border-b border-neutral-800 bg-neutral-900 px-3 py-2 text-neutral-100">
       <Link to="/" aria-label="Foundry" className="flex shrink-0 items-center gap-1.5 rounded pr-2 text-lg font-semibold">
@@ -47,35 +63,21 @@ export function TopBar({ machines, factory, onJump, onCreate }: { machines: Mach
         <span className="hidden md:inline">Foundry</span>
       </Link>
       <nav aria-label="Foundry" className="contents">
-        <Link to="/" aria-current={here(onBoard)} className={`${destination} ${on(onBoard)}`}>
-          Board
-          {needs > 0 && (
-            <>
-              <Badge tone="bg-amber-400 text-neutral-950">{needs}</Badge>
-              <span className="sr-only">
-                , {needs} {needs === 1 ? "needs" : "need"} you
-              </span>
-            </>
-          )}
-        </Link>
-        <Link to="/factory" aria-current={here(path === "/factory")} className={`${destination} ${on(path === "/factory")}`}>
-          Factory
-          {held > 0 && (
-            <>
-              <Badge tone="bg-neutral-700 text-neutral-200">{held}</Badge>
-              <span className="sr-only">, {held} held up</span>
-            </>
-          )}
-        </Link>
-        <Link to="/machines" aria-current={here(path === "/machines")} className={`${destination} ${on(path === "/machines")}`}>
-          Machines
-          {offline > 0 && (
-            <>
-              <span aria-hidden="true" className="size-1.5 rounded-full bg-red-400" />
-              <span className="sr-only">, {offline} offline</span>
-            </>
-          )}
-        </Link>
+        {places.map((place) => {
+          const current = place.current(path);
+          const n = marks[place.mark];
+          return (
+            <Link key={place.to} to={place.to} aria-current={current ? "page" : undefined} className={`${destination} ${current ? viewLook.on : viewLook.off}`}>
+              {place.name}
+              {n > 0 && (
+                <>
+                  {place.mark === "offline" ? <span aria-hidden="true" className={`size-1.5 rounded-full ${markTone.offline}`} /> : <Badge tone={markTone[place.mark]}>{n}</Badge>}
+                  <span className="sr-only">, {markWords(place.mark, n)}</span>
+                </>
+              )}
+            </Link>
+          );
+        })}
       </nav>
       <div className="ml-auto flex shrink-0 items-center gap-1">
         <button type="button" aria-label="Jump to" title={`Jump to (${jumpKey})`} onClick={onJump} className="flex items-center gap-1.5 rounded p-1 text-sm text-neutral-400 hover:bg-neutral-800 hover:text-neutral-200 md:px-2">

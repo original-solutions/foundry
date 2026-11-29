@@ -2,6 +2,7 @@ import { fireEvent, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { AnyRecord, MachineSample } from "./api";
 import { fleet } from "./fleet";
+import { viewLook } from "./Modal";
 import { factoryStatus, factoryStatuses, ME, OTHER, sample, session, settings, terminal, workspace } from "./test-fixtures";
 import { renderApp } from "./test-utils";
 import { TopBar } from "./TopBar";
@@ -76,6 +77,21 @@ describe("TopBar", () => {
       for (const name of ["Board", "Factory", "Machines"]) {
         const link = screen.getByRole("link", { name });
         expect(link.getAttribute("aria-current"), `${name} on ${path}`).toBe(name === current ? "page" : null);
+      }
+    });
+
+    it.each([
+      ["/", "Board"],
+      ["/shipping", "Board"],
+      ["/timeline", "Board"],
+      ["/factory", "Factory"],
+      ["/machines", "Machines"],
+    ])("on %s draws %s alone in the current look", async (path, current) => {
+      await show(calm, { path });
+      for (const name of ["Board", "Factory", "Machines"]) {
+        const classes = screen.getByRole("link", { name }).className.split(" ");
+        expect(classes, `${name} on ${path}`).toEqual(expect.arrayContaining((name === current ? viewLook.on : viewLook.off).split(" ")));
+        expect(classes, `${name} on ${path}`).not.toEqual(expect.arrayContaining((name === current ? viewLook.off : viewLook.on).split(" ")));
       }
     });
 

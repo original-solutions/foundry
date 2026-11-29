@@ -64,6 +64,21 @@ describe("PhoneNav", () => {
     expect(bar().getByRole("button", { name: "Workspaces" }).getAttribute("aria-current")).toBeNull();
   });
 
+  it.each([
+    ["/", "Board"],
+    ["/shipping", "Board"],
+    ["/timeline", "Board"],
+    ["/factory", "Factory"],
+    ["/machines", "Machines"],
+  ])("on %s draws %s alone as the current tab, lit and underlined", async (path, current) => {
+    const { bar } = await show(calm, { path });
+    for (const name of ["Board", "Factory", "Machines"]) {
+      const link = bar().getByRole("link", { name });
+      expect(link.className.split(" ").includes("text-neutral-50"), `${name} on ${path}`).toBe(name === current);
+      expect(link.querySelector(".bg-neutral-100") !== null, `${name} on ${path}`).toBe(name === current);
+    }
+  });
+
   it("counts what needs you on Board, in amber, with words", async () => {
     const { bar } = await show(asking);
     const link = bar().getByRole("link", { name: "Board, 1 needs you" });

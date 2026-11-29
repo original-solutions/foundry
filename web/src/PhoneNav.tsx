@@ -1,10 +1,12 @@
 import { Link, useRouterState } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import type { FactoryStatus } from "./api";
-import { BoardIcon, lensOf, MachinesIcon } from "./Board";
+import { BoardIcon, MachinesIcon } from "./Board";
 import { FactoryIcon } from "./FactoryMark";
 import type { MachineView } from "./fleet";
-import { navMarks } from "./TopBar";
+import { markTone, markWords, navMarks, type PlaceMark, type PlacePath, places } from "./TopBar";
+
+const icons: Record<PlacePath, ReactNode> = { "/": <BoardIcon />, "/factory": <FactoryIcon className="size-3.5" />, "/machines": <MachinesIcon /> };
 
 const item = "relative flex flex-col items-center gap-1 pt-2 pb-1.5 text-[11px] font-medium transition-colors";
 
@@ -16,13 +18,12 @@ const item = "relative flex flex-col items-center gap-1 pt-2 pb-1.5 text-[11px] 
  */
 export function PhoneNav({ machines, factory, stale, onMenu }: { machines: MachineView[]; factory: Record<string, FactoryStatus> | undefined; stale?: boolean; onMenu: () => void }) {
   const path = useRouterState({ select: (s) => s.location.pathname });
-  const { needs, held, offline } = navMarks(machines, factory);
-  const onBoard = lensOf(path) !== undefined;
+  const marks = navMarks(machines, factory);
   return (
     <nav aria-label="Home" data-fleet data-stale={stale || undefined} className="grid shrink-0 grid-cols-4 border-t border-neutral-800 bg-neutral-900 pb-[env(safe-area-inset-bottom)] md:hidden">
-      <Tab to="/" name="Board" on={onBoard} icon={<BoardIcon />} count={needs} tone="bg-amber-400 text-neutral-950" words={`${needs} ${needs === 1 ? "needs" : "need"} you`} />
-      <Tab to="/factory" name="Factory" on={path === "/factory"} icon={<FactoryIcon className="size-3.5" />} count={held} tone="bg-neutral-700 text-neutral-200" words={`${held} held up`} />
-      <Tab to="/machines" name="Machines" on={path === "/machines"} icon={<MachinesIcon />} dot={offline > 0} words={`${offline} offline`} />
+      {places.map((place) => (
+        <Tab key={place.to} to={place.to} name={place.name} on={place.current(path)} icon={icons[place.to]} mark={place.mark} n={marks[place.mark]} />
+      ))}
       <button type="button" aria-controls="sidebar" onClick={onMenu} className={`${item} text-neutral-500 hover:text-neutral-200`}>
         <span className="[&>svg]:size-5">
           <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
@@ -35,24 +36,23 @@ export function PhoneNav({ machines, factory, stale, onMenu }: { machines: Machi
   );
 }
 
-/** One tab: a link, its page marked, with a count (amber on the board, muted on the factory) or a red dot, and the words for it. */
-function Tab({ to, name, on, icon, count = 0, tone = "", dot = false, words }: { to: "/" | "/factory" | "/machines"; name: string; on: boolean; icon: ReactNode; count?: number; tone?: string; dot?: boolean; words: string }) {
-  const marked = count > 0 || dot;
+/** One tab: a link, its page marked, with its mark (a count, or a red dot on the machines) and the words for it. */
+function Tab({ to, name, on, icon, mark, n }: { to: PlacePath; name: string; on: boolean; icon: ReactNode; mark: PlaceMark; n: number }) {
   return (
     <Link to={to} aria-current={on ? "page" : undefined} className={`${item} ${on ? "text-neutral-50" : "text-neutral-500 hover:text-neutral-200"}`}>
       {on && <span aria-hidden="true" className="absolute inset-x-6 top-0 h-0.5 rounded-full bg-neutral-100" />}
       <span className="relative [&>svg]:size-5">
         {icon}
-        {count > 0 && (
-          <span aria-hidden="true" className={`absolute -top-1.5 -right-3 min-w-4 rounded-full px-1 text-center text-[10px] leading-4 font-semibold tabular-nums ${tone}`}>
-            {count}
+        {n > 0 && mark !== "offline" && (
+          <span aria-hidden="true" className={`absolute -top-1.5 -right-3 min-w-4 rounded-full px-1 text-center text-[10px] leading-4 font-semibold tabular-nums ${markTone[mark]}`}>
+            {n}
           </span>
         )}
-        {dot && <span aria-hidden="true" className="absolute -top-0.5 -right-1.5 size-2 rounded-full bg-red-400" />}
+        {n > 0 && mark === "offline" && <span aria-hidden="true" className={`absolute -top-0.5 -right-1.5 size-2 rounded-full ${markTone.offline}`} />}
       </span>
       <span>
         {name}
-        {marked && <span className="sr-only">, {words}</span>}
+        {n > 0 && <span className="sr-only">, {markWords(mark, n)}</span>}
       </span>
     </Link>
   );
