@@ -40,9 +40,10 @@ function show(over: { machine?: MachineView; held?: MachineHeld; protocols?: Rec
 const type = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
 const value = (label: string) => (screen.getByLabelText(label) as HTMLInputElement).value;
 
-const noSecret = (client: { getMutationCache(): { getAll(): { state: unknown }[] }; getQueryCache(): { getAll(): { state: unknown }[] } }) => {
-  expect(JSON.stringify(client.getMutationCache().getAll().map((m) => m.state))).not.toContain("ghp_secret");
-  expect(JSON.stringify(client.getQueryCache().getAll().map((q) => q.state))).not.toContain("ghp_secret");
+const noSecret = (client: { getMutationCache(): { getAll(): { state: unknown }[] }; getQueryCache(): { getAll(): { state: unknown }[] } }, secret: string) => {
+  expect(JSON.stringify(client.getMutationCache().getAll().map((m) => m.state))).not.toContain(secret);
+  expect(JSON.stringify(client.getQueryCache().getAll().map((q) => q.state))).not.toContain(secret);
+  expect(JSON.stringify({ ...localStorage, ...sessionStorage })).not.toContain(secret);
 };
 const UNCONFIRMED = "Save could not be confirmed. Check laptop's page once it reports again.";
 
@@ -107,7 +108,7 @@ describe("MachineKept", () => {
     expect(calls).toEqual([{ url: `/api/machines/${OTHER}/secrets`, method: "POST", body: { name: "github:octo", value: "ghp_secret" } }]);
     expect(value("Login")).toBe("");
     expect(value("Token")).toBe("");
-    noSecret(client);
+    noSecret(client, "ghp_secret");
   });
 
   it("clears both fields on a 400, shows its text and keeps the token out of the page", async () => {
@@ -123,7 +124,7 @@ describe("MachineKept", () => {
     expect(document.body.innerHTML).not.toContain("ghp_secret");
     expect(document.body.textContent).not.toContain("ghp_secret");
     for (const input of document.querySelectorAll("input")) expect(input.value).not.toContain("ghp_secret");
-    noSecret(client);
+    noSecret(client, "ghp_secret");
   });
 
   it("reads unknown for both keys when the record has no gateway", async () => {
@@ -207,8 +208,7 @@ describe("MachineKept", () => {
     fireEvent.click(screen.getByRole("button", { name: "Replace gateway key" }));
     await screen.findByText(/Sessions started from now on use the new key\. Running sessions keep the old one until they end\. Revoke the old key at the gateway\./);
     expect(calls[0].body).toEqual({ name: "gateway", value: "k-1" });
-    expect(JSON.stringify(client.getMutationCache().getAll().map((m) => m.state))).not.toContain("k-1");
-    expect(JSON.stringify(client.getQueryCache().getAll().map((q) => q.state))).not.toContain("k-1");
+    noSecret(client, "k-1");
   });
 
   it("does not promise a health check when the management key store answers 204", async () => {
