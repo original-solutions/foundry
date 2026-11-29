@@ -10,6 +10,15 @@
 //! Past the hellos, sending and reading run side by side, so a send that waits on a slow peer
 //! never stops this end hearing it.
 //!
+//! The heartbeat is an empty records message. A round that sends none of this machine's records
+//! sends one, and on each tick that passes while a round is still running, because it waits on
+//! the store or on anything else, the link sends one without waiting for room in the queue. On
+//! an open link past its first settings, a slow store therefore never makes this machine look
+//! offline. The hello, which reads the store, and the first settings still wait on the store
+//! with no heartbeat beside them. The heartbeat shows that the link and the daemon are alive,
+//! not the store, so a store call that never returns leaves this machine online to its peers
+//! while its records stop. The receiving end hears an empty message without touching its store.
+//!
 //! Once a coordinator is set ([`super::Peers::coordinate`]), each end of a link that speaks
 //! [`EDITS_SINCE`] or later sends the shared settings it holds first after the hellos, before
 //! any record, and again whenever their `seq` changes; a machine is therefore never heard from
@@ -69,31 +78,115 @@ pub(super) async fn run(
 /// removal. New factory records go last, on a link that carries them, one message a round and
 /// only into an empty queue; while more of them wait, the next round starts as soon as the
 /// writer has taken everything queued.
+///
+/// The settings go once before the first tick, so no heartbeat precedes them. A round that
+/// is still running when a tick passes, because it waits on the store or on anything else, is
+/// covered by a heartbeat on that tick ([`beat`]), so a slow round never makes this machine
+/// look offline.
 async fn sending(inner: &Inner, send: &Sender<String>, open: &Open) {
-    let mut sent = open.sent;
-    let mut factory_sent = Cursor::new(open.factory_sent);
-    let mut settings_sent: Option<u64> = None;
-    let mut warned: Option<Instant> = None;
+    let mut cursors = Cursors {
+        sent: open.sent,
+        factory_sent: Cursor::new(open.factory_sent),
+        settings_sent: None,
+        warned: None,
+    };
+    if !send_settings(inner, send, open, &mut cursors.settings_sent).await {
+        return;
+    }
     let mut every = tokio::time::interval(TICK);
     loop {
         every.tick().await;
         let room = empty(send);
-        if !send_settings(inner, send, open, &mut settings_sent).await {
-            return;
-        }
-        if !links_with(inner, open.peer).await {
-            tracing::info!("sync: {} left the machine list; link closed", open.peer);
-            return;
-        }
-        if !send_own(inner, send, open, &mut sent, &mut warned).await {
-            return;
-        }
-        match factory::send_own(inner, send, open.peer, open.speak, &mut factory_sent, room).await {
-            Sent::Closed => return,
-            Sent::More if drained(send).await => every.reset_immediately(),
-            Sent::More | Sent::Done => {}
+        let round = round(inner, send, open, &mut cursors, room);
+        tokio::pin!(round);
+        let next = loop {
+            tokio::select! {
+                biased;
+                next = &mut round => break next,
+                _ = every.tick() => {
+                    if !beat(send, open) {
+                        return;
+                    }
+                }
+            }
+        };
+        match next {
+            Next::Closed => return,
+            Next::Now => every.reset_immediately(),
+            Next::Tick => {}
         }
     }
+}
+
+/// Where a link's sending stands between one round and the next.
+struct Cursors {
+    /// The highest version of this machine's records sent on the link.
+    sent: u64,
+    factory_sent: Cursor,
+    /// The `seq` of the shared settings last sent.
+    settings_sent: Option<u64>,
+    /// When the warning about an unreadable record of this machine's own last went out.
+    warned: Option<Instant>,
+}
+
+/// What follows a round.
+enum Next {
+    /// The link is closed.
+    Closed,
+    /// The next round starts at the next tick.
+    Tick,
+    /// The next round starts now.
+    Now,
+}
+
+/// One round of [`sending`]: the changed settings, the check that the peer is still linked with,
+/// this machine's new records, then its new factory records. `room` is whether the writer had
+/// taken everything queued when the round began.
+async fn round(
+    inner: &Inner,
+    send: &Sender<String>,
+    open: &Open,
+    cursors: &mut Cursors,
+    room: bool,
+) -> Next {
+    if !send_settings(inner, send, open, &mut cursors.settings_sent).await {
+        return Next::Closed;
+    }
+    if !links_with(inner, open.peer).await {
+        tracing::info!("sync: {} left the machine list; link closed", open.peer);
+        return Next::Closed;
+    }
+    if !send_own(inner, send, open, &mut cursors.sent, &mut cursors.warned).await {
+        return Next::Closed;
+    }
+    match factory::send_own(
+        inner,
+        send,
+        open.peer,
+        open.speak,
+        &mut cursors.factory_sent,
+        room,
+    )
+    .await
+    {
+        Sent::Closed => Next::Closed,
+        Sent::More if drained(send).await => Next::Now,
+        Sent::More | Sent::Done => Next::Tick,
+    }
+}
+
+/// Queues an empty records message for the peer without waiting for room, and says whether the
+/// link is still open. When the queue is full the messages already in it go first and count as
+/// hearing from this machine, so the heartbeat is skipped rather than waited for, and it never
+/// takes a slot a slow catch-up waits for.
+fn beat(send: &Sender<String>, open: &Open) -> bool {
+    let Ok(text) = serde_json::to_string(&records_message(open, Vec::new())) else {
+        return true;
+    };
+    !matches!(
+        send.try_send(text),
+        Err(tokio::sync::mpsc::error::TrySendError::Closed(_))
+    )
 }
 
 /// Whether this end's writer has taken everything queued on `send`. It may still be writing
@@ -263,8 +356,9 @@ fn refuse_factory(peer: MachineId, error: &str) -> Instant {
 
 /// Sends this machine's records above `sent`, reading and sending one message of at most
 /// [`BATCH`] at a time and moving `sent` past each one sent, and says whether the link is
-/// still open. When nothing was sent, it sends one empty message: the heartbeat goes out
-/// either way, so a read error never makes this machine look offline.
+/// still open. When nothing was sent, it sends one empty message, the heartbeat, so a read
+/// error never makes this machine look offline. While a round waits, [`sending`] sends the
+/// heartbeat itself.
 ///
 /// A record of this machine's own that cannot be read (one a newer build wrote before a
 /// rollback) stops the send at the batch that holds it: the batches below it go, and nothing
@@ -494,7 +588,8 @@ pub(super) async fn send_text(send: &Sender<String>, text: String) -> bool {
 
 /// Takes one message from `peer`, which sent it on a link in protocol `speak`: the records in
 /// it, each only if `peer` owns it and it is newer. A record that cannot be stored is an error,
-/// and nothing after it is taken: the store then holds a prefix of the peer's records.
+/// and nothing after it is taken: the store then holds a prefix of the peer's records. A message
+/// with no records is the heartbeat and does not touch the store.
 ///
 /// Shared settings are merged by the coordinator, an edit is handed to it to number or pass
 /// on, and an answer to the edit it waits on; with no coordinator set all three are ignored.
@@ -535,6 +630,9 @@ async fn take(
         // records on the link; none reaches this point.
         PeerMessage::FactoryRecords { .. } => return Ok(()),
     };
+    if records.is_empty() {
+        return Ok(());
+    }
     on_store(&inner.store, move |store| {
         store
             .apply_batch(&records, peer, |record| {
@@ -769,5 +867,323 @@ mod tests {
 
         assert!(!link.accepted().await, "the link was accepted");
         link.accepting.await.unwrap();
+    }
+
+    /// A machine with a store of its own whose list holds only itself.
+    fn node() -> (tempfile::TempDir, MachineId, Arc<Mutex<Store>>, Peers) {
+        let data = tempfile::tempdir().unwrap();
+        let me = MachineId::random();
+        let mut store = Store::open(data.path().join("foundry.db")).unwrap();
+        let mut held = store.settings().unwrap();
+        held.seq += 1;
+        held.machines = vec![Machine {
+            id: me,
+            name: "me".into(),
+            address: "100.64.0.1".into(),
+            key: String::new(),
+        }];
+        store.apply_settings(held).unwrap();
+        let store = Arc::new(Mutex::new(store));
+        let peers = Peers::new(me, store.clone(), Arc::new(NoDial));
+        (data, me, store, peers)
+    }
+
+    /// Locks `store` on a thread of its own, runs `held` under the lock, then keeps the lock
+    /// for `hold` more. Returns once the lock is taken and `held` has run.
+    async fn hold_store(
+        store: &Arc<Mutex<Store>>,
+        hold: Duration,
+        held: impl FnOnce(&mut Store) + Send + 'static,
+    ) -> std::thread::JoinHandle<()> {
+        let store = store.clone();
+        let (ready, locked) = std::sync::mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            let mut guard = store.lock().unwrap();
+            held(&mut guard);
+            ready.send(()).unwrap();
+            std::thread::sleep(hold);
+        });
+        tokio::task::spawn_blocking(move || locked.recv().unwrap())
+            .await
+            .unwrap();
+        thread
+    }
+
+    fn workspace_record(store: &mut Store, owner: MachineId) -> AnyRecord {
+        use foundry_proto::ids::{ProjectId, WorkspaceId};
+        use foundry_proto::record::{Record, Workspace};
+        let record = AnyRecord::Workspace(Record {
+            owner,
+            version: store.own_next_version().unwrap(),
+            deleted: false,
+            body: Workspace {
+                id: WorkspaceId::random(),
+                project: ProjectId(uuid::Uuid::from_u128(1)),
+                name: "fix login".into(),
+                branch: "fix-login".into(),
+                base: "main".into(),
+                setup: None,
+            },
+        });
+        store.apply(&record, owner).unwrap();
+        record
+    }
+
+    async fn until(what: &str, mut done: impl FnMut() -> bool) {
+        let deadline = Instant::now() + WAIT;
+        while !done() {
+            assert!(Instant::now() < deadline, "{what}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    fn hello_as(peer: MachineId, protocol: u16) -> String {
+        serde_json::to_string(&PeerMessage::Hello {
+            protocol,
+            machine: peer,
+            versions: BTreeMap::new(),
+            factory_versions: BTreeMap::new(),
+        })
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_machine_whose_store_is_held_past_offline_after_stays_online_to_its_peer() {
+        let (_da, a_id, a_store, a) = node();
+        let (_db, b_id, b_store, b) = node();
+        let (ours, theirs) = Conn::pair();
+        let dialing = a.clone();
+        let dial = tokio::spawn(async move {
+            run(&dialing.inner, ours, Some(b_id), None).await;
+        });
+        let accepting = b.clone();
+        let accept = tokio::spawn(async move { accepting.accept(theirs).await });
+        until("B never heard A", || b.online().contains(&a_id)).await;
+
+        let written = Arc::new(Mutex::new(Vec::new()));
+        let writing = written.clone();
+        let held = hold_store(
+            &a_store,
+            OFFLINE_AFTER + Duration::from_secs(2),
+            move |store| {
+                for _ in 0..3 {
+                    let record = workspace_record(store, a_id);
+                    writing.lock().unwrap().push(record.version());
+                }
+            },
+        )
+        .await;
+        let start = Instant::now();
+        while start.elapsed() < OFFLINE_AFTER + Duration::from_secs(1) {
+            assert!(
+                b.online().contains(&a_id),
+                "B shows A offline {:?} into the hold",
+                start.elapsed()
+            );
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        tokio::task::spawn_blocking(move || held.join().unwrap())
+            .await
+            .unwrap();
+
+        until("A's records did not reach B", || {
+            b_store.lock().unwrap().since(a_id, 0).unwrap().len() == 3
+        })
+        .await;
+        let versions: Vec<u64> = b_store
+            .lock()
+            .unwrap()
+            .since(a_id, 0)
+            .unwrap()
+            .iter()
+            .map(AnyRecord::version)
+            .collect();
+        let written = written.lock().unwrap().clone();
+        assert_eq!(versions, written, "B holds other versions than A wrote");
+        dial.abort();
+        accept.abort();
+    }
+
+    #[tokio::test]
+    async fn an_empty_records_message_is_heard_without_the_store() {
+        let (_data, _me, store, peers) = node();
+        let a_id = MachineId::random();
+        let (ours, mut theirs) = Conn::pair();
+        let accepting = peers.clone();
+        let accept = tokio::spawn(async move { accepting.accept(ours).await });
+        theirs.send.send(hello_as(a_id, PROTOCOL)).await.unwrap();
+        let reply = timeout(WAIT, theirs.recv.recv()).await.unwrap().unwrap();
+        assert!(matches!(
+            serde_json::from_str(&reply),
+            Ok(PeerMessage::Hello { .. })
+        ));
+        assert!(!peers.online().contains(&a_id), "a hello was heard");
+
+        let held = hold_store(&store, Duration::from_secs(4), |_| {}).await;
+        let empty = PeerMessage::Records {
+            protocol: PROTOCOL,
+            records: Vec::new(),
+        };
+        theirs
+            .send
+            .send(serde_json::to_string(&empty).unwrap())
+            .await
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !peers.online().contains(&a_id) {
+            assert!(
+                Instant::now() < deadline,
+                "an empty Records was not heard while the store was held"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        accept.abort();
+        tokio::task::spawn_blocking(move || held.join().unwrap())
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_link_in_the_lowest_protocol_sends_empty_records_while_its_round_waits_on_the_store()
+    {
+        let (_data, me, store, peers) = node();
+        let a_id = MachineId::random();
+        let (ours, mut theirs) = Conn::pair();
+        let accept = tokio::spawn(async move { peers.accept(ours).await });
+        theirs.send.send(hello_as(a_id, 1)).await.unwrap();
+        let reply = timeout(WAIT, theirs.recv.recv()).await.unwrap().unwrap();
+        assert!(matches!(
+            serde_json::from_str(&reply),
+            Ok(PeerMessage::Hello { protocol: 1, .. })
+        ));
+
+        let held_for = Duration::from_millis(3500);
+        let written = Arc::new(Mutex::new(Vec::new()));
+        let writing = written.clone();
+        let held = hold_store(
+            &store,
+            held_for + Duration::from_millis(500),
+            move |store| {
+                for _ in 0..3 {
+                    let record = workspace_record(store, me);
+                    writing.lock().unwrap().push(record.version());
+                }
+            },
+        )
+        .await;
+        let start = Instant::now();
+        let mut last = start;
+        let mut beats = 0;
+        while let Ok(Some(text)) =
+            timeout(held_for.saturating_sub(start.elapsed()), theirs.recv.recv()).await
+        {
+            if let PeerMessage::Records { protocol, records } = serde_json::from_str(&text).unwrap()
+            {
+                assert_eq!(protocol, 1);
+                assert!(records.is_empty());
+                assert!(
+                    last.elapsed() <= TICK * 2,
+                    "no heartbeat for {:?}",
+                    last.elapsed()
+                );
+                last = Instant::now();
+                beats += 1;
+            }
+        }
+        assert!(last.elapsed() <= TICK * 2, "no heartbeat at the end");
+        assert!(beats >= 3, "{beats} heartbeats in {held_for:?}");
+        tokio::task::spawn_blocking(move || held.join().unwrap())
+            .await
+            .unwrap();
+
+        let written = written.lock().unwrap().clone();
+        let mut seen: Vec<u64> = Vec::new();
+        let deadline = Instant::now() + WAIT;
+        while seen.len() < written.len() {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let Ok(Some(text)) = timeout(left, theirs.recv.recv()).await else {
+                break;
+            };
+            if let PeerMessage::Records { records, .. } = serde_json::from_str(&text).unwrap() {
+                seen.extend(records.iter().map(AnyRecord::version));
+            }
+        }
+        assert_eq!(seen, written, "the records on the wire");
+        let quiet_until = Instant::now() + TICK * 3;
+        while let Ok(Some(text)) = timeout(
+            quiet_until.saturating_duration_since(Instant::now()),
+            theirs.recv.recv(),
+        )
+        .await
+        {
+            if let PeerMessage::Records { records, .. } = serde_json::from_str(&text).unwrap() {
+                assert!(
+                    records.is_empty(),
+                    "a later round resent records: {:?}",
+                    records.iter().map(AnyRecord::version).collect::<Vec<_>>()
+                );
+            }
+        }
+        accept.abort();
+    }
+
+    #[tokio::test]
+    async fn the_first_settings_go_before_any_heartbeat_when_the_store_is_slow_at_link_open() {
+        use crate::coordinator::Coordinator;
+
+        let (_data, me, store, peers) = node();
+        let peer = MachineId::random();
+        let coordinator = Arc::new(Coordinator::new(me, store.clone(), peers.clone()));
+        peers.coordinate(coordinator.clone());
+        let (ours, mut theirs) = Conn::pair();
+        let dialing = peers.clone();
+        let dial = tokio::spawn(async move {
+            run(&dialing.inner, ours, Some(peer), None).await;
+        });
+        let first = timeout(WAIT, theirs.recv.recv()).await.unwrap().unwrap();
+        assert!(matches!(
+            serde_json::from_str(&first),
+            Ok(PeerMessage::Hello { .. })
+        ));
+
+        let held_for = Duration::from_secs(3);
+        let held = hold_store(&store, held_for, |_| {}).await;
+        theirs.send.send(hello_as(peer, PROTOCOL)).await.unwrap();
+        let during = timeout(held_for - Duration::from_millis(500), theirs.recv.recv()).await;
+        assert!(
+            during.is_err(),
+            "a message arrived while the store was held: {during:?}"
+        );
+        tokio::task::spawn_blocking(move || held.join().unwrap())
+            .await
+            .unwrap();
+
+        let next = timeout(WAIT, theirs.recv.recv()).await.unwrap().unwrap();
+        assert!(
+            matches!(
+                serde_json::from_str(&next),
+                Ok(PeerMessage::Settings { .. })
+            ),
+            "the first message after the hello was not the settings: {next}"
+        );
+        dial.abort();
+        drop(coordinator);
+    }
+
+    #[tokio::test]
+    async fn a_heartbeat_skips_a_full_queue_and_ends_only_when_the_queue_is_closed() {
+        let open = Open {
+            peer: MachineId::random(),
+            speak: PROTOCOL,
+            sent: 0,
+            factory_sent: 0,
+        };
+        let (send, mut recv) = tokio::sync::mpsc::channel::<String>(1);
+        send.try_send("queued".to_owned()).unwrap();
+        assert!(beat(&send, &open), "a full queue ended the link");
+        assert_eq!(recv.try_recv().as_deref(), Ok("queued"));
+        assert!(recv.try_recv().is_err(), "the heartbeat took a slot");
+        drop(recv);
+        assert!(!beat(&send, &open), "a closed queue did not end the link");
     }
 }
