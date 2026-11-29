@@ -1645,6 +1645,7 @@ pub(crate) mod testing {
             provision: vec![],
             gate: vec!["cargo test".into()],
             required_checks: vec![],
+            gate_in_ci: false,
             limits: Limits {
                 minutes: 90,
                 gate_retries: 2,

@@ -461,18 +461,50 @@ enum Ended {
     /// The lease was lost: nothing more is changed.
     Lost,
     /// GitHub, or the store, failed: the pass ends where it was.
-    Failed(String),
+    Failed(Failure),
+}
+
+/// Why a pass failed, and whether the log has already said so.
+struct Failure {
+    text: String,
+    /// A refusal at the `gh` seam: the log said it once, when the pause began, so the pass
+    /// writes no warning of its own.
+    logged: bool,
+}
+
+impl From<&str> for Failure {
+    fn from(text: &str) -> Self {
+        text.to_string().into()
+    }
+}
+
+impl From<String> for Failure {
+    fn from(text: String) -> Self {
+        Failure {
+            text,
+            logged: false,
+        }
+    }
+}
+
+impl From<TrackerError> for Failure {
+    fn from(error: TrackerError) -> Self {
+        Failure {
+            logged: matches!(error, TrackerError::Paused { .. }),
+            text: error.to_string(),
+        }
+    }
 }
 
 impl From<StoreError> for Ended {
     fn from(error: StoreError) -> Self {
-        Ended::Failed(format!("the store could not be read: {error}"))
+        Ended::Failed(format!("the store could not be read: {error}").into())
     }
 }
 
 impl From<TrackerError> for Ended {
     fn from(error: TrackerError) -> Self {
-        Ended::Failed(error.to_string())
+        Ended::Failed(error.into())
     }
 }
 
@@ -523,7 +555,7 @@ pub fn run(world: &World<'_>, memo: &mut Memo) -> PassReport {
 /// a pass that fails inside it. It changes nothing on GitHub and asks nothing of a worker.
 pub fn fail(world: &World<'_>, memo: &mut Memo, error: String) -> PassReport {
     let pass = next_pass(world, memo);
-    failed(world, memo, PassReport::default(), pass, error)
+    failed(world, memo, PassReport::default(), pass, error.into())
 }
 
 fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> PassReport {
@@ -708,10 +740,14 @@ fn failed(
     memo: &mut Memo,
     mut report: PassReport,
     pass: u64,
-    error: String,
+    failure: Failure,
 ) -> PassReport {
-    let error = world.tracker.hide(&error);
-    tracing::warn!(project = %world.project.id, "factory: the pass ended: {error}");
+    let error = world.tracker.hide(&failure.text);
+    if failure.logged {
+        tracing::debug!(project = %world.project.id, "factory: the pass ended: {error}");
+    } else {
+        tracing::warn!(project = %world.project.id, "factory: the pass ended: {error}");
+    }
     report.failed = Some(error.clone());
     let Ok(generation) = world.guard.check() else {
         // Only the passes that hold the lease count toward the idle reason.
@@ -790,13 +826,11 @@ fn write(world: &World<'_>, report: &mut PassReport, status: FactoryStatus) {
 fn read_config(
     world: &World<'_>,
     memo: &mut Memo,
-) -> Result<Result<ProjectConfig, String>, String> {
+) -> Result<Result<ProjectConfig, String>, Failure> {
     let repo = &world.project.repo;
     let tracker = world.tracker;
-    let branch = tracker.default_branch(repo).map_err(|e| e.to_string())?;
-    let head = tracker
-        .branch_tip(repo, &branch)
-        .map_err(|e| e.to_string())?;
+    let branch = tracker.default_branch(repo)?;
+    let head = tracker.branch_tip(repo, &branch)?;
     if let Some((at, config)) = &memo.config
         && *at == head
     {
@@ -808,7 +842,7 @@ fn read_config(
         Err(TrackerError::NotFound { .. }) => {
             Err(format!("the {} on {branch} is missing", config::PATH))
         }
-        Err(error) => return Err(error.to_string()),
+        Err(error) => return Err(error.into()),
     };
     memo.config = Some((head, config.clone()));
     Ok(config)
@@ -5025,6 +5059,155 @@ mod tests {
                 1,
                 "the last good results are written again"
             );
+        }
+    }
+
+    mod a_spent_github_limit {
+        use super::*;
+        use crate::factory::github::gh::testing::{WALL0, calls_in, limit, limiting_gh};
+        use crate::factory::github::{Budget, Budgets, Gh, Tracker, budget_of};
+
+        const TOKEN: &str = "ghp_madeUpToken1234567890abcdefABCDEF";
+
+        /// The hub, but every call `to_gh` picks goes to a real `Gh` on a fake program instead.
+        struct Routed {
+            hub: Arc<Hub>,
+            gh: Arc<Gh>,
+            to_gh: fn(&[String]) -> bool,
+        }
+
+        impl Tracker for Routed {
+            fn gh(&self, args: &[String]) -> Result<String, TrackerError> {
+                if (self.to_gh)(args) {
+                    self.gh.gh(args)
+                } else {
+                    self.hub.gh(args)
+                }
+            }
+        }
+
+        /// A rig whose calls `to_gh` picks run on a real `Gh` with a [`limiting_gh`] in `dir`.
+        fn rig_on_gh(dir: &std::path::Path, to_gh: fn(&[String]) -> bool) -> (Rig, Arc<Gh>) {
+            let mut rig = Rig::new();
+            let gh = Arc::new(
+                Gh::new(
+                    LOGIN,
+                    TOKEN,
+                    Arc::new(FakeClock::new()),
+                    Budgets::default().of(LOGIN),
+                )
+                .with_program(limiting_gh(dir))
+                .with_wall(Arc::new(|| WALL0)),
+            );
+            let routed = Routed {
+                hub: rig.hub.clone(),
+                gh: gh.clone(),
+                to_gh,
+            };
+            rig.tracker = Hiding::new(Arc::new(routed), Arc::new(|text: &str| text.to_string()));
+            (rig, gh)
+        }
+
+        fn every_call(_: &[String]) -> bool {
+            true
+        }
+
+        fn graphql_calls(args: &[String]) -> bool {
+            budget_of(args) == Budget::Graphql
+        }
+
+        /// The first call a claim makes, reading the whole issue (`read::issue`); the blockers'
+        /// read of its body alone, before the claim, goes on to the hub.
+        fn issue_reads(args: &[String]) -> bool {
+            args.first().map(String::as_str) == Some("issue")
+                && args.get(1).map(String::as_str) == Some("view")
+                && args.iter().any(|arg| arg.starts_with("number,title,"))
+        }
+
+        /// Ten passes inside a pause that `start` began: one warning between them, no `the pass
+        /// ended` line, `gh` run only by `start`, and the reason in the report and the status.
+        fn ten_passes_inside_the_pause(
+            mut rig: Rig,
+            dir: &std::path::Path,
+            budget: &str,
+            start: impl FnOnce(),
+        ) {
+            let logged = crate::test_log::Logged::default();
+            let _capture = logged.capture();
+            start();
+            assert_eq!(calls_in(dir), 1);
+            let reason = format!("GitHub's {budget} limit for {LOGIN} is spent until ");
+            for _ in 0..10 {
+                let report = rig.pass();
+                let failed = report.failed.unwrap_or_default();
+                assert!(failed.contains(&reason), "{failed}");
+            }
+            let text = logged.text();
+            assert_eq!(logged.warnings().len(), 1, "{text}");
+            assert!(!text.contains("the pass ended"), "{text}");
+            assert!(!text.contains(TOKEN), "{text}");
+            assert_eq!(calls_in(dir), 1, "a refused call starts no gh");
+            let status = rig.status();
+            let idle = status.idle.unwrap_or_default();
+            assert!(idle.contains(&reason), "{idle}");
+            assert!(idle.contains("is spent until"), "{idle}");
+            assert!(!idle.contains(TOKEN), "{idle}");
+            assert_eq!(rig.memo.failures, 10);
+        }
+
+        #[test]
+        fn ten_passes_inside_one_pause_write_one_warning_and_call_gh_once() {
+            let dir = tempfile::tempdir().unwrap();
+            let (rig, gh) = rig_on_gh(dir.path(), every_call);
+            limit(dir.path(), "rest", true);
+            // A REST call starts the pause; each pass is then refused reading its config.
+            ten_passes_inside_the_pause(rig, dir.path(), "REST", || {
+                assert!(gh.gh(&["api".to_string(), "user".to_string()]).is_err());
+            });
+        }
+
+        #[test]
+        fn a_graphql_pause_ends_each_pass_at_its_first_graphql_call_with_one_warning() {
+            let dir = tempfile::tempdir().unwrap();
+            let (rig, gh) = rig_on_gh(dir.path(), graphql_calls);
+            limit(dir.path(), "graphql", true);
+            // The config is read over REST, which goes on; the issue listing is refused.
+            ten_passes_inside_the_pause(rig, dir.path(), "GraphQL", || {
+                assert!(gh.gh(&["issue".to_string(), "list".to_string()]).is_err());
+            });
+        }
+
+        #[test]
+        fn a_refusal_inside_a_claim_ends_the_pass_with_one_warning() {
+            let dir = tempfile::tempdir().unwrap();
+            let (rig, gh) = rig_on_gh(dir.path(), issue_reads);
+            rig.hub.ready(5);
+            limit(dir.path(), "graphql", true);
+            // The listing goes through; the claim's read of the issue is refused in its step.
+            ten_passes_inside_the_pause(rig, dir.path(), "GraphQL", || {
+                assert!(
+                    gh.gh(&["issue".to_string(), "view".to_string(), "1".to_string()])
+                        .is_err()
+                );
+            });
+        }
+
+        #[test]
+        fn a_rate_limit_answer_from_github_still_ends_the_pass_with_its_warning() {
+            let dir = tempfile::tempdir().unwrap();
+            let (mut rig, _gh) = rig_on_gh(dir.path(), every_call);
+            limit(dir.path(), "rest", true);
+            let logged = crate::test_log::Logged::default();
+            let _capture = logged.capture();
+            let report = rig.pass();
+            assert!(report.failed.is_some());
+            let ended: Vec<String> = logged
+                .warnings()
+                .into_iter()
+                .filter(|line| line.contains("the pass ended"))
+                .collect();
+            assert_eq!(ended.len(), 1, "{}", logged.text());
+            assert!(ended[0].contains("hit GitHub's rate limit"), "{}", ended[0]);
         }
     }
 
