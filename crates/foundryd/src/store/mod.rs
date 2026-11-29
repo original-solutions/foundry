@@ -139,6 +139,14 @@ impl Store {
         Ok(Self { conn })
     }
 
+    /// While `on`, every write fails and reads still work: how a test makes the store refuse
+    /// a write. A read-only data folder no longer does, because the write-ahead log's files
+    /// stay open beside the store.
+    #[cfg(test)]
+    pub(crate) fn refuse_writes(&self, on: bool) {
+        self.conn.pragma_update(None, "query_only", on).unwrap();
+    }
+
     /// Stores `record`, received from machine `from`, when `from` owns it and its version is
     /// higher than the copy held. A deleted record is kept, so an older live copy that
     /// arrives later is [`Applied::Stale`] and cannot bring it back.

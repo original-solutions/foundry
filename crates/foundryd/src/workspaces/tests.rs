@@ -1783,21 +1783,17 @@ async fn two_archives_at_once_archive_once() {
 
 #[tokio::test]
 async fn a_create_that_cannot_record_its_workspace_leaves_no_branch_behind() {
-    use std::os::unix::fs::PermissionsExt as _;
     let setup = Setup::new();
     let remote = setup.project(&[("README.md", "hello\n")]);
     setup.create(&remote, "main", "first").await;
 
-    // The store cannot make its journal in a folder it may not write.
-    let mode = |m| {
-        std::fs::set_permissions(setup.data.path(), std::fs::Permissions::from_mode(m)).unwrap()
-    };
-    mode(0o500);
+    // The store refuses every write.
+    setup.store.lock().unwrap().refuse_writes(true);
     let err = setup
         .workspaces
         .create(remote.project, "main", "second")
         .await;
-    mode(0o700);
+    setup.store.lock().unwrap().refuse_writes(false);
     assert!(matches!(err, Err(WorkspaceError::Store(_))), "{err:?}");
 
     let clone = setup.clone_of(remote.project);
@@ -1992,7 +1988,6 @@ async fn a_name_the_disk_reads_as_another_never_touches_its_work() {
 
 #[tokio::test]
 async fn a_worktree_removed_by_hand_keeps_its_detached_commits_through_a_failed_create() {
-    use std::os::unix::fs::PermissionsExt as _;
     let setup = Setup::new();
     let remote = setup.project(&[("README.md", "hello\n")]);
     let id = setup.create(&remote, "main", "moved").await;
@@ -2005,15 +2000,12 @@ async fn a_worktree_removed_by_hand_keeps_its_detached_commits_through_a_failed_
     std::fs::remove_dir_all(&worktree).unwrap();
 
     // A create that fails takes back its own worktree and branch, and nothing of this one's.
-    let mode = |m| {
-        std::fs::set_permissions(setup.data.path(), std::fs::Permissions::from_mode(m)).unwrap()
-    };
-    mode(0o500);
+    setup.store.lock().unwrap().refuse_writes(true);
     let err = setup
         .workspaces
         .create(remote.project, "main", "other")
         .await;
-    mode(0o700);
+    setup.store.lock().unwrap().refuse_writes(false);
     assert!(matches!(err, Err(WorkspaceError::Store(_))), "{err:?}");
 
     // The commit only the removed worktree's HEAD held is still unpushed work.
@@ -2273,19 +2265,15 @@ async fn a_project_whose_repo_changed_is_fetched_from_the_new_repo() {
 
 #[tokio::test]
 async fn an_archive_whose_last_write_fails_is_still_live_and_can_be_archived_again() {
-    use std::os::unix::fs::PermissionsExt as _;
     let setup = Setup::new();
     let remote = setup.project(&[("README.md", "hello\n")]);
     let id = setup.create(&remote, "main", "kept").await;
     let worktree = setup.worktree(remote.project, "kept");
 
-    // The store cannot make its journal in a folder it may not write.
-    let mode = |m| {
-        std::fs::set_permissions(setup.data.path(), std::fs::Permissions::from_mode(m)).unwrap()
-    };
-    mode(0o500);
+    // The store refuses every write.
+    setup.store.lock().unwrap().refuse_writes(true);
     let err = setup.workspaces.archive(id, false).await;
-    mode(0o700);
+    setup.store.lock().unwrap().refuse_writes(false);
     assert!(matches!(err, Err(WorkspaceError::Store(_))), "{err:?}");
     assert!(!setup.record(id).unwrap().deleted);
     assert!(!worktree.exists());
@@ -4368,7 +4356,6 @@ async fn a_branch_the_remote_does_not_have_is_unknown_and_nothing_is_made() {
 
 #[tokio::test]
 async fn a_failed_branch_checkout_puts_the_local_branch_back_where_it_was() {
-    use std::os::unix::fs::PermissionsExt as _;
     let setup = Setup::new();
     let remote = setup.project(&[("README.md", "hello\n")]);
     remote.push("feature", &[("F.md", "one\n")]);
@@ -4381,18 +4368,15 @@ async fn a_failed_branch_checkout_puts_the_local_branch_back_where_it_was() {
     let stale = setup.branch_at(remote.project, "feature");
     remote.push("feature", &[("F.md", "two\n")]);
 
-    // The store cannot make its journal in a folder it may not write, so the record fails.
-    let mode = |m| {
-        std::fs::set_permissions(setup.data.path(), std::fs::Permissions::from_mode(m)).unwrap()
-    };
-    mode(0o500);
+    // The store refuses every write, so the record fails.
+    setup.store.lock().unwrap().refuse_writes(true);
     let moved = setup
         .make(&remote, "again", existing("feature"), Provision::Own, None)
         .await;
     let made = setup
         .make(&remote, "fresh", existing("fresh"), Provision::Own, None)
         .await;
-    mode(0o700);
+    setup.store.lock().unwrap().refuse_writes(false);
     assert!(matches!(moved, Err(WorkspaceError::Store(_))), "{moved:?}");
     assert!(matches!(made, Err(WorkspaceError::Store(_))), "{made:?}");
 
@@ -5868,16 +5852,12 @@ async fn an_empty_list_of_commands_is_no_setup() {
 
 #[tokio::test]
 async fn a_failed_tagged_create_takes_its_marker_back() {
-    use std::os::unix::fs::PermissionsExt as _;
     let setup = Setup::new();
     let remote = setup.project(&[("README.md", "hello\n")]);
     let first = setup.create(&remote, "main", "first").await;
 
-    // The store cannot make its journal in a folder it may not write, after the marker is.
-    let mode = |m| {
-        std::fs::set_permissions(setup.data.path(), std::fs::Permissions::from_mode(m)).unwrap()
-    };
-    mode(0o500);
+    // The store refuses every write, so the create fails after its marker is written.
+    setup.store.lock().unwrap().refuse_writes(true);
     let err = setup
         .make(
             &remote,
@@ -5887,7 +5867,7 @@ async fn a_failed_tagged_create_takes_its_marker_back() {
             tag(remote.project, "run"),
         )
         .await;
-    mode(0o700);
+    setup.store.lock().unwrap().refuse_writes(false);
 
     assert!(matches!(err, Err(WorkspaceError::Store(_))), "{err:?}");
     assert_eq!(setup.folders(remote.project), [first.to_string()]);

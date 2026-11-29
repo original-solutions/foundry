@@ -984,8 +984,6 @@ mod tests {
     impl Drop for Setup {
         fn drop(&mut self) {
             use std::io::Write as _;
-            // A test that made the data directory read-only gives it back, so it can be removed.
-            set_mode(self.data.path(), 0o700);
             let Ok(entries) = std::fs::read_dir(self.dir()) else {
                 return;
             };
@@ -1606,7 +1604,7 @@ mod tests {
         let running = held(&store, setup.me, live).unwrap();
 
         let (terminals, store) = setup.daemon();
-        set_mode(setup.data.path(), 0o500);
+        store.lock().unwrap().refuse_writes(true);
         let error = terminals.reattach_all().await.unwrap_err();
         assert!(matches!(error, TerminalError::Store(_)), "{error:?}");
         let watched = terminals
@@ -1627,7 +1625,7 @@ mod tests {
             );
         }
 
-        set_mode(setup.data.path(), 0o700);
+        store.lock().unwrap().refuse_writes(false);
         terminals.reattach_all().await.unwrap();
         let exited = gone.map(|id| {
             let record = held(&store, setup.me, id).unwrap();
@@ -2233,8 +2231,8 @@ mod tests {
         let setup = Setup::new();
         let (terminals, store) = setup.daemon();
         let id = setup.start(&terminals, "stty -echo; read x; exit 4").await;
-        // SQLite cannot make its journal in a read-only directory, so every write fails.
-        set_mode(setup.data.path(), 0o500);
+        // The store refuses every write.
+        store.lock().unwrap().refuse_writes(true);
         terminals
             .input(id, Bytes::from_static(b"\n"))
             .await
@@ -2244,7 +2242,7 @@ mod tests {
             held(&store, setup.me, id).unwrap().body.state,
             TerminalState::Running
         );
-        set_mode(setup.data.path(), 0o700);
+        store.lock().unwrap().refuse_writes(false);
         until("the record to say exited", || {
             held(&store, setup.me, id).unwrap().body.state == TerminalState::Exited
         })
@@ -2260,11 +2258,11 @@ mod tests {
         let setup = Setup::new();
         let (terminals, store) = setup.daemon();
         let id = setup.start(&terminals, "sleep 60").await;
-        set_mode(setup.data.path(), 0o500);
+        store.lock().unwrap().refuse_writes(true);
         let error = terminals.close(id).await.unwrap_err();
         assert!(matches!(error, TerminalError::Store(_)), "{error:?}");
         assert!(terminals.inner.entry(id).is_ok(), "the terminal stays live");
-        set_mode(setup.data.path(), 0o700);
+        store.lock().unwrap().refuse_writes(false);
         terminals.close(id).await.unwrap();
         assert!(held(&store, setup.me, id).unwrap().deleted);
     }
@@ -2274,24 +2272,39 @@ mod tests {
     #[tokio::test]
     async fn a_failed_start_the_store_could_not_record_can_still_be_closed() {
         let setup = Setup::new();
-        // A holder that makes the data directory read-only, then fails.
+        // A holder that says it is up, waits while the store is made to refuse writes, then
+        // fails.
+        let marks = tempfile::tempdir().unwrap();
+        let (forked, go) = (marks.path().join("forked"), marks.path().join("go"));
         let fake = setup.cwd.path().join("fake-holder");
         std::fs::write(
             &fake,
-            "#!/bin/sh\nchmod 500 \"$(dirname \"$(dirname \"$2\")\")\"\necho 'foundry-holder: no pty' >&2\nexit 1\n",
+            format!(
+                "#!/bin/sh\ntouch '{}'\nwhile [ ! -e '{}' ]; do sleep 0.02; done\n\
+                 echo 'foundry-holder: no pty' >&2\nexit 1\n",
+                forked.display(),
+                go.display()
+            ),
         )
         .unwrap();
         set_mode(&fake, 0o755);
         let (terminals, store) = setup.daemon_with(fake);
-        let error = terminals
-            .start(WorkspaceId::random(), setup.cwd.path(), &argv("true"), &[])
-            .await
-            .unwrap_err();
+        let refuse = async {
+            until("the holder to start", || forked.exists()).await;
+            store.lock().unwrap().refuse_writes(true);
+            std::fs::write(&go, "").unwrap();
+        };
+        let command = argv("true");
+        let (started, ()) = tokio::join!(
+            terminals.start(WorkspaceId::random(), setup.cwd.path(), &command, &[]),
+            refuse,
+        );
+        let error = started.unwrap_err();
         let TerminalError::Start { id, ref reason } = error else {
             panic!("expected a start error, got {error:?}");
         };
         assert_eq!(reason, "no pty");
-        set_mode(setup.data.path(), 0o700);
+        store.lock().unwrap().refuse_writes(false);
         // Once the store takes writes again, the record says what happened.
         until("the record to say exited", || {
             held(&store, setup.me, id).unwrap().body.state == TerminalState::Exited
@@ -2446,7 +2459,7 @@ mod tests {
         let setup = Setup::new();
         std::fs::create_dir_all(setup.dir()).unwrap();
         let (terminals, store) = setup.daemon();
-        set_mode(setup.data.path(), 0o500);
+        store.lock().unwrap().refuse_writes(true);
         let error = terminals
             .start(
                 WorkspaceId::random(),
@@ -2457,7 +2470,7 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(error, TerminalError::Store(_)), "{error:?}");
-        set_mode(setup.data.path(), 0o700);
+        store.lock().unwrap().refuse_writes(false);
         assert!(setup.left().is_empty(), "left behind: {:?}", setup.left());
         assert!(store.lock().unwrap().since(setup.me, 0).unwrap().is_empty());
         assert!(lock(&terminals.inner.live).is_empty());

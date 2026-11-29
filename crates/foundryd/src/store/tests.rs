@@ -695,6 +695,24 @@ fn a_store_in_the_rollback_journal_keeps_its_records_and_moves_to_the_write_ahea
 }
 
 #[test]
+fn a_store_refusing_writes_fails_them_keeps_reads_and_takes_writes_again_after() {
+    let (_dir, mut store) = open();
+    let owner = MachineId::random();
+    store.apply(&workspace(owner, 1), owner).unwrap();
+
+    store.refuse_writes(true);
+    let refused = store.apply(&workspace(owner, 2), owner);
+    assert!(refused.is_err(), "{refused:?}");
+    assert_eq!(store.since(owner, 0).unwrap(), vec![workspace(owner, 1)]);
+
+    store.refuse_writes(false);
+    assert_eq!(
+        store.apply(&workspace(owner, 2), owner).unwrap(),
+        Applied::Stored
+    );
+}
+
+#[test]
 fn reopening_a_current_file_runs_no_migration_again() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("foundry.db");

@@ -8,9 +8,9 @@
 //! is not written: the runner's lines have none.
 //!
 //! The export writes no record to the store. It opens the store as the daemon does, with
-//! [`Store::open`], so a write a killed daemon left unfinished is rolled back first, as the
-//! daemon's next start would roll it back, and a store an older build left is brought up to this
-//! build's schema. A daemon of that older build keeps working on it: the store's schema steps
+//! [`Store::open`], so a write a killed daemon left unfinished is left out, as the daemon's next
+//! start would leave it out, and a store an older build left is brought up to this build's
+//! schema. A daemon of that older build keeps working on it: the store's schema steps
 //! only add tables, non-unique indexes or nullable columns, so a previous build runs on a file a
 //! newer one migrated.
 //!
