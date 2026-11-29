@@ -3410,7 +3410,12 @@ exec "$agent" "$@""#;
         // now, as one is through a long test run.
         f.until_turn(id, 1, 1).await;
 
-        // The turn is written, but the session is still at its own work: nothing can be sent.
+        // The turn is written, with what Claude said, but the session is still at its own work:
+        // nothing can be sent.
+        assert_eq!(
+            f.sessions.turn_text(id, 1).await.unwrap().message,
+            "The worker is still running."
+        );
         assert!(!f.turn_of(id).unwrap().question);
         assert_eq!(f.state(id), Some(SessionState::Working));
         let sent = f
