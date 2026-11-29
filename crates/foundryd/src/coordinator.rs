@@ -1210,7 +1210,10 @@ fn still_to_remove(action: &str, host: Option<&ProjectHost>) -> String {
 /// The repo at `url` as runs and owners fold it: `owner/name` in lower case for a GitHub clone
 /// URL in any spelling, else the URL trimmed and in lower case.
 fn repo_key(url: &str) -> String {
-    github_repo(url).map_or_else(|| url.trim().to_lowercase(), |repo| repo.to_lowercase())
+    github_repo(url).map_or_else(
+        || url.trim().to_ascii_lowercase(),
+        |repo| repo.to_ascii_lowercase(),
+    )
 }
 
 /// The reason the repo of `project` may not change, when it may not: its host switch is on, or a
@@ -1313,34 +1316,39 @@ fn project_host(
     if new.on && options.template().is_none() {
         return breaks(format!("cannot have {kind} on with a blank template"));
     }
-    if let Some(prev) = prev.filter(|prev| prev.on) {
-        let HostOptions::Vims(before) = &prev.options;
-        let changed = options.template() != before.template()
-            || options.gate_template() != before.gate_template();
-        if !new.on || changed {
-            if run_not_ended(store, &entry.repo)? {
-                return breaks(format!(
-                    "cannot turn {kind} off or change its templates while the project has a run \
-                     that has not ended"
-                ));
-            }
-            if left_on_host(store, project)? {
-                return breaks(still_to_remove(
-                    &format!("turn {kind} off or change its templates"),
-                    Some(prev),
-                ));
-            }
+    // The templates are changed when Vims was on and the edit leaves it on with other ones.
+    let changed = new.on
+        && prev.filter(|prev| prev.on).is_some_and(|prev| {
+            let HostOptions::Vims(before) = &prev.options;
+            options.template() != before.template()
+                || options.gate_template() != before.gate_template()
+        });
+    if let Some(prev) = prev.filter(|prev| prev.on)
+        && (!new.on || changed)
+    {
+        if run_not_ended(store, &entry.repo)? {
+            return breaks(format!(
+                "cannot turn {kind} off or change its templates while the project has a run \
+                 that has not ended"
+            ));
+        }
+        if left_on_host(store, project)? {
+            return breaks(still_to_remove(
+                &format!("turn {kind} off or change its templates"),
+                Some(prev),
+            ));
         }
     }
     let mut number = new.clone();
-    number.login = written;
-    if !turning_on {
+    number.login = written.clone();
+    // Only a turn-on, or other templates for a host that stays on, are asked of the host.
+    if !turning_on && !changed {
         return Ok(Verdict::Holds(Edit::SetProjectHost {
             project,
             host: number,
         }));
     }
-    if held.project_factory.get(&project).is_some_and(|f| f.on) {
+    if turning_on && held.project_factory.get(&project).is_some_and(|f| f.on) {
         return breaks(format!(
             "cannot turn {kind} on while the fleet switch (factory:<project>) is on"
         ));
@@ -1349,39 +1357,41 @@ fn project_host(
     if dashed(options.template()) || dashed(options.gate_template()) {
         return breaks(rules::TEMPLATE_DASH.to_owned());
     }
-    if fleet_login.is_empty() {
-        return breaks(rules::NO_FLEET_LOGIN.to_owned());
-    }
-    for machine in held.machines.iter().filter(|m| m.id != facts.me) {
-        match facts.protocols.get(&machine.id) {
-            Some(speaks) if *speaks >= HOSTS_SINCE => {}
-            Some(speaks) => {
-                return breaks(format!(
-                    "cannot turn {kind} on while machine {} speaks protocol {speaks}, below \
-                     {HOSTS_SINCE}",
-                    machine.id
-                ));
-            }
-            None => {
-                return breaks(format!(
-                    "cannot turn {kind} on while the protocol of machine {} is not known",
-                    machine.id
-                ));
+    if turning_on {
+        if fleet_login.is_empty() {
+            return breaks(rules::NO_FLEET_LOGIN.to_owned());
+        }
+        for machine in held.machines.iter().filter(|m| m.id != facts.me) {
+            match facts.protocols.get(&machine.id) {
+                Some(speaks) if *speaks >= HOSTS_SINCE => {}
+                Some(speaks) => {
+                    return breaks(format!(
+                        "cannot turn {kind} on while machine {} speaks protocol {speaks}, below \
+                         {HOSTS_SINCE}",
+                        machine.id
+                    ));
+                }
+                None => {
+                    return breaks(format!(
+                        "cannot turn {kind} on while the protocol of machine {} is not known",
+                        machine.id
+                    ));
+                }
             }
         }
-    }
-    if run_not_ended(store, &entry.repo)? {
-        return breaks(format!(
-            "cannot turn {kind} on while the project has a fleet run that has not ended"
-        ));
-    }
-    let holds_token = store.held(facts.me)?.is_some_and(|held| {
-        held.logins
-            .iter()
-            .any(|login| login.eq_ignore_ascii_case(&fleet_login))
-    });
-    if !holds_token {
-        return breaks(rules::NO_TOKEN.to_owned());
+        if run_not_ended(store, &entry.repo)? {
+            return breaks(format!(
+                "cannot turn {kind} on while the project has a fleet run that has not ended"
+            ));
+        }
+        let holds_token = store.held(facts.me)?.is_some_and(|held| {
+            held.logins
+                .iter()
+                .any(|login| login.eq_ignore_ascii_case(&fleet_login))
+        });
+        if !holds_token {
+            return breaks(rules::NO_TOKEN.to_owned());
+        }
     }
     let (Some(owner), Some(repo)) = (rules::owner_of(&entry.repo), github_repo(&entry.repo)) else {
         return breaks(rules::OWNER_NOT_LISTED.to_owned());
@@ -1389,7 +1399,7 @@ fn project_host(
     let ask = TurnOn {
         owner,
         repo,
-        login: fleet_login,
+        login: written,
         template: options.template().unwrap_or_default().to_owned(),
         gate_template: options.gate_template().map(str::to_owned),
     };

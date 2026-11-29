@@ -163,7 +163,8 @@ pub fn watched(settings: &SharedSettings) -> Vec<Watched> {
 /// is left out when another project names its repo, with the names of those projects.
 fn watched_and_left_out(settings: &SharedSettings) -> (Vec<Watched>, BTreeMap<ProjectId, String>) {
     let mut found = Vec::new();
-    // Every factory-on project with a GitHub repo, watched or not, with the repo it names.
+    // The projects that count toward sharing a repo, each with the repo it names in lower case:
+    // those watched, and those with both switches on.
     let mut naming: Vec<(ProjectId, String)> = Vec::new();
     let mut reasons = BTreeMap::new();
     for project in &settings.projects {

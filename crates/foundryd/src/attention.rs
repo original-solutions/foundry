@@ -647,23 +647,14 @@ fn factory_items(
         let quiet = quiet
             .get(&project.id)
             .is_some_and(|quiet| *quiet >= IDLE_AFTER);
-        // A project the factory builds on neither host nor fleet is idle at once, whatever its
-        // status says: the reason is in the settings, not in a status that may not be written.
-        let item = match crate::factory::both_on_reason(&fleet.settings, project.id) {
-            Some(reason) => Some(fleet.item(
-                Kind::FactoryIdle,
-                project.id,
-                acting,
-                format!(
-                    "The factory of {} is idle: {}",
-                    project.name,
-                    redact(&reason)
-                ),
-                "Turn one of the two switches off".to_owned(),
-            )),
-            None => idle(fleet, project.id, &project.name, believed, quiet, acting),
-        };
-        items.extend(item);
+        items.extend(idle(
+            fleet,
+            project.id,
+            &project.name,
+            believed,
+            quiet,
+            acting,
+        ));
         let Some((writer, status)) = believed else {
             continue;
         };
@@ -768,8 +759,8 @@ fn run_stuck_todo(reason: &str) -> &'static str {
     }
 }
 
-/// The "factory idle" item of `project`, when it stands: for a reason the believed status
-/// gives, else when this machine has gone [`IDLE_AFTER`] with neither the lease nor word from
+/// The "factory idle" item of `project`, when it stands: for the two switches of its fleet and
+/// its host both being on, else for a reason the believed status gives, else when this machine has gone [`IDLE_AFTER`] with neither the lease nor word from
 /// its holder (`quiet`).
 fn idle(
     fleet: &Fleet,
@@ -782,6 +773,15 @@ fn idle(
     let item = |machine, what: String, todo: String| {
         Some(fleet.item(Kind::FactoryIdle, project, machine, what, todo))
     };
+    // A project the factory builds on neither host nor fleet is idle at once, whatever its
+    // status says: the reason is in the settings, not in a status that may not be written.
+    if let Some(reason) = crate::factory::both_on_reason(&fleet.settings, project) {
+        return item(
+            acting,
+            format!("The factory of {name} is idle: {}", redact(&reason)),
+            "Turn one of the two switches off".to_owned(),
+        );
+    }
     match believed {
         Some((writer, status)) if status.holds => {
             if let Some(reason) = &status.idle {

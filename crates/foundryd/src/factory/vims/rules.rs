@@ -2,7 +2,7 @@
 //! login its runs act as, and whether the templates exist and check out the project's repo.
 //!
 //! The acting coordinator checks the cheap rules from the settings it holds, then asks Vims once
-//! ([`check_turn_on`]) when all of them pass. Every reason here is a fixed phrase that reads
+//! ([`ask_vims`]) when all of them pass. Every reason here is a fixed phrase that reads
 //! after a machine's id and names the rule; none carries a setting value, and none carries what
 //! Vims said, which can quote output.
 
@@ -107,8 +107,9 @@ pub const COULD_NOT_ASK: &str = "cannot turn vims on: Vims could not be asked, s
 /// flag.
 pub const TEMPLATE_DASH: &str = "cannot turn vims on with a template name that starts with `-`";
 
-/// Asks Vims whether `ask` may go ahead, as [`check_turn_on`] does, with its calls (the logins,
-/// the template and the gate template) running together, each on a blocking thread, and all
+/// Asks Vims whether `ask` may go ahead: `vims github` must name `ask.login` for the owner, and
+/// each template named must exist, not be retired and have the project's repo as a source. Its
+/// calls (the logins, the template and the gate template) run together, each on a blocking thread, and all
 /// ended by `until`: past it the turn-on is refused as not answered in time. A call still
 /// running then is left to end on its own, within the 30 seconds one call has.
 pub async fn ask_vims(
@@ -145,18 +146,6 @@ pub async fn ask_vims(
     tokio::time::timeout_at(until, together)
         .await
         .unwrap_or_else(|_| Err(NOT_IN_TIME.to_owned()))
-}
-
-/// Asks Vims whether `ask` may go ahead: `vims github` must name `ask.login` for the owner, and
-/// each template named must exist, not be retired and have the project's repo as a source.
-/// Blocking: it runs `vims`, one call after the other.
-pub fn check_turn_on(vims: &dyn Vims, ask: &TurnOn) -> Result<(), String> {
-    check_login(vims, ask)?;
-    check_template(vims, &ask.template, &ask.repo, "the template")?;
-    if let Some(gate) = &ask.gate_template {
-        check_template(vims, gate, &ask.repo, "the gate template")?;
-    }
-    Ok(())
 }
 
 /// Checks that `vims github` names `ask.login` for the owner, without case.
