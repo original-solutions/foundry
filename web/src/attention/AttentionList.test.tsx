@@ -154,6 +154,21 @@ describe("AttentionList", () => {
     expect(requests).toContainEqual({ url: "/api/attention/setting_overwritten%3Aproject%3Ap1/dismiss", method: "POST" });
   });
 
+  it("does not say back on factory:ready after a dismissal or a closed setup terminal", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    lists = [[overwritten, setupFailed]];
+    await renderApp(<AttentionList />);
+    fireEvent.click(await screen.findByRole("button", { name: "Dismiss" }));
+    fireEvent.click(screen.getByRole("button", { name: "Close terminal" }));
+    await waitFor(() => expect(requests.filter((r) => r.method === "POST")).toHaveLength(2));
+    const before = reads();
+    await act(() => vi.advanceTimersByTimeAsync(ATTENTION_EVERY + 100));
+    await waitFor(() => expect(reads()).toBeGreaterThan(before));
+    expect(screen.getByText(overwritten.what)).toBeTruthy();
+    expect(screen.queryByText("Back on factory:ready. The factory claims it on its next pass.")).toBeNull();
+    expect(screen.getByRole("button", { name: "Dismiss" })).toBeTruthy();
+  });
+
   it("says why a dismissal failed", async () => {
     lists = [[overwritten]];
     dismissAnswer = () => json(503, { error: "no link to m3, the acting coordinator, is open, so the edit was not sent" });
@@ -224,6 +239,7 @@ describe("AttentionList", () => {
   const backOnReady = "Back on factory:ready. The factory claims it on its next pass.";
 
   it("says the run is back on factory:ready after a retry, and offers no retry again until the item leaves the list", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     lists = [[runStuck]];
     await renderApp(<AttentionList />);
     fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
@@ -233,19 +249,23 @@ describe("AttentionList", () => {
     expect(screen.getByRole("link", { name: "Issue" })).toBeTruthy();
     expect(screen.queryByRole("alert")).toBeNull();
     const before = reads();
-    await waitFor(() => expect(reads()).toBeGreaterThan(before + 1), { timeout: 3 * ATTENTION_EVERY });
+    await act(() => vi.advanceTimersByTimeAsync(ATTENTION_EVERY + 100));
+    await waitFor(() => expect(reads()).toBeGreaterThan(before));
     expect(screen.getByText(backOnReady)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
   });
 
   it("offers retry again on an item that left the list after its retry and came back", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     lists = [[offline, runStuck], [offline, runStuck]];
     await renderApp(<AttentionList />);
     fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
     expect(await screen.findByText(backOnReady)).toBeTruthy();
     lists = [[offline], [offline, runStuck]];
-    await waitFor(() => expect(screen.queryByText(runStuck.what)).toBeNull(), { timeout: 3 * ATTENTION_EVERY });
-    expect(await screen.findByRole("button", { name: "Retry" }, { timeout: 3 * ATTENTION_EVERY })).toBeTruthy();
+    await act(() => vi.advanceTimersByTimeAsync(ATTENTION_EVERY + 100));
+    await waitFor(() => expect(screen.queryByText(runStuck.what)).toBeNull());
+    await act(() => vi.advanceTimersByTimeAsync(ATTENTION_EVERY + 100));
+    expect(await screen.findByRole("button", { name: "Retry" })).toBeTruthy();
     expect(screen.queryByText(backOnReady)).toBeNull();
   });
 
