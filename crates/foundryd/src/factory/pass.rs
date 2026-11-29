@@ -220,6 +220,10 @@ pub const STUCK_READ_EVERY: Duration = Duration::from_secs(10 * 60);
 /// The label that parks a ready issue: matched in any case, as the whole name.
 pub const POSTPONED: &str = "postponed";
 
+/// The label that has a ready issue claimed before its project's other ready issues: matched in
+/// any case, as the whole name.
+pub const PRIORITY_HIGH: &str = "priority:high";
+
 /// What a ready issue whose older run is gating waits for.
 pub const GATE_RUNNING: &str = "the gate of an earlier run of the issue is running";
 
@@ -3989,6 +3993,66 @@ mod tests {
             rig.hub.ready(6);
             rig.pass();
             assert_eq!(rig.claimed_issues(), vec![6]);
+        }
+    }
+
+    mod issues_labelled_priority_high {
+        use super::*;
+
+        /// Ready issues #5, #7 labelled `label` and #9, with one run slot.
+        fn rig_with_seven_labelled(label: &str) -> Rig {
+            let mut rig = Rig::new();
+            rig.fleet_settings(|f| f.max_runs = 1);
+            rig.hub.ready(5);
+            rig.hub.issue(7, &["factory:ready", label]);
+            rig.hub.ready(9);
+            rig
+        }
+
+        #[test]
+        fn a_high_issue_is_claimed_before_the_older_ready_issues_of_its_project() {
+            let mut rig = rig_with_seven_labelled(PRIORITY_HIGH);
+            rig.pass();
+            assert_eq!(rig.claimed_issues(), vec![7]);
+        }
+
+        #[test]
+        fn a_blocked_high_issue_waits_with_its_reason_and_the_oldest_other_is_claimed() {
+            let mut rig = rig_with_seven_labelled(PRIORITY_HIGH);
+            rig.hub.issue(2, &[]);
+            rig.hub.edit(7, |issue| issue.linked = vec![2]);
+            let report = rig.pass();
+            assert_eq!(rig.claimed_issues(), vec![5]);
+            assert!(
+                waiting_reason(&report, 7).is_some_and(|r| r.contains("#2")),
+                "{report:?}"
+            );
+        }
+
+        #[test]
+        fn a_postponed_high_issue_waits_as_postponed_and_the_oldest_other_is_claimed() {
+            let mut rig = rig_with_seven_labelled(PRIORITY_HIGH);
+            rig.hub.edit(7, |issue| issue.labels.push(POSTPONED.into()));
+            let report = rig.pass();
+            assert_eq!(rig.claimed_issues(), vec![5]);
+            assert!(waiting_reason(&report, 7).is_some_and(|r| r.contains("postponed")));
+        }
+
+        #[test]
+        fn the_label_matches_in_any_case() {
+            let mut rig = rig_with_seven_labelled("Priority:High");
+            rig.pass();
+            assert_eq!(rig.claimed_issues(), vec![7]);
+        }
+
+        #[test]
+        fn the_status_lists_the_ready_queue_in_claim_order() {
+            let mut rig = rig_with_seven_labelled(PRIORITY_HIGH);
+            rig.hub.issue(3, &["factory:ready", PRIORITY_HIGH]);
+            rig.fleet_settings(|f| f.max_runs = 0);
+            rig.pass();
+            let queue: Vec<u64> = rig.status().ready.iter().map(|w| w.issue).collect();
+            assert_eq!(queue, vec![3, 7, 5, 9]);
         }
     }
 
