@@ -488,4 +488,43 @@ describe("useFleetAlerts present", () => {
     await renderApp(<Present />);
     expect(await screen.findByText("true")).toBeTruthy();
   });
+
+  /** A first read that answers `first`, then every poll after it failing; resolves once the failure has been read and rendered. */
+  async function thenFailing(first: AttentionItem[]) {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let polls = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        polls += 1;
+        return polls === 1 ? json(200, { items: first }) : json(500, { error: "the store cannot be read" });
+      }),
+    );
+    await renderApp(
+      <>
+        <Present />
+        <Alerts />
+      </>,
+    );
+    await waitFor(() => expect(polls).toBe(1));
+    await act(() => vi.advanceTimersByTimeAsync(50));
+    await act(() => vi.advanceTimersByTimeAsync(ATTENTION_EVERY + 100));
+    await waitFor(() => expect(polls).toBeGreaterThan(1));
+    await act(() => vi.advanceTimersByTimeAsync(100));
+  }
+
+  it("stays false when a poll fails after a read that listed nothing, because the last good list stands", async () => {
+    await thenFailing([]);
+    expect(screen.getByText("false")).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "Fleet alerts" })).toBeNull();
+  });
+
+  it("stays true with the same list, and no could-not-check line, when a poll fails after a read that listed an item", async () => {
+    await thenFailing([offline]);
+    expect(screen.getByText("true")).toBeTruthy();
+    const group = screen.getByRole("region", { name: "Fleet alerts" });
+    expect(within(group).getByText(offline.what)).toBeTruthy();
+    expect(within(group).getByText("1")).toBeTruthy();
+    expect(group.textContent).not.toContain("Could not check");
+  });
 });
