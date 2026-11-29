@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { createRootRoute, createRoute, createRouter, useNavigate, useParams, useRouterState } from "@tanstack/react-router";
+import { createRootRoute, createRoute, createRouter, Link, useNavigate, useParams, useRouterState } from "@tanstack/react-router";
 import { type ComponentProps, useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { Board, lensOf } from "./Board";
 // The extension is spelled out: on a case-insensitive disk (macOS) "./Factory" finds factory.ts first.
@@ -37,7 +37,7 @@ import { Rail } from "./Rail";
 import { loadRail, saveRail } from "./collapsed";
 import { useMemory } from "./memory";
 import { MD, useMediaQuery } from "./media";
-import { AttentionList } from "./attention/AttentionList";
+import { FleetAlerts, useFleetAlerts, type FleetAlertsSummary } from "./attention/AttentionList";
 import { WaitingList } from "./placement/WaitingList";
 import { upNext } from "./needing";
 import { NextUp, useOpenStanding } from "./NextUp";
@@ -117,10 +117,11 @@ import { SettingsPage } from "./SettingsPage";
  * the page, or as a desktop alert while you are not; coming back after a while, a catch-up card
  * heads the same stack. Settings → Notifications, reached from Settings or the palette, is where all three are set; a screen reader hears the
  * news whatever it is set to. While any terminal needs you, a strip heads the page, in its flow above
- * the board, the machines, the factory, Settings or an open terminal's header: how many need you and the next
- * one, which it (or Cmd+J from anywhere) opens, in the board's order. Beside it, folded, what else
- * needs a person (a session's own question, stall or failure is the strip's) and the creates waiting
- * for a machine, so none of them lies over a control, folded or open; the steps column keeps its own height.
+ * the machines, the factory, Settings, an open terminal's header or the board's shipping and timeline lenses: how many need you and the next
+ * one, which it (or Cmd+J from anywhere) opens, in the board's order. On the board's lanes the Needs you
+ * section is that queue, so no strip shows there. Beside the strip, on every page but the board's lanes, an "N alerts" chip
+ * ("Alerts unread" when the read failed) goes to the board while the fleet has alerts (`useFleetAlerts`), which the top bar's Board link marks with a dot too; the board lists them.
+ * The first-run page has no board, so there the strip holds the waiting list and the Fleet alerts group in place of the chip.
  *
  * Settings (`/settings`, `/settings/$category`, `/settings/machines/$machine`) takes the place of the
  * board: categories on the left in two groups, Fleet (Factory, Projects, Machines) and This browser
@@ -321,6 +322,8 @@ function Layout() {
   });
   useShortcut("f", terminalId ? () => setFinding((n) => n + 1) : undefined);
   useShortcut("\\", terminalId ? () => (split ? setSplit(undefined) : setJump("beside")) : undefined);
+  const fleetAlerts = useFleetAlerts();
+  const alerts: FleetAlertsSummary = { count: fleetAlerts.items.length, failed: fleetAlerts.error !== null, present: fleetAlerts.present };
   const next = upNext(machines, terminalId);
   const standing = useOpenStanding(terminalId, located !== undefined && needsYouIn(located.glyph, located.workspace.factory));
   useShortcut("j", next ? () => show(next.next.terminal) : undefined);
@@ -344,6 +347,8 @@ function Layout() {
   // its workspace was made but its session failed, so what happened stays on screen.
   const firstRun = !terminalId && !onMachines && !onFactory && !onSettings && state.synced && (workspaces.length === 0 || launch.create.isPending || (launch.made && launch.create.isError));
   const board = !terminalId && !onMachines && !onFactory && !onSettings && !firstRun;
+  // The strip leads to what needs you on every page but the board's lanes, where the Needs you section is that queue.
+  const lanesShown = board && lens === "lanes";
 
   // On a narrow screen the sidebar is a drawer over whatever is shown: the board, the machines view
   // or a terminal. Collapsed to the rail, it is only the drawer, and the rail takes its place.
@@ -377,7 +382,7 @@ function Layout() {
           >
             <div className="flex h-dvh flex-col overflow-hidden bg-neutral-950 text-neutral-100">
               <div {...frozen} className="flex shrink-0 flex-col">
-                <TopBar machines={machines} factory={state.factory} onJump={openJump} onCreate={() => openCreate()} />
+                <TopBar machines={machines} factory={state.factory} alerts={alerts} onJump={openJump} onCreate={() => openCreate()} />
               </div>
               <div className="relative flex min-h-0 flex-1">
                 {rail && (
@@ -401,11 +406,21 @@ function Layout() {
                   </div>
                 )}
                 <main className="flex min-w-0 flex-1 flex-col">
-                  {/* In the flow, so what is below gives up the room it takes; none while all are empty, and at most half the screen. Folded cards sit beside the strip, an open one takes a row. */}
+                  {/* In the flow, so what is below gives up the room it takes; none while all are empty, and at most half the screen. The alerts chip sits beside the strip; on the first-run page the waiting list sits there, and the Fleet alerts group takes a row of its own. */}
                   <div className="flex max-h-[50dvh] shrink-0 flex-wrap content-start gap-2 overflow-y-auto p-2 empty:hidden">
-                    {next && <NextUp next={next.next} others={next.others} open={standing} />}
-                    <AttentionList folded />
-                    <WaitingList folded />
+                    {!lanesShown && next && <NextUp next={next.next} others={next.others} open={standing} />}
+                    {firstRun && <WaitingList />}
+                    {firstRun && fleetAlerts.present && (
+                      // A row of its own, so its one-line alerts have the width their text takes.
+                      <div className="pointer-events-auto basis-full">
+                        <FleetAlerts {...fleetAlerts} />
+                      </div>
+                    )}
+                    {!lanesShown && !firstRun && fleetAlerts.present && (
+                      <Link to="/" className="pointer-events-auto flex-none self-start rounded-lg border border-neutral-700 bg-neutral-900 px-3 py-2 text-sm font-medium text-neutral-300 shadow-lg shadow-black/50 hover:bg-neutral-800">
+                        {alerts.failed ? "Alerts unread" : `${alerts.count} ${alerts.count === 1 ? "alert" : "alerts"}`}
+                      </Link>
+                    )}
                   </div>
                   {terminalId && (
                     <div {...frozen} className="flex shrink-0">
@@ -459,7 +474,7 @@ function Layout() {
                     {/* Hidden while empty, so it never lies over a terminal. */}
                     <div {...frozen} className="absolute inset-0 empty:hidden">
                       {firstRun && <Launchpad projects={state.settings.projects} workspaces={workspaces} launch={launch} onCreated={started} onMenu={() => setDrawer(true)} />}
-                      {!terminalId && onFactory && state.synced && <Factory statuses={state.factory} settings={state.settings} machines={machines} />}
+                      {!terminalId && onFactory && state.synced && <Factory statuses={state.factory} settings={state.settings} machines={machines} onChanges={openChanges} />}
                       {!terminalId && onSettings && state.synced && <SettingsPage notify={notify} machines={machines} here={here} state={state} />}
                       {!terminalId && onMachines && <MachinesPage machines={machines} history={samples} here={here} connected={connected} onCreate={(machine) => openCreate("", machine)} />}
                       {/* The lanes, the shipping grouping and the timeline are one element, so their shared head is never remounted. */}
