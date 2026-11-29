@@ -34,6 +34,8 @@
 //! - `POST /api/machines/{id}/limits` and `POST /api/machines/{id}/limits/clear`: set and clear a
 //!   machine's placement limits, see [`machine_limits`].
 //! - `POST /api/machines/{id}/remove`: removes a machine from the fleet, see [`machine_remove`].
+//! - `GET /api/machines/{id}/link` and `POST /api/machines/{id}/check`: why a machine is offline,
+//!   and a dial to it now, see [`machine_link`].
 //! - `POST /api/machines/{id}/update` `{tag}`: installs the machine's ready release, from any
 //!   machine, see [`machine_update`].
 //! - `POST /api/machines/{id}/secrets` `{name, value}` and `POST /api/machines/{id}/github/default`
@@ -90,7 +92,8 @@
 //!
 //! An error is `{"error": "..."}` with a status that says what kind it was, a request axum
 //! refuses (a body that is not the JSON wanted, an unknown route or method, a socket path asked
-//! for without an upgrade) included.
+//! for without an upgrade) included. A repo git cannot fetch adds `"reason": "git_fetch"`, so a
+//! client can point at the project's address without reading the text.
 //!
 //! The server is bound by [`bind`], which refuses any address but loopback and Tailscale's.
 //! A browser can still be made to call it from any page it has open, so every request must
@@ -152,6 +155,7 @@ mod files;
 mod machine;
 pub mod machine_add;
 pub mod machine_limits;
+mod machine_link;
 pub mod machine_names;
 pub mod machine_priority;
 pub mod machine_remove;
@@ -214,6 +218,8 @@ pub fn router(api: Api) -> Router {
     Router::new()
         .route("/api/state", get(state))
         .route("/api/machines", get(machines))
+        .route("/api/machines/{id}/link", get(machine_link::link))
+        .route("/api/machines/{id}/check", post(machine_link::check))
         .route("/api/events", get(events))
         .route("/api/terminals/{id}", get(terminals::socket))
         .route("/api/terminals/{id}/close", post(close_terminal))
@@ -387,7 +393,8 @@ fn shown(mut settings: SharedSettings) -> SharedSettings {
 
 // --- errors ---
 
-/// Why a request failed, answered as `{"error": "..."}` with its status.
+/// Why a request failed, answered as `{"error": "..."}` with its status, and a `reason` for a
+/// repo git cannot fetch.
 enum ApiError {
     /// A path names nothing here.
     NotFound(String),
@@ -515,7 +522,16 @@ impl IntoResponse for ApiError {
         if status.is_server_error() {
             tracing::warn!("api: {message}");
         }
-        error(status, message)
+        match &self {
+            Self::Workspace(WorkspaceError::Git {
+                command: "fetch", ..
+            }) => (
+                status,
+                Json(serde_json::json!({ "error": message, "reason": "git_fetch" })),
+            )
+                .into_response(),
+            _ => error(status, message),
+        }
     }
 }
 
@@ -1490,6 +1506,7 @@ mod factory_events {
             gate_infra: Vec::new(),
             finished: Vec::new(),
             foreign: Vec::new(),
+            credential: None,
         }
     }
 

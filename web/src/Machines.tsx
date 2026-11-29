@@ -1,8 +1,9 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { byUrgency, rows, type MachineView } from "./fleet";
 import { plural, urgency, type Glyph } from "./labels";
 import { NextTaskHead, RoomLine } from "./MachineRoom";
-import { limitsText } from "./machineApi";
+import { checkMachine, limitsText, machineLink } from "./machineApi";
 import { heardAgo, scaled, span, spanWords, type History, type Point } from "./samples";
 import { rooms, type Room } from "./room";
 import { glyphFill, glyphText, StateGlyph } from "./StateGlyph";
@@ -232,9 +233,10 @@ function MachineCard({
       )}
 
       {away && (
-        <p className="mx-4 mt-3 rounded-lg bg-red-400/10 px-3 py-2 text-xs text-red-300">
-          {plural(all.length, "terminal")} unreachable until it is heard from. Its numbers are the last known.
-        </p>
+        <div className="mx-4 mt-3 flex flex-col gap-1.5 rounded-lg bg-red-400/10 px-3 py-2 text-xs text-red-300">
+          <p>{plural(all.length, "terminal")} unreachable until it is heard from. Its numbers are the last known.</p>
+          <OfflineWhy id={machine.id} name={machine.name} now={now} />
+        </div>
       )}
 
       <States glyphs={all.map((r) => r.glyph)} />
@@ -355,5 +357,49 @@ function Spark({
         />
       )}
     </div>
+  );
+}
+
+/** How often an offline card asks why the machine cannot be reached. */
+const WHY_EVERY = 5_000;
+
+/**
+ * Why this machine last failed to reach an offline one, and a button that dials it now. The
+ * daemon already dials every second; Check now gives a fresh answer on request.
+ */
+function OfflineWhy({ id, name, now }: { id: string; name: string; now: number }) {
+  const client = useQueryClient();
+  const key = ["machine-link", id];
+  const link = useQuery({ queryKey: key, queryFn: () => machineLink(id), refetchInterval: WHY_EVERY, retry: false });
+  const check = useMutation({
+    mutationFn: () => checkMachine(id),
+    onSettled: () => client.invalidateQueries({ queryKey: key }),
+  });
+  const why = link.data?.why;
+  const ago = link.data?.ago_secs;
+  return (
+    <>
+      {why && (
+        <p className="text-red-200">
+          <span className="text-red-300/80">Last try{ago !== null && ago !== undefined ? `, ${heardAgo(now - ago * 1000, now)}` : ""}: </span>
+          <span className="font-mono">{why}</span>
+        </p>
+      )}
+      <p className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          onClick={() => check.mutate()}
+          disabled={check.isPending}
+          className="rounded-md border border-red-300/30 px-2 py-0.5 font-medium text-red-200 hover:bg-red-400/10 disabled:opacity-60"
+        >
+          {check.isPending ? "Checking…" : "Check now"}
+        </button>
+        <span aria-live="polite">
+          {check.data?.reached && `Reached ${name} just now. It shows online once it sends its records.`}
+          {check.data && !check.data.reached && "Still not reached."}
+          {check.error && `The check failed: ${check.error.message}`}
+        </span>
+      </p>
+    </>
   );
 }

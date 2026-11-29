@@ -5,19 +5,23 @@
 //!
 //! A machine qualifies for the factory only when it is online, has published a
 //! [`MachineHeld`] (a machine on protocol 4 never does, so the factory places nothing there),
-//! holds a token for the project's login and has the `factory-build` skill. Among those, P1's
-//! [`placement::place`] picks: the lowest load per core under every limit, then the fewest
-//! sessions.
+//! holds a token for the project's login and has the `factory-build` skill. A gate goes to the
+//! machine P1's [`placement::place`] picks among those: the lowest load per core under every
+//! limit, then the fewest sessions. A run goes to the narrowest machine first: of the machines
+//! that pass every limit, the one that lists the fewest distinct logins of projects whose
+//! factory is on, so a machine only one project can use is left to it. Machines tied on that
+//! keep the order of `place`. [`place_claim`] is a run that is also told which machines are
+//! [`Kept`] for a stronger waiting project, and passes those over.
 //!
-//! [`place_run`] keeps to every limit, the session limit included, and counts each machine it
-//! picked earlier in the same pass one session fuller, as the spec's shared settings say of a
-//! pass that claims more than one issue, and so too each run the caller holds on a machine with
-//! [`Reserved::hold`]. [`place_gate`] keeps to the load and disk limits only:
+//! [`place_run`] and [`place_claim`] keep to every limit, the session limit included, and count
+//! each machine they picked earlier in the same pass one session fuller, as the spec's shared
+//! settings say of a pass that claims more than one issue, and so too each run the caller holds
+//! on a machine with [`Reserved::hold`]. [`place_gate`] keeps to the load and disk limits only:
 //! a gate has no session. Neither sends anything; the caller makes the workspace.
 //!
 //! [`slots`] counts what is free of the fleet's `max_runs` and `max_gates`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use foundry_proto::factory::{FactorySettings, MachineHeld};
 use foundry_proto::ids::MachineId;
@@ -63,19 +67,64 @@ pub struct Slots {
     pub gates_free: u32,
 }
 
-/// The machine a run's session goes to, among the machines that qualify (see the module), or
-/// one reason per machine passed over, in the order of the view's samples, such as
-/// `vps: no token for rawphp` or `mac: sessions 4 at limit 4`. Each machine named by
-/// `settings`, or by its id when they do not name it. The machine picked is counted one session
-/// fuller in `reserved` for the rest of the pass; a refusal reserves nothing. The answer is
-/// always a [`Target::Machine`].
+/// The machine a run's session goes to, among the machines that qualify (see the module), the
+/// narrowest first (see [`place_claim`]), or one reason per machine passed over, in the order
+/// of the view's samples, such as `vps: no token for rawphp` or `mac: sessions 4 at limit 4`.
+/// Each machine named by `settings`, or by its id when they do not name it. The machine picked
+/// is counted one session fuller in `reserved` for the rest of the pass; a refusal reserves
+/// nothing. The answer is always a [`Target::Machine`].
 pub fn place_run(
     view: &dyn FleetView,
     settings: &SharedSettings,
     login: &str,
     reserved: &mut Reserved,
 ) -> Result<Target, Vec<String>> {
-    let machine = pick(view, settings, login, reserved, &settings.limits)?;
+    place_claim(view, settings, login, reserved, &[]).map_err(|refused| refused.reasons)
+}
+
+/// A machine kept for a stronger waiting project: the login it acts as and the project's name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Kept {
+    pub login: String,
+    pub name: String,
+}
+
+/// Why no machine can take a claim.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Refused {
+    /// One reason per machine passed over, in the order of the view's samples.
+    pub reasons: Vec<String>,
+    /// The distinct names of the projects some machine was kept for, in the order of the
+    /// samples.
+    pub kept_for: Vec<String>,
+    /// There was a refusal, and every one of them was a machine kept for a stronger project.
+    pub all_kept: bool,
+}
+
+/// As [`place_run`], for a claim, told which machines are kept. A machine that qualifies (it
+/// holds the claiming login's token and the skill) but whose [`MachineHeld`] lists the login of
+/// a project in `kept` is passed over with `<machine>: kept for <name>` (every name that
+/// applies, joined by `, `), before any limit is looked at, so it is a candidate no more. A
+/// machine with no token or no skill keeps that reason. Of the rest it picks the narrowest
+/// machine that passes every limit: the one that lists the fewest distinct logins of projects
+/// whose factory is on, then the order of [`placement::place`]. A refusal is a [`Refused`],
+/// and reserves nothing.
+pub fn place_claim(
+    view: &dyn FleetView,
+    settings: &SharedSettings,
+    login: &str,
+    reserved: &mut Reserved,
+    kept: &[Kept],
+) -> Result<Target, Refused> {
+    let machine = pick(
+        view,
+        settings,
+        login,
+        reserved,
+        &settings.limits,
+        kept,
+        true,
+    )?;
     reserved.hold(machine);
     Ok(Target::Machine(machine))
 }
@@ -97,7 +146,17 @@ pub fn place_gate(
             (*machine, limits)
         })
         .collect();
-    pick(view, settings, login, &Reserved::default(), &limits).map(Target::Machine)
+    pick(
+        view,
+        settings,
+        login,
+        &Reserved::default(),
+        &limits,
+        &[],
+        false,
+    )
+    .map(Target::Machine)
+    .map_err(|refused| refused.reasons)
 }
 
 /// The run and gate slots free: `max_runs` less the `runs` that hold a slot as
@@ -115,35 +174,53 @@ fn saturated(count: usize) -> u32 {
 }
 
 /// The pick of [`placement::place`] among the machines that qualify, under `limits`, with the
-/// sessions `reserved` holds added to each machine's newest sample.
+/// sessions `reserved` holds added to each machine's newest sample. A machine that qualifies
+/// but lists the login of a project in `kept` is refused as kept before any limit is looked at.
+/// With `narrow`, the machines that pass every limit are found by asking `place` again with
+/// each pick removed, so they come in its order, and the pick is the one that lists the fewest
+/// logins of projects whose factory is on, the first of them in that order.
 fn pick(
     view: &dyn FleetView,
     settings: &SharedSettings,
     login: &str,
     reserved: &Reserved,
     limits: &BTreeMap<MachineId, Limits>,
-) -> Result<MachineId, Vec<String>> {
+    kept: &[Kept],
+    narrow: bool,
+) -> Result<MachineId, Refused> {
     let samples = newest(view.samples());
     let mut refused: BTreeMap<MachineId, String> = BTreeMap::new();
+    // The machines refused as kept, with the project names each is kept for.
+    let mut kept_on: BTreeMap<MachineId, Vec<String>> = BTreeMap::new();
     let mut candidates = Vec::new();
     for sample in &samples {
         let machine = sample.owner;
+        let target = Target::Machine(machine);
         // An offline machine is left to `place`, which says so: what it last said it holds may
         // be out of date.
-        let why = if view.online(Target::Machine(machine)) {
-            not_held(view.held(Target::Machine(machine)), login)
+        let online = view.online(target);
+        let why = if online {
+            not_held(view.held(target), login)
         } else {
             None
         };
-        match why {
-            Some(why) => {
-                refused.insert(machine, format!("{}: {why}", name(settings, machine)));
-            }
-            None => {
-                let mut sample = sample.clone();
-                sample.body.sessions = sample.body.sessions.saturating_add(reserved.on(machine));
-                candidates.push(sample);
-            }
+        let names = if online && why.is_none() {
+            kept_for(view.held(target), kept)
+        } else {
+            Vec::new()
+        };
+        if let Some(why) = why {
+            refused.insert(machine, format!("{}: {why}", name(settings, machine)));
+        } else if !names.is_empty() {
+            refused.insert(
+                machine,
+                format!("{}: kept for {}", name(settings, machine), names.join(", ")),
+            );
+            kept_on.insert(machine, names);
+        } else {
+            let mut sample = sample.clone();
+            sample.body.sessions = sample.body.sessions.saturating_add(reserved.on(machine));
+            candidates.push(sample);
         }
     }
     let online = candidates
@@ -151,17 +228,86 @@ fn pick(
         .map(|s| s.owner)
         .filter(|machine| view.online(Target::Machine(*machine)))
         .collect();
-    let reasons = match placement::place(&candidates, limits, &online) {
-        Ok(machine) => return Ok(machine),
-        Err(reasons) => reasons,
+    let mut passing = Vec::new();
+    let reasons = loop {
+        match placement::place(&candidates, limits, &online) {
+            Ok(machine) => {
+                passing.push(machine);
+                if !narrow {
+                    break Vec::new();
+                }
+                candidates.retain(|s| s.owner != machine);
+            }
+            Err(reasons) => break reasons,
+        }
     };
+    if let Some(first) = passing.first().copied() {
+        if !narrow {
+            return Ok(first);
+        }
+        return Ok(narrowest(view, settings, &passing).unwrap_or(first));
+    }
     for reason in reasons {
         refused.insert(reason.machine, reason.text(&name(settings, reason.machine)));
     }
-    Err(samples
+    let mut kept_names: Vec<String> = Vec::new();
+    for names in samples.iter().filter_map(|s| kept_on.get(&s.owner)) {
+        for name in names {
+            if !kept_names.contains(name) {
+                kept_names.push(name.clone());
+            }
+        }
+    }
+    let reasons: Vec<String> = samples
         .iter()
         .filter_map(|s| refused.remove(&s.owner))
-        .collect())
+        .collect();
+    Err(Refused {
+        all_kept: !reasons.is_empty() && kept_on.len() == reasons.len(),
+        reasons,
+        kept_for: kept_names,
+    })
+}
+
+/// Of `passing`, in the order of [`placement::place`], the machine that lists the fewest distinct
+/// logins of projects whose factory is on, the first of them on a tie.
+fn narrowest(
+    view: &dyn FleetView,
+    settings: &SharedSettings,
+    passing: &[MachineId],
+) -> Option<MachineId> {
+    let on: BTreeSet<&str> = settings
+        .project_factory
+        .values()
+        .filter(|f| f.on)
+        .flat_map(|f| f.logins.iter().map(String::as_str))
+        .collect();
+    let width = |machine: MachineId| {
+        view.held(Target::Machine(machine)).map_or(0, |held| {
+            held.logins
+                .iter()
+                .map(String::as_str)
+                .filter(|login| on.contains(login))
+                .collect::<BTreeSet<_>>()
+                .len()
+        })
+    };
+    let least = passing.iter().map(|m| width(*m)).min()?;
+    passing.iter().copied().find(|m| width(*m) == least)
+}
+
+/// The distinct names of the projects in `kept` whose login `held` lists.
+fn kept_for(held: Option<&MachineHeld>, kept: &[Kept]) -> Vec<String> {
+    let Some(held) = held else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = Vec::new();
+    for keep in kept {
+        if held.logins.contains(&keep.login) && !names.contains(&keep.name) {
+            names.push(keep.name.clone());
+        }
+    }
+    names
 }
 
 /// Why a machine that holds `held` cannot take a run of `login`, or `None` when it can. The
@@ -888,6 +1034,237 @@ mod tests {
                 runs_free: 0,
                 gates_free: 0
             }
+        );
+    }
+
+    /// `settings` with a factory on for each of `logins`.
+    fn with_factories(mut settings: SharedSettings, logins: &[&str]) -> SharedSettings {
+        for (n, login) in logins.iter().enumerate() {
+            settings.project_factory.insert(
+                foundry_proto::ids::ProjectId(uuid::Uuid::from_u128(n as u128 + 1)),
+                foundry_proto::factory::ProjectFactory {
+                    on: true,
+                    logins: vec![(*login).to_owned()],
+                    ..Default::default()
+                },
+            );
+        }
+        settings
+    }
+
+    fn kept(login: &str, name: &str) -> Kept {
+        Kept {
+            login: login.to_owned(),
+            name: name.to_owned(),
+        }
+    }
+
+    #[test]
+    fn a_run_goes_to_the_narrowest_machine_that_passes_every_limit() {
+        let (mac, vps, settings) = two();
+        let settings = with_factories(settings, &["tomkaczocha", "rawphp"]);
+        // The mac holds only the one login and is the busier; the vps holds both.
+        let view = StoreView::builder()
+            .sample(sample(mac, 1, 0.6))
+            .sample(sample(vps, 0, 0.1))
+            .held(mac, holds(&["tomkaczocha"], true))
+            .held(vps, holds(&["tomkaczocha", "rawphp"], true))
+            .online(mac)
+            .online(vps)
+            .build();
+        let mut reserved = Reserved::default();
+        assert_eq!(
+            place_run(&view, &settings, "tomkaczocha", &mut reserved),
+            Ok(Target::Machine(mac))
+        );
+        // A gate keeps today's order: the lowest load.
+        assert_eq!(
+            place_gate(&view, &settings, "tomkaczocha"),
+            Ok(Target::Machine(vps))
+        );
+    }
+
+    #[test]
+    fn a_machine_over_a_limit_is_not_preferred_for_being_narrow() {
+        let (mac, vps, settings) = two();
+        let settings = with_factories(settings, &["tomkaczocha", "rawphp"]);
+        let view = StoreView::builder()
+            .sample(sample(mac, 4, 0.1))
+            .sample(sample(vps, 0, 0.1))
+            .held(mac, holds(&["tomkaczocha"], true))
+            .held(vps, holds(&["tomkaczocha", "rawphp"], true))
+            .online(mac)
+            .online(vps)
+            .build();
+        assert_eq!(
+            place_run(&view, &settings, "tomkaczocha", &mut Reserved::default()),
+            Ok(Target::Machine(vps))
+        );
+    }
+
+    #[test]
+    fn a_machine_kept_for_a_stronger_project_is_refused_and_another_is_picked() {
+        let (mac, vps, settings) = two();
+        let view = StoreView::builder()
+            .sample(sample(mac, 0, 0.1))
+            .sample(sample(vps, 2, 0.8))
+            .held(mac, holds(&[LOGIN, "other"], true))
+            .held(vps, holds(&[LOGIN], true))
+            .online(mac)
+            .online(vps)
+            .build();
+        let keep = [kept("other", "alpha")];
+        let mut reserved = Reserved::default();
+        assert_eq!(
+            place_claim(&view, &settings, LOGIN, &mut reserved, &keep).map_err(|r| r.reasons),
+            Ok(Target::Machine(vps))
+        );
+        // Both kept: each is refused with the project it is kept for, in the samples' order.
+        let both = StoreView::builder()
+            .sample(sample(mac, 0, 0.1))
+            .sample(sample(vps, 2, 0.8))
+            .held(mac, holds(&[LOGIN, "other", "third"], true))
+            .held(vps, holds(&[LOGIN, "other"], true))
+            .online(mac)
+            .online(vps)
+            .build();
+        let keep = [kept("other", "alpha"), kept("third", "beta")];
+        let mut reserved = Reserved::default();
+        assert_eq!(
+            place_claim(&both, &settings, LOGIN, &mut reserved, &keep).map_err(|r| r.reasons),
+            Err(vec![
+                "mac: kept for alpha, beta".to_owned(),
+                "vps: kept for alpha".to_owned()
+            ])
+        );
+        assert_eq!(reserved, Reserved::default());
+        // Nothing kept is today's pick.
+        assert_eq!(
+            place_claim(&both, &settings, LOGIN, &mut reserved, &[]).map_err(|r| r.reasons),
+            place_run(&both, &settings, LOGIN, &mut Reserved::default())
+        );
+    }
+
+    #[test]
+    fn a_kept_machine_is_refused_as_kept_whether_or_not_it_is_over_a_limit() {
+        let (mac, vps, settings) = two();
+        let view = StoreView::builder()
+            .sample(sample(mac, 4, 0.1))
+            .sample(sample(vps, 0, 0.5))
+            .held(mac, holds(&[LOGIN, "other"], true))
+            .held(vps, holds(&[LOGIN, "other"], true))
+            .online(mac)
+            .online(vps)
+            .build();
+        let keep = [kept("other", "alpha")];
+        let refused =
+            place_claim(&view, &settings, LOGIN, &mut Reserved::default(), &keep).unwrap_err();
+        assert_eq!(
+            refused.reasons,
+            vec![
+                "mac: kept for alpha".to_owned(),
+                "vps: kept for alpha".to_owned()
+            ]
+        );
+        // Named once, though kept on two machines, and every refusal was a kept one.
+        assert_eq!(refused.kept_for, vec!["alpha".to_owned()]);
+        assert!(refused.all_kept);
+    }
+
+    #[test]
+    fn a_machine_with_no_token_keeps_that_reason_and_is_not_kept_for() {
+        let (mac, vps, settings) = two();
+        let view = StoreView::builder()
+            .sample(sample(mac, 0, 0.1))
+            .sample(sample(vps, 0, 0.5))
+            .held(mac, holds(&["other"], true))
+            .held(vps, holds(&[LOGIN, "other"], true))
+            .online(mac)
+            .online(vps)
+            .build();
+        let keep = [kept("other", "alpha")];
+        let refused =
+            place_claim(&view, &settings, LOGIN, &mut Reserved::default(), &keep).unwrap_err();
+        assert_eq!(
+            refused.reasons,
+            vec![
+                "mac: no token for rawphp".to_owned(),
+                "vps: kept for alpha".to_owned()
+            ]
+        );
+        assert_eq!(refused.kept_for, vec!["alpha".to_owned()]);
+        assert!(!refused.all_kept, "one refusal was for something else");
+    }
+
+    #[test]
+    fn a_refusal_with_nothing_kept_is_not_all_kept() {
+        let (mac, _, settings) = two();
+        let view = StoreView::builder().sample(sample(mac, 0, 0.1)).build();
+        let refused =
+            place_claim(&view, &settings, LOGIN, &mut Reserved::default(), &[]).unwrap_err();
+        assert!(refused.kept_for.is_empty());
+        assert!(!refused.all_kept);
+        let none = StoreView::builder().build();
+        let refused =
+            place_claim(&none, &settings, LOGIN, &mut Reserved::default(), &[]).unwrap_err();
+        assert!(refused.reasons.is_empty());
+        assert!(
+            !refused.all_kept,
+            "no refusal at all is not every refusal kept"
+        );
+    }
+
+    #[test]
+    fn every_login_of_a_project_with_two_makes_a_machine_wider() {
+        let (mac, vps, mut settings) = two();
+        settings.project_factory.insert(
+            foundry_proto::ids::ProjectId(uuid::Uuid::from_u128(1)),
+            foundry_proto::factory::ProjectFactory {
+                on: true,
+                logins: vec!["tomkaczocha".to_owned(), "rawphp".to_owned()],
+                ..Default::default()
+            },
+        );
+        // The vps holds both of the project's logins and the mac one: the mac is the narrower
+        // though it is the busier, as when two projects name one login each.
+        let view = StoreView::builder()
+            .sample(sample(mac, 1, 0.6))
+            .sample(sample(vps, 0, 0.1))
+            .held(mac, holds(&["tomkaczocha"], true))
+            .held(vps, holds(&["tomkaczocha", "rawphp"], true))
+            .online(mac)
+            .online(vps)
+            .build();
+        assert_eq!(
+            place_run(&view, &settings, "tomkaczocha", &mut Reserved::default()),
+            Ok(Target::Machine(mac))
+        );
+    }
+
+    #[test]
+    fn a_login_of_a_project_whose_factory_is_off_does_not_make_a_machine_wider() {
+        let (mac, vps, settings) = two();
+        let mut settings = with_factories(settings, &["tomkaczocha"]);
+        settings.project_factory.insert(
+            foundry_proto::ids::ProjectId(uuid::Uuid::from_u128(99)),
+            foundry_proto::factory::ProjectFactory {
+                on: false,
+                logins: vec!["rawphp".to_owned()],
+                ..Default::default()
+            },
+        );
+        // Both are as narrow as each other for a run, so the lower load decides.
+        let view = StoreView::builder()
+            .sample(sample(mac, 1, 0.6))
+            .sample(sample(vps, 0, 0.1))
+            .held(mac, holds(&["tomkaczocha"], true))
+            .held(vps, holds(&["tomkaczocha", "rawphp"], true))
+            .online(mac)
+            .online(vps)
+            .build();
+        assert_eq!(
+            place_run(&view, &settings, "tomkaczocha", &mut Reserved::default()),
+            Ok(Target::Machine(vps))
         );
     }
 }

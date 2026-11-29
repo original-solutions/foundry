@@ -1801,7 +1801,7 @@ fn carry_on(
             }
         }
     }
-    let title = detail.map(|detail| detail.title);
+    let title = detail.map(|detail| detail.into_read().title);
     let launched = Launched {
         run,
         seen,
@@ -1824,10 +1824,13 @@ fn carry_on(
     let Some(approved_at) = &seen.approved_at else {
         return Err(RunError::Invalid(format!("run {run} records no approval")));
     };
-    match ctx
-        .tracker
-        .text_check(ctx.repo(), issue, approved_at, &ctx.config.instructors)?
-    {
+    match ctx.tracker.text_check(
+        ctx.repo(),
+        issue,
+        approved_at,
+        &ctx.config.instructors,
+        ctx.project.bot.as_deref(),
+    )? {
         TextCheck::Unchanged => {}
         TextCheck::Changed => {
             let stop = Stop::new(CHANGED_DURING_BUILD);
@@ -4352,6 +4355,30 @@ mod tests {
             assert!(create_calls(&rig).is_empty());
         }
 
+        /// An issue the snapshot holds is open, as #413 has it: the resume asks nothing about
+        /// the close and goes on.
+        #[test]
+        fn an_issue_the_snapshot_holds_is_open_with_no_read() {
+            let (mut rig, run) = interrupted();
+            rig.sim.set_closed(true);
+            rig.snapshot = Some(snapshot_holding(&["factory:building"], &[LOGIN], UPDATED));
+            assert_ne!(pass(&rig, &run), ResumeStep::Abandoned);
+            assert!(!rig.finished(&run));
+            assert_eq!(issue_views(&rig.sim.calls(), ISSUE), 0);
+        }
+
+        /// An issue that has left the snapshot is read live, and a close ends the run as
+        /// before.
+        #[test]
+        fn a_closed_issue_that_left_the_snapshot_ends_an_interrupted_run() {
+            let (mut rig, run) = interrupted();
+            rig.sim.set_closed(true);
+            rig.snapshot = Some(snapshot_without_the_issue());
+            assert_eq!(pass(&rig, &run), ResumeStep::Abandoned);
+            assert!(rig.finished(&run));
+            assert_eq!(issue_views(&rig.sim.calls(), ISSUE), 1);
+        }
+
         /// Acceptance: a lost lease writes nothing more and asks nothing.
         #[test]
         fn a_lost_lease_writes_nothing() {
@@ -5621,6 +5648,37 @@ mod tests {
         fn resumed_in(rig: &Rig, run: &RunId) -> ResumeStep {
             rig.worker.on_start_session(Ok(resumed_session()));
             pass(rig, run)
+        }
+
+        /// The project's GitHub App bot is the factory: its edit of the text after the approval
+        /// does not stop the resume. With no App held for the owner it is a stranger's edit.
+        #[test]
+        fn a_text_the_projects_app_bot_edited_does_not_stop_the_resume() {
+            let edited_by_the_bot = || {
+                with_the_bot(&approval_answer(
+                    "2026-10-04T12:00:00Z",
+                    "tom",
+                    &[("2026-10-04T10:30:00Z", APP_SLUG)],
+                ))
+            };
+            let (mut rig, run) = at_the_start();
+            rig.project.bot = Some(APP_BOT.into());
+            rig.sim.set_approval(edited_by_the_bot());
+            assert!(matches!(
+                resumed_in(&rig, &run),
+                ResumeStep::Started { resumes: 1, .. }
+            ));
+            assert_eq!(start_calls(&rig).len(), 1);
+
+            let (rig, run) = at_the_start();
+            rig.sim.set_approval(edited_by_the_bot());
+            assert_eq!(
+                pass(&rig, &run),
+                ResumeStep::Stuck {
+                    reason: messages::CHANGED_DURING_BUILD.into()
+                }
+            );
+            assert!(start_calls(&rig).is_empty());
         }
 
         // testing-12.

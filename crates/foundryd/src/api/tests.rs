@@ -728,6 +728,58 @@ async fn the_ui_learns_which_machine_serves_it() {
 }
 
 #[tokio::test]
+async fn an_offline_machine_says_why_and_a_check_dials_it_now() {
+    let daemon = Daemon::new(TURN).await;
+    let peer = daemon.add_machine();
+    let json = |reply: &Reply| serde_json::from_str::<serde_json::Value>(&reply.body).unwrap();
+
+    let reply = daemon
+        .call("GET", &format!("/api/machines/{peer}/link"), None)
+        .await;
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    assert_eq!(
+        json(&reply),
+        serde_json::json!({"online": false, "why": null, "ago_secs": null})
+    );
+
+    let reply = daemon
+        .call("POST", &format!("/api/machines/{peer}/check"), None)
+        .await;
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    assert_eq!(
+        json(&reply),
+        serde_json::json!({"reached": false, "why": "no peers in these tests"})
+    );
+
+    let reply = daemon
+        .call("GET", &format!("/api/machines/{peer}/link"), None)
+        .await;
+    assert_eq!(
+        json(&reply),
+        serde_json::json!({"online": false, "why": "no peers in these tests", "ago_secs": 0}),
+        "the failed check is the latest trouble"
+    );
+
+    let me = daemon.me;
+    daemon.list_me("here");
+    let reply = daemon
+        .call("GET", &format!("/api/machines/{me}/link"), None)
+        .await;
+    assert_eq!(
+        json(&reply),
+        serde_json::json!({"online": true, "why": null, "ago_secs": null})
+    );
+
+    let stranger = MachineId::random();
+    for (method, path) in [("GET", "link"), ("POST", "check")] {
+        let reply = daemon
+            .call(method, &format!("/api/machines/{stranger}/{path}"), None)
+            .await;
+        assert_eq!(reply.status, 404, "{method} {path}: {}", reply.body);
+    }
+}
+
+#[tokio::test]
 async fn a_request_naming_another_host_is_refused() {
     // What a page whose name was rebound to this machine's address sends.
     let daemon = Daemon::new(TURN).await;
@@ -2746,6 +2798,27 @@ async fn assert_answered(error: WorkspaceError, status: u16) {
 }
 
 #[tokio::test]
+async fn a_repo_git_cannot_fetch_is_named_as_such_beside_the_text_and_no_other_git_failure_is() {
+    let reason = |command| async move {
+        let (_, body) = answered(ApiError::Workspace(WorkspaceError::Git {
+            command,
+            stderr: "fatal: 'notaurl' does not appear to be a git repository".into(),
+        }))
+        .await;
+        let body: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert!(
+            body["error"].as_str().unwrap().contains("notaurl"),
+            "{body}"
+        );
+        body.get("reason").cloned()
+    };
+    assert_eq!(reason("fetch").await, Some(serde_json::json!("git_fetch")));
+    assert_eq!(reason("worktree add").await, None);
+    let (_, body) = answered(ApiError::Workspace(WorkspaceError::UnknownBase("x".into()))).await;
+    assert!(!body.contains("reason"), "{body}");
+}
+
+#[tokio::test]
 async fn a_branch_name_that_is_no_plain_branch_is_unprocessable() {
     assert_answered(WorkspaceError::BranchRefused("-x/../main".into()), 422).await;
 }
@@ -2799,8 +2872,9 @@ async fn a_factory_project_whose_login_has_no_usable_token_here_is_unprocessable
             project,
             foundry_proto::factory::ProjectFactory {
                 on: true,
-                login: "octocat".into(),
+                logins: vec!["octocat".into()],
                 paused: false,
+                ..Default::default()
             },
         );
         assert!(store.apply_settings(settings).unwrap());

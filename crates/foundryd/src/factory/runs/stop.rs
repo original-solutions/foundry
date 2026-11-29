@@ -40,8 +40,9 @@
 //!   [`request`] that answered `Recorded`.
 //! - Call [`reconcile`] for every run of the project that is not `triage` or `needs-info`,
 //!   before `building::advance` and after `resume::advance` (as the runner calls `watch`
-//!   before `advance`): for a `building` run, a `pr-open` run (every pass: its pull request
-//!   and issue are read), a run whose stuck path this step began, and a finished run, which
+//!   before `advance`): for a `building` run, a `pr-open` run (its pull request read once per
+//!   [`PR_EVERY`] when the context carries a snapshot, and every pass when it does not), a run
+//!   whose stuck path this step began, and a finished run, which
 //!   costs no read of GitHub unless the fleet still shows a workspace of a stuck one. A stuck
 //!   run's issue is read only while a workspace of it is kept, and the pass is to read it no
 //!   more often than the runner's `STUCK_READ_EVERY_MS` (10 minutes): nothing here remembers
@@ -64,18 +65,25 @@
 //!    another step's is its own (`Skipped`, `not-building`).
 //! 3. A `pr-open` run: a pull request merged, closed or gone ends it (`end_run`, as merged or
 //!    closed); an open one with a closed issue abandons it. Nothing else is judged: a person's
-//!    work on a pull request is feedback.
+//!    work on a pull request is feedback. With a snapshot, the issue is open while the snapshot
+//!    holds it, and the pull request, once read open, is not read again for [`PR_EVERY`]: the
+//!    run is `Unchanged` in between, unless its issue has left the snapshot and a live read
+//!    finds it closed, when the pull request is read at once to tell its merge from a person's
+//!    close.
 //! 4. A `building` run, as the runner's `watch`: skipped when a relaunch or resume is decided
 //!    or a feedback round is under way (`feedback::round_pending`: decided, and its session not
 //!    launched, which includes the moment a cut leaves between the round's move and its second
 //!    decision line), with no session, with a stuck decision, a stop, questions posted, the gate holding it or a
-//!    pass recorded. Then the issue text since the approval: changed by someone who is not an
+//!    pass recorded. Then the issue text since the approval (read again only when the issue's
+//!    `updatedAt` in the snapshot moves, or after `RUN_READS_BACKSTOP`): changed by someone who is not an
 //!    instructor (`text-changed-during-build`), a history that cannot be judged
 //!    (`edits-unverifiable`) or no approval on record (`approval-unconfirmed`, no read) stops
 //!    the run, its session ended and its workspace kept; a run that reported a pull request
-//!    whose merge closed the issue is skipped (`pr-merged`) for `advance` to end. Then the
-//!    issue itself, one read: a person's close abandons the run, the run's own merge ends it,
-//!    and otherwise the label and the assignee are judged (see below).
+//!    whose merge closed the issue (read live) is skipped (`pr-merged`) for `advance` to end. Then the
+//!    issue itself, one read (none while the snapshot holds it): a person's close abandons the run, the run's own merge ends it,
+//!    and otherwise the label and the assignee are judged (see below): a person's move the
+//!    snapshot shows is judged again on a live read before the run is stopped, since the
+//!    snapshot's search can trail a write.
 //!
 //! The end of a run (a merged or closed pull request, a closed issue) winds its workspaces up
 //! BEFORE the run is finished, because the ledger takes no line after: the session is ended
@@ -168,6 +176,7 @@
 //!   issue with the text unchanged) is this step's, and ends it.
 
 use std::collections::BTreeSet;
+use std::time::Duration;
 
 use foundry_proto::factory::{RunEvent, RunId};
 use foundry_proto::ids::WorkspaceId;
@@ -176,19 +185,24 @@ use super::feedback;
 use super::gating;
 use super::progress::{
     Live, Seen, TEXT_CODE, UNCONFIRMED_CODE, UNVERIFIED_CODE, live_workspaces, pending_relaunch,
-    read_progress, step_text, text_stop,
+    read_progress, step_text, watched_text_stop,
 };
 use super::resume;
 use super::{
-    Closing, Progress, RunContext, RunError, Stop, StuckStop, abandon, closed_issue, end_own_merge,
-    end_run, go_stuck, progress_from, recorded_reason, workspace_id,
+    Closing, Progress, RunContext, RunError, Stop, StuckStop, abandon, closed_issue,
+    closed_issue_live, end_own_merge, end_run, go_stuck, issue_detail, moved_on_by_closing,
+    progress_from, recorded_reason, without_session, workspace_id,
 };
-use crate::factory::github::TrackerError;
+use crate::factory::github::{IssueDetail, TrackerError};
 use crate::factory::ledger::Ledger;
 use crate::factory::ledger::events::{Cause, CauseStep, Event};
 use crate::factory::lifecycle::State;
 use crate::factory::messages::STOPPED_BY_HAND;
 use crate::factory::worker::{Guard, WorkerError};
+
+/// How long a `pr-open` run's pull request, read open, is not read again: a pull request can
+/// merge or close without moving its issue's `updatedAt`.
+pub const PR_EVERY: Duration = Duration::from_secs(5 * 60);
 
 /// What [`request`] found.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -359,8 +373,9 @@ pub fn advance(ctx: &RunContext<'_>, run: &RunId) -> Result<StopStep, RunError> 
     if gating::gate_running(&events) || seen.pass.is_some() {
         return Ok(StopStep::GateHolds);
     }
-    // A closed issue is a person's move, or the run's own merge, before the stop is carried out.
-    let (closing, _) = closed_issue(ctx, run, &seen)?;
+    // A closed issue is a person's move, or the run's own merge, before the stop is carried out:
+    // read live, since the stop must not rest on the snapshot.
+    let closing = closed_issue_live(ctx, run, &seen)?;
     let unreachable = session_unreachable(ctx, run, &events, &at);
     let bare;
     let session_seen = if unreachable {
@@ -454,15 +469,6 @@ fn finish_begun(
     Ok(reason.clone())
 }
 
-/// `seen` as of a run whose session cannot be asked to end: the steps that end one find none.
-fn without_session(seen: &Seen) -> Seen {
-    Seen {
-        thread_id: None,
-        launch_sent: false,
-        ..seen.clone()
-    }
-}
-
 /// Whether the machine of the workspace the run's session is in has been unreachable for as
 /// long as its machine's workspaces are given up on: nothing is asked of it, and it ends its
 /// own factory sessions when it is heard from again.
@@ -523,7 +529,7 @@ pub enum ReconcileStep {
 
 /// The codes of the stuck paths this step decides, the runner's `watch` and its own, beside the
 /// text checks' codes ([`TEXT_CODE`], [`UNVERIFIED_CODE`], [`UNCONFIRMED_CODE`]) that
-/// [`text_stop`] answers.
+/// [`text_stop`](super::progress::text_stop) answers.
 const LABEL_CODE: &str = "label-removed";
 const ASSIGNEE_CODE: &str = "assignee-changed";
 /// The codes `feedback` also begins, for the same text checks, while it sets a round up.
@@ -610,6 +616,21 @@ fn pr_open(
             why: "no-pull-request",
         });
     };
+    let now = ctx.clock.now();
+    // With a snapshot, a pull request read open is read again once `PR_EVERY` has passed. In
+    // between, only the issue is asked about, by the snapshot (a live read when it has left
+    // it): an open one leaves the run as it is, and a closed one has the pull request read at
+    // once, since its merge may be what closed it.
+    let kept = ctx.snapshot.is_some() && ctx.reads().pull_request_holds(run, now, PR_EVERY);
+    let closed = if kept {
+        let closed = issue_detail(ctx, run.issue())?.read().closed;
+        if !closed {
+            return Ok(ReconcileStep::Unchanged);
+        }
+        Some(closed)
+    } else {
+        None
+    };
     let pull = ctx.tracker.pull_request(ctx.repo(), last.pr)?;
     if pull.as_ref().is_none_or(|pull| !pull.open) {
         if let Wound::Waiting(workspaces) = wind_up(ctx, run, events, seen, CauseStep::Watch)? {
@@ -620,7 +641,12 @@ fn pr_open(
         end_run(ctx, &at, &last.url, pull.as_ref(), CauseStep::Watch)?;
         return Ok(ReconcileStep::Ended);
     }
-    if ctx.tracker.issue(ctx.repo(), run.issue())?.closed {
+    ctx.reads().keep_pull_request(run, now);
+    let closed = match closed {
+        Some(closed) => closed,
+        None => issue_detail(ctx, run.issue())?.read().closed,
+    };
+    if closed {
         return abandoned(ctx, run, events, seen);
     }
     Ok(ReconcileStep::Unchanged)
@@ -657,51 +683,87 @@ fn building(
     if seen.pass.is_some() {
         return skipped("gate-passed");
     }
-    if let Some((code, reason)) = text_stop(ctx, run.issue(), seen)? {
+    if let Some((code, reason)) = watched_text_stop(ctx, run, seen)? {
         // Only a run that has reported a pull request can have been closed by its own merge: no
-        // read for any other. `advance` ends that run; a closed issue otherwise changes nothing
-        // here.
+        // read for any other, and a live one for it, since the stop must not rest on the
+        // snapshot. `advance` ends that run; a closed issue otherwise changes nothing here.
         if !seen.opened.is_empty()
-            && let (Closing::OwnMerge(_), _) = closed_issue(ctx, run, seen)?
+            && let Closing::OwnMerge(_) = closed_issue_live(ctx, run, seen)?
         {
             return skipped("pr-merged");
         }
         return stuck(ctx, run, events, seen, code, reason);
     }
     let (closing, detail) = closed_issue(ctx, run, seen)?;
-    match closing {
-        Closing::PersonsMove => return abandoned(ctx, run, events, seen),
-        Closing::OwnMerge(pull) => {
-            if let Wound::Waiting(workspaces) = wind_up(ctx, run, events, seen, CauseStep::Watch)? {
-                return Ok(ReconcileStep::Waiting { workspaces });
-            }
-            end_own_merge(ctx, run, &without_session(seen), CauseStep::Watch, &pull)?;
-            return Ok(ReconcileStep::Ended);
-        }
-        Closing::Open => {}
+    if let Some(step) = closed_step(ctx, run, events, seen, closing)? {
+        return Ok(step);
     }
-    let Some(detail) = detail else {
+    let Some(issue) = detail else {
         return Err(RunError::Invalid(format!("run {run}'s issue was not read")));
     };
     // A move of the factory's own, begun and not finished, is not a person's.
-    if !committed(seen) {
+    if !committed(seen) || persons_move(ctx, issue.read()).is_none() {
         return Ok(ReconcileStep::Unchanged);
     }
+    // A person's move is judged on a live read: the snapshot's search can trail a write, the
+    // factory's own move to `factory:building` among them. One read live already is that read.
+    let snapped = issue.snapped();
+    let detail = issue.live(ctx)?;
+    if snapped {
+        let closing = moved_on_by_closing(ctx, seen, detail.closed)?;
+        if let Some(step) = closed_step(ctx, run, events, seen, closing)? {
+            return Ok(step);
+        }
+    }
+    match persons_move(ctx, &detail) {
+        Some((code, reason)) => stuck(ctx, run, events, seen, code, reason),
+        None => Ok(ReconcileStep::Unchanged),
+    }
+}
+
+/// What a closed issue does to a building run: a person's close abandons it, and its own
+/// merge ends it. `None` for an open issue.
+fn closed_step(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    events: &[RunEvent],
+    seen: &Seen,
+    closing: Closing,
+) -> Result<Option<ReconcileStep>, RunError> {
+    match closing {
+        Closing::PersonsMove => abandoned(ctx, run, events, seen).map(Some),
+        Closing::OwnMerge(pull) => {
+            if let Wound::Waiting(workspaces) = wind_up(ctx, run, events, seen, CauseStep::Watch)? {
+                return Ok(Some(ReconcileStep::Waiting { workspaces }));
+            }
+            end_own_merge(ctx, run, &without_session(seen), CauseStep::Watch, &pull)?;
+            Ok(Some(ReconcileStep::Ended))
+        }
+        Closing::Open => Ok(None),
+    }
+}
+
+/// The stuck path a person's move on a building run's open issue sends it down, as its code
+/// and reason: `factory:building` removed, or someone other than the login assigned.
+fn persons_move(
+    ctx: &RunContext<'_>,
+    detail: &IssueDetail,
+) -> Option<(&'static str, &'static str)> {
     if !detail
         .labels
         .iter()
         .any(|label| label == State::Building.label())
     {
-        return stuck(ctx, run, events, seen, LABEL_CODE, LABEL_REMOVED);
+        return Some((LABEL_CODE, LABEL_REMOVED));
     }
     if detail
         .assignees
         .iter()
-        .any(|assignee| !assignee.eq_ignore_ascii_case(&ctx.project.login))
+        .any(|assignee| !ctx.project.is_own_login(assignee))
     {
-        return stuck(ctx, run, events, seen, ASSIGNEE_CODE, ASSIGNEE_CHANGED);
+        return Some((ASSIGNEE_CODE, ASSIGNEE_CHANGED));
     }
-    Ok(ReconcileStep::Unchanged)
+    None
 }
 
 /// Whether no transition of the factory's own is in flight for a building run: no questions
@@ -1800,6 +1862,19 @@ mod tests {
             assert_eq!(calls(&rig), vec![Call::EndSessions { workspace: ws() }]);
         }
 
+        /// The snapshot still holds the issue a person closed: the stop reads the issue live
+        /// before it is carried out, and abandons the run rather than sticking a closed issue.
+        #[test]
+        fn a_person_closing_the_issue_the_snapshot_still_holds_abandons_the_run_before_the_stop() {
+            let (mut rig, run) = requested();
+            rig.sim.set_closed(true);
+            rig.snapshot = Some(snapshot_holding(&["factory:building"], &[LOGIN], UPDATED));
+            assert_eq!(pass(&rig, &run), StopStep::Abandoned);
+            assert!(rig.finished(&run));
+            assert!(rig.sim.writes().is_empty());
+            assert_eq!(issue_views(&rig.sim.calls(), ISSUE), 1);
+        }
+
         #[test]
         fn a_person_closing_the_issue_abandons_a_run_whose_workspace_is_archived_in_one_pass() {
             let (mut rig, run) = requested();
@@ -2040,18 +2115,6 @@ mod tests {
                 .filter(|call| {
                     call.first().is_some_and(|a| a == "api")
                         && call.get(1).is_some_and(|a| a == "graphql")
-                })
-                .count()
-        }
-
-        fn issue_reads(rig: &Rig) -> usize {
-            rig.sim
-                .calls()
-                .iter()
-                .filter(|call| {
-                    call.first().is_some_and(|a| a == "issue")
-                        && call.get(1).is_some_and(|a| a == "view")
-                        && call.iter().any(|a| a.contains("title"))
                 })
                 .count()
         }
@@ -2410,6 +2473,28 @@ mod tests {
                 assert!(rig.sim.writes().is_empty());
             }
 
+            /// The snapshot still holds the issue the run's own merge closed (its search can trail
+            /// the close): the own-merge check before a text stop reads the issue live, and the
+            /// run is left to `advance` to end, not stopped.
+            #[test]
+            fn skips_a_run_whose_own_merge_closed_the_issue_the_snapshot_still_holds() {
+                let (mut rig, run) = building_run();
+                rig.write(&run, pr_opened());
+                rig.sim.set_approval(stranger_edited());
+                rig.sim.set_closed(true);
+                rig.sim.set_pull(12, pull("MERGED"));
+                rig.snapshot = Some(snapshot_holding(&["factory:building"], &[LOGIN], UPDATED));
+                let events = rig.events(&run).len();
+                assert_eq!(
+                    pass(&rig, &run),
+                    ReconcileStep::Skipped { why: "pr-merged" }
+                );
+                assert_eq!(rig.events(&run).len(), events);
+                assert!(calls(&rig).is_empty());
+                assert!(rig.sim.writes().is_empty());
+                assert_eq!(issue_views(&rig.sim.calls(), ISSUE), 1);
+            }
+
             #[test]
             fn goes_on_to_stop_a_run_whose_issue_a_person_closed() {
                 let (rig, run) = building_run();
@@ -2427,7 +2512,7 @@ mod tests {
                 rig.sim.set_approval(stranger_edited());
                 rig.sim.set_closed(true);
                 assert!(matches!(pass(&rig, &run), ReconcileStep::Stopped { .. }));
-                assert_eq!(issue_reads(&rig), 0);
+                assert_eq!(issue_reads(&rig.sim.calls()), 0);
             }
         }
 
@@ -2641,6 +2726,48 @@ mod tests {
                 );
             }
 
+            /// With a snapshot, a pull request found merged is not kept as read: a wind-up that
+            /// waits for a machine reads it again at the next pass and goes on.
+            #[test]
+            fn a_wind_up_that_waits_reads_the_pull_request_again_at_the_next_pass_with_a_snapshot()
+            {
+                let (mut rig, run) = pr_open_run();
+                with_feedback_workspace(&mut rig, Some(Duration::from_secs(60)));
+                rig.snapshot = Some(snapshot_holding(&["factory:pr-open"], &[], UPDATED));
+                rig.sim.set_pull(12, pull("MERGED"));
+                rig.worker
+                    .on_archive(Err(crate::factory::worker::WorkerError::Unreachable(
+                        "timed out".into(),
+                    )));
+                assert_eq!(
+                    pass(&rig, &run),
+                    ReconcileStep::Waiting {
+                        workspaces: vec![fws()]
+                    }
+                );
+                rig.clock.advance(Duration::from_secs(30));
+                assert_eq!(pass(&rig, &run), ReconcileStep::Ended);
+                assert_eq!(pull_views(&rig.sim.calls()), 2);
+                assert_eq!(archive_calls(&rig), vec![fws(), fws()]);
+            }
+
+            /// With a snapshot, between reads of an open pull request, a person closes the issue:
+            /// it leaves the snapshot, the live read says closed, the pull request is read at
+            /// once and is still open, and the run is abandoned.
+            #[test]
+            fn a_closed_issue_between_pull_request_reads_abandons_a_pr_open_run() {
+                let (mut rig, run) = pr_open_run();
+                rig.snapshot = Some(snapshot_holding(&["factory:pr-open"], &[], UPDATED));
+                assert_eq!(pass(&rig, &run), ReconcileStep::Unchanged);
+                rig.sim.set_closed(true);
+                rig.snapshot = Some(snapshot_without_the_issue());
+                rig.clock.advance(Duration::from_secs(30));
+                assert_eq!(pass(&rig, &run), ReconcileStep::Abandoned);
+                assert!(rig.finished(&run));
+                assert_eq!(pull_views(&rig.sim.calls()), 2);
+                assert_eq!(issue_views(&rig.sim.calls(), ISSUE), 1);
+            }
+
             #[test]
             fn a_machine_that_does_not_answer_yet_is_waited_for_and_asked_again() {
                 let (mut rig, run) = pr_open_run();
@@ -2749,6 +2876,8 @@ mod tests {
                 let (rig, run) = building_run();
                 rig.sim.set_labels(&[]);
                 stopped(&rig, &run, LABEL_REMOVED);
+                // The watch's read and the stuck path's own: no read more with no snapshot.
+                assert_eq!(issue_views(&rig.sim.calls(), ISSUE), 2);
             }
 
             #[test]
@@ -2757,6 +2886,152 @@ mod tests {
                 rig.sim.set_assignees(&[LOGIN, "mallory"]);
                 stopped(&rig, &run, ASSIGNEE_CHANGED);
                 assert!(!rig.sim.comments().iter().any(|c| c.contains("mallory")));
+                assert_eq!(issue_views(&rig.sim.calls(), ISSUE), 2);
+            }
+
+            /// The acting login moved on (the first login lost its token) while a run stands
+            /// assigned to an earlier login of the project's list: the assignee is still the
+            /// factory, not a person's move, so the run is not sent stuck. Anyone outside the
+            /// list still is.
+            #[test]
+            fn an_assignee_that_is_another_login_of_the_project_stops_nothing() {
+                let (mut rig, run) = building_run();
+                rig.project.login = "second".into();
+                rig.project.logins = vec![LOGIN.into(), "second".into()];
+                assert_eq!(pass(&rig, &run), ReconcileStep::Unchanged);
+                assert!(!rig.finished(&run));
+                assert!(rig.project.is_own_login("SECOND"));
+                assert!(rig.project.is_own_login(LOGIN));
+                assert!(!rig.project.is_own_login("mallory"));
+                rig.sim.set_assignees(&[LOGIN, "mallory"]);
+                stopped(&rig, &run, ASSIGNEE_CHANGED);
+            }
+
+            /// A run claimed as the first login while the second acts: a release takes every login
+            /// of the project off the issue, or the earlier one stays assigned and the issue is
+            /// never claimed again.
+            #[test]
+            fn a_release_takes_every_login_of_the_project_off_the_issue() {
+                let (mut rig, run) = building_run();
+                rig.project.login = "second".into();
+                rig.project.logins = vec![LOGIN.into(), "second".into()];
+                rig.sim.set_assignees(&[LOGIN]);
+                rig.sim.set_labels(&[]);
+                stopped(&rig, &run, LABEL_REMOVED);
+                assert!(
+                    rig.sim
+                        .writes()
+                        .iter()
+                        .any(|write| write.contains(&format!("--remove-assignee {LOGIN}"))),
+                    "{:?}",
+                    rig.sim.writes()
+                );
+                assert!(rig.sim.assignees().is_empty(), "{:?}", rig.sim.assignees());
+            }
+
+            /// A fallback login of the project that GitHub will not take off the issue (it cannot
+            /// be assigned there, say) and is not on it is never asked to come off it: the release
+            /// takes off only the project's logins that are assignees, and finishes.
+            #[test]
+            fn a_release_asks_no_login_off_the_issue_that_is_not_on_it() {
+                let (mut rig, run) = building_run();
+                rig.project.logins = vec![LOGIN.into(), "second".into()];
+                rig.sim.set_assignees(&[LOGIN]);
+                rig.sim.refuse("--remove-assignee second");
+                rig.sim.set_labels(&[]);
+                stopped(&rig, &run, LABEL_REMOVED);
+                assert!(rig.sim.assignees().is_empty(), "{:?}", rig.sim.assignees());
+                assert!(
+                    !rig.sim
+                        .writes()
+                        .iter()
+                        .any(|write| write.contains("--remove-assignee second")),
+                    "{:?}",
+                    rig.sim.writes()
+                );
+            }
+
+            /// The snapshot still shows the label the factory moved the issue from (its search can
+            /// trail a write): the stop is judged on a live read, which shows `factory:building`,
+            /// and nothing is stopped.
+            #[test]
+            fn a_snapshot_whose_labels_trail_the_factorys_own_move_stops_nothing() {
+                let (mut rig, run) = building_run();
+                rig.snapshot = Some(snapshot_holding(&["factory:triage"], &[LOGIN], UPDATED));
+                assert_eq!(pass(&rig, &run), ReconcileStep::Unchanged);
+                assert!(!rig.finished(&run));
+                assert_eq!(rig.sim.labels(), vec!["factory:building"]);
+                assert_eq!(issue_views(&rig.sim.calls(), ISSUE), 1);
+                assert!(calls(&rig).is_empty());
+            }
+
+            /// The same for an assignee the snapshot shows and GitHub no longer has.
+            #[test]
+            fn a_snapshot_whose_assignees_trail_github_stops_nothing() {
+                let (mut rig, run) = building_run();
+                rig.snapshot = Some(snapshot_holding(
+                    &["factory:building"],
+                    &[LOGIN, "mallory"],
+                    UPDATED,
+                ));
+                assert_eq!(pass(&rig, &run), ReconcileStep::Unchanged);
+                assert!(!rig.finished(&run));
+                assert_eq!(issue_views(&rig.sim.calls(), ISSUE), 1);
+            }
+
+            /// A removed label the snapshot and the live read agree on stops the run as before.
+            #[test]
+            fn a_label_removed_in_the_snapshot_and_on_github_stops_the_run() {
+                let (mut rig, run) = building_run();
+                rig.sim.set_labels(&[]);
+                rig.snapshot = Some(snapshot_holding(&["bug"], &[LOGIN], UPDATED));
+                stopped(&rig, &run, LABEL_REMOVED);
+                // The live read that judged it, the one the stuck path makes before it writes
+                // (a snapshot is in the context), and the stuck path's own labels read.
+                assert_eq!(issue_views(&rig.sim.calls(), ISSUE), 3);
+            }
+
+            /// An assignee the snapshot and the live read agree on stops the run as before.
+            #[test]
+            fn an_assignee_in_the_snapshot_and_on_github_stops_the_run() {
+                let (mut rig, run) = building_run();
+                rig.sim.set_assignees(&[LOGIN, "mallory"]);
+                rig.snapshot = Some(snapshot_holding(
+                    &["factory:building"],
+                    &[LOGIN, "mallory"],
+                    UPDATED,
+                ));
+                stopped(&rig, &run, ASSIGNEE_CHANGED);
+            }
+
+            /// The live read made to judge a stop finds the issue closed: a person's close
+            /// abandons the run, as a live read of a closed issue does.
+            #[test]
+            fn a_live_read_made_to_judge_a_stop_that_finds_the_issue_closed_abandons_the_run() {
+                let (mut rig, run) = building_run();
+                rig.sim.set_labels(&[]);
+                rig.sim.set_closed(true);
+                rig.snapshot = Some(snapshot_holding(&["factory:triage"], &[LOGIN], UPDATED));
+                assert_eq!(pass(&rig, &run), ReconcileStep::Abandoned);
+                assert!(rig.finished(&run));
+                assert_eq!(stuck_comments(&rig), 0);
+                assert_eq!(issue_views(&rig.sim.calls(), ISSUE), 1);
+            }
+
+            /// The same live read finds the issue closed by the run's own merged pull request:
+            /// the run ends as its own merge, not as a person's close.
+            #[test]
+            fn a_live_read_made_to_judge_a_stop_that_finds_the_runs_own_merge_ends_the_run() {
+                let (mut rig, run) = building_run();
+                rig.write(&run, pr_opened());
+                rig.sim.set_pull(12, pull("MERGED"));
+                rig.sim.set_labels(&[]);
+                rig.sim.set_closed(true);
+                rig.snapshot = Some(snapshot_holding(&["factory:triage"], &[LOGIN], UPDATED));
+                assert_eq!(pass(&rig, &run), ReconcileStep::Ended);
+                assert!(rig.finished(&run));
+                assert_eq!(stuck_comments(&rig), 0);
+                assert_eq!(issue_views(&rig.sim.calls(), ISSUE), 1);
             }
 
             /// What a stop of the round's session says: ended in the round's workspace, which is
@@ -3112,10 +3387,10 @@ mod tests {
                 assert_eq!(rig.events(&run).len(), events);
                 // The fleet no longer shows it: nothing is asked and the issue is not read.
                 rig.view = StoreView::builder().online(rig.machine).build();
-                let reads = issue_reads(&rig);
+                let reads = issue_reads(&rig.sim.calls());
                 assert_eq!(pass(&rig, &run), ReconcileStep::Unchanged);
                 assert_eq!(archives(&rig), 1);
-                assert_eq!(issue_reads(&rig), reads);
+                assert_eq!(issue_reads(&rig.sim.calls()), reads);
             }
 
             #[test]

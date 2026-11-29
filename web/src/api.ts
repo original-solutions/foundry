@@ -116,11 +116,15 @@ export interface FactorySettings {
   model: string;
   effort: string;
 }
-/** One project's factory setting: on or off, the GitHub login it acts as, and whether its claims are paused. */
+/** How much of the fleet a project's runs may take beside the others': High weighs 4, Normal 2, Low 1. */
+export type Priority = "high" | "normal" | "low";
+/** One project's factory setting: on or off, the GitHub logins it acts as in order (`login` is the first, as the daemon sends it), whether its claims are paused, and its priority. */
 export interface ProjectFactory {
   on: boolean;
+  logins: string[];
   login: string;
   paused: boolean;
+  priority: Priority;
 }
 /** Why a coordinator that does not hold a project's lease is idle. */
 export type NotHolding = { kind: "no_token"; login: string } | { kind: "held_by"; machine: string; generation: number };
@@ -164,6 +168,9 @@ export interface ForeignClaim {
   title: string;
   state: string;
 }
+/** The GitHub credential a factory pass acts with: the org's App by its slug, or a login. */
+export type ActingAs = { kind: "app"; slug: string } | { kind: "login"; login: string };
+
 /** What a project's lease holder last said about its factory. */
 export interface FactoryStatus {
   project: string;
@@ -180,6 +187,8 @@ export interface FactoryStatus {
   gate_infra: string[];
   finished: FinishedRun[];
   foreign: ForeignClaim[];
+  /** The GitHub credential the writer's newest pass acted with; absent in a status from an older daemon. */
+  credential?: ActingAs | null;
 }
 /** What `GET /api/factory` answers: the settings, and each project with the status believed of it. */
 export interface FactoryOverview {
@@ -206,10 +215,21 @@ export const HIDDEN = "[hidden: the secret store could not be read]";
 export class ApiError extends Error {
   /** The HTTP status the daemon answered with, when it answered. */
   readonly status?: number;
-  constructor(message: string, status?: number) {
+  /** The kind of refusal, where the daemon names one for a client to act on. */
+  readonly reason?: string;
+  constructor(message: string, status?: number, reason?: string) {
     super(message);
     this.status = status;
+    this.reason = reason;
   }
+}
+
+/**
+ * Whether `error` is the daemon saying git could not fetch the project's repo (`reason:
+ * "git_fetch"`): its address or this machine's access to it, which no task can fix.
+ */
+export function cannotFetch(error: unknown): boolean {
+  return error instanceof ApiError && error.reason === "git_fetch";
 }
 
 export async function post(path: string, body?: unknown): Promise<{ status: number; json: Record<string, unknown> }> {
@@ -234,7 +254,7 @@ async function answered(response: Response): Promise<{ status: number; json: Rec
 }
 
 export function refused(status: number, json: Record<string, unknown>): ApiError {
-  return new ApiError(typeof json.error === "string" ? json.error : `request failed (${status})`, status);
+  return new ApiError(typeof json.error === "string" ? json.error : `request failed (${status})`, status, typeof json.reason === "string" ? json.reason : undefined);
 }
 
 /** Reads `path`: its JSON body, or the daemon's refusal as an `ApiError` with its status. */
@@ -491,10 +511,16 @@ export async function sessionBriefs(): Promise<Briefs> {
   return (await get("/api/briefs")) as Briefs;
 }
 
-/** Ends a terminal: hangs up its child if it still runs and removes it, with its final screen. */
+/**
+ * Ends a terminal: hangs up its child if it still runs and removes it, with its final screen. A
+ * `404` means its owner no longer has it, so it is already gone and counts as ended. The daemon
+ * also answers `404` when the owner is not in the machine list. The sidebar shows none of such a
+ * machine's terminals, so only a failed setup's attention card can send that close; #507 gives
+ * that case its own status.
+ */
 export async function closeTerminal(id: string): Promise<void> {
   const { status, json } = await post(`/api/terminals/${id}/close`);
-  if (status !== 204) throw refused(status, json);
+  if (status !== 204 && status !== 404) throw refused(status, json);
 }
 
 /**
@@ -538,9 +564,11 @@ export async function saveFactorySettings(settings: FactorySettings): Promise<Fa
   return json.settings as FactorySettings;
 }
 
-/** Saves a project's factory setting, whole; a blank login names none. Gives the setting as the daemon holds it, with the login the coordinator picked when none was named. */
-export async function setProjectFactory(project: string, factory: { on: boolean; paused: boolean; login: string | null }): Promise<ProjectFactory> {
+/** Saves a project's factory setting, whole; no `logins` field names none (a coordinator on the previous release refuses a field it does not know, so none is sent rather than an empty list or null), and a priority left out keeps the stored one. Gives the setting as the daemon holds it, with the login the coordinator picked when none was named. */
+export async function setProjectFactory(project: string, factory: { on: boolean; paused: boolean; logins?: string[]; priority?: Priority }): Promise<ProjectFactory> {
   const { status, json } = await post(`/api/projects/${project}/factory`, factory);
   if (status !== 200) throw refused(status, json);
-  return json.factory as ProjectFactory;
+  // A coordinator on the previous release answers a blank turn-on with `login` alone: that is the one login.
+  const answer = json.factory as Omit<ProjectFactory, "logins"> & { logins?: string[] };
+  return { ...answer, logins: answer.logins ?? (answer.login ? [answer.login] : []) };
 }

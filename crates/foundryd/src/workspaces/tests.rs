@@ -322,6 +322,11 @@ impl Setup {
 
     /// Settings with the factory on for `project`, acting as `login`.
     fn factory_on(&self, project: ProjectId, login: &str) {
+        self.factory_on_logins(project, &[login]);
+    }
+
+    /// Turns `project`'s factory on with `logins`, in order.
+    fn factory_on_logins(&self, project: ProjectId, logins: &[&str]) {
         let mut store = self.store.lock().unwrap();
         let mut settings = store.settings().unwrap();
         settings.seq += 1;
@@ -329,8 +334,9 @@ impl Setup {
             project,
             ProjectFactory {
                 on: true,
-                login: login.into(),
+                logins: logins.iter().map(|l| (*l).into()).collect(),
                 paused: false,
+                ..Default::default()
             },
         );
         assert!(store.apply_settings(settings).unwrap());
@@ -4929,6 +4935,48 @@ async fn a_factory_workspaces_setup_terminal_environment_holds_no_token_and_no_a
     );
 }
 
+/// The create fetches as the first of the project's logins this machine holds a token for, the
+/// factory's acting login, not as the first login: with a token for the second alone it is made,
+/// and with a token for neither the refusal names the first.
+#[tokio::test]
+async fn a_factory_create_takes_the_first_login_the_machine_holds_a_token_for() {
+    let setup = Setup::with_git_log(Some(secrets_with_token()));
+    let remote = setup.project(&[("README.md", "hello\n")]);
+    setup.factory_on_logins(remote.project, &["nobody", "rawphp"]);
+    setup
+        .make(
+            &remote,
+            "run",
+            new_branch("main", "fac/3-1"),
+            Provision::None,
+            tag(remote.project, "run"),
+        )
+        .await
+        .unwrap();
+    let calls = setup.git_calls();
+    assert_eq!(
+        calls.iter().filter(|(token, ..)| *token).count(),
+        1,
+        "{calls:#?}"
+    );
+
+    let setup = Setup::with_secrets(Arc::new(MemorySecrets::default()));
+    let remote = setup.project(&[("README.md", "hello\n")]);
+    setup.factory_on_logins(remote.project, &["nobody", "rawphp"]);
+    let err = setup
+        .make(
+            &remote,
+            "run",
+            new_branch("main", "fac/3-1"),
+            Provision::Own,
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(err, WorkspaceError::NoToken(_)), "{err:?}");
+    assert!(err.to_string().contains("nobody"), "{err}");
+}
+
 #[tokio::test]
 async fn a_factory_project_with_no_token_is_refused_and_nothing_is_made() {
     let setup = Setup::with_secrets(Arc::new(MemorySecrets::default()));
@@ -5637,8 +5685,9 @@ async fn a_project_whose_factory_is_off_but_has_a_login_works_as_before_and_no_c
             remote.project,
             ProjectFactory {
                 on: false,
-                login: "rawphp".into(),
+                logins: vec!["rawphp".into()],
                 paused: false,
+                ..Default::default()
             },
         );
         assert!(store.apply_settings(settings).unwrap());

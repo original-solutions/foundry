@@ -29,7 +29,7 @@ use foundry_proto::factory::{RunEvent, RunId};
 use foundry_proto::ids::{MachineId, WorkspaceId};
 use serde_json::Value;
 
-use super::{RunContext, RunError};
+use super::{RunContext, RunError, TextAnswer};
 use crate::factory::gate;
 use crate::factory::github::read::{CheckState, CheckStatus};
 use crate::factory::ledger::events::{ModelOption, names};
@@ -380,7 +380,7 @@ pub struct Seen {
     pub questions_posted: bool,
     /// The `questions-commenting` step since the questions were last posted or the run last
     /// entered `building`: the comment may be on the issue with no line yet.
-    /// The id of the newest marked comment of the login when the step was written (0 if none).
+    /// The id of the newest marked comment of the factory when the step was written (0 if none).
     pub questions_commenting: Option<u64>,
     /// A `questions-commenting` step follows the newest `session_launched` line (or there is
     /// none): the questions comment was begun by the session on record. Unlike
@@ -390,7 +390,7 @@ pub struct Seen {
     /// after the newest `session_launched` line, `n` written as [`canonical`] reads it.
     pub turn_read: Option<u64>,
     /// The `stuck-commenting` step: the stuck comment may be on the issue with no `stuck` line.
-    /// The id of the newest marked comment of the login when the step was written (0 if none).
+    /// The id of the newest marked comment of the factory when the step was written (0 if none).
     pub stuck_commenting: Option<u64>,
     /// The text after the `stuck-stop` step: the recorded decision to go stuck, with no `stuck`
     /// line yet when `stuck` is `None`.
@@ -1687,18 +1687,46 @@ pub(super) fn text_stop(
     ctx: &RunContext<'_>,
     issue: u64,
     seen: &Seen,
-) -> Result<Option<(&'static str, &'static str)>, RunError> {
+) -> Result<TextAnswer, RunError> {
     let Some(approved_at) = &seen.approved_at else {
         return Ok(Some((UNCONFIRMED_CODE, CANNOT_CONFIRM)));
     };
-    let check = ctx
-        .tracker
-        .text_check(ctx.repo(), issue, approved_at, &ctx.config.instructors)?;
+    let check = ctx.tracker.text_check(
+        ctx.repo(),
+        issue,
+        approved_at,
+        &ctx.config.instructors,
+        ctx.project.bot.as_deref(),
+    )?;
     Ok(match check {
         TextCheck::Unchanged => None,
         TextCheck::Changed => Some((TEXT_CODE, CHANGED_DURING_BUILD)),
         TextCheck::Unjudged => Some((UNVERIFIED_CODE, CANNOT_VERIFY_DURING_BUILD)),
     })
+}
+
+/// [`text_stop`] for a building run's watch, read again only when the issue's `updatedAt` in
+/// the pass's snapshot has moved since the last read, or when [`RUN_READS_BACKSTOP`](super::RUN_READS_BACKSTOP) has passed; otherwise the
+/// last answer. An issue the snapshot does not hold, and a context with no snapshot, are read
+/// every time, as is a run with no approval (which needs no read).
+pub(super) fn watched_text_stop(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    seen: &Seen,
+) -> Result<TextAnswer, RunError> {
+    let issue = run.issue();
+    // A run's approval is its first, so it never changes under a kept answer.
+    let (Some(_), Some(snapped)) = (&seen.approved_at, ctx.snapped(issue)) else {
+        return text_stop(ctx, issue, seen);
+    };
+    let updated_at = snapped.updated_at.clone();
+    let now = ctx.clock.now();
+    if let Some(kept) = ctx.reads().text_stop(run, &updated_at, now) {
+        return Ok(kept);
+    }
+    let answer = text_stop(ctx, issue, seen)?;
+    ctx.reads().keep_text_stop(run, &updated_at, now, answer);
+    Ok(answer)
 }
 
 /// The id after a `<name> <id>` intent step: 0 for the bare name an older ledger wrote.
@@ -4590,6 +4618,43 @@ mod tests {
             assert_eq!(build_name(&run), "fac/8-1");
             assert_eq!(resume_name(&run, 2), "fac/8-1-r2");
             assert_eq!(feedback_name(&run, 3), "fac/8-1-f3");
+        }
+    }
+    mod the_text_of_a_building_run {
+        use super::*;
+        use crate::factory::runs::testing::{
+            APP_BOT, APP_SLUG, ISSUE, LABELED_AT, Rig, approval_answer, with_the_bot,
+        };
+
+        fn seen() -> Seen {
+            Seen {
+                approved_at: Some(LABELED_AT.into()),
+                ..Seen::default()
+            }
+        }
+
+        /// The project's GitHub App bot is the factory: its edit of the text after the approval
+        /// leaves the text standing. With no App held for the owner it is a stranger's edit.
+        #[test]
+        fn stands_after_an_edit_by_the_projects_app_bot() {
+            let edited_by_the_bot = || {
+                with_the_bot(&approval_answer(
+                    "2026-10-04T12:00:00Z",
+                    "tom",
+                    &[("2026-10-04T10:30:00Z", APP_SLUG)],
+                ))
+            };
+            let mut rig = Rig::new();
+            rig.project.bot = Some(APP_BOT.into());
+            rig.sim.set_approval(edited_by_the_bot());
+            assert_eq!(text_stop(&rig.ctx(), ISSUE, &seen()).unwrap(), None);
+
+            let rig = Rig::new();
+            rig.sim.set_approval(edited_by_the_bot());
+            assert_eq!(
+                text_stop(&rig.ctx(), ISSUE, &seen()).unwrap(),
+                Some((TEXT_CODE, CHANGED_DURING_BUILD))
+            );
         }
     }
 }

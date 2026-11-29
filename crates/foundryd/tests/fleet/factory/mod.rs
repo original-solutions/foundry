@@ -32,7 +32,8 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
 use foundry_proto::factory::{
-    FactoryBody, FactoryRecord, FactorySettings, MachineHeld, ProjectFactory, RunEvent, RunId,
+    ActingAs, FactoryBody, FactoryRecord, FactorySettings, MachineHeld, ProjectFactory, RunEvent,
+    RunId,
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::record::{AnyRecord, Record, Session, Workspace};
@@ -472,10 +473,22 @@ impl Host for FleetHost {
         })
     }
 
-    fn tracker(&self, login: &str) -> Option<Arc<dyn Commenting>> {
-        self.token(login)?;
+    fn tracker(&self, watched: &Watched) -> Option<(Arc<dyn Commenting>, ActingAs)> {
+        self.token(&watched.login)?;
         let github: Arc<dyn Tracker> = self.github.clone();
-        Some(Arc::new(Hiding::new(github, self.hide())))
+        Some((
+            Arc::new(Hiding::new(github, self.hide())),
+            ActingAs::Login {
+                login: watched.login.clone(),
+            },
+        ))
+    }
+
+    fn acting_login(&self, logins: &[String]) -> Result<Option<String>, String> {
+        Ok(logins
+            .iter()
+            .find(|login| self.token(login).is_some())
+            .cloned())
     }
 
     fn token_mark(&self, login: &str) -> Result<Option<u64>, String> {
@@ -513,6 +526,9 @@ impl Host for FleetHost {
         self.api.peers.online()
     }
 
+    fn bot(&self, _: &str) -> Option<String> {
+        None
+    }
     fn hide(&self) -> Hide {
         let secrets = self.secrets.clone();
         Arc::new(move |text: &str| foundryd::secrets::hide_known(text, &*secrets))
@@ -650,8 +666,9 @@ impl Harness {
         };
         let on = ProjectFactory {
             on: true,
-            login: LOGIN.into(),
+            logins: vec![LOGIN.into()],
             paused: false,
+            ..Default::default()
         };
         let limits = Limits {
             max_sessions: 4,

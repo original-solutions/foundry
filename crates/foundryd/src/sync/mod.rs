@@ -158,6 +158,8 @@ struct Inner {
     store: Arc<Mutex<Store>>,
     dialer: Arc<dyn Dialer>,
     heard: Mutex<BTreeMap<MachineId, Instant>>,
+    /// The last trouble with each peer and when it happened: see [`Peers::trouble`].
+    troubles: Mutex<BTreeMap<MachineId, (String, Instant)>>,
     /// Cached machine ids from the shared settings at a given `seq`, avoiding full JSON
     /// deserialization on every link tick when settings have not changed.
     listed_cache: Mutex<Option<(u64, BTreeSet<MachineId>)>>,
@@ -190,6 +192,7 @@ impl Peers {
                 store,
                 dialer,
                 heard: Mutex::new(BTreeMap::new()),
+                troubles: Mutex::new(BTreeMap::new()),
                 listed_cache: Mutex::new(None),
                 terminals: Mutex::new(None),
                 calls: Mutex::new(None),
@@ -278,7 +281,10 @@ impl Peers {
             PeerMessage::Call { machine, call, .. } => {
                 call::serve(&self.inner, machine, call, conn).await;
             }
-            hello => link::run(&self.inner, conn, None, Some(hello)).await,
+            hello => {
+                // A link a peer dialed ends for reasons the peer's own dial notes.
+                link::run(&self.inner, conn, None, Some(hello)).await;
+            }
         }
     }
 
@@ -405,6 +411,36 @@ impl Peers {
             .collect()
     }
 
+    /// The last trouble this machine had with `peer`, and how long ago, or `None` when it has
+    /// had none since it started.
+    pub fn trouble(&self, peer: MachineId) -> Option<Trouble> {
+        let troubles = lock(&self.inner.troubles);
+        let (why, at) = troubles.get(&peer)?;
+        Some(Trouble {
+            why: why.clone(),
+            ago: at.elapsed(),
+        })
+    }
+
+    /// Dials `machine` at once, as the record links do, so in the daemon the dial proves both
+    /// machines' keys, and closes the link at once. A dial that fails is noted as the latest
+    /// trouble with it ([`Peers::trouble`]).
+    pub async fn check(&self, machine: MachineId) -> Check {
+        let peer = match on_store(&self.inner.store, |store| store.settings()).await {
+            Ok(settings) => settings.machines.into_iter().find(|m| m.id == machine),
+            Err(error) => {
+                return Check::Unreached(format!("cannot read the machine list: {error}"));
+            }
+        };
+        let Some(peer) = peer.filter(|m| m.id != self.inner.me) else {
+            return Check::NotListed;
+        };
+        match self.inner.dial(&peer).await {
+            Ok(_) => Check::Reached,
+            Err(why) => Check::Unreached(why),
+        }
+    }
+
     /// The machines heard from within [`OFFLINE_AFTER`], and this machine.
     pub fn online(&self) -> BTreeSet<MachineId> {
         let now = Instant::now();
@@ -462,14 +498,32 @@ impl Peers {
 
     async fn dial_forever(self, peer: Machine) {
         loop {
-            match tokio::time::timeout(DIAL_TIMEOUT, self.inner.dialer.dial(&peer)).await {
-                Ok(Ok(conn)) => link::run(&self.inner, conn, Some(peer.id), None).await,
-                Ok(Err(error)) => tracing::debug!("sync: cannot reach {}: {error}", peer.name),
-                Err(_) => tracing::debug!("sync: dialing {} timed out", peer.name),
+            if let Ok(conn) = self.inner.dial(&peer).await {
+                let ended = link::run(&self.inner, conn, Some(peer.id), None).await;
+                tracing::debug!("sync: the link to {} ended: {ended}", peer.name);
+                self.inner.note(peer.id, ended);
             }
             tokio::time::sleep(REDIAL).await;
         }
     }
+}
+
+/// The last trouble with a peer: what went wrong, and how long ago.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Trouble {
+    pub why: String,
+    pub ago: Duration,
+}
+
+/// What [`Peers::check`] found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Check {
+    /// The machine answered the dial; in the daemon it also proved its key.
+    Reached,
+    /// The dial failed; the reason says why.
+    Unreached(String),
+    /// The machine list does not hold the machine, or it is this machine.
+    NotListed,
 }
 
 /// Why a link of its own, a relay's or a call's, did not open.
@@ -496,6 +550,24 @@ impl Inner {
             return Err(Unopened::Down);
         }
         Ok(conn)
+    }
+
+    /// Dials `peer` within [`DIAL_TIMEOUT`], and notes a dial that fails as the latest trouble
+    /// with it.
+    async fn dial(&self, peer: &Machine) -> Result<Conn, String> {
+        let why = match tokio::time::timeout(DIAL_TIMEOUT, self.dialer.dial(peer)).await {
+            Ok(Ok(conn)) => return Ok(conn),
+            Ok(Err(error)) => error.to_string(),
+            Err(_) => format!("no answer within {} s", DIAL_TIMEOUT.as_secs()),
+        };
+        tracing::debug!("sync: cannot reach {}: {why}", peer.name);
+        self.note(peer.id, why.clone());
+        Err(why)
+    }
+
+    /// Notes `why` as the latest trouble with `peer`.
+    fn note(&self, peer: MachineId, why: String) {
+        lock(&self.troubles).insert(peer, (why, Instant::now()));
     }
 
     fn heard_from(&self, peer: MachineId) {

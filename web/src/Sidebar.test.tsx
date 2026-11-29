@@ -38,7 +38,7 @@ function machines() {
   return fleet(records, settings({ machines: [{ id: ME, name: "studio", address: "" }, { id: OTHER, name: "laptop", address: "" }] }));
 }
 
-const props = { onCreate: () => {} };
+const props = {};
 
 /** Unfolds a workspace by its name, as a click on it does. */
 const unfold = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
@@ -55,11 +55,15 @@ afterEach(() => {
 });
 
 describe("Sidebar", () => {
-  it("puts the Settings link beside the theme button in the header", async () => {
-    await renderApp(<Sidebar machines={machines()} {...props} />);
-    const link = screen.getByRole("link", { name: "Settings" });
-    expect(link.getAttribute("href")).toBe("/settings");
-    expect(link.parentElement).toBe(screen.getByRole("button", { name: /theme/ }).parentElement);
+  it("leaves what the top bar carries out of its header: the factory, the theme, Settings, the bell, Jump to and New task", async () => {
+    await renderApp(<Sidebar machines={machines()} onRail={() => {}} onClose={() => {}} onKeys={() => {}} {...props} />);
+    for (const name of ["The factory", "Settings", "Notifications"]) expect(screen.queryByRole("link", { name })).toBeNull();
+    for (const name of [/theme/, "Jump to", "New task"]) expect(screen.queryByRole("button", { name })).toBeNull();
+    // What stays: the mark and name, Collapse sidebar, the drawer's close button and the keyboard button.
+    expect(screen.getByRole("link", { name: "Foundry" }).getAttribute("href")).toBe("/");
+    expect(screen.getByRole("button", { name: "Collapse sidebar" })).toBeDefined();
+    expect(screen.getByRole("button", { name: "Close workspaces" })).toBeDefined();
+    expect(screen.getByRole("button", { name: /Keyboard/ })).toBeDefined();
   });
 
   it("marks each workspace with its project's face, so a long list reads by project", async () => {
@@ -308,16 +312,8 @@ describe("Sidebar", () => {
     expect(screen.getByRole("link", { name: /Open/ }).getAttribute("aria-current")).toBeNull();
   });
 
-  it("offers a new task", async () => {
-    const onCreate = vi.fn();
-    await renderApp(<Sidebar machines={[]} {...props} onCreate={onCreate} />);
-
-    fireEvent.click(screen.getByRole("button", { name: "New task" }));
-    expect(onCreate).toHaveBeenCalled();
-  });
-
-  it("keeps its header above the scrolling list, with only the title able to give way, so New task never runs past the sidebar's edge", async () => {
-    await renderApp(<Sidebar machines={machines()} {...props} />);
+  it("keeps its header above the scrolling list, with only the title able to give way, so its buttons never run past the sidebar's edge", async () => {
+    await renderApp(<Sidebar machines={machines()} onRail={() => {}} {...props} />);
     const nav = screen.getByRole("navigation", { name: "Workspaces" });
     const title = screen.getByRole("heading", { name: "Foundry" });
     const list = screen.getByRole("region", { name: "studio" }).parentElement!;
@@ -326,8 +322,18 @@ describe("Sidebar", () => {
     expect(list.contains(title)).toBe(false);
     expect(nav.className).not.toMatch(/overflow-/);
     // The buttons keep their size; the title is the part that shortens if the row runs out of room.
-    expect(screen.getByRole("button", { name: "New task" }).parentElement!.className).toMatch(/(^| )shrink-0( |$)/);
+    expect(screen.getByRole("button", { name: "Collapse sidebar" }).parentElement!.className).toMatch(/(^| )shrink-0( |$)/);
     expect(title.className).toMatch(/(^| )min-w-0( |$)/);
+  });
+
+  it("shows the mark alone when the header has no room for the word, never a cut \"F…\", and keeps the word for a screen reader", async () => {
+    await renderApp(<Sidebar machines={machines()} {...props} />);
+    const title = screen.getByRole("heading", { name: "Foundry" });
+    expect(title.className).toMatch(/(^| )@container( |$)/);
+    const word = within(title).getByText("Foundry");
+    expect(word.className).toMatch(/(^| )sr-only( |$)/);
+    expect(word.className).toMatch(/(^| )@\[6rem\]:not-sr-only( |$)/);
+    expect(word.className).not.toMatch(/(^| )truncate( |$)/);
   });
 
   it("puts an unfolded workspace's actions in its header row, between the name and the factory mark, shown on hover or focus on a fine pointer", async () => {
@@ -466,11 +472,6 @@ describe("Sidebar", () => {
     expect(strip).toHaveLength(6);
     expect(strip[5].getAttribute("aria-label")).toBe("shell 1 Open");
     expect(strip[5].getAttribute("aria-current")).toBe("true");
-  });
-
-  it("links to the factory beside the board, as the rail does", async () => {
-    await renderApp(<Sidebar machines={machines()} {...props} />);
-    expect(screen.getByRole("link", { name: "The factory" }).getAttribute("href")).toBe("/factory");
   });
 
   it("unfolds and folds every workspace of a machine at once", async () => {

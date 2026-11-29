@@ -141,9 +141,6 @@ export function SettingsPage({ notify, machines, here, state }: PageProps) {
   return (
     <div className="flex h-full flex-col min-[720px]:flex-row">
       <nav aria-label="Settings" className="flex shrink-0 gap-1 overflow-x-auto border-b border-neutral-800 p-2 min-[720px]:w-64 min-[720px]:flex-col min-[720px]:gap-0 min-[720px]:overflow-x-visible min-[720px]:overflow-y-auto min-[720px]:border-r min-[720px]:border-b-0 min-[720px]:p-3">
-        <Link to="/" className="shrink-0 rounded-md px-2.5 py-1.5 text-sm whitespace-nowrap text-sky-300 hover:underline">
-          ← Board
-        </Link>
         {groups.map((group) => (
           <div key={group.title} className="flex gap-1 min-[720px]:mt-3 min-[720px]:flex-col min-[720px]:gap-0">
             <p className="hidden px-2.5 pb-1 text-[11px] font-semibold tracking-wider text-neutral-500 uppercase min-[720px]:block">{group.title}</p>

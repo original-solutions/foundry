@@ -1,9 +1,9 @@
 import { useMutationState, useQuery } from "@tanstack/react-query";
-import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
+import { Link, useRouterState } from "@tanstack/react-router";
 import { ARCHIVE_ICON, TerminalMenu, useTerminalActions } from "./TerminalMenu";
 import { Children, useId, useState } from "react";
 import { glance, lanes, topFiles, type Card, type Lane } from "./lanes";
-import { buttonShape, pressed, viewLook } from "./Modal";
+import { viewLook } from "./Modal";
 import { StepChips } from "./NextSteps";
 import { nextSteps } from "./next";
 import { shipLanes, useStaged, type ShipLane } from "./staged";
@@ -24,29 +24,25 @@ import { BOARD_BUSY_EVERY } from "./poll";
 import { useCardChanges, useOnScreen } from "./cardChanges";
 import { LayoutSwitch, loadLayout, saveLayout, WorkspaceLine, type Layout } from "./BoardList";
 import { Timeline } from "./Timeline";
-import { Machines } from "./Machines";
-import type { History } from "./samples";
-import { setHome, useHome, type Home } from "./home";
-import { readStored, store } from "./storage";
 import { ProjectFace } from "./ProjectFace";
 
-/** Which of the board and the timeline the home shows, kept for this browser (see `home.ts`). The machines view has its own URL. */
-type View = Home;
-/** Where the home's view is kept: this browser's ship view, from before it became a grouping, is read from it. */
-const VIEW_KEY = "foundry.home";
+/**
+ * How the board is read, and where: the lanes by what each workspace needs (`/`), the same cards
+ * grouped by how far their work has shipped (`/shipping`), or the timeline of every session's turns
+ * (`/timeline`). The route is the only place it is kept, so a reload or a shared link lands on it.
+ */
+export type Lens = "lanes" | "shipping" | "timeline";
 
-/** How the board groups its cards, kept for this browser: by what they need, or by how far their work has shipped. */
-type Group = "attention" | "shipping";
-const GROUP_KEY = "foundry.group";
-function loadGroup(): Group {
-  const kept = readStored(GROUP_KEY);
-  if (kept === "attention" || kept === "shipping") return kept;
-  // The ship view this browser kept before it became the board's shipping grouping.
-  return readStored(VIEW_KEY) === "ship" ? "shipping" : "attention";
-}
-/** Keeps `group` for next time; when not kept, the grouping still changes. */
-function saveGroup(group: Group) {
-  store(GROUP_KEY, group);
+/** The board's paths, one per lens: the one place they are named. */
+const lenses = [
+  { lens: "lanes", name: "Lanes", to: "/" },
+  { lens: "shipping", name: "Shipping", to: "/shipping" },
+  { lens: "timeline", name: "Timeline", to: "/timeline" },
+] as const;
+
+/** The lens a path shows: the board's own paths (`/`, `/shipping`, `/timeline`) name one; any other path is not the board. */
+export function lensOf(path: string): Lens | undefined {
+  return lenses.find((l) => l.to === path)?.lens;
 }
 
 export { BOARD_BUSY_EVERY };
@@ -66,15 +62,14 @@ const laneGlyph: Record<Lane, Glyph> = { needs: "waiting", working: "working", q
  * no workspaces yet opens on the first-run page instead (`Launchpad`).
  *
  * At the top, a one-line box gives Claude its next task (`Composer`), beside the way to jump.
- * A switch beside the counts turns it into a timeline of every session's turns on one clock, or
- * the machines (`/machines`). The three views share this head, kept mounted, so it never moves and
- * a task half typed survives a change of view. Above the lanes, the cards can be grouped instead by how far each workspace's work
- * has gone on its way to main (`useStaged`), counted and summed; either way an idle session of this
+ * Three links beside the counts choose the lens (`Lens`): the lanes, the shipping grouping or the
+ * timeline. The lenses share this head, kept mounted, so it never moves and a task half typed
+ * survives a change of lens. In the shipping grouping the cards are grouped by how far each
+ * workspace's work has gone on its way to main (`useStaged`), counted and summed; either way an idle session of this
  * machine is offered the step that takes its work further, under it on its card. Beside the
  * grouping, the cards can be drawn as a list instead, one line per workspace (`WorkspaceLine`).
  *
- * On a phone it is the home: a line above the task box says what needs you, what works and what
- * rests, and a bar at the bottom (`PhoneNav`) takes the switch's place and opens the workspaces.
+ * On a phone a line above the task box says what needs you, what works and what rests.
  */
 export function Board({
   machines,
@@ -84,10 +79,6 @@ export function Board({
   onSteps,
   onCreated,
   traced,
-  onMenu,
-  history,
-  connected,
-  onCreate,
 }: {
   machines: MachineView[];
   /** The fleet's projects, which a new task is started in. */
@@ -100,24 +91,8 @@ export function Board({
   onSteps: (terminal: string) => void;
   /** The sessions this machine keeps steps for, which the timeline reads. */
   traced: Set<string>;
-  /** Shows the workspaces, on a screen too narrow to keep them beside. */
-  onMenu: () => void;
-  /** Each machine's samples since this page opened, which the machines view draws. */
-  history: History;
-  /** Whether the page hears the daemon now, so the machines view can say its numbers stopped. */
-  connected: boolean;
-  /** Opens the New task dialog set to a machine, from the machines view. */
-  onCreate?: (machine: string) => void;
 }) {
-  const kept = useHome();
-  const onMachines = useRouterState({ select: (s) => s.location.pathname === "/machines" });
-  const view = onMachines ? "machines" : kept;
-  const navigate = useNavigate();
-  const pick = (next: View | "machines") => {
-    if (next === "machines") return void navigate({ to: "/machines" });
-    setHome(next);
-    if (onMachines) void navigate({ to: "/" });
-  };
+  const lens = useRouterState({ select: (s) => lensOf(s.location.pathname) ?? "lanes" });
   const workspaces = machines.flatMap((m) => m.workspaces);
   const sessions = workspaces.reduce((n, w) => n + w.sessions.length, 0);
   const shells = workspaces.reduce((n, w) => n + w.shells.length, 0);
@@ -126,11 +101,6 @@ export function Board({
   const launch = useCreateWorkspace();
   const board = lanes(machines);
   const needs = board.find((l) => l.lane === "needs")?.cards.length ?? 0;
-  const [group, setGroup] = useState(loadGroup);
-  const regroup = (next: Group) => {
-    setGroup(next);
-    saveGroup(next);
-  };
   const [layout, setLayout] = useState(loadLayout);
   const relayout = (next: Layout) => {
     setLayout(next);
@@ -147,7 +117,7 @@ export function Board({
   const staged = useStaged(
     board.flatMap((l) => l.cards),
     here,
-    view === "board" && group === "shipping",
+    lens === "shipping",
     leaving,
   );
 
@@ -162,19 +132,18 @@ export function Board({
               {glance(board)}
             </p>
             <Composer mode="bar" id="board-task" projects={projects} workspaces={workspaces} launch={launch} onCreated={(session, warning) => onCreated(session, warning)} onJump={onJump} doneLabel="Clear" />
-            <div className="hidden items-center gap-3 px-1 md:flex">
-              <p className="min-w-0 flex-1 text-xs text-neutral-500">{counts}</p>
-              <ViewSwitch view={view} onPick={pick} />
+            {/* The counts need room; the lens links, which the phone bar does not carry, show at every width. */}
+            <div className="flex items-center gap-3 px-1">
+              <p className="hidden min-w-0 flex-1 text-xs text-neutral-500 md:block">{counts}</p>
+              <LensLinks lens={lens} />
             </div>
           </div>
-          {view === "machines" ? (
-            <Machines machines={machines} history={history} here={here} connected={connected} onCreate={onCreate} />
-          ) : view === "timeline" ? (
+          {lens === "timeline" ? (
             <Timeline machines={machines} traced={traced} onSteps={onSteps} />
           ) : (
             <>
-              <GroupBar group={group} onPick={regroup} staged={staged} layout={layout} onLayout={relayout} />
-              {group === "shipping"
+              <GroupBar shipping={lens === "shipping"} staged={staged} layout={layout} onLayout={relayout} />
+              {lens === "shipping"
                 ? staged.lanes.map(({ lane, cards }) => {
                     const { name, hint, tone } = shipLanes.find((l) => l.lane === lane)!;
                     return (
@@ -204,46 +173,20 @@ export function Board({
           )}
         </div>
       </div>
-      <PhoneNav view={view} onPick={pick} needs={needs} onMenu={onMenu} />
     </div>
   );
 }
 
 /**
- * The board's grouping, above its lanes: by what each workspace needs (attention), or by how far
- * its work has gone on its way to main (shipping), with the work summed while grouped that way.
+ * Above the board's lanes: while grouped by shipping, the work on its way to main summed, and the
+ * switch between the cards and a list of lines.
  */
-function GroupBar({
-  group,
-  onPick,
-  staged,
-  layout,
-  onLayout,
-}: {
-  group: Group;
-  onPick: (group: Group) => void;
-  staged: ReturnType<typeof useStaged>;
-  layout: Layout;
-  onLayout: (layout: Layout) => void;
-}) {
+function GroupBar({ shipping, staged, layout, onLayout }: { shipping: boolean; staged: ReturnType<typeof useStaged>; layout: Layout; onLayout: (layout: Layout) => void }) {
   const { sum, reading } = staged;
   // The work on its way to main, counted stage by stage as a scoreboard, then summed.
   return (
     <div className="-mb-3 flex flex-wrap items-center gap-x-3 gap-y-1.5 px-1">
-      <div role="group" aria-label="Group cards by" className="flex shrink-0 items-center gap-1.5 text-xs text-neutral-500">
-        <span className="pr-0.5">Group by</span>
-        {(
-          [
-            ["attention", "Attention", "What each workspace needs: you, its agents, or nothing"],
-            ["shipping", "Shipping", "How far each workspace's work has gone: only here, pushed, in review, merged"],
-          ] as const
-        ).map(([value, name, title]) => (
-          <button key={value} type="button" title={title} aria-pressed={group === value} onClick={() => onPick(value)} className={`${buttonShape} ${pressed} border-neutral-700 text-neutral-300 hover:bg-neutral-800`}>
-            {name}
-          </button>
-        ))}
-      </div>
-      {group === "shipping" && (
+      {shipping && (
         <p className="min-w-0 text-xs text-neutral-400">
           {sum.workspaces === 0 ? (
             reading > 0 ? (
@@ -408,7 +351,22 @@ function WorkspaceCard({ card, showMachine, onChanges, arrived = false }: { card
           </li>
         ))}
         {rows.length > shown.length && <li className="px-2 py-1 text-xs text-neutral-500">+{rows.length - shown.length} more</li>}
-        {rows.length === 0 && <li className="px-2 py-1 text-xs text-neutral-500">No terminals</li>}
+        {rows.length === 0 && (
+          <li className="flex flex-wrap items-baseline gap-x-3 px-2 py-1 text-xs text-neutral-500">
+            No terminals
+            {/* An empty workspace of this machine says what can start in it, as its menu does, until it is archiving. */}
+            {terminals?.here === machine.id && !leaving && (
+              <>
+                <button type="button" aria-label={`New session in ${workspace.name}`} onClick={() => terminals.onNewSession(workspace.id, workspace.name)} className="text-sky-400 hover:text-sky-300">
+                  New session
+                </button>
+                <button type="button" aria-label={`New shell in ${workspace.name}`} onClick={() => terminals.shell(workspace.id)} className="text-sky-400 hover:text-sky-300">
+                  New shell
+                </button>
+              </>
+            )}
+          </li>
+        )}
       </ul>
       {terminals?.here === machine.id ? (
         <>
@@ -504,70 +462,15 @@ function ChangesFooter({ card, onScreen, onOpen }: { card: Card; onScreen: boole
   );
 }
 
-const views = [
-  { view: "board", name: "Board", icon: <BoardIcon /> },
-  { view: "timeline", name: "Timeline", icon: <TimelineIcon /> },
-  { view: "machines", name: "Machines", icon: <MachinesIcon /> },
-] as const;
-
-/** The switch between the home's views of the fleet: its workspaces, its turns and its machines. */
-function ViewSwitch({ view, onPick }: { view: View | "machines"; onPick: (view: View | "machines") => void }) {
+/** The three links that choose how the board is read: its lanes, its shipping grouping and its timeline. */
+function LensLinks({ lens }: { lens: Lens }) {
   return (
-    <div role="radiogroup" aria-label="View" className="flex shrink-0 gap-0.5 rounded-lg border border-neutral-800 bg-neutral-900 p-0.5 text-xs">
-      {views.map((v) => (
-        <button
-          key={v.view}
-          type="button"
-          role="radio"
-          aria-checked={view === v.view}
-          onClick={() => onPick(v.view)}
-          className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 font-medium transition-colors ${view === v.view ? viewLook.on : viewLook.off}`}
-        >
-          {v.icon}
-          {v.name}
-        </button>
+    <nav aria-label="View" className="ml-auto flex shrink-0 gap-0.5 rounded-lg border border-neutral-800 bg-neutral-900 p-0.5 text-xs">
+      {lenses.map((l) => (
+        <Link key={l.lens} to={l.to} aria-current={lens === l.lens ? "page" : undefined} className={`flex items-center rounded-md px-2.5 py-1 font-medium transition-colors ${lens === l.lens ? viewLook.on : viewLook.off}`}>
+          {l.name}
+        </Link>
       ))}
-    </div>
-  );
-}
-
-/**
- * The home's bar at the bottom of a phone, in reach of a thumb: the switch's views, the board's
- * marked with how many workspaces need you, and the workspaces, which open as a drawer.
- */
-function PhoneNav({ view, onPick, needs, onMenu }: { view: View | "machines"; onPick: (view: View | "machines") => void; needs: number; onMenu: () => void }) {
-  const item = "relative flex flex-col items-center gap-1 pt-2 pb-1.5 text-[11px] font-medium transition-colors";
-  return (
-    <nav aria-label="Home" className="grid shrink-0 grid-cols-4 border-t border-neutral-800 bg-neutral-900 pb-[env(safe-area-inset-bottom)] md:hidden">
-      {views.map((v) => {
-        const on = view === v.view;
-        const count = v.view === "board" && needs > 0;
-        return (
-          <button key={v.view} type="button" aria-current={on ? "page" : undefined} onClick={() => onPick(v.view)} className={`${item} ${on ? "text-neutral-50" : "text-neutral-500 hover:text-neutral-200"}`}>
-            {on && <span aria-hidden="true" className="absolute inset-x-6 top-0 h-0.5 rounded-full bg-neutral-100" />}
-            <span className="relative [&>svg]:size-5">
-              {v.icon}
-              {count && (
-                <span aria-hidden="true" className="absolute -top-1.5 -right-3 min-w-4 rounded-full bg-amber-400 px-1 text-center text-[10px] leading-4 font-semibold text-neutral-950">
-                  {needs}
-                </span>
-              )}
-            </span>
-            <span>
-              {v.name}
-              {count && <span className="sr-only">, {needs} {needs === 1 ? "needs" : "need"} you</span>}
-            </span>
-          </button>
-        );
-      })}
-      <button type="button" aria-controls="sidebar" onClick={onMenu} className={`${item} text-neutral-500 hover:text-neutral-200`}>
-        <span className="[&>svg]:size-5">
-          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
-            <path d="M2 4h12M2 8h12M2 12h12" />
-          </svg>
-        </span>
-        <span>Workspaces</span>
-      </button>
     </nav>
   );
 }

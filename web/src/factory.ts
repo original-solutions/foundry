@@ -28,10 +28,10 @@ export function useFactoryOverview(statuses: Record<string, FactoryStatus> | und
 export const FactoryContext = createContext<Record<string, ProjectFactory> | undefined>(undefined);
 
 /** A project with no factory setting: off. */
-export const FACTORY_OFF: ProjectFactory = { on: false, login: "", paused: false };
+export const FACTORY_OFF: ProjectFactory = { on: false, logins: [], login: "", paused: false, priority: "normal" };
 
 /** A project's factory setting as a key that does not depend on the order of a JSON object's fields. */
-const keyOf = (f: ProjectFactory) => `${f.on}|${f.paused}|${f.login}`;
+const keyOf = (f: ProjectFactory) => `${f.on}|${f.paused}|${(f.logins ?? [f.login]).join(",")}|${f.priority ?? "normal"}`;
 
 /**
  * The daemon's answer to a project's last accepted save, shown until the settings catch up over the
@@ -135,6 +135,13 @@ export function issueUrl(of: Repo & { issue: number }): string {
 export function githubRepo(url: string): Repo | undefined {
   const match = /^https:\/\/(?:[^@/]*@)?github\.com\/([^/]+)\/([^/]+?)(?:\.git)?\/?$/.exec(url.trim());
   return match ? { owner: match[1], repo: match[2] } : undefined;
+}
+
+/** The credential a pass acted with as a person reads it, as `foundryd status` prints it: `app <slug>`, `login <login>`, or `none`. */
+export function credentialText(status: FactoryStatus | undefined): string {
+  const credential = status?.credential;
+  if (!credential) return "none";
+  return credential.kind === "app" ? `app ${credential.slug}` : `login ${credential.login}`;
 }
 
 /**

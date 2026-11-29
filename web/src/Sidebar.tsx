@@ -1,23 +1,19 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { button } from "./Modal";
-import { jumpKey, SearchIcon } from "./JumpPalette";
 import { Named } from "./Now";
 import { startShell } from "./api";
 import { useArchive, useLeaving } from "./Archive";
 import { couldNot, words } from "./labels";
 import { loadUnfolded, saveUnfolded } from "./fold";
 import { branchOf, byUrgency, factoryLetsGo, machineNumbers, machineStats, rows, type MachineView, type Row, type WorkspaceView } from "./fleet";
-import { FactoryIcon, FactoryMark } from "./FactoryMark";
+import { FactoryMark } from "./FactoryMark";
 import { glyphFill, glyphText, StateGlyph, StateLabel } from "./StateGlyph";
 import { ended } from "./ends";
 import { ARCHIVE_ICON, TerminalMenu, useTerminalActions } from "./TerminalMenu";
 import { SessionNameField, useRenaming } from "./SessionName";
-import { SparkIcon } from "./FirstPrompt";
 import { Mark } from "./Mark";
 import { ProjectFace } from "./ProjectFace";
-import { SettingsLink, ThemeButton } from "./ThemeButton";
 import { railKey } from "./collapsed";
 import { pollEvery } from "./poll";
 import { CHECKS_EVERY, checksPending, SHIPPING_STALE, shippingQuery, standing, toneText, useReadOnChange } from "./Shipping";
@@ -32,20 +28,14 @@ export const STRIP = 6;
 
 interface Props {
   machines: MachineView[];
-  /** Opens the New task dialog. */
-  onCreate: () => void;
   /** The terminal open in the main pane. */
   selected?: string;
   /** Called when a terminal is picked, so a drawer can close. */
   onNavigate?: () => void;
   /** Given while the sidebar is a drawer over the terminal: its close button. */
   onClose?: () => void;
-  /** Opens the jump palette. */
-  onJump?: () => void;
   /** Opens a workspace's changes. */
   onChanges?: (workspace: string) => void;
-  /** Shown first among the header's buttons: the alerts bell. */
-  alerts?: ReactNode;
   /** Opens the list of keys. */
   onKeys?: () => void;
   /** Collapses the list to the rail, on a wide screen. */
@@ -71,7 +61,7 @@ const TYPEAHEAD_MS = 600;
  * unfolds or goes in), Home and End go to the ends, and typing a name's first letters goes to the
  * next one it starts. A workspace's actions show while the keyboard is in it, the Tab after it.
  */
-export function Sidebar({ machines, onCreate, selected, onNavigate, onClose, onJump, onChanges, alerts, onKeys, onRail, stale }: Props) {
+export function Sidebar({ machines, selected, onNavigate, onClose, onChanges, onKeys, onRail, stale }: Props) {
   // A workspace is one line of its states unless it is unfolded: the board already shows every
   // terminal, so the list stays an index. The workspace you are in unfolds, and folds again when
   // you leave it; one you unfold yourself stays open.
@@ -148,22 +138,14 @@ export function Sidebar({ machines, onCreate, selected, onNavigate, onClose, onJ
   return (
     <nav id="sidebar" aria-label="Workspaces" onKeyDown={keys} className="flex h-full w-full shrink-0 flex-col bg-neutral-900 text-sm text-neutral-100 md:w-80">
       <div className="flex shrink-0 items-center justify-between gap-2 px-3 pt-3">
-        <h1 className="min-w-0 text-lg font-semibold">
+        {/* The word shows only where it fits whole; with the buttons crowding it the mark stands alone, rather than "F…". */}
+        <h1 className="@container min-w-0 flex-1 text-lg font-semibold">
           <Link to="/" onClick={onNavigate} title="The board" className="flex min-w-0 items-center gap-1.5 rounded">
             <Mark className="size-3.5 shrink-0 text-emerald-400" />
-            <span className="truncate">Foundry</span>
+            <span className="sr-only @[6rem]:not-sr-only">Foundry</span>
           </Link>
         </h1>
         <div className="flex shrink-0 items-center gap-0.5">
-          <Link
-            to="/factory"
-            onClick={onNavigate}
-            aria-label="The factory"
-            title="The factory"
-            className="rounded p-1 text-neutral-400 hover:bg-neutral-800 hover:text-neutral-200"
-          >
-            <FactoryIcon className="size-4" />
-          </Link>
           {onRail && (
             <button
               type="button"
@@ -175,18 +157,6 @@ export function Sidebar({ machines, onCreate, selected, onNavigate, onClose, onJ
               <PanelIcon className="size-4" />
             </button>
           )}
-          <ThemeButton />
-          <SettingsLink onClick={onNavigate} />
-          {alerts}
-          {onJump && (
-            <button type="button" aria-label="Jump to" title={`Jump to (${jumpKey})`} onClick={onJump} className="rounded p-1 text-neutral-400 hover:bg-neutral-800 hover:text-neutral-200">
-              <SearchIcon className="size-4" />
-            </button>
-          )}
-          <button type="button" onClick={onCreate} className={`${button} flex items-center gap-1 whitespace-nowrap`}>
-            <SparkIcon className="size-3 text-emerald-400" />
-            New task
-          </button>
           {onClose && (
             <button type="button" aria-label="Close workspaces" onClick={onClose} className="rounded p-1 text-neutral-300 hover:bg-neutral-800 md:hidden">
               <svg viewBox="0 0 16 16" className="size-4" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">

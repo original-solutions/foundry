@@ -313,6 +313,28 @@ pub struct FactoryStatus {
     pub finished: Vec<FinishedRun>,
     /// Issues in `triage` or `building` whose newest claim is not Foundry's.
     pub foreign: Vec<ForeignClaim>,
+    /// The GitHub credential the writer's newest pass acted with. `None` before the first pass,
+    /// when the writer holds no token, and in a status from a peer that predates the field.
+    #[serde(default)]
+    pub credential: Option<ActingAs>,
+}
+
+/// The GitHub credential a factory pass acts with: the org's GitHub App, by its slug, or a
+/// login, by its name. Neither is a secret. Shown as `app <slug>` or `login <login>`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ActingAs {
+    App { slug: String },
+    Login { login: String },
+}
+
+impl fmt::Display for ActingAs {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::App { slug } => write!(f, "app {slug}"),
+            Self::Login { login } => write!(f, "login {login}"),
+        }
+    }
 }
 
 /// Why a writer does not hold a project's lease.
@@ -529,17 +551,100 @@ impl Default for FactorySettings {
     }
 }
 
-/// One project's factory setting. A field left out reads as its default: off, no login, not
-/// paused.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+/// How much of the fleet a project's runs may take beside the others'. A project's share is its
+/// weight: High 4, Normal 2, Low 1.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Priority {
+    High,
+    #[default]
+    Normal,
+    Low,
+}
+
+impl Priority {
+    /// The project's share of the fleet, against the others'.
+    pub fn weight(self) -> u32 {
+        match self {
+            Self::High => 4,
+            Self::Normal => 2,
+            Self::Low => 1,
+        }
+    }
+}
+
+/// One project's factory setting. A field left out reads as its default: off, no logins, not
+/// paused, normal priority.
+///
+/// It writes `logins` and also `login` (the first, or empty) so a peer on an older release still
+/// reads the first login. It reads `logins` when present, else a non-empty `login` as a one-item
+/// list.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ProjectFactory {
     /// The factory watches the project.
     pub on: bool,
-    /// The GitHub login the project acts as, written when the factory is turned on.
-    pub login: String,
+    /// The GitHub logins the project acts as, in order, written when the factory is turned on.
+    pub logins: Vec<String>,
     /// Claims are paused for this project.
     pub paused: bool,
+    /// The project's share of the fleet's machines.
+    pub priority: Priority,
+}
+
+impl ProjectFactory {
+    /// The first login, or empty when none.
+    pub fn first_login(&self) -> &str {
+        self.logins.first().map_or("", String::as_str)
+    }
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct ProjectFactoryRead {
+    on: bool,
+    login: Option<String>,
+    logins: Option<Vec<String>>,
+    paused: bool,
+    priority: Priority,
+}
+
+#[derive(Serialize)]
+struct ProjectFactoryWrite<'a> {
+    on: bool,
+    logins: &'a [String],
+    login: &'a str,
+    paused: bool,
+    priority: Priority,
+}
+
+impl<'de> Deserialize<'de> for ProjectFactory {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let read = ProjectFactoryRead::deserialize(deserializer)?;
+        let logins = match (read.logins, read.login) {
+            (Some(logins), _) => logins,
+            (None, Some(login)) if !login.is_empty() => vec![login],
+            (None, _) => Vec::new(),
+        };
+        Ok(Self {
+            on: read.on,
+            logins,
+            paused: read.paused,
+            priority: read.priority,
+        })
+    }
+}
+
+impl Serialize for ProjectFactory {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        ProjectFactoryWrite {
+            on: self.on,
+            logins: &self.logins,
+            login: self.first_login(),
+            paused: self.paused,
+            priority: self.priority,
+        }
+        .serialize(serializer)
+    }
 }
 
 #[cfg(test)]
@@ -904,7 +1009,28 @@ pub(crate) mod tests {
                 title: "chore: claimed by the runner".into(),
                 state: "building".into(),
             }],
+            credential: None,
         }
+    }
+
+    #[test]
+    fn a_credential_reads_as_the_words_a_person_sees() {
+        let app = ActingAs::App {
+            slug: "original-solutions-foundry".into(),
+        };
+        let login = ActingAs::Login {
+            login: "tomkaczocha".into(),
+        };
+        assert_eq!(app.to_string(), "app original-solutions-foundry");
+        assert_eq!(login.to_string(), "login tomkaczocha");
+        assert_eq!(
+            serde_json::to_value(&app).unwrap(),
+            serde_json::json!({"kind": "app", "slug": "original-solutions-foundry"})
+        );
+        assert_eq!(
+            serde_json::to_value(&login).unwrap(),
+            serde_json::json!({"kind": "login", "login": "tomkaczocha"})
+        );
     }
 
     pub(crate) fn held() -> MachineHeld {
@@ -1031,6 +1157,20 @@ pub(crate) mod tests {
             assert_round_trip(&FactoryStatus {
                 holds: false,
                 not_holding: Some(not_holding),
+                ..status.clone()
+            });
+        }
+        for credential in [
+            ActingAs::App {
+                slug: "original-solutions-foundry".into(),
+            },
+            ActingAs::Login {
+                login: "tomkaczocha".into(),
+            },
+        ] {
+            assert_round_trip(&credential);
+            assert_round_trip(&FactoryStatus {
+                credential: Some(credential),
                 ..status.clone()
             });
         }
@@ -1199,6 +1339,7 @@ pub(crate) mod tests {
                         gate_infra: vec![],
                         finished: vec![],
                         foreign: vec![],
+                        credential: None,
                     }),
                 },
             ),
@@ -1331,6 +1472,75 @@ pub(crate) mod tests {
                 .iter()
                 .all(|held| held.pr_url.is_none() && held.sessions.is_empty())
         );
+    }
+
+    #[test]
+    fn a_priority_is_written_in_lower_case_weighs_4_2_1_and_round_trips() {
+        for (priority, text, weight) in [
+            (Priority::High, "\"high\"", 4),
+            (Priority::Normal, "\"normal\"", 2),
+            (Priority::Low, "\"low\"", 1),
+        ] {
+            assert_eq!(serde_json::to_string(&priority).unwrap(), text);
+            assert_eq!(priority.weight(), weight);
+            assert_round_trip(&priority);
+            let project = ProjectFactory {
+                priority,
+                ..ProjectFactory::default()
+            };
+            assert_round_trip(&project);
+            assert_eq!(
+                serde_json::to_value(&project).unwrap()["priority"],
+                text.trim_matches('"')
+            );
+        }
+        assert_eq!(Priority::default(), Priority::Normal);
+        assert!(serde_json::from_str::<Priority>("\"urgent\"").is_err());
+    }
+
+    #[test]
+    fn a_project_setting_without_a_priority_reads_normal() {
+        let read: ProjectFactory =
+            serde_json::from_str(r#"{"on":true,"login":"rawphp","paused":false}"#).unwrap();
+        assert_eq!(read.priority, Priority::Normal);
+    }
+
+    #[test]
+    fn a_project_setting_with_login_only_reads_a_one_item_list() {
+        let read: ProjectFactory =
+            serde_json::from_str(r#"{"on":true,"login":"rawphp","paused":false}"#).unwrap();
+        assert_eq!(read.logins, vec!["rawphp".to_owned()]);
+        assert_eq!(read.first_login(), "rawphp");
+        let none: ProjectFactory = serde_json::from_str(r#"{"on":true,"login":""}"#).unwrap();
+        assert!(none.logins.is_empty());
+        assert_eq!(none.first_login(), "");
+    }
+
+    #[test]
+    fn a_project_setting_with_logins_writes_the_list_and_the_first_login() {
+        let setting = ProjectFactory {
+            on: true,
+            logins: vec!["tomkaczocha".into(), "rawphp".into()],
+            ..ProjectFactory::default()
+        };
+        let json = serde_json::to_value(&setting).unwrap();
+        assert_eq!(json["logins"], serde_json::json!(["tomkaczocha", "rawphp"]));
+        assert_eq!(json["login"], "tomkaczocha");
+        let back: ProjectFactory = serde_json::from_value(json).unwrap();
+        assert_eq!(back, setting);
+        let wins: ProjectFactory =
+            serde_json::from_str(r#"{"login":"old","logins":["a","b"]}"#).unwrap();
+        assert_eq!(wins.logins, vec!["a".to_owned(), "b".to_owned()]);
+    }
+
+    #[test]
+    fn a_project_setting_with_an_empty_list_writes_an_empty_login() {
+        let setting = ProjectFactory::default();
+        let json = serde_json::to_value(&setting).unwrap();
+        assert_eq!(json["logins"], serde_json::json!([]));
+        assert_eq!(json["login"], "");
+        let back: ProjectFactory = serde_json::from_value(json).unwrap();
+        assert_eq!(back, setting);
     }
 
     /// A status from a peer built before held-up runs said whether they can be retried still

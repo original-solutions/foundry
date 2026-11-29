@@ -108,13 +108,13 @@ use super::progress::{
 };
 use super::start::{self, StartStep};
 use super::{
-    ActionPayload, Closing, Progress, RunContext, RunError, Stop, StuckStop, abandon,
-    apply_actions, closed_issue, end_own_merge, end_run, finish_building, go_stuck, pending_send,
-    progress_from, record_send_typed, recorded_reason, send_once, session_id, stop_session,
-    workspace_id,
+    ActionPayload, Closing, Issue, Progress, RunContext, RunError, Stop, StuckStop, abandon,
+    apply_actions, closed_issue, closed_issue_live, end_own_merge, end_run, finish_building,
+    go_stuck, pending_send, progress_from, record_send_typed, recorded_reason, send_once,
+    session_id, stop_session, workspace_id,
 };
 use super::{feedback, gating};
-use crate::factory::github::{IssueDetail, OtherKind, PullRequest, TrackerError};
+use crate::factory::github::{OtherKind, PullRequest, TrackerError};
 use crate::factory::ledger::events::{Cause, CauseStep, Event, Outcome};
 use crate::factory::lifecycle::result_line::{
     self, NO_MESSAGE, NO_RESULT_LINE, SAID_STUCK, SessionResult,
@@ -216,7 +216,7 @@ pub fn advance(ctx: &RunContext<'_>, run: &RunId) -> Result<BuildStep, RunError>
     // `state_changed` is the commit marker: a run in `needs-info` has had every write done, and
     // a person may have changed the issue since, so it is ended and nothing is written on GitHub.
     if at.state == State::NeedsInfo {
-        release_old_claim(ctx, issue, detail.as_ref())?;
+        release_old_claim(ctx, issue, detail)?;
         end_needs_info(ctx, &at)?;
         return Ok(BuildStep::NeedsInfo);
     }
@@ -383,23 +383,19 @@ fn reminder_key(n: u64) -> String {
 
 /// Gives back an issue that an older version's claim left `factory:building` and assigned to
 /// the login for a run now left in `needs-info`. Only that exact shape is touched; anything else
-/// is a person's.
+/// is a person's. The writes are judged on a live read ([`Issue::live`]), and a closed issue is
+/// written nothing.
 fn release_old_claim(
     ctx: &RunContext<'_>,
     issue: u64,
-    read: Option<&IssueDetail>,
+    read: Option<Issue>,
 ) -> Result<(), RunError> {
-    let fetched;
     let detail = match read {
-        Some(detail) => detail,
-        None => {
-            fetched = ctx.tracker.issue(ctx.repo(), issue)?;
-            &fetched
-        }
+        Some(read) => read.live(ctx)?,
+        None => ctx.tracker.issue(ctx.repo(), issue)?,
     };
-    let ours =
-        detail.assignees.len() == 1 && detail.assignees[0].eq_ignore_ascii_case(&ctx.project.login);
-    if detail.state == Some(State::Building) && ours {
+    let ours = detail.assignees.len() == 1 && ctx.project.is_own_login(&detail.assignees[0]);
+    if detail.state == Some(State::Building) && ours && !detail.closed {
         ctx.set_state(issue, State::NeedsInfo)?;
         ctx.unassign(issue)?;
     }
@@ -1028,9 +1024,9 @@ fn time_limit_at(ctx: &RunContext<'_>, run: &RunId, now_ms: u64) -> Result<Limit
         return Ok(LimitStep::Within);
     }
     // Only a run that has reported a pull request can have been closed by its own merge: no read
-    // for any other.
+    // for any other, and a live one for it, since the stop must not rest on the snapshot.
     if !seen.opened.is_empty()
-        && let (Closing::OwnMerge(_), _) = closed_issue(ctx, run, &seen)?
+        && let Closing::OwnMerge(_) = closed_issue_live(ctx, run, &seen)?
     {
         return skipped("was ended by its own merged pull request");
     }
@@ -1332,19 +1328,6 @@ mod tests {
     /// No write on GitHub was made.
     fn no_writes(rig: &Rig) {
         assert_eq!(rig.sim.writes(), Vec::<String>::new());
-    }
-
-    /// How many times the whole issue was read (not just its labels, which the label moves read).
-    fn issue_reads(rig: &Rig) -> usize {
-        rig.sim
-            .calls()
-            .iter()
-            .filter(|call| {
-                call.first().map(String::as_str) == Some("issue")
-                    && call.get(1).map(String::as_str) == Some("view")
-                    && !call.iter().any(|arg| arg == "labels")
-            })
-            .count()
     }
 
     /// The run went stuck under `code`, as the stuck path of every step records it.
@@ -2710,7 +2693,7 @@ mod tests {
             assert_eq!(pass(&rig, &run), BuildStep::NeedsInfo);
             // Nothing is written on GitHub: the label stays `factory:needs-info`.
             no_writes(&rig);
-            assert_eq!(issue_reads(&rig), 1);
+            assert_eq!(issue_reads(&rig.sim.calls()), 1);
             assert_eq!(calls(&rig), vec![ended_workspace(), archived()]);
             assert_eq!(names_after(&rig, &run, before), ["finished"]);
             assert_eq!(last_event(&rig, &run).data["outcome"], "needs-info");
@@ -2744,7 +2727,7 @@ mod tests {
             rig.sim.set_assignees(&[]);
             assert_eq!(pass(&rig, &run), BuildStep::NeedsInfo);
             no_writes(&rig);
-            assert_eq!(issue_reads(&rig), 1);
+            assert_eq!(issue_reads(&rig.sim.calls()), 1);
             assert_eq!(last_event(&rig, &run).data["outcome"], "needs-info");
         }
 
@@ -2764,9 +2747,23 @@ mod tests {
                 rig.sim.set_assignees(assignees);
                 assert_eq!(pass(&rig, &run), BuildStep::NeedsInfo, "{labels:?}");
                 no_writes(&rig);
-                assert_eq!(issue_reads(&rig), 1, "{labels:?} {assignees:?}");
+                assert_eq!(issue_reads(&rig.sim.calls()), 1, "{labels:?} {assignees:?}");
                 assert_eq!(last_event(&rig, &run).data["outcome"], "needs-info");
             }
+        }
+
+        /// The issue is assigned to the project's first login while the second acts: still the
+        /// factory's, so the old claim is released, every login of the project taken off.
+        #[test]
+        fn an_old_claim_assigned_to_another_login_of_the_project_is_released() {
+            let (mut rig, run) = waiting_in_needs_info();
+            rig.project.login = "second".into();
+            rig.project.logins = vec![LOGIN.into(), "second".into()];
+            rig.sim.set_labels(&["factory:building"]);
+            rig.sim.set_assignees(&[LOGIN]);
+            assert_eq!(pass(&rig, &run), BuildStep::NeedsInfo);
+            assert_eq!(rig.sim.labels(), ["factory:needs-info"]);
+            assert!(rig.sim.assignees().is_empty(), "{:?}", rig.sim.assignees());
         }
 
         #[test]
@@ -2788,6 +2785,33 @@ mod tests {
             );
             assert_eq!(calls(&rig), vec![ended_workspace(), archived()]);
             assert_eq!(last_event(&rig, &run).data["outcome"], "needs-info");
+        }
+
+        /// The snapshot still shows the issue `factory:building` and the login's, which GitHub
+        /// no longer does: the release writes only on a live read, which leaves it alone.
+        #[test]
+        fn whose_issue_the_snapshot_shows_as_left_by_an_older_version_is_released_only_on_a_live_read()
+         {
+            let (mut rig, run) = waiting_in_needs_info();
+            rig.snapshot = Some(snapshot_holding(&["factory:building"], &[LOGIN], UPDATED));
+            assert_eq!(pass(&rig, &run), BuildStep::NeedsInfo);
+            no_writes(&rig);
+            assert_eq!(issue_reads(&rig.sim.calls()), 1);
+            assert_eq!(last_event(&rig, &run).data["outcome"], "needs-info");
+        }
+
+        /// The release's live read finds the issue closed, which the snapshot does not show
+        /// yet: nothing is written on a closed issue.
+        #[test]
+        fn whose_issue_the_release_reads_closed_has_nothing_written() {
+            let (mut rig, run) = waiting_in_needs_info();
+            rig.sim.set_labels(&["factory:building"]);
+            rig.sim.set_assignees(&[LOGIN]);
+            rig.sim.set_closed(true);
+            rig.snapshot = Some(snapshot_holding(&["factory:building"], &[LOGIN], UPDATED));
+            assert_eq!(pass(&rig, &run), BuildStep::NeedsInfo);
+            no_writes(&rig);
+            assert_eq!(issue_reads(&rig.sim.calls()), 1);
         }
 
         #[test]
@@ -4437,6 +4461,26 @@ mod tests {
             assert_eq!(calls(&rig), vec![]);
         }
 
+        /// The snapshot still holds the issue the run's own merge closed: the own-merge check
+        /// before the time limit's stop reads the issue live, and nothing is stopped.
+        #[test]
+        fn the_time_limit_skips_a_run_whose_own_merge_closed_the_issue_the_snapshot_still_holds() {
+            let (mut rig, run, cell) = timed_built();
+            sent_back_after_a_pull_request(&rig, &run);
+            rig.sim.set_closed(true);
+            rig.sim
+                .set_pull(12, pull("MERGED", false, BRANCH, "main", false));
+            rig.snapshot = Some(snapshot_holding(&["factory:building"], &[LOGIN], UPDATED));
+            clock_to(&cell, LIMIT_MS + 1);
+            assert!(matches!(
+                limit(&rig, &run, &cell),
+                LimitStep::Skipped { .. }
+            ));
+            no_writes(&rig);
+            assert_eq!(calls(&rig), vec![]);
+            assert_eq!(issue_views(&rig.sim.calls(), ISSUE), 1);
+        }
+
         #[test]
         fn the_time_limit_goes_on_to_stop_a_run_past_its_limit_whose_issue_a_person_closed() {
             let (rig, run, cell) = timed_built();
@@ -4458,7 +4502,7 @@ mod tests {
             within.sim.set_closed(true);
             clock_to(&within_cell, 1);
             assert_eq!(limit(&within, &run, &within_cell), LimitStep::Within);
-            assert_eq!(issue_reads(&within), 0);
+            assert_eq!(issue_reads(&within.sim.calls()), 0);
 
             let (no_pr, run, no_pr_cell) = timed_built();
             no_pr.sim.set_closed(true);
@@ -4468,7 +4512,7 @@ mod tests {
                 LimitStep::Stopped { .. }
             ));
             // The issue itself is not read: no pull request was reported.
-            assert_eq!(issue_reads(&no_pr), 0);
+            assert_eq!(issue_reads(&no_pr.sim.calls()), 0);
         }
     }
 
@@ -5015,6 +5059,31 @@ mod tests {
                 cause_of_last(&rig, &run),
                 ("advance".into(), "issue-closed".into())
             );
+        }
+
+        /// An issue the snapshot holds is open, as #413 has it: the close is not asked about,
+        /// and the run goes on.
+        #[test]
+        fn an_issue_the_snapshot_holds_is_open_with_no_read() {
+            let (mut rig, run) = built();
+            end_turn(&mut rig, 1, DONE_MESSAGE);
+            rig.sim.set_closed(true);
+            rig.snapshot = Some(snapshot_holding(&["factory:building"], &[LOGIN], UPDATED));
+            assert_ne!(pass(&rig, &run), BuildStep::Abandoned);
+            assert!(!rig.finished(&run));
+            assert_eq!(issue_views(&rig.sim.calls(), ISSUE), 0);
+        }
+
+        /// An issue that has left the snapshot is read live, and a person's close abandons the
+        /// run as before.
+        #[test]
+        fn a_person_closing_an_issue_that_left_the_snapshot_abandons_the_run() {
+            let (mut rig, run) = built();
+            end_turn(&mut rig, 1, DONE_MESSAGE);
+            rig.sim.set_closed(true);
+            rig.snapshot = Some(snapshot_without_the_issue());
+            assert_eq!(pass(&rig, &run), BuildStep::Abandoned);
+            assert_eq!(issue_views(&rig.sim.calls(), ISSUE), 1);
         }
 
         #[test]
