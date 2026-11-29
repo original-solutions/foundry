@@ -81,13 +81,22 @@ To reply to Claude, use a next-step button or see the pull request line, switch 
 
 Under the task line, a line counts what the fleet holds, such as "5 sessions · 0 shells · 5 workspaces · 1 machine". When a machine is offline, it adds "1 offline". The line is hidden on a narrow screen.
 
-At its right, three buttons switch the view of the whole home.
+At its right, three links choose how the board is read. Each has an address of its own, so a reload or a shared link lands on it.
 
-- **Board.** The cards described above.
-- **Timeline.** Every session's turns on one clock.
-- **Machines.** One card per machine. See [Machines](machines.md).
+- **Lanes** (`/`). The cards described above, sorted by what each needs.
+- **Shipping** (`/shipping`). The same cards, sorted by how far their work has gone. See [Group the board](#group-the-board).
+- **Timeline** (`/timeline`). Every session's turns on one clock.
 
-This browser remembers whether you last chose **Board** or **Timeline**. **Machines** has an address of its own instead. The task line stays where it is while the view changes, so a task half written survives a switch.
+The task line stays where it is while the lens changes, so a task half written survives a switch.
+
+A bar across the top of every page, a terminal and Settings included, holds the places. From the left:
+
+- **Foundry** goes to the board.
+- **Board**, **Factory** and **Machines**. The link of the page you are on is marked, and **Board** is marked on all three lenses. **Board** carries an amber count of the terminals that need you, the same number the strip at the top of the page uses. **Factory** carries a count of the runs held up. **Machines** carries a red dot while a machine is offline. See [The factory](factory.md) and [Machines](machines.md). **Machines** is a page of its own at `/machines`, with no task line.
+- **Jump to** and **New task**.
+- **Settings**, the three sliders. A blue dot on it says a release is waiting, and then it goes to Settings → Machines, where [the checklist](settings.md) installs it.
+
+On a narrow screen the top bar keeps only the mark, **Jump to**, **New task** and **Settings**.
 
 ## Timeline
 
@@ -111,7 +120,7 @@ The timeline only has turns from after this machine's daemon started.
 The sidebar is the same fleet as a list. It sits at the left on a wide screen. From the top:
 
 - **Foundry** goes to the board.
-- The buttons in the header are, in order, the factory icon (opens the Factory view), **Collapse sidebar**, a theme switch, **Settings** (three sliders), the bell for notifications, **Jump to** and **New task**. **Collapse sidebar** shows only on a wide screen. `Cmd+,` (`Ctrl+,` on Windows and Linux) opens Settings too, except in a text field or a terminal.
+- The header has **Collapse sidebar**, on a wide screen only, and a close button when the sidebar is a drawer. The places, **Jump to**, **New task** and **Settings** are in the top bar. `Cmd+,` (`Ctrl+,` on Windows and Linux) opens Settings too, except in a text field or a terminal.
 - Each machine has a status dot, its name, and its status. Click the name to open the machine's page in [Settings](settings.md), with its name, limits, waiting release and [what it keeps](settings.md#what-a-machine-keeps), such as its GitHub tokens. Under it, a load bar and one line of numbers, such as "2.88/core · 8.1 GB mem · 59.8 GB disk · 4 sessions". Point at the line for fuller numbers. The bar turns amber at 0.7 load per core and red at 1.
 - Under the numbers, when there is something to sweep, the machine's sweep line. **Clear N ended** clears every terminal that ended in any of its workspaces, as each workspace's own **Clear N ended** does. **Archive N empty** archives every workspace with no terminals left, except one a live factory run still builds in (a held-up run's, stuck or needing answers on its issue, is swept: its next attempt starts a new workspace from what is on `origin`, its pull request, its branch or the base, never from the old worktree), and, until the factory's status has arrived, any of a project whose factory is on. It does not ask first, and it never forces: a workspace with uncommitted or unpushed work is kept, and the line says how many were kept. The button reads **Archiving N…** while it runs, and each card being archived says so too. Branches stay. While the page shows the fleet this browser remembered, or the link to the daemon is lost, both buttons wait for the daemon's word.
 - Under a machine, its workspaces. **Fold all** at the right of the machine line folds every workspace, and then reads **Unfold all**.
@@ -163,10 +172,8 @@ Press the **Collapse sidebar** button in the sidebar header, or `Cmd+B` (`Ctrl+B
 
 On the rail, from the top:
 
-- The Foundry mark goes to the board, and the factory icon goes to the Factory view. See [The factory](factory.md).
 - **Sessions**, with a badge counting the terminals that need you, when any do.
-- **Jump to** and **New task**.
-- At the bottom, **Expand sidebar**, the bell, the theme switch and **Settings**.
+- At the bottom, **Expand sidebar**. The places, **Jump to**, **New task** and **Settings** stay in the top bar above the rail.
 
 **Sessions** opens every session and shell of the fleet as one list, grouped **Needs you**, **Working**, **Ready**, **Ended** and **Unreachable**, with empty groups left out. **Needs you** holds exactly what the board's Needs you lane holds. Each row shows its state, its workspace, the factory issue when it is a factory run's, the terminal's name with what it is doing or its title, and its machine when there is more than one. A row is a link to its terminal, and right-clicking it opens the terminal's menu, whose **Rename** opens the terminal and edits the name in its tab. **Ended** has a **Clear N** button that clears the terminals in it.
 
@@ -178,7 +185,7 @@ The choice of rail or list is kept in this browser. With none kept, a window nar
 
 ## Jump to anything
 
-The jump palette is how you reach any session or shell without going through the lists, and any view or action of the app. Press `Cmd+K` on a Mac, or `Ctrl+K` elsewhere. Inside a terminal the shell keeps `Ctrl+K` for itself, so use a **Jump to** button there: in the sidebar header, on the rail, or in the terminal's header on a phone. The search icon in the board's task line opens it too.
+The jump palette is how you reach any session or shell without going through the lists, and any view or action of the app. Press `Cmd+K` on a Mac, or `Ctrl+K` elsewhere. Inside a terminal the shell keeps `Ctrl+K` for itself, so use the **Jump to** button in the top bar there, or the one in the terminal's header on a phone. The search icon in the board's task line opens it too.
 
 ![The jump palette with the query "retry", one match, and a preview of that session on the right](images/board-jump.png)
 
@@ -200,7 +207,7 @@ Type a few words. A row matches when it holds every word, in any of its workspac
 
 You do not have to watch the board. Foundry tells you once when a session finishes its turn, and once when one needs you. A session needs you when it is waiting for you, stuck after ten minutes with no output, or failed. A session in a live factory run never needs you, since the factory tends it. It raises no toast or alert when it waits, is stuck or failed, the tab does not count it, and the **While you were away** card shows it as the board does. You are still told when it finishes its turn. If its run is then held up, a session in it that already waits, is stuck or failed needs you, and you are told then. You get no toast for a terminal that is on screen.
 
-The bell in the sidebar header and at the foot of the rail opens [**Settings → Notifications**](settings.md), where you choose how the news reaches you. A change there takes effect at once.
+[**Settings → Notifications**](settings.md) is where you choose how the news reaches you. Open it from Settings' own list, or pick **Settings: Notifications** in the jump palette. A change there takes effect at once.
 
 ![Settings → Notifications with Cards in the page and Catch-up when you come back on, Desktop alerts off, and the browser's permission not asked yet](images/settings-notifications.png)
 
@@ -208,7 +215,7 @@ The bell in the sidebar header and at the foot of the rail opens [**Settings →
 - **Desktop alerts.** Off by default. When Foundry is in the background, you get a desktop alert instead of a toast. Turning it on asks your browser for permission. A click on the alert opens that session. Returning to the page clears the alerts. If your browser blocks them, the switch is disabled and says to allow notifications in the site settings. **Browser permission**, under the switch, says what your browser allows: allowed, blocked, not asked yet or not supported.
 - **Catch-up when you come back.** On by default. After two minutes away, a card says what each session did meanwhile.
 
-The three choices are kept in this browser. The bell is filled when desktop alerts are on, and crossed out when all three are off.
+The three choices are kept in this browser.
 
 The tab always carries the news. Its title counts what needs you first, such as "(2) Foundry · 2 need you", then what works, "Foundry · 3 working", and is plain "Foundry" when all is calm. Its icon is the fleet's most urgent state, and ripples while an agent works. A screen reader hears each piece of news too.
 
@@ -242,7 +249,7 @@ A second card under it, "N waiting for a machine", lists the tasks you asked Fou
 
 ## Theme
 
-The sun or moon button in the sidebar header, at the foot of the rail, and on the connection error page switches between dark and light. [**Settings → Appearance**](settings.md) sets the same choice, and each shows a change made in the other at once. Dark is the default. The choice is kept in this browser.
+The sun or moon button on the connection error page switches between dark and light. In the jump palette, **Switch to light theme** or **Switch to dark theme** does the same, and [**Settings → Appearance**](settings.md) sets the same choice. Each shows a change made in the others at once. Dark is the default. The choice is kept in this browser.
 
 ## When the connection drops
 
@@ -262,7 +269,8 @@ On a phone, the board is the home and the sidebar is a drawer.
 ![The board on a phone: the strip to what needs you, a one-line summary, the task box, and the bottom bar](images/board-narrow.png)
 
 - A line above the task box sums the fleet, such as "2 need you · 2 working · 1 quiet".
-- A bar at the bottom has **Board**, **Timeline**, **Machines** and **Workspaces**. The first three do what the switch does. **Board** carries a badge with how many workspaces need you. **Workspaces** opens the sidebar as a drawer, and the close button or `Esc` shuts it.
+- A bar at the bottom has **Board**, **Factory**, **Machines** and **Workspaces**. The first three are the top bar's links, and the page you are on is marked. **Board** carries a badge with how many workspaces need you, **Factory** one with how many runs are held up, and **Machines** a red dot while a machine is offline. The lens links, **Lanes**, **Shipping** and **Timeline**, sit in the board's head. **Workspaces** opens the sidebar as a drawer, and the close button or `Esc` shuts it.
+- The bar across the top shows the mark, **Jump to**, **New task** and **Settings**.
 - The strip to what needs you sits at the top of the page, as on a wide screen, with the folded cards for what needs attention and the tasks waiting for a machine under it.
 - Toasts appear at the top.
 - Open a terminal and its header opens the drawer too. See [On a phone](sessions.md#on-a-phone).

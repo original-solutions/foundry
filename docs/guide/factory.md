@@ -2,7 +2,7 @@
 
 The factory builds GitHub issues for you. For each project that has its factory on, Foundry claims the issues labelled `factory:ready`, builds each one in a workspace on a machine of the fleet, and opens a pull request. The Factory view shows what it is doing. You turn a project's factory on, and change the settings for the whole fleet, in [Settings](settings.md).
 
-Open it from the factory icon in the sidebar header, or near the top of the rail when the sidebar is collapsed. On any screen, a phone too, the jump palette goes there: open it and pick **Factory**. The view's **Board** and **Machines** links take you back.
+Open it from **Factory** in the top bar, which shows how many runs are held up. On a phone the bottom bar has a **Factory** tab, and on any screen the jump palette goes there: open it and pick **Factory**. **Board** and **Machines** in the top bar take you back.
 
 ![The Factory view: the line, the settings line, and three projects, each with a Factory settings link, one of them on and idle because the machine holds no token for its login](images/factory-overview.png)
 
