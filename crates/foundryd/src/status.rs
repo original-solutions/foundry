@@ -557,4 +557,38 @@ mod tests {
             assert_eq!(wire_name(state), expected.as_str().unwrap());
         }
     }
+
+    fn overview(projects: serde_json::Value) -> FactoryView {
+        serde_json::from_value(serde_json::json!({ "settings": {}, "projects": projects })).unwrap()
+    }
+
+    #[test]
+    fn each_project_with_its_factory_on_names_its_credential() {
+        let view = overview(serde_json::json!([
+            {"id": "p1", "name": "foundry", "factory": {"on": true}, "writer": null,
+             "status": {"credential": {"kind": "app", "slug": "original-solutions-foundry"}}},
+            {"id": "p2", "name": "softfac", "factory": {"on": true}, "writer": null,
+             "status": {"credential": {"kind": "login", "login": "tomkaczocha"}}},
+        ]));
+        assert_eq!(
+            factory_text(&view),
+            "foundry  factory: app original-solutions-foundry\nsoftfac  factory: login tomkaczocha\n"
+        );
+    }
+
+    #[test]
+    fn a_project_with_no_credential_says_none_and_one_with_its_factory_off_has_no_line() {
+        let view = overview(serde_json::json!([
+            {"id": "p1", "name": "a", "factory": {"on": true}, "writer": null, "status": null},
+            {"id": "p2", "name": "b", "factory": {"on": true}, "writer": null,
+             "status": {"credential": null}},
+            {"id": "p3", "name": "c", "factory": {"on": true}, "writer": null, "status": {}},
+            {"id": "p4", "name": "d", "factory": {"on": false},  "writer": null,
+             "status": {"credential": {"kind": "login", "login": "x"}}},
+        ]));
+        assert_eq!(
+            factory_text(&view),
+            "a  factory: none\nb  factory: none\nc  factory: none\n"
+        );
+    }
 }

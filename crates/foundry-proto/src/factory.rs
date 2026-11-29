@@ -987,7 +987,28 @@ pub(crate) mod tests {
                 title: "chore: claimed by the runner".into(),
                 state: "building".into(),
             }],
+            credential: None,
         }
+    }
+
+    #[test]
+    fn a_credential_reads_as_the_words_a_person_sees() {
+        let app = ActingAs::App {
+            slug: "original-solutions-foundry".into(),
+        };
+        let login = ActingAs::Login {
+            login: "tomkaczocha".into(),
+        };
+        assert_eq!(app.to_string(), "app original-solutions-foundry");
+        assert_eq!(login.to_string(), "login tomkaczocha");
+        assert_eq!(
+            serde_json::to_value(&app).unwrap(),
+            serde_json::json!({"kind": "app", "slug": "original-solutions-foundry"})
+        );
+        assert_eq!(
+            serde_json::to_value(&login).unwrap(),
+            serde_json::json!({"kind": "login", "login": "tomkaczocha"})
+        );
     }
 
     pub(crate) fn held() -> MachineHeld {
@@ -1114,6 +1135,20 @@ pub(crate) mod tests {
             assert_round_trip(&FactoryStatus {
                 holds: false,
                 not_holding: Some(not_holding),
+                ..status.clone()
+            });
+        }
+        for credential in [
+            ActingAs::App {
+                slug: "original-solutions-foundry".into(),
+            },
+            ActingAs::Login {
+                login: "tomkaczocha".into(),
+            },
+        ] {
+            assert_round_trip(&credential);
+            assert_round_trip(&FactoryStatus {
+                credential: Some(credential),
                 ..status.clone()
             });
         }
@@ -1282,6 +1317,7 @@ pub(crate) mod tests {
                         gate_infra: vec![],
                         finished: vec![],
                         foreign: vec![],
+                        credential: None,
                     }),
                 },
             ),
