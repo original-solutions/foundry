@@ -74,35 +74,36 @@ describe("keepAnswer and stillKept", () => {
   const s0: ProjectFactory = { on: false, login: "", paused: false };
   const a1: ProjectFactory = { on: true, login: "bot", paused: false };
   const a2: ProjectFactory = { on: true, login: "bot", paused: true };
+  const x: ProjectFactory = { on: false, login: "x", paused: false };
 
-  it("keeps an answer while the settings hold what they held when it was sent or answered", () => {
-    const kept = keepAnswer(undefined, a1, [s0, s0]);
+  it("keeps an answer while the settings hold what they held when it was sent", () => {
+    const kept = keepAnswer(undefined, a1, s0);
     expect(kept.value).toEqual(a1);
     expect(stillKept(kept, s0)).toBe(true);
     // A new object with the same setting, its fields in another order, is the same setting.
     expect(stillKept(kept, { paused: false, login: "", on: false })).toBe(true);
   });
 
-  it("drops an answer once the settings hold it", () => {
-    expect(stillKept(keepAnswer(undefined, a1, [s0]), { login: "bot", paused: false, on: true })).toBe(false);
+  it("drops an answer once the settings hold it, even one they held when it was sent", () => {
+    expect(stillKept(keepAnswer(undefined, a1, a1), { login: "bot", paused: false, on: true })).toBe(false);
   });
 
   it("drops an answer once the settings move to a setting not seen, so it cannot come back if they go back", () => {
-    expect(stillKept(keepAnswer(undefined, a1, [s0]), { on: false, login: "x", paused: false })).toBe(false);
+    expect(stillKept(keepAnswer(undefined, a1, s0), x)).toBe(false);
   });
 
   it("keeps the newest answer of a chain while the settings catch up to an answer before it", () => {
-    const first = keepAnswer(undefined, a1, [s0, s0]);
-    const second = keepAnswer(first, a2, [s0, s0]);
+    const first = keepAnswer(undefined, a1, s0);
+    const second = keepAnswer(first, a2, s0);
     expect(second.value).toEqual(a2);
     expect(stillKept(second, s0)).toBe(true);
     expect(stillKept(second, a1)).toBe(true);
     expect(stillKept(second, a2)).toBe(false);
+    expect(stillKept(second, x)).toBe(false);
   });
 
-  it("starts afresh after an answer that was dropped", () => {
-    const fresh = keepAnswer(undefined, a2, [a1]);
-    expect(stillKept(fresh, s0)).toBe(false);
+  it("starts afresh when no answer was kept when the save was sent", () => {
+    expect(stillKept(keepAnswer(undefined, a2, a1), s0)).toBe(false);
   });
 });
 
