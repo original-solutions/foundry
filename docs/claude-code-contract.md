@@ -105,10 +105,23 @@ The daemon's factory start refuses a machine whose own git setup would answer gi
 
 ### What was seen
 
-The test was written against **Claude Code 2.1.331** on Linux, on 2026-11-25, and was compiled and seen skipped without `FOUNDRY_CONTRACT=1`. It has not yet run against the model: a run spends model calls, and the first one fills in this section.
+The test was written against **Claude Code 2.1.331** on Linux, on 2026-11-25, and was compiled and seen skipped without `FOUNDRY_CONTRACT=1`. Its first run against the model, with **Claude Code 2.1.322** on macOS on 2026-11-29, stopped at the first-run theme picker before `SessionStart`, since the fresh config folder had never been set up. The test now writes `{"hasCompletedOnboarding":true}` into that folder's `.claude.json` first, as on any machine that has run Claude Code, and the run passes. That key does not accept the bypass mode, so the check on the confirmation still holds.
 
 What it checks was seen by hand with **Claude Code 2.1.322** on macOS, on 2026-11-22:
 
 - Under a config folder that never accepted the mode, `--dangerously-skip-permissions` stops at "WARNING: Claude Code running in Bypass Permissions mode" with "No, exit" selected, and `SessionStart` never comes. With `skipDangerousModePermissionPrompt: true` in the file given to `--settings`, the same folder starts with no confirmation.
 - A first line of 109 characters naming a file outside the worktree, typed as `sessions` types a first prompt, arrived in `UserPromptSubmit` exactly, and the model's first tool call read the file.
 - A final message of 150 lines and 7,772 characters arrived in `last_assistant_message` whole, equal to the transcript's last assistant text, with the result line last. The field holds the text after the turn's last tool call only, so the body asks for no tool after reading the file.
+
+## The MCP server prompt
+
+A repo can declare MCP servers in a `.mcp.json` at its root. people-hub declares its own app's server at `http://localhost:8000/mcp`. Before the session starts, Claude Code asks about each server it has no answer for: "New MCP server found in this project: <name>", with "Continue without using this MCP server" selected. It saves the answer per folder path, so it asks again in every new worktree, and a factory session waits at the prompt until a person presses Enter.
+
+`settings_json` puts `enableAllProjectMcpServers: true` in the settings file of every session, plain or factory, and `factory_settings_json` keeps it. Claude Code then uses every server the project declares and asks nothing. A server that cannot connect shows as failed and the session goes on.
+
+Both tests write a `.mcp.json` that declares one server at `http://127.0.0.1:1/mcp`, where nothing listens, into the folder they start in, and fail if the screen shows "New MCP server found".
+
+Seen with **Claude Code 2.1.322** on macOS, on 2026-11-29:
+
+- In the factory test's fresh config folder, with the key left out, the session stopped at "New MCP server found in this project: contract-probe" and the test failed. With the key in the file given to `--settings`, it started with no prompt and passed.
+- The plain test, which runs under the user's own config, showed no prompt even with the key left out. Its config held no `enableAllProjectMcpServers` or `enabledMcpjsonServers`, and what kept the prompt away there was not found. It passes with the key too. The factory test is the one that shows the key is needed.
