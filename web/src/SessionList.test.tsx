@@ -16,9 +16,9 @@ describe("SessionList and the factory", () => {
     );
     await renderApp(<SessionList machines={machines} docked focus={false} onDock={vi.fn()} onPick={vi.fn()} />);
     const needs = screen.getByRole("group", { name: "Needs you" });
-    const row = within(needs).getByRole("link", { name: `fac/1027-2 / opus: Stuck · ${reason}` });
+    const row = within(needs).getByRole("link", { name: `fac/1027-2 / opus: Failed — Stuck · ${reason}` });
     const label = within(row).getByText("Stuck · gate red: make check…");
-    expect(label.getAttribute("title")).toBe(`Stuck · ${reason}`);
+    expect(label.getAttribute("title")).toBe(`Failed — Stuck · ${reason}`);
     expect(within(row).queryByText("Ended")).toBeNull();
   });
 

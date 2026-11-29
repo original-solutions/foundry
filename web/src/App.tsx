@@ -459,7 +459,7 @@ function Layout() {
                     {/* Hidden while empty, so it never lies over a terminal. */}
                     <div {...frozen} className="absolute inset-0 empty:hidden">
                       {firstRun && <Launchpad projects={state.settings.projects} workspaces={workspaces} launch={launch} onCreated={started} onMenu={() => setDrawer(true)} />}
-                      {!terminalId && onFactory && state.synced && <Factory statuses={state.factory} settings={state.settings} machines={machines} />}
+                      {!terminalId && onFactory && state.synced && <Factory statuses={state.factory} settings={state.settings} machines={machines} onChanges={openChanges} />}
                       {!terminalId && onSettings && state.synced && <SettingsPage notify={notify} machines={machines} here={here} state={state} />}
                       {!terminalId && onMachines && <MachinesPage machines={machines} history={samples} here={here} connected={connected} onCreate={(machine) => openCreate("", machine)} />}
                       {/* The lanes, the shipping grouping and the timeline are one element, so their shared head is never remounted. */}

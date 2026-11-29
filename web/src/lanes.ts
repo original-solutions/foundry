@@ -16,13 +16,12 @@ export interface Card {
 
 
 /**
- * A card's lane by its most urgent terminal, in factory run `run` if it is one's. A held-up run is
- * under needs you whatever its terminals show: only the run's own state moves a factory card there.
- * A terminal that needs you (`needsYouIn`) puts it there too; one a live run tends instead works,
- * with the busy ones. The rest are quiet.
+ * A card's lane by its most urgent terminal, in factory run `run` if it is one's. A terminal that
+ * needs you (`needsYouIn`) puts it under needs you, a held-up run's included: only the run's own
+ * terminals move its card there. One a live run tends instead works, with the busy ones. The rest
+ * are quiet.
  */
 const laneOf = (glyph: Glyph | undefined, run: FactoryRun | undefined): Lane => {
-  if (run?.held) return "needs";
   if (glyph === undefined) return "quiet";
   if (needsYouIn(glyph, run)) return "needs";
   return needsYou.includes(glyph) || addsSteps.includes(glyph) ? "working" : "quiet";
@@ -30,22 +29,29 @@ const laneOf = (glyph: Glyph | undefined, run: FactoryRun | undefined): Lane => 
 
 const rank = (card: Card) => (card.lead ? urgency.indexOf(card.lead.glyph) : urgency.length);
 
-/**
- * Every workspace in the fleet as a card, in lanes by its most urgent terminal: the ones that need
- * a person, the ones working, and the quiet rest. A factory run's workspace (`withFactory`) goes by
- * its run, which decides whether it needs you (`laneOf`). Within a lane the most urgent comes
- * first; ties keep the sidebar's order. Empty lanes are left out.
- */
-export function lanes(machines: MachineView[]): { lane: Lane; cards: Card[] }[] {
-  const cards = machines.flatMap((machine) =>
+/** Every workspace in the fleet as one card, in the sidebar's order, whatever lane it is in. */
+export function cards(machines: MachineView[]): Card[] {
+  return machines.flatMap((machine) =>
     machine.workspaces.map((workspace) => {
       const sorted = byUrgency(rows(workspace));
-      const card: Card = { workspace, machine, rows: sorted, lead: sorted[0] };
-      return { card, lane: laneOf(card.lead?.glyph, workspace.factory) };
+      return { workspace, machine, rows: sorted, lead: sorted[0] };
     }),
   );
+}
+
+/**
+ * The fleet's workspaces as cards in lanes by their most urgent terminal: the ones that need a
+ * person, the ones working, and the quiet rest. A factory run's workspace (`withFactory`) goes by
+ * its run, which decides whether it needs you (`laneOf`). A held-up run's workspace none of whose
+ * terminals needs you is left out: that run is on the Factory view (`cards` has it). Within a lane
+ * the most urgent comes first; ties keep the sidebar's order. Empty lanes are left out.
+ */
+export function lanes(machines: MachineView[]): { lane: Lane; cards: Card[] }[] {
+  const placed = cards(machines)
+    .filter((card) => !card.workspace.factory?.held || card.rows.some((r) => needsYouIn(r.glyph, card.workspace.factory)))
+    .map((card) => ({ card, lane: laneOf(card.lead?.glyph, card.workspace.factory) }));
   return (["needs", "working", "quiet"] as const)
-    .map((lane) => ({ lane, cards: cards.filter((c) => c.lane === lane).map((c) => c.card).sort((a, b) => rank(a) - rank(b)) }))
+    .map((lane) => ({ lane, cards: placed.filter((c) => c.lane === lane).map((c) => c.card).sort((a, b) => rank(a) - rank(b)) }))
     .filter((l) => l.cards.length > 0);
 }
 

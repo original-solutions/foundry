@@ -2,10 +2,11 @@ import { useMutationState, useQuery } from "@tanstack/react-query";
 import { Link, useRouterState } from "@tanstack/react-router";
 import { ARCHIVE_ICON, TerminalMenu, useTerminalActions } from "./TerminalMenu";
 import { Children, useId, useState } from "react";
-import { glance, lanes, topFiles, type Card, type Lane } from "./lanes";
+import { cards, glance, lanes, topFiles, type Card, type Lane } from "./lanes";
 import { viewLook } from "./Modal";
 import { StepChips } from "./NextSteps";
 import { nextSteps } from "./next";
+import { needing } from "./needing";
 import { shipLanes, useStaged, type ShipLane } from "./staged";
 import { useLeaving } from "./Archive";
 import { changesQuery } from "./ChangesPanel";
@@ -57,7 +58,8 @@ const laneGlyph: Record<Lane, Glyph> = { needs: "waiting", working: "working", q
 
 /**
  * The view with nothing open: every workspace in the fleet as a card, in lanes by what it needs
- * (you, its agents, or nothing), each with its terminals' live states and what it has changed
+ * (you, its agents, or nothing; a held-up factory run's with nothing to answer is on the Factory
+ * view instead), each with its terminals' live states and what it has changed
  * since its base. A card's terminals open from it; its changes open the changes sheet. A fleet with
  * no workspaces yet opens on the first-run page instead (`Launchpad`).
  *
@@ -101,6 +103,7 @@ export function Board({
   const launch = useCreateWorkspace();
   const board = lanes(machines);
   const needs = board.find((l) => l.lane === "needs")?.cards.length ?? 0;
+  const waiting = needing(machines).length;
   const [layout, setLayout] = useState(loadLayout);
   const relayout = (next: Layout) => {
     setLayout(next);
@@ -115,7 +118,7 @@ export function Board({
   );
   const here = useTerminalActions()?.here;
   const staged = useStaged(
-    board.flatMap((l) => l.cards),
+    cards(machines),
     here,
     lens === "shipping",
     leaving,
@@ -161,7 +164,7 @@ export function Board({
                       hint={laneHint[lane]}
                       tone={laneTone[lane]}
                       icon={<StateGlyph glyph={laneGlyph[lane]} still />}
-                      count={cards.length}
+                      count={lane === "needs" ? waiting : cards.length}
                       list={layout === "list"}
                     >
                       {cards.map((card) => (

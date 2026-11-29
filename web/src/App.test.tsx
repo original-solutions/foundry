@@ -2211,13 +2211,13 @@ describe("App", () => {
     expect(calls).toEqual([]);
   });
 
-  it("archives a held-up factory run's workspace with nothing running at once, unforced", async () => {
+  it("archives, from the Shipping lens, a held-up factory run's workspace with nothing running at once, unforced", async () => {
     const calls = mockActions(new Response(null, { status: 204 }));
-    await open("/", { ...live, records: [...live.records, workspace(ME, "w2", "fac 170")] });
+    await open("/shipping", { ...live, records: [...live.records, workspace(ME, "w2", "fac 170")] });
     const status = factoryStatus("p1", {}, { "original-solutions__foundry__170__1": { kind: "stuck", workspaces: ["w2"] } }).p1;
     act(() => sockets("/api/events").at(-1)!.deliver(JSON.stringify({ type: "factory_status", protocol: 5, status })));
 
-    fireEvent.click(await within(screen.getByRole("article", { name: "fac 170" })).findByRole("button", { name: "Archive fac 170" }));
+    fireEvent.click(await within(await screen.findByRole("article", { name: "fac 170" })).findByRole("button", { name: "Archive fac 170" }));
 
     expect((await screen.findByRole("status")).textContent).toMatch(/Archived fac 170/);
     expect(screen.queryByRole("dialog")).toBeNull();

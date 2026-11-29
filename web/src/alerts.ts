@@ -1,6 +1,7 @@
 import type { SessionState } from "./api";
-import { byUrgency, needingRows, needsYouIn, rows, tendedByFactory, type MachineView } from "./fleet";
+import { byUrgency, needsYouIn, rows, tendedByFactory, type MachineView } from "./fleet";
 import { needsYou, sessionGlyph, type Glyph } from "./labels";
+import { needing } from "./needing";
 import { shapes } from "./StateGlyph";
 
 /** A desktop alert: a session finished its turn or needs you. */
@@ -66,10 +67,10 @@ export interface Pulse {
 export function pulse(machines: MachineView[]): Pulse {
   const workspaces = machines.flatMap((m) => m.workspaces);
   // What would need you but a live factory run tends is left out of the glyph; what needs you is
-  // counted as the board's needs-you lane holds it (`needingRows`), a held-up run's card included.
+  // counted as the board's needs-you lane holds it (`needing`).
   const all = workspaces.flatMap((w) => rows(w).filter((r) => needsYouIn(r.glyph, w.factory) || !needsYou.includes(r.glyph)));
   const count = (...glyphs: Glyph[]) => all.filter((r) => glyphs.includes(r.glyph)).length;
-  return { glyph: byUrgency(all)[0]?.glyph, needYou: workspaces.reduce((n, w) => n + needingRows(w).length, 0), working: count("working") };
+  return { glyph: byUrgency(all)[0]?.glyph, needYou: needing(machines).length, working: count("working") };
 }
 
 /** The tab's title: what needs you first, so a narrow tab still shows the count. */

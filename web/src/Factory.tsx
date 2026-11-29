@@ -4,7 +4,7 @@ import { useState, type ReactNode } from "react";
 import { stopRun, type FactoryOverview, type FactoryStatus, type FactoryWaiting, type FinishedRun, type HeldUp, type LiveRun, type SharedSettings } from "./api";
 import { githubRepo, issueUrl, parseRun, projectLine, tally, useFactoryOverview, type Repo, type Tally } from "./factory";
 import { Intro, Line, LineNote, SettingsFold, STATIONS } from "./FactoryLine";
-import { rows, type MachineView } from "./fleet";
+import { rows, type MachineView, type WorkspaceView } from "./fleet";
 import { couldNot } from "./labels";
 import { button, dangerButton } from "./Modal";
 
@@ -46,14 +46,23 @@ function Waiting({ items, label, repo, quiet }: { items: FactoryWaiting[]; label
   );
 }
 
-/** Where a run's workspace is: a link to a terminal of its newest workspace some machine holds. */
-function WorkspaceLink({ run, machines }: { run: LiveRun; machines: MachineView[] }) {
+/** The newest of a run's `workspaces` that some machine holds. */
+const workspaceOf = (workspaces: string[], machines: MachineView[]): WorkspaceView | undefined => {
   const all = machines.flatMap((m) => m.workspaces);
-  const id = [...run.workspaces].reverse().find((w) => all.some((x) => x.id === w));
-  const workspace = all.find((w) => w.id === id);
-  if (!workspace) return <span className="text-neutral-500">workspace not here yet</span>;
+  const id = [...workspaces].reverse().find((w) => all.some((x) => x.id === w));
+  return all.find((w) => w.id === id);
+};
+
+/**
+ * Where a run's workspace is: a link to a terminal of its newest workspace some machine holds,
+ * the one of the run's `sessions` if it has one, else the first. Where none is held, `missing`
+ * says so.
+ */
+function WorkspaceLink({ workspaces, sessions = [], machines, missing }: { workspaces: string[]; sessions?: string[]; machines: MachineView[]; missing: string }) {
+  const workspace = workspaceOf(workspaces, machines);
+  if (!workspace) return <span className="text-neutral-500">{missing}</span>;
   const list = rows(workspace);
-  const terminal = (list.find((r) => r.session !== undefined && run.sessions.includes(r.session)) ?? list[0])?.terminal;
+  const terminal = (list.find((r) => r.session !== undefined && sessions.includes(r.session)) ?? list[0])?.terminal;
   if (!terminal) return <span>{workspace.name}</span>;
   return (
     <Link to="/terminals/$terminalId" params={{ terminalId: terminal }} className="text-sky-300 hover:underline">
@@ -119,20 +128,29 @@ function Live({ run, machines, name }: { run: LiveRun; machines: MachineView[]; 
         <span>{run.minutes_used} min</span>
       </p>
       <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-        <WorkspaceLink run={run} machines={machines} />
+        <WorkspaceLink workspaces={run.workspaces} sessions={run.sessions} machines={machines} missing="workspace not here yet" />
         {parts && <Stop run={run.run} issue={parts.issue} />}
       </div>
     </li>
   );
 }
 
-function Held({ item }: { item: HeldUp }) {
+function Held({ item, machines, onChanges }: { item: HeldUp; machines: MachineView[]; onChanges: (workspace: string) => void }) {
   const parts = parseRun(item.run);
+  const workspace = workspaceOf(item.workspaces ?? [], machines);
   return (
     <li>
       {parts ? <Issue number={parts.issue} repo={parts} /> : item.run} <span className="text-amber-200">{item.kind === "stuck" ? "stuck" : "needs info"}</span>{" "}
       <span className="text-neutral-500">— {item.reason}</span>
       {item.kind === "stuck" && <p className="text-xs text-neutral-500">Its workspace is kept until the issue leaves stuck; any uncommitted work there is lost then.</p>}
+      <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+        <WorkspaceLink workspaces={item.workspaces ?? []} machines={machines} missing="workspace not here" />
+        {workspace && (
+          <button type="button" aria-label={`Changes in ${workspace.name}`} onClick={() => onChanges(workspace.id)} className={button}>
+            Changes
+          </button>
+        )}
+      </div>
     </li>
   );
 }
@@ -178,7 +196,7 @@ function Station({ at, empty, count, children }: { at: keyof Tally; empty: strin
  * side where there is room (stacked where there is not): what is ready and the feedback rounds that
  * wait, the live runs, the runs held up, and the last finished.
  */
-function Body({ status, repo, machines, name }: { status: FactoryStatus; repo?: Repo; machines: MachineView[]; name: (id: string) => string }) {
+function Body({ status, repo, machines, name, onChanges }: { status: FactoryStatus; repo?: Repo; machines: MachineView[]; name: (id: string) => string; onChanges: (workspace: string) => void }) {
   const anything = status.ready.length + status.feedback_waiting.length + status.runs.length + status.held_up.length + status.finished.length > 0;
   return (
     <>
@@ -200,7 +218,7 @@ function Body({ status, repo, machines, name }: { status: FactoryStatus; repo?: 
             <Station at="held" empty="Nothing held up" count={status.held_up.length}>
               <List label="Held up" quiet cards>
                 {status.held_up.map((item) => (
-                  <Held key={item.run} item={item} />
+                  <Held key={item.run} item={item} machines={machines} onChanges={onChanges} />
                 ))}
               </List>
             </Station>
@@ -225,12 +243,14 @@ function Overview({
   settings,
   machines,
   name,
+  onChanges,
 }: {
   overview: FactoryOverview;
   statuses: Record<string, FactoryStatus> | undefined;
   settings: SharedSettings;
   machines: MachineView[];
   name: (id: string) => string;
+  onChanges: (workspace: string) => void;
 }) {
   const statusOf = (entry: FactoryOverview["projects"][number]) => statuses?.[entry.id] ?? entry.status ?? undefined;
   const on = overview.projects.filter((p) => p.factory.on);
@@ -283,7 +303,7 @@ function Overview({
                 Factory settings
               </Link>
             </p>
-            {factory.on && status && <Body status={status} repo={repo} machines={machines} name={name} />}
+            {factory.on && status && <Body status={status} repo={repo} machines={machines} name={name} onChanges={onChanges} />}
           </section>
         );
       })}
@@ -297,13 +317,15 @@ function Overview({
  * the fleet's settings folded to one line that opens to their form. Then each project: its own
  * line, a link to its switch, login and pause in Settings → Projects, what its lease holder says (or why it is idle), the ready
  * queue with each issue's reason, feedback rounds that wait, live runs each with a link to its
- * workspace and a Stop that asks first, runs held up, and the last 20 finished. The statuses the events socket sends win over what the
+ * workspace and a Stop that asks first, runs held up (each with a link to its workspace, "workspace
+ * not here" when no machine holds it, and a Changes button that calls `onChanges`, as a board card's
+ * does), and the last 20 finished. The statuses the events socket sends win over what the
  * overview read. The overview is read again whenever `statuses` changes (a state message resets
  * it, and each status after is a new one) or the settings' seq does, so its writer and settings
  * follow the socket and a failed read heals on the next one. Claims by another factory are not
  * listed here; they are an attention item.
  */
-export function Factory({ statuses, settings, machines }: { statuses: Record<string, FactoryStatus> | undefined; settings: SharedSettings; machines: MachineView[] }) {
+export function Factory({ statuses, settings, machines, onChanges }: { statuses: Record<string, FactoryStatus> | undefined; settings: SharedSettings; machines: MachineView[]; onChanges: (workspace: string) => void }) {
   const { data: overview, error } = useFactoryOverview(statuses, settings.seq);
 
   const name = (id: string) => machines.find((m) => m.id === id)?.name ?? settings.machines.find((m) => m.id === id)?.name ?? id;
@@ -318,7 +340,7 @@ export function Factory({ statuses, settings, machines }: { statuses: Record<str
           {couldNot("read the factory", error)}
         </p>
       )}
-      {overview && <Overview overview={overview} statuses={statuses} settings={settings} machines={machines} name={name} />}
+      {overview && <Overview overview={overview} statuses={statuses} settings={settings} machines={machines} name={name} onChanges={onChanges} />}
     </div>
   );
 }

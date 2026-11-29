@@ -18,9 +18,9 @@ export interface Needing {
 }
 
 /**
- * Every terminal in the fleet that needs a person (waiting, stuck or failed, and a held-up factory
- * run's most urgent one: `needingRows`), in the order the board shows them: workspace by workspace
- * down its needs-you lane, most urgent first.
+ * Every terminal in the fleet that needs a person (waiting, stuck or failed, and no live factory
+ * run's: `needingRows`), in the order the board shows them: workspace by workspace down its
+ * needs-you lane, most urgent first. A held-up run with no such terminal has none.
  */
 export function needing(machines: MachineView[]): Needing[] {
   const needs = lanes(machines).find((l) => l.lane === "needs")?.cards ?? [];

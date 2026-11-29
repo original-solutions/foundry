@@ -775,7 +775,7 @@ describe("Board and the factory", () => {
     it("says what the run is stuck on where its card names its failed session's state, with the whole reason on hover", async () => {
       await show(withFactory(fleet(factoryRecords("failed"), settings()), stuck()));
       const label = within(card("fac 170")).getByText("Stuck · gate red: make check…");
-      expect(label.getAttribute("title")).toBe(`Stuck · ${reason}`);
+      expect(label.getAttribute("title")).toBe(`Failed — Stuck · ${reason}`);
       expect(within(card("fac 170")).queryByText("Ended")).toBeNull();
     });
 
@@ -783,8 +783,8 @@ describe("Board and the factory", () => {
       localStorage.setItem("foundry.layout", "list");
       await show(withFactory(fleet(factoryRecords("failed"), settings()), stuck()));
       const label = within(card("fac 170")).getByText("Stuck · gate red: make check…");
-      expect(label.getAttribute("title")).toBe(`Stuck · ${reason}`);
-      expect(within(card("fac 170")).getByRole("link", { name: `opus Stuck · ${reason}` })).toBeDefined();
+      expect(label.getAttribute("title")).toBe(`Failed — Stuck · ${reason}`);
+      expect(within(card("fac 170")).getByRole("link", { name: `opus Failed — Stuck · ${reason}` })).toBeDefined();
     });
   });
 

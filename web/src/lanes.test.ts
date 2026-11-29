@@ -138,15 +138,15 @@ describe("lanes of factory runs", () => {
     expect(result[0].cards[0].rows.map((r) => r.label)).toEqual(["Stuck"]);
   });
 
-  it("moves a run's card to needs you when its run is stuck or needs info, and only then", () => {
+  it("moves a held-up run's card to needs you only through a terminal that needs you, and a live run's never", () => {
     const statuses = factoryStatus("p1", { "o__r__162__1": ["w1"] }, { "o__r__170__1": { kind: "stuck", workspaces: ["w2"] } });
     expect(named(lanes(withFactory(board, statuses)))).toEqual([
-      ["needs", ["by hand", "fac/170-1"]],
+      ["needs", ["by hand"]],
       ["working", ["fac/162-1"]],
     ]);
     const info = factoryStatus("p1", {}, { "o__r__170__1": { kind: "needs_info", workspaces: ["w2"] } });
     // With no live run, w1's stuck session is P1's to show, so it needs you as any other would.
-    expect(named(lanes(withFactory(board, info)))).toEqual([["needs", ["fac/162-1", "by hand", "fac/170-1"]]]);
+    expect(named(lanes(withFactory(board, info)))).toEqual([["needs", ["fac/162-1", "by hand"]]]);
   });
 
   it("leaves a held-up run's stuck session saying Stuck, on its card under needs you", () => {
