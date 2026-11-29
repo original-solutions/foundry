@@ -324,6 +324,17 @@ describe("App", () => {
     expect(screen.getByRole("status").textContent).toContain("Back after");
   });
 
+  it("greys the phone bar with the rest of the fleet while the daemon is lost", async () => {
+    vi.stubGlobal("matchMedia", () => ({ matches: false }));
+    mockActions();
+    await open("/", live);
+    expect(screen.getByRole("navigation", { name: "Home" }).closest("[data-stale]")).toBeNull();
+
+    act(() => sockets("/api/events").at(-1)!.end(1006));
+
+    expect(screen.getByRole("navigation", { name: "Home" }).closest("[data-stale]")).not.toBeNull();
+  });
+
   it("never moves an open terminal when the connection line comes and goes, and greys the fleet around it but not its screen", async () => {
     mockActions();
     await open("/terminals/t1", live);
