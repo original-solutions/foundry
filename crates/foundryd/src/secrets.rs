@@ -184,11 +184,17 @@ pub fn github_token(secrets: &dyn Secrets, login: &str) -> Result<Option<String>
     secrets.get(&format!("{GITHUB_PREFIX}{login}"))
 }
 
+/// This machine's default GitHub login: `None` when none is stored and when what is stored is
+/// no login, and the store's error when it cannot be read.
+pub fn try_github_default(secrets: &dyn Secrets) -> Result<Option<String>, SecretsError> {
+    Ok(secrets.get(GITHUB_DEFAULT)?.filter(|login| is_login(login)))
+}
+
 /// This machine's default GitHub login: `None` when none is stored, when what is stored is no
 /// login, and when the store cannot be read (which is logged).
 pub fn github_default(secrets: &dyn Secrets) -> Option<String> {
-    match secrets.get(GITHUB_DEFAULT) {
-        Ok(login) => login.filter(|login| is_login(login)),
+    match try_github_default(secrets) {
+        Ok(login) => login,
         Err(error) => {
             tracing::warn!(%error, "the default GitHub login could not be read");
             None
