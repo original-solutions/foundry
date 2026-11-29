@@ -4973,10 +4973,14 @@ mod tests {
             assert!(matches!(world.go(), FeedbackStep::Decided { .. }));
             assert_eq!(world.go(), FeedbackStep::Preparing(Wait::Workspace));
             world.rig.view = round_view();
-            world.rig.sim.set_closed(true);
             world.rig.snapshot = Some(snapshot_holding(&["factory:building"], &[LOGIN], UPDATED));
+            // The round's own read finds the issue open; the stuck path's live read, the second
+            // issue view, finds a person closed it.
+            let before = issue_views(&world.rig.sim.calls(), ISSUE);
+            world.rig.sim.close_after("issue view", before + 1);
             let writes = world.rig.sim.writes();
             assert_eq!(world.go(), FeedbackStep::Abandoned);
+            assert_eq!(issue_views(&world.rig.sim.calls(), ISSUE), before + 2);
             assert!(world.rig.finished(&world.run));
             assert_eq!(world.rig.sim.writes(), writes);
         }
