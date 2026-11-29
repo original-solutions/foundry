@@ -50,9 +50,9 @@ describe("TopBar", () => {
 
   it("hides the destinations below md and keeps the mark, Jump to, New task and Settings", async () => {
     await show(calm);
-    for (const name of ["Board", "Factory", "Machines"]) expect(screen.getByRole("link", { name }).className).toContain("hidden md:flex");
+    for (const name of ["Board", "Factory", "Machines"]) expect(screen.getByRole("link", { name }).className.split(" ")).toEqual(expect.arrayContaining(["hidden", "md:flex"]));
     for (const element of [screen.getByRole("link", { name: "Foundry" }), screen.getByRole("button", { name: "Jump to" }), screen.getByRole("button", { name: "New task" }), screen.getByRole("link", { name: "Settings" })]) {
-      expect(element.className).not.toContain("hidden");
+      expect(element.className.split(" ")).not.toContain("hidden");
     }
   });
 
