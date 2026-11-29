@@ -87,8 +87,7 @@ function Body({
         }}
         doneLabel="Close"
         onDone={close}
-        onLeave={close}
-        keep="leave"
+        keep={false}
       />
     </div>
   );

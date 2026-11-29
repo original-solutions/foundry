@@ -1,14 +1,14 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
 import { useState } from "react";
 import { listMachines, type Project } from "./api";
 import { safeBranch, sameBranch } from "./branch";
-import { clearComposerDraft, leaveComposer, useComposerDraft } from "./composerDraft";
+import { clearComposerDraft, useComposerDraft } from "./composerDraft";
 import { promptOf, sendKey, SparkIcon } from "./FirstPrompt";
 import type { WorkspaceView } from "./fleet";
 import { jumpKey, SearchIcon } from "./JumpPalette";
 import { inlineField, primaryButton } from "./Modal";
 import { makeWorkspace, SessionNotStarted, type CreateInput } from "./launch";
+import { Projects } from "./Projects";
 import { BranchIcon, leftOver, PlannedList, SplitButton, useStartEach, type Planned } from "./SplitTasks";
 import { ITEM, listOf } from "./tasks";
 import { ProjectFace } from "./ProjectFace";
@@ -151,14 +151,13 @@ function planOf(items: string[], project: Project | undefined, workspaces: Works
  * with the same project, base, model and machine, one after another, and none is landed in.
  *
  * What is written (task, name, base, model, project and machine) is a draft kept outside the box
- * (`useComposerDraft`, by `id`), so it survives the box leaving the screen: the Projects chip and
- * "Add a project" are links to Settings → Projects, and the box comes back as it was left. A task
- * starting clears the whole draft (task, name, project, base, model and machine) when the box
- * goes away: a session started, or the page's `onDone` took it away. A box that stays and resets
- * in place clears only its task and name, keeping its project, base, model and machine. `keep` `"leave"`
- * is for a box in a dialog: its draft is kept only across a trip to Settings, and any other
- * opening starts from what it is given. `onLeave` is told when either link is followed, so a
- * dialog can close.
+ * (`useComposerDraft`, by `id`), so it survives the box leaving the screen (a trip to Settings)
+ * and the box comes back as it was left. A task starting clears the whole draft (task, name,
+ * project, base, model and machine) when the box goes away: a session started, or the page's
+ * `onDone` took it away. A box that stays and resets in place clears only its task and name,
+ * keeping its project, base, model and machine. A box in a dialog passes `keep={false}`: each
+ * opening starts from what it is given. The Projects chip and "Add a project" open the Projects
+ * dialog, and a project added there is the one chosen.
  */
 export function Composer({
   mode,
@@ -170,8 +169,7 @@ export function Composer({
   onJump,
   doneLabel,
   onDone,
-  onLeave,
-  keep = "always",
+  keep = true,
   initialTask = "",
   initialMachine = "",
 }: {
@@ -190,10 +188,8 @@ export function Composer({
   doneLabel: string;
   /** What that button does; by default it clears the box for the next task. */
   onDone?: () => void;
-  /** Called when a link to Settings → Projects is followed, as the box is left. */
-  onLeave?: () => void;
-  /** Whether the draft is kept whenever the box is gone, or only across a leave through a Projects link. */
-  keep?: "always" | "leave";
+  /** Whether the draft is kept while the box is gone; false starts each mount from what it is given. */
+  keep?: boolean;
   /** The task the box opens with. */
   initialTask?: string;
   /** The machine the box opens set to: empty for this machine, `"choose"`, or another machine's id. */
@@ -203,6 +199,8 @@ export function Composer({
   const { task, name, base, model, projectId, machine } = draft;
   const setTask = (value: string) => change({ task: value });
   const [focused, setFocused] = useState(false);
+  /** Whether the Projects dialog is open. */
+  const [managing, setManaging] = useState(false);
   /** Whether a task written as a list makes a workspace per item. */
   const [split, setSplit] = useState(false);
   const each = useStartEach();
@@ -230,7 +228,7 @@ export function Composer({
     ? Boolean(project && base.trim() && model.trim()) && plan.every((p) => p.name) && !busy
     : Boolean(project && chosen && base.trim() && model.trim()) && !taken && !busy && !made;
   const bar = mode === "bar";
-  const open = !bar || focused || task !== "" || name !== "" || busy || create.isError || each.run.isSuccess;
+  const open = !bar || focused || managing || task !== "" || name !== "" || busy || create.isError || each.run.isSuccess;
   const ended = each.run.data;
   const trouble = ended && (ended.missed.length > 0 || ended.warned.length > 0) ? ended : undefined;
   // Read only once the box is open: the board's closed bar shows no machine.
@@ -268,11 +266,6 @@ export function Composer({
         },
       },
     );
-  };
-  /** A link to Settings → Projects is followed: the draft is to be kept, and the page told. */
-  const leaving = () => {
-    leaveComposer(id);
-    onLeave?.();
   };
   /**
    * A task is through. The page's `onDone` takes the box away, so the whole draft goes; without
@@ -366,14 +359,13 @@ export function Composer({
                   })}
                 </div>
               )}
-              <Link
-                to="/settings/$category"
-                params={{ category: "projects" }}
-                onClick={leaving}
+              <button
+                type="button"
+                onClick={() => setManaging(true)}
                 className="rounded-full border border-dashed border-neutral-700 px-2.5 py-1 text-neutral-400 hover:border-neutral-500 hover:text-neutral-200"
               >
                 Projects
-              </Link>
+              </button>
               <label className="flex items-center gap-1.5">
                 from
                 <input name="base" aria-label="Base" value={base} onChange={(e) => change({ base: e.target.value })} style={{ width: `${Math.max(base.length, 4) + 2.5}ch` }} className={inlineField} />
@@ -464,14 +456,9 @@ export function Composer({
         {projects.length === 0 && (
           <p className="px-1 text-sm text-amber-300">
             No projects yet. A project is a repo and a name in the fleet's shared settings; once one is added, start its first task here.{" "}
-            <Link
-              to="/settings/$category"
-              params={{ category: "projects" }}
-              onClick={leaving}
-              className="font-medium text-amber-200 underline decoration-amber-400/50 underline-offset-4 hover:text-amber-100"
-            >
+            <button type="button" onClick={() => setManaging(true)} className="font-medium text-amber-200 underline decoration-amber-400/50 underline-offset-4 hover:text-amber-100">
               Add a project
-            </Link>
+            </button>
           </p>
         )}
         <p aria-live="polite" className={`px-1 text-xs text-neutral-400 ${bar ? "empty:hidden" : "min-h-4"}`}>
@@ -511,6 +498,7 @@ export function Composer({
           </div>
         )}
       </form>
+      <Projects open={managing} onOpenChange={setManaging} projects={projects} onAdded={(added) => change({ projectId: added })} />
     </>
   );
 }
