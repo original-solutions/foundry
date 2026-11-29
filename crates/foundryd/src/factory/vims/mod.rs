@@ -27,6 +27,36 @@ pub use cli::{LIMIT, Outcome, TOKEN_REF, TOKEN_VAR, VimsCli};
 pub use fake::{FakeVims, Reply};
 pub use keys::{Role, Step, key};
 
+use foundry_proto::factory::{VimsOptions, VimsSettings};
+
+/// Vims's fleet settings in words, for an item that shows a setting's value: the owners, the
+/// login and the vCPU limit, leaving out a blank login.
+pub fn settings_text(settings: &VimsSettings) -> String {
+    let mut text = if settings.owners.is_empty() {
+        "no owners".to_owned()
+    } else {
+        format!("owners {}", settings.owners.join(", "))
+    };
+    if !settings.login.trim().is_empty() {
+        text.push_str(&format!(", as {}", settings.login));
+    }
+    text.push_str(&format!(", {} vCPU", settings.vcpu_limit));
+    text
+}
+
+/// Vims's options for one project in words, each part starting with `, `, or nothing when both
+/// templates are blank.
+pub fn options_text(options: &VimsOptions) -> String {
+    let mut text = String::new();
+    if let Some(template) = options.template() {
+        text.push_str(&format!(", template {template}"));
+    }
+    if let Some(gate) = options.gate_template() {
+        text.push_str(&format!(", gate template {gate}"));
+    }
+    text
+}
+
 /// The flag that carries a call's idempotency key, and that `operation list` filters by.
 pub(super) const KEY_FLAG: &str = "--idempotency-key";
 

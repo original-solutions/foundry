@@ -1,11 +1,15 @@
-//! Factory records, factory settings and run ids.
+//! Factory records, factory settings, host settings and run ids.
 //!
 //! Factory records are kept and synced apart from P1's records, on a version per owner of their
-//! own, and only on links whose two ends speak protocol 5. Each is written only by its owner,
-//! and none is ever deleted. The factory settings are shared settings of their own, under the
-//! keys [`SettingKey::Factory`](crate::settings::SettingKey::Factory) and
-//! [`SettingKey::ProjectFactory`](crate::settings::SettingKey::ProjectFactory).
+//! own, and only on links whose two ends speak protocol 5; a `host_run` record only on links
+//! whose two ends speak [`HOSTS_SINCE`](crate::messages::HOSTS_SINCE). Each is written only by
+//! its owner, and none is ever deleted. The factory settings are shared settings of their own,
+//! under the keys [`SettingKey::Factory`](crate::settings::SettingKey::Factory) and
+//! [`SettingKey::ProjectFactory`](crate::settings::SettingKey::ProjectFactory), and the host
+//! settings under [`SettingKey::Host`](crate::settings::SettingKey::Host) and
+//! [`SettingKey::ProjectHost`](crate::settings::SettingKey::ProjectHost).
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::str::FromStr;
 
@@ -143,6 +147,175 @@ impl FromStr for HostKind {
     }
 }
 
+/// One host's fleet settings, the setting `host:<kind>`, written with the host's `kind` beside
+/// its own fields.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum HostSettings {
+    Vims(VimsSettings),
+}
+
+impl HostSettings {
+    /// The host these settings are for.
+    pub fn kind(&self) -> HostKind {
+        match self {
+            Self::Vims(_) => HostKind::Vims,
+        }
+    }
+}
+
+/// Vims's fleet settings, `host:vims`. A field left out reads as its default.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VimsSettings {
+    /// The repo owners whose projects may be built on Vims.
+    pub owners: Vec<String>,
+    /// The one GitHub login Vims runs act as.
+    pub login: String,
+    /// The vCPU the lease holder counts its running workspaces against.
+    pub vcpu_limit: u32,
+}
+
+impl Default for VimsSettings {
+    fn default() -> Self {
+        Self {
+            owners: vec!["Trilogy-Care".into()],
+            login: "tomkaczocha".into(),
+            vcpu_limit: 8,
+        }
+    }
+}
+
+/// One project's host setting, the setting `host:<project id>`: the host's `kind`, its switch,
+/// its pause, its login and the host's own options, all at one level. Only the kind must be
+/// written; anything else left out reads as off, not paused and blank.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectHost {
+    /// The factory builds the project on the host.
+    #[serde(default)]
+    pub on: bool,
+    /// Claims are paused for this project.
+    #[serde(default)]
+    pub paused: bool,
+    /// The GitHub login the project acts as, written when the host is turned on.
+    #[serde(default)]
+    pub login: String,
+    /// The host's kind and its own options.
+    #[serde(flatten)]
+    pub options: HostOptions,
+}
+
+impl ProjectHost {
+    /// The host the project is set for.
+    pub fn kind(&self) -> HostKind {
+        self.options.kind()
+    }
+}
+
+/// A host's own options for one project, tagged by the host's `kind`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum HostOptions {
+    Vims(VimsOptions),
+}
+
+impl HostOptions {
+    /// The host these options are for.
+    pub fn kind(&self) -> HostKind {
+        match self {
+            Self::Vims(_) => HostKind::Vims,
+        }
+    }
+}
+
+/// Vims's options for one project. A field left out reads as blank, and blank means none.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VimsOptions {
+    /// The template a build workspace is made from.
+    pub template: String,
+    /// The template a gate workspace is made from, when it is not the build template.
+    pub gate_template: String,
+}
+
+impl VimsOptions {
+    /// The build template, or `None` when it is blank.
+    pub fn template(&self) -> Option<&str> {
+        named(&self.template)
+    }
+
+    /// The gate template, or `None` when it is blank, which means the gate uses the build
+    /// template.
+    pub fn gate_template(&self) -> Option<&str> {
+        named(&self.gate_template)
+    }
+}
+
+/// `text` unless it is blank.
+fn named(text: &str) -> Option<&str> {
+    (!text.trim().is_empty()).then_some(text)
+}
+
+/// A workspace's role in its run and its round, as a `vims` call's idempotency key names it:
+/// `build`, or `g<k>`, `r<k>` and `f<k>` for the k-th gate, resume and feedback round.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum WorkspaceRole {
+    /// The run's build workspace: `build`.
+    Build,
+    /// The k-th gate's workspace: `g<k>`.
+    Gate(u32),
+    /// The k-th resume's workspace: `r<k>`.
+    Resume(u32),
+    /// The k-th feedback round's workspace: `f<k>`.
+    Feedback(u32),
+}
+
+impl fmt::Display for WorkspaceRole {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Build => f.write_str("build"),
+            Self::Gate(k) => write!(f, "g{k}"),
+            Self::Resume(k) => write!(f, "r{k}"),
+            Self::Feedback(k) => write!(f, "f{k}"),
+        }
+    }
+}
+
+impl FromStr for WorkspaceRole {
+    type Err = String;
+
+    /// Parses exactly the text [`WorkspaceRole`]'s `Display` gives: the round is digits with no
+    /// sign and no leading zero.
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let refused =
+            || format!("{text:?} is not a workspace role: expected build, g<k>, r<k> or f<k>");
+        if text == "build" {
+            return Ok(Self::Build);
+        }
+        let round = |rest: &str| canonical::<u32>(rest).ok_or_else(refused);
+        match text.split_at_checked(1) {
+            Some(("g", rest)) => Ok(Self::Gate(round(rest)?)),
+            Some(("r", rest)) => Ok(Self::Resume(round(rest)?)),
+            Some(("f", rest)) => Ok(Self::Feedback(round(rest)?)),
+            _ => Err(refused()),
+        }
+    }
+}
+
+impl Serialize for WorkspaceRole {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.collect_str(self)
+    }
+}
+
+impl<'de> Deserialize<'de> for WorkspaceRole {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        String::deserialize(d)?
+            .parse()
+            .map_err(serde::de::Error::custom)
+    }
+}
+
 impl fmt::Display for RunId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let (owner, name) = self.repo.split_once('/').unwrap_or((&self.repo, ""));
@@ -218,6 +391,10 @@ pub enum FactoryBody {
     /// The newest turn of one of the owner's factory sessions.
     #[serde(rename = "session_turn")]
     Turn(SessionTurn),
+    /// What a run's lease holder has asked of the run's host. Carried only from
+    /// [`HOSTS_SINCE`](crate::messages::HOSTS_SINCE).
+    #[serde(rename = "host_run")]
+    HostRun(HostRun),
 }
 
 impl FactoryBody {
@@ -228,6 +405,18 @@ impl FactoryBody {
             Self::Status(_) => "factory_status",
             Self::Held(_) => "machine_held",
             Self::Turn(_) => "session_turn",
+            Self::HostRun(_) => "host_run",
+        }
+    }
+
+    /// The first protocol whose links carry a record of this kind: a peer on an older one
+    /// refuses the kind.
+    pub fn since(&self) -> u16 {
+        match self {
+            Self::HostRun(_) => crate::messages::HOSTS_SINCE,
+            Self::RunEvent(_) | Self::Status(_) | Self::Held(_) | Self::Turn(_) => {
+                crate::messages::FACTORY_SINCE
+            }
         }
     }
 }
@@ -246,7 +435,9 @@ impl FactoryRecord {
     /// `<project>/<owner>`. A machine's logins held are keyed by the machine. A session's turn
     /// is one per session and writer, `<session>/<owner>`, so a machine that does not own a
     /// session never takes the key its owner writes the session's turns under; the reader takes
-    /// the turn of the machine that owns the session's P1 record.
+    /// the turn of the machine that owns the session's P1 record. A host run is one per run and
+    /// lease generation, `<run>/<generation>`: each generation has one holder, so no machine
+    /// writes another's.
     pub fn key(&self) -> FactoryKey {
         let id = match &self.body {
             FactoryBody::RunEvent(event) => {
@@ -255,6 +446,7 @@ impl FactoryRecord {
             FactoryBody::Status(status) => format!("{}/{}", status.project, self.owner),
             FactoryBody::Held(_) => self.owner.to_string(),
             FactoryBody::Turn(turn) => format!("{}/{}", turn.session, self.owner),
+            FactoryBody::HostRun(host) => format!("{}/{}", host.run, host.generation),
         };
         FactoryKey {
             kind: self.body.kind(),
@@ -282,6 +474,66 @@ pub struct RunEvent {
     /// Which part of the factory wrote the line, and why. Left out of the line when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cause: Option<Value>,
+}
+
+/// What a run's lease holder has asked of the run's host, so the next holder knows what each
+/// call was made with (P2c, "Keys"). Written before the call it describes, one record per run
+/// and lease generation. It names the host's `kind`; the rest is that host's own, at the same
+/// level.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostRun {
+    pub run: RunId,
+    /// The lease generation the record was written under.
+    pub generation: u64,
+    /// The host's kind and its own body.
+    #[serde(flatten)]
+    pub body: HostRunBody,
+}
+
+/// A host's own part of a [`HostRun`], tagged by the host's `kind`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum HostRunBody {
+    Vims(VimsRun),
+}
+
+impl HostRunBody {
+    /// The host the run is on.
+    pub fn kind(&self) -> HostKind {
+        match self {
+            Self::Vims(_) => HostKind::Vims,
+        }
+    }
+}
+
+/// A run's workspaces on Vims. A workspace stays here until Vims has confirmed its removal.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VimsRun {
+    pub workspaces: Vec<VimsWorkspace>,
+}
+
+/// One Vims workspace of a run, and what its calls were made with.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VimsWorkspace {
+    pub role: WorkspaceRole,
+    /// The source key it is made from: a template's, or `golden:<digest>` read from the
+    /// workspace.
+    pub source: String,
+    /// The commit it is checked out at.
+    pub commit: String,
+    /// The commands of its setup, in order.
+    #[serde(default)]
+    pub setup: Vec<String>,
+    /// The attempt number each step is on, by the step as its key names it, such as `create`
+    /// or `provision:1`.
+    #[serde(default)]
+    pub attempts: BTreeMap<String, u32>,
+    /// Its Vims id (`wsp_…`), once Vims has given it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vims_id: Option<String>,
+    /// Claude Code's own session id, once turn 1 has reported it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
 }
 
 /// One project's factory as one machine sees it, written by the acting coordinator each pass.
@@ -313,6 +565,21 @@ pub struct FactoryStatus {
     pub finished: Vec<FinishedRun>,
     /// Issues in `triage` or `building` whose newest claim is not Foundry's.
     pub foreign: Vec<ForeignClaim>,
+    /// The project's workspaces on a host that are still to be removed: a run that has ended is
+    /// no longer a live run. Not written when empty, so a peer before
+    /// [`HOSTS_SINCE`](crate::messages::HOSTS_SINCE) reads the status as it always has.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub to_remove: Vec<HostWorkspace>,
+}
+
+/// A workspace on a host that is still to be removed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostWorkspace {
+    pub kind: HostKind,
+    /// The run it was made for.
+    pub run: RunId,
+    /// Its name on the host.
+    pub name: String,
 }
 
 /// Why a writer does not hold a project's lease.
@@ -342,12 +609,29 @@ pub struct LiveRun {
     pub run: RunId,
     pub title: String,
     pub step: String,
-    /// The machine its active workspace is on.
+    /// The machine its active workspace is on; for a run on a host, the lease holder.
     pub machine: MachineId,
     pub gate_retries_used: u32,
     pub minutes_used: u64,
     pub workspaces: Vec<WorkspaceId>,
     pub sessions: Vec<SessionId>,
+    /// Where the run is on its host. Absent for a fleet run, and then not written, so a peer
+    /// before [`HOSTS_SINCE`](crate::messages::HOSTS_SINCE) reads every run as it always has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<RunOnHost>,
+}
+
+/// A run's place on its host, as its lease holder sees it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunOnHost {
+    pub kind: HostKind,
+    /// The run's active workspace's name on the host.
+    pub workspace: String,
+    /// Whether the host cannot be reached.
+    pub unreachable: bool,
+    /// What the run waits on, when it waits. Not written when it waits on nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waits_on: Option<String>,
 }
 
 /// A run that waits on a person.
@@ -892,6 +1176,7 @@ pub(crate) mod tests {
                 minutes_used: 42,
                 workspaces: vec![WorkspaceId::random(), WorkspaceId::random()],
                 sessions: vec![SessionId::random()],
+                host: None,
             }],
             held_up: vec![
                 HeldUp {
@@ -928,6 +1213,54 @@ pub(crate) mod tests {
                 title: "chore: claimed by the runner".into(),
                 state: "building".into(),
             }],
+            to_remove: vec![],
+        }
+    }
+
+    /// [`status`] for a project on Vims: its run is on the host, and a workspace of an ended
+    /// run is still to be removed.
+    pub(crate) fn vims_status() -> FactoryStatus {
+        let mut status = status();
+        status.runs[0].host = Some(RunOnHost {
+            kind: HostKind::Vims,
+            workspace: "foundry-129-build".into(),
+            unreachable: true,
+            waits_on: Some("Vims's quota: 8 of 8 vCPU in use".into()),
+        });
+        status.to_remove = vec![HostWorkspace {
+            kind: HostKind::Vims,
+            run: new_run("original-solutions/foundry", 99, 1),
+            name: "foundry-99-g1".into(),
+        }];
+        status
+    }
+
+    pub(crate) fn host_run() -> HostRun {
+        HostRun {
+            run: new_run("Trilogy-Care/tc-supplier-portal-v2", 1680, 2),
+            generation: 4,
+            body: HostRunBody::Vims(VimsRun {
+                workspaces: vec![
+                    VimsWorkspace {
+                        role: WorkspaceRole::Build,
+                        source: "tpl_portal@sha256:aa".into(),
+                        commit: "0123456789abcdef0123456789abcdef01234567".into(),
+                        setup: vec!["composer install".into(), "npm ci".into()],
+                        attempts: [("create".to_owned(), 1), ("provision:1".to_owned(), 3)].into(),
+                        vims_id: Some("wsp_01".into()),
+                        session: Some("5f3c1c8e-claude".into()),
+                    },
+                    VimsWorkspace {
+                        role: WorkspaceRole::Gate(2),
+                        source: "golden:sha256:bb".into(),
+                        commit: "89abcdef0123456789abcdef0123456789abcdef".into(),
+                        setup: vec![],
+                        attempts: [("create".to_owned(), 2)].into(),
+                        vims_id: None,
+                        session: None,
+                    },
+                ],
+            }),
         }
     }
 
@@ -976,6 +1309,11 @@ pub(crate) mod tests {
                 owner,
                 version: 4,
                 body: FactoryBody::Turn(turn()),
+            },
+            FactoryRecord {
+                owner,
+                version: 5,
+                body: FactoryBody::HostRun(host_run()),
             },
         ]
     }
@@ -1058,6 +1396,11 @@ pub(crate) mod tests {
                 ..status.clone()
             });
         }
+        let vims = vims_status();
+        assert_round_trip(&vims);
+        assert_round_trip(&vims.runs[0]);
+        assert_round_trip(&vims.to_remove[0]);
+        assert_round_trip(&host_run());
         assert_round_trip(&FactoryStatus {
             idle: None,
             ready: vec![],
@@ -1081,7 +1424,9 @@ pub(crate) mod tests {
             "factory_status",
             "machine_held",
             "session_turn",
+            "host_run",
         ];
+        assert_eq!(records().len(), kinds.len());
         for (record, kind) in records().into_iter().zip(kinds) {
             let json = serde_json::to_value(&record).unwrap();
             assert_eq!(json["kind"], kind, "{json}");
@@ -1223,6 +1568,7 @@ pub(crate) mod tests {
                         gate_infra: vec![],
                         finished: vec![],
                         foreign: vec![],
+                        to_remove: vec![],
                     }),
                 },
             ),
@@ -1305,8 +1651,40 @@ pub(crate) mod tests {
         assert_ne!(turn_one.key(), turn_theirs.key());
         assert_eq!(turn_one.key().id, format!("{}/{owner}", turn.session));
 
+        // One `host_run` per run and lease generation: the holder rewrites its own under new
+        // versions, and the next holder writes its own under the next generation.
+        let host = host_run();
+        let run_mine = record(owner, 1, FactoryBody::HostRun(host.clone()));
+        let run_again = record(owner, 7, FactoryBody::HostRun(host.clone()));
+        let run_next = record(
+            other,
+            1,
+            FactoryBody::HostRun(HostRun {
+                generation: 5,
+                ..host.clone()
+            }),
+        );
+        let run_other = record(
+            owner,
+            1,
+            FactoryBody::HostRun(HostRun {
+                run: new_run("Trilogy-Care/tc-supplier-portal-v2", 1681, 1),
+                ..host.clone()
+            }),
+        );
+        assert_eq!(run_mine.key(), run_again.key());
+        assert_ne!(run_mine.key(), run_next.key());
+        assert_ne!(run_mine.key(), run_other.key());
+        assert_eq!(run_mine.key().id, format!("{}/4", host.run));
+
         // Kinds never share a key.
-        let keys = [first.key(), mine.key(), held_mine.key(), turn_one.key()];
+        let keys = [
+            first.key(),
+            mine.key(),
+            held_mine.key(),
+            turn_one.key(),
+            run_mine.key(),
+        ];
         for (i, a) in keys.iter().enumerate() {
             for b in &keys[i + 1..] {
                 assert_ne!(a, b);
@@ -1414,5 +1792,201 @@ pub(crate) mod tests {
         let read: FactoryStatus = serde_json::from_value(json).unwrap();
         assert_eq!(read.held_up.len(), 2);
         assert!(read.held_up.iter().all(|held| held.approved_at.is_none()));
+    }
+    #[test]
+    fn a_workspace_role_is_written_as_its_text_and_read_back() {
+        let roles = [
+            (WorkspaceRole::Build, "build"),
+            (WorkspaceRole::Gate(1), "g1"),
+            (WorkspaceRole::Resume(2), "r2"),
+            (WorkspaceRole::Feedback(10), "f10"),
+        ];
+        for (role, text) in roles {
+            assert_eq!(role.to_string(), text);
+            assert_eq!(text.parse::<WorkspaceRole>(), Ok(role));
+            assert_eq!(serde_json::to_value(role).unwrap(), text);
+            assert_round_trip(&role);
+        }
+        for text in [
+            "", "Build", "g", "g01", "g-1", "x1", "gate1", "build1", "r 1", "f1x",
+        ] {
+            assert!(text.parse::<WorkspaceRole>().is_err(), "{text}");
+            parse_error::<WorkspaceRole>(&format!("\"{text}\""));
+        }
+    }
+
+    #[test]
+    fn a_host_run_names_its_kind_and_is_written_with_it() {
+        let host = host_run();
+        assert_eq!(host.body.kind(), HostKind::Vims);
+        let json = serde_json::to_value(&host).unwrap();
+        assert_eq!(json["kind"], "vims", "{json}");
+        assert_eq!(json["run"], "trilogy-care__tc-supplier-portal-v2__1680__2");
+        assert_eq!(json["generation"], 4);
+        assert_eq!(json["workspaces"][0]["role"], "build", "{json}");
+        assert_eq!(json["workspaces"][1]["role"], "g2", "{json}");
+        assert_eq!(json["workspaces"][0]["attempts"]["provision:1"], 3);
+        // What Vims has not given yet is not written.
+        let gate = json["workspaces"][1].as_object().unwrap();
+        assert!(!gate.contains_key("vims_id"), "{json}");
+        assert!(!gate.contains_key("session"), "{json}");
+    }
+
+    #[test]
+    fn a_vims_host_run_reads_from_its_wire_form() {
+        let machine = "67e55044-10b1-426f-9247-bb680e5fe0c8";
+        let json = format!(
+            r#"{{"kind":"host_run","owner":"{machine}","version":9,"body":{{"run":"rawphp__softfac__8__1","generation":2,"kind":"vims","workspaces":[{{"role":"f3","source":"tpl@sha256:cc","commit":"abc","setup":["make"],"attempts":{{"create":1,"turn:2":2}},"vims_id":"wsp_9","session":"s-1"}},{{"role":"build","source":"tpl@sha256:cc","commit":"def"}}]}}}}"#
+        );
+        let read: FactoryRecord = serde_json::from_str(&json).expect(&json);
+        assert_eq!(
+            read,
+            FactoryRecord {
+                owner: MachineId(machine.parse().unwrap()),
+                version: 9,
+                body: FactoryBody::HostRun(HostRun {
+                    run: new_run("rawphp/softfac", 8, 1),
+                    generation: 2,
+                    body: HostRunBody::Vims(VimsRun {
+                        workspaces: vec![
+                            VimsWorkspace {
+                                role: WorkspaceRole::Feedback(3),
+                                source: "tpl@sha256:cc".into(),
+                                commit: "abc".into(),
+                                setup: vec!["make".into()],
+                                attempts: [("create".to_owned(), 1), ("turn:2".to_owned(), 2)]
+                                    .into(),
+                                vims_id: Some("wsp_9".into()),
+                                session: Some("s-1".into()),
+                            },
+                            VimsWorkspace {
+                                role: WorkspaceRole::Build,
+                                source: "tpl@sha256:cc".into(),
+                                commit: "def".into(),
+                                setup: vec![],
+                                attempts: BTreeMap::new(),
+                                vims_id: None,
+                                session: None,
+                            },
+                        ],
+                    }),
+                }),
+            }
+        );
+        // A host this build does not know is refused.
+        let unknown = json.replace(r#""kind":"vims""#, r#""kind":"kubernetes""#);
+        parse_error::<FactoryRecord>(&unknown);
+    }
+
+    #[test]
+    fn each_factory_record_needs_the_protocol_that_first_carries_it() {
+        use crate::messages::{FACTORY_SINCE, HOSTS_SINCE};
+        for record in records() {
+            let needs = match record.body {
+                FactoryBody::HostRun(_) => HOSTS_SINCE,
+                _ => FACTORY_SINCE,
+            };
+            assert_eq!(record.body.since(), needs, "{}", record.body.kind());
+        }
+    }
+
+    #[test]
+    fn a_fleet_run_is_written_without_a_host_and_a_status_without_workspaces_to_remove() {
+        let json = serde_json::to_value(status()).unwrap();
+        let run = json["runs"][0].as_object().unwrap();
+        assert!(!run.contains_key("host"), "{json}");
+        assert!(json.get("to_remove").is_none(), "{json}");
+        // And a status from before them reads with neither.
+        let read: FactoryStatus = serde_json::from_value(json).unwrap();
+        assert_eq!(read.runs[0].host, None);
+        assert!(read.to_remove.is_empty());
+    }
+
+    #[test]
+    fn a_vims_run_is_written_with_its_host_and_the_workspaces_to_remove() {
+        let json = serde_json::to_value(vims_status()).unwrap();
+        let host = &json["runs"][0]["host"];
+        assert_eq!(host["kind"], "vims", "{json}");
+        assert_eq!(host["workspace"], "foundry-129-build");
+        assert_eq!(host["unreachable"], true);
+        assert_eq!(host["waits_on"], "Vims's quota: 8 of 8 vCPU in use");
+        assert_eq!(json["to_remove"][0]["kind"], "vims", "{json}");
+        assert_eq!(json["to_remove"][0]["name"], "foundry-99-g1");
+        assert_eq!(
+            json["to_remove"][0]["run"],
+            "original-solutions__foundry__99__1"
+        );
+        // A run that waits on nothing does not say so.
+        let mut status = vims_status();
+        status.runs[0].host.as_mut().unwrap().waits_on = None;
+        let json = serde_json::to_value(&status).unwrap();
+        assert!(json["runs"][0]["host"].get("waits_on").is_none(), "{json}");
+        assert_round_trip(&status);
+    }
+
+    #[test]
+    fn todays_live_run_and_factory_status_read_a_status_with_hosts() {
+        let status = vims_status();
+        let json = serde_json::to_string(&status).unwrap();
+        let read: v7::FactoryStatus = serde_json::from_str(&json).expect(&json);
+        assert_eq!(read.project, status.project);
+        assert_eq!(read.runs.len(), 1);
+        let (old, new) = (&read.runs[0], &status.runs[0]);
+        assert_eq!(old.run, new.run);
+        assert_eq!(old.machine, new.machine);
+        assert_eq!(old.workspaces, new.workspaces);
+        assert_eq!(old.sessions, new.sessions);
+        assert_eq!(read.held_up, status.held_up);
+        assert_eq!(read.finished, status.finished);
+        // As a record from a protocol 8 peer, too.
+        let record = FactoryRecord {
+            owner: MachineId::random(),
+            version: 3,
+            body: FactoryBody::Status(status),
+        };
+        let json = serde_json::to_value(&record).unwrap();
+        serde_json::from_value::<v7::FactoryStatus>(json["body"].clone()).unwrap();
+    }
+
+    /// [`LiveRun`] and [`FactoryStatus`] as they stood at `PROTOCOL = 7`, copied, so a status a
+    /// protocol 8 machine writes is checked against what a protocol 7 peer runs.
+    mod v7 {
+        // Copied as it stood: the test reads only some of what it parses.
+        #![allow(dead_code)]
+
+        use serde::Deserialize;
+
+        use crate::factory::{FinishedRun, ForeignClaim, HeldUp, NotHolding, RunId, Waiting};
+        use crate::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
+
+        #[derive(Debug, Deserialize)]
+        pub struct FactoryStatus {
+            pub project: ProjectId,
+            pub pass: u64,
+            pub holds: bool,
+            pub generation: u64,
+            pub not_holding: Option<NotHolding>,
+            pub idle: Option<String>,
+            pub owner_ignored: bool,
+            pub ready: Vec<Waiting>,
+            pub feedback_waiting: Vec<Waiting>,
+            pub runs: Vec<LiveRun>,
+            pub held_up: Vec<HeldUp>,
+            pub gate_infra: Vec<RunId>,
+            pub finished: Vec<FinishedRun>,
+            pub foreign: Vec<ForeignClaim>,
+        }
+
+        #[derive(Debug, Deserialize)]
+        pub struct LiveRun {
+            pub run: RunId,
+            pub title: String,
+            pub step: String,
+            pub machine: MachineId,
+            pub gate_retries_used: u32,
+            pub minutes_used: u64,
+            pub workspaces: Vec<WorkspaceId>,
+            pub sessions: Vec<SessionId>,
+        }
     }
 }
