@@ -37,7 +37,7 @@ The factory's own GitHub reads stay well inside the limit, and a spent limit sto
 
 - The acting coordinator keeps an in-memory snapshot of each project's open `factory:*` issues. It refreshes the snapshot with one search a minute, and passes read the snapshot instead of listing per label.
 - A per-issue read repeats only when that issue has changed, or when its own slow timer comes due.
-- When GraphQL is spent for a login, that login makes no GraphQL calls until `resetAt`, and this is logged once.
+- When GraphQL is spent for a login, that login makes no GraphQL calls until `resetAt`, and this is logged once. The pause ends sooner when a read of REST `/rate_limit` finds GraphQL points left (#481).
 
 Exit criterion: in a simulated hour at the shape measured above, foundryd's GraphQL use is under 500 points. That covers the coordinator's passes plus the update checks of seven machines. A counter at the `gh` seam then confirms the bound on the live coordinator.
 
@@ -74,7 +74,7 @@ Out:
 | D4 | Claims | A claim never trusts the snapshot. [`start::claim`](../../crates/foundryd/src/factory/runs/start.rs) already fetches the issue live. That fetch now also refuses a `postponed` issue, and the blocker check runs live on the issue about to be claimed |
 | D5 | Writes | A successful label write by the pass marks that project's snapshot stale, so the next pass refreshes it. Comments do not. There is no optimistic write-through |
 | D6 | Pause | Per login, at the `gh` seam, per budget. A spent GraphQL budget refuses GraphQL commands, and a spent REST budget refuses REST commands, until reset |
-| D7 | Quota source | GraphQL: the `rateLimit` field on the snapshot query, and the rate-limit error [`gh.rs`](../../crates/foundryd/src/factory/github/gh.rs) already recognises. Never REST `/rate_limit` |
+| D7 | Quota source | GraphQL: the `rateLimit` field on the snapshot query, and the rate-limit error [`gh.rs`](../../crates/foundryd/src/factory/github/gh.rs) already recognises. REST `/rate_limit` is never the quota. While a GraphQL pause holds, it is read at most every 2 minutes, only to end the pause or move its end (#481). When it reports points GraphQL does not have, as in the reading the "Why" section quotes (67 used against 3,165), one call goes out, is refused, and the pause starts again |
 
 ## How it works
 
@@ -104,7 +104,7 @@ The `gh` seam of each login knows each budget's state. A GraphQL command is `gh 
 
 - The snapshot query's `rateLimit` gives remaining points and `resetAt`. A rate-limit error on a GraphQL command means GraphQL has nothing left. A rate-limit error on a REST command means REST has nothing left.
 - While a budget is spent, the seam refuses that budget's commands for that login without calling GitHub, and returns the existing rate-limit error. The pass ends at the refusal, as it does today on a rate-limit error. Only the wasted calls and the repeated warnings stop.
-- When `resetAt` is known, the pause lasts until then. When it is not known, for example after a restart or an error with no reset time, the pause lasts five minutes, and one call then probes.
+- When `resetAt` is known, the pause lasts until then, unless a read of REST `/rate_limit` finds GraphQL points left first, which ends it sooner (#481). When it is not known, for example after a restart or an error with no reset time, the pause lasts five minutes, and one call then probes.
 - The log gets one line when a pause starts, naming the login, the budget and the reset time, and one line when it ends. Ten passes inside a pause write no more lines.
 - The reason the pass ended already reaches `foundryd status` and the Factory view. It now reads, for example, "GitHub's GraphQL limit for tomkaczocha is spent until 9:33 PM". No record gains a field.
 - Another login's projects carry on.
