@@ -14,6 +14,7 @@ import type { Glyph } from "./labels";
 import { LinkPeek, type Peeked } from "./LinkPeek";
 import { linksIn, rowText, type Found } from "./links";
 import { Backoff, socketUrl } from "./socket";
+import { useTerminalActions } from "./TerminalMenu";
 
 /** How long a pane tries a terminal it has never attached before it says the terminal is not here. */
 const NOT_HERE_AFTER = 10_000;
@@ -101,6 +102,7 @@ export const TerminalPane = memo(function TerminalPane({
   const shown = useRef<{ term: Terminal; fit: FitAddon } | null>(null);
   const termNow = useCallback(() => shown.current?.term, []);
   const [status, setStatus] = useState<string | null>(null);
+  const actions = useTerminalActions();
   const runningNow = useRef(running);
   useEffect(() => {
     runningNow.current = running;
@@ -355,7 +357,17 @@ export const TerminalPane = memo(function TerminalPane({
           </button>
         </div>
       )}
-      {status && <div className="border-t border-neutral-800 px-3 py-1 text-xs text-amber-400">{status}</div>}
+      {status && (
+        <div className="flex items-center gap-3 border-t border-neutral-800 px-3 py-1 text-xs text-amber-400">
+          <span className="min-w-0 flex-1 truncate">{status}</span>
+          {/* What to do with a terminal that ended, beside the word that says it did, as its menu's Clear does. */}
+          {status === "Ended" && actions && (
+            <button type="button" title="Remove this ended terminal and its final screen" onClick={() => actions.clear([id])} className="text-neutral-300 underline decoration-neutral-600 underline-offset-4 hover:text-neutral-100">
+              Clear
+            </button>
+          )}
+        </div>
+      )}
     </div>
   );
 });

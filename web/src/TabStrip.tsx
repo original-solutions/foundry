@@ -65,15 +65,16 @@ export function TabStrip({ workspace, machine, active, changed, apart = false }:
                   data-changed={fresh ? "true" : undefined}
                   onDoubleClick={rename}
                   title={`${workspace.name} / ${row.title ?? row.name}: ${row.fullLabel}`}
-                  className={`flex h-7 min-w-0 max-w-[60vw] shrink-0 items-center gap-2 rounded-md px-2 text-xs md:max-w-72 ${
+                  className={`flex h-7 ${list.length < 2 ? "min-w-0" : "min-w-24"} max-w-[60vw] shrink items-center gap-2 overflow-hidden rounded-md px-2 text-xs md:max-w-72 ${
                     current ? "bg-neutral-800 text-neutral-100 ring-1 ring-neutral-700" : "text-neutral-400 hover:bg-neutral-800/60 hover:text-neutral-200"
                   }`}
                 >
                   <StateGlyph glyph={row.glyph} />
-                  <span className={`flex min-w-0 ${fresh ? "font-semibold text-neutral-100" : ""}`}>
+                  {/* The name gives up its room before the state does. */}
+                  <span className={`flex min-w-0 shrink-[8] ${fresh ? "font-semibold text-neutral-100" : ""}`}>
                     <Named name={row.name} title={row.title} />
                   </span>
-                  {(current || fresh) && <StateLabel of={row} className={`shrink-0 font-medium ${glyphText[row.glyph]}`} />}
+                  {(current || fresh) && <StateLabel of={row} className={`min-w-0 truncate font-medium ${glyphText[row.glyph]}`} />}
                 </Link>
               </TerminalMenu>
             )}
