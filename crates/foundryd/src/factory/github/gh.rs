@@ -50,7 +50,8 @@ pub const OUTPUT_LIMIT: usize = 8 * 1024 * 1024;
 
 /// How long a budget stays paused when the time GitHub resets it is not known: after a restart,
 /// for a REST limit, for a secondary limit or HTTP 429, or when the last known reset has passed.
-/// One call then probes.
+/// One call then probes. A GraphQL pause can end sooner, at a rate-limit read that finds points
+/// left, the first of them [`RATE_LIMIT_READ_EVERY`] after it started.
 pub const UNKNOWN_RESET_WAIT: Duration = Duration::from_secs(5 * 60);
 
 /// How often, at most, a paused GraphQL budget reads `GET /rate_limit` to learn whether GitHub
@@ -2945,6 +2946,24 @@ mod tests {
             assert_eq!(spent.rate_limit_reads().len(), 2, "{stderr}");
             assert_eq!(spent.calls(), 2, "{stderr}");
         }
+    }
+
+    #[test]
+    fn a_graphql_pause_that_has_run_out_makes_no_rate_limit_read() {
+        let spent = PauseRig::new();
+        spent.limit("graphql", true);
+        rate_limited_error(spent.graphql());
+        // Reads at 2 and 4 minutes fail; the pause runs out at 5 with a read due again at 6.
+        spent.advance(TWO_MINUTES);
+        paused_until(spent.graphql(), Budget::Graphql);
+        spent.advance(TWO_MINUTES);
+        paused_until(spent.graphql(), Budget::Graphql);
+        assert_eq!(spent.rate_limit_reads().len(), 2);
+        spent.limit("graphql", false);
+        spent.advance(TWO_MINUTES);
+        assert_eq!(spent.graphql().unwrap().trim(), "ok");
+        assert_eq!(spent.rate_limit_reads().len(), 2, "the call itself probes");
+        assert_eq!(spent.calls(), 2);
     }
 
     #[test]
