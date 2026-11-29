@@ -8,9 +8,9 @@
 //! is not written: the runner's lines have none.
 //!
 //! The export writes no record to the store. It opens the store as the daemon does, with
-//! [`Store::open`], so a write a killed daemon left unfinished is rolled back first, as the
-//! daemon's next start would roll it back, and a store an older build left is brought up to this
-//! build's schema. A daemon of that older build keeps working on it: the store's schema steps
+//! [`Store::open`], so a write a killed daemon left unfinished is left out, as the daemon's next
+//! start would leave it out, and a store an older build left is brought up to this build's
+//! schema. A daemon of that older build keeps working on it: the store's schema steps
 //! only add tables, non-unique indexes or nullable columns, so a previous build runs on a file a
 //! newer one migrated.
 //!
@@ -382,6 +382,41 @@ mod tests {
         let mut expected = expected;
         expected.sort();
         assert_eq!(found, expected);
+    }
+
+    #[test]
+    fn an_export_reads_a_store_the_running_daemon_holds_open_while_it_commits() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.sqlite");
+        // The daemon's store, held open for the whole export, with a run it wrote.
+        let daemon = Arc::new(Mutex::new(Store::open(&path).unwrap()));
+        put(
+            &daemon,
+            machine(1),
+            1,
+            &run(7),
+            1,
+            T0,
+            "step_changed",
+            json!({"step": "claimed"}),
+            None,
+        );
+        // A commit of the daemon's under way: it holds the write lock.
+        let writing = rusqlite::Connection::open(&path).unwrap();
+        writing
+            .execute_batch("PRAGMA busy_timeout = 0; BEGIN EXCLUSIVE;")
+            .unwrap();
+        let out = tempfile::tempdir().unwrap();
+
+        let count = Store::open(&path)
+            .map_err(ExportError::from)
+            .and_then(|store| export(&store, out.path()))
+            .unwrap();
+
+        assert_eq!(count, 1);
+        assert_eq!(names(out.path()), ["rawphp__softfac__7__1.jsonl"]);
+        writing.execute_batch("ROLLBACK;").unwrap();
+        drop(daemon);
     }
 
     #[test]
