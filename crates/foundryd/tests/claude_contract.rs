@@ -223,7 +223,7 @@ fn claude_code_posts_the_hooks_sessions_reads() {
     run.watch();
     run.report("permission denied", mark);
     assert!(
-        shows(&session.screen()[seen..], "User rejected"),
+        shows_denial(&session.screen()[seen..]),
         "the denial was not taken:\n{}",
         session.tail()
     );
@@ -1060,6 +1060,37 @@ fn shows(screen: &[u8], phrase: &str) -> bool {
 /// Whether the output shows Claude Code's trust prompt, in its current words or older ones.
 fn shows_trust_prompt(screen: &[u8]) -> bool {
     shows(screen, "trust this folder") || shows(screen, "trust the files")
+}
+
+/// Whether the output shows Claude Code taking a denied permission.
+fn shows_denial(screen: &[u8]) -> bool {
+    shows(screen, "User rejected")
+}
+
+/// The denial check takes each version's words, through the screen's escape sequences, and
+/// nothing else.
+#[test]
+fn the_denial_check_takes_the_words_of_each_version_and_no_others() {
+    assert!(
+        shows_denial("  ⎿  User rejected write to denied.txt".as_bytes()),
+        "2.1.322's words"
+    );
+    assert!(
+        shows_denial("  ⎿  Rejected write to denied.txt".as_bytes()),
+        "2.1.332's words"
+    );
+    assert!(
+        shows_denial(b"\x1b[2m\x1b[31mRejected\x1b[1Cwrite\x1b[1Cto\x1b[0m denied.txt"),
+        "2.1.332's words drawn with escape sequences and cursor moves"
+    );
+    assert!(
+        !shows_denial("  ⎿  Wrote 1 line to denied.txt".as_bytes()),
+        "a write that ran"
+    );
+    assert!(
+        !shows_denial("Do you want to create denied.txt?\n❯ 1. Yes\n  3. No".as_bytes()),
+        "the dialog still asking"
+    );
 }
 
 /// Claude Code's words when it asks whether to use a server the project's `.mcp.json` declares.
