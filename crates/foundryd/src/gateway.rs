@@ -366,7 +366,7 @@ impl Source for Reader {
                         GATEWAY_MANAGEMENT => {
                             format!("run `foundryd secret set {GATEWAY_MANAGEMENT}` on it")
                         }
-                        name => format!("set {name} in the environment of its foundryd"),
+                        name => format!("set {name} for its foundryd and restart it"),
                     })
                     .collect::<Vec<_>>()
                     .join(", and ");
