@@ -326,6 +326,32 @@ pub struct Memo {
     claims: BTreeMap<u64, KeptRead<Option<Claim>>>,
 }
 
+impl Memo {
+    /// The claim kept for `issue`, when the snapshot holds the issue at the `updatedAt` its
+    /// comments were read at, less than [`RUN_READS_BACKSTOP`] before `now`: `None` reads them.
+    fn kept_claim(&self, issue: u64, now: Duration) -> Option<Option<Claim>> {
+        let snapped = self.snapshot.as_ref()?.issue(issue)?;
+        let kept = self.claims.get(&issue)?;
+        kept.holds(&snapped.updated_at, now, RUN_READS_BACKSTOP)
+            .then(|| kept.found.clone())
+    }
+
+    /// Keeps the claim a read of `issue`'s comments found, beside the issue's `updatedAt` in
+    /// the snapshot. An issue the snapshot does not hold keeps nothing, and loses what it had.
+    fn keep_claim(&mut self, issue: u64, claim: &Option<Claim>, now: Duration) {
+        let snapped = self.snapshot.as_ref().and_then(|s| s.issue(issue));
+        match snapped {
+            Some(snapped) => {
+                let read = KeptRead::new(claim.clone(), &snapped.updated_at, now);
+                self.claims.insert(issue, read);
+            }
+            None => {
+                self.claims.remove(&issue);
+            }
+        }
+    }
+}
+
 /// A finished run as the status shows it, with where its `finished` event stands.
 #[derive(Debug)]
 struct Done {
@@ -1417,29 +1443,13 @@ impl<'a, 'w> Pass<'a, 'w> {
     fn found_claim(&mut self, issue: &IssueSummary) -> Result<Found, Ended> {
         let world = self.world;
         let repo = &world.project.repo;
-        let updated_at = self
-            .memo
-            .snapshot
-            .as_ref()
-            .and_then(|snapshot| snapshot.issue(issue.number))
-            .map(|snapped| snapped.updated_at.clone());
         let now = world.clock.now();
-        let kept = updated_at.as_deref().and_then(|updated_at| {
-            self.memo
-                .claims
-                .get(&issue.number)
-                .filter(|kept| kept.holds(updated_at, now, RUN_READS_BACKSTOP))
-                .map(|kept| kept.found.clone())
-        });
-        let claim = match kept {
+        let claim = match self.memo.kept_claim(issue.number, now) {
             Some(claim) => claim,
             None => {
                 let comments = world.tracker.issue_comments(repo, issue.number)?;
                 let claim = newest_claim(&comments, &world.project.login);
-                if let Some(updated_at) = &updated_at {
-                    let read = KeptRead::new(claim.clone(), updated_at, now);
-                    self.memo.claims.insert(issue.number, read);
-                }
+                self.memo.keep_claim(issue.number, &claim, now);
                 claim
             }
         };
@@ -9177,6 +9187,7 @@ mod tests {
     /// moves, or when their time is up.
     mod reads_on_a_change {
         use super::*;
+        use crate::factory::github::SnapshotIssue;
         use crate::factory::runs::testing::issue_views;
 
         fn comment_reads(rig: &Rig, issue: u64) -> usize {
@@ -9251,6 +9262,51 @@ mod tests {
             rig.clock.advance(Duration::from_secs(30));
             rig.pass();
             assert_eq!(comment_reads(&rig, 4), 2);
+        }
+
+        /// A snapshot of `REPO` holding issue 4 at `updated_at`, or no issue.
+        fn snapshot_with_issue_4(updated_at: Option<&str>) -> Arc<IssueSnapshot> {
+            Arc::new(IssueSnapshot {
+                read_at: Duration::ZERO,
+                label_writes: 0,
+                issues: updated_at
+                    .map(|updated_at| SnapshotIssue {
+                        number: 4,
+                        title: "Issue 4".into(),
+                        body: String::new(),
+                        updated_at: updated_at.into(),
+                        author: None,
+                        assignees: vec![],
+                        labels: vec!["factory:building".into()],
+                    })
+                    .into_iter()
+                    .collect(),
+                cut: false,
+            })
+        }
+
+        /// A claim is kept only for an issue the snapshot holds: one it does not hold, or no
+        /// snapshot at all, has its comments read every time and keeps nothing.
+        #[test]
+        fn a_claim_is_kept_only_for_an_issue_the_snapshot_holds() {
+            let at = Duration::from_secs(30);
+            let mut memo = Memo {
+                snapshot: Some(snapshot_with_issue_4(Some("2026-10-04T10:00:00Z"))),
+                ..Memo::default()
+            };
+            memo.keep_claim(4, &None, Duration::ZERO);
+            assert_eq!(memo.kept_claim(4, at), Some(None));
+            // The snapshot no longer holds it: the kept claim does not answer, and a new read
+            // keeps nothing.
+            memo.snapshot = Some(snapshot_with_issue_4(None));
+            assert_eq!(memo.kept_claim(4, at), None);
+            memo.keep_claim(4, &None, at);
+            assert!(!memo.claims.contains_key(&4));
+            // No snapshot: the same.
+            memo.snapshot = None;
+            memo.keep_claim(4, &None, at);
+            assert_eq!(memo.kept_claim(4, at), None);
+            assert!(memo.claims.is_empty());
         }
 
         /// An issue that leaves the listings loses its kept claim: back in them at the same
