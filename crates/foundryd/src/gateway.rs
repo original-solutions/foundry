@@ -1028,11 +1028,11 @@ mod tests {
     }
 
     #[test]
-    fn the_items_never_tell_the_person_to_restart_foundryd() {
+    fn only_the_item_for_the_gateway_url_tells_the_person_to_restart_foundryd() {
         let machine = Machine::new(None);
         let reader = Reader::new(Some(refusing()), machine.secrets.clone());
         for health in [
-            Health::NotSet(vec!["FOUNDRY_GATEWAY_URL", GATEWAY_MANAGEMENT]),
+            Health::NotSet(vec![GATEWAY_MANAGEMENT]),
             Health::KeyUnreadable,
             Health::KeyRefused,
         ] {
@@ -1040,6 +1040,10 @@ mod tests {
             let items = reader.items(&machine.fleet());
             assert!(!one(&items).todo.contains("restart"), "{}", items[0].todo);
         }
+        // The URL is read once, at daemon start, so setting it takes effect on a restart.
+        *reader.health.lock().unwrap() = Some(Health::NotSet(vec!["FOUNDRY_GATEWAY_URL"]));
+        let items = reader.items(&machine.fleet());
+        assert!(one(&items).todo.contains("restart"), "{}", items[0].todo);
     }
 
     #[tokio::test]
