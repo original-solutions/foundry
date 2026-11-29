@@ -10451,6 +10451,7 @@ cat "$d/answer""#,
     /// person between the stop's read and the stuck path's, or closed by the run's own merge.
     mod a_run_the_stuck_path_ends {
         use super::*;
+        use crate::factory::runs::testing::issue_views;
 
         /// A building run of issue 5 with a stop asked for, its issue in the pass's snapshot.
         fn stop_asked_for(rig: &Rig) -> RunId {
@@ -10506,6 +10507,8 @@ cat "$d/answer""#,
             let report = rig.pass();
             assert_eq!(report.failed, None, "{report:?}");
             assert_eq!(said_once(&report, &run), "stop: Abandoned");
+            // The stop's own read and the stuck path's: the close was found by the second.
+            assert_eq!(issue_views(&rig.hub.calls(), 5), 2, "{:?}", rig.hub.calls());
             let finished = outcome_of(&rig, &run);
             assert_eq!(finished["outcome"], "stuck");
             assert!(rig.hub.labels(5).iter().all(|l| l != "factory:stuck"));
@@ -10534,6 +10537,64 @@ cat "$d/answer""#,
             let report = rig.pass();
             assert_eq!(report.failed, None, "{report:?}");
             assert_eq!(said_once(&report, &run), "stop: Ended");
+            assert_eq!(issue_views(&rig.hub.calls(), 5), 2, "{:?}", rig.hub.calls());
+            assert_eq!(outcome_of(&rig, &run)["pr_end"], "merged");
+        }
+
+        /// A building run of issue 5 that reported pull request 12 and has worked past its
+        /// limit (`limits.minutes` is 90 and its session launched two hours ago).
+        fn past_its_time_limit(rig: &mut Rig) -> RunId {
+            use crate::factory::ledger::system_ms;
+            const TWO_HOURS_MS: u64 = 2 * 60 * 60 * 1000;
+            rig.ledger = rig
+                .ledger
+                .at(1)
+                .with_wall(Arc::new(|| system_ms() - TWO_HOURS_MS));
+            let run = super::following_a_building_run::building_with_report(rig);
+            rig.ledger = rig.ledger.at(1).with_wall(Arc::new(system_ms));
+            rig.ledger
+                .write(
+                    &run,
+                    &Event::PrOpened {
+                        pr: 12,
+                        url: format!("https://github.com/{REPO}/pull/12"),
+                    },
+                    &Cause::new(CauseStep::Start, "test"),
+                )
+                .unwrap();
+            rig.hub.lock().pulls.insert(12, "fac/5-1".into());
+            run
+        }
+
+        #[test]
+        fn a_run_past_its_time_limit_whose_issue_a_person_closed_during_the_pass_is_said_to_be_abandoned()
+         {
+            let mut rig = Rig::new();
+            let run = past_its_time_limit(&mut rig);
+            // The limit's own-merge check reads the issue live once, open; the stuck path's
+            // read finds it closed.
+            rig.hub.close_after("issue view 5", 1, 5);
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            assert_eq!(said_once(&report, &run), "limit: Abandoned");
+            assert_eq!(issue_views(&rig.hub.calls(), 5), 2, "{:?}", rig.hub.calls());
+            let finished = rig.ledger.read(&run).unwrap().pop().unwrap();
+            assert_eq!(finished.event, "finished");
+            assert_eq!(finished.data["outcome"], "stuck");
+            assert_eq!(finished.cause.as_ref().unwrap()["reason"], "issue-closed");
+        }
+
+        #[test]
+        fn a_run_past_its_time_limit_whose_own_merge_closed_the_issue_during_the_pass_is_said_to_be_ended()
+         {
+            let mut rig = Rig::new();
+            let run = past_its_time_limit(&mut rig);
+            rig.hub.lock().merged.insert(12);
+            rig.hub.close_after("issue view 5", 1, 5);
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            assert_eq!(said_once(&report, &run), "limit: Ended");
+            assert_eq!(issue_views(&rig.hub.calls(), 5), 2, "{:?}", rig.hub.calls());
             assert_eq!(outcome_of(&rig, &run)["pr_end"], "merged");
         }
     }

@@ -4568,6 +4568,23 @@ mod tests {
             no_writes(&rig);
         }
 
+        /// The same where the run's own merged pull request closed the issue between the
+        /// pre-check's read and the stuck path's: the step is the run's end, not a stop.
+        #[test]
+        fn the_time_limit_ends_a_run_past_its_limit_whose_own_merge_closed_the_issue() {
+            let (mut rig, run, cell) = timed_built();
+            sent_back_after_a_pull_request(&rig, &run);
+            rig.sim
+                .set_pull(12, pull("MERGED", false, BRANCH, "main", false));
+            rig.snapshot = Some(snapshot_holding(&["factory:building"], &[LOGIN], UPDATED));
+            clock_to(&cell, LIMIT_MS + 1);
+            let seen = issue_views(&rig.sim.calls(), ISSUE);
+            rig.sim.close_after("issue view", seen + 1);
+            assert_eq!(limit(&rig, &run, &cell), LimitStep::Ended);
+            no_writes(&rig);
+            assert_eq!(last_event(&rig, &run).data["pr_end"], "merged");
+        }
+
         #[test]
         fn the_time_limit_asks_about_the_issue_only_past_the_limit_and_with_a_pull_request() {
             let (within, run, within_cell) = timed_built();
