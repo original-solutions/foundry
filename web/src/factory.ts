@@ -36,7 +36,7 @@ const keyOf = (f: ProjectFactory) => `${f.on}|${f.paused}|${f.login}`;
 /**
  * The daemon's answer to a project's last accepted save, shown until the settings catch up over the
  * events socket, and the keys of every setting they may pass through on their way to it: what they
- * held when each save was sent or answered, and the answers before.
+ * held when each save of the chain was sent, and the answers before.
  */
 export interface KeptAnswer {
   value: ProjectFactory;
@@ -44,11 +44,14 @@ export interface KeptAnswer {
 }
 
 /**
- * `value`, the answer to a save, kept after `prev`, the answer still kept from the saves before it,
- * if any. `passed` are what the settings held when the save was sent and when it was answered.
+ * `value`, the answer to a save sent from `sentFrom`, kept after `prior`, the answer that was kept
+ * when the save was sent, if any. What the settings hold when the answer arrives is not added: if
+ * they moved to an answer of the chain, `prior` already has it; if they moved anywhere else, it was
+ * a change made elsewhere, and without a version it cannot be told whether it came before this save
+ * or after, so the answer gives way to it and the settings are shown.
  */
-export function keepAnswer(prev: KeptAnswer | undefined, value: ProjectFactory, passed: ProjectFactory[]): KeptAnswer {
-  return { value, seen: [...new Set([...(prev?.seen ?? []), ...passed.map(keyOf), ...(prev ? [keyOf(prev.value)] : [])])] };
+export function keepAnswer(prior: KeptAnswer | undefined, value: ProjectFactory, sentFrom: ProjectFactory): KeptAnswer {
+  return { value, seen: [...new Set([...(prior?.seen ?? []), ...(prior ? [keyOf(prior.value)] : []), keyOf(sentFrom)])] };
 }
 
 /**

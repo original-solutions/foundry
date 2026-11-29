@@ -1,6 +1,6 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { Fragment, useEffect, useId, useRef, useState, type FC, type FormEvent, type ReactNode } from "react";
+import { Fragment, useId, useRef, useState, type FC, type FormEvent, type ReactNode } from "react";
 import type { Project, ProjectFactory } from "./api";
 import { setComposerProject } from "./composerDraft";
 import { coverage } from "./coverage";
@@ -129,11 +129,6 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
    */
   const [answered, setAnswered] = useState<Record<string, KeptAnswer>>({});
   const removal = useRemoval();
-  /** The settings as they are now, read when a save is answered. */
-  const latest = useRef(context);
-  useEffect(() => {
-    latest.current = context;
-  }, [context]);
 
   if (context && Object.entries(answered).some(([pid, a]) => !stillKept(a, context[pid] ?? FACTORY_OFF))) {
     setAnswered((a) => Object.fromEntries(Object.entries(a).filter(([pid, kept]) => stillKept(kept, context[pid] ?? FACTORY_OFF))));
@@ -199,9 +194,9 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
       kept[p.id] = result.value;
       gone = { ...gone, ...Object.fromEntries(keys.filter((key) => key in sent).map((key) => [key, sent[key]])) };
     });
-    const sentFrom = (pid: string) => context?.[pid] ?? FACTORY_OFF;
-    const answeredAt = (pid: string) => latest.current?.[pid] ?? FACTORY_OFF;
-    setAnswered((a) => ({ ...a, ...Object.fromEntries(Object.entries(kept).map(([pid, value]) => [pid, keepAnswer(a[pid], value, [sentFrom(pid), answeredAt(pid)])])) }));
+    // Each answer is kept after the one kept when the save was sent, from the settings it was sent from.
+    const prior = answered;
+    setAnswered((a) => ({ ...a, ...Object.fromEntries(Object.entries(kept).map(([pid, value]) => [pid, keepAnswer(prior[pid], value, context?.[pid] ?? FACTORY_OFF)])) }));
     setRefused((r) => ({ ...r, ...nextRefused }));
     // A saved field leaves unless typing since the send changed it: that stays, measured from what was saved.
     setDraft((d) => {
