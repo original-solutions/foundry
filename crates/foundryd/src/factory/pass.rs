@@ -2362,10 +2362,10 @@ fn read_blockers(
 }
 
 /// What a blocker the `## Depends on` text names carries after it.
-const FROM_TEXT: &str = " (from Depends on, add the GitHub link)";
+pub(crate) const FROM_TEXT: &str = " (from Depends on, add the GitHub link)";
 
 /// "blocked by #2, other/repo#3", each blocker followed by `suffix`, as the runner says it.
-fn blocked_by(repo: &str, blockers: &[super::github::Blocker], suffix: &str) -> String {
+pub(crate) fn blocked_by(repo: &str, blockers: &[super::github::Blocker], suffix: &str) -> String {
     let named: Vec<String> = blockers
         .iter()
         .map(|blocker| {
