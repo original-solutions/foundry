@@ -4080,6 +4080,45 @@ mod tests {
             assert!(!rig.finished(&run));
         }
 
+        /// An issue that has left the snapshot is read live inside `issue_detail`, and that read
+        /// is the one the stuck path judges: a closed one abandons the run with nothing written,
+        /// and it is not read again.
+        #[test]
+        fn a_closed_issue_that_left_the_snapshot_is_read_once_and_abandons_the_run() {
+            let mut rig = Rig::new();
+            rig.snapshot = Some(snapshot_without_the_issue());
+            let run = run_id(1);
+            building(&rig, &run);
+            rig.sim.set_closed(true);
+            let mut at = progress(&rig, &run, State::Building);
+            go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
+            assert!(rig.sim.writes().is_empty(), "{:?}", rig.sim.writes());
+            let finished = rig.events(&run).pop().unwrap();
+            assert_eq!(finished.event, "finished");
+            assert_eq!(finished.data["outcome"], "stuck");
+            assert_eq!(finished.cause.as_ref().unwrap()["reason"], "issue-closed");
+            assert_eq!(issue_views(&rig.sim.calls(), ISSUE), 1);
+        }
+
+        /// The same with the run's own pull request merged: the run ends as merged.
+        #[test]
+        fn an_own_merge_whose_issue_left_the_snapshot_ends_the_run_as_merged_and_writes_nothing() {
+            let mut rig = Rig::new();
+            rig.snapshot = Some(snapshot_without_the_issue());
+            let run = run_id(1);
+            building(&rig, &run);
+            own_merge(&rig, &run);
+            rig.sim.set_closed(true);
+            let mut at = progress(&rig, &run, State::Building);
+            go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
+            assert!(rig.sim.writes().is_empty(), "{:?}", rig.sim.writes());
+            let finished = rig.events(&run).pop().unwrap();
+            assert_eq!(finished.event, "finished");
+            assert_eq!(finished.data["outcome"], "pr-open");
+            assert_eq!(finished.data["pr_end"], "merged");
+            assert_eq!(issue_views(&rig.sim.calls(), ISSUE), 1);
+        }
+
         /// An issue that has left the snapshot is read inside `issue_detail`: a failure of that
         /// read is no answer either, and the run goes stuck as today.
         #[test]
