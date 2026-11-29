@@ -19,7 +19,6 @@ use foundry_proto::state::{SessionState, TerminalState};
 use serde::{Deserialize, Serialize};
 
 use crate::factory::messages::Message;
-use crate::factory::vims::worker::VimsView;
 use crate::sessions::factory::{FactoryStart, SendRefused};
 use crate::sessions::turns::TurnText;
 use crate::store::{Store, StoreError};
@@ -620,23 +619,47 @@ impl Worker for Routed<'_> {
     }
 }
 
+/// What a pass read of a host, once: the host's side of a [`HostedView`].
+pub trait HostSource: Send + Sync {
+    /// The workspaces of `project` named `name`, as the host's records show them.
+    fn workspaces_named(&self, project: ProjectId, name: &str) -> Vec<&Record<Workspace>>;
+
+    /// The state and exit code of the host's terminal `terminal`, when it is the host's.
+    fn terminal(&self, terminal: TerminalId) -> Option<(TerminalState, Option<i32>)>;
+
+    /// Whether the host answered this pass.
+    fn online(&self) -> bool;
+
+    /// How long the host has not answered: zero while it does.
+    fn unreachable_for(&self) -> Duration;
+}
+
 /// What a pass reads when its project may be on a host: the fleet's [`StoreView`] and, for a
-/// project on Vims, the one read of Vims it made ([`VimsView`]). A workspace is looked for in
-/// the fleet and then the host; a terminal is the host's when the host knows it; a host's
-/// reachability is Vims's and a machine's is the fleet's. Sessions, archives and samples are
-/// the fleet's: Vims sessions are #362's, and a Vims workspace is never archived here (#361).
+/// project on a host, the one read of that host it made. A workspace is looked for in the fleet
+/// and then the host; a terminal is the host's when the host knows it; a host's reachability is
+/// the host's and a machine's is the fleet's. Sessions, archives and samples are the fleet's:
+/// a host's sessions are #362's, and a host's workspace is never archived here (#361).
 pub struct HostedView<'a> {
     /// The fleet, read from the store.
     pub fleet: &'a StoreView,
-    /// Vims, when the project is on it.
-    pub vims: Option<&'a VimsView>,
+    /// The project's host, with its kind, when the project is on one.
+    pub host: Option<(HostKind, &'a dyn HostSource)>,
+}
+
+impl HostedView<'_> {
+    /// The host's side, for a call about `kind` of host.
+    fn of(&self, kind: HostKind) -> Option<&dyn HostSource> {
+        self.host
+            .filter(|(held, _)| *held == kind)
+            .map(|(_, source)| source)
+    }
 }
 
 impl FleetView for HostedView<'_> {
     fn workspaces_named(&self, project: ProjectId, name: &str) -> Vec<&Record<Workspace>> {
         let mut found = self.fleet.workspaces_named(project, name);
-        if let Some(vims) = self.vims {
-            found.extend(vims.workspaces_named(project, name));
+        if let Some((_, host)) = self.host {
+            found.extend(host.workspaces_named(project, name));
         }
         found
     }
@@ -654,8 +677,8 @@ impl FleetView for HostedView<'_> {
     }
 
     fn terminal(&self, terminal: TerminalId) -> Option<(TerminalState, Option<i32>)> {
-        self.vims
-            .and_then(|vims| vims.terminal(terminal))
+        self.host
+            .and_then(|(_, host)| host.terminal(terminal))
             .or_else(|| self.fleet.terminal(terminal))
     }
 
@@ -666,16 +689,16 @@ impl FleetView for HostedView<'_> {
     fn online(&self, target: Target) -> bool {
         match target {
             Target::Machine(_) => self.fleet.online(target),
-            Target::Host(HostKind::Vims) => self.vims.is_some_and(VimsView::online),
+            Target::Host(kind) => self.of(kind).is_some_and(HostSource::online),
         }
     }
 
     fn unreachable_for(&self, target: Target) -> Duration {
         match target {
             Target::Machine(_) => self.fleet.unreachable_for(target),
-            Target::Host(HostKind::Vims) => {
-                self.vims.map_or(Duration::ZERO, VimsView::unreachable_for)
-            }
+            Target::Host(kind) => self
+                .of(kind)
+                .map_or(Duration::ZERO, HostSource::unreachable_for),
         }
     }
 
@@ -2599,69 +2622,56 @@ mod tests {
         );
     }
 
-    /// A view of Vims, with the directory of the store it was read from.
-    struct HostedParts {
-        _dir: tempfile::TempDir,
-        view: crate::factory::vims::worker::VimsView,
+    /// A host's side of a view: one workspace named `fac/7-1` and its setup terminal.
+    struct Source {
+        online: bool,
+        unreachable: Duration,
+        workspaces: Vec<Record<Workspace>>,
+        terminal: TerminalId,
     }
 
-    /// A project's `host_run` record with one build workspace, and a view of Vims read over it.
-    fn vims_view(online: bool) -> HostedParts {
-        use crate::factory::vims::worker::VimsState;
-        use crate::factory::vims::{FakeVims, Reply};
-        let (dir, mut store) = open();
-        let run = foundry_proto::factory::RunId::new("acme/widgets", 7, 1).unwrap();
-        let record = FactoryRecord {
-            owner: machine(9),
-            version: 1,
-            body: FactoryBody::HostRun(foundry_proto::factory::HostRun {
-                run,
-                generation: 1,
-                body: foundry_proto::factory::HostRunBody::Vims(foundry_proto::factory::VimsRun {
-                    workspaces: vec![foundry_proto::factory::VimsWorkspace {
-                        role: foundry_proto::factory::WorkspaceRole::Build,
-                        source: "golden:x".into(),
-                        commit: "c".into(),
-                        setup: vec![],
-                        attempts: BTreeMap::from([("create".to_owned(), 1)]),
-                        vims_id: None,
-                        session: None,
-                    }],
-                }),
-            }),
-        };
-        store.apply_factory(&record, machine(9)).unwrap();
-        let fake = FakeVims::new();
-        fake.on(
-            "github",
-            if online {
-                Reply::ok(r#"{"login":"tom"}"#)
-            } else {
-                Reply::timeout()
-            },
-        );
-        let view = crate::factory::vims::worker::VimsView::read(
-            Some(&fake),
-            &VimsState::default(),
-            &store,
-            "acme/widgets",
-            project(1),
-            machine(9),
-            Duration::ZERO,
-        )
-        .unwrap();
-        HostedParts { _dir: dir, view }
+    impl HostSource for Source {
+        fn workspaces_named(&self, project: ProjectId, name: &str) -> Vec<&Record<Workspace>> {
+            self.workspaces
+                .iter()
+                .filter(|r| r.body.project == project && r.body.name == name)
+                .collect()
+        }
+        fn terminal(&self, terminal: TerminalId) -> Option<(TerminalState, Option<i32>)> {
+            (terminal == self.terminal).then_some((TerminalState::Running, None))
+        }
+        fn online(&self) -> bool {
+            self.online
+        }
+        fn unreachable_for(&self) -> Duration {
+            self.unreachable
+        }
     }
+
+    fn the_source(online: bool) -> Source {
+        Source {
+            online,
+            unreachable: if online {
+                Duration::ZERO
+            } else {
+                Duration::from_secs(77)
+            },
+            workspaces: vec![workspace_record(machine(9), 1, false, 6, 1, "fac/7-1")],
+            terminal: TerminalId(id(60)),
+        }
+    }
+
+    const VIMS: HostKind = HostKind::Vims;
 
     #[test]
     fn a_hosted_view_gives_the_fleets_workspaces_then_the_hosts() {
         let fleet = StoreView::builder()
             .workspace(workspace_record(machine(1), 1, false, 5, 1, "fac/7-1"))
             .build();
-        let host = vims_view(true);
+        let host = the_source(true);
         let hosted = HostedView {
             fleet: &fleet,
-            vims: Some(&host.view),
+            host: Some((VIMS, &host)),
         };
         let found = hosted.workspaces_named(project(1), "fac/7-1");
         assert_eq!(found.len(), 2);
@@ -2670,7 +2680,7 @@ mod tests {
         assert!(hosted.workspaces_named(project(1), "fac/8-1").is_empty());
         let alone = HostedView {
             fleet: &fleet,
-            vims: None,
+            host: None,
         };
         assert_eq!(alone.workspaces_named(project(1), "fac/7-1").len(), 1);
     }
@@ -2687,20 +2697,19 @@ mod tests {
                 Some(3),
             ))
             .build();
-        let host = vims_view(true);
+        let host = the_source(true);
         let hosted = HostedView {
             fleet: &fleet,
-            vims: Some(&host.view),
+            host: Some((VIMS, &host)),
         };
         assert_eq!(
             hosted.terminal(TerminalId(id(31))),
             Some((TerminalState::Exited, Some(3)))
         );
-        let setup = host.view.workspaces_named(project(1), "fac/7-1")[0]
-            .body
-            .setup
-            .unwrap();
-        assert_eq!(hosted.terminal(setup), Some((TerminalState::Running, None)));
+        assert_eq!(
+            hosted.terminal(host.terminal),
+            Some((TerminalState::Running, None))
+        );
         assert_eq!(hosted.terminal(TerminalId(id(99))), None);
     }
 
@@ -2711,10 +2720,10 @@ mod tests {
             .unreachable(machine(2), Duration::from_secs(40))
             .build();
         let vims = Target::Host(HostKind::Vims);
-        let up = vims_view(true);
+        let up = the_source(true);
         let hosted = HostedView {
             fleet: &fleet,
-            vims: Some(&up.view),
+            host: Some((VIMS, &up)),
         };
         assert!(hosted.online(vims));
         assert_eq!(hosted.unreachable_for(vims), Duration::ZERO);
@@ -2723,16 +2732,17 @@ mod tests {
             hosted.unreachable_for(Target::Machine(machine(2))),
             Duration::from_secs(40)
         );
-        let down = vims_view(false);
+        let down = the_source(false);
         let hosted = HostedView {
             fleet: &fleet,
-            vims: Some(&down.view),
+            host: Some((VIMS, &down)),
         };
         assert!(!hosted.online(vims));
+        assert_eq!(hosted.unreachable_for(vims), Duration::from_secs(77));
         assert!(hosted.online(Target::Machine(machine(1))));
         let none = HostedView {
             fleet: &fleet,
-            vims: None,
+            host: None,
         };
         assert!(!none.online(vims));
         assert_eq!(none.unreachable_for(vims), Duration::ZERO);
@@ -2755,7 +2765,7 @@ mod tests {
             .build();
         let hosted = HostedView {
             fleet: &fleet,
-            vims: None,
+            host: None,
         };
         assert!(hosted.archived(WorkspaceId(id(5))));
         assert!(hosted.session_of(WorkspaceId(id(5))).is_some());

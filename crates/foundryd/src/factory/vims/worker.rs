@@ -33,11 +33,17 @@ use foundry_proto::record::{Record, Workspace};
 use foundry_proto::state::TerminalState;
 
 use super::ids::{session_id, setup_terminal, workspace_id};
-use super::{Egress, Exec, OpState, Operation, Role, Step, Vims, VimsError, key};
+use super::{
+    Egress, Exec, OpState, Operation, Refusal, Role, Step, Template, Vims, VimsError, key,
+};
+use crate::factory::gate;
 use crate::factory::github::read::{is_branch_path, is_plain_ref_name};
 use crate::factory::github::{OtherKind, Tracker, TrackerError};
 use crate::factory::messages::Message;
-use crate::factory::worker::{CreateWorkspace, Guard, HostWorker, Target, Worker, WorkerError};
+use crate::factory::runs::progress::{build_name, feedback_name, resume_name};
+use crate::factory::worker::{
+    CreateWorkspace, Guard, HostSource, HostWorker, Target, Worker, WorkerError,
+};
 use crate::factory::{config, github_repo, text};
 use crate::sessions::factory::{FactoryStart, SendRefused};
 use crate::sessions::turns::TurnText;
@@ -50,8 +56,60 @@ pub const HOST_COMMAND_TIMEOUT: &str = "HOST_COMMAND_TIMEOUT";
 /// How long a setup command may run, in seconds.
 pub const COMMAND_SECONDS: u64 = 1800;
 
+/// How many attempts a step is sent under before a refusal that is not a limit, or a create that
+/// could not run, ends the setup.
+pub const MAX_ATTEMPTS: u32 = 3;
+
 /// The exit code of a command stopped at its limit, as P1's setup terminal exits with one.
 const TIMED_OUT: i32 = 124;
+
+/// What ended a send, for [`retry`].
+enum Ended<'a> {
+    /// Vims refused the call.
+    Refused(&'a Refusal),
+    /// The operation of a `create` ended with no exit code: it could not run.
+    CreateUnrun,
+}
+
+/// What follows a call that did not do its work.
+enum Retry {
+    /// The next attempt number is sent, on a later pass.
+    Again,
+    /// The setup failed, with this as its output.
+    Fail(String),
+}
+
+/// The one rule for what is sent again, from P2c. "Keys": a call that Vims refused, or that
+/// could not run, is tried again under the next attempt number, "and only where this spec says
+/// it is tried again"; "Claiming" (V10): a create refused for quota, credit or a member's limit
+/// waits and is tried again, with no end here (#364 adds when); a `provision` command that ran
+/// and failed is a result and is never run again, which is why an exec step that ended with no
+/// exit code is not here: whether it ran cannot be told. So a refusal with a limit is tried
+/// again under each next attempt; `PRECONDITION_FAILED` and `IDEMPOTENCY_KEY_REUSED` (a key's
+/// old answer) are tried again until the step is on [`MAX_ATTEMPTS`]; any other refusal is
+/// lasting, and resending it would only return it; a create that could not run is tried again
+/// until [`MAX_ATTEMPTS`]. What is not tried again ends the setup with its words through P2's
+/// comment rule.
+fn retry(ended: Ended<'_>, attempt: u32) -> Retry {
+    match ended {
+        Ended::Refused(refusal) if refusal.limit.is_some() => Retry::Again,
+        Ended::Refused(refusal)
+            if matches!(
+                refusal.code.as_str(),
+                "PRECONDITION_FAILED" | "IDEMPOTENCY_KEY_REUSED"
+            ) && attempt < MAX_ATTEMPTS =>
+        {
+            Retry::Again
+        }
+        Ended::Refused(refusal) => Retry::Fail(text::for_comment(&format!(
+            "Vims refused it, under attempt {attempt}: {refusal}"
+        ))),
+        Ended::CreateUnrun if attempt < MAX_ATTEMPTS => Retry::Again,
+        Ended::CreateUnrun => Retry::Fail(format!(
+            "the workspace could not be made in {MAX_ATTEMPTS} attempts"
+        )),
+    }
+}
 
 /// What this holder knows of one workspace's setup.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -165,18 +223,14 @@ fn as_terminal(setup: &SetupState) -> (TerminalState, Option<i32>) {
     }
 }
 
-/// The build workspace's name: `fac/<N>-<attempt>`. The run code names it the same way.
-fn build_name(run: &RunId) -> String {
-    format!("fac/{}-{}", run.issue(), run.attempt())
-}
-
-/// The name of the workspace of `role`, as the run code names it.
+/// The name of the workspace of `role`, as the run code names it: its own helpers, so the two
+/// cannot drift apart.
 fn workspace_name(run: &RunId, role: Role) -> String {
     match role {
         Role::Build => build_name(run),
-        Role::Resume(k) => format!("{}-r{k}", build_name(run)),
-        Role::Feedback(n) => format!("{}-f{n}", build_name(run)),
-        Role::Gate(k) => format!("{}-g{k}", build_name(run)),
+        Role::Resume(k) => resume_name(run, k),
+        Role::Feedback(n) => feedback_name(run, n),
+        Role::Gate(k) => gate::name(run, k),
     }
 }
 
@@ -371,7 +425,21 @@ impl<'a> Shape<'a> {
     }
 }
 
+/// What a send answered, for the caller to settle.
+enum Sent {
+    /// Vims answered, or did not.
+    Answer(Result<Operation, VimsError>),
+    /// Nothing was sent, and the setup's state was settled: it failed.
+    Settled,
+}
+
 /// The Vims host's [`Worker`], for one project's pass.
+///
+/// It reads the store only to write: the newest `host_run` record of each run is the snapshot
+/// the pass began with, and its own writes are kept in it, so a call about an id never turns a
+/// store error into "not mine". The store's lock is the whole daemon's and is never held across a
+/// call to Vims or to GitHub: a record is written and the lock let go before the call it
+/// describes is sent.
 pub struct VimsWorker<'a> {
     vims: Option<Arc<dyn Vims>>,
     state: Arc<VimsState>,
@@ -379,11 +447,13 @@ pub struct VimsWorker<'a> {
     guard: &'a dyn Guard,
     tracker: &'a dyn Tracker,
     scope: Scope,
+    runs: Mutex<Vec<HostRun>>,
 }
 
 impl<'a> VimsWorker<'a> {
     /// A worker calling `vims`, which is `None` when this machine holds no Vims token: every
-    /// call then waits. It writes records to `store` as `scope.me`, under the generation
+    /// call then waits. `runs` is the newest `host_run` record of each run of the project, as
+    /// the pass read them. It writes records to `store` as `scope.me`, under the generation
     /// `guard` answers, and reads the branch heads and the config through `tracker`.
     pub fn new(
         vims: Option<Arc<dyn Vims>>,
@@ -392,6 +462,7 @@ impl<'a> VimsWorker<'a> {
         guard: &'a dyn Guard,
         tracker: &'a dyn Tracker,
         scope: Scope,
+        runs: Vec<HostRun>,
     ) -> Self {
         Self {
             vims,
@@ -400,7 +471,24 @@ impl<'a> VimsWorker<'a> {
             guard,
             tracker,
             scope,
+            runs: Mutex::new(runs),
         }
+    }
+
+    /// [`new`](Self::new) with the records read from `store` now, the lock let go after.
+    pub fn read(
+        vims: Option<Arc<dyn Vims>>,
+        state: Arc<VimsState>,
+        store: &'a Mutex<Store>,
+        guard: &'a dyn Guard,
+        tracker: &'a dyn Tracker,
+        scope: Scope,
+    ) -> Result<Self, StoreError> {
+        let runs = store
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .host_runs(&scope.repo)?;
+        Ok(Self::new(vims, state, store, guard, tracker, scope, runs))
     }
 
     fn client(&self) -> Result<&dyn Vims, WorkerError> {
@@ -411,66 +499,63 @@ impl<'a> VimsWorker<'a> {
         })
     }
 
-    fn lock(&self) -> MutexGuard<'_, Store> {
-        self.store.lock().unwrap_or_else(PoisonError::into_inner)
+    fn snapshot(&self) -> MutexGuard<'_, Vec<HostRun>> {
+        self.runs.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Every workspace the newest record of each run holds, with its run.
-    fn held(&self) -> Result<Vec<(RunId, VimsWorkspace)>, WorkerError> {
-        let runs = self.lock().host_runs(&self.scope.repo).map_err(|error| {
-            WorkerError::Failed(format!("the host_run records could not be read: {error}"))
-        })?;
-        Ok(runs
-            .into_iter()
+    fn held(&self) -> Vec<(RunId, VimsWorkspace)> {
+        self.snapshot()
+            .iter()
             .flat_map(|host| {
-                let HostRunBody::Vims(vims) = host.body;
+                let HostRunBody::Vims(vims) = &host.body;
                 vims.workspaces
-                    .into_iter()
-                    .map(move |w| (host.run.clone(), w))
+                    .iter()
+                    .map(|w| (host.run.clone(), w.clone()))
+                    .collect::<Vec<_>>()
             })
-            .collect())
+            .collect()
     }
 
     /// The workspace of `role` of `run`, in the newest record.
-    fn entry(&self, run: &RunId, role: Role) -> Result<Option<VimsWorkspace>, WorkerError> {
-        Ok(self
-            .held()?
+    fn entry(&self, run: &RunId, role: Role) -> Option<VimsWorkspace> {
+        self.held()
             .into_iter()
             .find(|(held, w)| held == run && w.role == role)
-            .map(|(_, w)| w))
+            .map(|(_, w)| w)
     }
 
     /// The run and workspace entry whose Foundry id is `id`.
-    fn located(&self, id: WorkspaceId) -> Result<Option<(RunId, VimsWorkspace)>, WorkerError> {
-        Ok(self
-            .held()?
+    fn located(&self, id: WorkspaceId) -> Option<(RunId, VimsWorkspace)> {
+        self.held()
             .into_iter()
-            .find(|(run, w)| workspace_id(run, w.role) == id))
+            .find(|(run, w)| workspace_id(run, w.role) == id)
     }
 
     /// Whether `id` is a workspace this worker holds.
     pub fn owns_workspace(&self, id: WorkspaceId) -> bool {
-        self.located(id).is_ok_and(|found| found.is_some())
+        self.located(id).is_some()
     }
 
     /// Whether `id` is the setup terminal of a workspace this worker holds.
     pub fn owns_terminal(&self, id: TerminalId) -> bool {
-        self.held().is_ok_and(|held| {
-            held.iter()
-                .any(|(run, w)| setup_terminal(run, w.role) == id)
-        })
+        self.held()
+            .iter()
+            .any(|(run, w)| setup_terminal(run, w.role) == id)
     }
 
     /// Whether `id` is the session of a workspace this worker holds.
     pub fn owns_session(&self, id: SessionId) -> bool {
         self.held()
-            .is_ok_and(|held| held.iter().any(|(run, w)| session_id(run, w.role) == id))
+            .iter()
+            .any(|(run, w)| session_id(run, w.role) == id)
     }
 
     /// Writes the record of `run` after `change`, as this machine at its next factory version,
     /// under the generation the guard answers. The record starts from this generation's own, or
     /// else the newest of the run's, so a new holder carries what the old one wrote. A write
-    /// that fails is a failure and the caller sends nothing.
+    /// that fails is a failure and the caller sends nothing. The store is locked only for the
+    /// write itself.
     fn write(
         &self,
         run: &RunId,
@@ -480,38 +565,47 @@ impl<'a> VimsWorker<'a> {
             .guard
             .check()
             .map_err(|lost| WorkerError::Failed(lost.to_string()))?;
-        let mut store = self.lock();
-        let newest = store
-            .host_runs(&self.scope.repo)
-            .map_err(|e| from_store(&e))?
-            .into_iter()
-            .find(|host| host.run == *run);
-        let mut body = newest.map_or_else(VimsRun::default, |host| {
-            let HostRunBody::Vims(vims) = host.body;
-            vims
-        });
+        let mut runs = self.snapshot();
+        let mut body =
+            runs.iter()
+                .find(|host| host.run == *run)
+                .map_or_else(VimsRun::default, |host| {
+                    let HostRunBody::Vims(vims) = &host.body;
+                    vims.clone()
+                });
         change(&mut body);
-        let version = store
-            .own_next_factory_version()
-            .map_err(|e| from_store(&e))?;
-        let record = FactoryRecord {
-            owner: self.scope.me,
-            version,
-            body: FactoryBody::HostRun(HostRun {
-                run: run.clone(),
-                generation,
-                body: HostRunBody::Vims(body.clone()),
-            }),
+        let host = HostRun {
+            run: run.clone(),
+            generation,
+            body: HostRunBody::Vims(body.clone()),
         };
-        match store
-            .apply_factory(&record, self.scope.me)
-            .map_err(|e| from_store(&e))?
         {
-            Applied::Stored => Ok(body),
-            other => Err(WorkerError::Failed(format!(
-                "the host_run record was not stored: {other:?}"
-            ))),
+            let mut store = self.store.lock().unwrap_or_else(PoisonError::into_inner);
+            let version = store
+                .own_next_factory_version()
+                .map_err(|e| from_store(&e))?;
+            let record = FactoryRecord {
+                owner: self.scope.me,
+                version,
+                body: FactoryBody::HostRun(host.clone()),
+            };
+            match store
+                .apply_factory(&record, self.scope.me)
+                .map_err(|e| from_store(&e))?
+            {
+                Applied::Stored => {}
+                other => {
+                    return Err(WorkerError::Failed(format!(
+                        "the host_run record was not stored: {other:?}"
+                    )));
+                }
+            }
         }
+        match runs.iter_mut().find(|held| held.run == *run) {
+            Some(held) => *held = host,
+            None => runs.push(host),
+        }
+        Ok(body)
     }
 
     /// [`write`](Self::write) with `change` applied to the workspace of `role`, which answers as
@@ -535,6 +629,23 @@ impl<'a> VimsWorker<'a> {
             })
     }
 
+    /// The checkout path of the project's repo in `template`: the source that names it, or the
+    /// template's one source when that names no repo.
+    fn path_in(&self, template: &Template) -> Option<String> {
+        let named = template.sources.iter().find(|s| {
+            s.repo
+                .as_deref()
+                .is_some_and(|repo| source_repo(repo).eq_ignore_ascii_case(&self.scope.repo))
+        });
+        let only = match template.sources.as_slice() {
+            [only] if only.repo.is_none() => Some(only),
+            _ => None,
+        };
+        named
+            .or(only)
+            .map(|s| s.path.trim_start_matches('/').to_owned())
+    }
+
     /// The template the project's workspaces are made from: its source key and the path of the
     /// checkout of the project's repo.
     fn template(&self, vims: &dyn Vims) -> Result<Chosen, WorkerError> {
@@ -552,44 +663,53 @@ impl<'a> VimsWorker<'a> {
         let source = template.source_key.clone().ok_or_else(|| {
             WorkerError::Failed(format!("the Vims template {name} gives no source key"))
         })?;
-        let named = template.sources.iter().find(|s| {
-            s.repo
-                .as_deref()
-                .is_some_and(|repo| source_repo(repo).eq_ignore_ascii_case(&self.scope.repo))
-        });
-        let only = match template.sources.as_slice() {
-            [only] if only.repo.is_none() => Some(only),
-            _ => None,
-        };
-        let path = named.or(only).map(|s| s.path.clone()).ok_or_else(|| {
+        let path = self.path_in(&template).ok_or_else(|| {
             WorkerError::Failed(format!(
                 "the Vims template {name} has no source for {}",
                 self.scope.repo
             ))
         })?;
-        Ok(Chosen {
-            source,
-            path: path.trim_start_matches('/').to_owned(),
-        })
+        Ok(Chosen { source, path })
     }
 
     /// The checkout's path for `workspace`: as it was read when the workspace was made, or else
-    /// read again from the template.
+    /// read again from the template, which needs only its source path for the repo: a retired
+    /// template, or one whose build moved, still has the path of a workspace already made. A
+    /// template that cannot be read waits; one that no longer names the repo fails the setup
+    /// (`Ok(Err(why))`).
     fn checkout_path(
         &self,
         vims: &dyn Vims,
         workspace: WorkspaceId,
-    ) -> Result<String, WorkerError> {
+    ) -> Result<Result<String, String>, WorkerError> {
         if let Some(path) = self.state.checkout(workspace) {
-            return Ok(path);
+            return Ok(Ok(path));
         }
-        let path = self.template(vims)?.path;
-        self.state.keep_checkout(workspace, &path);
-        Ok(path)
+        let name = self.scope.options.template().ok_or_else(|| {
+            WorkerError::Failed("the project's host settings name no Vims template".into())
+        })?;
+        let template = vims.template(name).map_err(|error| {
+            WorkerError::Unreachable(format!(
+                "reading the Vims template for its checkout path: {}",
+                said(&error)
+            ))
+        })?;
+        Ok(match self.path_in(&template) {
+            Some(path) => {
+                self.state.keep_checkout(workspace, &path);
+                Ok(path)
+            }
+            None => Err(format!(
+                "the Vims template {name} no longer has a source for {}",
+                self.scope.repo
+            )),
+        })
     }
 
     /// The head the setup checks out and the commands of the setup: fetch, checkout, then the
-    /// `provision` of the config at that head, read through `gh api`.
+    /// `provision` of the config at that head, read through `gh api`. The file is read here and
+    /// not with `config::read_at`, which cannot tell a file that is missing (no provision) from
+    /// one that does not load (a failure).
     fn setup(&self, shape: &Shape<'_>) -> Result<(String, Vec<String>), WorkerError> {
         let repo = &self.scope.repo;
         let head = self
@@ -634,10 +754,14 @@ impl<'a> VimsWorker<'a> {
         entry: &VimsWorkspace,
         step: &Step,
         attempt: u32,
-    ) -> Result<Result<Operation, VimsError>, WorkerError> {
+    ) -> Result<Sent, WorkerError> {
         let key = key(run, entry.role, step, attempt);
         if *step == Step::Create {
-            return Ok(vims.new_workspace(&entry.source, Egress::Open, &key));
+            return Ok(Sent::Answer(vims.new_workspace(
+                &entry.source,
+                Egress::Open,
+                &key,
+            )));
         }
         let command = command_of(entry, step).ok_or_else(|| {
             WorkerError::Failed(format!(
@@ -649,7 +773,20 @@ impl<'a> VimsWorker<'a> {
                 "the record of {run} holds no Vims id for step {step}"
             ))
         })?;
-        let cwd = self.checkout_path(vims, workspace_id(run, entry.role))?;
+        let id = workspace_id(run, entry.role);
+        let cwd = match self.checkout_path(vims, id)? {
+            Ok(cwd) => cwd,
+            Err(why) => {
+                self.state.set_setup(
+                    id,
+                    SetupState::Failed {
+                        code: None,
+                        output: text::for_comment(&why),
+                    },
+                );
+                return Ok(Sent::Settled);
+            }
+        };
         let exec = Exec {
             cwd: Some(cwd),
             timeout_seconds: Some(COMMAND_SECONDS),
@@ -657,22 +794,26 @@ impl<'a> VimsWorker<'a> {
             argv: vec!["bash".into(), "-lc".into(), command.into()],
             stdin: Vec::new(),
         };
-        Ok(vims.exec(workspace, &exec, &key))
+        Ok(Sent::Answer(vims.exec(workspace, &exec, &key)))
     }
 
     /// What follows a send of `step` at `attempt`. An answer is kept by its key, and a create's
-    /// answer gives the workspace's Vims id for the record. A refusal moves the step to the next
-    /// attempt, which the next pass sends. A call with no answer waits: the next pass looks it
-    /// up by its key, and sends it again, under the same key, only when Vims never took it.
+    /// answer gives the workspace's Vims id for the record, the one of this attempt. A refusal
+    /// is settled by [`retry`]. A call with no answer waits: the next pass looks it up by its
+    /// key, and sends it again, under the same key, only when Vims never took it.
     fn sent(
         &self,
         run: &RunId,
         entry: &VimsWorkspace,
         step: &Step,
         attempt: u32,
-        answer: Result<Operation, VimsError>,
+        sent: Sent,
     ) -> Result<(), WorkerError> {
         let workspace = workspace_id(run, entry.role);
+        let answer = match sent {
+            Sent::Answer(answer) => answer,
+            Sent::Settled => return Ok(()),
+        };
         match answer {
             Ok(operation) => {
                 self.state.keep_op(
@@ -681,24 +822,49 @@ impl<'a> VimsWorker<'a> {
                     &operation.id,
                 );
                 if *step == Step::Create
-                    && entry.vims_id.is_none()
                     && let Some(vims_id) = operation.workspace
                 {
                     self.write_entry(run, entry.role, |e| e.vims_id = Some(vims_id))?;
                 }
             }
-            Err(VimsError::Refused { .. }) => {
-                self.write_entry(run, entry.role, |e| {
-                    e.attempts.insert(step.to_string(), attempt + 1);
-                })?;
+            Err(VimsError::Refused { refusal, .. }) => {
+                match retry(Ended::Refused(&refusal), attempt) {
+                    Retry::Again => {
+                        self.next_attempt(run, entry.role, step, attempt)?;
+                    }
+                    Retry::Fail(output) => self
+                        .state
+                        .set_setup(workspace, SetupState::Failed { code: None, output }),
+                }
             }
             Err(_) => {}
         }
         Ok(())
     }
 
+    /// Moves `step` to the attempt after `attempt`, for the next pass to send. A create that is
+    /// tried again keeps no workspace of the attempt before: the record's Vims id is cleared in
+    /// the same write, and the next attempt's answer gives its own. A workspace a failed
+    /// create made, if Vims kept one, is not removed here: removal is #361's.
+    fn next_attempt(
+        &self,
+        run: &RunId,
+        role: Role,
+        step: &Step,
+        attempt: u32,
+    ) -> Result<VimsWorkspace, WorkerError> {
+        let name = step.to_string();
+        let create = *step == Step::Create;
+        self.write_entry(run, role, |e| {
+            e.attempts.insert(name, attempt + 1);
+            if create {
+                e.vims_id = None;
+            }
+        })
+    }
+
     /// The step after `at`, written then sent, or the end of the setup. `vims_id` is the
-    /// workspace's, which a create's operation gave when the record has none.
+    /// workspace's as the finished create's operation names it, which replaces the record's.
     fn next(
         &self,
         vims: &dyn Vims,
@@ -715,24 +881,38 @@ impl<'a> VimsWorker<'a> {
         };
         let name = next.to_string();
         let written = self.write_entry(run, entry.role, |e| {
-            if e.vims_id.is_none() {
+            if vims_id.is_some() {
                 e.vims_id = vims_id;
             }
             e.attempts.insert(name, 1);
         })?;
-        let answer = self.send(vims, run, &written, next, 1)?;
-        self.sent(run, &written, next, 1, answer)
+        let sent = self.send(vims, run, &written, next, 1)?;
+        self.sent(run, &written, next, 1, sent)
     }
 
-    /// `step` ended with a command that ran and failed: a result, kept and never run again.
-    fn failed(&self, vims: &dyn Vims, workspace: WorkspaceId, operation: &str, code: i32) {
-        // The logs are the stuck run's reason; a read that fails leaves it empty.
-        let output = vims
+    /// `step` ended with a command that ran and failed: a result, kept and never run again. Its
+    /// output is its logs through P2's comment rule; with none to read, it names the step and the
+    /// code.
+    fn failed(
+        &self,
+        vims: &dyn Vims,
+        run: &RunId,
+        role: Role,
+        step: &Step,
+        operation: &str,
+        code: i32,
+    ) {
+        let logs = vims
             .operation_logs(operation)
             .map(|logs| text::for_comment(&logs))
             .unwrap_or_default();
+        let output = if logs.trim().is_empty() {
+            format!("the {step} step of the {role} workspace ended with exit code {code}")
+        } else {
+            logs
+        };
         self.state.set_setup(
-            workspace,
+            workspace_id(run, role),
             SetupState::Failed {
                 code: Some(code),
                 output,
@@ -770,8 +950,8 @@ impl<'a> VimsWorker<'a> {
                     }
                     // Vims never took it: sent now, under its key.
                     None => {
-                        let answer = self.send(vims, run, &entry, &step, attempt)?;
-                        return self.sent(run, &entry, &step, attempt, answer);
+                        let sent = self.send(vims, run, &entry, &step, attempt)?;
+                        return self.sent(run, &entry, &step, attempt, sent);
                     }
                 }
             }
@@ -802,9 +982,17 @@ impl<'a> VimsWorker<'a> {
             Ok(())
         };
         match shown.state {
-            OpState::Running | OpState::Other(_) => Ok(()),
+            OpState::Running => Ok(()),
+            OpState::Other(state) => {
+                tracing::warn!(
+                    "factory: the {step} step of {run} is in a state this build does not know, so it is waited on: {}",
+                    text::for_comment(&state)
+                );
+                Ok(())
+            }
+            // The workspace of this attempt's operation, which replaces any the record holds.
             OpState::Finished if step == Step::Create => {
-                match entry.vims_id.clone().or(shown.workspace) {
+                match shown.workspace.or(entry.vims_id.clone()) {
                     Some(vims_id) => self.next(vims, run, &entry, at, Some(vims_id)),
                     None => unknown("finished and Vims named no workspace for it"),
                 }
@@ -812,34 +1000,42 @@ impl<'a> VimsWorker<'a> {
             OpState::Finished => match shown.exit_code {
                 Some(0) => self.next(vims, run, &entry, at, None),
                 Some(code) => {
-                    self.failed(vims, workspace, &shown.id, code);
+                    self.failed(vims, run, entry.role, &step, &shown.id, code);
                     Ok(())
                 }
                 None => unknown("finished with no exit code"),
             },
-            OpState::Failed | OpState::Cancelled => {
-                let code = if step == Step::Create {
-                    None
-                } else if shown.error.as_deref() == Some(HOST_COMMAND_TIMEOUT) {
-                    Some(TIMED_OUT)
-                } else {
-                    // An exit code of 0 on a call that failed is no success.
-                    shown.exit_code.map(|code| if code == 0 { 1 } else { code })
-                };
-                match code {
-                    Some(code) => {
-                        self.failed(vims, workspace, &shown.id, code);
+            OpState::Failed | OpState::Cancelled if step == Step::Create => {
+                match retry(Ended::CreateUnrun, attempt) {
+                    Retry::Again => {
+                        let written = self.next_attempt(run, entry.role, &step, attempt)?;
+                        let sent = self.send(vims, run, &written, &step, attempt + 1)?;
+                        self.sent(run, &written, &step, attempt + 1, sent)
+                    }
+                    Retry::Fail(output) => {
+                        self.state
+                            .set_setup(workspace, SetupState::Failed { code: None, output });
                         Ok(())
                     }
-                    // The call could not run: tried again under the next attempt, now.
-                    None => {
-                        let name = step.to_string();
-                        let written = self.write_entry(run, entry.role, |e| {
-                            e.attempts.insert(name, attempt + 1);
-                        })?;
-                        let answer = self.send(vims, run, &written, &step, attempt + 1)?;
-                        self.sent(run, &written, &step, attempt + 1, answer)
+                }
+            }
+            OpState::Failed | OpState::Cancelled => {
+                if shown.error.as_deref() == Some(HOST_COMMAND_TIMEOUT) {
+                    self.failed(vims, run, entry.role, &step, &shown.id, TIMED_OUT);
+                    return Ok(());
+                }
+                match shown.exit_code {
+                    // An exit code of 0 on a call that failed is no success.
+                    Some(code) => {
+                        let code = if code == 0 { 1 } else { code };
+                        self.failed(vims, run, entry.role, &step, &shown.id, code);
+                        Ok(())
                     }
+                    // Whether the command ran cannot be told, so it is never run again.
+                    None => unknown(&format!(
+                        "ended without an exit code (error {}), so whether the command ran cannot be told",
+                        shown.error.as_deref().unwrap_or("none")
+                    )),
                 }
             }
         }
@@ -863,7 +1059,7 @@ impl Worker for VimsWorker<'_> {
         })?;
         let role = role_of(&run, &request.name)?;
         let id = workspace_id(&run, role);
-        if self.entry(&run, role)?.is_some() {
+        if self.entry(&run, role).is_some() {
             return Ok(id);
         }
         let shape = Shape::of(&request.checkout)?;
@@ -882,8 +1078,8 @@ impl Worker for VimsWorker<'_> {
         };
         self.write(&run, |vims| vims.workspaces.push(entry.clone()))?;
         self.state.keep_checkout(id, &chosen.path);
-        let answer = self.send(vims, &run, &entry, &Step::Create, 1)?;
-        self.sent(&run, &entry, &Step::Create, 1, answer)?;
+        let sent = self.send(vims, &run, &entry, &Step::Create, 1)?;
+        self.sent(&run, &entry, &Step::Create, 1, sent)?;
         Ok(id)
     }
 
@@ -922,7 +1118,7 @@ impl Worker for VimsWorker<'_> {
     /// The output of a failed setup, which went through P2's comment rule when it was read, or
     /// the reason an unknown outcome is unknown.
     fn tail(&self, terminal: TerminalId) -> Result<String, WorkerError> {
-        let held = self.held()?;
+        let held = self.held();
         let Some((run, w)) = held
             .iter()
             .find(|(run, w)| setup_terminal(run, w.role) == terminal)
@@ -952,7 +1148,7 @@ impl Worker for VimsWorker<'_> {
     /// A workspace whose setup is done, failed or unknown is left alone, and one this worker
     /// does not hold is not its to advance.
     fn advance(&self, workspace: WorkspaceId) -> Result<(), WorkerError> {
-        let Some((run, entry)) = self.located(workspace)? else {
+        let Some((run, entry)) = self.located(workspace) else {
             return Ok(());
         };
         if self.state.setup(workspace) != SetupState::Running {
@@ -1016,20 +1212,19 @@ impl VimsView {
     pub fn read(
         vims: Option<&dyn Vims>,
         state: &VimsState,
-        store: &Store,
-        repo: &str,
+        runs: &[HostRun],
         project: ProjectId,
         me: MachineId,
         now: Duration,
-    ) -> Result<VimsView, StoreError> {
+    ) -> VimsView {
         let online = vims
             .is_some_and(|vims| matches!(vims.github(), Ok(_) | Err(VimsError::Refused { .. })));
         let unreachable = state.heard(online, now);
         let mut workspaces = Vec::new();
         let mut terminals = BTreeMap::new();
-        for host in store.host_runs(repo)? {
-            let HostRunBody::Vims(vims) = host.body;
-            for w in vims.workspaces {
+        for host in runs {
+            let HostRunBody::Vims(vims) = &host.body;
+            for w in &vims.workspaces {
                 let id = workspace_id(&host.run, w.role);
                 let terminal = setup_terminal(&host.run, w.role);
                 let name = workspace_name(&host.run, w.role);
@@ -1049,12 +1244,12 @@ impl VimsView {
                 terminals.insert(terminal, as_terminal(&state.setup(id)));
             }
         }
-        Ok(VimsView {
+        VimsView {
             online,
             unreachable,
             workspaces,
             terminals,
-        })
+        }
     }
 
     /// Whether `vims` answered this pass.
@@ -1078,6 +1273,24 @@ impl VimsView {
     /// The state and exit code of a workspace's setup terminal, when it is one of these.
     pub fn terminal(&self, terminal: TerminalId) -> Option<(TerminalState, Option<i32>)> {
         self.terminals.get(&terminal).copied()
+    }
+}
+
+impl HostSource for VimsView {
+    fn workspaces_named(&self, project: ProjectId, name: &str) -> Vec<&Record<Workspace>> {
+        VimsView::workspaces_named(self, project, name)
+    }
+
+    fn terminal(&self, terminal: TerminalId) -> Option<(TerminalState, Option<i32>)> {
+        VimsView::terminal(self, terminal)
+    }
+
+    fn online(&self) -> bool {
+        VimsView::online(self)
+    }
+
+    fn unreachable_for(&self) -> Duration {
+        VimsView::unreachable_for(self)
     }
 }
 

@@ -23,6 +23,22 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use super::{Applied, Store, StoreError, from_sql, to_sql};
 
+/// The lowercase repo of `repo` (`owner/name`, in any case) and the keys, `[from, to)`, that
+/// hold the ids of its runs, or `None` for a repo that is not a legal one. Normalised as a run
+/// id does, so the argument folds exactly as stored repos did.
+///
+/// A record's id starts with its run's id, and every run of the repo starts with
+/// `<owner>__<name>__`, so the keys lie in [prefix, prefix with its last `_` raised to the next
+/// character, a backtick). The range is not exact (a repo name may hold `__`, so `a/b` also
+/// reaches the runs of `a/b__c`), so the repo of each run is still checked.
+fn run_key_range(repo: &str) -> Option<(String, String, String)> {
+    let probe = RunId::new(repo, 0, 0).ok()?;
+    let prefix = probe.to_string();
+    let prefix = &prefix[..prefix.len() - "0__0".len()];
+    let to = format!("{}`", &prefix[..prefix.len() - 1]);
+    Some((probe.repo().to_owned(), prefix.to_owned(), to))
+}
+
 /// The first key above every id that starts with `prefix/`: `0` is the character after `/`.
 /// A run or project id is read as a range of the key, never with `LIKE`, whose `_` matches
 /// any character.
@@ -374,20 +390,10 @@ impl Store {
     /// Every run of `repo` (`owner/name`, in any case) that has an event, once each, in order.
     /// A repo that is not a legal one has no runs.
     pub fn runs_of(&self, repo: &str) -> Result<Vec<RunId>, StoreError> {
-        // Normalise as a run id does, so the argument folds exactly as stored repos did.
-        let Ok(probe) = RunId::new(repo, 0, 0) else {
+        let Some((repo, from, to)) = run_key_range(repo) else {
             return Ok(Vec::new());
         };
-        let repo = probe.repo();
-        // A run event's id is `<run>/<owner>/<version>`, and a run id holds no `/`, so the run
-        // is the id up to its first `/`: no record is parsed. Every run of the repo starts with
-        // `<owner>__<name>__`, so the keys lie in [prefix, prefix with its last `_` raised to
-        // the next character, a backtick). The range is not exact (a repo name may hold `__`,
-        // so `a/b` also reaches the runs of `a/b__c`), so the repo of each run is still checked.
-        let prefix = probe.to_string();
-        let prefix = &prefix[..prefix.len() - "0__0".len()];
-        let from = prefix.to_owned();
-        let to = format!("{}`", &prefix[..prefix.len() - 1]);
+        let repo = repo.as_str();
         let mut query = self.conn.prepare_cached(
             "SELECT DISTINCT substr(id, 1, instr(id, '/') - 1) FROM factory_records
              WHERE kind = 'run_event' AND id >= ?1 AND id < ?2",
@@ -414,14 +420,10 @@ impl Store {
     /// checked. A row this build cannot read is an error, never skipped: the record is the
     /// only note of what was sent to the host.
     pub fn host_runs(&self, repo: &str) -> Result<Vec<HostRun>, StoreError> {
-        let Ok(probe) = RunId::new(repo, 0, 0) else {
+        let Some((repo, from, to)) = run_key_range(repo) else {
             return Ok(Vec::new());
         };
-        let repo = probe.repo();
-        let prefix = probe.to_string();
-        let prefix = &prefix[..prefix.len() - "0__0".len()];
-        let from = prefix.to_owned();
-        let to = format!("{}`", &prefix[..prefix.len() - 1]);
+        let repo = repo.as_str();
         let mut query = self.conn.prepare_cached(
             "SELECT id, record FROM factory_records
              WHERE kind = 'host_run' AND id >= ?1 AND id < ?2",

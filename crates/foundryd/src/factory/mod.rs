@@ -78,7 +78,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use foundry_proto::factory::{ActingAs, FactorySettings, HostOptions, ProjectHost};
+use foundry_proto::factory::{ActingAs, FactorySettings, HostKind, HostOptions, ProjectHost};
 use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::messages::{FACTORY_SINCE, PROTOCOL};
 use foundry_proto::settings::SharedSettings;
@@ -94,7 +94,7 @@ use ledger::Hide;
 use status::Freshness;
 use vims::Vims;
 use vims::worker::{Scope, VimsState, VimsView, VimsWorker};
-use worker::{Guard, HostWorker, HostedView, Routed, Worker};
+use worker::{Guard, HostSource, HostWorker, HostedView, Routed, Worker};
 
 /// How often a project's lease ticks.
 pub const LEASE_TICK: Duration = Duration::from_secs(10);
@@ -965,21 +965,15 @@ fn one_pass<H: Host>(
     let guard = lease.guard();
     let fleet_worker = shared.host.worker();
     let project = run_project(&*shared.host, watched);
-    // A project on Vims reads Vims once, and its worker calls it; any other has neither.
+    // A project on Vims reads its host runs from the store first, the lock let go before Vims is
+    // called: the store's lock is the whole daemon's. It then reads Vims once, and its worker
+    // calls it.
     let vims: Option<Arc<dyn Vims>> = watched.host.as_ref().and_then(|_| shared.host.vims());
-    let vims_view = match &watched.host {
+    let runs = match &watched.host {
         Some(_) => {
-            let read = VimsView::read(
-                vims.as_deref(),
-                &shared.vims,
-                &lock(&shared.store),
-                &watched.repo,
-                watched.project,
-                shared.me,
-                shared.clock.now(),
-            );
+            let read = lock(&shared.store).host_runs(&watched.repo);
             match read {
-                Ok(view) => Some(view),
+                Ok(runs) => runs,
                 Err(error) => {
                     return Err((
                         poll,
@@ -988,11 +982,23 @@ fn one_pass<H: Host>(
                 }
             }
         }
-        None => None,
+        None => Vec::new(),
     };
+    let vims_view = watched.host.as_ref().map(|_| {
+        VimsView::read(
+            vims.as_deref(),
+            &shared.vims,
+            &runs,
+            watched.project,
+            shared.me,
+            shared.clock.now(),
+        )
+    });
     let view = HostedView {
         fleet: &fleet,
-        vims: vims_view.as_ref(),
+        host: vims_view
+            .as_ref()
+            .map(|view| (HostKind::Vims, view as &dyn HostSource)),
     };
     let vims_worker = watched.host.as_ref().map(|host| {
         let HostOptions::Vims(options) = &host.options;
@@ -1008,6 +1014,7 @@ fn one_pass<H: Host>(
                 project: watched.project,
                 options: options.clone(),
             },
+            runs,
         )
     });
     let worker = Routed {
@@ -1090,7 +1097,7 @@ fn not_begun<H: Host>(
     let fleet = worker::StoreView::default();
     let view = HostedView {
         fleet: &fleet,
-        vims: None,
+        host: None,
     };
     let settings = SharedSettings::default();
     let world = pass::World {
