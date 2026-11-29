@@ -3,15 +3,15 @@ import { useState } from "react";
 import type { Project, ProjectFactory } from "./api";
 import { factoryKey, keepAnswer, stillKept, type KeptAnswer } from "./factory";
 import { button, inlineField } from "./Modal";
-import { saveProjectFactory } from "./projectApi";
+import { saveProjectFactory, type FactoryEdit } from "./projectApi";
 
 /**
  * One project's factory setting beside its row: a switch, the GitHub login it acts as (blank takes
  * the coordinator's default when turned on) with a Save login button once the typed login
- * differs, and a pause for its claims. Each change sends the whole setting, built from the
- * daemon's answer to the last change until the settings catch up over the events socket; the
- * switch and the pause send the saved login, and only Save login sends what is typed. A refusal
- * says why beside the row.
+ * differs, and a pause for its claims. Each change sends the whole setting but its priority,
+ * which the daemon keeps, built from the daemon's answer to the last change until the settings
+ * catch up over the events socket; the switch and the pause send the saved login, and only Save
+ * login sends what is typed. A refusal says why beside the row.
  */
 export function ProjectFactoryControls({ project, factory }: { project: Project; factory: ProjectFactory }) {
   const client = useQueryClient();
@@ -22,7 +22,7 @@ export function ProjectFactoryControls({ project, factory }: { project: Project;
   const held = answered?.value ?? factory;
   const shown = typed ?? held.login;
   const send = useMutation({
-    mutationFn: ({ next }: { next: ProjectFactory; base: ProjectFactory; prior?: KeptAnswer; savingLogin: boolean; sentTyped?: string }) => saveProjectFactory(project.id, next),
+    mutationFn: ({ next }: { next: FactoryEdit; base: ProjectFactory; prior?: KeptAnswer; savingLogin: boolean; sentTyped?: string }) => saveProjectFactory(project.id, next),
     onSuccess: (answer, { base, prior, savingLogin, sentTyped }) => {
       // Typing is cleared when it is what was sent or the daemon now holds it; typing since stays.
       setTyped((t) => (t === undefined || (savingLogin && t === sentTyped) || t.trim() === answer.login ? undefined : t));
@@ -33,7 +33,7 @@ export function ProjectFactoryControls({ project, factory }: { project: Project;
       return client.invalidateQueries({ queryKey: factoryKey });
     },
   });
-  const change = (edit: Partial<ProjectFactory>, savingLogin = false) => {
+  const change = (edit: Partial<FactoryEdit>, savingLogin = false) => {
     send.mutate({ next: { on: held.on, paused: held.paused, login: held.login, ...edit }, base: factory, prior: answered, savingLogin, sentTyped: typed });
   };
 

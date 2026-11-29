@@ -18,13 +18,17 @@ export async function removeProject(id: string): Promise<void> {
   if (status !== 204) throw refused(status, json);
 }
 
+/** What the Projects controls save of a project's factory setting: all of it but the priority. */
+export type FactoryEdit = Omit<ProjectFactory, "priority">;
+
 /**
- * Saves a project's whole factory setting, with the login trimmed and a blank one sent as none,
- * which takes the coordinator's default; the setting the daemon answers it holds. The daemon hides
- * only strings, when its secret store cannot be read: the switch and pause it answers are what it
- * holds, and a hidden login is given as the one sent, blank when none was.
+ * Saves a project's factory setting, with the login trimmed and a blank one sent as none, which
+ * takes the coordinator's default; the setting the daemon answers it holds. The priority is left
+ * out, so the daemon keeps the stored one. The daemon hides only strings, when its secret store
+ * cannot be read: the switch and pause it answers are what it holds, and a hidden login is given as
+ * the one sent, blank when none was.
  */
-export async function saveProjectFactory(id: string, factory: ProjectFactory): Promise<ProjectFactory> {
+export async function saveProjectFactory(id: string, factory: FactoryEdit): Promise<ProjectFactory> {
   const login = factory.login.trim();
   const answer = await setProjectFactory(id, { on: factory.on, paused: factory.paused, login: login === "" ? null : login });
   return answer.login === HIDDEN ? { ...answer, login } : answer;

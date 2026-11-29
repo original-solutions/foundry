@@ -175,8 +175,8 @@ describe("SettingsProjects", () => {
     });
 
     it("keeps the answer to the newest of two saves while the settings catch up to the first, and builds the next save from it", async () => {
-      const a1 = { on: true, login: "bot", paused: true };
-      const a2 = { on: true, login: "x", paused: true };
+      const a1: ProjectFactory = { on: true, login: "bot", paused: true, priority: "normal" };
+      const a2: ProjectFactory = { on: true, login: "x", paused: true, priority: "normal" };
       const calls = mockFetch(json(200, { factory: a1 }), json(200, { factory: a2 }), json(200, { factory: { on: true, login: "x", paused: false } }));
       await show();
       fireEvent.click(input("Pause claims for demo"));
@@ -202,8 +202,8 @@ describe("SettingsProjects", () => {
     it("keeps the answer to a save still on its way when the settings catch up to the save before", async () => {
       let answer: (r: Response) => void = () => {};
       const later = new Promise<Response>((resolve) => (answer = resolve));
-      const a1 = { on: true, login: "bot", paused: true };
-      const a2 = { on: true, login: "x", paused: true };
+      const a1: ProjectFactory = { on: true, login: "bot", paused: true, priority: "normal" };
+      const a2: ProjectFactory = { on: true, login: "x", paused: true, priority: "normal" };
       const calls = mockFetch(json(200, { factory: a1 }), later as unknown as Response, json(200, { factory: { on: true, login: "x", paused: false } }));
       await show();
       fireEvent.click(input("Pause claims for demo"));
@@ -226,9 +226,9 @@ describe("SettingsProjects", () => {
     it("follows a change made elsewhere that reaches the page after its save took effect and before the answer", async () => {
       let answer: (r: Response) => void = () => {};
       const later = new Promise<Response>((resolve) => (answer = resolve));
-      const a1 = { on: true, login: "bot", paused: true };
-      const elsewhere = { on: true, login: "ops2", paused: true };
-      const calls = mockFetch(later as unknown as Response, json(200, { factory: { on: true, login: "ops2", paused: false } }));
+      const a1: ProjectFactory = { on: true, login: "bot", paused: true, priority: "normal" };
+      const elsewhere: ProjectFactory = { on: true, login: "ops2", paused: true, priority: "normal" };
+      const calls = mockFetch(later as unknown as Response, json(200, { factory: { on: true, login: "ops2", paused: false, priority: "normal" } }));
       await show();
       fireEvent.click(input("Pause claims for demo"));
       fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
