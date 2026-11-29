@@ -49,11 +49,12 @@
 //!    machine, has its blockers left unread. One held back for a slot counts as unblocked unless a
 //!    verdict kept from an earlier read still says it is blocked; one behind a refusal adds
 //!    nothing, as the refused issue already makes the project wait. So a project whose ready issues
-//!    are all blocked can be waiting while the fleet is full, once their kept verdicts lapse, until
-//!    a pass with a free slot reads them again. A claim that reuses the slot of its own cut-short
-//!    triage run is not held back, even after an earlier claim of the pass kept some machine for a
-//!    stronger project. Feedback rounds, gates and a claimed run that needs a machine are not held
-//!    back for a waiting project: finishing work already started comes first.
+//!    are all blocked can be waiting while the fleet is full, when no kept verdict holds for them
+//!    (none was read, or it has lapsed), until a pass with a free slot reads them. A claim that
+//!    reuses the slot of its own cut-short triage run is not held back, even after an earlier claim
+//!    of the pass kept some machine for a stronger project. Feedback rounds, gates and a claimed
+//!    run that needs a machine are not held back for a waiting project: finishing work already
+//!    started comes first.
 //! 7. A machine heard from again (online now, not at the previous pass) has the orphans of
 //!    task 24 archived by force.
 //! 8. The holding status is written.
