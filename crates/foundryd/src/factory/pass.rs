@@ -6088,6 +6088,80 @@ mod tests {
         }
 
         #[test]
+        fn a_refusal_of_a_claim_that_reuses_its_own_slot_that_comes_first_is_not_kept_for_later_issues()
+         {
+            // Issue 4 reuses its own slot and is refused for the limit; issue 5 takes a new
+            // slot and finds the machine kept for Y.
+            let mut x = Rig::new();
+            for n in [4, 5] {
+                x.hub.ready(n);
+            }
+            x.run_in(4, 1, State::Triage);
+            waits(&mut x, other_project(), Priority::High, 0, "Y");
+            x.view = StoreView::builder()
+                .online(me())
+                .online(builder_machine())
+                .sample(sample(builder_machine(), 8))
+                .held(
+                    builder_machine(),
+                    MachineHeld {
+                        logins: vec![LOGIN.into(), RIVAL.into()],
+                        skill: true,
+                        ..Default::default()
+                    },
+                )
+                .build();
+            let report = x.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            assert!(
+                waiting_reason(&report, 4).is_some_and(|r| r.contains("no machine")),
+                "{report:?}"
+            );
+            assert_eq!(
+                waiting_reason(&report, 5).as_deref(),
+                Some("waiting behind Y"),
+                "{report:?}"
+            );
+        }
+
+        #[test]
+        fn an_issue_kept_as_blocked_from_an_earlier_read_does_not_make_the_project_wait_for_a_slot()
+         {
+            let mut x = Rig::new();
+            x.fleet_settings(|f| f.max_runs = 1);
+            x.hub.ready(5);
+            x.hub.issue(2, &[]);
+            x.hub.edit(5, |issue| issue.linked = vec![2]);
+            x.pass();
+            assert!(x.claimed_issues().is_empty());
+            assert_eq!(x.book.waiting_pass(project_id()), None);
+
+            // Another project takes the one slot; issue 5 is unchanged and was read just now.
+            x.book.seed(other_project(), held(1));
+            x.clock.advance(Duration::from_secs(30));
+            let report = x.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            assert_eq!(waiting_reason(&report, 5).as_deref(), Some(NO_SLOT));
+            assert_eq!(x.book.waiting_pass(project_id()), None, "{report:?}");
+        }
+
+        #[test]
+        fn an_issue_whose_kept_verdict_has_lapsed_counts_as_unblocked_when_no_slot_is_free() {
+            let mut x = Rig::new();
+            x.fleet_settings(|f| f.max_runs = 1);
+            x.hub.ready(5);
+            x.hub.issue(2, &[]);
+            x.hub.edit(5, |issue| issue.linked = vec![2]);
+            x.pass();
+            x.book.seed(other_project(), held(1));
+            x.clock.advance(BLOCKERS_EVERY);
+            let report = x.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            assert_eq!(waiting_reason(&report, 5).as_deref(), Some(NO_SLOT));
+            assert!(x.book.waiting_pass(project_id()).is_some(), "{report:?}");
+        }
+
+        #[test]
         fn a_claim_that_reuses_its_own_slot_is_not_claimed_when_no_machine_passes_the_limits() {
             let mut x = Rig::new();
             x.hub.ready(4);
