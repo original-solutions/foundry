@@ -17,8 +17,8 @@ const projects = [
   { id: "p1", name: "demo", repo: "/tmp/demo.git" },
   { id: "p2", name: "foundry", repo: "https://***@github.com/o/foundry.git" },
 ];
-const off: ProjectFactory = { on: false, login: "", paused: false, priority: "normal" };
-const both: Record<string, ProjectFactory> = { p1: { on: true, login: "bot", paused: false, priority: "normal" }, p2: { on: true, login: "ops", paused: false, priority: "normal" } };
+const off: ProjectFactory = { on: false, logins: [], login: "", paused: false, priority: "normal" };
+const both: Record<string, ProjectFactory> = { p1: { on: true, logins: ["bot"], login: "bot", paused: false, priority: "normal" }, p2: { on: true, logins: ["ops"], login: "ops", paused: false, priority: "normal" } };
 
 const machine = (id: string, name: string, status: MachineView["status"] = "online"): MachineView => ({ id, name, listed: true, status, sample: null, workspaces: [] });
 const held = (logins: string[], over: Partial<MachineHeld> = {}): MachineHeld => ({ logins, skill: true, default: "bot", gateway: { key: true, management: false }, ...over });
@@ -52,7 +52,7 @@ const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{1
 
 describe("SettingsProjects", () => {
   it("shows a block per project, with its repo as the settings show it and its factory controls as the context holds them", async () => {
-    await show({ factory: { p1: { on: true, login: "bot", paused: true, priority: "normal" } } });
+    await show({ factory: { p1: { on: true, logins: ["bot"], login: "bot", paused: true, priority: "normal" } } });
 
     const first = block("demo");
     expect(first.id).toBe("project-p1");
@@ -60,7 +60,7 @@ describe("SettingsProjects", () => {
     expect(within(first).getByText("/tmp/demo.git")).toBeDefined();
     expect(within(block("foundry")).getByText("https://***@github.com/o/foundry.git")).toBeDefined();
     expect(within(first).getByRole("switch", { name: "Factory for demo" }).getAttribute("aria-checked")).toBe("true");
-    expect(input("GitHub login for demo").value).toBe("bot");
+    expect(input("GitHub logins for demo").value).toBe("bot");
     expect(input("Pause claims for demo").checked).toBe(true);
     // A project the settings hold nothing for is off.
     expect(within(block("foundry")).getByRole("switch", { name: "Factory for foundry" }).getAttribute("aria-checked")).toBe("false");
@@ -83,7 +83,7 @@ describe("SettingsProjects", () => {
     await show({ factory: undefined });
     expect(within(block("demo")).queryByRole("switch")).toBeNull();
     expect(screen.queryByLabelText("Pause claims for demo")).toBeNull();
-    expect(screen.queryByLabelText("GitHub login for demo")).toBeNull();
+    expect(screen.queryByLabelText("GitHub logins for demo")).toBeNull();
     expect(within(block("demo")).getByText("The factory setting shows once the daemon's settings arrive.")).toBeDefined();
     expect(calls).toHaveLength(0);
   });
@@ -92,13 +92,13 @@ describe("SettingsProjects", () => {
     it("takes the switch, the login and the pause of a project, each as old → new", async () => {
       await show();
       flip("demo");
-      type("GitHub login for demo", "  robot ");
+      type("GitHub logins for demo", "  robot ");
       fireEvent.click(input("Pause claims for demo"));
 
       const region = bar()!;
       expect(region.textContent).toContain("3 changes");
       expect(within(region).getByLabelText("demo factory").textContent).toContain("demo factory on → off");
-      expect(within(region).getByLabelText("demo login").textContent).toContain("bot → robot");
+      expect(within(region).getByLabelText("demo logins").textContent).toContain("bot → robot");
       expect(within(region).getByLabelText("demo pause claims").textContent).toContain("off → on");
       expect(block("demo").querySelectorAll("[data-changed]")).toHaveLength(3);
       expect(block("foundry").querySelectorAll("[data-changed]")).toHaveLength(0);
@@ -110,125 +110,125 @@ describe("SettingsProjects", () => {
       expect(bar()).not.toBeNull();
       flip("demo");
       expect(bar()).toBeNull();
-      type("GitHub login for demo", "robot");
-      type("GitHub login for demo", " bot ");
+      type("GitHub logins for demo", "robot");
+      type("GitHub logins for demo", " bot ");
       expect(bar()).toBeNull();
     });
 
     it("discards every edit", async () => {
       await show();
       flip("demo");
-      type("GitHub login for foundry", "x");
+      type("GitHub logins for foundry", "x");
       fireEvent.click(screen.getByRole("button", { name: "Discard" }));
       expect(bar()).toBeNull();
-      expect(input("GitHub login for foundry").value).toBe("ops");
+      expect(input("GitHub logins for foundry").value).toBe("ops");
       expect(within(block("demo")).getByRole("switch", { name: "Factory for demo" }).getAttribute("aria-checked")).toBe("true");
     });
 
     it("sends one request per changed project, each the whole object, and the bar leaves", async () => {
-      const calls = mockFetch(json(200, { factory: { on: false, login: "bot", paused: false } }), json(200, { factory: { on: true, login: "ops", paused: true } }));
+      const calls = mockFetch(json(200, { factory: { on: false, logins: ["bot"], login: "bot", paused: false } }), json(200, { factory: { on: true, logins: ["ops"], login: "ops", paused: true } }));
       await show();
       flip("demo");
       fireEvent.click(input("Pause claims for foundry"));
-      type("GitHub login for demo", "bot ");
+      type("GitHub logins for demo", "bot ");
       fireEvent.click(screen.getByRole("button", { name: "Save 2 changes" }));
       await waitFor(() => expect(posts(calls)).toHaveLength(2));
       expect(posts(calls)).toEqual(
         expect.arrayContaining([
-          { url: "/api/projects/p1/factory", method: "POST", body: { on: false, paused: false, login: "bot" } },
-          { url: "/api/projects/p2/factory", method: "POST", body: { on: true, paused: true, login: "ops" } },
+          { url: "/api/projects/p1/factory", method: "POST", body: { on: false, paused: false, logins: ["bot"] } },
+          { url: "/api/projects/p2/factory", method: "POST", body: { on: true, paused: true, logins: ["ops"] } },
         ]),
       );
-      act(() => setGiven({ factory: { p1: { on: false, login: "bot", paused: false, priority: "normal" }, p2: { on: true, login: "ops", paused: true, priority: "normal" } } }));
+      act(() => setGiven({ factory: { p1: { on: false, logins: ["bot"], login: "bot", paused: false, priority: "normal" }, p2: { on: true, logins: ["ops"], login: "ops", paused: true, priority: "normal" } } }));
       await waitFor(() => expect(bar()).toBeNull());
     });
 
     it("shows what the daemon answered before the settings arrive, and builds the next save from it", async () => {
-      const calls = mockFetch(json(200, { factory: { on: true, login: "bot", paused: true } }), json(200, { factory: { on: true, login: "x", paused: true } }));
+      const calls = mockFetch(json(200, { factory: { on: true, logins: ["bot"], login: "bot", paused: true } }), json(200, { factory: { on: true, logins: ["x"], login: "x", paused: true } }));
       await show();
       fireEvent.click(input("Pause claims for demo"));
       fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
       await waitFor(() => expect(bar()).toBeNull());
       expect(input("Pause claims for demo").checked).toBe(true);
 
-      type("GitHub login for demo", "x");
+      type("GitHub logins for demo", "x");
       fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
       await waitFor(() => expect(posts(calls)).toHaveLength(2));
-      expect(calls[1].body).toEqual({ on: true, paused: true, login: "x" });
+      expect(calls[1].body).toEqual({ on: true, paused: true, logins: ["x"] });
     });
 
     it("drops a kept answer once the settings move off what they held, so they can go back to it", async () => {
-      const calls = mockFetch(json(200, { factory: { on: false, login: "bot", paused: false } }), json(200, { factory: { on: true, login: "x", paused: false } }));
+      const calls = mockFetch(json(200, { factory: { on: false, logins: ["bot"], login: "bot", paused: false } }), json(200, { factory: { on: true, logins: ["x"], login: "x", paused: false } }));
       await show();
       flip("demo");
       fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
       await waitFor(() => expect(bar()).toBeNull());
-      act(() => setGiven({ factory: { ...both, p1: { on: false, login: "bot", paused: false, priority: "normal" } } }));
+      act(() => setGiven({ factory: { ...both, p1: { on: false, logins: ["bot"], login: "bot", paused: false, priority: "normal" } } }));
       // Another browser undoes it: the settings are what they were before the save.
       act(() => setGiven({ factory: both }));
       expect(within(block("demo")).getByRole("switch", { name: "Factory for demo" }).getAttribute("aria-checked")).toBe("true");
 
-      type("GitHub login for demo", "x");
+      type("GitHub logins for demo", "x");
       fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
       await waitFor(() => expect(posts(calls)).toHaveLength(2));
-      expect(calls[1].body).toEqual({ on: true, paused: false, login: "x" });
+      expect(calls[1].body).toEqual({ on: true, paused: false, logins: ["x"] });
     });
 
     it("keeps the answer to the newest of two saves while the settings catch up to the first, and builds the next save from it", async () => {
-      const a1 = { on: true, login: "bot", paused: true, priority: "normal" as const };
-      const a2 = { on: true, login: "x", paused: true, priority: "normal" as const };
-      const calls = mockFetch(json(200, { factory: a1 }), json(200, { factory: a2 }), json(200, { factory: { on: true, login: "x", paused: false } }));
+      const a1 = { on: true, logins: ["bot"], login: "bot", paused: true, priority: "normal" as const };
+      const a2 = { on: true, logins: ["x"], login: "x", paused: true, priority: "normal" as const };
+      const calls = mockFetch(json(200, { factory: a1 }), json(200, { factory: a2 }), json(200, { factory: { on: true, logins: ["x"], login: "x", paused: false } }));
       await show();
       fireEvent.click(input("Pause claims for demo"));
       fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
       await waitFor(() => expect(bar()).toBeNull());
-      type("GitHub login for demo", "x");
+      type("GitHub logins for demo", "x");
       fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
       await waitFor(() => expect(bar()).toBeNull());
       act(() => setGiven({ factory: { ...both, p1: a1 } }));
-      expect(input("GitHub login for demo").value).toBe("x");
+      expect(input("GitHub logins for demo").value).toBe("x");
       expect(bar()).toBeNull();
 
       fireEvent.click(input("Pause claims for demo"));
       fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
       await waitFor(() => expect(posts(calls)).toHaveLength(3));
-      expect(calls[2].body).toEqual({ on: true, paused: false, login: "x" });
+      expect(calls[2].body).toEqual({ on: true, paused: false, logins: ["x"] });
 
       act(() => setGiven({ factory: { ...both, p1: a2 } }));
       expect(input("Pause claims for demo").checked).toBe(false);
-      expect(input("GitHub login for demo").value).toBe("x");
+      expect(input("GitHub logins for demo").value).toBe("x");
     });
 
     it("keeps the answer to a save still on its way when the settings catch up to the save before", async () => {
       let answer: (r: Response) => void = () => {};
       const later = new Promise<Response>((resolve) => (answer = resolve));
-      const a1 = { on: true, login: "bot", paused: true, priority: "normal" as const };
-      const a2 = { on: true, login: "x", paused: true, priority: "normal" as const };
-      const calls = mockFetch(json(200, { factory: a1 }), later as unknown as Response, json(200, { factory: { on: true, login: "x", paused: false } }));
+      const a1 = { on: true, logins: ["bot"], login: "bot", paused: true, priority: "normal" as const };
+      const a2 = { on: true, logins: ["x"], login: "x", paused: true, priority: "normal" as const };
+      const calls = mockFetch(json(200, { factory: a1 }), later as unknown as Response, json(200, { factory: { on: true, logins: ["x"], login: "x", paused: false } }));
       await show();
       fireEvent.click(input("Pause claims for demo"));
       fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
       await waitFor(() => expect(bar()).toBeNull());
-      type("GitHub login for demo", "x");
+      type("GitHub logins for demo", "x");
       fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
       await waitFor(() => expect(posts(calls)).toHaveLength(2));
       act(() => setGiven({ factory: { ...both, p1: a1 } }));
       await act(async () => answer(json(200, { factory: a2 })));
       await waitFor(() => expect(bar()).toBeNull());
-      expect(input("GitHub login for demo").value).toBe("x");
+      expect(input("GitHub logins for demo").value).toBe("x");
 
       fireEvent.click(input("Pause claims for demo"));
       fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
       await waitFor(() => expect(posts(calls)).toHaveLength(3));
-      expect(calls[2].body).toEqual({ on: true, paused: false, login: "x" });
+      expect(calls[2].body).toEqual({ on: true, paused: false, logins: ["x"] });
     });
 
     it("follows a change made elsewhere that reaches the page after its save took effect and before the answer", async () => {
       let answer: (r: Response) => void = () => {};
       const later = new Promise<Response>((resolve) => (answer = resolve));
-      const a1 = { on: true, login: "bot", paused: true, priority: "normal" as const };
-      const elsewhere = { on: true, login: "ops2", paused: true, priority: "normal" as const };
-      const calls = mockFetch(later as unknown as Response, json(200, { factory: { on: true, login: "ops2", paused: false } }));
+      const a1 = { on: true, logins: ["bot"], login: "bot", paused: true, priority: "normal" as const };
+      const elsewhere = { on: true, logins: ["ops2"], login: "ops2", paused: true, priority: "normal" as const };
+      const calls = mockFetch(later as unknown as Response, json(200, { factory: { on: true, logins: ["ops2"], login: "ops2", paused: false } }));
       await show();
       fireEvent.click(input("Pause claims for demo"));
       fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
@@ -237,37 +237,37 @@ describe("SettingsProjects", () => {
       act(() => setGiven({ factory: { ...both, p1: elsewhere } }));
       await act(async () => answer(json(200, { factory: a1 })));
       await waitFor(() => expect(bar()).toBeNull());
-      expect(input("GitHub login for demo").value).toBe("ops2");
+      expect(input("GitHub logins for demo").value).toBe("ops2");
 
       fireEvent.click(input("Pause claims for demo"));
       fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
       await waitFor(() => expect(posts(calls)).toHaveLength(2));
-      expect(calls[1].body).toEqual({ on: true, paused: false, login: "ops2" });
+      expect(calls[1].body).toEqual({ on: true, paused: false, logins: ["ops2"] });
     });
 
     it("never shows or sends the daemon's placeholder for a login it could not read", async () => {
-      const calls = mockFetch(json(200, { factory: { on: true, login: HIDDEN, paused: false } }), json(200, { factory: { on: true, login: "bot", paused: true } }));
-      await show({ factory: { p1: { on: false, login: "bot", paused: false, priority: "normal" } } });
+      const calls = mockFetch(json(200, { factory: { on: true, logins: [HIDDEN], login: HIDDEN, paused: false } }), json(200, { factory: { on: true, logins: ["bot"], login: "bot", paused: true } }));
+      await show({ factory: { p1: { on: false, logins: ["bot"], login: "bot", paused: false, priority: "normal" } } });
       flip("demo");
       fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
       await waitFor(() => expect(bar()).toBeNull());
-      expect(input("GitHub login for demo").value).toBe("bot");
+      expect(input("GitHub logins for demo").value).toBe("bot");
       expect(document.body.textContent).not.toContain(HIDDEN);
 
       fireEvent.click(input("Pause claims for demo"));
       fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
       await waitFor(() => expect(posts(calls)).toHaveLength(2));
-      expect(calls[1].body).toEqual({ on: true, paused: true, login: "bot" });
+      expect(calls[1].body).toEqual({ on: true, paused: true, logins: ["bot"] });
     });
 
     it("shows the login the coordinator picked after a blank login is saved", async () => {
-      const calls = mockFetch(json(200, { factory: { on: true, login: "fac-default", paused: false } }));
-      await show({ factory: { p1: { on: true, login: "bot", paused: false, priority: "normal" } } });
-      type("GitHub login for demo", "");
+      const calls = mockFetch(json(200, { factory: { on: true, logins: ["fac-default"], login: "fac-default", paused: false } }));
+      await show({ factory: { p1: { on: true, logins: ["bot"], login: "bot", paused: false, priority: "normal" } } });
+      type("GitHub logins for demo", "");
       fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
       await waitFor(() => expect(bar()).toBeNull());
-      expect(calls[0].body).toEqual({ on: true, paused: false, login: null });
-      expect(input("GitHub login for demo").value).toBe("fac-default");
+      expect(calls[0].body).toEqual({ on: true, paused: false, logins: null });
+      expect(input("GitHub logins for demo").value).toBe("fac-default");
     });
 
     it("keeps a login typed while a save is on its way, listed against what the save made the saved value", async () => {
@@ -275,55 +275,55 @@ describe("SettingsProjects", () => {
       const later = new Promise<Response>((resolve) => (answer = resolve));
       const calls = mockFetch(later as unknown as Response);
       await show();
-      type("GitHub login for demo", "robot");
+      type("GitHub logins for demo", "robot");
       fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
       await waitFor(() => expect(posts(calls)).toHaveLength(1));
-      type("GitHub login for demo", "robot2");
-      await act(async () => answer(json(200, { factory: { on: true, login: "robot", paused: false } })));
+      type("GitHub logins for demo", "robot2");
+      await act(async () => answer(json(200, { factory: { on: true, logins: ["robot"], login: "robot", paused: false } })));
 
       await waitFor(() => expect(bar()?.textContent).toContain("robot → robot2"));
-      expect(input("GitHub login for demo").value).toBe("robot2");
+      expect(input("GitHub logins for demo").value).toBe("robot2");
       // What was typed since is measured from what the save made the saved value: it is not stale.
-      expect(input("GitHub login for demo").closest("[data-row]")!.getAttribute("data-stale")).toBeNull();
+      expect(input("GitHub logins for demo").closest("[data-row]")!.getAttribute("data-stale")).toBeNull();
       expect(screen.getByRole("button", { name: "Save 1 change" })).toBeDefined();
       expect(screen.queryByRole("button", { name: "Look again" })).toBeNull();
     });
 
     it("sends a blank login as none", async () => {
-      const calls = mockFetch(json(200, { factory: { on: true, login: "bot", paused: false } }));
+      const calls = mockFetch(json(200, { factory: { on: true, logins: ["bot"], login: "bot", paused: false } }));
       await show();
-      type("GitHub login for demo", "  ");
+      type("GitHub logins for demo", "  ");
       fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
       await waitFor(() => expect(posts(calls)).toHaveLength(1));
-      expect(calls[0].body).toEqual({ on: true, paused: false, login: null });
+      expect(calls[0].body).toEqual({ on: true, paused: false, logins: null });
     });
 
     it("builds each request from the newest context value plus the edits, not from what was there at the edit", async () => {
-      const calls = mockFetch(json(200, { factory: { on: true, login: "bot", paused: true } }));
+      const calls = mockFetch(json(200, { factory: { on: true, logins: ["bot"], login: "bot", paused: true } }));
       await show();
       fireEvent.click(input("Pause claims for demo"));
       // Another browser set the login after the edit; the field being edited is not that one.
-      act(() => setGiven({ factory: { ...both, p1: { on: true, login: "elsewhere", paused: false, priority: "normal" } } }));
-      expect(input("GitHub login for demo").value).toBe("elsewhere");
+      act(() => setGiven({ factory: { ...both, p1: { on: true, logins: ["elsewhere"], login: "elsewhere", paused: false, priority: "normal" } } }));
+      expect(input("GitHub logins for demo").value).toBe("elsewhere");
       fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
       await waitFor(() => expect(posts(calls)).toHaveLength(1));
-      expect(calls[0].body).toEqual({ on: true, paused: true, login: "elsewhere" });
+      expect(calls[0].body).toEqual({ on: true, paused: true, logins: ["elsewhere"] });
     });
 
     it("keeps a refused project in the bar with its reason beside its field, while another project's save leaves", async () => {
-      const calls = mockFetch(json(409, { error: "no machine holds a token for robot" }), json(200, { factory: { on: true, login: "ops", paused: true } }));
+      const calls = mockFetch(json(409, { error: "no machine holds a token for robot" }), json(200, { factory: { on: true, logins: ["ops"], login: "ops", paused: true } }));
       await show();
-      type("GitHub login for demo", "robot");
+      type("GitHub logins for demo", "robot");
       fireEvent.click(input("Pause claims for foundry"));
       fireEvent.click(screen.getByRole("button", { name: "Save 2 changes" }));
       await waitFor(() => expect(posts(calls)).toHaveLength(2));
-      act(() => setGiven({ factory: { ...both, p2: { on: true, login: "ops", paused: true, priority: "normal" } } }));
+      act(() => setGiven({ factory: { ...both, p2: { on: true, logins: ["ops"], login: "ops", paused: true, priority: "normal" } } }));
 
       await waitFor(() => expect(bar()?.textContent).toContain("1 change"));
-      expect(bar()?.textContent).toContain("demo login");
+      expect(bar()?.textContent).toContain("demo logins");
       expect(bar()?.textContent).not.toContain("foundry pause");
       expect(within(block("demo")).getByText("no machine holds a token for robot")).toBeDefined();
-      expect(input("GitHub login for demo").value).toBe("robot");
+      expect(input("GitHub logins for demo").value).toBe("robot");
       expect(within(block("foundry")).queryByText("no machine holds a token for robot")).toBeNull();
     });
 
@@ -336,7 +336,7 @@ describe("SettingsProjects", () => {
       const message = await within(block("demo")).findByText("the repo is not a GitHub https URL");
       const row = within(block("demo")).getByRole("switch", { name: "Factory for demo" }).closest("[data-row]")!;
       expect(row.contains(message)).toBe(true);
-      expect(input("GitHub login for demo").closest("[data-row]")!.contains(message)).toBe(false);
+      expect(input("GitHub logins for demo").closest("[data-row]")!.contains(message)).toBe(false);
       expect(bar()?.textContent).toContain("demo factory");
     });
 
@@ -348,16 +348,16 @@ describe("SettingsProjects", () => {
 
       const message = await within(block("demo")).findByText("the factory is busy");
       expect(input("Pause claims for demo").closest("[data-row]")!.contains(message)).toBe(true);
-      expect(input("GitHub login for demo").closest("[data-row]")!.contains(message)).toBe(false);
+      expect(input("GitHub logins for demo").closest("[data-row]")!.contains(message)).toBe(false);
     });
 
     it("marks a row whose value changed elsewhere since it was edited, and asks for a look before it sends", async () => {
       const calls = mockFetch();
       await show();
-      type("GitHub login for demo", "robot");
-      act(() => setGiven({ factory: { ...both, p1: { on: true, login: "ops2", paused: false, priority: "normal" } } }));
+      type("GitHub logins for demo", "robot");
+      act(() => setGiven({ factory: { ...both, p1: { on: true, logins: ["ops2"], login: "ops2", paused: false, priority: "normal" } } }));
 
-      const row = input("GitHub login for demo").closest("[data-row]")!;
+      const row = input("GitHub logins for demo").closest("[data-row]")!;
       expect(row.getAttribute("data-stale")).toBe("true");
       expect(row.textContent).toContain("This changed elsewhere, to ops2, since you edited it.");
       fireEvent.click(screen.getByRole("button", { name: "Look again" }));
@@ -372,7 +372,7 @@ describe("SettingsProjects", () => {
     const choose = (name: string, value: string) => fireEvent.change(select(name), { target: { value } });
 
     it("shows the stored priority, Normal for a project with none, and says what it does", async () => {
-      await show({ factory: { p1: { ...both.p1, priority: "low" }, p2: { on: true, login: "ops", paused: false } as ProjectFactory } });
+      await show({ factory: { p1: { ...both.p1, priority: "low" }, p2: { on: true, logins: ["ops"], login: "ops", paused: false } as ProjectFactory } });
       expect(select("demo").value).toBe("low");
       expect(select("foundry").value).toBe("normal");
       expect(Array.from(select("demo").options).map((o) => [o.value, o.text])).toEqual([
@@ -411,27 +411,27 @@ describe("SettingsProjects", () => {
     });
 
     it("sends the priority with the other edited fields on Save", async () => {
-      const calls = mockFetch(json(200, { factory: { on: true, login: "bot", paused: true, priority: "high" } }));
+      const calls = mockFetch(json(200, { factory: { on: true, logins: ["bot"], login: "bot", paused: true, priority: "high" } }));
       await show();
       choose("demo", "high");
       fireEvent.click(input("Pause claims for demo"));
       fireEvent.click(screen.getByRole("button", { name: "Save 2 changes" }));
       await waitFor(() => expect(posts(calls)).toHaveLength(1));
-      expect(calls[0].body).toEqual({ on: true, paused: true, login: "bot", priority: "high" });
+      expect(calls[0].body).toEqual({ on: true, paused: true, logins: ["bot"], priority: "high" });
     });
 
     it("sends no priority when only the pause or the login changed", async () => {
-      const calls = mockFetch(json(200, { factory: { on: true, login: "bot", paused: true, priority: "low" } }), json(200, { factory: { on: true, login: "x", paused: false, priority: "low" } }));
+      const calls = mockFetch(json(200, { factory: { on: true, logins: ["bot"], login: "bot", paused: true, priority: "low" } }), json(200, { factory: { on: true, logins: ["x"], login: "x", paused: false, priority: "low" } }));
       await show({ factory: { ...both, p1: { ...both.p1, priority: "low" }, p2: { ...both.p2, priority: "low" } } });
       fireEvent.click(input("Pause claims for demo"));
-      type("GitHub login for foundry", "x");
+      type("GitHub logins for foundry", "x");
       fireEvent.click(screen.getByRole("button", { name: "Save 2 changes" }));
       await waitFor(() => expect(posts(calls)).toHaveLength(2));
       for (const call of posts(calls) as unknown as { body: object }[]) expect("priority" in call.body).toBe(false);
     });
 
     it("keeps the new value shown after an accepted save while the context still holds the old one", async () => {
-      mockFetch(json(200, { factory: { on: true, login: "bot", paused: false, priority: "high" } }));
+      mockFetch(json(200, { factory: { on: true, logins: ["bot"], login: "bot", paused: false, priority: "high" } }));
       await show();
       choose("demo", "high");
       fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
@@ -479,12 +479,12 @@ describe("SettingsProjects", () => {
     it("asks before leaving with an unsaved edit, and Cancel stays with the edit", async () => {
       const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
       await opened();
-      type("GitHub login for demo", "robot");
+      type("GitHub logins for demo", "robot");
 
       fireEvent.click(screen.getByRole("link", { name: "Away" }));
       await waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
       expect(path()).toBe("/settings/projects");
-      expect(input("GitHub login for demo").value).toBe("robot");
+      expect(input("GitHub logins for demo").value).toBe("robot");
 
       confirm.mockReturnValue(true);
       fireEvent.click(screen.getByRole("link", { name: "Away" }));
@@ -683,7 +683,7 @@ describe("SettingsProjects", () => {
 
     it("names the machines that hold the saved login, those that do not and those not known, each a link to its page", async () => {
       await show({
-        factory: { p1: { on: true, login: "os-factory", paused: false, priority: "normal" } },
+        factory: { p1: { on: true, logins: ["os-factory"], login: "os-factory", paused: false, priority: "normal" } },
         machines: [...machines, machine("m4", "attic")],
         held: { m1: held(["os-factory"]), m2: held(["os-factory", "x"]), m3: held(["other"]) },
       });
@@ -695,13 +695,13 @@ describe("SettingsProjects", () => {
     });
 
     it("leaves out a part with no machines", async () => {
-      await show({ factory: { p1: { on: true, login: "os-factory", paused: false, priority: "normal" } }, machines, held: { m1: held(["os-factory"]), m2: held(["os-factory"]), m3: held(["os-factory"]) } });
+      await show({ factory: { p1: { on: true, logins: ["os-factory"], login: "os-factory", paused: false, priority: "normal" } }, machines, held: { m1: held(["os-factory"]), m2: held(["os-factory"]), m3: held(["os-factory"]) } });
       expect(line("demo")!.textContent).toBe("os-factory · held on personal-mac, studio-mini, build-box");
     });
 
     it("is amber and says no online machine reports it when only an offline one holds it", async () => {
       await show({
-        factory: { p1: { on: true, login: "os-factory", paused: false, priority: "normal" } },
+        factory: { p1: { on: true, logins: ["os-factory"], login: "os-factory", paused: false, priority: "normal" } },
         machines: [machine("m1", "personal-mac", "offline"), machine("m3", "build-box")],
         held: { m1: held(["os-factory"]), m3: held([]) },
       });
@@ -711,7 +711,7 @@ describe("SettingsProjects", () => {
 
     it("shows a machine whose record names no default and no gateway as unknown, not as not holding it", async () => {
       await show({
-        factory: { p1: { on: true, login: "os-factory", paused: false, priority: "normal" } },
+        factory: { p1: { on: true, logins: ["os-factory"], login: "os-factory", paused: false, priority: "normal" } },
         machines,
         held: { m1: held(["os-factory"]), m2: { logins: [], skill: false }, m3: held([]) },
       });
@@ -719,16 +719,16 @@ describe("SettingsProjects", () => {
     });
 
     it("has no line for a project with no login, or whose factory is off", async () => {
-      await show({ factory: { p1: { on: true, login: "", paused: false, priority: "normal" }, p2: { ...off, login: "ops" } }, machines, held: { m1: held(["ops"]) } });
+      await show({ factory: { p1: { on: true, logins: [], login: "", paused: false, priority: "normal" }, p2: { ...off, logins: ["ops"], login: "ops" } }, machines, held: { m1: held(["ops"]) } });
       expect(line("demo")).toBeNull();
       expect(line("foundry")).toBeNull();
     });
 
     it("follows the saved login, not the one being typed, until a changed login is saved", async () => {
-      await show({ factory: { p1: { on: true, login: "os-factory", paused: false, priority: "normal" } }, machines, held: { m1: held(["os-factory"]), m2: held(["typed"]) } });
-      type("GitHub login for demo", "typed");
+      await show({ factory: { p1: { on: true, logins: ["os-factory"], login: "os-factory", paused: false, priority: "normal" } }, machines, held: { m1: held(["os-factory"]), m2: held(["typed"]) } });
+      type("GitHub logins for demo", "typed");
       expect(line("demo")!.textContent).toMatch(/^os-factory · held on personal-mac/);
-      act(() => setGiven({ factory: { p1: { on: true, login: "typed", paused: false, priority: "normal" } } }));
+      act(() => setGiven({ factory: { p1: { on: true, logins: ["typed"], login: "typed", paused: false, priority: "normal" } } }));
       expect(line("demo")!.textContent).toMatch(/^typed · held on studio-mini/);
     });
   });
