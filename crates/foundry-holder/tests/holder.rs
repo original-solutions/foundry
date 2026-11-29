@@ -807,24 +807,60 @@ async fn nothing_a_client_sends_after_its_refusal_reaches_the_child() {
 }
 
 /// Waits until the child's 20 MB flood is all in the holder, so the scrollback is full (a snapshot
-/// far more than the socket buffers hold) and no more output will follow it.
+/// far more than the socket buffers hold) and no more output will follow it. A loaded machine can
+/// take far longer than [`WAIT`] over the whole flood, so the wait fails only when the flood makes
+/// no progress for [`WAIT`], as a hung child or holder does.
 async fn wait_for_quiet_flood(holder: &Holder) {
-    let deadline = Instant::now() + WAIT;
+    const FLOOD: u64 = 20_000_000;
+    let mut reached = 0;
+    let mut deadline = Instant::now() + WAIT;
     loop {
         let mut stream = holder.connect().await;
         protocol::write_request(&mut stream, &Request::Attach)
             .await
             .unwrap();
         // Attached mid-flood, a client can fall too far behind and be cut off before its snapshot
-        // arrives. Then it tries again.
-        if let Some(Reply::Snapshot { start, bytes }) = read_or_end(&mut stream).await
-            && start + bytes.len() as u64 == 20_000_000
-        {
-            assert_eq!(bytes.len(), MAX_BYTES);
+        // arrives. Then it tries again. The cut-off is progress too: more than the client's
+        // backlog of output came after its snapshot.
+        let progressed = match read_or_end(&mut stream).await {
+            Some(Reply::Snapshot { start, bytes }) => {
+                let end = start + bytes.len() as u64;
+                if end == FLOOD {
+                    assert_eq!(bytes.len(), MAX_BYTES);
+                    return;
+                }
+                let more = end > reached;
+                reached = reached.max(end);
+                more
+            }
+            Some(other) => panic!("expected a snapshot first, got {other:?}"),
+            None => true,
+        };
+        if progressed {
+            deadline = Instant::now() + WAIT;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the flood stopped at {reached} of {FLOOD} bytes"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// Waits, without reading, until the holder has closed its side of `stream`. What it sent before
+/// is still there to read, then the end.
+async fn wait_for_hang_up(stream: &UnixStream) {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let ready = stream.ready(tokio::io::Interest::READABLE).await.unwrap();
+        if ready.is_read_closed() {
             return;
         }
-        assert!(Instant::now() < deadline, "the flood never finished");
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(
+            Instant::now() < deadline,
+            "the holder never let the client go"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
 
@@ -873,7 +909,7 @@ async fn a_client_that_hangs_up_without_reading_is_let_go() {
     tokio::io::AsyncWriteExt::shutdown(&mut stream)
         .await
         .unwrap();
-    tokio::time::sleep(protocol::CLOSE_GRACE + Duration::from_secs(1)).await;
+    wait_for_hang_up(&stream).await;
     // The holder gave up on the snapshot it could not deliver, so the frame ends early.
     assert_eq!(read_or_end(&mut stream).await, None);
     assert_eq!(holder.status().await, ChildStatus::Running);
