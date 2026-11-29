@@ -1924,7 +1924,10 @@ mod tests {
     }
 
     mod a_fresh_ready_issue {
+        use std::sync::Arc;
+
         use super::*;
+        use crate::factory::github::Hiding;
 
         /// The claim's half of the runner's case "claims, launches the session and moves the
         /// issue to building" (the whole case is in `the_launch`): the comment first, then the
@@ -2225,6 +2228,109 @@ mod tests {
             ));
             assert!(rig.sim.writes().is_empty());
             assert!(rig.ledger.issue_runs(REPO, ISSUE).unwrap().is_empty());
+        }
+
+        /// A tracker that answers the state read of each issue a `## Depends on` section names,
+        /// which the simulator does not, and hands every other call to the simulator.
+        struct Issues {
+            sim: Arc<Sim>,
+            /// `(repo, number, state)` of the issues it knows.
+            known: Vec<(&'static str, u64, &'static str)>,
+            /// The state reads it answered.
+            reads: std::sync::Mutex<Vec<String>>,
+        }
+
+        impl Tracker for Issues {
+            fn gh(&self, args: &[String]) -> Result<String, crate::factory::github::TrackerError> {
+                let args_ref: Vec<&str> = args.iter().map(String::as_str).collect();
+                if let ["api", path] = args_ref.as_slice() {
+                    for (repo, number, state) in &self.known {
+                        if *path == format!("repos/{repo}/issues/{number}") {
+                            self.reads.lock().unwrap().push((*path).to_string());
+                            return Ok(format!("{{\"state\":\"{state}\"}}"));
+                        }
+                    }
+                }
+                self.sim.gh(args)
+            }
+        }
+
+        /// A rig whose live body is `body` and whose other issues are `known`.
+        fn rig_with_body(
+            body: &str,
+            known: Vec<(&'static str, u64, &'static str)>,
+        ) -> (Rig, Arc<Issues>) {
+            let mut rig = Rig::new();
+            rig.sim.set_body(body);
+            let issues = Arc::new(Issues {
+                sim: rig.sim.clone(),
+                known,
+                reads: Default::default(),
+            });
+            rig.tracker = Hiding::new(issues.clone(), Arc::new(|t: &str| t.to_string()));
+            (rig, issues)
+        }
+
+        fn skipped_for(rig: &Rig, reason: &str) {
+            assert_eq!(
+                claim_it(rig).unwrap(),
+                ClaimOutcome::Skipped {
+                    reason: reason.into()
+                }
+            );
+            assert!(rig.sim.writes().is_empty());
+            assert!(rig.ledger.issue_runs(REPO, ISSUE).unwrap().is_empty());
+        }
+
+        /// The body was edited after the pass's snapshot to add a blocker that is still open:
+        /// the claim reads the live body and skips.
+        #[test]
+        fn a_live_body_that_names_an_open_blocker_is_not_claimed() {
+            let (rig, _) =
+                rig_with_body("Do it.\n\n## Depends on\n- #9\n", vec![(REPO, 9, "open")]);
+            skipped_for(&rig, "blocked by #9 (from Depends on, add the GitHub link)");
+        }
+
+        /// A blocker in another repo is named with its repo.
+        #[test]
+        fn a_live_body_that_names_an_open_blocker_in_another_repo_is_not_claimed() {
+            let (rig, _) = rig_with_body(
+                "## Depends on\n- other/repo#3\n",
+                vec![("other/repo", 3, "open")],
+            );
+            skipped_for(
+                &rig,
+                "blocked by other/repo#3 (from Depends on, add the GitHub link)",
+            );
+        }
+
+        /// Only the blocker that is still open is named.
+        #[test]
+        fn a_live_body_with_one_open_and_one_closed_blocker_names_only_the_open_one() {
+            let (rig, _) = rig_with_body(
+                "## Depends on\n- #4\n- #9\n",
+                vec![(REPO, 4, "closed"), (REPO, 9, "open")],
+            );
+            skipped_for(&rig, "blocked by #9 (from Depends on, add the GitHub link)");
+        }
+
+        #[test]
+        fn a_live_body_whose_blocker_is_closed_is_claimed() {
+            let (rig, _) = rig_with_body("## Depends on\n- #9\n", vec![(REPO, 9, "closed")]);
+            assert!(matches!(
+                claim_it(&rig).unwrap(),
+                ClaimOutcome::Claimed { .. }
+            ));
+        }
+
+        #[test]
+        fn a_live_body_with_no_depends_on_is_claimed_and_reads_no_other_issue() {
+            let (rig, issues) = rig_with_body("Do it.\n", vec![]);
+            assert!(matches!(
+                claim_it(&rig).unwrap(),
+                ClaimOutcome::Claimed { .. }
+            ));
+            assert!(issues.reads.lock().unwrap().is_empty());
         }
 
         #[test]
