@@ -262,23 +262,18 @@ pub struct Paused {
 pub struct ChecksFailed {
     /// The lower-case sha of the read.
     pub sha: String,
+    /// The attempt the read's cause names: the one the failure was decided for.
+    pub attempt: Option<u32>,
     /// The checks that failed, with no result or link.
     pub failed: Vec<CheckStatus>,
-}
-
-/// What a recorded read of the checks decided for the attempt its cause names.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ChecksDecided {
-    /// A check failed.
-    Failed,
-    /// The wait ran out; `missing` when a check never had a result.
-    TimedOut { missing: bool },
 }
 
 /// The read the wait for the checks running out wrote.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChecksTimedOut {
     pub sha: String,
+    /// The attempt the read's cause names: the one whose wait ran out.
+    pub attempt: Option<u32>,
     /// A check never appeared.
     pub missing: bool,
 }
@@ -479,9 +474,6 @@ pub struct Seen {
     /// The checks of the read `checks_passed` names, as it recorded them: a read of an attempt
     /// gated in CI keeps each check's result and link. Empty when `checks_passed` is `None`.
     pub checks_passed_read: Vec<CheckStatus>,
-    /// What each recorded read with a failed check, or written when the wait ran out, decided
-    /// for the attempt its cause names. A decision stands for its attempt.
-    pub checks_decided: BTreeMap<u32, ChecksDecided>,
     /// A `gate_regate` line since the run last changed state or posted the results of a pass: a re-gate is under way.
     pub regating: bool,
     /// What started the re-gate the newest `gate_regate` line begins, judged against the pass on record when it was written.
@@ -1358,23 +1350,10 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                 } else {
                     Vec::new()
                 };
-                let decided_for = event
+                let attempt = event
                     .cause
                     .as_ref()
                     .and_then(|cause| number(cause, "attempt"));
-                let timed_out = cause_text(&event.cause, "reason") == Some(CHECKS_TIMED_OUT);
-                let decided = if checks.iter().any(|check| is(check, "failed")) {
-                    Some(ChecksDecided::Failed)
-                } else if timed_out {
-                    Some(ChecksDecided::TimedOut {
-                        missing: checks.iter().any(|check| is(check, "missing")),
-                    })
-                } else {
-                    None
-                };
-                if let (Some(attempt), Some(decided)) = (decided_for, decided) {
-                    seen.checks_decided.insert(attempt, decided);
-                }
                 let failed: Vec<CheckStatus> = checks
                     .iter()
                     .filter(|check| is(check, "failed"))
@@ -1390,11 +1369,13 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                 if !failed.is_empty() {
                     seen.checks_failed = Some(ChecksFailed {
                         sha: sha.to_lowercase(),
+                        attempt,
                         failed,
                     });
                 } else if cause_text(&event.cause, "reason") == Some(CHECKS_TIMED_OUT) {
                     seen.checks_timed_out = Some(ChecksTimedOut {
                         sha: sha.to_lowercase(),
+                        attempt,
                         missing: checks.iter().any(|check| is(check, "missing")),
                     });
                 }
@@ -3690,6 +3671,7 @@ mod tests {
             );
             let want = ChecksFailed {
                 sha: SHA.to_lowercase(),
+                attempt: None,
                 failed: vec![failed_check("gate"), failed_check("docs")],
             };
             assert_eq!(
@@ -3720,6 +3702,7 @@ mod tests {
                 seen_of(&[timed_out(&pending)]).checks_timed_out,
                 Some(ChecksTimedOut {
                     sha: SHA.to_lowercase(),
+                    attempt: Some(1),
                     missing: false
                 })
             );
@@ -3727,6 +3710,7 @@ mod tests {
                 seen_of(&[timed_out(&[("gate", "missing")])]).checks_timed_out,
                 Some(ChecksTimedOut {
                     sha: SHA.to_lowercase(),
+                    attempt: Some(1),
                     missing: true
                 })
             );
@@ -3754,11 +3738,16 @@ mod tests {
             let pending = with_cause(checks_read(3, &[("gate", "pending")]), cause("x", 4));
             let seen = seen_of(&[failed, timed_out, pending]);
             assert_eq!(
-                seen.checks_decided.into_iter().collect::<Vec<_>>(),
-                [
-                    (2, ChecksDecided::Failed),
-                    (3, ChecksDecided::TimedOut { missing: true })
-                ]
+                seen.checks_failed.map(|failed| failed.attempt),
+                Some(Some(2))
+            );
+            assert_eq!(
+                seen.checks_timed_out,
+                Some(ChecksTimedOut {
+                    sha: SHA.to_lowercase(),
+                    attempt: Some(3),
+                    missing: true
+                })
             );
             let detailed = line(
                 4,

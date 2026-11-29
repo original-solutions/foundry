@@ -72,8 +72,9 @@ pub struct ProjectConfig {
     pub gate: Vec<String>,
     pub required_checks: Vec<String>,
     /// `factory.gate_in_ci`: false when absent, and `true` needs a non-empty `required_checks`.
-    /// With it, an attempt on a pull request that cannot have changed CI is gated on its
-    /// Actions checks alone, with no gate workspace (`runs::gating`, `docs/specs/ci-gate.md`).
+    /// With it, an attempt on a pull request into the default branch that changes nothing under
+    /// `.github/` (so not the workflows CI runs) is gated on its Actions checks alone, with no
+    /// gate workspace (`runs::gating`, `docs/specs/ci-gate.md`).
     pub gate_in_ci: bool,
     pub limits: Limits,
     /// Whether `factory.owner` is set. The value is not kept.

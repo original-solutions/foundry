@@ -335,8 +335,8 @@ use foundry_proto::settings::SharedSettings;
 use foundry_proto::state::{SessionState, TerminalState};
 
 use super::progress::{
-    CHECKS_TIMED_OUT, CI_WAITING, ChecksDecided, CiWaiting, GATE_PASSED, GATE_REQUESTED,
-    GATE_SENDING, PassRecord, Seen, UNREACHABLE_FOR, parse_ci_waiting, read_progress, step_text,
+    CHECKS_TIMED_OUT, CI_WAITING, CiWaiting, GATE_PASSED, GATE_REQUESTED, GATE_SENDING, PassRecord,
+    Seen, UNREACHABLE_FOR, parse_ci_waiting, read_progress, step_text,
 };
 use super::{
     ActionPayload, Closing, Ending, Progress, RunContext, RunError, SendPayload, Stop, StuckStop,
@@ -761,6 +761,37 @@ fn checks_timed_out(minutes: u64, missing: bool) -> String {
     } else {
         format!("the required checks did not finish within {minutes} minutes")
     }
+}
+
+/// What a read of the required checks says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ChecksSay {
+    /// A check failed.
+    Failed,
+    /// Every check passed, and there is at least one.
+    Passed,
+    /// Neither yet: a check is pending or missing.
+    Waiting,
+}
+
+/// What `checks` say, the same for a local gate's pass and an attempt gated in CI.
+fn checks_say(checks: &[CheckStatus]) -> ChecksSay {
+    if checks.iter().any(|check| check.state == CheckState::Failed) {
+        ChecksSay::Failed
+    } else if !checks.is_empty() && checks.iter().all(|check| check.state == CheckState::Passed) {
+        ChecksSay::Passed
+    } else {
+        ChecksSay::Waiting
+    }
+}
+
+/// The names of the checks in `checks` that failed.
+fn failed_names(checks: &[CheckStatus]) -> Vec<String> {
+    checks
+        .iter()
+        .filter(|check| check.state == CheckState::Failed)
+        .map(|check| check.name.clone())
+        .collect()
 }
 
 /// What an attempt gated in CI could not read, in the stuck comment of a wait GitHub never
@@ -1495,12 +1526,7 @@ impl Gate<'_, '_> {
         {
             // The attempt the failure was decided for, read as it was gated.
             let (_, log) = self.fresh()?;
-            let ci = seen
-                .checks_decided
-                .iter()
-                .rev()
-                .find(|(_, decided)| **decided == ChecksDecided::Failed)
-                .is_some_and(|(attempt, _)| log.is_ci(*attempt));
+            let ci = failed.attempt.is_some_and(|attempt| log.is_ci(attempt));
             let list = self.failed_checks(ci, &failed.sha, &failed.failed);
             stop.session_text = Some(prepare_output_tail(&messages::checks_failure_text(
                 &failed.sha,
@@ -1860,8 +1886,8 @@ impl Gate<'_, '_> {
         if pull.mergeable == Mergeable::Conflicting {
             return self.conflicted(seen, attempt, pull, turn);
         }
-        // With `gate_in_ci`, a pull request that cannot have changed CI is gated on its checks,
-        // with no workspace and no slot.
+        // With `gate_in_ci`, a pull request into the default branch that changes nothing under
+        // `.github/` is gated on its checks, with no workspace and no slot.
         match self.choose(&pull)? {
             Choice::Local => {}
             Choice::Again => return Ok(GateStep::NotReady),
@@ -1969,6 +1995,8 @@ impl Gate<'_, '_> {
         {
             return Ok(Choice::Again);
         }
+        // Only `.github/` is guarded (ci-gate.md C2, C3): tests and build scripts can be
+        // edited under either gate, since a local gate runs the pull request's own copies too.
         let guarded = |path: &str| path == ".github" || path.starts_with(".github/");
         let touches_ci = files.files.iter().any(|file| {
             guarded(&file.filename) || file.previous_filename.as_deref().is_some_and(guarded)
@@ -2042,23 +2070,26 @@ impl Gate<'_, '_> {
         if let Some(step) = self.ci_moved(seen, log, wait, &pull)? {
             return Ok(step);
         }
-        let minutes = self.ctx.config.limits.checks_minutes;
-        match seen.checks_decided.get(&attempt) {
-            Some(ChecksDecided::Failed) => {
-                let failed: Vec<String> = seen
-                    .checks_failed
-                    .iter()
-                    .flat_map(|failed| failed.failed.iter().map(|check| check.name.clone()))
-                    .collect();
-                return self.ci_failed(attempt, pull, turn, None, &failed);
-            }
-            Some(ChecksDecided::TimedOut { missing }) => {
-                return self.stuck(
-                    "checks-timed-out",
-                    Stop::new(checks_timed_out(minutes, *missing)),
-                );
-            }
-            None => {}
+        let state = self.ctx.view.session_state(self.session);
+        // A decision on record for this attempt stands.
+        if let Some(failed) = seen
+            .checks_failed
+            .as_ref()
+            .filter(|failed| failed.attempt == Some(attempt))
+        {
+            let names: Vec<String> = failed
+                .failed
+                .iter()
+                .map(|check| check.name.clone())
+                .collect();
+            return self.checks_failed(attempt, pull, state, turn, None, &names);
+        }
+        if let Some(timed) = seen
+            .checks_timed_out
+            .as_ref()
+            .filter(|timed| timed.attempt == Some(attempt))
+        {
+            return self.checks_ran_out(timed.missing);
         }
         if pull.mergeable == Mergeable::Conflicting {
             return self.conflicted(seen, attempt, pull, turn);
@@ -2073,62 +2104,48 @@ impl Gate<'_, '_> {
             Err(error) => return self.ci_unread(log, attempt, CI_UNREAD_CHECKS, error),
         };
         let read = checks_read(&wait.sha, &checks, true);
-        if checks.iter().any(|check| check.state == CheckState::Failed) {
-            // A push that landed after the pull request was read cancels the old head's runs:
-            // the move wins, and a cancelled run spends no retry.
-            if let Some(step) = self.ci_reread(seen, log, wait)? {
-                return Ok(step);
+        match checks_say(&checks) {
+            ChecksSay::Failed => {
+                // A push that landed after the pull request was read cancels the old head's
+                // runs: the move wins, and a cancelled run spends no retry.
+                if let Some(step) = self.ci_reread(seen, log, wait)? {
+                    return Ok(step);
+                }
+                let names = failed_names(&checks);
+                self.checks_failed(attempt, pull, state, turn, Some(read), &names)
             }
-            let failed: Vec<String> = checks
-                .iter()
-                .filter(|check| check.state == CheckState::Failed)
-                .map(|check| check.name.clone())
-                .collect();
-            return self.ci_failed(attempt, pull, turn, Some(read), &failed);
-        }
-        if !checks.is_empty() && checks.iter().all(|check| check.state == CheckState::Passed) {
-            if !pull.is_draft && !seen.ready_outside {
-                self.record(
-                    Event::PrReadyOutside {
-                        pr: self.pr,
-                        by: None,
-                    },
-                    "pr-ready-outside",
-                    attempt,
-                )?;
+            ChecksSay::Passed => {
+                if !pull.is_draft && !seen.ready_outside {
+                    self.record(
+                        Event::PrReadyOutside {
+                            pr: self.pr,
+                            by: None,
+                        },
+                        "pr-ready-outside",
+                        attempt,
+                    )?;
+                }
+                let lines: Vec<(String, i32)> =
+                    checks.iter().map(|check| (check.name.clone(), 0)).collect();
+                self.ci_lines(attempt, &lines)?;
+                if !seen.passed_attempts.contains(&attempt) {
+                    self.step(
+                        &format!("{GATE_PASSED} {} {}", wait.sha, lines.len()),
+                        GATE_PASSED,
+                        Some(attempt),
+                    )?;
+                }
+                // After the pass, which clears the reads before it: this one decided it.
+                self.record(read, "required-checks-read", attempt)?;
+                let (seen, log) = self.fresh()?;
+                let pass = seen
+                    .pass
+                    .clone()
+                    .ok_or_else(|| RunError::Invalid("the pass is not on record".into()))?;
+                self.after_pass(&seen, &log, &pass, state, turn)
             }
-            let lines: Vec<(String, i32)> =
-                checks.iter().map(|check| (check.name.clone(), 0)).collect();
-            self.ci_lines(attempt, &lines)?;
-            if !seen.passed_attempts.contains(&attempt) {
-                self.step(
-                    &format!("{GATE_PASSED} {} {}", wait.sha, lines.len()),
-                    GATE_PASSED,
-                    Some(attempt),
-                )?;
-            }
-            // After the pass, which clears the reads before it: this one decided it.
-            self.record(read, "required-checks-read", attempt)?;
-            let (seen, log) = self.fresh()?;
-            let pass = seen
-                .pass
-                .clone()
-                .ok_or_else(|| RunError::Invalid("the pass is not on record".into()))?;
-            let state = self.ctx.view.session_state(self.session);
-            return self.after_pass(&seen, &log, &pass, state, turn);
+            ChecksSay::Waiting => self.checks_pending(log, attempt, &checks, read),
         }
-        let waited = self.waited(log.checks_wait, CHECKS_WAITING, Some(attempt))?;
-        if waited < Duration::from_secs(minutes.saturating_mul(60)) {
-            return Ok(GateStep::ChecksPending);
-        }
-        let missing = checks
-            .iter()
-            .any(|check| check.state == CheckState::Missing);
-        self.record(read, CHECKS_TIMED_OUT, attempt)?;
-        self.stuck(
-            "checks-timed-out",
-            Stop::new(checks_timed_out(minutes, missing)),
-        )
     }
 
     /// The head or the base of the pull request `pull` is not the one `wait` waits on: a base
@@ -2204,41 +2221,52 @@ impl Gate<'_, '_> {
         what: &str,
         error: TrackerError,
     ) -> Result<GateStep, RunError> {
-        let minutes = self.ctx.config.limits.checks_minutes;
-        let waited = self.waited(log.checks_wait, CHECKS_WAITING, Some(attempt))?;
-        if waited < Duration::from_secs(minutes.saturating_mul(60)) {
+        if !self.wait_ran_out(log, attempt)? {
             return Err(error.into());
         }
+        let minutes = self.ctx.config.limits.checks_minutes;
         self.stuck(
             "checks-timed-out",
             Stop::new(format!("{what} could not be read within {minutes} minutes")),
         )
     }
 
-    /// The checks `failed` of the attempt gated in CI failed: the read is recorded (once the
-    /// session can take the failure, as after a local gate) before the attempt's lines, and the
-    /// failure goes back as a check failure, spending a retry. `read` is `None` for a decision
-    /// already on record.
-    fn ci_failed(
+    /// Whether `checks_minutes` have passed since the wait for attempt `attempt`'s checks began,
+    /// on the sleep-counting clock (`waited`).
+    fn wait_ran_out(&self, log: &Log, attempt: u32) -> Result<bool, RunError> {
+        let minutes = self.ctx.config.limits.checks_minutes;
+        let waited = self.waited(log.checks_wait, CHECKS_WAITING, Some(attempt))?;
+        Ok(waited >= Duration::from_secs(minutes.saturating_mul(60)))
+    }
+
+    /// The required checks of attempt `attempt`, read as `read`, are neither all passed nor any
+    /// failed: they are waited for up to `checks_minutes` from the wait's start, then the read
+    /// is recorded and the run is stuck.
+    fn checks_pending(
         &self,
+        log: &Log,
         attempt: u32,
-        pull: PullRequest,
-        turn: Option<u64>,
-        read: Option<Event>,
-        failed: &[String],
+        checks: &[CheckStatus],
+        read: Event,
     ) -> Result<GateStep, RunError> {
-        let Some(state) = self.ctx.view.session_state(self.session) else {
-            return self.stuck("session-gone", Stop::new(SESSION_GONE));
-        };
-        if !can_take_a_message(state) || turn.is_none() {
-            return Ok(GateStep::NotReady);
+        if !self.wait_ran_out(log, attempt)? {
+            return Ok(GateStep::ChecksPending);
         }
-        if let Some(read) = read {
-            self.record(read, "required-checks-failed", attempt)?;
-        }
-        let lines: Vec<(String, i32)> = failed.iter().map(|name| (name.clone(), 1)).collect();
-        self.ci_lines(attempt, &lines)?;
-        self.fail_attempt(attempt, Kind::Checks, Some(pull), turn)
+        let missing = checks
+            .iter()
+            .any(|check| check.state == CheckState::Missing);
+        self.record(read, CHECKS_TIMED_OUT, attempt)?;
+        self.checks_ran_out(missing)
+    }
+
+    /// The wait for the required checks ran out: stuck, `missing` when a check never had a
+    /// result.
+    fn checks_ran_out(&self, missing: bool) -> Result<GateStep, RunError> {
+        let minutes = self.ctx.config.limits.checks_minutes;
+        self.stuck(
+            "checks-timed-out",
+            Stop::new(checks_timed_out(minutes, missing)),
+        )
     }
 
     /// The checks that decided attempt `attempt`, gated in CI, as its `gate_command` lines (exit
@@ -3111,8 +3139,6 @@ impl Gate<'_, '_> {
             return self.finish_pass(pass, true);
         }
         let attempt = pass.attempt;
-        let minutes = self.ctx.config.limits.checks_minutes;
-        let timed_out = |missing: bool| checks_timed_out(minutes, missing);
         // A pass gated in CI is read as it was decided, by the Actions runs alone.
         let ci = log.is_ci(attempt);
         // A decision on record stands.
@@ -3121,52 +3147,48 @@ impl Gate<'_, '_> {
             .as_ref()
             .is_some_and(|failed| failed.sha == pass.sha)
         {
-            return self.checks_failed(pass, &pull, state, turn, None);
+            return self.checks_failed(attempt, pull, state, turn, None, &[]);
         }
         if let Some(timed) = seen
             .checks_timed_out
             .as_ref()
             .filter(|timed| timed.sha == pass.sha)
         {
-            return self.stuck("checks-timed-out", Stop::new(timed_out(timed.missing)));
+            return self.checks_ran_out(timed.missing);
         }
         let checks = self.read_checks(ci, &pass.sha, required)?;
         let read = checks_read(&pass.sha, &checks, ci);
-        if checks.iter().any(|check| check.state == CheckState::Failed) {
-            // On a pass gated in CI, as in its wait, a push that landed after the pull request
-            // was read wins over the old head's cancelled runs.
-            if let Some(wait) = log.ci_of(pass.attempt)
-                && let Some(step) = self.ci_reread(seen, log, wait)?
-            {
-                return Ok(step);
+        match checks_say(&checks) {
+            ChecksSay::Failed => {
+                // On a pass gated in CI, as in its wait, a push that landed after the pull
+                // request was read wins over the old head's cancelled runs.
+                if let Some(wait) = log.ci_of(attempt)
+                    && let Some(step) = self.ci_reread(seen, log, wait)?
+                {
+                    return Ok(step);
+                }
+                self.checks_failed(attempt, pull, state, turn, Some(read), &[])
             }
-            return self.checks_failed(pass, &pull, state, turn, Some(read));
+            ChecksSay::Passed => {
+                self.record(read, "required-checks-read", attempt)?;
+                self.finish_pass(pass, true)
+            }
+            ChecksSay::Waiting => self.checks_pending(log, attempt, &checks, read),
         }
-        if checks.iter().all(|check| check.state == CheckState::Passed) {
-            self.record(read, "required-checks-read", attempt)?;
-            return self.finish_pass(pass, true);
-        }
-        // The wait is counted on the sleep-counting clock (`waited`).
-        let waited = self.waited(log.checks_wait, CHECKS_WAITING, Some(attempt))?;
-        if waited < Duration::from_secs(minutes.saturating_mul(60)) {
-            return Ok(GateStep::ChecksPending);
-        }
-        let missing = checks
-            .iter()
-            .any(|check| check.state == CheckState::Missing);
-        self.record(read, CHECKS_TIMED_OUT, attempt)?;
-        self.stuck("checks-timed-out", Stop::new(timed_out(missing)))
     }
 
-    /// A required check failed on the pass: it goes back to the session once the session can
-    /// take it.
+    /// A required check of attempt `attempt` failed: it goes back to the session once the
+    /// session can take it. `read`, when this pass made it, is recorded first. `ci_failed` names
+    /// the failed checks of an attempt gated in CI that no pass recorded, whose lines and
+    /// `gate_finished` are written next (`ci_lines`); it is empty for a pass on record.
     fn checks_failed(
         &self,
-        pass: &PassRecord,
-        pull: &PullRequest,
+        attempt: u32,
+        pull: PullRequest,
         state: Option<SessionState>,
         turn: Option<u64>,
         read: Option<Event>,
+        ci_failed: &[String],
     ) -> Result<GateStep, RunError> {
         let Some(state) = state else {
             return self.stuck("session-gone", Stop::new(SESSION_GONE));
@@ -3175,9 +3197,14 @@ impl Gate<'_, '_> {
             return Ok(GateStep::NotReady);
         }
         if let Some(read) = read {
-            self.record(read, "required-checks-failed", pass.attempt)?;
+            self.record(read, "required-checks-failed", attempt)?;
         }
-        self.fail_attempt(pass.attempt, Kind::Checks, Some(pull.clone()), turn)
+        if !ci_failed.is_empty() {
+            let lines: Vec<(String, i32)> =
+                ci_failed.iter().map(|name| (name.clone(), 1)).collect();
+            self.ci_lines(attempt, &lines)?;
+        }
+        self.fail_attempt(attempt, Kind::Checks, Some(pull), turn)
     }
 
     /// The rest of a passing gate, in this order: every gate workspace archived or left, the
@@ -10636,32 +10663,7 @@ mod tests {
                 let (rig, run, hub) = ci_built();
                 busy(&hub, HEAD);
                 assert_eq!(go(&rig, &run), GateStep::ChecksPending);
-                // A pass that recorded `gate-passed` and was cut before its read.
-                for name in ["lint", "test"] {
-                    rig.write(
-                        &run,
-                        Event::GateCommand {
-                            attempt: 1,
-                            command: format!("required check {name}"),
-                            exit_code: 0,
-                            duration_ms: 0,
-                        },
-                    );
-                }
-                rig.write(
-                    &run,
-                    Event::GateFinished {
-                        attempt: 1,
-                        total_ms: 0,
-                    },
-                );
-                rig.ctx()
-                    .record_step(
-                        &run,
-                        &format!("{GATE_PASSED} {HEAD} 2"),
-                        &Cause::new(CauseStep::Gate, GATE_PASSED).attempt(1),
-                    )
-                    .unwrap();
+                pass_cut_before_its_read(&rig, &run);
                 hub.set_draft(!ready);
                 test_ended(&hub, HEAD, "cancelled");
                 hub.set_head_after_checks(MOVED);
@@ -10671,6 +10673,36 @@ mod tests {
                 assert!(has_step(&rig, &run, &format!("{GATE_HEAD_MOVED}1 {MOVED}")));
                 assert!(hub.lock().pulls[&12].draft, "{ready}");
             }
+        }
+
+        /// A CI pass on `HEAD` for attempt 1 that wrote its lines, its `gate_finished` and
+        /// `gate-passed`, and was cut before its read.
+        fn pass_cut_before_its_read(rig: &Rig, run: &RunId) {
+            for name in ["lint", "test"] {
+                rig.write(
+                    run,
+                    Event::GateCommand {
+                        attempt: 1,
+                        command: format!("required check {name}"),
+                        exit_code: 0,
+                        duration_ms: 0,
+                    },
+                );
+            }
+            rig.write(
+                run,
+                Event::GateFinished {
+                    attempt: 1,
+                    total_ms: 0,
+                },
+            );
+            rig.ctx()
+                .record_step(
+                    run,
+                    &format!("{GATE_PASSED} {HEAD} 2"),
+                    &Cause::new(CauseStep::Gate, GATE_PASSED).attempt(1),
+                )
+                .unwrap();
         }
 
         // The mutation pass.
@@ -10739,6 +10771,103 @@ mod tests {
             assert_eq!(go(&rig, &run), GateStep::SentBack { attempt: 1 });
             assert!(!has_step(&rig, &run, "gate-passed "));
             assert!(!rig.sim.writes().iter().any(|w| w.contains("pr ready 12")));
+        }
+
+        // Review round 1.
+
+        #[test]
+        fn a_ci_pass_resumed_after_its_gate_passed_step_counts_the_actions_runs_alone() {
+            let (rig, run, hub) = ci_built();
+            busy(&hub, HEAD);
+            assert_eq!(go(&rig, &run), GateStep::ChecksPending);
+            pass_cut_before_its_read(&rig, &run);
+            // Another app says `test` passed; Actions has not run it.
+            hub.set_runs(
+                HEAD,
+                &[
+                    ("lint", "completed", Some("success"), ACTIONS),
+                    ("test", "completed", Some("success"), OTHER_APP),
+                ],
+            );
+            assert_eq!(go(&rig, &run), GateStep::ChecksPending);
+            assert!(!rig.sim.writes().iter().any(|w| w.contains("pr ready 12")));
+            assert_eq!(rig.sim.labels(), ["factory:building"]);
+            green(&hub, HEAD);
+            assert_eq!(go(&rig, &run), GateStep::Passed { pr: 12 });
+            let reads: Vec<Value> = rig
+                .events(&run)
+                .into_iter()
+                .filter(|event| event.event == "checks_read")
+                .map(|event| event.data["checks"].clone())
+                .collect();
+            assert_eq!(
+                reads.last(),
+                Some(&json!([
+                    {"name": "lint", "state": "passed", "conclusion": "success",
+                        "url": run_url("lint", ACTIONS)},
+                    {"name": "test", "state": "passed", "conclusion": "success",
+                        "url": run_url("test", ACTIONS)},
+                ]))
+            );
+            assert_eq!(
+                comments_holding(&rig, "**Factory gate: passed**"),
+                [ci_comment(HEAD, 1)]
+            );
+        }
+
+        #[test]
+        fn a_wait_that_ran_out_on_record_stays_stuck_even_if_the_checks_pass_by_then() {
+            let (rig, run, hub) = ci_built();
+            busy(&hub, HEAD);
+            assert_eq!(go(&rig, &run), GateStep::ChecksPending);
+            // The read the deadline wrote, recorded before the pass died.
+            rig.ctx()
+                .record(
+                    &run,
+                    Event::ChecksRead {
+                        sha: HEAD.into(),
+                        checks: vec![
+                            CheckRead {
+                                name: "lint".into(),
+                                state: "passed".into(),
+                                conclusion: Some("success".into()),
+                                url: None,
+                            },
+                            CheckRead {
+                                name: "test".into(),
+                                state: "missing".into(),
+                                conclusion: None,
+                                url: None,
+                            },
+                        ],
+                    },
+                    &Cause::new(CauseStep::Gate, CHECKS_TIMED_OUT).attempt(1),
+                )
+                .unwrap();
+            green(&hub, HEAD);
+            let step = go(&rig, &run);
+            assert_stuck(
+                &rig,
+                &run,
+                &step,
+                "checks-timed-out",
+                "a required check was not reported within 30 minutes",
+            );
+            assert!(!has_step(&rig, &run, "gate-passed "));
+            assert!(!rig.sim.writes().iter().any(|w| w.contains("pr ready 12")));
+        }
+
+        #[test]
+        fn a_failure_decided_for_one_attempt_does_not_decide_the_next_on_the_same_head() {
+            let (mut rig, run, hub) = ci_built();
+            test_ended(&hub, HEAD, "failure");
+            assert_eq!(go(&rig, &run), GateStep::SentBack { attempt: 1 });
+            // The session answers without a push, and a rerun of `test` passes.
+            green(&hub, HEAD);
+            reported_again(&mut rig, &run, &hub, 2);
+            assert_eq!(go(&rig, &run), GateStep::Passed { pr: 12 });
+            assert_eq!(waits(&rig, &run), [wait_of(1, HEAD), wait_of(2, HEAD)]);
+            assert_eq!(sends(&rig).len(), 1);
         }
     }
 }
