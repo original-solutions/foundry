@@ -2298,9 +2298,12 @@ mod tests {
         }
     }
 
-    /// The session's process ended with no turn: an interruption.
+    /// The session's process ended after it took its launch, with no turn ended: an
+    /// interruption.
     fn failed() -> StoreView {
-        fleet(Some(SessionState::Failed)).build()
+        fleet(Some(SessionState::Failed))
+            .turn(turn_of(session(), old(), 0, 1))
+            .build()
     }
 
     /// The session is gone: the fleet shows no session, and no record of its workspace.
@@ -6551,6 +6554,95 @@ mod tests {
                 )),
                 "{detail}"
             );
+        }
+    }
+
+    /// #484: a session that ends before it takes its launch never got going. The run goes stuck
+    /// in the pass that sees it, under its own code, with no turn asked of the worker and no
+    /// resume spent; a session that took its launch keeps the interruption's handling.
+    mod a_session_that_fails_at_launch {
+        use super::*;
+
+        /// A building run whose session shows `state` and, when given, `turn` as its turn
+        /// record.
+        fn ended_at_launch(state: SessionState, turn: Option<SessionTurn>) -> (Rig, RunId) {
+            let mut rig = Rig::new();
+            let run = run_id(1);
+            building(&rig, &run);
+            let view = fleet(Some(state));
+            rig.view = match turn {
+                Some(turn) => view.turn(turn),
+                None => view,
+            }
+            .build();
+            (rig, run)
+        }
+
+        #[test]
+        fn goes_stuck_in_one_pass_naming_the_session_and_asks_the_worker_for_no_turn() {
+            for state in [SessionState::Failed, SessionState::Finished] {
+                for turn in [None, Some(turn_of(session(), old(), 0, 0))] {
+                    let (rig, run) = ended_at_launch(state, turn.clone());
+                    let reason = messages::session_failed_at_launch(&session());
+                    assert_eq!(
+                        pass(&rig, &run),
+                        ResumeStep::Stuck {
+                            reason: reason.clone()
+                        },
+                        "{state:?} {turn:?}"
+                    );
+                    assert!(
+                        !rig.worker
+                            .calls()
+                            .iter()
+                            .any(|call| matches!(call, Call::Turn { .. })),
+                        "{:?}",
+                        rig.worker.calls()
+                    );
+                    assert!(interruptions(&rig, &run).is_empty());
+                    assert!(rig.finished(&run));
+                    assert_eq!(rig.sim.labels(), vec!["factory:stuck"]);
+                    let stuck = rig
+                        .events(&run)
+                        .into_iter()
+                        .find(|e| e.event == "stuck")
+                        .unwrap();
+                    assert_eq!(stuck.cause.unwrap()["reason"], STUCK_AT_LAUNCH);
+                    let recorded = stuck.data["reason"].as_str().unwrap().to_owned();
+                    assert!(recorded.contains(SESSION), "{recorded}");
+                    assert!(recorded.contains("failed when it launched"), "{recorded}");
+                    assert!(!recorded.contains(messages::TIME_LIMIT), "{recorded}");
+                    let comment = the_stuck_comment(&rig);
+                    assert!(comment.contains(&reason), "{comment}");
+                    // Its sessions are ended and its workspace kept, as any stuck run's.
+                    assert!(archive_calls(&rig).is_empty());
+                    assert!(
+                        rig.worker
+                            .calls()
+                            .contains(&Call::EndSessions { workspace: old() }),
+                        "{:?}",
+                        rig.worker.calls()
+                    );
+                }
+            }
+        }
+
+        #[test]
+        fn a_session_that_took_its_launch_and_then_failed_is_still_an_interruption() {
+            let (rig, run) = ended_at_launch(
+                SessionState::Failed,
+                Some(turn_of(session(), old(), 0, 1)),
+            );
+            never_written(&rig);
+            pass_one(&rig, &run);
+            assert_eq!(rig.worker.calls()[0], probe(1));
+        }
+
+        #[test]
+        fn a_session_still_starting_is_left_alone() {
+            let (rig, run) = ended_at_launch(SessionState::Starting, None);
+            assert!(is_skipped(&pass(&rig, &run)));
+            assert!(!rig.finished(&run));
         }
     }
 
