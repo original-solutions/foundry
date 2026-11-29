@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { byTodo, firstLine, heading, type AttentionItem } from "./attention";
+import { byTodo, collapsed, firstLine, heading, type AttentionItem } from "./attention";
 
 const item = (id: string, kind: string, over: Partial<AttentionItem> = {}): AttentionItem => ({
   id,
@@ -105,5 +105,45 @@ describe("firstLine", () => {
 
   it("is the whole text when it has one line", () => {
     expect(firstLine("build-box has not been heard from")).toBe("build-box has not been heard from");
+  });
+});
+
+describe("collapsed", () => {
+  const stuck = "The factory's run of original-solutions/people-hub#1117 is stuck: the session stopped and said it was stuck";
+
+  it("is the first line up to its first \": \" and then the first line of the second paragraph", () => {
+    expect(collapsed(`${stuck}\n\nI built issue #1117 and opened draft PR #1234, but make check fails on this machine.\nMore.`)).toBe(
+      "The factory's run of original-solutions/people-hub#1117 is stuck: I built issue #1117 and opened draft PR #1234, but make check fails on this machine.",
+    );
+  });
+
+  it("is the first line when the text has one paragraph", () => {
+    expect(collapsed(stuck)).toBe(stuck);
+    expect(collapsed("The factory's run of tc/people-hub#7 is stuck: make check fails on main\nReportingEdgeTest > totals 7")).toBe(
+      "The factory's run of tc/people-hub#7 is stuck: make check fails on main",
+    );
+  });
+
+  it("skips blank lines before the second paragraph's first line", () => {
+    expect(collapsed(`${stuck}\n\n\n  \nmake check fails here.\nMore.`)).toBe(
+      "The factory's run of original-solutions/people-hub#1117 is stuck: make check fails here.",
+    );
+  });
+
+  it("takes the second paragraph after a first paragraph of several lines, trimmed", () => {
+    expect(collapsed("acme/app#7 is stuck: a\nb\n\n  why it stopped  \nmore")).toBe("acme/app#7 is stuck: why it stopped");
+  });
+
+  it("takes the second paragraph whoever wrote it, as the gate's message after a gate stop", () => {
+    expect(
+      collapsed(
+        "The factory's run of acme/app#7 is stuck: the gate failed after 3 attempts\n\nThe factory gate failed. Fix the cause, commit, and reply when done.\n\nCommand: make check",
+      ),
+    ).toBe("The factory's run of acme/app#7 is stuck: The factory gate failed. Fix the cause, commit, and reply when done.");
+  });
+
+  it("is the first line when that line has no \": \" or the text after the blank line is empty", () => {
+    expect(collapsed("make check failed\n\nReportingEdgeTest > a\nReportingEdgeTest > b")).toBe("make check failed");
+    expect(collapsed(`${stuck}\n\n  \n`)).toBe(stuck);
   });
 });

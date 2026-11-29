@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient, type UseMutationResult } from "@
 import { Link } from "@tanstack/react-router";
 import { useId, useState } from "react";
 import { pollEvery } from "../poll";
-import { attentionItems, byTodo, closable, dismissable, firstLine, heading, retryable, settle, type AttentionGroup, type AttentionItem } from "./attention";
+import { attentionItems, byTodo, closable, collapsed, dismissable, heading, retryable, settle, type AttentionGroup, type AttentionItem } from "./attention";
 
 /** How often the list is read, so an item shows within 5 seconds of what raised it. */
 export const ATTENTION_EVERY = 2000;
@@ -27,14 +27,33 @@ export function AttentionList({ folded = false }: { folded?: boolean }) {
   return items.length > 0 ? <Items items={items} folded={folded} /> : null;
 }
 
-/** Mounted while anything needs attention, so the fold starts over when the card shows again, as the waiting list's does. */
+/** What a retry that answered 204 says under its item. */
+export const BACK_ON_READY = "Back on factory:ready. The factory claims it on its next pass.";
+
+/**
+ * Mounted while anything needs attention, so the fold starts over when the card shows again, as the waiting list's does.
+ * A retried item stays listed until the factory's next pass claims its issue, so the card keeps which items it retried
+ * and says so under each in place of its Retry, until that item leaves the list.
+ */
 function Items({ items, folded }: { items: AttentionItem[]; folded: boolean }) {
   const client = useQueryClient();
   const [open, setOpen] = useState(!folded);
+  const [retried, setRetried] = useState<ReadonlySet<string>>(new Set());
   const settling = useMutation({
     mutationFn: settle,
+    onSuccess: (_, item) => {
+      if (retryable(item)) setRetried((ids) => new Set(ids).add(item.id));
+    },
     onSettled: () => client.invalidateQueries({ queryKey: key, exact: true }),
   });
+  // Forget a retried item once a read leaves it out, so it offers Retry again if it comes back.
+  const [read, setRead] = useState(items);
+  if (read !== items) {
+    setRead(items);
+    const listed = new Set(items.map((item) => item.id));
+    if ([...retried].some((id) => !listed.has(id))) setRetried(new Set([...retried].filter((id) => listed.has(id))));
+  }
+  const acting: Acting = { settling, retried };
 
   return (
     <section
@@ -60,9 +79,9 @@ function Items({ items, folded }: { items: AttentionItem[]; folded: boolean }) {
         <ul className="max-h-[50vh] divide-y divide-neutral-800 overflow-y-auto border-t border-neutral-800">
           {byTodo(items).map((group) =>
             group.items.length === 1 ? (
-              <Single key={group.key} item={group.items[0]} settling={settling} />
+              <Single key={group.key} item={group.items[0]} acting={acting} />
             ) : (
-              <Group key={group.key} group={group} settling={settling} />
+              <Group key={group.key} group={group} acting={acting} />
             ),
           )}
         </ul>
@@ -73,8 +92,14 @@ function Items({ items, folded }: { items: AttentionItem[]; folded: boolean }) {
 
 type Settling = UseMutationResult<void, Error, AttentionItem>;
 
+/** The card's one mutation for every item's button, and the items whose retry it has already answered 204 for. */
+interface Acting {
+  settling: Settling;
+  retried: ReadonlySet<string>;
+}
+
 /** The only item of its kind and todo: what happened, what to do and its machine, in full. */
-function Single({ item, settling }: { item: AttentionItem; settling: Settling }) {
+function Single({ item, acting }: { item: AttentionItem; acting: Acting }) {
   return (
     <li className="space-y-1 px-3 py-2">
       <p className="flex items-baseline gap-2">
@@ -83,18 +108,18 @@ function Single({ item, settling }: { item: AttentionItem; settling: Settling })
       </p>
       <p className="whitespace-pre-line text-neutral-200">{item.what}</p>
       <p className="text-neutral-400">{item.todo}</p>
-      {acts(item) && (
+      {acts(item, acting) && (
         <p className="flex gap-3 pt-1">
-          <Actions item={item} settling={settling} />
+          <Actions item={item} acting={acting} />
         </p>
       )}
-      <Failure item={item} settling={settling} />
+      <Outcome item={item} acting={acting} />
     </li>
   );
 }
 
 /** Several items of one kind and todo: counted once, their todo and shared machine said once, one line each. */
-function Group({ group, settling }: { group: AttentionGroup; settling: Settling }) {
+function Group({ group, acting }: { group: AttentionGroup; acting: Acting }) {
   const id = useId();
   return (
     <li aria-labelledby={id} className="space-y-1 px-3 py-2">
@@ -107,15 +132,15 @@ function Group({ group, settling }: { group: AttentionGroup; settling: Settling 
       {group.todo !== null && <p className="text-neutral-400">{group.todo}</p>}
       <ul className="space-y-0.5 pt-1">
         {group.items.map((item) => (
-          <Line key={item.id} item={item} group={group} settling={settling} />
+          <Line key={item.id} item={item} group={group} acting={acting} />
         ))}
       </ul>
     </li>
   );
 }
 
-/** One item of a group: the first line of what happened, opening to all of it and anything the group does not say for it. */
-function Line({ item, group, settling }: { item: AttentionItem; group: AttentionGroup; settling: Settling }) {
+/** One item of a group: what happened on one line (`collapsed`), opening to all of it and anything the group does not say for it. */
+function Line({ item, group, acting }: { item: AttentionItem; group: AttentionGroup; acting: Acting }) {
   const [open, setOpen] = useState(false);
   return (
     <li>
@@ -131,12 +156,12 @@ function Line({ item, group, settling }: { item: AttentionItem; group: Attention
           <span aria-hidden="true" className="text-neutral-500">
             {open ? "▾" : "▸"}
           </span>
-          <span className="truncate">{firstLine(item.what)}</span>
+          <span className="truncate">{collapsed(item.what)}</span>
         </button>
         {group.machine_name === null && <span className="shrink-0 text-xs text-neutral-500">{item.machine_name}</span>}
-        {acts(item) && (
+        {acts(item, acting) && (
           <span className="flex shrink-0 gap-3">
-            <Actions item={item} settling={settling} />
+            <Actions item={item} acting={acting} />
           </span>
         )}
       </div>
@@ -146,15 +171,20 @@ function Line({ item, group, settling }: { item: AttentionItem; group: Attention
           {group.todo === null && <p className="text-neutral-400">{item.todo}</p>}
         </div>
       )}
-      <Failure item={item} settling={settling} />
+      <Outcome item={item} acting={acting} />
     </li>
   );
 }
 
-/** Whether the item has a link or terminal to open or a button of its own. */
-const acts = (item: AttentionItem) => item.issue_url !== null || item.pr_url !== null || item.terminal !== null || dismissable(item) || closable(item) || retryable(item);
+/** Whether the item still offers a retry: it is retryable and the card has not had a 204 for its retry yet. */
+const offersRetry = (item: AttentionItem, { retried }: Acting) => retryable(item) && !retried.has(item.id);
 
-function Actions({ item, settling }: { item: AttentionItem; settling: Settling }) {
+/** Whether the item has a link or terminal to open or a button of its own. */
+const acts = (item: AttentionItem, acting: Acting) =>
+  item.issue_url !== null || item.pr_url !== null || item.terminal !== null || dismissable(item) || closable(item) || offersRetry(item, acting);
+
+function Actions({ item, acting }: { item: AttentionItem; acting: Acting }) {
+  const { settling } = acting;
   return (
     <>
       {item.issue_url && (
@@ -182,7 +212,7 @@ function Actions({ item, settling }: { item: AttentionItem; settling: Settling }
           {closable(item) ? "Close terminal" : "Dismiss"}
         </button>
       )}
-      {retryable(item) && (
+      {offersRetry(item, acting) && (
         <button
           type="button"
           disabled={settling.isPending && settling.variables?.id === item.id}
@@ -196,10 +226,17 @@ function Actions({ item, settling }: { item: AttentionItem; settling: Settling }
   );
 }
 
-function Failure({ item, settling }: { item: AttentionItem; settling: Settling }) {
-  return settling.isError && settling.variables?.id === item.id ? (
-    <p role="alert" className="text-red-400">
-      {settling.error.message}
+/** Under the item: why its last button press failed, or that its retry put it back on factory:ready. */
+function Outcome({ item, acting: { settling, retried } }: { item: AttentionItem; acting: Acting }) {
+  if (settling.isError && settling.variables?.id === item.id)
+    return (
+      <p role="alert" className="text-red-400">
+        {settling.error.message}
+      </p>
+    );
+  return retried.has(item.id) ? (
+    <p role="status" className="text-emerald-400">
+      {BACK_ON_READY}
     </p>
   ) : null;
 }
