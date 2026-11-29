@@ -78,10 +78,11 @@ fn text_of(hook: Hook, payload: &serde_json::Value) -> String {
         .to_owned()
 }
 
-/// Takes `payload` into the session's brief, with the gateway key and every live session's
-/// token hidden in what it keeps.
+/// Takes `payload` into the session's brief, with every live session's token and what it was
+/// given (its gateway key and, on a factory session, `GH_TOKEN`) hidden in what it keeps. Those
+/// are held in memory, so a hook never reads the secret store.
 fn note(inner: &Inner, live: &Live, payload: &serde_json::Value) {
-    let memory = inner.memory_secrets();
+    let memory = inner.live_secrets();
     let secrets: Vec<&str> = memory.iter().map(String::as_str).collect();
     let at = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

@@ -36,6 +36,10 @@
 //! - `POST /api/machines/{id}/remove`: removes a machine from the fleet, see [`machine_remove`].
 //! - `POST /api/machines/{id}/update` `{tag}`: installs the machine's ready release, from any
 //!   machine, see [`machine_update`].
+//! - `POST /api/machines/{id}/secrets` `{name, value}` and `POST /api/machines/{id}/github/default`
+//!   `{login}`: store a GitHub token, the gateway key or the gateway management key, and name the
+//!   default GitHub login, on machine `{id}`, from any machine. Write-only: see
+//!   [`machine_settings`].
 //! - `POST /api/workspaces` `{project, base, name, machine}`: makes a workspace, `201 {id}`, on
 //!   the machine `machine` names, or on this machine when it is absent. When the workspace is
 //!   made but its setup could not be started, it is still `201`, with an `error` beside the
@@ -151,6 +155,7 @@ pub mod machine_limits;
 pub mod machine_names;
 pub mod machine_priority;
 pub mod machine_remove;
+pub mod machine_settings;
 pub mod machine_update;
 mod pr;
 pub mod projects;
@@ -174,10 +179,6 @@ pub struct Api {
     /// its MagicDNS short name and its `<name>.<tailnet>.ts.net` name. The daemon fills it;
     /// empty means only addresses and `localhost` are trusted in a `Host`.
     pub names: Vec<String>,
-    /// Why sessions cannot start on this machine, said as a `503` to a session start for one of
-    /// its own workspaces: a daemon with no gateway. `None` until the daemon sets it. A start
-    /// for another machine's workspace is still carried there.
-    pub sessions_refused: Option<String>,
     /// The creates waiting for a machine to qualify, which [`placement::run`] places.
     pub placements: Arc<Queue>,
     /// The secret store whose known secrets the events socket hides in the factory statuses
@@ -201,7 +202,6 @@ impl Api {
             terminals,
             workspaces,
             sessions,
-            sessions_refused: None,
             placements,
             names,
             secrets: None,
@@ -499,6 +499,9 @@ impl IntoResponse for ApiError {
             Self::Session(e) => (
                 match e {
                     SessionError::Terminal(e) => terminal_status(e),
+                    // No gateway URL or key, said in plain words: shells, sync and the
+                    // sessions of other machines still work.
+                    SessionError::Refused(_) => StatusCode::SERVICE_UNAVAILABLE,
                     _ => StatusCode::INTERNAL_SERVER_ERROR,
                 },
                 e.to_string(),
@@ -1157,12 +1160,6 @@ pub(crate) async fn start_on(
     prompt: Option<&str>,
 ) -> Result<(StatusCode, serde_json::Value), CallError> {
     if machine == api.peers.me() {
-        if let Some(said) = &api.sessions_refused {
-            return Ok((
-                StatusCode::SERVICE_UNAVAILABLE,
-                serde_json::json!({ "error": said }),
-            ));
-        }
         let started = start_here(api, workspace, model.to_owned(), prompt.map(str::to_owned));
         return Ok(match started.await {
             Ok(session) => (
@@ -1270,9 +1267,6 @@ async fn start_session(
     Path(id): Path<String>,
     Body(start): Body<Start>,
 ) -> Result<Response, ApiError> {
-    if let Some(said) = &api.sessions_refused {
-        return Ok(error(StatusCode::SERVICE_UNAVAILABLE, said.clone()));
-    }
     let id = parse_id(&id, "workspace", WorkspaceId)?;
     check_prompt(start.prompt.as_deref())?;
     let session = start_here(&api, id, start.model, start.prompt).await?;
@@ -1364,7 +1358,7 @@ mod factory_events {
     use crate::factory::ledger::Ledger;
     use crate::factory::ledger::events::{Cause, CauseStep, Event};
     use crate::secrets::Secrets;
-    use crate::sessions::{self, Gateway};
+    use crate::sessions;
     use crate::sync::{Conn, Dialer};
 
     const WAIT: Duration = Duration::from_secs(20);
@@ -1450,10 +1444,7 @@ mod factory_events {
                 claude: vec!["claude".into()],
                 claude_json: dir.path().join(".claude.json"),
                 hook_port: 9,
-                gateway: Gateway {
-                    base_url: "http://127.0.0.1:9/gateway".into(),
-                    key: "gw-key".into(),
-                },
+                gateway_url: Some("http://127.0.0.1:9/gateway".into()),
             },
         ));
         let peers = Peers::new(me, store.clone(), Arc::new(NoDial));

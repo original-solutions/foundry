@@ -889,6 +889,63 @@ fn a_session_start_with_a_gateway_gives_the_child_its_url_and_key() {
     assert!(!fixture.log().contains(key), "the key reached the log");
 }
 
+#[test]
+fn a_daemon_with_a_gateway_url_and_no_key_starts_a_session_once_the_key_is_stored_with_no_restart()
+{
+    let mut fixture = Fixture::new();
+    let key = "sk-test-stored-0123456789";
+    fixture.gateway_url = Some("http://gw.invalid:8317".into());
+    let bin = fixture.user.path().join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let seen = fixture.user.path().join("claude.env");
+    let script = bin.join("claude");
+    fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n%s\\n' \"$ANTHROPIC_BASE_URL\" \"$ANTHROPIC_AUTH_TOKEN\" > {}\nexec sleep {SLEEP_CLAUDE}\n",
+            seen.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    fixture.path_first = Some(bin);
+    let project = fixture.project();
+    fixture.seed(|settings| settings.projects.push(project.clone()));
+    fixture.start();
+    let workspace = fixture.workspace(&project);
+    let start = format!("/api/workspaces/{workspace}/sessions");
+
+    let (status, body) = fixture.call("POST", &start, Some(serde_json::json!({"model": "opus"})));
+    assert_eq!(status, 503, "{body}");
+
+    let (_, machine) = fixture.call("GET", "/api/machine", None);
+    let me = serde_json::from_str::<serde_json::Value>(&machine).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (status, body) = fixture.call(
+        "POST",
+        &format!("/api/machines/{me}/secrets"),
+        Some(serde_json::json!({"name": "gateway", "value": key})),
+    );
+    assert_eq!(status, 204, "{body}");
+    assert!(!body.contains(key), "{body}");
+
+    let (status, body) = fixture.call("POST", &start, Some(serde_json::json!({"model": "opus"})));
+    assert!(
+        (200..300).contains(&status),
+        "{status}: {body}; {}",
+        fixture.log()
+    );
+    let lines = wait_for("the fake claude to write what it saw", || {
+        let text = fs::read_to_string(&seen).ok()?;
+        let lines: Vec<String> = text.lines().map(str::to_owned).collect();
+        (lines.len() == 2).then_some(lines)
+    });
+    assert_eq!(lines, ["http://gw.invalid:8317", key]);
+    assert!(!fixture.log().contains(key), "the key reached the log");
+}
+
 #[tokio::test]
 async fn the_daemon_dials_a_peer_through_the_key_handshake() {
     let mut fixture = Fixture::new();
@@ -1766,6 +1823,67 @@ fn the_limits_routes_refuse_a_request_from_another_site() {
         );
         assert_eq!(ask(path, "evil.example", None, "").0, 403, "{path}");
     }
+}
+
+#[test]
+fn the_machine_settings_routes_refuse_a_request_from_another_site_and_store_nothing() {
+    use std::io::{Read as _, Write as _};
+    let mut fixture = Fixture::new();
+    fixture.start();
+    // As in the rename route's test: only a request the route serves sends a body.
+    let ask = |path: &str, host: &str, origin: Option<&str>, body: &str| {
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", fixture.port)).unwrap();
+        let origin = origin.map_or_else(String::new, |o| format!("Origin: {o}\r\n"));
+        write!(
+            stream,
+            "POST {path} HTTP/1.1\r\nHost: {host}\r\n{origin}Connection: close\r\n\
+             Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).unwrap();
+        let status = response.split(' ').nth(1).unwrap().parse::<u16>().unwrap();
+        (status, response)
+    };
+    let here = format!("127.0.0.1:{}", fixture.port);
+    let (_, machine) = fixture.call("GET", "/api/machine", None);
+    let me = serde_json::from_str::<serde_json::Value>(&machine).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let store = FileSecrets::new(fixture.home.path().join("secrets.json"));
+    store
+        .set("github:octocat", "ghp_crossSiteToken0123456789")
+        .unwrap();
+    let secrets = format!("/api/machines/{me}/secrets");
+    let default = format!("/api/machines/{me}/github/default");
+
+    for path in [&secrets, &default] {
+        assert_eq!(
+            ask(path, &here, Some("http://evil.example"), "").0,
+            403,
+            "{path}"
+        );
+        assert_eq!(ask(path, "evil.example", None, "").0, 403, "{path}");
+    }
+    assert_eq!(store.get("gateway").unwrap(), None);
+    assert_eq!(store.get("github-default").unwrap(), None);
+
+    // The same calls from this site are served, so the refusals above are the guard's.
+    let key = r#"{"name": "gateway", "value": "sk-same-site-0123456789"}"#;
+    let (status, answer) = ask(&secrets, &here, None, key);
+    assert_eq!(status, 204, "{answer}");
+    let (status, answer) = ask(&default, &here, None, r#"{"login": "octocat"}"#);
+    assert_eq!(status, 204, "{answer}");
+    assert_eq!(
+        store.get("gateway").unwrap().as_deref(),
+        Some("sk-same-site-0123456789")
+    );
+    assert_eq!(
+        store.get("github-default").unwrap().as_deref(),
+        Some("octocat")
+    );
 }
 
 #[test]

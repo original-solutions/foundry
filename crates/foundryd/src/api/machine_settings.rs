@@ -1,0 +1,198 @@
+//! A machine's secrets and default GitHub login, stored through any machine's API. Write-only:
+//! no route reads a value back.
+//!
+//! - `POST /api/machines/{id}/secrets` `{"name": "...", "value": "..."}`: stores a secret in
+//!   machine `{id}`'s secret store ([`store_value`]), `204` with no body. The names are
+//!   `gateway`, `gateway-management` and `github:<login>`. A `gateway` key is read by the next
+//!   session start there. A `gateway-management` key that cleared what the gateway reader held
+//!   ([`Reader::stored`]) is `200` `{"health_check": "next"}`, saying the next health check
+//!   reads it.
+//! - `POST /api/machines/{id}/github/default` `{"login": "..."}`: names the machine's default
+//!   GitHub login, `204`.
+//!
+//! A call naming another machine is carried there ([`carry`](super::carry)), its body limited to
+//! [`BODY_LIMIT`] bytes: a machine not in the machine list is `404`, one offline, whose link is
+//! down or that speaks a protocol below
+//! [`MACHINE_SETTINGS_SINCE`](foundry_proto::messages::MACHINE_SETTINGS_SINCE) is `503` and
+//! names it, and one whose link went down after it was sent is `504`. On the machine itself:
+//!
+//! - an id that is not this machine's, which only a carried call reaches, is `421`;
+//! - a body over [`BODY_LIMIT`] bytes is `413`;
+//! - a body that is not exactly the fields above, a name [`store_value`] does not take, a value
+//!   it refuses (blank, with a line break or with a control character), a login that is not
+//!   one, is `400`;
+//! - a default login with no `github:<login>` token held here is `409`;
+//! - a secret store that cannot make the change is `500`.
+//!
+//! Every refusal is a fixed sentence: none holds the name, the value or the login as sent,
+//! which may be a token pasted in the wrong place. Nothing logged holds a value either.
+
+use std::sync::Arc;
+
+use axum::Json;
+use axum::Router;
+use axum::body::Bytes;
+use axum::extract::{Path, State};
+use axum::http::StatusCode;
+use axum::middleware;
+use axum::response::{IntoResponse, Response};
+use axum::routing::post;
+use foundry_proto::ids::MachineId;
+use serde::Deserialize;
+
+use super::carry::SETTINGS_BODY_LIMIT as BODY_LIMIT;
+use super::{Api, carry, error, parse_id};
+use crate::gateway;
+use crate::secrets::{
+    GATEWAY_MANAGEMENT, GITHUB_DEFAULT, GITHUB_PREFIX, LOGIN_RULE, Secrets, StoreError, is_login,
+    store_value,
+};
+
+/// What the routes act on: this machine's id, its secret store and its gateway reader.
+struct Held {
+    me: MachineId,
+    secrets: Option<Arc<dyn Secrets>>,
+    reader: Arc<gateway::Reader>,
+}
+
+/// The machine settings routes of the machine `api` serves, behind the layer that carries a
+/// call naming another machine there. Their secrets go to `api.secrets`, and `reader` is told
+/// of a management key stored. The caller guards them as it guards the rest of the API.
+pub fn router(api: Api, reader: Arc<gateway::Reader>) -> Router {
+    let held = Held {
+        me: api.peers.me(),
+        secrets: api.secrets.clone(),
+        reader,
+    };
+    Router::new()
+        .route("/api/machines/{id}/secrets", post(store))
+        .route("/api/machines/{id}/github/default", post(default_login))
+        .with_state(Arc::new(held))
+        .layer(middleware::from_fn_with_state(api, carry::carry))
+}
+
+/// The body of a secret route.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Secret {
+    name: String,
+    value: String,
+}
+
+/// The body of the default login route.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Login {
+    login: String,
+}
+
+/// The answer to a body that does not read: never what serde says of it, which may quote it.
+fn unreadable(want: &str) -> Response {
+    error(
+        StatusCode::BAD_REQUEST,
+        format!("the body must be exactly {want}"),
+    )
+}
+
+/// The answer when this machine has no secret store to change or the store failed.
+fn failed(what: &str) -> Response {
+    error(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        format!("the secret store could not {what}"),
+    )
+}
+
+/// The checks every route makes before it reads its body: the id is this machine's and the
+/// body is not over the limit. `Some` is the answer that refuses it.
+fn refused(held: &Held, id: &str, body: &Bytes) -> Option<Response> {
+    let id = match parse_id(id, "machine", MachineId) {
+        Ok(id) => id,
+        Err(not_found) => return Some(not_found.into_response()),
+    };
+    if id != held.me {
+        // A call naming another machine is carried there before this runs, so one that
+        // reaches here was carried in, and is never carried on.
+        return Some(error(
+            StatusCode::MISDIRECTED_REQUEST,
+            format!("this call names machine {id}, not this one, and is not carried on"),
+        ));
+    }
+    if body.len() > BODY_LIMIT {
+        return Some(carry::too_large(BODY_LIMIT));
+    }
+    None
+}
+
+async fn store(State(held): State<Arc<Held>>, Path(id): Path<String>, body: Bytes) -> Response {
+    if let Some(answer) = refused(&held, &id, &body) {
+        return answer;
+    }
+    let Ok(Secret { name, value }) = serde_json::from_slice(&body) else {
+        return unreadable(r#"{"name": "<the secret's name>", "value": "<the value>"}"#);
+    };
+    let Some(secrets) = held.secrets.clone() else {
+        return failed("be reached");
+    };
+    // The reader's cache is told on the blocking pool as well: a read holds its lock across the
+    // secret store and the gateway.
+    let reader = held.reader.clone();
+    let stored = tokio::task::spawn_blocking(move || {
+        // Any machine's UI may replace a value, as spec P3-settings S7 (Access) allows.
+        store_value(&*secrets, &name, &value)?;
+        Ok::<_, StoreError>(name == GATEWAY_MANAGEMENT && reader.stored(&value))
+    })
+    .await;
+    match stored {
+        Ok(Ok(true)) => Json(serde_json::json!({ "health_check": "next" })).into_response(),
+        Ok(Ok(false)) => StatusCode::NO_CONTENT.into_response(),
+        Ok(Err(why)) => match &why {
+            StoreError::Store(cause) => {
+                tracing::warn!("api: a secret could not be stored: {cause}");
+                error(StatusCode::INTERNAL_SERVER_ERROR, why.to_string())
+            }
+            _ => error(StatusCode::BAD_REQUEST, why.to_string()),
+        },
+        Err(_) => failed("store it"),
+    }
+}
+
+async fn default_login(
+    State(held): State<Arc<Held>>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Response {
+    if let Some(answer) = refused(&held, &id, &body) {
+        return answer;
+    }
+    let Ok(Login { login }) = serde_json::from_slice(&body) else {
+        return unreadable(r#"{"login": "<a GitHub login>"}"#);
+    };
+    if !is_login(&login) {
+        return error(StatusCode::BAD_REQUEST, format!("a login is {LOGIN_RULE}"));
+    }
+    let Some(secrets) = held.secrets.clone() else {
+        return failed("be reached");
+    };
+    let named = tokio::task::spawn_blocking(move || {
+        match secrets.get(&format!("{GITHUB_PREFIX}{login}")) {
+            Ok(Some(token)) if !token.is_empty() => {
+                secrets.set(GITHUB_DEFAULT, &login).map(|()| true)
+            }
+            Ok(_) => Ok(false),
+            Err(why) => Err(why),
+        }
+    })
+    .await;
+    match named {
+        Ok(Ok(true)) => StatusCode::NO_CONTENT.into_response(),
+        Ok(Ok(false)) => error(
+            StatusCode::CONFLICT,
+            "no token is held on this machine for that login; store one first".to_owned(),
+        ),
+        Ok(Err(why)) => {
+            tracing::warn!("api: the default login could not be stored: {why}");
+            failed("store it")
+        }
+        Err(_) => failed("store it"),
+    }
+}
