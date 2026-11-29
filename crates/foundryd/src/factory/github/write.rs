@@ -877,6 +877,47 @@ mod tests {
     }
 
     #[test]
+    fn retry_stuck_swaps_stuck_for_ready() {
+        let fake = FakeTracker::answering([
+            Answer::ok(labels_reply(&["phase:1", "factory:stuck"])),
+            Answer::ok(""),
+        ]);
+        assert_eq!(fake.retry_stuck(REPO, 6).unwrap(), Retried::Ready);
+        assert_eq!(
+            fake.calls(),
+            vec![
+                view_labels_call(),
+                edit_call(&[
+                    "--add-label",
+                    "factory:ready",
+                    "--remove-label",
+                    "factory:stuck"
+                ]),
+            ]
+        );
+    }
+
+    #[test]
+    fn retry_stuck_writes_nothing_when_the_issue_is_no_longer_stuck() {
+        for names in [&["factory:ready"][..], &["phase:1"][..], &[][..]] {
+            let fake = FakeTracker::answering([Answer::ok(labels_reply(names))]);
+            assert_eq!(fake.retry_stuck(REPO, 6).unwrap(), Retried::NotStuck);
+            assert_eq!(fake.calls(), vec![view_labels_call()]);
+        }
+    }
+
+    #[test]
+    fn retry_stuck_surfaces_a_failing_edit() {
+        let fake = FakeTracker::answering([
+            Answer::ok(labels_reply(&["factory:stuck"])),
+            Answer::fail(1, "label does not exist"),
+        ]);
+        let error = fake.retry_stuck(REPO, 6).unwrap_err();
+        assert!(is_failed(&error), "{error}");
+        assert_eq!(fake.calls().len(), 2);
+    }
+
+    #[test]
     fn unassign_removes_the_user() {
         let fake = FakeTracker::answering([Answer::ok("")]);
         fake.unassign(REPO, 6, "rawphp").unwrap();
