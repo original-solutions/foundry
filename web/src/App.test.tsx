@@ -1765,6 +1765,22 @@ describe("App", () => {
     expect((await within(sidebar).findByRole("status")).textContent).toBe("1 kept: it has work archiving would lose. Archive it from its row.");
   });
 
+  it("counts a workspace the machine's sweep finds a factory build running in as kept", async () => {
+    mockActions(
+      new Response(null, { status: 204 }),
+      json(409, { error: "archive refused: a factory session runs here", uncommitted: [], unpushed: [], submodules: [], detached: false, factory_sessions: ["s9"] }),
+    );
+    await open("/terminals/t1", {
+      ...live,
+      records: [...live.records, workspace(ME, "w2", "fix logout"), workspace(ME, "w3", "fix signup")],
+    });
+    const sidebar = screen.getByRole("navigation");
+
+    fireEvent.click(within(sidebar).getByRole("button", { name: "Archive 2 empty" }));
+
+    expect((await within(sidebar).findByRole("status")).textContent).toBe("1 kept: it has work archiving would lose. Archive it from its row.");
+  });
+
   it("says on the board that each workspace the machine's sweep archives is archiving, as a single archive does", async () => {
     const calls = mockActions(new Promise<Response>(() => {}), new Promise<Response>(() => {}));
     await open("/", { ...live, records: [...live.records, workspace(ME, "w2", "fix logout"), workspace(ME, "w3", "fix signup")] });

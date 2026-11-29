@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ApiError, createWorkspace, installUpdate, listMachines, sendFile, sessionBriefs, sessionTrail, thisMachine, workspaceChanges, workspaceShipping } from "./api";
+import { ApiError, archiveWorkspace, createWorkspace, installUpdate, listMachines, sendFile, sessionBriefs, sessionTrail, thisMachine, workspaceChanges, workspaceShipping } from "./api";
 import { json } from "./test-utils";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -14,6 +14,18 @@ const reads = [
   ["machines", () => listMachines()],
   ["machine", () => thisMachine()],
 ] as const;
+
+describe("archiveWorkspace", () => {
+  it("gives back the factory sessions that held the archive up, beside the work it would lose", async () => {
+    answer(json(409, { error: "archive refused: a factory session runs here", uncommitted: ["a.txt"], unpushed: [], submodules: [], detached: false, factory_sessions: ["s9"] }));
+    expect(await archiveWorkspace("w1", false)).toEqual({ uncommitted: ["a.txt"], unpushed: [], submodules: [], detached: false, factorySessions: ["s9"] });
+  });
+
+  it("gives back no factory sessions from an owner that does not name them", async () => {
+    answer(json(409, { error: "archive refused", uncommitted: ["a.txt"], unpushed: [], submodules: [], detached: false }));
+    expect(await archiveWorkspace("w1", false)).toEqual({ uncommitted: ["a.txt"], unpushed: [], submodules: [], detached: false, factorySessions: [] });
+  });
+});
 
 describe("the reads", () => {
   it("each refuse with the daemon's text and its status", async () => {
