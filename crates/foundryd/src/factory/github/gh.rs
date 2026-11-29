@@ -2919,27 +2919,31 @@ mod tests {
     }
 
     #[test]
-    fn a_secondary_limit_or_http_429_graphql_pause_reads_no_rate_limit_and_waits_the_unknown_wait()
-    {
+    fn a_secondary_limit_or_http_429_graphql_pause_reads_the_rate_limit_too() {
         for stderr in [
             "gh: You have exceeded a secondary rate limit. Please wait a few minutes before you try again. (HTTP 403)",
             "gh: HTTP 429: Too Many Requests",
         ] {
+            let unknown = crate::factory::ledger::format_ts(
+                WALL0 + u64::try_from(UNKNOWN_RESET_WAIT.as_millis()).unwrap(),
+            );
             let spent = PauseRig::new();
-            // The primary quota has points left, as it does under a secondary limit.
-            spent.rate_limit_answers(4337, Duration::from_secs(47 * 60));
             limit_saying(spent.dir.path(), "graphql", stderr);
             rate_limited_error(spent.graphql());
-            spent.advance(TWO_MINUTES);
-            paused_until(spent.graphql(), Budget::Graphql);
-            spent.advance(UNKNOWN_RESET_WAIT - TWO_MINUTES - Duration::from_secs(1));
-            paused_until(spent.graphql(), Budget::Graphql);
+            // Any GraphQL pause reads at 2 minutes: a failed read leaves the unknown wait.
+            spent.advance(TWO_MINUTES - Duration::from_secs(1));
+            assert_eq!(paused_until(spent.graphql(), Budget::Graphql), unknown);
             assert!(spent.rate_limit_reads().is_empty(), "{stderr}");
-            assert_eq!(spent.calls(), 1, "{stderr}");
-            spent.limit("graphql", false);
             spent.advance(Duration::from_secs(1));
+            assert_eq!(paused_until(spent.graphql(), Budget::Graphql), unknown);
+            assert_eq!(spent.rate_limit_reads().len(), 1, "{stderr}");
+            // Two minutes on, the read reports points left and the pause ends.
+            spent.rate_limit_answers(4337, Duration::from_secs(47 * 60));
+            spent.limit("graphql", false);
+            spent.advance(TWO_MINUTES);
             assert_eq!(spent.graphql().unwrap().trim(), "ok", "{stderr}");
-            assert!(spent.rate_limit_reads().is_empty(), "{stderr}");
+            assert_eq!(spent.rate_limit_reads().len(), 2, "{stderr}");
+            assert_eq!(spent.calls(), 2, "{stderr}");
         }
     }
 
