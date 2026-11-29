@@ -706,18 +706,18 @@ fn building(
     if let Some(step) = closed_step(ctx, run, events, seen, closing)? {
         return Ok(step);
     }
-    let Some(mut detail) = detail else {
+    let Some(issue) = detail else {
         return Err(RunError::Invalid(format!("run {run}'s issue was not read")));
     };
     // A move of the factory's own, begun and not finished, is not a person's.
-    if !committed(seen) {
+    if !committed(seen) || persons_move(ctx, &issue).is_none() {
         return Ok(ReconcileStep::Unchanged);
     }
-    // The snapshot's labels and assignees come from a search that can trail a write, the
-    // factory's own move to `factory:building` among them: a person's move it shows is judged
-    // on a live read of the issue, never on the snapshot alone.
-    if persons_move(ctx, &detail).is_some() && ctx.snapped(run.issue()).is_some() {
-        detail = ctx.tracker.issue(ctx.repo(), run.issue())?;
+    // A person's move is judged on a live read: the snapshot's search can trail a write, the
+    // factory's own move to `factory:building` among them. One read live already is that read.
+    let snapped = issue.snapped();
+    let detail = issue.live(ctx)?;
+    if snapped {
         let closing = moved_on_by_closing(ctx, seen, detail.closed)?;
         if let Some(step) = closed_step(ctx, run, events, seen, closing)? {
             return Ok(step);

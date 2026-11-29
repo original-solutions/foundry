@@ -1800,7 +1800,7 @@ fn carry_on(
             }
         }
     }
-    let title = detail.map(|detail| detail.title);
+    let title = detail.map(|detail| detail.title.clone());
     let launched = Launched {
         run,
         seen,

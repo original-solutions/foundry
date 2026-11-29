@@ -108,13 +108,13 @@ use super::progress::{
 };
 use super::start::{self, StartStep};
 use super::{
-    ActionPayload, Closing, Progress, RunContext, RunError, Stop, StuckStop, abandon,
+    ActionPayload, Closing, Issue, Progress, RunContext, RunError, Stop, StuckStop, abandon,
     apply_actions, closed_issue, end_own_merge, end_run, finish_building, go_stuck, pending_send,
     progress_from, record_send_typed, recorded_reason, send_once, session_id, stop_session,
     workspace_id,
 };
 use super::{feedback, gating};
-use crate::factory::github::{IssueDetail, OtherKind, PullRequest, TrackerError};
+use crate::factory::github::{OtherKind, PullRequest, TrackerError};
 use crate::factory::ledger::events::{Cause, CauseStep, Event, Outcome};
 use crate::factory::lifecycle::result_line::{
     self, NO_MESSAGE, NO_RESULT_LINE, SAID_STUCK, SessionResult,
@@ -216,10 +216,7 @@ pub fn advance(ctx: &RunContext<'_>, run: &RunId) -> Result<BuildStep, RunError>
     // `state_changed` is the commit marker: a run in `needs-info` has had every write done, and
     // a person may have changed the issue since, so it is ended and nothing is written on GitHub.
     if at.state == State::NeedsInfo {
-        // The release writes on what it reads: a detail from the snapshot, whose search can
-        // trail a write, is read again live.
-        let read = detail.as_ref().filter(|_| ctx.snapped(issue).is_none());
-        release_old_claim(ctx, issue, read)?;
+        release_old_claim(ctx, issue, detail)?;
         end_needs_info(ctx, &at)?;
         return Ok(BuildStep::NeedsInfo);
     }
@@ -386,23 +383,20 @@ fn reminder_key(n: u64) -> String {
 
 /// Gives back an issue that an older version's claim left `factory:building` and assigned to
 /// the login for a run now left in `needs-info`. Only that exact shape is touched; anything else
-/// is a person's.
+/// is a person's. The writes are judged on a live read ([`Issue::live`]), and a closed issue is
+/// written nothing.
 fn release_old_claim(
     ctx: &RunContext<'_>,
     issue: u64,
-    read: Option<&IssueDetail>,
+    read: Option<Issue>,
 ) -> Result<(), RunError> {
-    let fetched;
     let detail = match read {
-        Some(detail) => detail,
-        None => {
-            fetched = ctx.tracker.issue(ctx.repo(), issue)?;
-            &fetched
-        }
+        Some(read) => read.live(ctx)?,
+        None => ctx.tracker.issue(ctx.repo(), issue)?,
     };
     let ours =
         detail.assignees.len() == 1 && detail.assignees[0].eq_ignore_ascii_case(&ctx.project.login);
-    if detail.state == Some(State::Building) && ours {
+    if detail.state == Some(State::Building) && ours && !detail.closed {
         ctx.set_state(issue, State::NeedsInfo)?;
         ctx.unassign(issue)?;
     }

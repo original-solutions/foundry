@@ -147,7 +147,7 @@
 //! for from the run's first line cut to whole seconds, never a moving cursor. With the pass's
 //! snapshot holding the issue, the issue is open by it, and a read of the activity that found
 //! nothing new is kept: the activity is read again only once the issue's `updatedAt` in the
-//! snapshot has moved, or after [`RUN_READS_BACKSTOP`](super::RUN_READS_BACKSTOP), and until
+//! snapshot has moved, the instructors have changed, or after [`RUN_READS_BACKSTOP`](super::RUN_READS_BACKSTOP), and until
 //! then the forward finds nothing new. A read that found something to send is not kept, so
 //! what one pass leaves goes in the next.
 //!
@@ -512,7 +512,9 @@ pub fn forward(ctx: &RunContext<'_>, run: &RunId) -> Result<ForwardStep, RunErro
         held_back,
     };
     if let Some(updated_at) = &watched
-        && ctx.reads().activity_holds(run, updated_at, now)
+        && ctx
+            .reads()
+            .activity_holds(run, updated_at, &ctx.config.instructors, now)
     {
         return Ok(done(0, false, false));
     }
@@ -542,7 +544,8 @@ pub fn forward(ctx: &RunContext<'_>, run: &RunId) -> Result<ForwardStep, RunErro
     if comments.is_empty() && body_edit.is_none() {
         tell_issue(ctx, run, &notices(Vec::new()))?;
         if let Some(updated_at) = &watched {
-            ctx.reads().keep_activity(run, updated_at, now);
+            ctx.reads()
+                .keep_activity(run, updated_at, &ctx.config.instructors, now);
         }
         return Ok(done(0, false, false));
     }

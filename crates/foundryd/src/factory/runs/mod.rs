@@ -38,6 +38,7 @@ pub mod start;
 pub mod stop;
 
 use std::collections::BTreeMap;
+use std::ops::Deref;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -158,39 +159,41 @@ pub struct RunReads {
 #[derive(Debug, Default)]
 struct Kept {
     /// `text_stop`'s last answer.
-    text_stop: Option<TextRead>,
+    text_stop: Option<(Read, TextAnswer)>,
     /// An `activity_since` read of a building run that found nothing new.
     activity: Option<Read>,
     /// When a `pr-open` run's pull request was last read and found open, on the clock.
     pull_request: Option<Duration>,
 }
 
-/// One read of a run's issue: the issue's `updatedAt` in the snapshot it was read beside, and
-/// when, on the clock.
+/// One read of a run's issue: the issue's `updatedAt` in the snapshot it was read beside, the
+/// instructors it judged by, and when, on the clock.
 #[derive(Debug)]
 struct Read {
     updated_at: String,
+    instructors: Vec<String>,
     at: Duration,
 }
 
 /// `text_stop`'s answer as one read gave it: the code and the public reason of a stop, or
 /// `None` while the text stands.
-type TextAnswer = Option<(&'static str, &'static str)>;
-
-/// One `text_stop` read, with the approval whose edits since it judged and the instructors
-/// whose edits it let stand.
-#[derive(Debug)]
-struct TextRead {
-    read: Read,
-    approved_at: String,
-    instructors: Vec<String>,
-    answer: TextAnswer,
-}
+pub(super) type TextAnswer = Option<(&'static str, &'static str)>;
 
 impl Read {
-    /// Whether this read still answers for an issue whose `updatedAt` is `updated_at`, at `now`.
-    fn holds(&self, updated_at: &str, now: Duration) -> bool {
-        self.updated_at == updated_at && now.saturating_sub(self.at) < RUN_READS_BACKSTOP
+    fn new(updated_at: &str, instructors: &[String], at: Duration) -> Self {
+        Self {
+            updated_at: updated_at.to_owned(),
+            instructors: instructors.to_vec(),
+            at,
+        }
+    }
+
+    /// Whether this read still answers for an issue whose `updatedAt` is `updated_at`, judged by
+    /// `instructors`, at `now`.
+    fn holds(&self, updated_at: &str, instructors: &[String], now: Duration) -> bool {
+        self.updated_at == updated_at
+            && self.instructors == instructors
+            && now.saturating_sub(self.at) < RUN_READS_BACKSTOP
     }
 }
 
@@ -200,58 +203,54 @@ impl RunReads {
         self.runs.retain(|run, _| keep(run));
     }
 
-    /// `text_stop`'s kept answer for `run`, when it was read on `approved_at` and the same
-    /// `instructors` beside the same `updated_at`, less than [`RUN_READS_BACKSTOP`] before
-    /// `now`.
+    /// `text_stop`'s kept answer for `run`, when it was read beside the same `updated_at` by
+    /// the same `instructors`, less than [`RUN_READS_BACKSTOP`] before `now`.
     pub(super) fn text_stop(
         &self,
         run: &RunId,
         updated_at: &str,
-        approved_at: &str,
         instructors: &[String],
         now: Duration,
     ) -> Option<TextAnswer> {
-        let kept = self.runs.get(run)?.text_stop.as_ref()?;
-        (kept.approved_at == approved_at
-            && kept.instructors == instructors
-            && kept.read.holds(updated_at, now))
-        .then_some(kept.answer)
+        let (read, answer) = self.runs.get(run)?.text_stop.as_ref()?;
+        read.holds(updated_at, instructors, now).then_some(*answer)
     }
 
     pub(super) fn keep_text_stop(
         &mut self,
         run: &RunId,
         updated_at: &str,
-        approved_at: &str,
         instructors: &[String],
         now: Duration,
         answer: TextAnswer,
     ) {
-        let read = Read {
-            updated_at: updated_at.to_owned(),
-            at: now,
-        };
-        self.runs.entry(run.clone()).or_default().text_stop = Some(TextRead {
-            read,
-            approved_at: approved_at.to_owned(),
-            instructors: instructors.to_vec(),
-            answer,
-        });
+        self.runs.entry(run.clone()).or_default().text_stop =
+            Some((Read::new(updated_at, instructors, now), answer));
     }
 
     /// Whether `run`'s last `activity_since` read, which found nothing new, still answers.
-    pub(super) fn activity_holds(&self, run: &RunId, updated_at: &str, now: Duration) -> bool {
+    pub(super) fn activity_holds(
+        &self,
+        run: &RunId,
+        updated_at: &str,
+        instructors: &[String],
+        now: Duration,
+    ) -> bool {
         self.runs
             .get(run)
             .and_then(|kept| kept.activity.as_ref())
-            .is_some_and(|read| read.holds(updated_at, now))
+            .is_some_and(|read| read.holds(updated_at, instructors, now))
     }
 
-    pub(super) fn keep_activity(&mut self, run: &RunId, updated_at: &str, now: Duration) {
-        self.runs.entry(run.clone()).or_default().activity = Some(Read {
-            updated_at: updated_at.to_owned(),
-            at: now,
-        });
+    pub(super) fn keep_activity(
+        &mut self,
+        run: &RunId,
+        updated_at: &str,
+        instructors: &[String],
+        now: Duration,
+    ) {
+        self.runs.entry(run.clone()).or_default().activity =
+            Some(Read::new(updated_at, instructors, now));
     }
 
     /// Whether `run`'s pull request was last read and found open less than `every` before
@@ -1237,15 +1236,17 @@ pub fn moved_on_by_closing(
 }
 
 /// What the run's issue being closed means for it, with the issue as read for that (`None`
-/// when it was not read), so a caller that needs the issue too does not read it again. A run
-/// that has nothing left to write (`pr-open`, `stuck`) asks nothing of GitHub, and neither does
-/// a step that would skip the run (the caller checks that first). An issue the pass's snapshot
-/// holds is open, with its detail from the snapshot ([`issue_detail`]).
+/// when it was not read), so a caller that needs to read the issue too does not read it again.
+/// A run that has nothing left to write (`pr-open`, `stuck`) asks nothing of GitHub, and
+/// neither does a step that would skip the run (the caller checks that first). An issue the
+/// pass's snapshot holds is open, with its detail from the snapshot ([`issue_detail`]): a caller
+/// that writes or stops the run on its labels, assignees or state judges a live one
+/// ([`Issue::live`]).
 pub fn closed_issue(
     ctx: &RunContext<'_>,
     run: &RunId,
     seen: &Seen,
-) -> Result<(Closing, Option<super::github::IssueDetail>), RunError> {
+) -> Result<(Closing, Option<Issue>), RunError> {
     if matches!(seen.state, Some(State::PrOpen | State::Stuck)) {
         return Ok((Closing::Open, None));
     }
@@ -1254,11 +1255,47 @@ pub fn closed_issue(
     Ok((closing, Some(detail)))
 }
 
+/// A run's issue as a step has it, saying where it came from: built from the pass's snapshot,
+/// or read live. A detail from the snapshot, whose search can trail a write (the factory's own
+/// among them), is good for reading; a write or a stop judged on the issue's labels, assignees
+/// or state takes a live one from [`Issue::live`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Issue {
+    detail: IssueDetail,
+    snapped: bool,
+}
+
+impl Issue {
+    /// Whether the detail was built from the pass's snapshot rather than read live.
+    pub fn snapped(&self) -> bool {
+        self.snapped
+    }
+
+    /// The issue read live: this detail when it was, else a fresh read.
+    pub fn live(self, ctx: &RunContext<'_>) -> Result<IssueDetail, RunError> {
+        if self.snapped {
+            return Ok(ctx.tracker.issue(ctx.repo(), self.detail.number)?);
+        }
+        Ok(self.detail)
+    }
+}
+
+impl Deref for Issue {
+    type Target = IssueDetail;
+
+    fn deref(&self) -> &IssueDetail {
+        &self.detail
+    }
+}
+
 /// The issue numbered `issue`: built from the pass's snapshot when it holds the issue, which
 /// is then open, with no call; read live otherwise, and with no snapshot.
-pub fn issue_detail(ctx: &RunContext<'_>, issue: u64) -> Result<IssueDetail, RunError> {
+pub fn issue_detail(ctx: &RunContext<'_>, issue: u64) -> Result<Issue, RunError> {
     let Some(snapped) = ctx.snapped(issue) else {
-        return Ok(ctx.tracker.issue(ctx.repo(), issue)?);
+        return Ok(Issue {
+            detail: ctx.tracker.issue(ctx.repo(), issue)?,
+            snapped: false,
+        });
     };
     // The state of the one `factory:*` label, by the rule `read::issue` gives a live read (a
     // change to that rule is a change here too): none for several or none.
@@ -1271,7 +1308,7 @@ pub fn issue_detail(ctx: &RunContext<'_>, issue: u64) -> Result<IssueDetail, Run
         [one] => State::from_label(one),
         _ => None,
     };
-    Ok(IssueDetail {
+    let detail = IssueDetail {
         number: snapped.number,
         title: snapped.title.clone(),
         body: snapped.body.clone(),
@@ -1280,6 +1317,10 @@ pub fn issue_detail(ctx: &RunContext<'_>, issue: u64) -> Result<IssueDetail, Run
         author: snapped.author.clone(),
         state,
         closed: false,
+    };
+    Ok(Issue {
+        detail,
+        snapped: true,
     })
 }
 
