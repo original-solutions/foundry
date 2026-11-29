@@ -67,6 +67,10 @@ Under those lines, when there is something to show, come the line's four station
 
 Issue numbers link to the issue on GitHub.
 
+## When GitHub's limit is spent
+
+When GitHub says a login's limit is spent, the factory stops calling GitHub on that limit for that login. GitHub has two limits, one for GraphQL and one for REST, and each pauses on its own. A pause starts when GitHub answers a call with a rate-limit error, or when a GraphQL answer says no points are left. A GraphQL pause lasts until the time GitHub resets the limit, when the factory knows it, and five minutes otherwise. A REST pause always lasts five minutes, since the factory never knows when REST resets. So does a pause on GitHub's secondary limit or an HTTP 429, since the reset time the factory knows is the hourly limit's, not theirs. Then one call checks, and the pause starts again if the limit is still spent. The log gets one line when it starts, `factory: GitHub's GraphQL limit for docs-bot is spent until 2026-11-28T21:33:00.000Z; no GraphQL calls until then`, and one when the first call after it works, `factory: GitHub's GraphQL limit for docs-bot has reset`. Other logins carry on. The project's passes fail while it lasts, and once three have failed in a row it shows `Idle: … GitHub's GraphQL limit for docs-bot is spent until 2026-11-28T21:33:00.000Z`.
+
 ## Stop a run
 
 On a live run, click **Stop**. The row asks `Stop run #12? It goes stuck on the holder's next pass.` Click **Stop the run** to confirm, or **Cancel**. The factory marks the run stuck on its next pass, so it does not stop that second. Foundry shows the answer next to the button, or the reason it refused, for example when the run is not building any more.
