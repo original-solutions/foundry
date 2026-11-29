@@ -1077,6 +1077,10 @@ fn the_denial_check_takes_the_words_of_each_version_and_no_others() {
         "2.1.322's words"
     );
     assert!(
+        shows_denial("  ⎿  User rejected".as_bytes()),
+        "the words the check looked for before 2.1.332, on their own"
+    );
+    assert!(
         shows_denial("  ⎿  Rejected write to denied.txt".as_bytes()),
         "2.1.332's words"
     );
