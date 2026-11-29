@@ -13,8 +13,9 @@
 //! machine qualifies. A placed request is made the way the UI makes one: the create on the
 //! picked machine, carried there when it is another, then one session with the request's model
 //! and first prompt. Machines are picked for the waiting requests one at a time, in the order
-//! they came; each create and session start then runs as a task of its own, so a machine slow
-//! to answer one request holds back no other.
+//! they came, against one read of the samples per try, so a sample that lands mid-try never
+//! places a later request ahead of one that still waits; each create and session start then runs
+//! as a task of its own, so a machine slow to answer one request holds back no other.
 //!
 //! - `GET /api/placements`: `{"requests": [...]}`, each a [`Listed`].
 //! - `POST /api/placements/{id}/cancel`: `204`, and the request is never placed. One being
@@ -415,12 +416,17 @@ impl Queue {
         tried: &BTreeSet<MachineId>,
     ) -> Result<Result<Picked, Vec<String>>, StoreError> {
         let view = self.view(api).await?;
-        Ok(self.pick(&view, tried).map(|(machine, pending)| Picked {
+        Ok(self.picked(&view, tried))
+    }
+
+    /// The roomiest machine in `view` not in `tried`, as [`choose`](Self::choose) gives it.
+    fn picked(&self, view: &View, tried: &BTreeSet<MachineId>) -> Result<Picked, Vec<String>> {
+        self.pick(view, tried).map(|(machine, pending)| Picked {
             machine,
             name: view.name(machine),
             version: view.newest(machine).map_or(0, |s| s.version),
             pending,
-        }))
+        })
     }
 
     /// Sends a create of `name` from `base` in `project` to the machine `picked`. When that
@@ -729,16 +735,21 @@ impl Queue {
         }
     }
 
-    /// Tries each waiting request once, in the order they came: picks its machine here, so the
-    /// picks keep that order, then sends its create and starts its session as a task of
-    /// `placing`, so a machine slow to answer one request holds back no other.
+    /// Tries each waiting request once, in the order they came: picks its machine here, against
+    /// one read of the samples for every request, so the picks keep that order, then sends its
+    /// create and starts its session as a task of `placing`, so a machine slow to answer one
+    /// request holds back no other.
     async fn retry(
         self: &Arc<Self>,
         api: &Api,
         placing: &mut JoinSet<()>,
     ) -> Result<(), StoreError> {
+        // One read of the samples for the whole round: a sample that lands while the round runs
+        // can free a machine for a later request after an earlier one found none, and would
+        // place it ahead.
+        let view = self.view(api).await?;
         for id in self.waiting() {
-            let picked = match self.choose(api, &BTreeSet::new()).await? {
+            let picked = match self.picked(&view, &BTreeSet::new()) {
                 Ok(picked) => picked,
                 Err(reasons) => {
                     self.finish(id, Outcome::Wait(Some(reasons)));
@@ -1325,6 +1336,143 @@ mod tests {
         }
         let view = one_session_each(vec![sampled(m, 7)]);
         assert!(queue.pick(&view, &BTreeSet::new()).is_ok());
+    }
+
+    struct NoDial;
+
+    impl crate::sync::Dialer for NoDial {
+        fn dial(
+            &self,
+            _: &foundry_proto::settings::Machine,
+        ) -> futures::future::BoxFuture<'static, std::io::Result<crate::sync::Conn>> {
+            Box::pin(async { Err(std::io::Error::other("no peers in these tests")) })
+        }
+    }
+
+    /// An API over a store in `data` that holds this machine, `me`, limited to one session,
+    /// and dials no peer.
+    fn one_session_here(me: MachineId, data: &std::path::Path) -> Api {
+        let mut store = Store::open(data.join("foundry.db")).unwrap();
+        let mut settings = SharedSettings {
+            seq: 1,
+            ..SharedSettings::default()
+        };
+        settings.limits.insert(
+            me,
+            Limits {
+                max_sessions: 1,
+                ..limits()
+            },
+        );
+        assert!(store.apply_settings(settings).unwrap());
+        let store = Arc::new(Mutex::new(store));
+        let terminals = Arc::new(crate::terminals::Terminals::new(
+            me,
+            store.clone(),
+            data,
+            "foundry-holder".into(),
+        ));
+        let workspaces = Arc::new(crate::workspaces::Workspaces::new(
+            me,
+            store.clone(),
+            data,
+            terminals.clone(),
+        ));
+        let sessions = Arc::new(crate::sessions::Sessions::new(
+            me,
+            store.clone(),
+            terminals.clone(),
+            data,
+            crate::sessions::Config {
+                claude: vec!["claude".into()],
+                claude_json: data.join(".claude.json"),
+                hook_port: 9,
+                gateway_url: Some("http://127.0.0.1:9/gateway".into()),
+            },
+        ));
+        let peers = crate::sync::Peers::new(me, store.clone(), Arc::new(NoDial));
+        Api::new(store, peers, terminals, workspaces, sessions, Vec::new())
+    }
+
+    /// Writes a sample of `me`'s own with `sessions`, under its next version.
+    fn write_sample(api: &Api, me: MachineId, sessions: u32) {
+        let mut store = lock(&api.store);
+        let version = store.own_next_version().unwrap();
+        let record = AnyRecord::MachineSample(Record {
+            version,
+            ..sample(me, sessions, 0.1)
+        });
+        assert_eq!(
+            store.apply(&record, me).unwrap(),
+            crate::store::Applied::Stored
+        );
+    }
+
+    /// The name and phase of each request held, in the order they came.
+    fn phases(queue: &Queue) -> Vec<(String, Phase)> {
+        queue
+            .list()
+            .into_iter()
+            .map(|r| (r.name, r.state))
+            .collect()
+    }
+
+    /// A sample that frees a machine while a round is under way: written once the round has
+    /// read the samples for its first request, which no machine took, and before it picks for
+    /// the second. The round places neither, so the second never takes the session the first
+    /// came for, and the next round places the first.
+    #[tokio::test]
+    async fn a_sample_that_lands_mid_round_never_places_a_later_request_ahead_of_one_waiting() {
+        let data = tempfile::tempdir().unwrap();
+        let me = MachineId::random();
+        let api = one_session_here(me, data.path());
+        write_sample(&api, me, 1);
+        let queue = Arc::clone(&api.placements);
+        queue.wait(want("first"), Vec::new());
+        queue.wait(want("second"), Vec::new());
+
+        let round = {
+            let (queue, api) = (Arc::clone(&queue), api.clone());
+            tokio::spawn(async move {
+                let mut placing = JoinSet::new();
+                queue.retry(&api, &mut placing).await.unwrap();
+                placing
+            })
+        };
+        // The runtime has one thread: one yield runs the round up to its first read of the
+        // store, on the blocking pool, and the round goes no further while this test blocks the
+        // thread. The sample is written once that read is done.
+        tokio::task::yield_now().await;
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !lock(&queue.samples).seen.contains_key(&me) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the round never read the samples"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        write_sample(&api, me, 0);
+        let placing = round.await.unwrap();
+        assert_eq!(
+            phases(&queue),
+            [
+                ("first".to_owned(), Phase::Waiting),
+                ("second".to_owned(), Phase::Waiting)
+            ],
+            "a request was placed ahead of one that came before it"
+        );
+        drop(placing);
+
+        let mut placing = JoinSet::new();
+        queue.retry(&api, &mut placing).await.unwrap();
+        assert_eq!(
+            phases(&queue),
+            [
+                ("first".to_owned(), Phase::Placing),
+                ("second".to_owned(), Phase::Waiting)
+            ]
+        );
+        placing.abort_all();
     }
 
     #[test]

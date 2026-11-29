@@ -1,6 +1,7 @@
 import { Link, useRouterState } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import type { FactoryStatus } from "./api";
+import type { FleetAlertsSummary } from "./attention/AttentionList";
 import { lensOf } from "./Board";
 import { SparkIcon } from "./FirstPrompt";
 import type { MachineView } from "./fleet";
@@ -50,12 +51,13 @@ const destination = "relative hidden items-center gap-1.5 rounded-md px-2.5 py-1
 /**
  * The bar across the top of every page: the app's name, the three places to look (the board, the
  * factory and the machines, the page you are on marked), Jump to and New task, and Settings at the
- * right. The board carries how many terminals need you, the factory how many runs are held up, the
+ * right. The board carries how many terminals need you and a grey dot while the fleet has alerts
+ * (`alerts`: how many, or that they could not be read; the board's Fleet alerts group lists them), the factory how many runs are held up, the
  * machines a dot while one is offline, and Settings a dot while a release waits (its link then goes
  * to Settings → Machines, where the checklist installs it). Below `md` it keeps the mark and the
  * three buttons: the phone bar (`PhoneNav`) carries the places.
  */
-export function TopBar({ machines, factory, onJump, onCreate }: { machines: MachineView[]; factory: Record<string, FactoryStatus> | undefined; onJump: () => void; onCreate: () => void }) {
+export function TopBar({ machines, factory, alerts, onJump, onCreate }: { machines: MachineView[]; factory: Record<string, FactoryStatus> | undefined; alerts: FleetAlertsSummary; onJump: () => void; onCreate: () => void }) {
   const path = useRouterState({ select: (s) => s.location.pathname });
   const marks = navMarks(machines, factory);
   const release = releaseWaiting(machines);
@@ -76,6 +78,12 @@ export function TopBar({ machines, factory, onJump, onCreate }: { machines: Mach
                 <>
                   {place.mark === "offline" ? <span aria-hidden="true" className={`size-1.5 rounded-full ${markTone.offline}`} /> : <Badge tone={markTone[place.mark]}>{n}</Badge>}
                   <span className="sr-only">, {markWords(place.mark, n)}</span>
+                </>
+              )}
+              {place.mark === "needs" && alerts.present && (
+                <>
+                  <span aria-hidden="true" className="size-1.5 rounded-full bg-neutral-400" />
+                  <span className="sr-only">{alerts.failed ? ", fleet alerts could not be read" : `, ${alerts.count} fleet ${alerts.count === 1 ? "alert" : "alerts"}`}</span>
                 </>
               )}
             </Link>
