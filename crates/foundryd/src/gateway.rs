@@ -924,6 +924,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_unreadable_key_is_read_again_after_its_bound_and_the_item_clears() {
+        let home = tempfile::tempdir().unwrap();
+        let secrets = counting(&home);
+        secrets
+            .fail
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let mut reader = Reader::new(Some(refusing()), secrets.clone());
+        reader.retry_unreadable = Duration::from_millis(300);
+        let reader = Arc::new(reader);
+        reader.read_once().await;
+        reader.read_once().await;
+        assert_eq!(reads(&secrets), 1, "not read again before the bound");
+        let machine = Machine::new(None);
+        let items = reader.items(&machine.fleet());
+        assert!(!one(&items).todo.contains("restart"), "{}", items[0].todo);
+        assert!(items[0].todo.contains("5 minutes"), "{}", items[0].todo);
+
+        // The key is stored again with the daemon's command, which tells the reader nothing.
+        secrets
+            .fail
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        reader.read_once().await;
+        assert_eq!(reads(&secrets), 2, "read again after the bound");
+        assert_ne!(reader.health(), Some(Health::KeyUnreadable));
+        assert!(!matches!(*reader.key.lock().unwrap(), Key::Unreadable { .. }));
+    }
+
+    #[test]
+    fn the_unreadable_bound_is_minutes_not_seconds() {
+        assert_eq!(RETRY_UNREADABLE, Duration::from_secs(5 * 60));
+    }
+
+    #[tokio::test]
     async fn stored_clears_an_unreadable_key_and_the_next_read_asks_the_store_again() {
         let home = tempfile::tempdir().unwrap();
         let secrets = counting(&home);
