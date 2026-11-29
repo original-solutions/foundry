@@ -202,6 +202,8 @@ You do not have to watch the board. Foundry tells you once when a session finish
 
 The bell in the sidebar header and at the foot of the rail opens [**Settings → Notifications**](settings.md), where you choose how the news reaches you. A change there takes effect at once.
 
+![Settings → Notifications with Cards in the page and Catch-up when you come back on, Desktop alerts off, and the browser's permission not asked yet](images/settings-notifications.png)
+
 - **Cards in the page.** On by default. While you are at Foundry, a toast slides in at the top right, with what Claude said or is doing.
 - **Desktop alerts.** Off by default. When Foundry is in the background, you get a desktop alert instead of a toast. Turning it on asks your browser for permission. A click on the alert opens that session. Returning to the page clears the alerts. If your browser blocks them, the switch is disabled and says to allow notifications in the site settings. **Browser permission**, under the switch, says what your browser allows: allowed, blocked, not asked yet or not supported.
 - **Catch-up when you come back.** On by default. After two minutes away, a card says what each session did meanwhile.
