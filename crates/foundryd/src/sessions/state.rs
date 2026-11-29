@@ -3,6 +3,8 @@
 
 use foundry_proto::state::SessionState;
 
+use crate::factory::lifecycle::result_line;
+
 /// What Claude Code says in the notice it sends a minute after a turn ends, once no background
 /// agent of the session is at work. It asks nothing.
 pub const IDLE_MESSAGE: &str = "Claude is waiting for your input";
@@ -33,11 +35,13 @@ pub enum Hook {
     /// Claude Code's notice that the session has been idle for a minute: a `Notification` of
     /// kind `idle_prompt`, or one that says [`IDLE_MESSAGE`]. It asks nothing.
     IdleNotice,
-    /// The main thread's turn ended, with no background agent of the session at work.
+    /// The main thread's turn ended, with no background agent of the session at work, or on its
+    /// result line, which is the session's last word whatever it left running.
     Stop,
     /// The main thread's turn ended while a background agent it began is still at work: a
-    /// `Stop` whose `background_tasks` lists a running or pending subagent or workflow. Claude
-    /// Code wakes the main thread when the agent ends, so the session is still at work.
+    /// `Stop` whose `background_tasks` lists a running or pending subagent or workflow, and
+    /// whose last line is not a result line. Claude Code wakes the main thread when the agent
+    /// ends, so the session is still at work.
     StopAwaitingBackground,
     SessionEnd,
     /// Any event the session state does not depend on.
@@ -64,8 +68,9 @@ impl Hook {
     /// then `SessionStart` with the same word as its source, and keeps running. A
     /// `Notification` of kind `idle_prompt`, or one that says [`IDLE_MESSAGE`], is
     /// [`Hook::IdleNotice`]. A `Stop` whose `background_tasks` lists a background agent at work
-    /// is [`Hook::StopAwaitingBackground`]. Claude Code 2.1.322 sends that list on every
-    /// `Stop`, empty when nothing is in flight; an older one sends none.
+    /// is [`Hook::StopAwaitingBackground`], unless its `last_assistant_message` ends on a
+    /// result line. Claude Code 2.1.322 sends that list on every `Stop`, empty when nothing is
+    /// in flight; an older one sends none.
     pub fn from_payload(payload: &serde_json::Value) -> Option<Self> {
         let hook = Self::from_name(payload.get("hook_event_name")?.as_str()?);
         let text = |key: &str| payload.get(key).and_then(|v| v.as_str());
@@ -76,10 +81,12 @@ impl Hook {
             .get("background_tasks")
             .and_then(|tasks| tasks.as_array())
             .is_some_and(|tasks| tasks.iter().any(is_agent_at_work));
+        let last_word =
+            text("last_assistant_message").is_some_and(result_line::ends_on_result_line);
         Some(match hook {
             Self::SessionEnd if continues => Self::Other,
             Self::Notification if idle => Self::IdleNotice,
-            Self::Stop if in_flight => Self::StopAwaitingBackground,
+            Self::Stop if in_flight && !last_word => Self::StopAwaitingBackground,
             hook => hook,
         })
     }
@@ -369,6 +376,40 @@ mod tests {
             Some(serde_json::json!("x")),
         ] {
             assert_eq!(stop(tasks.clone()), Some(Hook::Stop), "{tasks:?}");
+        }
+    }
+
+    #[test]
+    fn a_stop_that_ends_on_its_result_line_is_a_plain_stop_whatever_is_in_flight() {
+        let in_flight = serde_json::json!([
+            {"id": "a1", "type": "subagent", "status": "running", "agent_type": "general-purpose"},
+        ]);
+        let stop = |message: &str| {
+            Hook::from_payload(&serde_json::json!({
+                "hook_event_name": "Stop",
+                "last_assistant_message": message,
+                "background_tasks": in_flight,
+            }))
+        };
+        for said_its_last_word in [
+            "built it\nFACTORY-DONE: https://github.com/o/r/pull/1",
+            "Nothing to build.\nFACTORY-STOP: needs-info",
+        ] {
+            assert_eq!(
+                stop(said_its_last_word),
+                Some(Hook::Stop),
+                "{said_its_last_word}"
+            );
+        }
+        for still_at_work in [
+            "The worker is still running.",
+            "FACTORY-DONE: https://github.com/o/r/pull/1\nonce the worker ends",
+        ] {
+            assert_eq!(
+                stop(still_at_work),
+                Some(Hook::StopAwaitingBackground),
+                "{still_at_work}"
+            );
         }
     }
 

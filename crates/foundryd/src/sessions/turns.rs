@@ -27,7 +27,6 @@ use foundry_proto::state::SessionState;
 use super::state::next_state;
 use super::state::{Event, Hook};
 use super::{Inner, Live, SessionError, Sessions, blocking, claude, factory, lock};
-use crate::factory::lifecycle::result_line;
 use crate::secrets::Secrets;
 
 /// The folder in a session's folder that holds a file per turn.
@@ -289,12 +288,6 @@ impl Inner {
         text: &str,
         prepared: &mut bool,
     ) -> Result<SessionState, SessionError> {
-        // A turn that ends on its result line is the session's last word, whatever background
-        // work it left running.
-        let hook = match hook {
-            Hook::StopAwaitingBackground if result_line::ends_on_result_line(text) => Hook::Stop,
-            hook => hook,
-        };
         let mut body = live.body.lock().await;
         let project = lock(&self.factory).marks.get(&live.id).copied();
         let Some(project) = project.filter(|_| self.is_live(live)) else {
