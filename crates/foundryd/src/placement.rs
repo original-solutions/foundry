@@ -13,9 +13,9 @@
 //! machine qualifies. A placed request is made the way the UI makes one: the create on the
 //! picked machine, carried there when it is another, then one session with the request's model
 //! and first prompt. Machines are picked for the waiting requests one at a time, in the order
-//! they came, against one read of the samples per try, so a later request is never placed
-//! ahead of one that still waits; each create and session start then runs as a task of its own, so a machine slow
-//! to answer one request holds back no other.
+//! they came, against one read of the samples per try, so a sample that lands mid-try never
+//! places a later request ahead of one that still waits; each create and session start then runs
+//! as a task of its own, so a machine slow to answer one request holds back no other.
 //!
 //! - `GET /api/placements`: `{"requests": [...]}`, each a [`Listed`].
 //! - `POST /api/placements/{id}/cancel`: `204`, and the request is never placed. One being
@@ -736,8 +736,9 @@ impl Queue {
     }
 
     /// Tries each waiting request once, in the order they came: picks its machine here, against
-    /// one read of the samples for every request, so the picks keep that order, then sends its create and starts its session as a task of
-    /// `placing`, so a machine slow to answer one request holds back no other.
+    /// one read of the samples for every request, so the picks keep that order, then sends its
+    /// create and starts its session as a task of `placing`, so a machine slow to answer one
+    /// request holds back no other.
     async fn retry(
         self: &Arc<Self>,
         api: &Api,
