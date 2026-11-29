@@ -5612,10 +5612,17 @@ mod tests {
             building_pass(&world);
             assert_eq!(graphql_reads(&world.rig.sim.calls()), 1);
             assert_eq!(activity_reads(&world).len(), 1);
-            world.rig.clock.advance(RUN_READS_BACKSTOP);
+            // The issue changes: both are read again.
+            world.rig.snapshot = Some(snapshot_holding(&["factory:building"], &[LOGIN], LATER));
+            world.rig.clock.advance(PASS);
             building_pass(&world);
             assert_eq!(graphql_reads(&world.rig.sim.calls()), 2);
             assert_eq!(activity_reads(&world).len(), 2);
+            // Thirty minutes with no change: both are read again.
+            world.rig.clock.advance(RUN_READS_BACKSTOP);
+            building_pass(&world);
+            assert_eq!(graphql_reads(&world.rig.sim.calls()), 3);
+            assert_eq!(activity_reads(&world).len(), 3);
         }
 
         /// A read that found something to send is not kept: the next pass reads again, so a
