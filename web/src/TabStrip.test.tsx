@@ -5,6 +5,31 @@ import { TabStrip } from "./TabStrip";
 import { factoryStatus, ME, sample, session, settings, terminal, workspace } from "./test-fixtures";
 import { renderApp } from "./test-utils";
 
+describe("TabStrip", () => {
+  it("lets each tab give up width before the strip scrolls, so a lone tab fits a phone and a crowded strip cuts names with an ellipsis, not mid-tab", async () => {
+    const [machine] = fleet([sample(ME, 1), workspace(ME, "w1", "fix login"), terminal(ME, "t1", "w1"), session(ME, "s1", "w1", "t1", "idle"), terminal(ME, "t2", "w1")], settings());
+    await renderApp(<TabStrip workspace={machine.workspaces[0]} machine={machine} active="t1" changed={new Set()} />);
+    for (const tab of screen.getAllByRole("tab")) {
+      expect(tab.classList.contains("shrink-0")).toBe(false);
+      expect(tab.classList.contains("shrink")).toBe(true);
+      expect(tab.classList.contains("min-w-24")).toBe(true);
+    }
+  });
+
+  it("lets a lone tab shrink to the room beside the workspace name, cutting its label with an ellipsis rather than running under the +", async () => {
+    const [machine] = fleet([sample(ME, 1), workspace(ME, "w1", "fix login"), terminal(ME, "t1", "w1"), session(ME, "s1", "w1", "t1", "idle")], settings());
+    await renderApp(<TabStrip workspace={machine.workspaces[0]} machine={machine} active="t1" changed={new Set()} />);
+    const tab = screen.getByRole("tab");
+    for (const look of ["shrink", "min-w-0", "overflow-hidden"]) expect(tab.classList.contains(look)).toBe(true);
+    // Beside the name on a phone, the strip takes two shares of the room to the name's one, so its state still reads.
+    expect(screen.getByRole("tablist").classList.contains("max-md:grow-[2]")).toBe(true);
+    expect(within(tab).getByText(/opus/).closest(".max-md\\:hidden")).not.toBeNull();
+    const label = within(tab).getByText("Ready");
+    expect(label.classList.contains("truncate")).toBe(true);
+    expect(label.classList.contains("shrink-0")).toBe(false);
+  });
+});
+
 describe("TabStrip and the factory", () => {
   it("says a held-up run's stage on its ended terminals' tabs, with the whole reason in the tooltip", async () => {
     const reason = "gate red: make check fails on main, see the gate log";

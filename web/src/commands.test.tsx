@@ -16,4 +16,17 @@ describe("useCommands", () => {
     await renderApp(<Abouts next={next} />);
     expect(await screen.findByText(`fac/1027-2 / opus: Stuck · ${reason}.`)).toBeDefined();
   });
+
+  it("offers the open terminal's workspace's changes, so typing \"changes\" finds them", async () => {
+    const open = vi.fn();
+    function Changes() {
+      const commands = useCommands({ screen: "terminal", onNext: vi.fn(), onCreate: vi.fn(), onKeys: vi.fn(), changes: { workspace: "fix login", open } });
+      const found = commands.find((c) => c.key === "changes");
+      return <button onClick={found?.run}>{found ? `${found.title} | ${found.group}` : "none"}</button>;
+    }
+    await renderApp(<Changes />);
+    const button = await screen.findByRole("button", { name: "Changes in fix login | Do" });
+    button.click();
+    expect(open).toHaveBeenCalled();
+  });
 });

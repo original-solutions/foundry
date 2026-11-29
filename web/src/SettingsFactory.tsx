@@ -2,6 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useId, useState, type FC } from "react";
 import { factoryOverview, HIDDEN, saveFactorySettings, type FactoryOverview, type FactorySettings } from "./api";
 import { checkSettings, factoryKey } from "./factory";
+import { couldNot } from "./labels";
 import { field } from "./Modal";
 import { diff, type Field, type Refusal } from "./reviewDiff";
 import { ReviewBar, useLeaveGuard, useReviewDraft } from "./ReviewBar";
@@ -38,7 +39,7 @@ const defs: Def[] = [
   { key: "max_runs", label: "Runs at once", name: "Max runs", help: "How many runs build at the same time.", kind: "number" },
   { key: "max_gates", label: "Gates at once", name: "Max gates", help: "How many runs check their work at the same time.", kind: "number" },
   { key: "poll_seconds", label: "Poll interval", name: "Poll seconds", help: "How often it looks for issues to claim, from 10 to 60 seconds.", kind: "number" },
-  { key: "feedback_seconds", label: "Feedback interval", name: "Feedback seconds", help: "How long it waits between looks for feedback on a pull request.", kind: "number" },
+  { key: "feedback_seconds", label: "Feedback interval", name: "Feedback seconds", help: "How long it waits between looks for feedback on a pull request, in seconds.", kind: "number" },
 ];
 
 /**
@@ -54,7 +55,7 @@ export const SettingsFactory: FC<PageProps> = () => {
     <Page title="Factory">
       {error && !overview && (
         <p role="alert" className="text-sm text-red-400">
-          {error.message}
+          {couldNot("read the factory settings", error)}
         </p>
       )}
       {!overview && !error && <p className="text-sm text-neutral-500">Loading…</p>}
