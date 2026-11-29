@@ -598,7 +598,9 @@ impl Entry {
     }
 
     /// Writes `requests` and reads until the holder gives `answer`. A refusal, a broken
-    /// connection or no answer within [`ANSWER_WITHIN`] is an error.
+    /// connection or no answer within [`ANSWER_WITHIN`] is an error. A holder that refuses one
+    /// request closes the connection, maybe before the rest are written; its refusal, still
+    /// there to read, is then the error, not the failed write.
     async fn ask(
         &self,
         stream: &mut UnixStream,
@@ -607,7 +609,12 @@ impl Entry {
     ) -> Result<(), TerminalError> {
         let answered = tokio::time::timeout(ANSWER_WITHIN, async {
             for request in requests {
-                protocol::write_request(stream, request).await?;
+                if let Err(e) = protocol::write_request(stream, request).await {
+                    return match refusal_left(stream).await {
+                        Some(reason) => Ok(Some(reason)),
+                        None => Err(e),
+                    };
+                }
             }
             loop {
                 match (protocol::read_reply(stream).await?, answer) {
@@ -634,6 +641,17 @@ impl Entry {
                 source,
             }),
             Err(_) => Err(TerminalError::holder(self.id, no_answer())),
+        }
+    }
+}
+
+/// The refusal among the replies left on a connection whose write failed, read until it ends.
+async fn refusal_left(stream: &mut UnixStream) -> Option<String> {
+    loop {
+        match protocol::read_reply(stream).await {
+            Ok(Some(Reply::Refused(reason))) => return Some(reason),
+            Ok(Some(_)) => {}
+            Ok(None) | Err(_) => return None,
         }
     }
 }
