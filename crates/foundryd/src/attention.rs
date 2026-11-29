@@ -755,7 +755,8 @@ fn run_stuck_todo(reason: &str) -> &'static str {
 }
 
 /// The "factory idle" item of `project`, when it stands: for a reason the believed status
-/// gives, else when this machine has gone [`IDLE_AFTER`] with neither the lease nor word from
+/// gives, whether it holds the lease or is the not-holding status the factory writes for a
+/// project it leaves out of its watch, else when this machine has gone [`IDLE_AFTER`] with neither the lease nor word from
 /// its holder (`quiet`).
 fn idle(
     fleet: &Fleet,
@@ -779,6 +780,15 @@ fn idle(
             }
         }
         Some((writer, status)) => {
+            if status.not_holding.is_none()
+                && let Some(reason) = &status.idle
+            {
+                return item(
+                    writer,
+                    format!("The factory of {name} is idle: {}", redact(reason)),
+                    "Fix what it names; the factory starts again on its next pass".to_owned(),
+                );
+            }
             if let Some(NotHolding::NoToken { login }) = &status.not_holding {
                 let on = fleet.name(writer);
                 return item(

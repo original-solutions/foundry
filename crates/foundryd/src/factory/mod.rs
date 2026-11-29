@@ -78,7 +78,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use foundry_proto::factory::{ActingAs, FactorySettings};
+use foundry_proto::factory::{ActingAs, FactorySettings, HostKind};
 use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::messages::{FACTORY_SINCE, PROTOCOL};
 use foundry_proto::settings::SharedSettings;
@@ -149,22 +149,33 @@ pub fn github_repo(url: &str) -> Option<String> {
 
 /// The projects whose factory is on and whose repo is on GitHub, with a login. A repo that
 /// more than one of them names is watched from none of them: the lease is one ref of the repo,
-/// and two passes over the same runs would claim the same issues twice. The service writes each
-/// of them a status that says so.
+/// and two passes over the same runs would claim the same issues twice. A project whose host
+/// switch is on as well is watched from none, as the factory builds it on neither. The service
+/// writes each of them a status that says so.
 pub fn watched(settings: &SharedSettings) -> Vec<Watched> {
-    watched_and_shared(settings).0
+    watched_and_left_out(settings).0
 }
 
-/// [`watched`], with the projects left out because another one names their repo, each with the
-/// names of the other projects that name it.
-fn watched_and_shared(
-    settings: &SharedSettings,
-) -> (Vec<Watched>, BTreeMap<ProjectId, Vec<String>>) {
+/// [`watched`], with the projects left out, each with why the factory is idle for it. A project
+/// whose `factory:<project>` and `host:<project>` switches are both on is left out whatever its
+/// logins and repo, and does not count toward another project's sharing its repo. Of the others,
+/// a project is left out when another project names its repo, with the names of those projects.
+fn watched_and_left_out(settings: &SharedSettings) -> (Vec<Watched>, BTreeMap<ProjectId, String>) {
     let mut found = Vec::new();
+    let mut reasons = BTreeMap::new();
     for project in &settings.projects {
         let Some(factory) = settings.project_factory.get(&project.id) else {
             continue;
         };
+        if factory.on
+            && let Some(host) = settings
+                .project_host
+                .get(&project.id)
+                .filter(|host| host.on)
+        {
+            reasons.insert(project.id, both_switches_reason(host.kind()));
+            continue;
+        }
         let logins: Vec<String> = factory
             .logins
             .iter()
@@ -200,18 +211,23 @@ fn watched_and_shared(
             .find(|p| p.id == id)
             .map_or_else(|| id.to_string(), |p| p.name.clone())
     };
-    let left_out = shared
-        .iter()
-        .map(|w| {
-            let others = shared
-                .iter()
-                .filter(|o| o.project != w.project && folded(o) == folded(w))
-                .map(|o| name(o.project))
-                .collect();
-            (w.project, others)
-        })
-        .collect();
-    (alone, left_out)
+    for w in &shared {
+        let others: Vec<String> = shared
+            .iter()
+            .filter(|o| o.project != w.project && folded(o) == folded(w))
+            .map(|o| name(o.project))
+            .collect();
+        reasons.insert(w.project, shared_reason(&others));
+    }
+    (alone, reasons)
+}
+
+/// Why the factory is idle for a project whose fleet switch and `kind` switch are both on.
+fn both_switches_reason(kind: HostKind) -> String {
+    format!(
+        "both its fleet switch (factory:<project>) and its {kind} switch (host:<project>) are \
+         on, so the factory builds it on neither; turn one of them off"
+    )
 }
 
 /// Why the factory is idle for a project left out because the projects `others` name its repo.
@@ -227,7 +243,7 @@ fn shared_reason(others: &[String]) -> String {
     }
 }
 
-/// Writes the status of a project left out because other projects name its repo, unless this
+/// Writes the status of a project the factory leaves out of its watch, with the `reason`, unless this
 /// machine's own status for it already says `reason` and does not hold: not holding, with
 /// `reason` as the idle text, in the shape a pass writes for a lease it cannot read. It carries
 /// the pass and generation of this machine's stored status, so the count never falls.
@@ -448,13 +464,9 @@ impl<H: Host> Factory<H> {
                 let store = self.store.clone();
                 match tokio::task::spawn_blocking(move || lock(&store).settings()).await {
                     Ok(Ok(settings)) => {
-                        let (watched, shared) = watched_and_shared(&settings);
-                        let reasons: BTreeMap<ProjectId, String> = shared
-                            .iter()
-                            .map(|(project, others)| (*project, shared_reason(others)))
-                            .collect();
+                        let (watched, reasons) = watched_and_left_out(&settings);
                         if reasons != said_shared && !reasons.is_empty() {
-                            tracing::warn!(projects = ?reasons.keys().collect::<Vec<_>>(), "factory: projects that name one repo are watched from none of them");
+                            tracing::warn!(projects = ?reasons.keys().collect::<Vec<_>>(), "factory: projects left out of the watch are watched from none of them, and say why in their status");
                         }
                         // Every scan checks what the store holds, not what was said last: a
                         // pass still running on its blocking thread when its project became
