@@ -3,6 +3,26 @@
 
 use foundry_proto::state::SessionState;
 
+use crate::factory::lifecycle::result_line;
+
+/// What Claude Code says in the notice it sends a minute after a turn ends, once no background
+/// agent of the session is at work. It asks nothing.
+pub const IDLE_MESSAGE: &str = "Claude is waiting for your input";
+
+/// The `notification_type` of that notice.
+const IDLE_KIND: &str = "idle_prompt";
+
+/// The kinds of background work, as a `Stop`'s `background_tasks` names them, that hold a
+/// session at work: background agents that end on their own and then wake the main thread. A
+/// shell or a monitor can run for the session's life (a dev server, a watcher) and wakes no one.
+/// Claude Code also holds its idle notice for a teammate or a cloud session, but not for an idle
+/// teammate or a long-running cloud session, and the `Stop` does not say which one it is, so
+/// neither is counted: one could hold the session at work for good.
+const AGENT_KINDS: [&str; 2] = ["subagent", "workflow"];
+
+/// The statuses of a task in `background_tasks` that is at work.
+const AT_WORK: [&str; 2] = ["running", "pending"];
+
 /// A Claude Code hook event.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hook {
@@ -10,8 +30,19 @@ pub enum Hook {
     UserPromptSubmit,
     PreToolUse,
     PostToolUse,
+    /// A notification that asks something: a permission prompt, or any other message.
     Notification,
+    /// Claude Code's notice that the session has been idle for a minute: a `Notification` of
+    /// kind `idle_prompt`, or one that says [`IDLE_MESSAGE`]. It asks nothing.
+    IdleNotice,
+    /// The main thread's turn ended, with no background agent of the session at work, or on its
+    /// result line, which is the session's last word whatever it left running.
     Stop,
+    /// The main thread's turn ended while a background agent it began is still at work: a
+    /// `Stop` whose `background_tasks` lists a running or pending subagent or workflow, and
+    /// whose last line is not a result line. Claude Code wakes the main thread when the agent
+    /// ends, so the session is still at work.
+    StopAwaitingBackground,
     SessionEnd,
     /// Any event the session state does not depend on.
     Other,
@@ -34,17 +65,37 @@ impl Hook {
 
     /// The hook a posted payload is, or `None` when it names none. `SessionEnd` with reason
     /// `clear` or `resume` is [`Hook::Other`]: on `/clear` and `/resume` Claude Code sends it,
-    /// then `SessionStart` with the same word as its source, and keeps running.
+    /// then `SessionStart` with the same word as its source, and keeps running. A
+    /// `Notification` of kind `idle_prompt`, or one that says [`IDLE_MESSAGE`], is
+    /// [`Hook::IdleNotice`]. A `Stop` whose `background_tasks` lists a background agent at work
+    /// is [`Hook::StopAwaitingBackground`], unless its `last_assistant_message` ends on a
+    /// result line. Claude Code 2.1.322 sends that list on every `Stop`, empty when nothing is
+    /// in flight; an older one sends none.
     pub fn from_payload(payload: &serde_json::Value) -> Option<Self> {
         let hook = Self::from_name(payload.get("hook_event_name")?.as_str()?);
-        let reason = payload.get("reason").and_then(|r| r.as_str());
-        let continues = matches!(reason, Some("clear" | "resume"));
-        Some(if hook == Self::SessionEnd && continues {
-            Self::Other
-        } else {
-            hook
+        let text = |key: &str| payload.get(key).and_then(|v| v.as_str());
+        let continues = matches!(text("reason"), Some("clear" | "resume"));
+        let idle =
+            text("notification_type") == Some(IDLE_KIND) || text("message") == Some(IDLE_MESSAGE);
+        let in_flight = payload
+            .get("background_tasks")
+            .and_then(|tasks| tasks.as_array())
+            .is_some_and(|tasks| tasks.iter().any(is_agent_at_work));
+        let last_word =
+            text("last_assistant_message").is_some_and(result_line::ends_on_result_line);
+        Some(match hook {
+            Self::SessionEnd if continues => Self::Other,
+            Self::Notification if idle => Self::IdleNotice,
+            Self::Stop if in_flight && !last_word => Self::StopAwaitingBackground,
+            hook => hook,
         })
     }
+}
+
+/// Whether `task`, one entry of a `Stop`'s `background_tasks`, is a background agent at work.
+fn is_agent_at_work(task: &serde_json::Value) -> bool {
+    let field = |key: &str| task.get(key).and_then(|v| v.as_str()).unwrap_or_default();
+    AGENT_KINDS.contains(&field("type")) && AT_WORK.contains(&field("status"))
 }
 
 /// Something that happened to a session.
@@ -84,14 +135,16 @@ pub fn next_state(state: SessionState, event: Event) -> SessionState {
             Hook::SessionEnd => Finished,
             // It also fires on /clear, resume and compact, sometimes mid-turn.
             Hook::SessionStart if state == Starting => Idle,
-            // Any event clears stuck, as output does.
+            // Any event clears stuck, as output does, but the idle notice, which says nothing
+            // of what the session does.
             Hook::SessionStart | Hook::Other if state == Stuck => Working,
             Hook::UserPromptSubmit | Hook::PreToolUse | Hook::PostToolUse => Working,
-            // Claude Code also notifies after 60 seconds idle: an idle session is not waiting
-            // on a permission answer.
+            // A session that is idle, or waits on a question already, is not waiting on a new
+            // one: the question it waits on stays.
             Hook::Notification if matches!(state, Starting | Working | Stuck) => WaitingForYou,
             Hook::Stop => Idle,
-            Hook::SessionStart | Hook::Notification | Hook::Other => state,
+            Hook::StopAwaitingBackground => Working,
+            Hook::SessionStart | Hook::Notification | Hook::IdleNotice | Hook::Other => state,
         },
         Event::Output if state == Stuck => Working,
         Event::Stalled if state == Working => Stuck,
@@ -106,13 +159,15 @@ mod tests {
 
     use super::*;
 
-    const HOOKS: [Hook; 8] = [
+    const HOOKS: [Hook; 10] = [
         Hook::SessionStart,
         Hook::UserPromptSubmit,
         Hook::PreToolUse,
         Hook::PostToolUse,
         Hook::Notification,
+        Hook::IdleNotice,
         Hook::Stop,
+        Hook::StopAwaitingBackground,
         Hook::SessionEnd,
         Hook::Other,
     ];
@@ -220,6 +275,152 @@ mod tests {
         // Claude Code also notifies after 60 seconds idle.
         for state in [Idle, WaitingForYou] {
             assert_eq!(next_state(state, Event::Hook(Hook::Notification)), state);
+        }
+    }
+
+    #[test]
+    fn claude_codes_idle_notice_is_its_own_hook_and_any_other_notification_is_not() {
+        let notification = |extra: serde_json::Value| {
+            let mut v = serde_json::json!({"hook_event_name": "Notification"});
+            v.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            Hook::from_payload(&v)
+        };
+        // What 2.1.322 sends 60 seconds after a turn ends, once no background agent is at work.
+        assert_eq!(
+            notification(serde_json::json!({
+                "message": "Claude is waiting for your input",
+                "notification_type": "idle_prompt",
+            })),
+            Some(Hook::IdleNotice)
+        );
+        // The kind decides, whatever the words, and the words alone do too.
+        assert_eq!(
+            notification(serde_json::json!({"message": "x", "notification_type": "idle_prompt"})),
+            Some(Hook::IdleNotice)
+        );
+        assert_eq!(
+            notification(serde_json::json!({"message": "Claude is waiting for your input"})),
+            Some(Hook::IdleNotice)
+        );
+        for asks in [
+            serde_json::json!({"message": "Which branch?"}),
+            serde_json::json!({
+                "message": "Claude needs your permission to use Bash",
+                "notification_type": "permission_prompt",
+            }),
+            serde_json::json!({"message": "Claude is waiting for your input now?"}),
+            serde_json::json!({}),
+        ] {
+            assert_eq!(
+                notification(asks.clone()),
+                Some(Hook::Notification),
+                "{asks}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_idle_notice_asks_nothing_and_changes_no_state() {
+        for state in STATES {
+            assert_eq!(next_state(state, Event::Hook(Hook::IdleNotice)), state);
+        }
+    }
+
+    #[test]
+    fn a_stop_that_reports_a_background_agent_at_work_is_its_own_hook() {
+        let stop = |tasks: Option<serde_json::Value>| {
+            let mut v =
+                serde_json::json!({"hook_event_name": "Stop", "last_assistant_message": "x"});
+            if let Some(tasks) = tasks {
+                v["background_tasks"] = tasks;
+            }
+            Hook::from_payload(&v)
+        };
+        let task = |kind: &str, status: &str| serde_json::json!({"id": "t1", "type": kind, "status": status, "description": "d"});
+        // What 2.1.322 sent for a turn that ended with a background shell and agent at work.
+        let in_flight = serde_json::json!([
+            {"id": "bace0o8xj", "type": "shell", "status": "running", "command": "sleep 20"},
+            {"id": "a27d7d6b6", "type": "subagent", "status": "running", "agent_type": "general-purpose"},
+        ]);
+        assert_eq!(stop(Some(in_flight)), Some(Hook::StopAwaitingBackground));
+        for (kind, status) in [("subagent", "pending"), ("workflow", "running")] {
+            assert_eq!(
+                stop(Some(serde_json::json!([task(kind, status)]))),
+                Some(Hook::StopAwaitingBackground),
+                "{kind} {status}"
+            );
+        }
+        // Work that need never end, and wakes no one when it does, leaves the turn ended: a dev
+        // server, a watcher, a monitor. So does an agent that is not at work.
+        for (kind, status) in [
+            ("shell", "running"),
+            ("monitor", "running"),
+            // Claude Code's own ambient work, which ends without telling the main thread.
+            ("dream", "running"),
+            ("auto-mode scan", "running"),
+            ("subagent", "paused"),
+            ("subagent", "completed"),
+        ] {
+            assert_eq!(
+                stop(Some(serde_json::json!([task(kind, status)]))),
+                Some(Hook::Stop),
+                "{kind} {status}"
+            );
+        }
+        // Nothing in flight, an older Claude Code that sends no list, and a list that is not one.
+        for tasks in [
+            Some(serde_json::json!([])),
+            None,
+            Some(serde_json::json!("x")),
+        ] {
+            assert_eq!(stop(tasks.clone()), Some(Hook::Stop), "{tasks:?}");
+        }
+    }
+
+    #[test]
+    fn a_stop_that_ends_on_its_result_line_is_a_plain_stop_whatever_is_in_flight() {
+        let in_flight = serde_json::json!([
+            {"id": "a1", "type": "subagent", "status": "running", "agent_type": "general-purpose"},
+        ]);
+        let stop = |message: &str| {
+            Hook::from_payload(&serde_json::json!({
+                "hook_event_name": "Stop",
+                "last_assistant_message": message,
+                "background_tasks": in_flight,
+            }))
+        };
+        for said_its_last_word in [
+            "built it\nFACTORY-DONE: https://github.com/o/r/pull/1",
+            "Nothing to build.\nFACTORY-STOP: needs-info",
+        ] {
+            assert_eq!(
+                stop(said_its_last_word),
+                Some(Hook::Stop),
+                "{said_its_last_word}"
+            );
+        }
+        for still_at_work in [
+            "The worker is still running.",
+            "FACTORY-DONE: https://github.com/o/r/pull/1\nonce the worker ends",
+        ] {
+            assert_eq!(
+                stop(still_at_work),
+                Some(Hook::StopAwaitingBackground),
+                "{still_at_work}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_stop_while_background_work_is_in_flight_leaves_the_session_working() {
+        for state in [Starting, Working, WaitingForYou, Idle, Stuck] {
+            assert_eq!(
+                next_state(state, Event::Hook(Hook::StopAwaitingBackground)),
+                Working,
+                "{state:?}"
+            );
         }
     }
 

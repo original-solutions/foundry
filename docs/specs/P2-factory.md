@@ -273,7 +273,7 @@ Runs are already workspaces on the board, so the UI adds little. Everything here
 - A Factory view lists each project with:
   - its lease holder and generation, or why its factory is idle
   - a line when the repo sets `factory.owner`, saying it is ignored
-  - its ready queue in claim order, each issue with why it waits: blocked, not approved, no room, paused
+  - its ready queue in claim order, each issue with why it waits: blocked, not approved, no room, paused. Within the project, issues labelled `priority:high` (in any case) come first, then the rest, each group oldest first by issue number; the label does not order issues across projects
   - its feedback rounds that wait to start for want of room
   - its live runs: issue, step, machine, attempt, gate retries used and minutes used, each linked to its workspace and with Stop
   - its last 20 finished runs and how each ended

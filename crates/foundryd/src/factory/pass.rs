@@ -33,8 +33,10 @@
 //!    and runs a feedback round owns, have their feedback step after the other runs' steps and
 //!    before the claims, as the issue numbers them (the runner's `prOpenRuns` came after its
 //!    claim; the issue's order decides).
-//! 6. Ready issues are claimed, oldest first (by number, as the runner orders them), while a run
-//!    slot is free, claims are not paused and `placing::place_run` has a machine. An issue labelled
+//! 6. Ready issues are claimed, those labelled [`PRIORITY_HIGH`] (in any case) first and each
+//!    group oldest first (by number, as the runner orders them), while a run slot is free, claims
+//!    are not paused and `placing::place_run` has a machine. The label orders the project's own
+//!    issues only; which project a free machine goes to is the [`Book`]'s. An issue labelled
 //!    `postponed`, one whose older run is gating, and one blocked by an open issue (a dependency
 //!    link, else its `## Depends on` text, read from the snapshot's body) is not claimed. Each
 //!    waits in the status's ready queue with its reason. An issue found blocked waits on that
@@ -225,6 +227,10 @@ pub const STUCK_READ_EVERY: Duration = Duration::from_secs(10 * 60);
 
 /// The label that parks a ready issue: matched in any case, as the whole name.
 pub const POSTPONED: &str = "postponed";
+
+/// The label that has a ready issue claimed before its project's other ready issues: matched in
+/// any case, as the whole name.
+pub const PRIORITY_HIGH: &str = "priority:high";
 
 /// What a ready issue whose older run is gating waits for.
 pub const GATE_RUNNING: &str = "the gate of an earlier run of the issue is running";
@@ -1671,8 +1677,8 @@ impl<'a, 'w> Pass<'a, 'w> {
         Ok(format!("feedback: {step:?}"))
     }
 
-    /// Step 6: ready issues claimed, oldest first, while a slot is free and placement has a
-    /// machine.
+    /// Step 6: ready issues claimed, `priority:high` ones first and each group oldest first,
+    /// while a slot is free and placement has a machine.
     fn claims(&mut self, known: &[Known], reserved: &mut Reserved) -> Result<(), Ended> {
         let book = self.world.book;
         let ticket = self.ticket();
@@ -1690,6 +1696,11 @@ impl<'a, 'w> Pass<'a, 'w> {
         let mut issues = listing.items;
         issues.sort_by_key(|issue| issue.number);
         issues.dedup_by_key(|issue| issue.number);
+        // A `priority:high` issue comes before the project's other ready issues, and each group
+        // stays oldest first: the sort is stable, and after the dedup, so two entries of one
+        // issue are always next to each other. The label orders this project's issues only:
+        // which project gets a free machine is the `Book`'s.
+        issues.sort_by_key(|issue| !high_priority(issue));
         self.memo
             .blockers
             .retain(|n, _| issues.iter().any(|issue| issue.number == *n));
@@ -2316,6 +2327,14 @@ fn machine_id(text: &str) -> Option<MachineId> {
     uuid::Uuid::parse_str(text).ok().map(MachineId)
 }
 
+/// Whether a ready issue carries [`PRIORITY_HIGH`], in any case, as the whole name.
+fn high_priority(issue: &IssueSummary) -> bool {
+    issue
+        .labels
+        .iter()
+        .any(|l| l.eq_ignore_ascii_case(PRIORITY_HIGH))
+}
+
 /// What `repo`'s issue `issue`, whose body is `body`, waits for: its open linked blockers, else
 /// the open issues its `## Depends on` text names; `None` when nothing open blocks it.
 fn read_blockers(
@@ -2403,6 +2422,9 @@ pub(crate) mod testing {
         pub(crate) pulls: BTreeMap<u64, String>,
         /// The label writes that succeeded, by the repo they named.
         pub(crate) label_writes: BTreeMap<String, u64>,
+        /// Whether the snapshot's search answers newest first, as GitHub's need not answer by
+        /// number: a claim order the pass owes then cannot come from the fake's.
+        pub(crate) search_newest_first: bool,
     }
 
     /// GitHub as one login sees one repo, every issue kept, every call recorded.
@@ -2622,12 +2644,18 @@ pub(crate) mod testing {
                         .flat_map(|list| list.split(','))
                         .collect();
                     let from: usize = flag("after=").and_then(|n| n.parse().ok()).unwrap_or(0);
-                    let matching: Vec<Value> = state
+                    let mut found: Vec<(&u64, &HubIssue)> = state
                         .issues
                         .iter()
                         .filter(|(_, issue)| {
                             !issue.closed && issue.labels.iter().any(|l| labels.contains(&l.as_str()))
                         })
+                        .collect();
+                    if state.search_newest_first {
+                        found.reverse();
+                    }
+                    let matching: Vec<Value> = found
+                        .into_iter()
                         .map(|(n, issue)| {
                             json!({
                                 "number": n,
@@ -4029,6 +4057,95 @@ mod tests {
             rig.hub.ready(6);
             rig.pass();
             assert_eq!(rig.claimed_issues(), vec![6]);
+        }
+    }
+
+    mod issues_labelled_priority_high {
+        use super::*;
+
+        /// Ready issues #5, #7 labelled `label` and #9, with one run slot, the search answering
+        /// them newest first.
+        fn rig_with_seven_labelled(label: &str) -> Rig {
+            let mut rig = Rig::new();
+            rig.hub.lock().search_newest_first = true;
+            rig.fleet_settings(|f| f.max_runs = 1);
+            rig.hub.ready(5);
+            rig.hub.issue(7, &["factory:ready", label]);
+            rig.hub.ready(9);
+            rig
+        }
+
+        #[test]
+        fn a_high_issue_is_claimed_before_the_older_ready_issues_of_its_project() {
+            let mut rig = rig_with_seven_labelled(PRIORITY_HIGH);
+            rig.pass();
+            assert_eq!(rig.claimed_issues(), vec![7]);
+        }
+
+        #[test]
+        fn a_blocked_high_issue_waits_with_its_reason_and_the_oldest_other_is_claimed() {
+            let mut rig = rig_with_seven_labelled(PRIORITY_HIGH);
+            rig.hub.issue(2, &[]);
+            rig.hub.edit(7, |issue| issue.linked = vec![2]);
+            let report = rig.pass();
+            assert_eq!(rig.claimed_issues(), vec![5]);
+            assert!(
+                waiting_reason(&report, 7).is_some_and(|r| r.contains("#2")),
+                "{report:?}"
+            );
+        }
+
+        #[test]
+        fn a_postponed_high_issue_waits_as_postponed_and_the_oldest_other_is_claimed() {
+            let mut rig = rig_with_seven_labelled(PRIORITY_HIGH);
+            rig.hub.edit(7, |issue| issue.labels.push(POSTPONED.into()));
+            let report = rig.pass();
+            assert_eq!(rig.claimed_issues(), vec![5]);
+            assert!(waiting_reason(&report, 7).is_some_and(|r| r.contains("postponed")));
+        }
+
+        #[test]
+        fn a_high_issue_whose_older_run_is_gating_waits_for_it_and_the_oldest_other_is_claimed() {
+            let mut rig = rig_with_seven_labelled(PRIORITY_HIGH);
+            // The gating run holds a slot of its own: one more is left for the claim.
+            rig.fleet_settings(|f| f.max_runs = 2);
+            let run = rig.run_in(7, 1, State::Building);
+            rig.ledger
+                .write(
+                    &run,
+                    &Event::StepChanged {
+                        step: format!("gate-requested 1 1 {SHA} {SHA} {}", builder_machine()),
+                    },
+                    &Cause::new(CauseStep::Gate, "test"),
+                )
+                .unwrap();
+            let report = rig.pass();
+            assert_eq!(rig.claimed_issues(), vec![5]);
+            assert_eq!(waiting_reason(&report, 7).as_deref(), Some(GATE_RUNNING));
+        }
+
+        #[test]
+        fn the_label_matches_in_any_case() {
+            let mut rig = rig_with_seven_labelled("Priority:High");
+            rig.pass();
+            assert_eq!(rig.claimed_issues(), vec![7]);
+        }
+
+        #[test]
+        fn the_label_matches_only_as_the_whole_name() {
+            let mut rig = rig_with_seven_labelled("priority:higher");
+            rig.pass();
+            assert_eq!(rig.claimed_issues(), vec![5]);
+        }
+
+        #[test]
+        fn the_status_lists_the_ready_queue_in_claim_order() {
+            let mut rig = rig_with_seven_labelled(PRIORITY_HIGH);
+            rig.hub.issue(3, &["factory:ready", PRIORITY_HIGH]);
+            rig.fleet_settings(|f| f.max_runs = 0);
+            rig.pass();
+            let queue: Vec<u64> = rig.status().ready.iter().map(|w| w.issue).collect();
+            assert_eq!(queue, vec![3, 7, 5, 9]);
         }
     }
 

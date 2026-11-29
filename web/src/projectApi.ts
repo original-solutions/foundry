@@ -1,6 +1,6 @@
 import { useMutation } from "@tanstack/react-query";
 import { useState } from "react";
-import { HIDDEN, post, refused, setProjectFactory, type ProjectFactory } from "./api";
+import { HIDDEN, post, refused, setProjectFactory, type Priority, type ProjectFactory } from "./api";
 
 /**
  * Adds a project through the daemon, which sends it to the acting coordinator, under `id`; its
@@ -25,11 +25,12 @@ export type FactoryEdit = Omit<ProjectFactory, "priority">;
  * Saves a project's whole factory setting, with the login trimmed and a blank one sent as none,
  * which takes the coordinator's default; the setting the daemon answers it holds. The daemon hides
  * only strings, when its secret store cannot be read: the switch and pause it answers are what it
- * holds, and a hidden login is given as the one sent, blank when none was.
+ * holds, and a hidden login is given as the one sent, blank when none was. A priority is sent only
+ * when `priority` is given, so a save that leaves it out keeps the stored one.
  */
-export async function saveProjectFactory(id: string, factory: FactoryEdit): Promise<ProjectFactory> {
+export async function saveProjectFactory(id: string, factory: FactoryEdit, priority?: Priority): Promise<ProjectFactory> {
   const login = factory.login.trim();
-  const answer = await setProjectFactory(id, { on: factory.on, paused: factory.paused, login: login === "" ? null : login });
+  const answer = await setProjectFactory(id, { on: factory.on, paused: factory.paused, login: login === "" ? null : login, ...(priority === undefined ? {} : { priority }) });
   return answer.login === HIDDEN ? { ...answer, login } : answer;
 }
 
