@@ -184,6 +184,39 @@ describe("Composer bar on a phone", () => {
     expect(screen.queryByRole("radiogroup", { name: "Project" })).toBeNull();
   });
 
+  it("stays open on a press outside that leaves focus in the task box, such as a scroll of the Board", async () => {
+    await renderApp(<Bar />);
+    act(() => barBox().focus());
+
+    fireEvent.pointerDown(document.body);
+    fireEvent.pointerCancel(document.body);
+
+    expect(document.activeElement).toBe(barBox());
+    expect(screen.getByRole("radiogroup", { name: "Project" })).toBeDefined();
+  });
+
+  it("closes on a blur to nothing once a press inside has finished with its click", async () => {
+    await renderApp(<Bar />);
+    fireEvent.focus(barBox());
+    fireEvent.pointerDown(barBox());
+    fireEvent.click(barBox());
+
+    fireEvent.blur(barBox(), { relatedTarget: null });
+
+    expect(screen.queryByRole("radiogroup", { name: "Project" })).toBeNull();
+  });
+
+  it("closes on a blur to nothing once a press inside was cancelled", async () => {
+    await renderApp(<Bar />);
+    fireEvent.focus(barBox());
+    fireEvent.pointerDown(chip("api"));
+    fireEvent.pointerCancel(chip("api"));
+
+    fireEvent.blur(barBox(), { relatedTarget: null });
+
+    expect(screen.queryByRole("radiogroup", { name: "Project" })).toBeNull();
+  });
+
   it("closes on Escape in an empty bar, even after a press inside it", async () => {
     await renderApp(<Bar />);
     act(() => barBox().focus());
