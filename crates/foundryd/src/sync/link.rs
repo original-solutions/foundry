@@ -35,8 +35,9 @@
 //! factory setting either: the settings it sends are the copy for its protocol, and a copy it
 //! receives leaves the factory settings held here as they are
 //! ([`crate::coordinator::keep_factory`]). A hello on a link in
-//! [`factory::CATCH_UP_SINCE`] or later asks the peer for its factory records from zero until
-//! one such catch-up has run to its end ([`factory::from_zero`]).
+//! [`factory::CATCH_UP_SINCE`] or later, or on the first link this machine dials to a peer,
+//! asks the peer for its factory records from zero until one catch-up on a link in
+//! [`factory::CATCH_UP_SINCE`] or later has run to its end ([`factory::from_zero`]).
 
 use std::time::Duration;
 
@@ -63,12 +64,11 @@ pub(super) async fn run(
     first: Option<PeerMessage>,
 ) -> String {
     let Conn { send, mut recv } = conn;
-    let mut open = match hello(inner, &send, &mut recv, dialed, first).await {
-        Ok(open) => open,
+    let (open, catching) = match hello(inner, &send, &mut recv, dialed, first).await {
+        Ok(opened) => opened,
         Err(why) => return why,
     };
     let _opened = inner.opened(open.peer, open.speak, send.clone());
-    let catching = open.catching.take();
     tokio::select! {
         why = sending(inner, &send, &open) => why,
         why = reading(inner, &mut recv, open.peer, open.speak, catching) => why,
@@ -458,14 +458,12 @@ struct Open {
     /// The highest version of this machine's factory records the peer holds: none on a link
     /// that carries no factory record.
     factory_sent: u64,
-    /// The catch-up of the peer's factory records from zero this link runs, if its hello asked
-    /// for one.
-    catching: Option<factory::Catching>,
 }
 
 /// Exchanges hellos, and refuses a peer that is not in the machine list ([`links_with`]), is
 /// this machine, or is not the machine that was dialed. A hello does not count as hearing from
-/// the peer: that waits for a message this machine takes.
+/// the peer: that waits for a message this machine takes. Gives the link, with the catch-up of
+/// the peer's factory records from zero it runs if this machine's hello asked for one.
 ///
 /// A machine whose list holds no machine but itself takes a record link from any machine. A
 /// link reaches `hello` only after `Keys::accept` has proved a key this machine holds, so
@@ -479,7 +477,7 @@ async fn hello(
     recv: &mut Receiver<String>,
     dialed: Option<MachineId>,
     first: Option<PeerMessage>,
-) -> Result<Open, String> {
+) -> Result<(Open, Option<factory::Catching>), String> {
     const UNREADABLE: &str = "this machine cannot read the versions it holds";
     let mut from_zero = false;
     if let Some(expected) = dialed {
@@ -538,7 +536,9 @@ async fn hello(
         }
     }
     factory::spoke(inner, machine, speak).await;
-    Ok(Open {
+    let catching =
+        factory::Catching::new(from_zero, speak, factory_versions.get(&machine).copied());
+    let open = Open {
         peer: machine,
         speak,
         sent: versions.get(&inner.me).copied().unwrap_or(0),
@@ -547,8 +547,8 @@ async fn hello(
         } else {
             0
         },
-        catching: factory::Catching::new(from_zero, speak, factory_versions.get(&machine).copied()),
-    })
+    };
+    Ok((open, catching))
 }
 
 /// This machine's hello in `protocol`: the P1 versions it holds, and the factory versions when
@@ -1243,7 +1243,6 @@ mod tests {
             speak: PROTOCOL,
             sent: 0,
             factory_sent: 0,
-            catching: None,
         };
         let (send, mut recv) = tokio::sync::mpsc::channel::<String>(1);
         send.try_send("queued".to_owned()).unwrap();

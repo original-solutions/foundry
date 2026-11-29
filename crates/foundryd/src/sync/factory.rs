@@ -15,12 +15,14 @@
 //! one is sent every other record, and the cursor moves past the ones held back, and one that
 //! arrives on it is dropped. Factory records share one version per owner, so a record held back
 //! is below the version the peer holds once a later one went through, and a cursor never sends
-//! it. So the peer asks for them again ([`from_zero`]): on a link in [`CATCH_UP_SINCE`] or later
-//! its hello names no factory version of that peer's, and is sent every factory record the peer
-//! owns, until one such catch-up from zero has run to its end ([`Catching`]). The store keeps,
-//! per peer, whether one has ([`Store::factory_catch_up`]), so a link that drops part way, or a
-//! restart, loses nothing, and after one has it asks from its cursor again. A record it already
-//! holds is stale, and taking it again writes nothing.
+//! it. So the peer asks for them again ([`from_zero`]): on a link in [`CATCH_UP_SINCE`] or later,
+//! and on the first link a machine dials to a peer, before it knows the peer's protocol, its
+//! hello names no factory version of that peer's, and is sent every factory record the peer
+//! owns, until one catch-up from zero on a link in [`CATCH_UP_SINCE`] or later has run to its
+//! end ([`Catching`]). The store keeps, per peer, whether one has and the protocol of the last
+//! link ([`Store::factory_catch_up`]), so a link that drops part way, or a restart, loses
+//! nothing, and after one has it asks from its cursor again. A record it already holds is
+//! stale, and taking it again writes nothing.
 //!
 //! Sending stops at the highest factory version sent, so a machine's own factory records must
 //! be stored in the order of their versions: a writer takes
