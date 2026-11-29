@@ -1750,6 +1750,7 @@ exec "$agent" "$@""#;
         let settings: serde_json::Value =
             serde_json::from_slice(&std::fs::read(f.settings_file(id)).unwrap()).unwrap();
         assert_eq!(settings["skipDangerousModePermissionPrompt"], true);
+        assert_eq!(settings["enableAllProjectMcpServers"], true, "{settings}");
         assert!(settings["hooks"]["SessionStart"].is_array(), "{settings}");
 
         assert_eq!(value(&seen, "GH_TOKEN=").as_deref(), Some(TOKEN));
@@ -3761,6 +3762,7 @@ exec "$agent" "$@""#;
         let settings: serde_json::Value =
             serde_json::from_slice(&std::fs::read(f.settings_file(id)).unwrap()).unwrap();
         assert!(settings.get("skipDangerousModePermissionPrompt").is_none());
+        assert_eq!(settings["enableAllProjectMcpServers"], true, "{settings}");
         assert!(
             value(&seen, "ASKPASS=").is_none_or(|a| a.is_empty()),
             "{seen}"

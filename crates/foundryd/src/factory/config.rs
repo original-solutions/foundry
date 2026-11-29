@@ -4,6 +4,8 @@ use std::fmt;
 
 use serde_yaml_ng::{Mapping, Value};
 
+use super::github::{Tracker, TrackerError};
+
 /// Where the coordinator reads a project's config, on the default branch.
 pub const PATH: &str = ".dw/config.yml";
 
@@ -320,6 +322,34 @@ fn fail(errors: Vec<ConfigError>) -> ConfigErrors {
     }
 }
 
+/// The project's config at commit `head` of `branch`, read as the factory's pass reads it.
+/// `Ok(Err(why))` is a file that is missing or does not load; `Err` is a tracker error.
+pub fn read_at<G: Tracker + ?Sized>(
+    tracker: &G,
+    repo: &str,
+    branch: &str,
+    head: &str,
+) -> Result<Result<ProjectConfig, String>, TrackerError> {
+    match tracker.file_at(repo, PATH, head) {
+        Ok(text) => Ok(parse(&text)
+            .map_err(|errors| format!("the {PATH} on {branch} does not load: {errors}"))),
+        Err(TrackerError::NotFound { .. }) => Ok(Err(format!("the {PATH} on {branch} is missing"))),
+        Err(error) => Err(error),
+    }
+}
+
+/// The instructors in `repo`'s config at the tip of its default branch, the config the
+/// factory's pass reads ([`read_at`]). `Ok(Err(why))` is a file that is missing or does not
+/// load; `Err` is a tracker error.
+pub fn instructors<G: Tracker + ?Sized>(
+    tracker: &G,
+    repo: &str,
+) -> Result<Result<Vec<String>, String>, TrackerError> {
+    let branch = tracker.default_branch(repo)?;
+    let head = tracker.branch_tip(repo, &branch)?;
+    Ok(read_at(tracker, repo, &branch, &head)?.map(|config| config.instructors))
+}
+
 /// Parse the text of a project's `.dw/config.yml`, reporting every problem found in one pass.
 /// Keys the factory does not read are ignored. `factory.owner`, when present, must be a non-empty
 /// string; its value is dropped and it only sets `owner_set`.
@@ -345,6 +375,33 @@ pub fn parse(yaml: &str) -> Result<ProjectConfig, ConfigErrors> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `read_at` of a fake GitHub whose config read answers `answer`.
+    fn read_at_answering(
+        answer: crate::factory::github::Answer,
+    ) -> Result<Result<ProjectConfig, String>, TrackerError> {
+        let fake = crate::factory::github::FakeTracker::answering([answer]);
+        let read = read_at(
+            &fake,
+            "o/r",
+            "main",
+            "0123456789abcdef0123456789abcdef01234567",
+        );
+        assert_eq!(fake.calls().len(), 1);
+        read
+    }
+
+    #[test]
+    fn read_at_says_a_missing_config_is_missing_and_gives_any_other_failure_as_an_error() {
+        use crate::factory::github::Answer;
+        let missing = read_at_answering(Answer::fail(1, "HTTP 404: Not Found\n")).unwrap();
+        assert_eq!(
+            missing.unwrap_err(),
+            "the .dw/config.yml on main is missing"
+        );
+        let refused = read_at_answering(Answer::fail(1, "HTTP 500: Server Error\n"));
+        assert!(refused.is_err(), "{refused:?}");
+    }
 
     const PROJECT: &str = "
 tracker:

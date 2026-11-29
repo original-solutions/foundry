@@ -263,22 +263,32 @@ fn a_daemon_refuses_an_install_from_another_site_and_changes_and_stops_nothing()
     let here = format!("127.0.0.1:{}", ready.port);
 
     // An install the daemon would make, sent from a page on another site and through a host
-    // name that is not this machine's.
+    // name that is not this machine's. A refused request is answered before its body is read; a
+    // body that arrives after the daemon closed resets the link, and macOS then drops an answer
+    // not yet read. Sent in one write, the body comes with the head, so that is rare; a reset
+    // asks again, and the snapshot below says whether anything changed.
     for (host, origin) in [
         (here.as_str(), Some("http://evil.example")),
         ("evil.example", None),
     ] {
-        let mut stream = std::net::TcpStream::connect(("127.0.0.1", ready.port)).unwrap();
         let origin = origin.map_or_else(String::new, |o| format!("Origin: {o}\r\n"));
-        write!(
-            stream,
+        let request = format!(
             "POST {path} HTTP/1.1\r\nHost: {host}\r\n{origin}Content-Type: application/json\r\n\
              Connection: close\r\nContent-Length: {}\r\n\r\n{body}",
             body.len()
-        )
-        .unwrap();
-        let mut response = String::new();
-        stream.read_to_string(&mut response).unwrap();
+        );
+        let response = (0..5)
+            .find_map(|_| {
+                let mut stream = std::net::TcpStream::connect(("127.0.0.1", ready.port)).unwrap();
+                stream.write_all(request.as_bytes()).unwrap();
+                let mut response = String::new();
+                match stream.read_to_string(&mut response) {
+                    Ok(_) => Some(response),
+                    Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => None,
+                    Err(e) => panic!("reading the answer: {e}"),
+                }
+            })
+            .expect("the daemon reset the link five times in a row");
         let status = response.split(' ').nth(1).unwrap();
         assert_eq!(status, "403", "{host} {origin}: {response}");
     }

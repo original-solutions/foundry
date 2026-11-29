@@ -1,7 +1,7 @@
 import { useMutation } from "@tanstack/react-query";
 import { useRef, useState, type FormEvent } from "react";
 import { inlineField, primaryButton } from "./Modal";
-import { addProject, newId } from "./Projects";
+import { addProject, newId } from "./projectApi";
 
 /**
  * The name a repo's address gives its project: the last part of its path, without `.git`. Works

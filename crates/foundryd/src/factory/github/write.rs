@@ -18,7 +18,7 @@ use foundry_proto::factory::RunId;
 use serde::Deserialize;
 
 use super::read::{gh_json, gh_pages, pull_request};
-use super::{Commenting, OtherKind, Tracker, TrackerError};
+use super::{Commenting, OtherKind, TextCheck, Tracker, TrackerError};
 use crate::factory::lifecycle::State;
 use crate::factory::text;
 use crate::factory::worker::Target;
@@ -86,6 +86,47 @@ struct LabelRow {
     name: String,
 }
 
+/// The issue's labels, read with one `gh issue view`.
+fn labels<G: Tracker + ?Sized>(
+    gh: &G,
+    repo: &str,
+    issue: u64,
+) -> Result<Vec<String>, TrackerError> {
+    let mut view = repo_args(&["issue", "view", &issue.to_string()], repo);
+    view.extend(["--json".to_string(), "labels".to_string()]);
+    let current: LabelsView = gh_json(gh, &view, "an object with `labels`")?;
+    Ok(current.labels.into_iter().map(|row| row.name).collect())
+}
+
+/// Moves the issue to `state` from the `current` labels: adds its label, removes every other
+/// `factory:*` label, and touches nothing else. Makes no edit when the labels are already so.
+fn move_to<G: Tracker + ?Sized>(
+    gh: &G,
+    repo: &str,
+    issue: u64,
+    current: &[String],
+    state: State,
+) -> Result<(), TrackerError> {
+    let label = state.label();
+    let present = current.iter().any(|name| name == label);
+    let stale: Vec<&str> = current
+        .iter()
+        .map(String::as_str)
+        .filter(|name| name.starts_with("factory:") && *name != label)
+        .collect();
+    if present && stale.is_empty() {
+        return Ok(());
+    }
+    let mut edit = repo_args(&["issue", "edit", &issue.to_string()], repo);
+    if !present {
+        edit.extend(["--add-label".to_string(), label.to_string()]);
+    }
+    for name in stale {
+        edit.extend(["--remove-label".to_string(), name.to_string()]);
+    }
+    call(gh, &edit)
+}
+
 /// Moves the issue to `state`: adds its label, removes every other `factory:*` label, and
 /// touches nothing else. Makes no edit when the labels are already so.
 pub fn set_state<G: Tracker + ?Sized>(
@@ -94,29 +135,50 @@ pub fn set_state<G: Tracker + ?Sized>(
     issue: u64,
     state: State,
 ) -> Result<(), TrackerError> {
-    let number = issue.to_string();
-    let label = state.label();
-    let mut view = repo_args(&["issue", "view", &number], repo);
-    view.extend(["--json".to_string(), "labels".to_string()]);
-    let current: LabelsView = gh_json(gh, &view, "an object with `labels`")?;
-    let present = current.labels.iter().any(|row| row.name == label);
-    let stale: Vec<&str> = current
-        .labels
-        .iter()
-        .map(|row| row.name.as_str())
-        .filter(|name| name.starts_with("factory:") && *name != label)
-        .collect();
-    if present && stale.is_empty() {
-        return Ok(());
+    let current = labels(gh, repo, issue)?;
+    move_to(gh, repo, issue, &current, state)
+}
+
+/// What [`retry_stuck`] did.
+#[derive(Debug, PartialEq, Eq, Clone)]
+pub enum Retried {
+    /// The issue was stuck and now carries `factory:ready` in its place.
+    Ready,
+    /// The issue does not carry `factory:stuck`, so nothing was written.
+    NotStuck,
+    /// The issue text is not as an instructor approved it, or that cannot be told, so nothing
+    /// was written: a retry would approve it unread.
+    TextNotApproved,
+    /// The repo's config, which names the instructors, is missing or does not load (the
+    /// reason), so nothing was written.
+    NoInstructors(String),
+}
+
+/// Moves a stuck issue back to ready without approving any new text: reads its labels and,
+/// only when it carries `factory:stuck` and its text is still as an instructor approved it at
+/// `approved_at` (the factory's own text check, against the instructors of the repo's config on
+/// its default branch), makes the one edit [`set_state`] makes to ready. Writes nothing
+/// otherwise. GitHub has no conditional label edit, so an edit landing between the check and
+/// the label edit is not seen, as when a person reads an issue and labels it by hand.
+pub fn retry_stuck<G: Tracker + ?Sized>(
+    gh: &G,
+    repo: &str,
+    issue: u64,
+    approved_at: &str,
+) -> Result<Retried, TrackerError> {
+    let current = labels(gh, repo, issue)?;
+    if !current.iter().any(|name| name == State::Stuck.label()) {
+        return Ok(Retried::NotStuck);
     }
-    let mut edit = repo_args(&["issue", "edit", &number], repo);
-    if !present {
-        edit.extend(["--add-label".to_string(), label.to_string()]);
+    let instructors = match crate::factory::config::instructors(gh, repo)? {
+        Ok(instructors) => instructors,
+        Err(why) => return Ok(Retried::NoInstructors(why)),
+    };
+    if gh.text_check(repo, issue, approved_at, &instructors)? != TextCheck::Unchanged {
+        return Ok(Retried::TextNotApproved);
     }
-    for name in stale {
-        edit.extend(["--remove-label".to_string(), name.to_string()]);
-    }
-    call(gh, &edit)
+    move_to(gh, repo, issue, &current, State::Ready)?;
+    Ok(Retried::Ready)
 }
 
 /// Assigns `login` to the issue.
@@ -457,6 +519,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::factory::github::fake::TextChecked;
     use crate::factory::github::{
         Answer, Commenting, FakeTracker, Hider, Hiding, OtherKind, Tracker,
     };
@@ -874,6 +937,132 @@ mod tests {
         assert!(message.contains("label does not exist"), "{message}");
         assert!(message.starts_with("`gh issue edit 6 "), "{message}");
         assert_eq!(fake.calls().len(), 2);
+    }
+
+    /// A config whose only instructor is `tomkaczocha`.
+    const CONFIG: &str = "tracker:\n  backend: do-work-io\nfactory:\n  instructors: [tomkaczocha]\n  base: main\n  provision: []\n  gate: [make check]\n  limits: { minutes: 90, gate_retries: 2 }\n  autonomy: pr\n";
+
+    /// The approval a retried run records.
+    const APPROVED: &str = "2026-11-20T10:00:00Z";
+
+    #[test]
+    fn retry_stuck_swaps_stuck_for_ready_while_the_text_is_as_an_instructor_approved_it() {
+        let gh = TextChecked::new(
+            FakeTracker::answering([
+                Answer::ok(labels_reply(&["phase:1", "factory:stuck"])),
+                Answer::ok(""),
+            ]),
+            Some(CONFIG),
+            TextCheck::Unchanged,
+        );
+        assert_eq!(gh.retry_stuck(REPO, 6, APPROVED).unwrap(), Retried::Ready);
+        assert_eq!(
+            gh.checked(),
+            vec![(APPROVED.to_owned(), vec!["tomkaczocha".to_owned()])]
+        );
+        assert_eq!(
+            gh.fake.calls(),
+            vec![
+                view_labels_call(),
+                edit_call(&[
+                    "--add-label",
+                    "factory:ready",
+                    "--remove-label",
+                    "factory:stuck"
+                ]),
+            ]
+        );
+    }
+
+    #[test]
+    fn retry_stuck_writes_nothing_when_the_issue_is_no_longer_stuck() {
+        for names in [&["factory:ready"][..], &["phase:1"][..], &[][..]] {
+            let gh = TextChecked::new(
+                FakeTracker::answering([Answer::ok(labels_reply(names))]),
+                Some(CONFIG),
+                TextCheck::Unchanged,
+            );
+            assert_eq!(
+                gh.retry_stuck(REPO, 6, APPROVED).unwrap(),
+                Retried::NotStuck
+            );
+            assert_eq!(gh.fake.calls(), vec![view_labels_call()]);
+        }
+    }
+
+    #[test]
+    fn retry_stuck_writes_nothing_when_the_text_is_not_as_an_instructor_approved_it() {
+        for check in [TextCheck::Changed, TextCheck::Unjudged] {
+            let gh = TextChecked::new(
+                FakeTracker::answering([Answer::ok(labels_reply(&["factory:stuck"]))]),
+                Some(CONFIG),
+                check,
+            );
+            assert_eq!(
+                gh.retry_stuck(REPO, 6, APPROVED).unwrap(),
+                Retried::TextNotApproved,
+                "{check:?}"
+            );
+            assert_eq!(gh.fake.calls(), vec![view_labels_call()], "{check:?}");
+        }
+    }
+
+    #[test]
+    fn retry_stuck_writes_nothing_when_the_config_naming_the_instructors_does_not_load() {
+        for (config, why) in [
+            (None, "is missing"),
+            (Some("factory: 5\n"), "does not load"),
+        ] {
+            let gh = TextChecked::new(
+                FakeTracker::answering([Answer::ok(labels_reply(&["factory:stuck"]))]),
+                config,
+                TextCheck::Unchanged,
+            );
+            let Retried::NoInstructors(reason) = gh.retry_stuck(REPO, 6, APPROVED).unwrap() else {
+                panic!("{why}: not refused");
+            };
+            assert!(reason.contains(".dw/config.yml on main"), "{reason}");
+            assert!(reason.contains(why), "{reason}");
+            assert!(gh.checked().is_empty());
+            assert_eq!(gh.fake.calls(), vec![view_labels_call()]);
+        }
+    }
+
+    #[test]
+    fn retry_stuck_writes_nothing_when_the_text_check_or_the_config_read_fails() {
+        let timeout = TrackerError::Timeout {
+            command: "gh api graphql".into(),
+            seconds: 60,
+        };
+        let refused = TrackerError::Other {
+            kind: OtherKind::Failed,
+            message: "HTTP 500".into(),
+        };
+        let stuck = || FakeTracker::answering([Answer::ok(labels_reply(&["factory:stuck"]))]);
+        let failing_check = TextChecked::new(stuck(), Some(CONFIG), TextCheck::Unchanged)
+            .failing_check(timeout.clone());
+        let failing_tip = TextChecked::new(stuck(), Some(CONFIG), TextCheck::Unchanged)
+            .failing_tip(refused.clone());
+        for (gh, error, checks) in [(failing_check, timeout, 1), (failing_tip, refused, 0)] {
+            assert_eq!(gh.retry_stuck(REPO, 6, APPROVED).unwrap_err(), error);
+            assert_eq!(gh.checked().len(), checks, "{error}");
+            assert_eq!(gh.fake.calls(), vec![view_labels_call()], "{error}");
+        }
+    }
+
+    #[test]
+    fn retry_stuck_surfaces_a_failing_edit() {
+        let gh = TextChecked::new(
+            FakeTracker::answering([
+                Answer::ok(labels_reply(&["factory:stuck"])),
+                Answer::fail(1, "label does not exist"),
+            ]),
+            Some(CONFIG),
+            TextCheck::Unchanged,
+        );
+        let error = gh.retry_stuck(REPO, 6, APPROVED).unwrap_err();
+        assert!(is_failed(&error), "{error}");
+        assert_eq!(gh.fake.calls().len(), 2);
     }
 
     #[test]

@@ -1006,18 +1006,29 @@ impl Worker for NoWorker {
     }
 }
 
-/// What the host makes each login's tracker from. It is made once with the host, so every
-/// tracker of a login counts in the one budget `budgets` holds for it.
-struct Trackers {
+/// What each login's tracker is made from. The daemon makes it once and hands clones to the
+/// factory and to the attention list's retries, so every tracker of a login counts in the one
+/// budget `budgets` holds for it.
+#[derive(Clone)]
+pub struct Trackers {
     secrets: Arc<dyn Secrets>,
     clock: Arc<dyn Clock>,
-    budgets: github::Budgets,
+    budgets: Arc<github::Budgets>,
 }
 
 impl Trackers {
+    /// Trackers that read tokens from `secrets` and count in budgets of their own.
+    pub(crate) fn new(secrets: Arc<dyn Secrets>, clock: Arc<dyn Clock>) -> Self {
+        Self {
+            secrets,
+            clock,
+            budgets: Arc::default(),
+        }
+    }
+
     /// The tracker for `login` with its token, counting in the login's budget; `None` when no
     /// usable token is held or the secret store cannot be read.
-    fn gh(&self, login: &str) -> Option<github::Gh> {
+    pub(crate) fn gh(&self, login: &str) -> Option<github::Gh> {
         let token = match usable_token(&*self.secrets, login) {
             Ok(token) => token?,
             Err(error) => {
@@ -1141,27 +1152,22 @@ impl Host for Daemon {
 }
 
 impl Factory<Daemon> {
-    /// The daemon's factory service, for ever, keeping each project it runs in `leases`: see
-    /// the module's words.
+    /// The daemon's factory service, for ever, keeping each project it runs in `leases` and
+    /// reading tokens from the secret store `trackers` holds: see the module's words.
     pub async fn run(
         api: Api,
         coordinator: Arc<Coordinator>,
-        secrets: Arc<dyn Secrets>,
+        trackers: Trackers,
         freshness: Arc<Freshness>,
         clock: Arc<dyn Clock>,
         home: PathBuf,
         leases: Arc<Leases>,
     ) {
         let (store, me) = (api.store.clone(), api.peers.me());
-        let trackers = Trackers {
-            secrets: secrets.clone(),
-            clock: clock.clone(),
-            budgets: github::Budgets::default(),
-        };
         let host = Arc::new(Daemon {
             api,
             coordinator,
-            secrets,
+            secrets: trackers.secrets.clone(),
             clock: clock.clone(),
             trackers,
             home,
@@ -1327,6 +1333,10 @@ mod tests {
                 open = turned.wait(open).unwrap();
             }
             self.inner.gh(args)
+        }
+
+        fn label_writes(&self, repo: &str) -> u64 {
+            self.inner.label_writes(repo)
         }
     }
 
@@ -1707,6 +1717,60 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_machine_that_stops_acting_drops_its_snapshot_and_its_first_pass_on_acting_again_searches()
+     {
+        let (_dir, store) = open_store();
+        store
+            .lock()
+            .unwrap()
+            .apply_settings(settings_with(&[(1, LOGIN)]))
+            .unwrap();
+        let host = fake_host();
+        let hub = Hub::new();
+        host.trackers
+            .lock()
+            .unwrap()
+            .insert(LOGIN.into(), Arc::new(Hiding::new(hub.clone(), shown())));
+        let clock = Arc::new(FakeClock::new());
+        let freshness = Arc::new(Freshness::new(clock.clone()));
+        let service = Factory::new(store.clone(), me(), host.clone(), freshness, clock.clone());
+        let running = tokio::spawn(service.serve());
+        let searches = |hub: &Hub| {
+            hub.calls()
+                .iter()
+                .filter(|args| crate::factory::pass::testing::is_search(args))
+                .count()
+        };
+        let hub2 = hub.clone();
+        tokio::task::spawn_blocking(move || wait_for("a first search", || searches(&hub2) == 1))
+            .await
+            .unwrap();
+        host.acting.store(false, Ordering::SeqCst);
+        clock.advance(SCAN);
+        let host2 = host.clone();
+        tokio::task::spawn_blocking(move || {
+            wait_for("the lease is released", || {
+                host2.leases.lock().unwrap()[&project(1)]
+                    .released
+                    .load(Ordering::SeqCst)
+            });
+        })
+        .await
+        .unwrap();
+        // Well inside a minute of the first search: only a pass with no snapshot searches.
+        assert!(clock.now() < pass::SNAPSHOT_EVERY);
+        host.acting.store(true, Ordering::SeqCst);
+        clock.advance(SCAN);
+        let hub2 = hub.clone();
+        tokio::task::spawn_blocking(move || {
+            wait_for("a search on acting again", || searches(&hub2) == 2)
+        })
+        .await
+        .unwrap();
+        running.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_lease_tick_that_holds_counts_as_held_for_the_cut_off() {
         let (_dir, store) = open_store();
         store
@@ -1909,11 +1973,7 @@ mod tests {
         std::fs::write(&program, "#!/bin/sh\necho ok\n").unwrap();
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
         let clock = Arc::new(FakeClock::new());
-        let trackers = Trackers {
-            secrets: Arc::new(secrets),
-            clock: clock.clone(),
-            budgets: github::Budgets::default(),
-        };
+        let trackers = Trackers::new(Arc::new(secrets), clock.clone());
         let call: Vec<String> = ["issue", "view", "1"].map(String::from).to_vec();
         let started = clock.now();
         let first = trackers.gh("tomkaczocha").unwrap().with_program(&program);
@@ -1934,6 +1994,20 @@ mod tests {
         assert!(!Arc::ptr_eq(other.budget(), &hosts));
         assert!(Arc::ptr_eq(other.budget(), &trackers.budgets.of("rawphp")));
         assert!(trackers.gh("nobody").is_none());
+    }
+
+    /// The daemon hands a clone to the attention list, which retries stuck runs: its calls count
+    /// in the factory's budget for the login, not a second one the hourly line never sees.
+    #[test]
+    fn a_clone_of_the_trackers_counts_in_the_same_budget() {
+        let secrets = crate::secrets::MemorySecrets::default();
+        secrets.set("github:rawphp", "ghp_two").unwrap();
+        let trackers = Trackers::new(Arc::new(secrets), Arc::new(FakeClock::new()));
+        let clone = trackers.clone();
+        assert!(Arc::ptr_eq(
+            trackers.gh("rawphp").unwrap().budget(),
+            clone.gh("rawphp").unwrap().budget()
+        ));
     }
 
     #[test]
@@ -2833,6 +2907,10 @@ mod tests {
                 });
             }
             self.inner.gh(args)
+        }
+
+        fn label_writes(&self, repo: &str) -> u64 {
+            self.inner.label_writes(repo)
         }
     }
 

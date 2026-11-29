@@ -242,6 +242,10 @@ impl Tracker for Trapped {
         }
         answer
     }
+
+    fn label_writes(&self, repo: &str) -> u64 {
+        self.inner.label_writes(repo)
+    }
 }
 
 /// The harness's host, with GitHub reached through the machine's trap.

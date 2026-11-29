@@ -8,10 +8,11 @@
 //!   change to a machine's held record. When a machine goes offline or comes back, or the
 //!   protocols change, the whole state is sent again, so its sessions and terminals show as
 //!   unreachable or as they are. A held record this build cannot read is left out, and the others
-//!   are sent; each state read warns of the machines left out, and the socket warns again only
-//!   when that set changes. When a held record the UI was sent is gone or can no longer be read,
-//!   the whole state is sent again, so the UI drops it. The store is read every [`EVENTS_EVERY`], so a record written
-//!   several times between two reads is sent once, at its newest version. A record this build
+//!   are sent; the store warns of each machine left out once, and again when its row is
+//!   written at another version ([`Store::helds`]). When a held record the UI was sent is gone
+//!   or can no longer be read, the whole state is sent again, so the UI drops it. The store is
+//!   read every [`EVENTS_EVERY`], so a record written several times between two reads is sent
+//!   once, at its newest version. A record this build
 //!   cannot read, one a newer build wrote before a rollback, leaves out its owner's changes up
 //!   to it, with a warning, and the socket goes on.
 //!
@@ -144,7 +145,7 @@ use crate::workspaces::{WorkspaceError, Workspaces};
 pub mod assets;
 mod briefs;
 mod carry;
-pub(crate) use carry::carries;
+pub(crate) use carry::{answered, carries, not_carried};
 mod changes;
 pub mod factory;
 mod files;
@@ -576,70 +577,35 @@ async fn on_store<T: Send + 'static>(
 
 // --- state and events ---
 
-/// The held records as one read left them: the factory versions the rows were read at, the rows
-/// that could be read, and the machines whose row this build cannot read.
-type HeldRead = (
-    BTreeMap<MachineId, u64>,
-    BTreeMap<MachineId, MachineHeld>,
-    BTreeSet<MachineId>,
-);
+/// The held records as one read left them: the factory versions the rows were read at, and the
+/// rows that could be read.
+type HeldRead = (BTreeMap<MachineId, u64>, BTreeMap<MachineId, MachineHeld>);
 
 /// The factory versions, then the held records, in one lock, so a write between the two reads
-/// shows as a newer version at the next read. A row this build cannot read, one a newer build
-/// wrote before a rollback, is no reason to fail what the UI is sent, or to leave out the other
-/// machines': each machine's row is then read alone, and the machine of one that cannot be read
-/// is left out. Any other error is returned.
+/// shows as a newer version at the next read. [`Store::helds`] leaves out, with a warning, a
+/// row this build cannot read, one a newer build wrote before a rollback, so it fails neither
+/// what the UI is sent nor the other machines'. Any other error is returned.
 fn read_helds(store: &mut Store) -> Result<HeldRead, StoreError> {
     let versions = store.factory_versions()?;
-    match store.helds() {
-        Ok(helds) => Ok((versions, helds, BTreeSet::new())),
-        Err(StoreError::Json(_)) => {
-            let (mut helds, mut skipped) = (BTreeMap::new(), BTreeSet::new());
-            for &machine in versions.keys() {
-                match store.held(machine) {
-                    Ok(Some(held)) => {
-                        helds.insert(machine, held);
-                    }
-                    Ok(None) => {}
-                    Err(StoreError::Json(_)) => {
-                        skipped.insert(machine);
-                    }
-                    Err(error) => return Err(error),
-                }
-            }
-            Ok((versions, helds, skipped))
-        }
-        Err(error) => Err(error),
-    }
+    Ok((versions, store.helds()?))
 }
 
-/// Warns of the machines whose held record is not sent, by id: no row's content is named.
-fn warn_held_skipped(skipped: &BTreeSet<MachineId>) {
-    let machines: Vec<String> = skipped.iter().map(ToString::to_string).collect();
-    tracing::warn!(
-        "api: what these machines hold is not sent, it cannot be read: {}",
-        machines.join(", ")
-    );
-}
-
-/// What the state read of the held records: the factory versions they were read at, and the
-/// machines whose record could not be read.
-struct HeldSeen {
-    at: BTreeMap<MachineId, u64>,
-    skipped: BTreeSet<MachineId>,
-}
-
-/// The full state as [`UiMessage::State`], the highest version it holds per owner, and what it
-/// read of the held records. Held records this build cannot read are left out, with a warning.
+/// The full state as [`UiMessage::State`], the highest version it holds per owner, and the
+/// factory versions its held records were read at. Held records this build cannot read are
+/// left out, with a warning.
 async fn full_state_for(
     api: &Api,
     online: &BTreeSet<MachineId>,
-) -> Result<(UiMessage, BTreeMap<MachineId, u64>, HeldSeen), StoreError> {
+) -> Result<
+    (
+        UiMessage,
+        BTreeMap<MachineId, u64>,
+        BTreeMap<MachineId, u64>,
+    ),
+    StoreError,
+> {
     let (versions, records, settings) = api.peers.state_snapshot_for(online).await?;
-    let (at, held, skipped) = on_store(&api.store, read_helds).await?;
-    if !skipped.is_empty() {
-        warn_held_skipped(&skipped);
-    }
+    let (held_at, held) = on_store(&api.store, read_helds).await?;
     let state = UiMessage::State {
         protocol: PROTOCOL,
         records,
@@ -648,7 +614,7 @@ async fn full_state_for(
         held,
         protocols: api.peers.protocols(),
     };
-    Ok((state, versions, HeldSeen { at, skipped }))
+    Ok((state, versions, held_at))
 }
 
 async fn state(State(api): State<Api>) -> Result<Json<UiMessage>, ApiError> {
@@ -693,9 +659,6 @@ struct Sent {
     /// The factory versions the held records were last read at: they are read again when the
     /// versions differ.
     held_at: BTreeMap<MachineId, u64>,
-    /// The machines whose held record cannot be read, and has been warned of: not warned of
-    /// again until the set changes.
-    held_skipped: BTreeSet<MachineId>,
     factory: Believed,
 }
 
@@ -913,7 +876,7 @@ async fn send_events(api: &Api, mut socket: WebSocket) -> Result<(), StoreError>
                 return Ok(());
             }
         }
-        if let Some((at, helds, skipped)) = helds {
+        if let Some((at, helds)) = helds {
             // No frame takes one held record away: when the UI holds one this read has no
             // readable record of, the whole state is sent again, so the UI drops it.
             if sent.held.keys().any(|machine| !helds.contains_key(machine)) {
@@ -924,14 +887,6 @@ async fn send_events(api: &Api, mut socket: WebSocket) -> Result<(), StoreError>
                 continue;
             }
             sent.held_at = at;
-            if skipped != sent.held_skipped {
-                if skipped.is_empty() {
-                    tracing::info!("api: what machines hold can be read again");
-                } else {
-                    warn_held_skipped(&skipped);
-                }
-                sent.held_skipped = skipped;
-            }
             for (machine, held) in helds {
                 if sent.held.get(&machine) == Some(&held) {
                     continue;
@@ -962,7 +917,7 @@ async fn send_events(api: &Api, mut socket: WebSocket) -> Result<(), StoreError>
 /// covered, or `None` when the UI has gone.
 async fn send_state(api: &Api, socket: &mut WebSocket) -> Result<Option<Sent>, StoreError> {
     let online = api.peers.online();
-    let (state, versions, held_seen) = full_state_for(api, &online).await?;
+    let (state, versions, held_at) = full_state_for(api, &online).await?;
     let (seq, protocols, held) = match &state {
         UiMessage::State {
             settings,
@@ -986,8 +941,7 @@ async fn send_state(api: &Api, socket: &mut WebSocket) -> Result<Option<Sent>, S
         online,
         protocols,
         held,
-        held_at: held_seen.at,
-        held_skipped: held_seen.skipped,
+        held_at,
         factory,
     }))
 }
