@@ -108,10 +108,10 @@ use super::progress::{
 };
 use super::start::{self, StartStep};
 use super::{
-    ActionPayload, Closing, Issue, Progress, RunContext, RunError, Stop, StuckStop, abandon,
-    apply_actions, closed_issue, closed_issue_live, end_own_merge, end_run, finish_building,
-    go_stuck, pending_send, progress_from, record_send_typed, recorded_reason, send_once,
-    session_id, stop_session, workspace_id,
+    ActionPayload, Closing, Issue, Progress, RunContext, RunError, Stop, StuckEnd, StuckStop,
+    abandon, apply_actions, closed_issue, closed_issue_live, end_own_merge, end_run,
+    finish_building, go_stuck, pending_send, progress_from, record_send_typed, recorded_reason,
+    send_once, session_id, stop_session, workspace_id,
 };
 use super::{feedback, gating};
 use crate::factory::github::{OtherKind, PullRequest, TrackerError};
@@ -181,6 +181,11 @@ pub enum LimitStep {
     Within,
     /// The run passed its limit and went stuck.
     Stopped { reason: String },
+    /// The run passed its limit, and a person had closed its issue: the run was abandoned.
+    Abandoned,
+    /// The run passed its limit, and its own merged pull request had closed the issue: the run
+    /// ended as merged.
+    Ended,
     /// Not a run the limit applies to: nothing was written.
     Skipped { reason: String },
 }
@@ -456,7 +461,7 @@ fn finish_begun_stuck(
 ) -> Result<BuildStep, RunError> {
     let issue = run.issue();
     if let Some(reason) = &seen.stuck {
-        go_stuck(
+        let end = go_stuck(
             ctx,
             issue,
             at,
@@ -464,8 +469,12 @@ fn finish_begun_stuck(
             Stop::new(reason.clone()),
             None,
         )?;
-        return Ok(BuildStep::Stuck {
-            reason: reason.clone(),
+        return Ok(match end {
+            StuckEnd::Stuck => BuildStep::Stuck {
+                reason: reason.clone(),
+            },
+            StuckEnd::Abandoned => BuildStep::Abandoned,
+            StuckEnd::Ended => BuildStep::Ended,
         });
     }
     let Some(raw) = &seen.stuck_stop else {
@@ -477,8 +486,13 @@ fn finish_begun_stuck(
     stop.detail = seen.stuck_detail.clone();
     stop.session_text = session_text_again(ctx, seen, &decision.code)?;
     let reason = recorded_reason(&stop);
-    go_stuck(ctx, issue, at, &decision.code, stop, None)?;
-    Ok(BuildStep::Stuck { reason })
+    Ok(
+        match go_stuck(ctx, issue, at, &decision.code, stop, None)? {
+            StuckEnd::Stuck => BuildStep::Stuck { reason },
+            StuckEnd::Abandoned => BuildStep::Abandoned,
+            StuckEnd::Ended => BuildStep::Ended,
+        },
+    )
 }
 
 /// What the session said that a stuck path with `code` quotes, read again from the session's
@@ -644,8 +658,13 @@ impl Step<'_, '_> {
     /// The run goes stuck under `code`, with `stop`.
     fn stuck(&self, at: &mut Progress, code: &str, stop: Stop) -> Result<BuildStep, RunError> {
         let reason = recorded_reason(&stop);
-        go_stuck(self.ctx, self.run.issue(), at, code, stop, None)?;
-        Ok(BuildStep::Stuck { reason })
+        Ok(
+            match go_stuck(self.ctx, self.run.issue(), at, code, stop, None)? {
+                StuckEnd::Stuck => BuildStep::Stuck { reason },
+                StuckEnd::Abandoned => BuildStep::Abandoned,
+                StuckEnd::Ended => BuildStep::Ended,
+            },
+        )
     }
 
     /// A session that waits for a person is stuck at once, with its question.
@@ -1039,8 +1058,13 @@ fn time_limit_at(ctx: &RunContext<'_>, run: &RunId, now_ms: u64) -> Result<Limit
     let reason = recorded_reason(&stop);
     // Called by the pass before any step, so the pass is what decided.
     let mut at = progress_from(run, CauseStep::Pass, &seen, State::Triage);
-    go_stuck(ctx, run.issue(), &mut at, TIME_LIMIT_CODE, stop, None)?;
-    Ok(LimitStep::Stopped { reason })
+    Ok(
+        match go_stuck(ctx, run.issue(), &mut at, TIME_LIMIT_CODE, stop, None)? {
+            StuckEnd::Stuck => LimitStep::Stopped { reason },
+            StuckEnd::Abandoned => LimitStep::Abandoned,
+            StuckEnd::Ended => LimitStep::Ended,
+        },
+    )
 }
 
 #[cfg(test)]

@@ -1155,7 +1155,8 @@ pub fn recorded_reason(stop: &Stop) -> String {
 /// `code` is the reason of every line written. With a snapshot in the context the issue is read
 /// live first: a closed one is neither labelled nor commented on, and the run ends as the
 /// closed-issue path ends it (merged for its own merged pull request, abandoned otherwise). A
-/// run the ledger has at `pr-open` or `stuck` is not read, and goes stuck as before.
+/// run the ledger has at `pr-open` or `stuck` is not read, and goes stuck as before. The
+/// result says which of these ended the run ([`StuckEnd`]).
 pub fn go_stuck(
     ctx: &RunContext<'_>,
     issue: u64,
@@ -1163,8 +1164,19 @@ pub fn go_stuck(
     code: &str,
     stop: Stop,
     after_stop: Option<&dyn Fn() -> Result<(), RunError>>,
-) -> Result<(), RunError> {
+) -> Result<StuckEnd, RunError> {
     go_stuck_after(ctx, issue, at, code, stop, after_stop, Ending::Stop)
+}
+
+/// How [`go_stuck_after`] ended the run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StuckEnd {
+    /// The run went stuck: labelled, commented on, and finished as stuck.
+    Stuck,
+    /// A person closed the issue: the run was abandoned.
+    Abandoned,
+    /// The issue closed with the run's own pull request merged: the run ended as merged.
+    Ended,
 }
 
 /// Who ends the session of a run going stuck, and so which workspace [`go_stuck_after`] keeps.
@@ -1218,12 +1230,12 @@ pub fn go_stuck_after(
     stop: Stop,
     after_stop: Option<&dyn Fn() -> Result<(), RunError>>,
     ending: Ending,
-) -> Result<(), RunError> {
+) -> Result<StuckEnd, RunError> {
     let cause = Cause::new(at.step, code);
     if at.state == State::Stuck {
         ctx.ledger
             .finish(&at.run, Outcome::Stuck, None, None, &cause, None)?;
-        return Ok(());
+        return Ok(StuckEnd::Stuck);
     }
     // An issue that has closed is not labelled or commented on: the run ends as the closed-issue
     // path ends it. A failed read of the issue is no answer, and the run goes stuck as it would
@@ -1239,14 +1251,14 @@ pub fn go_stuck_after(
                 stop_session(ctx, at)?;
             }
             end_own_merge(ctx, &at.run, &without_session(&at.seen), at.step, &pull)?;
-            return Ok(());
+            return Ok(StuckEnd::Ended);
         }
         Closing::PersonsMove => {
             if ending == Ending::Stop {
                 stop_session(ctx, at)?;
             }
             abandon(ctx, &at.run, &without_session(&at.seen), at.step)?;
-            return Ok(());
+            return Ok(StuckEnd::Abandoned);
         }
     }
     let keep = match ending {
@@ -1279,7 +1291,7 @@ pub fn go_stuck_after(
     apply_actions(ctx, issue, at, &actions, &cause, &ActionPayload::default())?;
     ctx.ledger
         .finish(&at.run, Outcome::Stuck, None, None, &cause, None)?;
-    Ok(())
+    Ok(StuckEnd::Stuck)
 }
 
 /// Ends a run whose pull request was merged or closed, from `pr-open` or from `building` (a

@@ -46,7 +46,7 @@ use super::progress::{
     read_progress, step_text,
 };
 use super::{
-    Closing, Progress, RunContext, RunError, Stop, abandon, as_posted, end_own_merge,
+    Closing, Progress, RunContext, RunError, Stop, StuckEnd, abandon, as_posted, end_own_merge,
     finish_building, go_stuck, moved_on_by_closing, newest_own, progress_from, session_id,
     stop_session, workspace_id,
 };
@@ -742,7 +742,7 @@ pub fn advance(ctx: &RunContext<'_>, run: &RunId) -> Result<StartStep, RunError>
     // The record is written before any launch: a run with no record of what approved it fails
     // closed, and a session it has is ended by the stuck path.
     if seen.approved_at.is_none() {
-        go_stuck(
+        let end = go_stuck(
             ctx,
             issue,
             &mut at,
@@ -750,14 +750,27 @@ pub fn advance(ctx: &RunContext<'_>, run: &RunId) -> Result<StartStep, RunError>
             Stop::new(messages::CANNOT_CONFIRM),
             None,
         )?;
-        return Ok(StartStep::Stuck {
-            reason: messages::CANNOT_CONFIRM.into(),
-        });
+        return Ok(stuck_step(
+            end,
+            StartStep::Stuck {
+                reason: messages::CANNOT_CONFIRM.into(),
+            },
+        ));
     }
     if seen.thread_id.is_some() {
         return launched(ctx, run, &seen, &events, &mut at);
     }
     build(ctx, run, &seen, &detail, &mut at)
+}
+
+/// The step of a run [`go_stuck`] ended as `end`: `stuck` when it went stuck, else the step of
+/// the end it found instead (a person closed the issue, or the run's own merge did).
+fn stuck_step(end: StuckEnd, stuck: StartStep) -> StartStep {
+    match end {
+        StuckEnd::Stuck => stuck,
+        StuckEnd::Abandoned => StartStep::Abandoned,
+        StuckEnd::Ended => StartStep::Ended,
+    }
 }
 
 /// Finishes the stuck path or the withdraw the run's ledger shows begun, if it does. `None`
@@ -770,7 +783,7 @@ fn finish_begun_path(
     let issue = run.issue();
     let mut at = progress_from(run, CauseStep::Start, seen, State::Triage);
     if let Some(reason) = seen.stuck.clone() {
-        go_stuck(
+        let end = go_stuck(
             ctx,
             issue,
             &mut at,
@@ -778,7 +791,7 @@ fn finish_begun_path(
             Stop::new(reason.clone()),
             None,
         )?;
-        return Ok(Some(StartStep::Stuck { reason }));
+        return Ok(Some(stuck_step(end, StartStep::Stuck { reason })));
     }
     // The decision to give up is in the ledger and its comment may be on the issue: the path
     // goes on with the words it recorded, so the comment is found, not posted twice.
@@ -807,8 +820,8 @@ fn finish_begun_path(
             stop.session_text = Some(messages::prepare_output_tail(&tail));
             stop.recorded_text = Some(text::sanitize(&tail, true));
         }
-        go_stuck(ctx, issue, &mut at, &decision.code, stop, None)?;
-        return Ok(Some(StartStep::Stuck { reason }));
+        let end = go_stuck(ctx, issue, &mut at, &decision.code, stop, None)?;
+        return Ok(Some(stuck_step(end, StartStep::Stuck { reason })));
     }
     if seen.withdrawn {
         let workspace = seen
@@ -1324,7 +1337,7 @@ fn build(
         let base = match run_base(ctx, detail)? {
             Ok(base) => base,
             Err(reason) => {
-                go_stuck(
+                let end = go_stuck(
                     ctx,
                     issue,
                     at,
@@ -1332,7 +1345,7 @@ fn build(
                     Stop::new(reason.clone()),
                     None,
                 )?;
-                return Ok(StartStep::Stuck { reason });
+                return Ok(stuck_step(end, StartStep::Stuck { reason }));
             }
         };
         let resumed = resume_from(ctx, run, &base)?;
@@ -1411,10 +1424,13 @@ fn build(
                     Err(RunError::Worker(WorkerError::Failed(_))) => Stop::new(SETUP_FAILED),
                     Err(error) => return Err(error),
                 };
-                go_stuck(ctx, issue, at, "setup-failed", stop, None)?;
-                return Ok(StartStep::Stuck {
-                    reason: SETUP_FAILED.into(),
-                });
+                let end = go_stuck(ctx, issue, at, "setup-failed", stop, None)?;
+                return Ok(stuck_step(
+                    end,
+                    StartStep::Stuck {
+                        reason: SETUP_FAILED.into(),
+                    },
+                ));
             }
             _ => {
                 ctx.advance(workspace)?;
@@ -1465,7 +1481,7 @@ fn build(
     )?;
     // A history that cannot be judged counts as changed.
     if check != TextCheck::Unchanged {
-        go_stuck(
+        let end = go_stuck(
             ctx,
             issue,
             at,
@@ -1473,9 +1489,12 @@ fn build(
             Stop::new(messages::TEXT_CHANGED),
             None,
         )?;
-        return Ok(StartStep::Stuck {
-            reason: messages::TEXT_CHANGED.into(),
-        });
+        return Ok(stuck_step(
+            end,
+            StartStep::Stuck {
+                reason: messages::TEXT_CHANGED.into(),
+            },
+        ));
     }
     // `approval-rechecked` is the runner's name for its check of the text since the approval.
     // Foundry records it here, before the session starts; the runner records it after the launch.
@@ -1623,10 +1642,13 @@ fn start_session(
                 detail: Some(note),
                 ..Stop::default()
             };
-            go_stuck(ctx, issue, at, "launch-failed", stop, None)?;
-            return Ok(StartStep::Stuck {
-                reason: messages::LAUNCH_FAILED.into(),
-            });
+            let end = go_stuck(ctx, issue, at, "launch-failed", stop, None)?;
+            return Ok(stuck_step(
+                end,
+                StartStep::Stuck {
+                    reason: messages::LAUNCH_FAILED.into(),
+                },
+            ));
         }
         Err(error) => return Err(error),
     };
@@ -3507,10 +3529,11 @@ mod tests {
                     .set_approval(approval_answer(LABELED_AT, "mallory", &[]));
                 rig.snapshot = Some(snapshot_holding(&["factory:triage"], &[LOGIN], UPDATED));
                 let seen = issue_views(&rig.sim.calls(), ISSUE);
-                rig.sim.close_after("issue view", seen + 1);
+                rig.sim.close_after("issue view", seen + 2);
+                let writes = rig.sim.writes();
                 assert_eq!(pass(&rig, &run), StartStep::Abandoned);
                 assert!(rig.finished(&run));
-                assert!(rig.sim.writes().is_empty());
+                assert_eq!(rig.sim.writes(), writes);
             }
 
             #[test]
@@ -6032,9 +6055,10 @@ mod tests {
                 rig.snapshot = Some(snapshot_holding(&["factory:building"], &[LOGIN], UPDATED));
                 let seen = issue_views(&rig.sim.calls(), ISSUE);
                 rig.sim.close_after("issue view", seen + 1);
+                let writes = rig.sim.writes();
                 assert_eq!(pass(&rig, &run), StartStep::Abandoned);
                 assert!(rig.finished(&run));
-                assert!(rig.sim.writes().is_empty());
+                assert_eq!(rig.sim.writes(), writes);
             }
 
             /// The same where the run's own merged pull request closed the issue.
@@ -6069,9 +6093,10 @@ mod tests {
                 rig.snapshot = Some(snapshot_holding(&["factory:building"], &[LOGIN], UPDATED));
                 let seen = issue_views(&rig.sim.calls(), ISSUE);
                 rig.sim.close_after("issue view", seen + 1);
+                let writes = rig.sim.writes();
                 assert_eq!(pass(&rig, &run), StartStep::Ended);
                 assert!(rig.finished(&run));
-                assert!(rig.sim.writes().is_empty());
+                assert_eq!(rig.sim.writes(), writes);
             }
 
             /// The runner's case "a thread T3 no longer knows is stopped at the worktree the

@@ -1538,10 +1538,14 @@ impl<'a, 'w> Pass<'a, 'w> {
                 other => return Ok(format!("stop: {other:?}")),
             }
         }
-        if matches!(state, None | Some(State::Triage | State::Building))
-            && let LimitStep::Stopped { reason } = building::time_limit(&ctx, run)?
-        {
-            return Ok(format!("stuck: {reason}"));
+        if matches!(state, None | Some(State::Triage | State::Building)) {
+            match building::time_limit(&ctx, run)? {
+                LimitStep::Stopped { reason } => return Ok(format!("stuck: {reason}")),
+                step @ (LimitStep::Abandoned | LimitStep::Ended) => {
+                    return Ok(format!("limit: {step:?}"));
+                }
+                LimitStep::Within | LimitStep::Skipped { .. } => {}
+            }
         }
         if (!gate_holds || resume_has_it)
             && matches!(

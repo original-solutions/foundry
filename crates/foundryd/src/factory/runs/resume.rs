@@ -287,8 +287,9 @@ use super::progress::{
 };
 use super::start::{FIRST_PROMPT_COUNT, SETUP_FAILED};
 use super::{
-    Closing, Progress, RunContext, RunError, Stop, StuckStop, abandon, closed_issue, end_own_merge,
-    finish_building, go_stuck, progress_from, recorded_reason, session_id, workspace_id,
+    Closing, Progress, RunContext, RunError, Stop, StuckEnd, StuckStop, abandon, closed_issue,
+    end_own_merge, finish_building, go_stuck, progress_from, recorded_reason, session_id,
+    workspace_id,
 };
 use crate::factory::github::read::is_safe_branch_name;
 use crate::factory::github::{OtherKind, TrackerError};
@@ -1090,7 +1091,7 @@ fn finish_own_stuck(
             if old_machine_gone(ctx, run, events, seen) {
                 at.worktree = None;
             }
-            go_stuck(
+            let end = go_stuck(
                 ctx,
                 run.issue(),
                 at,
@@ -1098,8 +1099,12 @@ fn finish_own_stuck(
                 Stop::new(reason.clone()),
                 None,
             )?;
-            return Ok(Some(ResumeStep::Stuck {
-                reason: reason.clone(),
+            return Ok(Some(match end {
+                StuckEnd::Stuck => ResumeStep::Stuck {
+                    reason: reason.clone(),
+                },
+                StuckEnd::Abandoned => ResumeStep::Abandoned,
+                StuckEnd::Ended => ResumeStep::Ended,
             }));
         }
         return Ok(None);
@@ -1155,8 +1160,12 @@ fn finish_own_stuck(
         _ => at.worktree.take(),
     };
     let reason = stop.reason.clone();
-    go_stuck(ctx, run.issue(), at, &decision.code, stop, None)?;
-    Ok(Some(ResumeStep::Stuck { reason }))
+    let end = go_stuck(ctx, run.issue(), at, &decision.code, stop, None)?;
+    Ok(Some(match end {
+        StuckEnd::Stuck => ResumeStep::Stuck { reason },
+        StuckEnd::Abandoned => ResumeStep::Abandoned,
+        StuckEnd::Ended => ResumeStep::Ended,
+    }))
 }
 
 /// How the session ended, when it has: gone from the fleet, finished or failed with no result
@@ -1438,8 +1447,11 @@ fn stuck(
     stop: Stop,
 ) -> Result<ResumeStep, RunError> {
     let reason = stop.reason.clone();
-    go_stuck(ctx, run.issue(), at, code, stop, None)?;
-    Ok(ResumeStep::Stuck { reason })
+    Ok(match go_stuck(ctx, run.issue(), at, code, stop, None)? {
+        StuckEnd::Stuck => ResumeStep::Stuck { reason },
+        StuckEnd::Abandoned => ResumeStep::Abandoned,
+        StuckEnd::Ended => ResumeStep::Ended,
+    })
 }
 
 /// Where the resume continues: the open pull request's head, else the run's own branch when it

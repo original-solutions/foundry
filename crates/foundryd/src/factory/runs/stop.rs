@@ -189,7 +189,7 @@ use super::progress::{
 };
 use super::resume;
 use super::{
-    Closing, Progress, RunContext, RunError, Stop, StuckStop, abandon, closed_issue,
+    Closing, Progress, RunContext, RunError, Stop, StuckEnd, StuckStop, abandon, closed_issue,
     closed_issue_live, end_own_merge, end_run, go_stuck, issue_detail, moved_on_by_closing,
     progress_from, recorded_reason, without_session, workspace_id,
 };
@@ -360,8 +360,12 @@ pub fn advance(ctx: &RunContext<'_>, run: &RunId) -> Result<StopStep, RunError> 
     let mut at = progress_from(run, CauseStep::Advance, &seen, State::Building);
     if begun(&seen) {
         forget_unreachable_session(ctx, run, &events, &mut at);
-        let reason = finish_begun(ctx, run, &seen, &mut at)?;
-        return Ok(StopStep::Stuck { reason });
+        let (reason, end) = finish_begun(ctx, run, &seen, &mut at)?;
+        return Ok(match end {
+            StuckEnd::Stuck => StopStep::Stuck { reason },
+            StuckEnd::Abandoned => StopStep::Abandoned,
+            StuckEnd::Ended => StopStep::Ended,
+        });
     }
     if seen.state != Some(State::Building) {
         return Ok(StopStep::Skipped {
@@ -398,7 +402,7 @@ pub fn advance(ctx: &RunContext<'_>, run: &RunId) -> Result<StopStep, RunError> 
     if unreachable {
         at.worktree = None;
     }
-    go_stuck(
+    let end = go_stuck(
         ctx,
         run.issue(),
         &mut at,
@@ -406,8 +410,12 @@ pub fn advance(ctx: &RunContext<'_>, run: &RunId) -> Result<StopStep, RunError> 
         Stop::new(STOPPED_BY_HAND),
         None,
     )?;
-    Ok(StopStep::Stuck {
-        reason: STOPPED_BY_HAND.into(),
+    Ok(match end {
+        StuckEnd::Stuck => StopStep::Stuck {
+            reason: STOPPED_BY_HAND.into(),
+        },
+        StuckEnd::Abandoned => StopStep::Abandoned,
+        StuckEnd::Ended => StopStep::Ended,
     })
 }
 
@@ -438,13 +446,14 @@ fn begun(seen: &Seen) -> bool {
 }
 
 /// Carries out the stuck path the ledger shows begun, with the words it recorded, and answers
-/// the reason it records. The session's text is not in the decision and is not quoted again.
+/// the reason it records, with how the run ended (a closed issue ends it as abandoned or merged
+/// instead). The session's text is not in the decision and is not quoted again.
 fn finish_begun(
     ctx: &RunContext<'_>,
     run: &RunId,
     seen: &Seen,
     at: &mut Progress,
-) -> Result<String, RunError> {
+) -> Result<(String, StuckEnd), RunError> {
     let issue = run.issue();
     if let Some(raw) = &seen.stuck_stop {
         let decision: StuckStop = serde_json::from_str(raw)
@@ -452,13 +461,13 @@ fn finish_begun(
         let mut stop = decision.stop;
         stop.detail = seen.stuck_detail.clone();
         let reason = recorded_reason(&stop);
-        go_stuck(ctx, issue, at, &decision.code, stop, None)?;
-        return Ok(reason);
+        let end = go_stuck(ctx, issue, at, &decision.code, stop, None)?;
+        return Ok((reason, end));
     }
     let Some(reason) = &seen.stuck else {
         return Err(RunError::Invalid(format!("run {run} has no stuck path")));
     };
-    go_stuck(
+    let end = go_stuck(
         ctx,
         issue,
         at,
@@ -466,7 +475,7 @@ fn finish_begun(
         Stop::new(reason.clone()),
         None,
     )?;
-    Ok(reason.clone())
+    Ok((reason.clone(), end))
 }
 
 /// Whether the machine of the workspace the run's session is in has been unreachable for as
@@ -582,8 +591,12 @@ pub fn reconcile(ctx: &RunContext<'_>, run: &RunId) -> Result<ReconcileStep, Run
         if own && matches!(seen.state, Some(State::Building | State::Stuck)) {
             let mut at = progress_from(run, CauseStep::Watch, &seen, State::Building);
             forget_unreachable_session(ctx, run, &events, &mut at);
-            let reason = finish_begun(ctx, run, &seen, &mut at)?;
-            return Ok(ReconcileStep::Stopped { reason });
+            let (reason, end) = finish_begun(ctx, run, &seen, &mut at)?;
+            return Ok(match end {
+                StuckEnd::Stuck => ReconcileStep::Stopped { reason },
+                StuckEnd::Abandoned => ReconcileStep::Abandoned,
+                StuckEnd::Ended => ReconcileStep::Ended,
+            });
         }
         return Ok(ReconcileStep::Skipped {
             why: "not-building",
@@ -789,10 +802,15 @@ fn stuck(
 ) -> Result<ReconcileStep, RunError> {
     let mut at = progress_from(run, CauseStep::Watch, seen, State::Building);
     forget_unreachable_session(ctx, run, events, &mut at);
-    go_stuck(ctx, run.issue(), &mut at, code, Stop::new(reason), None)?;
-    Ok(ReconcileStep::Stopped {
-        reason: reason.into(),
-    })
+    Ok(
+        match go_stuck(ctx, run.issue(), &mut at, code, Stop::new(reason), None)? {
+            StuckEnd::Stuck => ReconcileStep::Stopped {
+                reason: reason.into(),
+            },
+            StuckEnd::Abandoned => ReconcileStep::Abandoned,
+            StuckEnd::Ended => ReconcileStep::Ended,
+        },
+    )
 }
 
 /// A person closed the issue: the run's workspaces are wound up, then the run is ended.

@@ -299,9 +299,9 @@ use super::progress::{
 use super::resume::BRANCH_REFUSED;
 use super::start::{FIRST_PROMPT_COUNT, SETUP_FAILED};
 use super::{
-    ActionPayload, Closing, ForwardPayload, Progress, RunContext, RunError, Stop, StuckStop,
-    abandon, apply_actions, closed_issue, end_own_merge, end_run, go_stuck, moved_on_by_closing,
-    pending_send, progress_from, recorded_reason, session_id, workspace_id,
+    ActionPayload, Closing, ForwardPayload, Progress, RunContext, RunError, Stop, StuckEnd,
+    StuckStop, abandon, apply_actions, closed_issue, end_own_merge, end_run, go_stuck,
+    moved_on_by_closing, pending_send, progress_from, recorded_reason, session_id, workspace_id,
 };
 use crate::factory::github::read::{
     Activity, BodyEdit, Comment, DropReason, Feedback as Item, FeedbackKind as ItemKind,
@@ -1401,8 +1401,11 @@ fn stuck(
     stop: Stop,
 ) -> Result<FeedbackStep, RunError> {
     let reason = recorded_reason(&stop);
-    go_stuck(ctx, run.issue(), at, code, stop, None)?;
-    Ok(FeedbackStep::Stuck { reason })
+    Ok(match go_stuck(ctx, run.issue(), at, code, stop, None)? {
+        StuckEnd::Stuck => FeedbackStep::Stuck { reason },
+        StuckEnd::Abandoned => FeedbackStep::Abandoned,
+        StuckEnd::Ended => FeedbackStep::Ended,
+    })
 }
 
 /// The newest decision's detail: the `stuck-detail` step right before its `stuck-stop`.
@@ -1469,8 +1472,12 @@ fn finish_stuck(
         _ => {}
     }
     let reason = recorded_reason(&stop);
-    go_stuck(ctx, run.issue(), &mut at, &decision.code, stop, None)?;
-    Ok(Some(FeedbackStep::Stuck { reason }))
+    let end = go_stuck(ctx, run.issue(), &mut at, &decision.code, stop, None)?;
+    Ok(Some(match end {
+        StuckEnd::Stuck => FeedbackStep::Stuck { reason },
+        StuckEnd::Abandoned => FeedbackStep::Abandoned,
+        StuckEnd::Ended => FeedbackStep::Ended,
+    }))
 }
 
 // ----- a round under way -----
@@ -4968,9 +4975,10 @@ mod tests {
             world.rig.view = round_view();
             world.rig.sim.set_closed(true);
             world.rig.snapshot = Some(snapshot_holding(&["factory:building"], &[LOGIN], UPDATED));
+            let writes = world.rig.sim.writes();
             assert_eq!(world.go(), FeedbackStep::Abandoned);
             assert!(world.rig.finished(&world.run));
-            assert!(world.rig.sim.writes().is_empty());
+            assert_eq!(world.rig.sim.writes(), writes);
         }
 
         /// The same for a stuck decision of the round that the ledger holds.
