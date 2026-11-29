@@ -14,7 +14,8 @@ export interface Draft {
 
 /**
  * A project just added (`setComposerProject`), for a box whose draft did not exist then: the first
- * box shown after the add starts on it when it has no draft, and the pick ends there.
+ * box that keeps its draft (not New task) shown after the add starts on it when it has no draft,
+ * and the pick ends there.
  */
 let added = "";
 
@@ -52,8 +53,10 @@ export function useComposerDraft(id: string, initial: Partial<Draft> = {}, keep 
     const some = Object.fromEntries(Object.entries(given).filter(([, value]) => value !== ""));
     // Written during the first render, so that render shows it. Safe to run twice (StrictMode): it
     // touches only this id's entry and gives the same draft each time, and the pick is used once.
-    if (added !== "" && !drafts.has(id)) drafts.set(id, { ...fresh(), projectId: added });
-    added = "";
+    if (keep && added !== "") {
+      if (!drafts.has(id)) drafts.set(id, { ...fresh(), projectId: added });
+      added = "";
+    }
     if (!keep) drafts.set(id, { ...fresh(), ...given });
     else if (Object.keys(some).length > 0) drafts.set(id, { ...read(id), ...some });
     return null;
@@ -80,6 +83,11 @@ export function setComposerProject(projectId: string): void {
 export function clearComposerDraft(id: string): void {
   drafts.delete(id);
   notify();
+}
+
+/** Forgets the draft of box `id` if it is still `sent`, the draft a start was sent from, unchanged since. */
+export function forgetSentDraft(id: string, sent: Draft): void {
+  if (drafts.get(id) === sent) clearComposerDraft(id);
 }
 
 /** Forgets every draft; for tests, so none leaks into the next. */

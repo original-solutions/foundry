@@ -76,10 +76,11 @@ describe("composerDraft", () => {
     expect(back.result.current[0].projectId).toBe("");
   });
 
-  it("opens a box that keeps nothing on what it is given, not on a project just added", () => {
+  it("opens a box that keeps nothing on what it is given, not on a project just added, and leaves the pick for the next box", () => {
     act(() => setComposerProject("p9"));
     const dialog = renderHook(() => useComposerDraft("new-task", {}, false));
     expect(dialog.result.current[0].projectId).toBe("");
+    expect(renderHook(() => useComposerDraft("board-task")).result.current[0].projectId).toBe("p9");
   });
 
   it("forgets a cleared draft", () => {

@@ -1,10 +1,9 @@
-import { useMutation } from "@tanstack/react-query";
-import { useRef, useState, type FormEvent, type ReactNode } from "react";
 import type { Project } from "./api";
 import { FACTORY_OFF, useProjectFactory } from "./factory";
 import { ProjectFactoryControls } from "./FactorySettings";
-import { button, dangerButton, field, Modal, primaryButton } from "./Modal";
-import { addProject, newId, useRemoval, type Removal } from "./projectApi";
+import { button, Modal } from "./Modal";
+import { useRemoval } from "./projectApi";
+import { AddProjectForm, RemoveButtons, RemoveRefusal } from "./SettingsProjects";
 
 /**
  * The fleet's projects, each with its repo as the settings show it (any password hidden) and a
@@ -15,8 +14,8 @@ import { addProject, newId, useRemoval, type Removal } from "./projectApi";
  * Each project also has its factory controls: a switch, the GitHub login it acts as and a pause,
  * as the settings last sent them (read from the factory context, so opening the dialog fetches
  * nothing), and only once the settings have arrived; a refused change says why beside the row. Closing the dialog clears what was typed and
- * every refusal. `onAdded` is given each new project's id. Settings → Projects shares its Add
- * form and its Remove.
+ * every refusal. `onAdded` is given each new project's id. Its Add form and Remove are Settings →
+ * Projects', the main place to manage projects.
  */
 export function Projects({
   open,
@@ -82,112 +81,5 @@ export function Projects({
         </button>
       </AddProjectForm>
     </Modal>
-  );
-}
-
-/** A project's Remove, which asks once more before it sends; one project of the list asks at a time. */
-export function RemoveButtons({ project, removal }: { project: Project; removal: Removal }) {
-  const { confirming, setConfirming, remove } = removal;
-  return confirming === project.id ? (
-    <>
-      <button type="button" onClick={() => setConfirming(null)} disabled={remove.isPending} className={button}>
-        Cancel
-      </button>
-      <button type="button" onClick={() => remove.mutate(project.id)} disabled={remove.isPending} className={dangerButton}>
-        Remove from every machine
-      </button>
-    </>
-  ) : (
-    <button
-      type="button"
-      onClick={() => {
-        remove.reset();
-        setConfirming(project.id);
-      }}
-      disabled={remove.isPending}
-      aria-label={`Remove ${project.name}`}
-      className={button}
-    >
-      Remove
-    </button>
-  );
-}
-
-/** Why the daemon refused to remove `project`, when it did. */
-export function RemoveRefusal({ project, removal }: { project: Project; removal: Removal }) {
-  const { remove } = removal;
-  if (!remove.isError || remove.variables !== project.id) return null;
-  return (
-    <p role="alert" className="mt-1 text-xs text-red-400">
-      {remove.error.message}
-    </p>
-  );
-}
-
-/**
- * The form that adds a project. A refused add keeps what was typed and says why under the form;
- * an add sent again with nothing retyped goes under the same id, so an add whose answer came too
- * late is not made twice. `onAdded` is given the new project's id. `heading` goes above the
- * fields, and `children` (a dialog's Close) before Add.
- */
-export function AddProjectForm({ onAdded, className, heading, children }: { onAdded: (id: string) => void; className: string; heading?: ReactNode; children?: ReactNode }) {
-  const [name, setName] = useState("");
-  const [repo, setRepo] = useState("");
-  /** The id the typed project is added under, until it is added or the typing changes. */
-  const pendingId = useRef<string | null>(null);
-  const add = useMutation({
-    mutationFn: addProject,
-    onSuccess: (id) => {
-      setName("");
-      setRepo("");
-      pendingId.current = null;
-      onAdded(id);
-    },
-  });
-  const ready = name.trim() !== "" && repo.trim() !== "" && !add.isPending;
-
-  const typed = (set: (value: string) => void) => (value: string) => {
-    pendingId.current = null;
-    set(value);
-  };
-
-  const submit = (event: FormEvent) => {
-    event.preventDefault();
-    if (!ready) return;
-    pendingId.current ??= newId();
-    add.mutate({ name: name.trim(), repo: repo.trim(), id: pendingId.current });
-  };
-
-  return (
-    <form onSubmit={submit} className={`${className} space-y-3`}>
-      {heading}
-      <label className="block text-xs text-neutral-400">
-        Name
-        <input name="name" autoComplete="off" spellCheck={false} value={name} onChange={(e) => typed(setName)(e.target.value)} placeholder="foundry" className={field} />
-      </label>
-      <label className="block text-xs text-neutral-400">
-        Repo URL
-        <input
-          name="repo"
-          autoComplete="off"
-          spellCheck={false}
-          value={repo}
-          onChange={(e) => typed(setRepo)(e.target.value)}
-          placeholder="git@github.com:org/repo.git"
-          className={`${field} font-mono`}
-        />
-      </label>
-      {add.isError && (
-        <p role="alert" className="text-xs text-red-400">
-          {add.error.message}
-        </p>
-      )}
-      <div className="flex justify-end gap-2">
-        {children}
-        <button type="submit" disabled={!ready} className={primaryButton}>
-          Add
-        </button>
-      </div>
-    </form>
   );
 }

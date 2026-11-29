@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { listMachines, type Project } from "./api";
 import { safeBranch, sameBranch } from "./branch";
-import { clearComposerDraft, useComposerDraft } from "./composerDraft";
+import { clearComposerDraft, forgetSentDraft, useComposerDraft, type Draft } from "./composerDraft";
 import { promptOf, sendKey, SparkIcon } from "./FirstPrompt";
 import type { WorkspaceView } from "./fleet";
 import { jumpKey, SearchIcon } from "./JumpPalette";
@@ -234,18 +234,17 @@ export function Composer({
   const trouble = ended && (ended.missed.length > 0 || ended.warned.length > 0) ? ended : undefined;
   // Read only once the box is open: the board's closed bar shows no machine.
   const listed = useQuery({ queryKey: ["machines"], queryFn: listMachines, retry: false, enabled: open });
-  // A box that goes away with a start in flight, or with a workspace made from what it holds, forgets
-  // its draft: what it held was sent, a start's own callbacks do not run once the box is gone, and
-  // the box that comes back must not send it again. Only a start sent from this box counts: a create
-  // held above it (App's, for the launchpad) can still read as made from an earlier start.
-  const sentHere = useRef(false);
+  // A box that goes away with a start in flight, or with a workspace made, forgets its draft if it
+  // still holds exactly what was sent: a start's own callbacks do not run once the box is gone, and
+  // the box that comes back must not send it again. A draft changed since (a new task typed) is kept.
+  const sentDraft = useRef<Draft | null>(null);
   const spent = useRef(false);
   useEffect(() => {
-    spent.current = sentHere.current && (busy || made);
+    spent.current = busy || made;
   }, [busy, made]);
   useEffect(
     () => () => {
-      if (spent.current) clearComposerDraft(id);
+      if (spent.current && sentDraft.current) forgetSentDraft(id, sentDraft.current);
     },
     [id],
   );
@@ -253,7 +252,7 @@ export function Composer({
 
   const submit = () => {
     if (!ready || !project) return;
-    sentHere.current = true;
+    sentDraft.current = draft;
     each.run.reset();
     if (plan) {
       const inputs = plan.map((p) => ({ project: project.id, base: base.trim(), name: p.name, then: p.then, machine: machine || undefined, model: model.trim(), prompt: p.prompt }));

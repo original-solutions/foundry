@@ -227,6 +227,22 @@ describe("Composer draft", () => {
     expect(taskBox().value).toBe("");
   });
 
+  it("keeps a task typed after a start in the same box, without leaving, through a trip", async () => {
+    mockFetch(json(201, { id: "w9" }), json(201, { id: "s9" }));
+    await renderApp(<Trip initial={[demo]} />);
+    fireEvent.change(taskBox(), { target: { value: "First task" } });
+    fireEvent.keyDown(taskBox(), { key: "Enter", metaKey: true });
+    await waitFor(() => expect(taskBox().value).toBe(""));
+    fireEvent.change(taskBox(), { target: { value: "Second task, not sent" } });
+
+    fireEvent.click(screen.getByRole("link", { name: "Settings" }));
+    await waitFor(() => expect(path()).toBe("/settings/projects"));
+    fireEvent.click(screen.getByRole("link", { name: "Back" }));
+    await waitFor(() => expect(path()).toBe("/"));
+
+    expect(taskBox().value).toBe("Second task, not sent");
+  });
+
   it("keeps a new unsent draft through a trip when a create held above the box succeeded before", async () => {
     mockFetch(json(201, { id: "w9" }), json(201, { id: "s9" }));
     await renderApp(<Trip initial={[demo]} shared />);

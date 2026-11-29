@@ -15,6 +15,7 @@ const keyOf = (f: ProjectFactory) => `${f.on}|${f.paused}|${f.login}`;
  * switch and the pause send the saved login, and only Save login sends what is typed. A refusal
  * says why beside the row.
  */
+// Settings → Projects saves the same setting through its review bar with its own rules; #459 gives both one save path.
 export function ProjectFactoryControls({ project, factory }: { project: Project; factory: ProjectFactory }) {
   const client = useQueryClient();
   const [typed, setTyped] = useState<string>();
