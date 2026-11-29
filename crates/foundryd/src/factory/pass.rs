@@ -8473,6 +8473,47 @@ mod tests {
             run(&world, &mut rig.memo)
         }
 
+        /// A feedback round placed on the builder holds it against another project's claims
+        /// once its pass has ended, until the builder's samples show its session.
+        #[test]
+        fn a_feedback_round_holds_its_machine_against_another_project_s_claims() {
+            let mut rig = Rig::new();
+            rig.fleet_settings(|f| f.max_runs = 2);
+            rig.shared.limits.insert(builder_machine(), limits(1));
+            rig.shared.project_factory.insert(
+                other_project(),
+                ProjectFactory {
+                    on: true,
+                    login: LOGIN.into(),
+                    ..Default::default()
+                },
+            );
+            let run = in_pr_open(&rig);
+            let book = Arc::new(Book::default());
+            let report = pass_finding(&mut rig, &book, vec![review()]);
+            assert_eq!(report.failed, None, "{report:?}");
+            assert!(
+                report
+                    .runs
+                    .iter()
+                    .any(|(r, said)| *r == run && said.contains("Decided")),
+                "{report:?}"
+            );
+            let mut other = Rig::new();
+            other.project.id = other_project();
+            other.shared = rig.shared.clone();
+            other.book = book.clone();
+            other.hub.ready(7);
+            let theirs = other.pass();
+            assert!(other.claimed_issues().is_empty(), "{theirs:?}");
+            let reason = waiting_reason(&theirs, 7).unwrap_or_default();
+            assert!(
+                reason.starts_with("no machine can take it now")
+                    && reason.contains("builder: sessions 1 at limit 1"),
+                "{reason}"
+            );
+        }
+
         #[test]
         fn feedback_that_is_found_with_a_slot_free_starts_its_round_and_the_run_holds_the_slot() {
             let mut rig = Rig::new();
@@ -9421,6 +9462,86 @@ mod tests {
                 assert_eq!(report.failed, None, "{report:?}");
             }
             y.view = builder_at(6, 1, false);
+            y.hub.ready(7);
+            let theirs = y.pass();
+            assert_eq!(y.claimed_issues(), vec![7], "{theirs:?}");
+        }
+
+        /// The builder's first sample after the session started shows it, and another
+        /// project's pass reads that sample before this project's next pass: it is counted once.
+        #[test]
+        fn the_first_sample_after_the_session_started_counts_it_without_this_project_s_next_pass() {
+            let (mut x, mut y) = two_projects(2);
+            x.view = builder_at(3, 0, true);
+            x.hub.ready(5);
+            let report = x.pass();
+            assert!(
+                report
+                    .runs
+                    .iter()
+                    .any(|(run, said)| run.issue() == 5 && said.contains("session started")),
+                "{report:?}"
+            );
+            y.view = builder_at(4, 1, false);
+            y.hub.ready(7);
+            let theirs = y.pass();
+            assert_eq!(y.claimed_issues(), vec![7], "{theirs:?}");
+        }
+
+        /// A pass of this project that runs again before the builder samples again still counts
+        /// the session for the other project.
+        #[test]
+        fn a_started_session_is_still_counted_after_this_project_s_next_pass_at_the_same_sample() {
+            let (mut x, mut y) = two_projects(1);
+            x.view = builder_at(3, 0, true);
+            y.view = builder_at(3, 0, false);
+            x.hub.ready(5);
+            x.pass();
+            let report = x.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            y.hub.ready(7);
+            let theirs = y.pass();
+            assert!(y.claimed_issues().is_empty(), "{theirs:?}");
+            let reason = no_machine(&theirs, 7);
+            assert!(
+                reason.contains("builder: sessions 1 at limit 1"),
+                "{reason}"
+            );
+        }
+
+        /// A claim that is skipped lets its machine go at once: the next ready issue of the same
+        /// pass is placed there.
+        #[test]
+        fn a_skipped_claim_holds_no_machine() {
+            let (mut x, _) = two_projects(1);
+            x.hub.ready(5);
+            x.hub
+                .edit(5, |issue| issue.assignees = vec!["someone".into()]);
+            x.hub.ready(6);
+            let report = x.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            assert_eq!(x.claimed_issues(), vec![6], "{report:?}");
+        }
+
+        /// A run that went stuck before its session started holds its machine no more.
+        #[test]
+        fn a_run_given_up_before_its_session_started_holds_no_machine() {
+            let (mut x, mut y) = two_projects(1);
+            x.hub.ready(5);
+            x.pass();
+            assert_eq!(x.claimed_issues(), vec![5]);
+            let run = RunId::new(REPO, 5, 1).unwrap();
+            x.ledger
+                .write(
+                    &run,
+                    &Event::StateChanged {
+                        from: State::Triage,
+                        to: State::Stuck,
+                    },
+                    &Cause::new(CauseStep::Start, "test"),
+                )
+                .unwrap();
+            x.pass();
             y.hub.ready(7);
             let theirs = y.pass();
             assert_eq!(y.claimed_issues(), vec![7], "{theirs:?}");
