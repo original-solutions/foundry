@@ -3,7 +3,9 @@
 //! Ported from the runner's `src/ledger/events.ts`. Each event is a typed value that writes
 //! the runner's `event` and `data`: the same names, the same fields in the same order, `null`
 //! where the runner writes `null`, and a field the runner leaves out when absent left out here
-//! too. The runner's `docs/reference/ledger.md` (softfac's) is the spec of both.
+//! too. The runner's `docs/reference/ledger.md` (softfac's) is the spec of both. One addition is
+//! Foundry's own: a `checks_read` of an attempt gated in CI also carries each check's
+//! `conclusion` and `url` ([`CheckRead`]), after the runner's fields, and no other read does.
 //!
 //! The store keeps an event's `data` and cause as JSON objects whose keys are sorted (the
 //! `run_event` record says so). The runner's key order is [`FIELDS`], [`RESUMED_FROM_FIELDS`],

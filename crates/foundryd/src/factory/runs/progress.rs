@@ -266,6 +266,15 @@ pub struct ChecksFailed {
     pub failed: Vec<CheckStatus>,
 }
 
+/// What a recorded read of the checks decided for the attempt its cause names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChecksDecided {
+    /// A check failed.
+    Failed,
+    /// The wait ran out; `missing` when a check never had a result.
+    TimedOut { missing: bool },
+}
+
 /// The read the wait for the checks running out wrote.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChecksTimedOut {
@@ -467,6 +476,12 @@ pub struct Seen {
     /// The newest `checks_read` line with a failed check, since the last recorded pass: the
     /// decision that the pass's checks failed, which a later read does not undo.
     pub checks_failed: Option<ChecksFailed>,
+    /// The checks of the read `checks_passed` names, as it recorded them: a read of an attempt
+    /// gated in CI keeps each check's result and link. Empty when `checks_passed` is `None`.
+    pub checks_passed_read: Vec<CheckStatus>,
+    /// What each recorded read with a failed check, or written when the wait ran out, decided
+    /// for the attempt its cause names. A decision stands for its attempt.
+    pub checks_decided: BTreeMap<u32, ChecksDecided>,
     /// A `gate_regate` line since the run last changed state or posted the results of a pass: a re-gate is under way.
     pub regating: bool,
     /// What started the re-gate the newest `gate_regate` line begins, judged against the pass on record when it was written.
@@ -657,6 +672,8 @@ pub fn without_check_reads(seen: Seen) -> Seen {
         checks_passed: None,
         checks_failed: None,
         checks_timed_out: None,
+        checks_passed_read: Vec::new(),
+        checks_decided: BTreeMap::new(),
         ..seen
     }
 }
@@ -1021,6 +1038,7 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                     seen.results_posted = false;
                     // A read of the checks is about the pass before it: this one's are read afresh.
                     seen.checks_passed = None;
+                    seen.checks_passed_read.clear();
                     seen.checks_failed = None;
                     seen.checks_timed_out = None;
                     seen.regate_passed = seen.regating;
@@ -1320,6 +1338,7 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                 let checks = field(data, "checks").and_then(Value::as_array);
                 let (Some(sha), Some(checks)) = (sha, checks) else {
                     seen.checks_passed = None;
+                    seen.checks_passed_read.clear();
                     continue;
                 };
                 let state_of = |check: &Value| text(check, "state").map(str::to_owned);
@@ -1327,6 +1346,36 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                 seen.checks_passed = (!checks.is_empty()
                     && checks.iter().all(|check| is(check, "passed")))
                 .then(|| sha.to_lowercase());
+                seen.checks_passed_read = if seen.checks_passed.is_some() {
+                    checks
+                        .iter()
+                        .map(|check| CheckStatus {
+                            name: text(check, "name").unwrap_or_default().to_owned(),
+                            state: CheckState::Passed,
+                            conclusion: text(check, "conclusion").unwrap_or_default().to_owned(),
+                            url: text(check, "url").map(str::to_owned),
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                let decided_for = event
+                    .cause
+                    .as_ref()
+                    .and_then(|cause| number(cause, "attempt"));
+                let timed_out = cause_text(&event.cause, "reason") == Some(CHECKS_TIMED_OUT);
+                let decided = if checks.iter().any(|check| is(check, "failed")) {
+                    Some(ChecksDecided::Failed)
+                } else if timed_out {
+                    Some(ChecksDecided::TimedOut {
+                        missing: checks.iter().any(|check| is(check, "missing")),
+                    })
+                } else {
+                    None
+                };
+                if let (Some(attempt), Some(decided)) = (decided_for, decided) {
+                    seen.checks_decided.insert(attempt, decided);
+                }
                 let failed: Vec<CheckStatus> = checks
                     .iter()
                     .filter(|check| is(check, "failed"))
@@ -3689,6 +3738,47 @@ mod tests {
                 json!({"step": "gate", "reason": "progress"}),
             );
             assert_eq!(seen_of(&[recorded]).checks_timed_out, None);
+        }
+
+        #[test]
+        fn a_decision_is_kept_for_the_attempt_its_cause_names_and_a_passed_read_keeps_its_details()
+        {
+            let cause = |reason: &str, attempt: u32| json!({"step": "gate", "reason": reason, "attempt": attempt});
+            let failed = with_cause(
+                checks_read(1, &[("gate", "failed")]),
+                cause("required-checks-failed", 2),
+            );
+            let timed_out = with_cause(
+                checks_read(2, &[("gate", "missing")]),
+                cause(CHECKS_TIMED_OUT, 3),
+            );
+            let pending = with_cause(checks_read(3, &[("gate", "pending")]), cause("x", 4));
+            let seen = seen_of(&[failed, timed_out, pending]);
+            assert_eq!(
+                seen.checks_decided.into_iter().collect::<Vec<_>>(),
+                [
+                    (2, ChecksDecided::Failed),
+                    (3, ChecksDecided::TimedOut { missing: true })
+                ]
+            );
+            let detailed = line(
+                4,
+                "checks_read",
+                json!({"sha": SHA, "checks": [{"name": "gate", "state": "passed",
+                    "conclusion": "success", "url": "https://github.com/o/r/actions/runs/1"}]}),
+            );
+            let seen = seen_of(std::slice::from_ref(&detailed));
+            assert_eq!(
+                seen.checks_passed_read,
+                [CheckStatus {
+                    name: "gate".into(),
+                    state: CheckState::Passed,
+                    conclusion: "success".into(),
+                    url: Some("https://github.com/o/r/actions/runs/1".into()),
+                }]
+            );
+            let later = seen_of(&[detailed, checks_read(5, &[("gate", "pending")])]);
+            assert!(later.checks_passed_read.is_empty());
         }
     }
 
