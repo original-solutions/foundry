@@ -27,11 +27,14 @@ use super::lifecycle::approval::{Approval, TextCheck};
 use super::worker::Target;
 
 pub use fake::FakeTracker;
-pub use gh::{Answer, Budget, Budgets, Gh, LoginBudget, Quota, budget_of, command_key};
+pub use gh::{
+    Answer, Budget, Budgets, Gh, LoginBudget, Quota, Spent, UNKNOWN_RESET_WAIT, budget_of,
+    command_key,
+};
 pub use read::{
-    Activity, Blocker, BodyEdit, CheckState, CheckStatus, Comment, DropReason, Dropped, Feedback,
-    FeedbackKind, InlineComment, IssueDetail, IssueLabels, IssueSummary, Listing, Mergeable,
-    OpenPullRequest, PullRequest,
+    Activity, Blocker, BodyEdit, ChangedFile, ChangedFiles, CheckState, CheckStatus, Comment,
+    DropReason, Dropped, Feedback, FeedbackKind, InlineComment, IssueDetail, IssueLabels,
+    IssueSummary, Listing, Mergeable, OpenPullRequest, PullRequest,
 };
 pub use write::{
     Claim, IssueComment, MARKER, Retried, STATUS_MARKER, claim_comment, claim_marker, newest_claim,
@@ -87,6 +90,13 @@ pub enum TrackerError {
     /// GitHub is rate limiting the login: the primary limit, the secondary limit or an HTTP 429.
     #[error("`{command}` hit GitHub's rate limit: {}", stderr.trim())]
     RateLimited { command: String, stderr: String },
+    /// The login's budget for the command is spent: the call was refused before `gh` ran.
+    #[error("GitHub's {budget} limit for {login} is spent until {until}")]
+    Paused {
+        login: String,
+        budget: Budget,
+        until: String,
+    },
     /// GitHub said the thing asked for is not there: `gh` failed with an HTTP 404.
     #[error("`{command}` exited with status {status}: {}", stderr.trim_end())]
     NotFound {
@@ -243,6 +253,23 @@ pub trait Tracker: Send + Sync {
         names: &[String],
     ) -> Result<Vec<CheckStatus>, TrackerError> {
         read::checks(self, repo, sha, names)
+    }
+
+    /// The files pull request `pr` changes, and whether GitHub listed them all. Nothing calls it
+    /// yet; the CI gate (#423) will.
+    fn pull_request_files(&self, repo: &str, pr: u64) -> Result<ChangedFiles, TrackerError> {
+        read::pull_request_files(self, repo, pr)
+    }
+
+    /// How each named check stands on the commit `sha`, by the GitHub Actions runs alone. Nothing
+    /// calls it yet; the CI gate (#423) will.
+    fn actions_checks(
+        &self,
+        repo: &str,
+        sha: &str,
+        names: &[String],
+    ) -> Result<Vec<CheckStatus>, TrackerError> {
+        read::actions_checks(self, repo, sha, names)
     }
 
     /// The repo's default branch.

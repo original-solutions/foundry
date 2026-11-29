@@ -245,7 +245,8 @@ pub struct OpenPullRequest {
 /// How one required check stands on a commit: `Passed` when every run completed as `success`
 /// or `neutral`, `Failed` when one completed as anything else, `Pending` when a run has not
 /// completed, and `Missing` when no run of that name has a result or a run was skipped and
-/// none failed or is pending.
+/// none failed or is pending. That is how [`checks`] reads a run; [`actions_checks`] passes a
+/// run on `success` alone, so a `neutral` run is `Failed` there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CheckState {
     Passed,
@@ -910,6 +911,151 @@ pub fn checks<G: Tracker + ?Sized>(
             let mut found: Option<CheckStatus> = None;
             for run in runs.iter().filter(|run| &run.name == name) {
                 let (state, conclusion) = check_outcome(&run.status, run.conclusion.as_deref());
+                if found
+                    .as_ref()
+                    .is_none_or(|f| check_rank(state) > check_rank(f.state))
+                {
+                    // A link that does not point at GitHub is not passed on.
+                    let url = run
+                        .html_url
+                        .as_ref()
+                        .filter(|url| url.starts_with("https://github.com/"))
+                        .cloned();
+                    found = Some(CheckStatus {
+                        name: name.clone(),
+                        state,
+                        conclusion,
+                        url,
+                    });
+                }
+            }
+            found.unwrap_or_else(|| CheckStatus {
+                name: name.clone(),
+                state: CheckState::Missing,
+                conclusion: String::new(),
+                url: None,
+            })
+        })
+        .collect())
+}
+
+/// The most files GitHub lists for a pull request; a list this long may be cut short.
+pub const MAX_LISTED_FILES: usize = 3000;
+
+/// One file a pull request changes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChangedFile {
+    pub filename: String,
+    /// The path before a rename.
+    pub previous_filename: Option<String>,
+}
+
+/// The files a pull request changes, and whether GitHub listed them all.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChangedFiles {
+    pub files: Vec<ChangedFile>,
+    /// False at `MAX_LISTED_FILES` entries or more.
+    pub complete: bool,
+}
+
+#[derive(serde::Deserialize)]
+struct RawChangedFile {
+    filename: String,
+    #[serde(default)]
+    previous_filename: Option<String>,
+}
+
+/// The files pull request `pr` changes. A blank path in the answer is an unreadable answer.
+pub fn pull_request_files<G: Tracker + ?Sized>(
+    gh: &G,
+    repo: &str,
+    pr: u64,
+) -> Result<ChangedFiles, TrackerError> {
+    let args = vec![
+        "api".to_string(),
+        format!("repos/{repo}/pulls/{pr}/files?per_page=100"),
+        "--paginate".into(),
+        "--jq".into(),
+        "[.[] | {filename, previous_filename}]".into(),
+    ];
+    let raw: Vec<RawChangedFile> = gh_pages(gh, &args, "JSON arrays of changed files")?;
+    if raw
+        .iter()
+        .any(|f| f.filename.is_empty() || f.previous_filename.as_deref() == Some(""))
+    {
+        return Err(parse_error(
+            &args,
+            "JSON arrays of changed files (one had a blank path)",
+        ));
+    }
+    let complete = raw.len() < MAX_LISTED_FILES;
+    let files = raw
+        .into_iter()
+        .map(|f| ChangedFile {
+            filename: f.filename,
+            previous_filename: f.previous_filename,
+        })
+        .collect();
+    Ok(ChangedFiles { files, complete })
+}
+
+/// The id of the GitHub Actions app, as `app.id` on any Actions check run shows.
+pub const ACTIONS_APP_ID: u64 = 15368;
+
+#[derive(serde::Deserialize)]
+struct RawActionsRun {
+    name: String,
+    status: String,
+    #[serde(default)]
+    conclusion: Option<String>,
+    #[serde(default)]
+    html_url: Option<String>,
+    #[serde(default)]
+    app_id: Option<u64>,
+}
+
+/// The state one Actions run decides: only `success` passes.
+fn actions_outcome(status: &str, conclusion: Option<&str>) -> (CheckState, String) {
+    if status != "completed" {
+        return (CheckState::Pending, status.to_string());
+    }
+    match conclusion {
+        Some("success") => (CheckState::Passed, "success".to_string()),
+        Some("skipped") => (CheckState::Missing, "skipped".to_string()),
+        other => (CheckState::Failed, other.unwrap_or("completed").to_string()),
+    }
+}
+
+/// How each check in `names` stands on the commit `sha`, by the GitHub Actions runs alone. A run
+/// passes only when it completed with `success`; a run another app made is not counted.
+pub fn actions_checks<G: Tracker + ?Sized>(
+    gh: &G,
+    repo: &str,
+    sha: &str,
+    names: &[String],
+) -> Result<Vec<CheckStatus>, TrackerError> {
+    if !is_commit_id(sha) {
+        return Err(invalid_argument(sha, "a full commit id"));
+    }
+    let args = vec![
+        "api".to_string(),
+        format!(
+            "repos/{repo}/commits/{sha}/check-runs?per_page=100&filter=latest&app_id={ACTIONS_APP_ID}"
+        ),
+        "--paginate".into(),
+        "--jq".into(),
+        "[.check_runs[] | {name, status, conclusion, html_url, app_id: .app.id}]".into(),
+    ];
+    let runs: Vec<RawActionsRun> = gh_pages(gh, &args, "JSON arrays of check runs")?;
+    Ok(names
+        .iter()
+        .map(|name| {
+            let mut found: Option<CheckStatus> = None;
+            let ours = runs
+                .iter()
+                .filter(|run| &run.name == name && run.app_id == Some(ACTIONS_APP_ID));
+            for run in ours {
+                let (state, conclusion) = actions_outcome(&run.status, run.conclusion.as_deref());
                 if found
                     .as_ref()
                     .is_none_or(|f| check_rank(state) > check_rank(f.state))
@@ -3808,6 +3954,309 @@ mod tests {
         let fake = FakeTracker::answering([Answer::fail(1, "gh: Not Found (HTTP 404)")]);
         let error = checks(&fake, REPO, BASE_SHA, &names(&["gate"])).unwrap_err();
         assert!(matches!(error, TrackerError::NotFound { .. }), "{error}");
+    }
+
+    // Changed files.
+
+    fn files_call() -> Vec<String> {
+        args(&[
+            "api",
+            "repos/rawphp/softfac/pulls/7/files?per_page=100",
+            "--paginate",
+            "--jq",
+            "[.[] | {filename, previous_filename}]",
+        ])
+    }
+
+    fn file_entries(count: usize) -> String {
+        let entries: Vec<serde_json::Value> = (0..count)
+            .map(|n| serde_json::json!({"filename": format!("src/f{n}.rs")}))
+            .collect();
+        serde_json::Value::Array(entries).to_string()
+    }
+
+    fn changed(filename: &str, previous: Option<&str>) -> ChangedFile {
+        ChangedFile {
+            filename: filename.into(),
+            previous_filename: previous.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn pull_request_files_reads_the_files_with_the_exact_call_and_maps_renames() {
+        let fake = FakeTracker::answering([Answer::ok(
+            r#"[{"filename":"a.rs","previous_filename":null},{"filename":"new.rs","previous_filename":"old.rs"},{"filename":"b.rs"}]"#,
+        )]);
+        let got = pull_request_files(&fake, REPO, 7).unwrap();
+        assert_eq!(fake.calls(), vec![files_call()]);
+        assert_eq!(
+            got,
+            ChangedFiles {
+                files: vec![
+                    changed("a.rs", None),
+                    changed("new.rs", Some("old.rs")),
+                    changed("b.rs", None),
+                ],
+                complete: true,
+            }
+        );
+    }
+
+    #[test]
+    fn pull_request_files_reads_every_page() {
+        let fake = FakeTracker::answering([Answer::ok(format!(
+            "{}\n{}",
+            r#"[{"filename":"a.rs"}]"#, r#"[{"filename":"b.rs"}]"#
+        ))]);
+        let got = pull_request_files(&fake, REPO, 7).unwrap();
+        assert_eq!(
+            got.files,
+            vec![changed("a.rs", None), changed("b.rs", None)]
+        );
+    }
+
+    #[test]
+    fn pull_request_files_is_complete_below_3000_entries_and_incomplete_from_3000() {
+        for (count, complete) in [(0, true), (2999, true), (3000, false), (3001, false)] {
+            let fake = FakeTracker::answering([Answer::ok(file_entries(count))]);
+            let got = pull_request_files(&fake, REPO, 7).unwrap();
+            assert_eq!(got.files.len(), count);
+            assert_eq!(got.complete, complete, "{count}");
+        }
+    }
+
+    #[test]
+    fn pull_request_files_refuses_an_answer_it_cannot_read() {
+        for answer in [
+            "{}",
+            "not json",
+            r#"[{"previous_filename":"a"}]"#,
+            r#"[{"filename":""}]"#,
+            r#"[{"filename":"a","previous_filename":""}]"#,
+        ] {
+            let fake = FakeTracker::answering([Answer::ok(answer)]);
+            let error = pull_request_files(&fake, REPO, 7).unwrap_err();
+            assert!(is_parse(&error), "{answer}: {error}");
+        }
+    }
+
+    #[test]
+    fn pull_request_files_that_gh_cannot_read_is_the_gh_failure() {
+        let fake = FakeTracker::answering([Answer::fail(1, "gh: Not Found (HTTP 404)")]);
+        let error = pull_request_files(&fake, REPO, 7).unwrap_err();
+        assert!(matches!(error, TrackerError::NotFound { .. }), "{error}");
+    }
+
+    #[test]
+    fn pull_request_files_is_a_tracker_read() {
+        let fake = FakeTracker::answering([Answer::ok(r#"[{"filename":"a.rs"}]"#)]);
+        let tracker: &dyn Tracker = &fake;
+        let got = tracker.pull_request_files(REPO, 7).unwrap();
+        assert_eq!(got.files, vec![changed("a.rs", None)]);
+        assert_eq!(fake.calls(), vec![files_call()]);
+    }
+
+    // Actions-only checks.
+
+    fn actions_call() -> Vec<String> {
+        args(&[
+            "api",
+            &format!(
+                "repos/rawphp/softfac/commits/{BASE_SHA}/check-runs?per_page=100&filter=latest&app_id=15368"
+            ),
+            "--paginate",
+            "--jq",
+            "[.check_runs[] | {name, status, conclusion, html_url, app_id: .app.id}]",
+        ])
+    }
+
+    /// A run as the actions read's filter writes it, made by the app `app_id`.
+    fn app_run(
+        name: &str,
+        status: &str,
+        conclusion: Option<&str>,
+        app_id: Option<u64>,
+    ) -> serde_json::Value {
+        serde_json::json!({
+            "name": name,
+            "status": status,
+            "conclusion": conclusion,
+            "html_url": format!("https://github.com/rawphp/softfac/actions/runs/1/job/{name}"),
+            "app_id": app_id,
+        })
+    }
+
+    fn actions_run(name: &str, status: &str, conclusion: Option<&str>) -> serde_json::Value {
+        app_run(name, status, conclusion, Some(ACTIONS_APP_ID))
+    }
+
+    /// The one check `gate` over `runs`, by the actions read.
+    fn actions_gate(runs: &[serde_json::Value]) -> CheckStatus {
+        let fake = FakeTracker::answering([Answer::ok(page(runs))]);
+        actions_checks(&fake, REPO, BASE_SHA, &names(&["gate"]))
+            .unwrap()
+            .remove(0)
+    }
+
+    #[test]
+    fn actions_checks_reads_the_actions_runs_with_the_exact_call() {
+        let fake = FakeTracker::answering([Answer::ok(page(&[actions_run(
+            "gate",
+            "completed",
+            Some("success"),
+        )]))]);
+        let got = actions_checks(&fake, REPO, BASE_SHA, &names(&["gate"])).unwrap();
+        assert_eq!(fake.calls(), vec![actions_call()]);
+        assert_eq!(ACTIONS_APP_ID, 15368);
+        assert_eq!(
+            got,
+            vec![CheckStatus {
+                name: "gate".into(),
+                state: CheckState::Passed,
+                conclusion: "success".into(),
+                url: Some("https://github.com/rawphp/softfac/actions/runs/1/job/gate".into()),
+            }]
+        );
+    }
+
+    #[test]
+    fn actions_checks_pass_only_on_success() {
+        let got = actions_gate(&[actions_run("gate", "completed", Some("success"))]);
+        assert_eq!(got.state, CheckState::Passed);
+        for conclusion in [
+            "neutral",
+            "failure",
+            "cancelled",
+            "timed_out",
+            "action_required",
+            "stale",
+            "something_new",
+        ] {
+            let got = actions_gate(&[actions_run("gate", "completed", Some(conclusion))]);
+            assert_eq!(got.state, CheckState::Failed, "{conclusion}");
+            assert_eq!(got.conclusion, conclusion);
+        }
+        let got = actions_gate(&[actions_run("gate", "completed", None)]);
+        assert_eq!(got.state, CheckState::Failed);
+        assert_eq!(got.conclusion, "completed");
+    }
+
+    #[test]
+    fn actions_checks_skipped_is_missing_and_unfinished_is_pending() {
+        let got = actions_gate(&[actions_run("gate", "completed", Some("skipped"))]);
+        assert_eq!(got.state, CheckState::Missing);
+        assert_eq!(got.conclusion, "skipped");
+        for status in ["queued", "in_progress", "waiting", "pending"] {
+            let got = actions_gate(&[actions_run("gate", status, None)]);
+            assert_eq!(got.state, CheckState::Pending, "{status}");
+            assert_eq!(got.conclusion, status);
+        }
+    }
+
+    #[test]
+    fn actions_checks_ignore_a_run_another_app_made() {
+        for app in [Some(99), None] {
+            let got = actions_gate(&[app_run("gate", "completed", Some("success"), app)]);
+            assert_eq!(got.state, CheckState::Missing, "{app:?}");
+            assert_eq!(got.conclusion, "");
+            assert_eq!(got.url, None);
+            let got = actions_gate(&[
+                app_run("gate", "completed", Some("failure"), app),
+                actions_run("gate", "completed", Some("success")),
+            ]);
+            assert_eq!(got.state, CheckState::Passed, "{app:?}");
+        }
+    }
+
+    #[test]
+    fn actions_checks_rank_failed_over_pending_over_missing_over_passed() {
+        let state = |a: serde_json::Value, b: serde_json::Value| actions_gate(&[a, b]).state;
+        let success = || actions_run("gate", "completed", Some("success"));
+        let failure = || actions_run("gate", "completed", Some("failure"));
+        let skipped = || actions_run("gate", "completed", Some("skipped"));
+        let going = || actions_run("gate", "in_progress", None);
+        assert_eq!(state(success(), failure()), CheckState::Failed);
+        assert_eq!(state(failure(), going()), CheckState::Failed);
+        assert_eq!(state(going(), success()), CheckState::Pending);
+        assert_eq!(state(success(), skipped()), CheckState::Missing);
+        assert_eq!(state(skipped(), success()), CheckState::Missing);
+        // Of runs that decide alike the first listed is reported.
+        let mut first = actions_run("gate", "completed", Some("failure"));
+        first["html_url"] = "https://github.com/x/y/runs/1".into();
+        let mut second = actions_run("gate", "completed", Some("cancelled"));
+        second["html_url"] = "https://github.com/x/y/runs/2".into();
+        let got = actions_gate(&[first, second]);
+        assert_eq!(got.conclusion, "failure");
+        assert_eq!(got.url.as_deref(), Some("https://github.com/x/y/runs/1"));
+        // A link that is not GitHub's is dropped.
+        let mut odd = actions_run("gate", "completed", Some("failure"));
+        odd["html_url"] = "https://evil.example/x".into();
+        assert_eq!(actions_gate(&[odd]).url, None);
+    }
+
+    #[test]
+    fn actions_checks_answer_for_each_name_in_order_and_read_every_page() {
+        let fake = FakeTracker::answering([Answer::ok(format!(
+            "{}\n{}",
+            page(&[actions_run("lint", "in_progress", None)]),
+            page(&[actions_run("gate", "completed", Some("success"))])
+        ))]);
+        let got = actions_checks(&fake, REPO, BASE_SHA, &names(&["gate", "lint", "none"])).unwrap();
+        assert_eq!(
+            got.iter().map(|c| c.state).collect::<Vec<_>>(),
+            vec![CheckState::Passed, CheckState::Pending, CheckState::Missing]
+        );
+    }
+
+    #[test]
+    fn actions_checks_refuse_a_commit_that_is_not_a_full_id_before_any_call() {
+        for sha in ["", "main", "9f8e7d6", "../x"] {
+            let fake = FakeTracker::answering([Answer::ok("[]")]);
+            let error = actions_checks(&fake, REPO, sha, &names(&["gate"])).unwrap_err();
+            assert!(is_refused(&error), "{sha}: {error}");
+            assert!(fake.calls().is_empty(), "{sha}");
+        }
+    }
+
+    #[test]
+    fn actions_checks_refuse_an_unreadable_answer_and_pass_on_a_gh_failure() {
+        for answer in ["{}", "not json", "[{\"name\":\"gate\"}]"] {
+            let fake = FakeTracker::answering([Answer::ok(answer)]);
+            let error = actions_checks(&fake, REPO, BASE_SHA, &names(&["gate"])).unwrap_err();
+            assert!(is_parse(&error), "{answer}: {error}");
+        }
+        let fake = FakeTracker::answering([Answer::fail(1, "gh: Not Found (HTTP 404)")]);
+        let error = actions_checks(&fake, REPO, BASE_SHA, &names(&["gate"])).unwrap_err();
+        assert!(matches!(error, TrackerError::NotFound { .. }), "{error}");
+    }
+
+    #[test]
+    fn actions_checks_is_a_tracker_read() {
+        let fake = FakeTracker::answering([Answer::ok(page(&[actions_run(
+            "gate",
+            "completed",
+            Some("success"),
+        )]))]);
+        let tracker: &dyn Tracker = &fake;
+        let got = tracker
+            .actions_checks(REPO, BASE_SHA, &names(&["gate"]))
+            .unwrap();
+        assert_eq!(got[0].state, CheckState::Passed);
+        assert_eq!(fake.calls(), vec![actions_call()]);
+    }
+
+    #[test]
+    fn checks_still_asks_every_app_and_counts_success_and_neutral_of_any_app() {
+        for conclusion in ["success", "neutral"] {
+            let mut other = run("gate", "completed", Some(conclusion));
+            other["app"] = serde_json::json!({"id": 99, "slug": "other"});
+            other["app_id"] = 99.into();
+            let fake = FakeTracker::answering([Answer::ok(page(&[other]))]);
+            let got = checks(&fake, REPO, BASE_SHA, &names(&["gate"])).unwrap();
+            assert_eq!(fake.calls(), vec![checks_call()]);
+            assert!(!fake.calls()[0][1].contains("app_id"));
+            assert_eq!(got[0].state, CheckState::Passed, "{conclusion}");
+        }
     }
 
     // Blockers.

@@ -339,6 +339,7 @@ mod tests {
             provision: strs(provision),
             gate: strs(gate),
             required_checks: Vec::new(),
+            gate_in_ci: false,
             limits: Limits {
                 minutes: 180,
                 gate_retries: 2,
