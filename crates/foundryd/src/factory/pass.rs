@@ -153,7 +153,9 @@ use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 use foundry_proto::settings::SharedSettings;
 
 use super::config::{self, ProjectConfig};
-use super::github::{Claim, Commenting, IssueSummary, TrackerError, newest_claim};
+use super::github::{
+    Claim, Commenting, IssueSnapshot, IssueSummary, Listing, TrackerError, newest_claim,
+};
 use super::lease::LeaseState;
 use super::ledger::Ledger;
 use super::ledger::events::names;
@@ -194,6 +196,16 @@ const UNREADABLE_SWEPT: &str = "its events cannot be read by this build: the swe
 
 /// What a ready issue waits for when no run slot is free.
 pub const NO_SLOT: &str = "no run slot is free";
+
+/// How old the project's issue snapshot may be, on the pass clock, before a pass reads it again.
+pub const SNAPSHOT_EVERY: Duration = Duration::from_secs(60);
+
+/// The oldest snapshot the claims start a claim from.
+pub const SNAPSHOT_CLAIM_AGE: Duration = Duration::from_secs(120);
+
+/// What a ready issue waits for when the snapshot it was read from is older than
+/// [`SNAPSHOT_CLAIM_AGE`].
+pub const STALE_SNAPSHOT: &str = "the issues were read more than two minutes ago, so nothing is claimed until they are read again";
 
 /// What the pass reads and calls for one project. Everything is borrowed for one pass.
 pub struct World<'a> {
@@ -248,6 +260,11 @@ pub struct Memo {
     /// The runs seen finished, by run id: a finished run's summary never changes, so its
     /// events are read once. `None` for one this build cannot show.
     finished: BTreeMap<RunId, Option<Done>>,
+    /// The project's open `factory:*` issues as the last search that went well read them. Read
+    /// again by the first pass with none, with one [`SNAPSHOT_EVERY`] old, or with one the
+    /// tracker has made a label write of the repo since. Dropped with the memo when this
+    /// machine stops acting.
+    snapshot: Option<IssueSnapshot>,
 }
 
 /// A finished run as the status shows it, with where its `finished` event stands.
@@ -975,7 +992,6 @@ impl<'a, 'w> Pass<'a, 'w> {
 
     fn go(&mut self) -> Result<(), Ended> {
         let world = self.world;
-        let repo = world.project.repo.clone();
         let known = self.known()?;
         // The fleet's slots: this project's runs hold what their events say, and every other
         // project's entry in the book holds theirs.
@@ -995,11 +1011,14 @@ impl<'a, 'w> Pass<'a, 'w> {
         }
         self.others = others;
 
+        // The issues every listing below reads: one search a minute, or after a label write.
+        self.refresh()?;
+
         // 3 and 4. The claims on issues in `triage` and `building` that no run of the ledger
         // holds: Foundry's are carried on, another factory's are foreign.
         let mut carry = Vec::new();
         for state in [State::Triage, State::Building] {
-            let listing = world.tracker.list_issues(&repo, state)?;
+            let listing = self.listing(state);
             for issue in listing.items {
                 self.titles.insert(issue.number, issue.title.clone());
                 let ours = known.iter().any(|k| {
@@ -1082,6 +1101,38 @@ impl<'a, 'w> Pass<'a, 'w> {
 
     fn ticket(&self) -> Ticket {
         self.ticket
+    }
+
+    /// Reads the project's snapshot again when there is none, when it is [`SNAPSHOT_EVERY`]
+    /// old, or when the tracker made a label write of the repo since it was read. A read that
+    /// fails keeps the snapshot there was, and ends the pass.
+    fn refresh(&mut self) -> Result<(), Ended> {
+        let world = self.world;
+        let repo = &world.project.repo;
+        let now = world.clock.now();
+        let due = match &self.memo.snapshot {
+            None => true,
+            Some(snapshot) => {
+                snapshot.age(now) >= SNAPSHOT_EVERY
+                    || world.tracker.label_writes(repo) != snapshot.label_writes
+            }
+        };
+        if due {
+            self.memo.snapshot = Some(world.tracker.snapshot(repo, now)?);
+        }
+        Ok(())
+    }
+
+    /// The open issues in `state`, from the snapshot this pass read.
+    fn listing(&self, state: State) -> Listing<IssueSummary> {
+        match &self.memo.snapshot {
+            Some(snapshot) => snapshot.listing(state),
+            // `go` reads the snapshot before any listing, so this is never met.
+            None => Listing {
+                items: Vec::new(),
+                cut: true,
+            },
+        }
     }
 
     /// Whose claim `issue` carries: a run of Foundry's, named by Foundry's newest claim
@@ -1317,7 +1368,14 @@ impl<'a, 'w> Pass<'a, 'w> {
         let max = self.settings.fleet.max_runs;
         let world = self.world;
         let repo = world.project.repo.clone();
-        let listing = world.tracker.list_issues(&repo, State::Ready)?;
+        let listing = self.listing(State::Ready);
+        // A claim fetches its issue live, but a snapshot this old may leave out what is ready
+        // now and offer what is not: nothing is claimed from it.
+        let stale = self
+            .memo
+            .snapshot
+            .as_ref()
+            .is_none_or(|snapshot| snapshot.age(world.clock.now()) > SNAPSHOT_CLAIM_AGE);
         let mut issues = listing.items;
         issues.sort_by_key(|issue| issue.number);
         issues.dedup_by_key(|issue| issue.number);
@@ -1349,6 +1407,10 @@ impl<'a, 'w> Pass<'a, 'w> {
             }
             if let Some(pause) = paused {
                 wait(self, pause.reason().into());
+                continue;
+            }
+            if stale {
+                wait(self, STALE_SNAPSHOT.into());
                 continue;
             }
             if issue
@@ -1662,7 +1724,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                 continue;
             }
             let repo = &world.project.repo;
-            let listing = world.tracker.list_issues(repo, state)?;
+            let listing = self.listing(state);
             let mut labelled: BTreeSet<u64> =
                 listing.items.iter().map(|issue| issue.number).collect();
             if listing.cut {
@@ -4694,6 +4756,8 @@ mod tests {
             // The round holds one of the two slots and is carried on; the other is free for
             // the claim, which a second slot taken for the round would have refused.
             rig.hub.ready(5);
+            // A change made on GitHub is seen once the snapshot is read again.
+            rig.clock.advance(SNAPSHOT_EVERY);
             let second = pass_reviewed(&mut rig);
             assert!(
                 said(&second, &run)
@@ -5838,6 +5902,8 @@ mod tests {
             rig.pass();
             assert_eq!(rig.status().held_up.len(), 1);
             rig.hub.edit(5, |issue| issue.labels.clear());
+            // A change made on GitHub is seen once the snapshot is read again.
+            rig.clock.advance(SNAPSHOT_EVERY);
             rig.pass();
             assert!(rig.status().held_up.is_empty());
         }
@@ -7148,6 +7214,7 @@ mod tests {
     mod the_snapshot {
         use super::the_held_up_runs_of_the_status::held_up_run;
         use super::*;
+        use crate::factory::github::Tracker;
         use crate::factory::github::read::SNAPSHOT_LABELS;
         use crate::factory::pass::testing::is_search;
 

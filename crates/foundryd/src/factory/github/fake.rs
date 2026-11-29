@@ -4,12 +4,13 @@
 //! [`FakeTracker::on`] answers a call with exactly the arguments given, and
 //! [`FakeTracker::then`] answers, in order, the calls no script for their arguments answers.
 //! Its answers go through [`finish`], so a scripted failure reads as the real `gh`'s would. A
-//! call nothing answers fails as a `gh` that could not start. Every call is recorded, in order.
+//! call nothing answers fails as a `gh` that could not start. Every call is recorded, in order,
+//! and a label write it answers well is counted for its repo, as the `gh` seam counts it.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Mutex, PoisonError};
 
-use super::gh::{Answer, command_text, finish};
+use super::gh::{Answer, command_text, finish, label_write_of};
 use super::{Tracker, TrackerError};
 
 /// A tracker that answers from a script and records every call.
@@ -25,6 +26,8 @@ struct Script {
     /// Answers for any call no `by_args` entry answers, in order.
     next: VecDeque<Answer>,
     calls: Vec<Vec<String>>,
+    /// The label writes answered well, by repo, as the `gh` seam counts them.
+    label_writes: BTreeMap<String, u64>,
 }
 
 impl FakeTracker {
@@ -89,7 +92,17 @@ impl Tracker for FakeTracker {
         let answer = answer.unwrap_or_else(|| {
             Answer::NotStarted(format!("no answer scripted for `{}`", command_text(args)))
         });
-        finish(args, answer)
+        let finished = finish(args, answer);
+        if finished.is_ok()
+            && let Some(repo) = label_write_of(args)
+        {
+            *self.lock().label_writes.entry(repo.to_owned()).or_insert(0) += 1;
+        }
+        finished
+    }
+
+    fn label_writes(&self, repo: &str) -> u64 {
+        self.lock().label_writes.get(repo).copied().unwrap_or(0)
     }
 }
 

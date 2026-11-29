@@ -8,6 +8,8 @@
 //!
 //! Every call is counted per login in a [`LoginBudget`] the login's trackers share. The first
 //! call after an hour on the clock logs one line with the hour's counts and starts them again.
+//! Each label write that succeeded is counted by its repo there too ([`label_write_of`]), and
+//! [`Tracker::label_writes`] reads the count, so a snapshot can tell it moved.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -385,6 +387,33 @@ pub fn command_key(args: &[String]) -> String {
     }
 }
 
+/// The repo a label write names: `issue edit` with `--add-label` or `--remove-label`, `issue
+/// close` or `issue reopen`, with its `--repo` (or `-R`). `None` for any other call, and for
+/// one that names no repo.
+pub fn label_write_of(args: &[String]) -> Option<&str> {
+    let labels = match (
+        args.first().map(String::as_str),
+        args.get(1).map(String::as_str),
+    ) {
+        (Some("issue"), Some("edit")) => args.iter().any(|arg| {
+            ["--add-label", "--remove-label"].iter().any(|flag| {
+                arg == flag
+                    || arg
+                        .strip_prefix(flag)
+                        .is_some_and(|rest| rest.starts_with('='))
+            })
+        }),
+        (Some("issue"), Some("close" | "reopen")) => true,
+        _ => false,
+    };
+    if !labels {
+        return None;
+    }
+    args.windows(2)
+        .find(|pair| pair[0] == "--repo" || pair[0] == "-R")
+        .map(|pair| pair[1].as_str())
+}
+
 /// The last known GraphQL quota of a login.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Quota {
@@ -408,6 +437,9 @@ pub struct LoginBudget {
     pub quota: Option<Quota>,
     /// The clock reading when the current counts started.
     pub since: Option<Duration>,
+    /// The label writes that succeeded, by the repo they named: kept across the hours, so a
+    /// count read before a write differs from one read after it.
+    pub label_writes: BTreeMap<String, u64>,
 }
 
 impl LoginBudget {
@@ -433,6 +465,13 @@ impl LoginBudget {
         }
         *self.counts.entry((budget, key)).or_insert(0) += 1;
         line
+    }
+
+    /// Counts the call with `args` as a label write of its repo, if it is one.
+    fn note_label_write(&mut self, args: &[String]) {
+        if let Some(repo) = label_write_of(args) {
+            *self.label_writes.entry(repo.to_owned()).or_insert(0) += 1;
+        }
     }
 
     /// Adds the cost and keeps the quota of the `rateLimit` in a GraphQL answer, if it has one.
@@ -665,7 +704,24 @@ impl Tracker for Gh {
                 .unwrap_or_else(PoisonError::into_inner)
                 .note_rate_limit(stdout);
         }
-        finish(args, answer)
+        let finished = finish(args, answer);
+        if finished.is_ok() {
+            self.budget
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .note_label_write(args);
+        }
+        finished
+    }
+
+    fn label_writes(&self, repo: &str) -> u64 {
+        self.budget
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .label_writes
+            .get(repo)
+            .copied()
+            .unwrap_or(0)
     }
 }
 

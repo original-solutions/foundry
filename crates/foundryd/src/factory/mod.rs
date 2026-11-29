@@ -1328,6 +1328,10 @@ mod tests {
             }
             self.inner.gh(args)
         }
+
+        fn label_writes(&self, repo: &str) -> u64 {
+            self.inner.label_writes(repo)
+        }
     }
 
     struct FakeHost {
@@ -2887,6 +2891,10 @@ mod tests {
                 });
             }
             self.inner.gh(args)
+        }
+
+        fn label_writes(&self, repo: &str) -> u64 {
+            self.inner.label_writes(repo)
         }
     }
 

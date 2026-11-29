@@ -19,6 +19,7 @@ pub mod read;
 pub mod write;
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use foundry_proto::factory::RunId;
 
@@ -27,11 +28,13 @@ use super::lifecycle::approval::{Approval, TextCheck};
 use super::worker::Target;
 
 pub use fake::FakeTracker;
-pub use gh::{Answer, Budget, Budgets, Gh, LoginBudget, Quota, budget_of, command_key};
+pub use gh::{
+    Answer, Budget, Budgets, Gh, LoginBudget, Quota, budget_of, command_key, label_write_of,
+};
 pub use read::{
     Activity, Blocker, BodyEdit, CheckState, CheckStatus, Comment, DropReason, Dropped, Feedback,
-    FeedbackKind, InlineComment, IssueDetail, IssueLabels, IssueSummary, Listing, Mergeable,
-    OpenPullRequest, PullRequest,
+    FeedbackKind, InlineComment, IssueDetail, IssueLabels, IssueSnapshot, IssueSummary, Listing,
+    Mergeable, OpenPullRequest, PullRequest, SnapshotIssue,
 };
 pub use write::{
     Claim, IssueComment, MARKER, STATUS_MARKER, claim_comment, claim_marker, newest_claim,
@@ -65,6 +68,10 @@ impl std::fmt::Debug for Hiding {
 impl Tracker for Hiding {
     fn gh(&self, args: &[String]) -> Result<String, TrackerError> {
         self.tracker.gh(args)
+    }
+
+    fn label_writes(&self, repo: &str) -> u64 {
+        self.tracker.label_writes(repo)
     }
 }
 
@@ -125,6 +132,21 @@ pub enum OtherKind {
 pub trait Tracker: Send + Sync {
     /// Runs `gh` once with `args` and answers its stdout, or why it gave none.
     fn gh(&self, args: &[String]) -> Result<String, TrackerError>;
+
+    /// How many label writes of `repo` succeeded through this tracker's `gh` seam: an `issue
+    /// edit` that adds or removes a label, an `issue close`, an `issue reopen`. It only grows, so
+    /// a snapshot that kept it can tell a write came after it. A tracker that does not count
+    /// answers 0, and one that wraps another answers the other's count.
+    fn label_writes(&self, repo: &str) -> u64 {
+        let _ = repo;
+        0
+    }
+
+    /// The project's open issues with any `factory:*` label, read by one GraphQL search, and
+    /// `read_at`, the clock reading as the read begins: [`read::snapshot`].
+    fn snapshot(&self, repo: &str, read_at: Duration) -> Result<IssueSnapshot, TrackerError> {
+        read::snapshot(self, repo, read_at)
+    }
 
     /// The open issues with the state's label, at most [`read::LIST_LIMIT`].
     fn list_issues(&self, repo: &str, state: State) -> Result<Listing<IssueSummary>, TrackerError> {

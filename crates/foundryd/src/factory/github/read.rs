@@ -5,6 +5,7 @@
 //! and from `src/tracker/approvalHistory.ts`, the pure half of the approval rule.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::time::Duration;
 
 use serde::de::DeserializeOwned;
 
@@ -553,6 +554,230 @@ pub fn list_issues<G: Tracker + ?Sized>(
         })
         .collect();
     Ok(Listing { items, cut })
+}
+
+/// The labels the snapshot's search asks for, every `factory:*` label, in the order its query
+/// names them.
+pub const SNAPSHOT_LABELS: [&str; 7] = [
+    "factory:ready",
+    "factory:triage",
+    "factory:needs-info",
+    "factory:building",
+    "factory:pr-open",
+    "factory:stuck",
+    "factory:proposed",
+];
+
+/// The most pages one snapshot reads. With more left, every state of it is cut.
+pub const SNAPSHOT_PAGES: usize = 10;
+
+/// The snapshot's search: a page of 100 open issues of the query `$q`, after the cursor
+/// `$after`, each with what the pass and its reads use, and the quota the page spent.
+const SNAPSHOT_QUERY: &str = "query($q: String!, $after: String) { \
+search(type: ISSUE, first: 100, after: $after, query: $q) { \
+pageInfo { hasNextPage endCursor } \
+nodes { ... on Issue { number title body updatedAt author { login } assignees(first: 10) { nodes { login } } labels(first: 30) { nodes { name } } } } } \
+rateLimit { cost remaining limit resetAt } }";
+
+/// One open issue as the snapshot read it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SnapshotIssue {
+    pub number: u64,
+    pub title: String,
+    /// Empty for an issue with no description.
+    pub body: String,
+    /// When GitHub last changed the issue, as GitHub wrote it.
+    pub updated_at: String,
+    /// The author's login; `None` when GitHub gives none (a deleted account).
+    pub author: Option<String>,
+    pub assignees: Vec<String>,
+    /// The label names.
+    pub labels: Vec<String>,
+}
+
+/// A project's open issues that carry any `factory:*` label, as one search read them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IssueSnapshot {
+    /// The clock reading taken as the read began.
+    pub read_at: Duration,
+    /// The tracker's count of the repo's label writes as the read began: a write since moves it.
+    pub label_writes: u64,
+    /// Each issue once, in the order the search answered them.
+    pub issues: Vec<SnapshotIssue>,
+    /// The search had more than [`SNAPSHOT_PAGES`] pages: every state's listing is cut.
+    pub cut: bool,
+}
+
+impl IssueSnapshot {
+    /// The open issues with `state`'s label, at most [`LIST_LIMIT`], as [`list_issues`] answers
+    /// them. An issue with two `factory:*` labels is in both states' listings.
+    pub fn listing(&self, state: State) -> Listing<IssueSummary> {
+        let label = state.label();
+        let mut with: Vec<&SnapshotIssue> = self
+            .issues
+            .iter()
+            .filter(|issue| issue.labels.iter().any(|name| name == label))
+            .collect();
+        let cut = self.cut || with.len() > LIST_LIMIT;
+        with.truncate(LIST_LIMIT);
+        let items = with
+            .into_iter()
+            .map(|issue| IssueSummary {
+                number: issue.number,
+                title: issue.title.clone(),
+                assignees: issue.assignees.clone(),
+                labels: issue.labels.clone(),
+            })
+            .collect();
+        Listing { items, cut }
+    }
+
+    /// The issue numbered `number`, if the snapshot holds it.
+    pub fn issue(&self, number: u64) -> Option<&SnapshotIssue> {
+        self.issues.iter().find(|issue| issue.number == number)
+    }
+
+    /// How long before `now` the snapshot was read, on the clock it was read on.
+    pub fn age(&self, now: Duration) -> Duration {
+        now.saturating_sub(self.read_at)
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct RawSearchAnswer {
+    data: RawSearchData,
+}
+
+#[derive(serde::Deserialize)]
+struct RawSearchData {
+    search: RawSearch,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawSearch {
+    page_info: RawSearchPageInfo,
+    nodes: Vec<RawSearchNode>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawSearchPageInfo {
+    has_next_page: bool,
+    end_cursor: Option<String>,
+}
+
+/// A search result: an issue, or `{}` for anything the `... on Issue` fragment does not cover.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawSearchNode {
+    number: Option<u64>,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    body: Option<String>,
+    #[serde(default)]
+    updated_at: String,
+    #[serde(default)]
+    author: Option<RawLogin>,
+    #[serde(default)]
+    assignees: Option<RawNodes<RawLogin>>,
+    #[serde(default)]
+    labels: Option<RawNodes<RawLabel>>,
+}
+
+#[derive(serde::Deserialize)]
+struct RawNodes<T> {
+    nodes: Vec<T>,
+}
+
+/// The project's open issues with any `factory:*` label: one GraphQL search, read a page of
+/// 100 at a time until GitHub says there are no more, at most [`SNAPSHOT_PAGES`] pages.
+/// `read_at` is the caller's clock reading as the read begins, and the snapshot keeps the
+/// tracker's count of the repo's label writes from before the first page.
+pub fn snapshot<G: Tracker + ?Sized>(
+    gh: &G,
+    repo: &str,
+    read_at: Duration,
+) -> Result<IssueSnapshot, TrackerError> {
+    // The repo goes into the search's query text: anything but a plain `owner/name` could
+    // widen or change the search, so it is refused before any call.
+    let plain = repo
+        .split_once('/')
+        .is_some_and(|(owner, name)| is_plain_segment(owner) && is_plain_segment(name));
+    if !plain {
+        return Err(invalid_argument(repo, "a repo written as owner/name"));
+    }
+    let label_writes = gh.label_writes(repo);
+    let q = format!(
+        "repo:{repo} is:issue is:open label:{}",
+        SNAPSHOT_LABELS.join(",")
+    );
+    let mut issues: Vec<SnapshotIssue> = Vec::new();
+    let mut seen: HashSet<u64> = HashSet::new();
+    let mut after: Option<String> = None;
+    let mut cut = false;
+    for page in 0..SNAPSHOT_PAGES {
+        let mut args = vec![
+            "api".to_string(),
+            "graphql".into(),
+            "-f".into(),
+            format!("query={SNAPSHOT_QUERY}"),
+            "-f".into(),
+            format!("q={q}"),
+        ];
+        if let Some(cursor) = &after {
+            args.push("-f".into());
+            args.push(format!("after={cursor}"));
+        }
+        let answer: RawSearchAnswer =
+            gh_json(gh, &args, "a GraphQL response with a page of the search")?;
+        let search = answer.data.search;
+        for node in search.nodes {
+            // Not an issue, or one an earlier page already gave: GitHub's pages can overlap
+            // when an issue changes between them.
+            let Some(number) = node.number else {
+                continue;
+            };
+            if !seen.insert(number) {
+                continue;
+            }
+            issues.push(SnapshotIssue {
+                number,
+                title: node.title,
+                body: node.body.unwrap_or_default(),
+                updated_at: node.updated_at,
+                author: node.author.map(|a| a.login),
+                assignees: node
+                    .assignees
+                    .map(|a| a.nodes.into_iter().map(|a| a.login).collect())
+                    .unwrap_or_default(),
+                labels: node
+                    .labels
+                    .map(|l| l.nodes.into_iter().map(|l| l.name).collect())
+                    .unwrap_or_default(),
+            });
+        }
+        if !search.page_info.has_next_page {
+            break;
+        }
+        let Some(cursor) = search.page_info.end_cursor else {
+            return Err(parse_error(
+                &args,
+                "a cursor for the next page of the search, since GitHub says there is one",
+            ));
+        };
+        if page + 1 == SNAPSHOT_PAGES {
+            cut = true;
+        }
+        after = Some(cursor);
+    }
+    Ok(IssueSnapshot {
+        read_at,
+        label_writes,
+        issues,
+        cut,
+    })
 }
 
 /// One issue with its labels, assignees, body, author and state.
