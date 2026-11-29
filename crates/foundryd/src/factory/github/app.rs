@@ -731,7 +731,7 @@ mod tests {
             }
             "GET /installation/repositories?per_page=100&page=1" => ok(
                 200,
-                r#"{"total_count":2,"repositories":[{"full_name":"rawphp/one"},{"full_name":"rawphp/two"}]}"#,
+                r#"{"total_count":2,"repositories":[{"full_name":"rawphp/one"},{"full_name":"RawPHP/Two"}]}"#,
             ),
             other => panic!("unexpected call {other}"),
         })
@@ -908,43 +908,44 @@ mod tests {
         let github = Arc::new(github(&wall));
         let tokens = minter(holding(&["rawphp"]), github.clone(), &wall);
         assert!(tokens.reaches("rawphp/one").unwrap());
-        assert!(tokens.reaches("RawPHP/Two").unwrap());
+        // GitHub lists `RawPHP/Two`: matched whatever the case on either side.
+        assert!(tokens.reaches("rawphp/two").unwrap());
+        assert!(tokens.reaches("RAWPHP/TWO").unwrap());
         assert!(!tokens.reaches("rawphp/three").unwrap());
-        // The listing is read with the installation's token, not the App's JWT.
+        // The listing is read with the installation's token, not the App's JWT, on each call.
         let calls = github.calls.lock().unwrap().clone();
         let listings: Vec<&(String, String)> = calls
             .iter()
             .filter(|(call, _)| call.starts_with("GET /installation/repositories"))
             .collect();
-        // Listed once for the token, and kept with it.
-        assert_eq!(listings.len(), 1);
+        assert_eq!(listings.len(), 4);
         assert!(listings.iter().all(|(_, bearer)| bearer == "ghs_12_1"));
     }
 
     #[test]
-    fn a_selected_installations_list_is_kept_with_its_token_and_read_again_with_the_next() {
+    fn a_repo_taken_off_a_selected_installation_is_not_reached_at_the_next_call() {
         let wall = Wall::at(NOW);
-        let github = Arc::new(github(&wall));
+        let fine = github(&wall);
+        let removed = Arc::new(AtomicU64::new(0));
+        let removing = removed.clone();
+        let github = Arc::new(FakeGitHub::new(move |call, bearer| {
+            if call.starts_with("GET /installation/repositories")
+                && removing.load(Ordering::SeqCst) == 1
+            {
+                ok(
+                    200,
+                    r#"{"total_count":1,"repositories":[{"full_name":"rawphp/two"}]}"#,
+                )
+            } else {
+                (fine.script)(call, bearer)
+            }
+        }));
         let tokens = minter(holding(&["rawphp"]), github.clone(), &wall);
-        let listing = "GET /installation/repositories?per_page=100&page=1";
         assert!(tokens.reaches("rawphp/one").unwrap());
-        assert!(!tokens.reaches("rawphp/three").unwrap());
-        assert_eq!(github.count(listing), 1);
-
-        let token = tokens.token("rawphp").unwrap();
-        wall.set(token.expires_at - 5 * 60 * 1000);
-        assert!(tokens.reaches("rawphp/two").unwrap());
-        assert_eq!(github.count(MINT_12), 2);
-        assert_eq!(github.count(listing), 2);
-        let bearers: Vec<String> = github
-            .calls
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|(call, _)| call == listing)
-            .map(|(_, bearer)| bearer.clone())
-            .collect();
-        assert_eq!(bearers, ["ghs_12_1", "ghs_12_2"]);
+        removed.store(1, Ordering::SeqCst);
+        assert!(!tokens.reaches("rawphp/one").unwrap());
+        // Under the same token.
+        assert_eq!(github.count(MINT_12), 1);
     }
 
     #[test]

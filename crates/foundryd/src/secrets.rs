@@ -3406,10 +3406,12 @@ mod tests {
     }
 
     #[test]
-    fn a_held_app_gives_hide_known_no_empty_value() {
-        for value in ["1\n", "1", "", "1\n\n-----BEGIN RSA PRIVATE KEY-----\n"] {
-            let values = app_key_values(value);
-            assert!(values.iter().all(|value| !value.is_empty()), "{values:?}");
+    fn a_held_app_with_no_key_body_hides_nothing_else() {
+        for value in ["1\n", "1", "1\n\n-----BEGIN RSA PRIVATE KEY-----\n"] {
+            let secrets = MemorySecrets::default();
+            secrets.set("github-app:acme", value).unwrap();
+            let text = "plain text with 1 in it";
+            assert_eq!(hide_known(text, &secrets), text, "{value:?}");
         }
     }
 
