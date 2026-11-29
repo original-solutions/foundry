@@ -20,7 +20,7 @@ describe("ProjectFactoryControls", () => {
     expect(toggle.getAttribute("aria-checked")).toBe("false");
     fireEvent.click(toggle);
     await waitFor(() => expect(calls).toHaveLength(1));
-    expect(calls[0]).toEqual({ url: "/api/projects/p1/factory", method: "POST", body: { on: true, paused: false, logins: null } });
+    expect(calls[0]).toEqual({ url: "/api/projects/p1/factory", method: "POST", body: { on: true, paused: false } });
   });
 
   it("keeps the held login and sends a typed one with Save logins", async () => {

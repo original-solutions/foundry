@@ -266,7 +266,7 @@ describe("SettingsProjects", () => {
       type("GitHub logins for demo", "");
       fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
       await waitFor(() => expect(bar()).toBeNull());
-      expect(calls[0].body).toEqual({ on: true, paused: false, logins: null });
+      expect(calls[0].body).toEqual({ on: true, paused: false });
       expect(input("GitHub logins for demo").value).toBe("fac-default");
     });
 
@@ -289,13 +289,36 @@ describe("SettingsProjects", () => {
       expect(screen.queryByRole("button", { name: "Look again" })).toBeNull();
     });
 
+    it("shows a project's two logins as one comma-separated field, counts spacing as no edit, and saves a changed list in order", async () => {
+      const machines = [machine("m1", "personal-mac"), machine("m2", "studio-mini")];
+      const two: ProjectFactory = { on: true, logins: ["tomkaczocha", "rawphp"], login: "tomkaczocha", paused: false, priority: "normal" };
+      const calls = mockFetch(json(200, { factory: { on: true, logins: ["rawphp", "tomkaczocha"], login: "rawphp", paused: false } }));
+      await show({ factory: { p1: two }, machines, held: { m1: held(["tomkaczocha"]), m2: held(["rawphp"]) } });
+      expect(input("GitHub logins for demo").value).toBe("tomkaczocha, rawphp");
+      // One coverage line per saved login.
+      const lines = within(block("demo")).getAllByTestId("coverage");
+      expect(lines.map((l) => l.textContent)).toEqual(["tomkaczocha · held on personal-mac · not on studio-mini", "rawphp · not on personal-mac · held on studio-mini"]);
+
+      // Spacing and separators alone are no change.
+      type("GitHub logins for demo", "tomkaczocha,rawphp");
+      expect(bar()).toBeNull();
+      type("GitHub logins for demo", "  tomkaczocha   rawphp ");
+      expect(bar()).toBeNull();
+
+      type("GitHub logins for demo", "rawphp, tomkaczocha");
+      expect(bar()!.textContent).toContain("tomkaczocha, rawphp → rawphp, tomkaczocha");
+      fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
+      await waitFor(() => expect(posts(calls)).toHaveLength(1));
+      expect(calls[0].body).toEqual({ on: true, paused: false, logins: ["rawphp", "tomkaczocha"] });
+    });
+
     it("sends a blank login as none", async () => {
       const calls = mockFetch(json(200, { factory: { on: true, logins: ["bot"], login: "bot", paused: false } }));
       await show();
       type("GitHub logins for demo", "  ");
       fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
       await waitFor(() => expect(posts(calls)).toHaveLength(1));
-      expect(calls[0].body).toEqual({ on: true, paused: false, logins: null });
+      expect(calls[0].body).toEqual({ on: true, paused: false });
     });
 
     it("builds each request from the newest context value plus the edits, not from what was there at the edit", async () => {

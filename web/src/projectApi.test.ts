@@ -15,7 +15,16 @@ describe("saveProjectFactory", () => {
   it("sends a blank login as none, which takes the coordinator's default", async () => {
     const calls = mockFetch(json(200, { factory: { on: true, logins: ["fac-default"], login: "fac-default", paused: false } }));
     expect(await saveProjectFactory("p1", { on: true, logins: ["  "], paused: false })).toEqual({ on: true, logins: ["fac-default"], login: "fac-default", paused: false });
-    expect(calls[0].body).toEqual({ on: true, paused: false, logins: null });
+    expect(calls[0].body).toEqual({ on: true, paused: false });
+  });
+
+  it("sends no login field at all when none is named, so a coordinator on the previous release reads a body it knows, and logins in order when some are", async () => {
+    const calls = mockFetch(json(200, { factory: { on: true, logins: ["a"], login: "a", paused: false } }), json(200, { factory: { on: true, logins: ["a"], login: "a", paused: false } }), json(200, { factory: { on: true, logins: ["a", "b"], login: "a", paused: false } }));
+    await saveProjectFactory("p1", { on: true, logins: [], paused: false });
+    await saveProjectFactory("p1", { on: true, logins: [" ", ""], paused: false });
+    await saveProjectFactory("p1", { on: true, logins: ["a", " b "], paused: false });
+    for (const call of calls.slice(0, 2)) expect(Object.keys(call.body as object).sort()).toEqual(["on", "paused"]);
+    expect(calls[2].body).toEqual({ on: true, paused: false, logins: ["a", "b"] });
   });
 
   it("gives the login sent in place of the daemon's placeholder for one it could not read", async () => {
