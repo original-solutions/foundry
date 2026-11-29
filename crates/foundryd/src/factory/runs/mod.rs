@@ -3825,6 +3825,141 @@ mod tests {
             assert!(rig.finished(&run));
         }
 
+        /// A rig whose pass snapshot holds the issue, open, as a run being driven has it.
+        fn snapped_rig() -> (Rig, RunId) {
+            let mut rig = Rig::new();
+            rig.snapshot = Some(snapshot_holding(&["factory:building"], &[LOGIN], UPDATED));
+            let run = run_id(1);
+            building(&rig, &run);
+            (rig, run)
+        }
+
+        fn own_merge(rig: &Rig, run: &RunId) {
+            rig.write(
+                run,
+                Event::PrOpened {
+                    pr: 12,
+                    url: format!("https://github.com/{REPO}/pull/12"),
+                },
+            );
+            rig.sim.set_pull(
+                12,
+                SimPull {
+                    state: "MERGED",
+                    draft: false,
+                    head: "fac/8-1".into(),
+                    base: "main".into(),
+                    cross: false,
+                },
+            );
+        }
+
+        fn end_sessions(rig: &Rig) -> usize {
+            rig.worker
+                .calls()
+                .iter()
+                .filter(|call| matches!(call, Call::EndSessions { .. }))
+                .count()
+        }
+
+        #[test]
+        fn an_open_issue_in_the_snapshot_goes_stuck_after_one_live_read() {
+            let (rig, run) = snapped_rig();
+            let mut at = progress(&rig, &run, State::Building);
+            go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
+            assert!(rig.sim.labels().iter().any(|l| l == "factory:stuck"));
+            assert!(
+                rig.sim
+                    .comments()
+                    .iter()
+                    .any(|c| c.contains("the session said stuck"))
+            );
+            let finished = rig.events(&run).pop().unwrap();
+            assert_eq!(finished.data["outcome"], "stuck");
+            // The stuck path's own read of the labels, and the one live read before it.
+            assert_eq!(issue_views(&rig.sim.calls(), ISSUE), 2);
+        }
+
+        #[test]
+        fn an_issue_closed_by_the_runs_own_merge_ends_the_run_as_merged_and_writes_nothing() {
+            let (rig, run) = snapped_rig();
+            own_merge(&rig, &run);
+            rig.sim.set_closed(true);
+            let mut at = progress(&rig, &run, State::Building);
+            go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
+            assert!(rig.sim.writes().is_empty(), "{:?}", rig.sim.writes());
+            let finished = rig.events(&run).pop().unwrap();
+            assert_eq!(finished.event, "finished");
+            assert_eq!(finished.data["outcome"], "pr-open");
+            assert_eq!(finished.data["pr_end"], "merged");
+            assert_eq!(end_sessions(&rig), 1);
+            assert!(rig.worker.host_calls().is_empty());
+            assert_eq!(issue_views(&rig.sim.calls(), ISSUE), 1);
+        }
+
+        #[test]
+        fn an_issue_closed_by_a_person_abandons_the_run_and_writes_nothing() {
+            let (rig, run) = snapped_rig();
+            rig.sim.set_closed(true);
+            let mut at = progress(&rig, &run, State::Building);
+            go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
+            assert!(rig.sim.writes().is_empty(), "{:?}", rig.sim.writes());
+            let finished = rig.events(&run).pop().unwrap();
+            assert_eq!(finished.event, "finished");
+            assert_eq!(finished.data["outcome"], "stuck");
+            assert!(
+                finished.data.to_string().contains("issue-closed"),
+                "{finished:?}"
+            );
+            assert_eq!(end_sessions(&rig), 1);
+            assert!(rig.worker.host_calls().is_empty());
+        }
+
+        #[test]
+        fn a_failed_live_read_leaves_the_run_going_stuck_as_today() {
+            let (rig, run) = snapped_rig();
+            rig.sim.set_closed(true);
+            rig.sim.fail("issue view", 1);
+            let mut at = progress(&rig, &run, State::Building);
+            go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
+            assert!(rig.sim.labels().iter().any(|l| l == "factory:stuck"));
+            assert!(!rig.sim.comments().is_empty());
+            let finished = rig.events(&run).pop().unwrap();
+            assert_eq!(finished.data["outcome"], "stuck");
+            assert!(!finished.data.to_string().contains("issue-closed"));
+        }
+
+        #[test]
+        fn a_closed_issue_with_the_session_already_ended_stops_and_writes_nothing() {
+            let (rig, run) = snapped_rig();
+            rig.sim.set_closed(true);
+            let mut at = progress(&rig, &run, State::Building);
+            go_stuck_after(
+                &rig.ctx(),
+                ISSUE,
+                &mut at,
+                "c",
+                stuck_stop(),
+                None,
+                Ending::Ended { keep: None },
+            )
+            .unwrap();
+            assert_eq!(end_sessions(&rig), 0);
+            assert!(rig.sim.writes().is_empty(), "{:?}", rig.sim.writes());
+            assert!(rig.finished(&run));
+        }
+
+        #[test]
+        fn without_a_snapshot_going_stuck_reads_no_issue() {
+            let rig = Rig::new();
+            let run = run_id(1);
+            building(&rig, &run);
+            let mut at = progress(&rig, &run, State::Building);
+            go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
+            // The stuck path's own read of the labels, and no other.
+            assert_eq!(issue_views(&rig.sim.calls(), ISSUE), 1);
+            assert!(rig.sim.labels().iter().any(|l| l == "factory:stuck"));
+        }
         #[test]
         fn a_ready_pull_request_goes_back_to_draft_before_anything_is_posted() {
             let rig = Rig::new();
