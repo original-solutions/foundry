@@ -728,6 +728,58 @@ async fn the_ui_learns_which_machine_serves_it() {
 }
 
 #[tokio::test]
+async fn an_offline_machine_says_why_and_a_check_dials_it_now() {
+    let daemon = Daemon::new(TURN).await;
+    let peer = daemon.add_machine();
+    let json = |reply: &Reply| serde_json::from_str::<serde_json::Value>(&reply.body).unwrap();
+
+    let reply = daemon
+        .call("GET", &format!("/api/machines/{peer}/link"), None)
+        .await;
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    assert_eq!(
+        json(&reply),
+        serde_json::json!({"online": false, "why": null, "ago_secs": null})
+    );
+
+    let reply = daemon
+        .call("POST", &format!("/api/machines/{peer}/check"), None)
+        .await;
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    assert_eq!(
+        json(&reply),
+        serde_json::json!({"reached": false, "why": "no peers in these tests"})
+    );
+
+    let reply = daemon
+        .call("GET", &format!("/api/machines/{peer}/link"), None)
+        .await;
+    assert_eq!(
+        json(&reply),
+        serde_json::json!({"online": false, "why": "no peers in these tests", "ago_secs": 0}),
+        "the failed check is the latest trouble"
+    );
+
+    let me = daemon.me;
+    daemon.list_me("here");
+    let reply = daemon
+        .call("GET", &format!("/api/machines/{me}/link"), None)
+        .await;
+    assert_eq!(
+        json(&reply),
+        serde_json::json!({"online": true, "why": null, "ago_secs": null})
+    );
+
+    let stranger = MachineId::random();
+    for (method, path) in [("GET", "link"), ("POST", "check")] {
+        let reply = daemon
+            .call(method, &format!("/api/machines/{stranger}/{path}"), None)
+            .await;
+        assert_eq!(reply.status, 404, "{method} {path}: {}", reply.body);
+    }
+}
+
+#[tokio::test]
 async fn a_request_naming_another_host_is_refused() {
     // What a page whose name was rebound to this machine's address sends.
     let daemon = Daemon::new(TURN).await;
@@ -2801,6 +2853,7 @@ async fn a_factory_project_whose_login_has_no_usable_token_here_is_unprocessable
                 on: true,
                 login: "octocat".into(),
                 paused: false,
+                ..Default::default()
             },
         );
         assert!(store.apply_settings(settings).unwrap());
