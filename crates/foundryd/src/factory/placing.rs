@@ -1215,6 +1215,33 @@ mod tests {
     }
 
     #[test]
+    fn every_login_of_a_project_with_two_makes_a_machine_wider() {
+        let (mac, vps, mut settings) = two();
+        settings.project_factory.insert(
+            foundry_proto::ids::ProjectId(uuid::Uuid::from_u128(1)),
+            foundry_proto::factory::ProjectFactory {
+                on: true,
+                logins: vec!["tomkaczocha".to_owned(), "rawphp".to_owned()],
+                ..Default::default()
+            },
+        );
+        // The vps holds both of the project's logins and the mac one: the mac is the narrower
+        // though it is the busier, as when two projects name one login each.
+        let view = StoreView::builder()
+            .sample(sample(mac, 1, 0.6))
+            .sample(sample(vps, 0, 0.1))
+            .held(mac, holds(&["tomkaczocha"], true))
+            .held(vps, holds(&["tomkaczocha", "rawphp"], true))
+            .online(mac)
+            .online(vps)
+            .build();
+        assert_eq!(
+            place_run(&view, &settings, "tomkaczocha", &mut Reserved::default()),
+            Ok(Target::Machine(mac))
+        );
+    }
+
+    #[test]
     fn a_login_of_a_project_whose_factory_is_off_does_not_make_a_machine_wider() {
         let (mac, vps, settings) = two();
         let mut settings = with_factories(settings, &["tomkaczocha"]);
