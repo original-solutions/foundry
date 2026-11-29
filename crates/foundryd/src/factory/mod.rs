@@ -4607,6 +4607,8 @@ mod tests {
             mints: AtomicU64,
             /// What the installation's repository listing answers: 200 for the listing.
             listing: AtomicU16,
+            /// The body a listing that is not 200 answers with.
+            listing_body: Mutex<String>,
             /// Whether the listing names the project's repo, else only `original-solutions/other`.
             includes: AtomicBool,
             /// The listing requests made.
@@ -4649,7 +4651,7 @@ mod tests {
                         self.listed.fetch_add(1, Ordering::SeqCst);
                         let status = self.listing.load(Ordering::SeqCst);
                         if status != 200 {
-                            return reply(status, "{}".into());
+                            return reply(status, self.listing_body.lock().unwrap().clone());
                         }
                         let name = if self.includes.load(Ordering::SeqCst) {
                             REPO
@@ -4705,6 +4707,7 @@ mod tests {
                     minted: AtomicU64::new(0),
                     mints: AtomicU64::new(0),
                     listing: AtomicU16::new(200),
+                    listing_body: Mutex::new("{}".into()),
                     includes: AtomicBool::new(false),
                     listed: AtomicU64::new(0),
                 });
@@ -4976,12 +4979,38 @@ mod tests {
             no_pause_was_recorded(&rig);
         }
 
+        const RATE_LIMITED: &str = r#"{"message":"API rate limit exceeded for installation ID 11."}"#;
+        const SUSPENDED: &str = r#"{"message":"This installation has been suspended"}"#;
+
+        fn listing_answers(rig: &Rig, status: u16, body: &str) {
+            rig.github.listing.store(status, Ordering::SeqCst);
+            *rig.github.listing_body.lock().unwrap() = body.into();
+        }
+
         #[test]
-        fn a_refused_listing_for_a_repo_never_known_is_a_failed_mint_and_uses_the_logins() {
+        fn a_rate_limited_listing_for_a_repo_never_known_is_the_app_and_no_call_as_a_login() {
             let logged = Logged::default();
             let _capture = logged.capture();
             let rig = Rig::new(true, false);
-            rig.github.listing.store(403, Ordering::SeqCst);
+            listing_answers(&rig, 429, "{}");
+            for _ in 0..3 {
+                rig.call(REPO, &["rawphp"]).unwrap();
+                rig.clock.advance(MINT_BACKOFF);
+            }
+            assert_eq!(rig.ran_with(), ["ghs_1"; 3]);
+            assert_eq!(counted(&rig, "rawphp"), 0);
+            assert_eq!(count(&rig.github.listed), 1);
+            let warnings = logged.warnings();
+            assert!(warnings.is_empty(), "{warnings:?}");
+            no_pause_was_recorded(&rig);
+        }
+
+        #[test]
+        fn a_listing_refused_otherwise_for_a_repo_never_known_is_a_failed_mint() {
+            let logged = Logged::default();
+            let _capture = logged.capture();
+            let rig = Rig::new(true, false);
+            listing_answers(&rig, 403, SUSPENDED);
             for _ in 0..3 {
                 rig.call(REPO, &["rawphp"]).unwrap();
                 rig.clock.advance(MINT_BACKOFF);
@@ -4992,6 +5021,96 @@ mod tests {
             assert_eq!(warnings.len(), 1, "{warnings:?}");
             assert!(warnings[0].contains(OWNER), "{warnings:?}");
             no_pause_was_recorded(&rig);
+        }
+
+        #[test]
+        fn a_suspended_installation_after_a_kept_answer_goes_to_the_logins() {
+            let rig = Rig::new(true, false);
+            rig.github.includes.store(true, Ordering::SeqCst);
+            rig.call(REPO, &["rawphp"]).unwrap();
+            listing_answers(&rig, 403, SUSPENDED);
+            rig.clock.advance(REACH_KEPT);
+            rig.call(REPO, &["rawphp"]).unwrap();
+            assert_eq!(rig.ran_with(), ["ghs_1", LOGIN_TOKEN]);
+            assert_eq!(counted(&rig, "rawphp"), 1);
+        }
+
+        #[test]
+        fn a_rate_limited_listing_for_one_repo_does_not_back_the_owner_off_for_another() {
+            let rig = Rig::new(true, false);
+            let a = "original-solutions/a";
+            let b = "original-solutions/b";
+            // The kept answer for A is fresh and true.
+            rig.trackers
+                .reached
+                .lock()
+                .unwrap()
+                .insert(a.into(), (true, rig.clock.now()));
+            listing_answers(&rig, 429, "{}");
+            rig.call(b, &["rawphp"]).unwrap();
+            rig.call(a, &["rawphp"]).unwrap();
+            assert_eq!(rig.ran_with(), ["ghs_1", "ghs_1"]);
+            assert_eq!(counted(&rig, "rawphp"), 0);
+        }
+
+        #[test]
+        fn a_rate_limited_listing_is_tried_again_only_after_the_kept_time() {
+            let rig = Rig::new(true, false);
+            rig.github.includes.store(true, Ordering::SeqCst);
+            rig.call(REPO, &["rawphp"]).unwrap();
+            assert_eq!(count(&rig.github.listed), 1);
+            listing_answers(&rig, 403, RATE_LIMITED);
+            for round in 2..=4 {
+                rig.clock.advance(REACH_KEPT);
+                for _ in 0..3 {
+                    rig.call(REPO, &["rawphp"]).unwrap();
+                    rig.clock.advance(Duration::from_secs(10));
+                }
+                assert_eq!(count(&rig.github.listed), round);
+            }
+            assert_eq!(counted(&rig, "rawphp"), 0);
+            // While the App is paused no listing is made at all, whatever the age.
+            pause_the_app(&rig);
+            for _ in 0..3 {
+                rig.clock.advance(REACH_KEPT);
+                assert!(matches!(
+                    rig.call(REPO, &["rawphp"]),
+                    Err(TrackerError::Paused { .. })
+                ));
+                rig.trackers
+                    .credential("original-solutions/other", &names(&["rawphp"]))
+                    .unwrap();
+            }
+            assert_eq!(count(&rig.github.listed), 4);
+        }
+
+        #[test]
+        fn a_paused_app_with_a_rate_limited_listing_keeps_every_repo_of_the_owner_on_it() {
+            let logged = Logged::default();
+            let _capture = logged.capture();
+            let rig = Rig::new(true, false);
+            rig.github.includes.store(true, Ordering::SeqCst);
+            rig.call(REPO, &["rawphp"]).unwrap();
+            pause_the_app(&rig);
+            listing_answers(&rig, 403, RATE_LIMITED);
+            rig.clock.advance(REACH_KEPT);
+            let other = rig
+                .trackers
+                .credential("original-solutions/other", &names(&["rawphp"]))
+                .unwrap();
+            assert_eq!(other.label(), "app:original-solutions");
+            assert!(matches!(
+                rig.call(REPO, &["rawphp"]),
+                Err(TrackerError::Paused { ref login, .. }) if login == "app:original-solutions"
+            ));
+            assert_eq!(counted(&rig, "rawphp"), 0);
+            let (label, _) = rig.trackers.git_token(REPO, &names(&["rawphp"])).unwrap();
+            assert_ne!(label, "rawphp");
+            let warnings = logged.warnings();
+            assert!(
+                warnings.iter().all(|w| !w.contains("no token could be minted")),
+                "{warnings:?}"
+            );
         }
 
         #[test]
