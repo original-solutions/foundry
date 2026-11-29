@@ -1999,21 +1999,23 @@ echo ok"#,
         }
     }
 
-    struct Spent {
+    struct PauseRig {
         dir: tempfile::TempDir,
         clock: Arc<FakeClock>,
         wall: Arc<std::sync::atomic::AtomicU64>,
+        budgets: Budgets,
         budget: Arc<Mutex<LoginBudget>>,
         gh: Gh,
     }
 
-    impl Spent {
+    impl PauseRig {
         fn new() -> Self {
             let dir = tempfile::tempdir().unwrap();
             let program = limiting_gh(dir.path());
             let clock = Arc::new(FakeClock::new());
             let wall = Arc::new(std::sync::atomic::AtomicU64::new(WALL0));
-            let budget = Budgets::default().of("rawphp");
+            let budgets = Budgets::default();
+            let budget = budgets.of("rawphp");
             let gh = Gh::new("rawphp", TOKEN, clock.clone(), budget.clone())
                 .with_program(&program)
                 .with_wall({
@@ -2024,6 +2026,7 @@ echo ok"#,
                 dir,
                 clock,
                 wall,
+                budgets,
                 budget,
                 gh,
             }
@@ -2080,8 +2083,41 @@ echo ok"#,
     }
 
     #[test]
+    fn a_call_in_flight_before_the_pause_neither_moves_it_nor_clears_it() {
+        let logged = crate::test_log::Logged::default();
+        let _capture = logged.capture();
+        let mut budget = LoginBudget::default();
+        let t0 = Duration::from_secs(10);
+        budget.settle("rawphp", t0, WALL0, Budget::Rest, true, false);
+        let first = budget.spent_until.get(&Budget::Rest).unwrap().clone();
+        // Call B was in flight before the pause and is limited too: no second line, no move.
+        budget.settle("rawphp", t0, WALL0, Budget::Rest, true, false);
+        budget.settle(
+            "rawphp",
+            t0 + Duration::from_secs(5),
+            WALL0 + 5_000,
+            Budget::Rest,
+            true,
+            false,
+        );
+        assert_eq!(logged.warnings().len(), 1, "{}", logged.text());
+        assert_eq!(budget.spent_until.get(&Budget::Rest), Some(&first));
+        // Call B' succeeded while the pause still holds: it does not clear it.
+        budget.settle(
+            "rawphp",
+            t0 + Duration::from_secs(1),
+            WALL0 + 1_000,
+            Budget::Rest,
+            false,
+            true,
+        );
+        assert_eq!(budget.spent_until.get(&Budget::Rest), Some(&first));
+        assert!(!logged.text().contains("has reset"), "{}", logged.text());
+    }
+
+    #[test]
     fn a_rest_rate_limit_pauses_rest_for_that_login_only() {
-        let spent = Spent::new();
+        let spent = PauseRig::new();
         spent.limit("rest", true);
         rate_limited_error(spent.rest());
         assert_eq!(spent.calls(), 1);
@@ -2095,7 +2131,7 @@ echo ok"#,
             "other",
             TOKEN,
             spent.clock.clone(),
-            Budgets::default().of("other"),
+            spent.budgets.of("other"),
         )
         .with_program(spent.dir.path().join("gh"));
         rate_limited_error(other.gh(&args(&["api", "user"])));
@@ -2104,7 +2140,7 @@ echo ok"#,
 
     #[test]
     fn a_graphql_rate_limit_pauses_until_the_known_reset() {
-        let spent = Spent::new();
+        let spent = PauseRig::new();
         spent.reset_at(Duration::from_secs(90));
         spent.limit("graphql", true);
         rate_limited_error(spent.graphql());
@@ -2123,7 +2159,7 @@ echo ok"#,
 
     #[test]
     fn a_graphql_answer_with_no_points_left_pauses_until_its_reset() {
-        let spent = Spent::new();
+        let spent = PauseRig::new();
         let reset = crate::factory::ledger::format_ts(WALL0 + 600_000);
         fs::write(
             spent.dir.path().join("answer"),
@@ -2145,7 +2181,7 @@ echo ok"#,
 
     #[test]
     fn an_answer_with_points_left_pauses_nothing() {
-        let spent = Spent::new();
+        let spent = PauseRig::new();
         let reset = crate::factory::ledger::format_ts(WALL0 + 600_000);
         fs::write(
             spent.dir.path().join("answer"),
@@ -2164,7 +2200,7 @@ echo ok"#,
     #[test]
     fn with_no_known_reset_or_one_in_the_past_the_pause_lasts_the_unknown_wait() {
         for known in [false, true] {
-            let spent = Spent::new();
+            let spent = PauseRig::new();
             if known {
                 spent.budget.lock().unwrap().quota = Some(Quota {
                     remaining: 0,
@@ -2191,7 +2227,7 @@ echo ok"#,
 
     #[test]
     fn a_rest_pause_ignores_the_graphql_reset() {
-        let spent = Spent::new();
+        let spent = PauseRig::new();
         spent.reset_at(Duration::from_secs(90));
         spent.limit("rest", true);
         rate_limited_error(spent.rest());
@@ -2206,7 +2242,7 @@ echo ok"#,
 
     #[test]
     fn a_probe_that_is_limited_again_restarts_the_pause_and_one_that_succeeds_logs_the_reset() {
-        let spent = Spent::new();
+        let spent = PauseRig::new();
         let logged = crate::test_log::Logged::default();
         let _capture = logged.capture();
         spent.limit("rest", true);
@@ -2233,7 +2269,7 @@ echo ok"#,
 
     #[test]
     fn a_failure_after_the_pause_keeps_it_recorded_until_a_call_succeeds() {
-        let spent = Spent::new();
+        let spent = PauseRig::new();
         let logged = crate::test_log::Logged::default();
         let _capture = logged.capture();
         spent.limit("rest", true);
@@ -2255,7 +2291,7 @@ echo ok"#,
 
     #[test]
     fn the_pause_lines_read_exactly_hold_no_token_and_are_written_once() {
-        let spent = Spent::new();
+        let spent = PauseRig::new();
         let logged = crate::test_log::Logged::default();
         let _capture = logged.capture();
         spent.limit("rest", true);
@@ -2296,7 +2332,7 @@ echo ok"#,
 
     #[test]
     fn a_refused_call_is_not_counted() {
-        let spent = Spent::new();
+        let spent = PauseRig::new();
         spent.limit("rest", true);
         rate_limited_error(spent.rest());
         for _ in 0..5 {
