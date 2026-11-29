@@ -1,6 +1,6 @@
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
-import { clearComposerDraft, leaveComposer, resetComposerDrafts, setComposerProject, useComposerDraft } from "./composerDraft";
+import { clearComposerDraft, resetComposerDrafts, setComposerProject, useComposerDraft } from "./composerDraft";
 
 afterEach(() => resetComposerDrafts());
 
@@ -66,30 +66,14 @@ describe("composerDraft", () => {
     expect(again.result.current[0]).toMatchObject({ task: "new", machine: "m1" });
   });
 
-  describe("a box that keeps its draft only across a leave", () => {
-    const leave = "leave" as const;
-
-    it("starts fresh with what it is given, empty values included, when it did not leave", () => {
-      const first = renderHook(() => useComposerDraft("task", {}, leave));
-      act(() => first.result.current[1]({ task: "abandoned", machine: "m1", base: "dev" }));
-      first.unmount();
-      const again = renderHook(() => useComposerDraft("task", { task: "", machine: "" }, leave));
-      expect(again.result.current[0]).toEqual({ task: "", name: "", base: "main", model: "opus", projectId: "", machine: "" });
-      again.unmount();
-      const given = renderHook(() => useComposerDraft("task", { task: "new", machine: "m2" }, leave));
-      expect(given.result.current[0]).toMatchObject({ task: "new", machine: "m2", base: "main" });
-    });
-
-    it("keeps its draft once it left, applies non-empty values over it, and forgets the leave after", () => {
-      const first = renderHook(() => useComposerDraft("task", {}, leave));
-      act(() => first.result.current[1]({ task: "old", machine: "m1" }));
-      act(() => leaveComposer("task"));
-      first.unmount();
-      const back = renderHook(() => useComposerDraft("task", { task: "", machine: "m2" }, leave));
-      expect(back.result.current[0]).toMatchObject({ task: "old", machine: "m2" });
-      back.unmount();
-      const next = renderHook(() => useComposerDraft("task", {}, leave));
-      expect(next.result.current[0].task).toBe("");
-    });
+  it("starts a box that keeps nothing fresh with what it is given, empty values included, each time it mounts", () => {
+    const first = renderHook(() => useComposerDraft("task", {}, false));
+    act(() => first.result.current[1]({ task: "abandoned", machine: "m1", base: "dev" }));
+    first.unmount();
+    const again = renderHook(() => useComposerDraft("task", { task: "", machine: "" }, false));
+    expect(again.result.current[0]).toEqual({ task: "", name: "", base: "main", model: "opus", projectId: "", machine: "" });
+    again.unmount();
+    const given = renderHook(() => useComposerDraft("task", { task: "new", machine: "m2" }, false));
+    expect(given.result.current[0]).toMatchObject({ task: "new", machine: "m2", base: "main" });
   });
 });

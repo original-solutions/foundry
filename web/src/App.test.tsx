@@ -991,18 +991,19 @@ describe("App", () => {
     expect(within(card).getByRole("button", { name: "Open sonnet in fix login: Quiet 10+ min" })).toBeDefined();
   });
 
-  it("gives Settings → Projects each project's factory settings from the events socket, and follows a later settings message", async () => {
+  it("gives the Projects dialog each project's factory settings from the events socket, and follows a later settings message", async () => {
     mockActions();
-    await open("/settings/projects", {
+    await open("/", {
       type: "state",
       protocol: 1,
       records: [sample(ME, 1)],
       settings: settings({ project_factory: { p1: { on: true, login: "bot", paused: true } } }),
     });
-    const page = await screen.findByRole("region", { name: "demo" });
-    expect(within(page).getByRole("switch", { name: "Factory for demo" }).getAttribute("aria-checked")).toBe("true");
-    expect((within(page).getByLabelText("GitHub login for demo") as HTMLInputElement).value).toBe("bot");
-    expect((within(page).getByLabelText("Pause claims for demo") as HTMLInputElement).checked).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Projects" }));
+    const dialog = await screen.findByRole("dialog", { name: "Projects" });
+    expect(within(dialog).getByRole("switch", { name: "Factory for demo" }).getAttribute("aria-checked")).toBe("true");
+    expect((within(dialog).getByLabelText("GitHub login for demo") as HTMLInputElement).value).toBe("bot");
+    expect((within(dialog).getByLabelText("Pause claims for demo") as HTMLInputElement).checked).toBe(true);
 
     const events = sockets("/api/events").at(-1)!;
     act(() =>
@@ -1010,23 +1011,25 @@ describe("App", () => {
         JSON.stringify({ type: "settings", protocol: 1, settings: settings({ seq: 2, project_factory: { p1: { on: false, login: "ops", paused: false } } }) }),
       ),
     );
-    await waitFor(() => expect(within(page).getByRole("switch", { name: "Factory for demo" }).getAttribute("aria-checked")).toBe("false"));
-    expect((within(page).getByLabelText("GitHub login for demo") as HTMLInputElement).value).toBe("ops");
-    expect((within(page).getByLabelText("Pause claims for demo") as HTMLInputElement).checked).toBe(false);
+    await waitFor(() => expect(within(dialog).getByRole("switch", { name: "Factory for demo" }).getAttribute("aria-checked")).toBe("false"));
+    expect((within(dialog).getByLabelText("GitHub login for demo") as HTMLInputElement).value).toBe("ops");
+    expect((within(dialog).getByLabelText("Pause claims for demo") as HTMLInputElement).checked).toBe(false);
   });
 
   it("offers no factory controls from the fleet this browser remembers, only once the daemon's own settings arrive", async () => {
     mockActions();
     const remembered = settings({ project_factory: { p1: { on: true, login: "bot", paused: false } } });
     keep({ records: live.records, settings: remembered, synced: true, held: {}, protocols: {} }, Date.now() - 180_000);
-    const events = await before("/settings/projects");
-    const page = await screen.findByRole("region", { name: "demo" });
-    expect(within(page).queryByRole("switch", { name: "Factory for demo" })).toBeNull();
-    expect(within(page).queryByLabelText("Pause claims for demo")).toBeNull();
+    const events = await before("/");
+    fireEvent.focus(screen.getByRole("textbox", { name: "New task" }));
+    fireEvent.click(screen.getByRole("button", { name: "Projects" }));
+    const dialog = await screen.findByRole("dialog", { name: "Projects" });
+    expect(within(dialog).queryByRole("switch", { name: "Factory for demo" })).toBeNull();
+    expect(within(dialog).queryByLabelText("Pause claims for demo")).toBeNull();
 
     act(() => events.open());
     act(() => events.deliver(JSON.stringify({ ...live, settings: settings({ seq: 2, project_factory: { p1: { on: false, login: "bot", paused: false } } }) })));
-    await waitFor(() => expect(within(page).getByRole("switch", { name: "Factory for demo" }).getAttribute("aria-checked")).toBe("false"));
+    await waitFor(() => expect(within(dialog).getByRole("switch", { name: "Factory for demo" }).getAttribute("aria-checked")).toBe("false"));
   });
 
   it("starts a new shell from the palette and opens it", async () => {

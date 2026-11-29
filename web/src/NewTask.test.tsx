@@ -58,16 +58,6 @@ describe("NewTask", () => {
     expect(created).toHaveBeenCalledWith("s9");
   });
 
-  it("closes when a Projects link is followed, so it does not stay open over Settings", async () => {
-    await renderApp(<Harness />);
-
-    const dialog = await show();
-    expect(within(dialog).getByRole("link", { name: "Projects" }).getAttribute("href")).toBe("/settings/projects");
-    fireEvent.click(within(dialog).getByRole("link", { name: "Projects" }));
-
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-  });
-
   describe("what it keeps", () => {
     /** The dialog opened from two places: with a machine given, and with nothing. */
     function TwoWays() {
@@ -111,17 +101,6 @@ describe("NewTask", () => {
 
       dialog = await show();
       expect(taskBox(dialog).value).toBe("");
-    });
-
-    it("keeps the task through a trip to Settings by a Projects link", async () => {
-      await renderApp(<Harness />);
-      let dialog = await show();
-      fireEvent.change(taskBox(dialog), { target: { value: "half typed" } });
-      fireEvent.click(within(dialog).getByRole("link", { name: "Projects" }));
-      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-
-      dialog = await show();
-      expect(taskBox(dialog).value).toBe("half typed");
     });
 
     it("opens empty after a split task started every item", async () => {
