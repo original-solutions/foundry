@@ -3317,6 +3317,186 @@ exec "$agent" "$@""#;
         assert_eq!(asked.question.as_deref(), Some("Which branch?"));
     }
 
+    /// The last words of a turn that reports its pull request.
+    const DONE: &str = "built it\nFACTORY-DONE: https://github.com/o/r/pull/1";
+
+    #[tokio::test]
+    async fn the_idle_notice_while_the_session_works_asks_nothing_and_the_turn_ends_done() {
+        let f = Fx::new(&format!(
+            "{IDLE}- wait_prompt\n- hook: {{event: PreToolUse, tool_name: Bash}}\n\
+             - notify: \"Claude is waiting for your input\"\n\
+             - hook: {{event: PostToolUse, tool_name: Bash}}\n\
+             - stop: {{last_assistant_message: {DONE:?}}}\n- wait_input\n"
+        ))
+        .await;
+        let id = f
+            .start_factory(WorkspaceId::random(), ProjectId::random())
+            .await;
+
+        f.until_turn(id, 1, 1).await;
+
+        assert!(!f.turn_of(id).unwrap().question);
+        let ended = f.sessions.turn_text(id, 1).await.unwrap();
+        assert_eq!(ended.question, None);
+        assert!(
+            ended
+                .message
+                .ends_with("FACTORY-DONE: https://github.com/o/r/pull/1")
+        );
+        assert_eq!(f.state(id), Some(SessionState::Idle));
+        let question = f.sessions_dir().join(id.to_string()).join("question.txt");
+        assert!(!question.exists());
+    }
+
+    #[tokio::test]
+    async fn an_idle_notice_is_known_by_its_kind_whatever_its_words() {
+        let f = Fx::new(&format!(
+            "{IDLE}- wait_prompt\n\
+             - hook: {{event: Notification, notification_type: idle_prompt, message: \"Idle.\"}}\n\
+             - stop: {{last_assistant_message: {DONE:?}}}\n- wait_input\n"
+        ))
+        .await;
+        let id = f
+            .start_factory(WorkspaceId::random(), ProjectId::random())
+            .await;
+
+        f.until_turn(id, 1, 1).await;
+
+        assert!(!f.turn_of(id).unwrap().question);
+        assert_eq!(f.sessions.turn_text(id, 1).await.unwrap().question, None);
+    }
+
+    #[tokio::test]
+    async fn a_notification_that_asks_while_the_session_works_still_waits_with_its_question() {
+        let f = Fx::new(&format!(
+            "{IDLE}- wait_prompt\n- notify: \"Which branch?\"\n- wait_input\n"
+        ))
+        .await;
+        let id = f
+            .start_factory(WorkspaceId::random(), ProjectId::random())
+            .await;
+
+        until("the question", || f.turn_of(id).is_some_and(|t| t.question)).await;
+
+        assert_eq!(f.state(id), Some(SessionState::WaitingForYou));
+        let asked = f.sessions.turn_text(id, 0).await.unwrap();
+        assert_eq!(asked.question.as_deref(), Some("Which branch?"));
+    }
+
+    /// What Claude Code 2.1.322's `Stop` says of a turn that ended while a background agent of
+    /// the session worked.
+    const AGENT_IN_FLIGHT: &str =
+        "[{id: a1, type: subagent, status: running, agent_type: general-purpose}]";
+
+    /// Claude Code 2.1.322 starts an `Agent` in the background unless told otherwise, and ends
+    /// the main thread's turn while it works, with the agent in the `Stop`'s `background_tasks`.
+    /// When the agent ends, Claude Code prompts the main thread, whose next `Stop` lists nothing.
+    #[tokio::test]
+    async fn a_turn_that_ends_while_its_own_background_work_runs_leaves_the_session_working() {
+        let f = Fx::new(&format!(
+            "{IDLE}- wait_prompt\n\
+             - hook: {{event: Stop, last_assistant_message: \"The worker is still running.\", \
+             background_tasks: {AGENT_IN_FLIGHT}}}\n\
+             - wait_line: \"\"\n\
+             - hook: {{event: UserPromptSubmit, prompt: \"<task-notification>\"}}\n\
+             - hook: {{event: Stop, last_assistant_message: {DONE:?}, background_tasks: []}}\n\
+             - wait_input\n"
+        ))
+        .await;
+        let id = f
+            .start_factory(WorkspaceId::random(), ProjectId::random())
+            .await;
+        // The record of a turn is written after the state its `Stop` gives. The agent is quiet
+        // now, as one is through a long test run.
+        f.until_turn(id, 1, 1).await;
+
+        // The turn is written, with what Claude said, but the session is still at its own work:
+        // nothing can be sent.
+        assert_eq!(
+            f.sessions.turn_text(id, 1).await.unwrap().message,
+            "The worker is still running."
+        );
+        assert!(!f.turn_of(id).unwrap().question);
+        assert_eq!(f.state(id), Some(SessionState::Working));
+        let sent = f
+            .sessions
+            .send_factory(id, Fx::message("end with a result line"), None)
+            .await;
+        assert_eq!(sent, Err(SendRefused::NotIdle));
+
+        f.type_keys(id, claude::typed_prompt("marker")).await;
+
+        f.until_turn(id, 2, 2).await;
+        assert_eq!(f.state(id), Some(SessionState::Idle));
+        let ended = f.sessions.turn_text(id, 2).await.unwrap();
+        assert!(
+            ended
+                .message
+                .ends_with("FACTORY-DONE: https://github.com/o/r/pull/1")
+        );
+    }
+
+    /// A turn that ends on its result line is the session's last word, whatever it left running:
+    /// the factory reads it.
+    #[tokio::test]
+    async fn a_turn_that_ends_on_its_result_line_with_background_work_running_is_idle() {
+        for last in [DONE, "Nothing to build.\nFACTORY-STOP: needs-info"] {
+            let f = Fx::new(&format!(
+                "{IDLE}- wait_prompt\n\
+                 - hook: {{event: Stop, last_assistant_message: {last:?}, \
+                 background_tasks: {AGENT_IN_FLIGHT}}}\n- wait_input\n"
+            ))
+            .await;
+            let id = f
+                .start_factory(WorkspaceId::random(), ProjectId::random())
+                .await;
+
+            f.until_turn(id, 1, 1).await;
+
+            assert_eq!(f.state(id), Some(SessionState::Idle), "{last}");
+        }
+    }
+
+    /// A dev server left running in the background never ends and wakes no one: the turn that
+    /// started it has ended, and the session is ready for the next prompt.
+    #[tokio::test]
+    async fn a_turn_that_ends_with_only_a_background_shell_running_is_idle() {
+        let f = Fx::new(&format!(
+            "{IDLE}- wait_prompt\n\
+             - hook: {{event: Stop, last_assistant_message: \"The server is up on :3000.\", \
+             background_tasks: [{{id: b1, type: shell, status: running, command: npm run dev}}]}}\n\
+             - wait_input\n"
+        ))
+        .await;
+        let id = f
+            .start_factory(WorkspaceId::random(), ProjectId::random())
+            .await;
+
+        f.until_turn(id, 1, 1).await;
+
+        assert_eq!(f.state(id), Some(SessionState::Idle));
+    }
+
+    /// The idle notice no longer reaches this guard, so a second notice that asks does.
+    #[tokio::test]
+    async fn a_second_question_while_the_session_waits_leaves_the_first_question() {
+        let f = Fx::new(&format!(
+            "{IDLE}- wait_prompt\n- notify: \"Which branch?\"\n\
+             - notify: \"Claude needs your permission to use Bash\"\n\
+             - stop: {{last_assistant_message: \"done\"}}\n- wait_input\n"
+        ))
+        .await;
+        let id = f
+            .start_factory(WorkspaceId::random(), ProjectId::random())
+            .await;
+
+        f.until_turn(id, 1, 1).await;
+
+        assert!(f.turn_of(id).unwrap().question);
+        let asked = f.sessions.turn_text(id, 0).await.unwrap();
+        assert_eq!(asked.question.as_deref(), Some("Which branch?"));
+    }
+
     #[tokio::test]
     async fn a_body_is_not_written_or_typed_when_the_secret_store_cannot_be_read() {
         let mut f = Fx::new(&format!(
