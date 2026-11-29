@@ -61,6 +61,12 @@ describe("SettingsFactory", () => {
     expect(row("Model").getAttribute("data-changed")).toBeNull();
   });
 
+  it("says each interval's unit", async () => {
+    await show();
+    expect(row("Feedback seconds").textContent).toContain("seconds");
+    expect(row("Poll seconds").textContent).toContain("seconds");
+  });
+
   it("is reachable by the label a row shows", async () => {
     await show();
     expect(screen.getByLabelText("Runs at once")).toBe(screen.getByLabelText("Max runs"));
@@ -124,7 +130,7 @@ describe("SettingsFactory", () => {
   it("says why when the overview cannot be read, with no form and no Loading", async () => {
     mockFetch(json(500, { error: "the factory could not be read" }));
     await renderApp(<SettingsFactory {...pageProps()} />);
-    expect((await screen.findByRole("alert")).textContent).toContain("the factory could not be read");
+    expect((await screen.findByRole("alert")).textContent).toBe("Could not read the factory settings: the factory could not be read.");
     expect(screen.queryByText("Loading…")).toBeNull();
     expect(screen.queryByLabelText("Max runs")).toBeNull();
   });
