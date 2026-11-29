@@ -1826,6 +1826,67 @@ fn the_limits_routes_refuse_a_request_from_another_site() {
 }
 
 #[test]
+fn the_machine_settings_routes_refuse_a_request_from_another_site_and_store_nothing() {
+    use std::io::{Read as _, Write as _};
+    let mut fixture = Fixture::new();
+    fixture.start();
+    // As in the rename route's test: only a request the route serves sends a body.
+    let ask = |path: &str, host: &str, origin: Option<&str>, body: &str| {
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", fixture.port)).unwrap();
+        let origin = origin.map_or_else(String::new, |o| format!("Origin: {o}\r\n"));
+        write!(
+            stream,
+            "POST {path} HTTP/1.1\r\nHost: {host}\r\n{origin}Connection: close\r\n\
+             Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).unwrap();
+        let status = response.split(' ').nth(1).unwrap().parse::<u16>().unwrap();
+        (status, response)
+    };
+    let here = format!("127.0.0.1:{}", fixture.port);
+    let (_, machine) = fixture.call("GET", "/api/machine", None);
+    let me = serde_json::from_str::<serde_json::Value>(&machine).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let store = FileSecrets::new(fixture.home.path().join("secrets.json"));
+    store
+        .set("github:octocat", "ghp_crossSiteToken0123456789")
+        .unwrap();
+    let secrets = format!("/api/machines/{me}/secrets");
+    let default = format!("/api/machines/{me}/github/default");
+
+    for path in [&secrets, &default] {
+        assert_eq!(
+            ask(path, &here, Some("http://evil.example"), "").0,
+            403,
+            "{path}"
+        );
+        assert_eq!(ask(path, "evil.example", None, "").0, 403, "{path}");
+    }
+    assert_eq!(store.get("gateway").unwrap(), None);
+    assert_eq!(store.get("github-default").unwrap(), None);
+
+    // The same calls from this site are served, so the refusals above are the guard's.
+    let key = r#"{"name": "gateway", "value": "sk-same-site-0123456789"}"#;
+    let (status, answer) = ask(&secrets, &here, None, key);
+    assert_eq!(status, 204, "{answer}");
+    let (status, answer) = ask(&default, &here, None, r#"{"login": "octocat"}"#);
+    assert_eq!(status, 204, "{answer}");
+    assert_eq!(
+        store.get("gateway").unwrap().as_deref(),
+        Some("sk-same-site-0123456789")
+    );
+    assert_eq!(
+        store.get("github-default").unwrap().as_deref(),
+        Some("octocat")
+    );
+}
+
+#[test]
 fn the_join_and_add_routes_are_served_and_refuse_a_request_from_another_site() {
     use std::io::{Read as _, Write as _};
     let mut fixture = Fixture::new();

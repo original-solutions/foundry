@@ -97,7 +97,14 @@ fn secret_set_stores_the_gateway_keys_and_never_prints_them() {
         );
         assert!(!printed.contains("sk-abc"), "{name} printed: {printed}");
         let stdout = String::from_utf8_lossy(&out.stdout);
-        assert!(stdout.contains("no restart is needed"), "{name}: {stdout}");
+        assert!(!stdout.contains("restart foundryd"), "{name}: {stdout}");
+        // A running daemon reads a new session key at each start, but keeps a management key
+        // the gateway takes.
+        let says = match name {
+            "gateway" => "no restart is needed",
+            _ => "unless it already holds a key the gateway takes",
+        };
+        assert!(stdout.contains(says), "{name}: {stdout}");
         assert_eq!(held(&home, name).as_deref(), Some("sk-abc"));
     }
 }

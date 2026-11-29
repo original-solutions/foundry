@@ -892,6 +892,13 @@ pub fn set_command(name: &str) -> ExitCode {
                 println!(
                     "foundryd secret set {name}: stored; restart foundryd so new sessions use it"
                 );
+            } else if name == GATEWAY_MANAGEMENT {
+                // The gateway reader keeps a key the gateway takes, and reads the store again
+                // while it holds none or once the gateway refuses the one it holds.
+                println!(
+                    "foundryd secret set {name}: stored; a running foundryd checks the gateway \
+                     with it next, unless it already holds a key the gateway takes"
+                );
             } else {
                 println!("foundryd secret set {name}: stored; no restart is needed");
             }
