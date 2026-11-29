@@ -529,8 +529,30 @@ impl Default for FactorySettings {
     }
 }
 
+/// How much of the fleet a project's runs may take beside the others'. A project's share is its
+/// weight: High 4, Normal 2, Low 1.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Priority {
+    High,
+    #[default]
+    Normal,
+    Low,
+}
+
+impl Priority {
+    /// The project's share of the fleet, against the others'.
+    pub fn weight(self) -> u32 {
+        match self {
+            Self::High => 4,
+            Self::Normal => 2,
+            Self::Low => 1,
+        }
+    }
+}
+
 /// One project's factory setting. A field left out reads as its default: off, no login, not
-/// paused.
+/// paused, normal priority.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ProjectFactory {
@@ -540,6 +562,8 @@ pub struct ProjectFactory {
     pub login: String,
     /// Claims are paused for this project.
     pub paused: bool,
+    /// The project's share of the fleet's machines.
+    pub priority: Priority,
 }
 
 #[cfg(test)]
@@ -1331,6 +1355,37 @@ pub(crate) mod tests {
                 .iter()
                 .all(|held| held.pr_url.is_none() && held.sessions.is_empty())
         );
+    }
+
+    #[test]
+    fn a_priority_is_written_in_lower_case_weighs_4_2_1_and_round_trips() {
+        for (priority, text, weight) in [
+            (Priority::High, "\"high\"", 4),
+            (Priority::Normal, "\"normal\"", 2),
+            (Priority::Low, "\"low\"", 1),
+        ] {
+            assert_eq!(serde_json::to_string(&priority).unwrap(), text);
+            assert_eq!(priority.weight(), weight);
+            assert_round_trip(&priority);
+            let project = ProjectFactory {
+                priority,
+                ..ProjectFactory::default()
+            };
+            assert_round_trip(&project);
+            assert_eq!(
+                serde_json::to_value(&project).unwrap()["priority"],
+                text.trim_matches('"')
+            );
+        }
+        assert_eq!(Priority::default(), Priority::Normal);
+        assert!(serde_json::from_str::<Priority>("\"urgent\"").is_err());
+    }
+
+    #[test]
+    fn a_project_setting_without_a_priority_reads_normal() {
+        let read: ProjectFactory =
+            serde_json::from_str(r#"{"on":true,"login":"rawphp","paused":false}"#).unwrap();
+        assert_eq!(read.priority, Priority::Normal);
     }
 
     /// A status from a peer built before held-up runs said whether they can be retried still

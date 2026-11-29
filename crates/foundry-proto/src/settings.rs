@@ -12,7 +12,7 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::factory::{FactorySettings, ProjectFactory};
+use crate::factory::{FactorySettings, Priority, ProjectFactory};
 use crate::ids::{MachineId, ProjectId};
 
 /// Settings every machine shares, changed only through the acting coordinator.
@@ -72,6 +72,14 @@ impl SharedSettings {
         self.projects
             .iter()
             .find(|p| p.name.trim().to_lowercase() == wanted)
+    }
+
+    /// `project`'s priority: its factory setting's, else Normal, the default.
+    pub fn priority_of(&self, project: ProjectId) -> Priority {
+        self.project_factory
+            .get(&project)
+            .map(|f| f.priority)
+            .unwrap_or_default()
     }
 
     /// A copy for a peer that speaks `protocol`. A peer before
@@ -513,6 +521,23 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_projects_priority_is_its_factory_settings_or_normal_without_one() {
+        let mut settings = settings();
+        let id = settings.projects[0].id;
+        assert_eq!(settings.priority_of(id), Priority::Normal);
+        settings.project_factory.insert(
+            id,
+            ProjectFactory {
+                priority: Priority::High,
+                ..Default::default()
+            },
+        );
+        assert_eq!(settings.priority_of(id), Priority::High);
+        settings.project_factory.get_mut(&id).unwrap().priority = Priority::Low;
+        assert_eq!(settings.priority_of(id), Priority::Low);
+    }
+
+    #[test]
     fn settings_round_trip() {
         assert_round_trip(&settings());
         assert_round_trip(&SharedSettings::default());
@@ -880,6 +905,7 @@ pub(crate) mod tests {
             on: true,
             login: "rawphp".into(),
             paused: false,
+            ..Default::default()
         }
     }
 
@@ -958,6 +984,7 @@ pub(crate) mod tests {
                 on: false,
                 login: String::new(),
                 paused: false,
+                ..Default::default()
             }
         );
         assert_eq!(

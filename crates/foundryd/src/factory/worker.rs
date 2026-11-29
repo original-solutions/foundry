@@ -312,6 +312,10 @@ pub trait FleetView: Send + Sync {
     /// Every workspace of `project` named `name` that is not archived, in the order held.
     fn workspaces_named(&self, project: ProjectId, name: &str) -> Vec<&Record<Workspace>>;
 
+    /// Whether the fleet shows `workspace` archived: its record is held, and deleted. Its
+    /// sessions ended with it, and its owner no longer knows it.
+    fn archived(&self, workspace: WorkspaceId) -> bool;
+
     /// The session of `workspace` to read, as seen: its state is
     /// [`SessionState::Unreachable`] while its owner is offline, as [`FleetView::session_state`]
     /// gives. The rank is a session with a turn, then a live one before an ended one, then the
@@ -355,6 +359,12 @@ impl FleetView for StoreView {
             .iter()
             .filter(|r| !r.deleted && r.body.project == project && r.body.name == name)
             .collect()
+    }
+
+    fn archived(&self, workspace: WorkspaceId) -> bool {
+        self.workspaces
+            .iter()
+            .any(|r| r.deleted && r.body.id == workspace)
     }
 
     /// Ranked on the records as stored, then the chosen one put through the offline rule of
@@ -2040,6 +2050,18 @@ mod tests {
             view.session_of(WorkspaceId(id(10))).unwrap().body.id,
             SessionId(id(20))
         );
+    }
+
+    #[test]
+    fn archived_is_a_held_record_of_the_workspace_that_is_deleted() {
+        let a = machine(1);
+        let view = StoreView::builder()
+            .workspace(workspace_record(a, 1, true, 10, 1, "run"))
+            .workspace(workspace_record(a, 2, false, 11, 1, "run"))
+            .build();
+        assert!(view.archived(WorkspaceId(id(10))));
+        assert!(!view.archived(WorkspaceId(id(11))), "live");
+        assert!(!view.archived(WorkspaceId(id(12))), "never shown");
     }
 
     #[test]

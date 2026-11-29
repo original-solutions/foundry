@@ -62,7 +62,7 @@ describe("alertsFor and the factory", () => {
   const live = factoryStatus("p1", { [RUN]: ["w1"] });
   const held = factoryStatus("p1", {}, { [RUN]: { kind: "stuck", workspaces: ["w1"] } });
   /** Project p1's factory is switched on. */
-  const on = { p1: { on: true, login: "bot", paused: false } };
+  const on = { p1: { on: true, login: "bot", paused: false, priority: "normal" as const } };
 
   it("raises nothing when a live factory run's session waits, is stuck or fails, since the factory tends it", () => {
     for (const state of ["waiting_for_you", "stuck", "failed"] as const) {
@@ -104,7 +104,7 @@ describe("alertsFor and the factory", () => {
     const tended = alertsFor(alertsFor(undefined, withFactory(world("working"), live, on)).seen, withFactory(world("stuck"), live, on));
     const bare = alertsFor(tended.seen, withFactory(world("stuck"), {}, on));
     expect(bare.alerts).toEqual([]);
-    const off = { p1: { on: false, login: "bot", paused: false } };
+    const off = { p1: { on: false, login: "bot", paused: false, priority: "normal" as const } };
     expect(alertsFor(bare.seen, withFactory(world("stuck"), {}, off)).alerts.map((a) => a.body)).toEqual(["opus is stuck: no output for 10 minutes"]);
     expect(alertsFor(tended.seen, withFactory(world("stuck"), {})).alerts.map((a) => a.body)).toEqual(["opus is stuck: no output for 10 minutes"]);
   });
