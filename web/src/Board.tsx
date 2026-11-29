@@ -68,6 +68,10 @@ const laneGlyph: Record<Lane, Glyph> = { needs: "waiting", working: "working", q
  *
  * At the top, a one-line box gives Claude its next task (`Composer`), beside the way to jump; under
  * it, the creates waiting for a machine (`WaitingList`), on every lens.
+ * An optional `machine` search param narrows every lens, and its counts, to that machine's
+ * workspaces. A chip beside the lens links names the machine, and its remove button drops the
+ * param; an id the fleet does not hold shows the whole fleet. The task box's workspace list, the
+ * fleet alerts and whether cards name their machine stay fleet-wide.
  * Three links beside the counts choose the lens (`Lens`): the lanes, the shipping grouping or the
  * timeline. The lenses share this head, kept mounted, so it never moves and a task half typed
  * survives a change of lens. In the shipping grouping the cards are grouped by how far each
