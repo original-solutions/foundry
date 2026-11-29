@@ -782,10 +782,21 @@ impl Sessions {
 
     /// The factory sessions of `project` that still run, sorted.
     pub fn factory_sessions(&self, project: ProjectId) -> Vec<SessionId> {
+        self.factory_sessions_of(|of| of == project)
+    }
+
+    /// The factory sessions of every project that still run, sorted. A start names its project
+    /// apart from its workspace, so a session in a workspace can be marked with another project
+    /// than the workspace's: what must not miss a session in a workspace reads these.
+    pub fn all_factory_sessions(&self) -> Vec<SessionId> {
+        self.factory_sessions_of(|_| true)
+    }
+
+    fn factory_sessions_of(&self, project: impl Fn(ProjectId) -> bool) -> Vec<SessionId> {
         let mut sessions: Vec<_> = lock(&self.inner.factory)
             .marks
             .iter()
-            .filter(|(id, p)| **p == project && self.inner.live(**id).is_some())
+            .filter(|(id, p)| project(**p) && self.inner.live(**id).is_some())
             .map(|(id, _)| *id)
             .collect();
         sessions.sort();

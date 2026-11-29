@@ -1746,6 +1746,40 @@ impl Daemon {
     }
 }
 
+/// A start names its project apart from its workspace, so a factory session can be marked with
+/// another project than its workspace's. It still holds an unforced archive of that workspace up.
+#[tokio::test]
+async fn a_factory_session_marked_with_another_project_still_holds_an_unforced_archive_up() {
+    let daemon = Daemon::new(TURN).await;
+    let project = daemon.project();
+    let workspace = daemon.create_workspace(project, "build").await;
+    let worktree = daemon.workspaces.worktree(workspace).await.unwrap();
+    let session = daemon.start_factory(ProjectId::random(), workspace).await;
+    let terminal = daemon
+        .until_session(session, SessionState::Idle)
+        .await
+        .terminal;
+
+    let path = format!("/api/workspaces/{workspace}/archive");
+    let reply = daemon
+        .call("POST", &path, Some(serde_json::json!({"force": false})))
+        .await;
+
+    assert_eq!(reply.status, 409, "{}", reply.body);
+    let body = reply.json();
+    assert_eq!(
+        body["factory_sessions"],
+        serde_json::json!([session]),
+        "{body}"
+    );
+    assert!(
+        daemon.running(terminal),
+        "the session's terminal still runs"
+    );
+    assert!(worktree.exists());
+    assert!(!daemon.archived(workspace));
+}
+
 /// An idle build session sits in a workspace that looks empty: a person's unforced archive is
 /// `409` naming it, with every field a refused archive has, and closes and removes nothing. Work
 /// that would be lost is listed beside it.

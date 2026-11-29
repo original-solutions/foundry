@@ -1256,9 +1256,7 @@ async fn archive_workspace(
     };
     let sessions = api.sessions.clone();
     api.workspaces
-        .archive_unless_running(id, archive.force, move |project| {
-            sessions.factory_sessions(project)
-        })
+        .archive_unless_running(id, archive.force, move || sessions.all_factory_sessions())
         .await?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }

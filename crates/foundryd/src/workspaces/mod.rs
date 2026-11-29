@@ -721,15 +721,16 @@ impl Workspaces {
     /// in the workspace, and closes it. An archive a person asks for goes through
     /// [`Workspaces::archive_unless_running`], as the archive route does.
     pub async fn archive(&self, id: WorkspaceId, force: bool) -> Result<(), WorkspaceError> {
-        self.archive_unless_running(id, force, |_| Vec::new()).await
+        self.archive_unless_running(id, force, Vec::new).await
     }
 
     /// [`Workspaces::archive`], where an unforced archive is also refused with
     /// [`WorkspaceError::Dirty`], naming them in [`Dirty::factory_sessions`], while factory
     /// sessions run in the workspace, and closes and removes nothing. `running` gives the
-    /// factory sessions of the workspace's project that run on this machine
-    /// ([`Sessions::factory_sessions`](crate::sessions::Sessions::factory_sessions)); of
-    /// them, those that still run in this workspace ([`runs_in`], which the factory start route
+    /// factory sessions of every project that run on this machine
+    /// ([`Sessions::all_factory_sessions`](crate::sessions::Sessions::all_factory_sessions)),
+    /// not only the workspace's project's, since a start names its project apart from its
+    /// workspace; of them, those that still run in this workspace ([`runs_in`], which the factory start route
     /// reads too) hold it up. It is asked under the workspace's lifecycle lock, which a factory start
     /// holds too, so no start lands between the look and the close. A forced archive does not
     /// ask it.
@@ -737,7 +738,7 @@ impl Workspaces {
         &self,
         id: WorkspaceId,
         force: bool,
-        running: impl FnOnce(ProjectId) -> Vec<SessionId> + Send + 'static,
+        running: impl FnOnce() -> Vec<SessionId> + Send + 'static,
     ) -> Result<(), WorkspaceError> {
         let inner = self.inner.clone();
         self.locked(id, async move { inner.archive(id, force, running).await })
@@ -1480,7 +1481,7 @@ impl Inner {
         &self,
         id: WorkspaceId,
         force: bool,
-        running: impl FnOnce(ProjectId) -> Vec<SessionId>,
+        running: impl FnOnce() -> Vec<SessionId>,
     ) -> Result<(), WorkspaceError> {
         let project = self.live(id).await?.project;
         let lock = self.lock(project);
@@ -1492,7 +1493,7 @@ impl Inner {
         let detached = self.detached(&clone, &body, &worktree).await?;
         if !force {
             // Both are said at once, so Archive anyway is asked knowing all it would lose.
-            let factory_sessions = self.factory_sessions_in(id, running(project)).await?;
+            let factory_sessions = self.factory_sessions_in(id, running()).await?;
             match self
                 .refuse_dirty(&clone, &worktree, &body.branch, detached)
                 .await
