@@ -23,6 +23,7 @@ use foundry_proto::ids::ProjectId;
 use foundry_proto::state::TerminalState;
 
 use crate::factory::config::ProjectConfig;
+use crate::factory::github::CheckStatus;
 use crate::factory::messages::Ended;
 use crate::factory::text::{command_line, short_sha};
 use crate::factory::worker::{CreateWorkspace, WorkerError};
@@ -314,11 +315,45 @@ pub fn regate_results_comment(
     results_comment("passed again", results, attempt, head_sha, base_sha)
 }
 
+/// Whether `url` may stand as a link in a comment: a GitHub page, with no character that could
+/// end the link or the table cell it is in.
+fn plain_github_link(url: &str) -> bool {
+    url.starts_with("https://github.com/")
+        && url
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-._~/:?#@!$&*+,;=%".contains(c))
+}
+
+/// The comment for a pull request whose attempt was gated on its GitHub Actions checks alone
+/// (`gate_in_ci`): each required check, its result and a link to its run, as the read that
+/// decided the pass recorded them. The factory ran no command of its own, so the comment says
+/// nothing of a checkout. Names and results are put in code spans nothing can leave, and a link
+/// that is not a plain GitHub one is left out.
+pub fn ci_results_comment(checks: &[CheckStatus], attempt: u32, head_sha: &str) -> String {
+    let head = short_sha(head_sha);
+    let mut text = format!(
+        "**Factory gate: passed** (attempt {attempt}, on the GitHub Actions checks of the pull request's head `{head}`)\n\n| Check | Result | Run |\n|---|---|---|"
+    );
+    for check in checks {
+        let run = check
+            .url
+            .as_deref()
+            .filter(|url| plain_github_link(url))
+            .map_or_else(|| "-".to_owned(), |url| format!("[run]({url})"));
+        text.push_str(&format!(
+            "\n| {} | {} | {run} |",
+            table_code(&check.name),
+            table_code(&check.conclusion)
+        ));
+    }
+    text
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::factory::config::Limits;
-    use crate::factory::github::{CheckState, CheckStatus};
+    use crate::factory::github::CheckState;
 
     const SOME_SHA: &str = "0123456789abcdef0123456789abcdef01234567";
     const BASE: &str = "89abcdef0123456789abcdef0123456789abcdef";

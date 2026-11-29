@@ -53,6 +53,13 @@ pub enum ErrorKind {
 pub struct CheckRead {
     pub name: String,
     pub state: String,
+    /// The run's result as GitHub gave it, on a read of an attempt gated in CI, whose results
+    /// comment lists it. Absent on any other read, and then not written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conclusion: Option<String>,
+    /// The link to the run, on the same reads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
 }
 
 /// The earlier run and branch a launch carried on from.

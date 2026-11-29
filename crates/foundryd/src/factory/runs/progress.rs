@@ -13,10 +13,10 @@
 //!
 //! - `worked_ms` counts the time in `triage` and `building`, less the time a gate ran (from its
 //!   `gate_checkout`) and the time the required checks were waited for (from the `gate-passed`
-//!   step), through [`elapsed_ms`](crate::factory::text::elapsed_ms), so a clock that stepped
-//!   back adds nothing. The runner stops counting once a pull request is reported; Foundry
-//!   does not (spec, `limits.minutes`), so a session that hangs on a gate failure sent back
-//!   still counts.
+//!   step, or an attempt gated in CI's `ci-waiting` step), through
+//!   [`elapsed_ms`](crate::factory::text::elapsed_ms), so a clock that stepped back adds nothing.
+//!   The runner stops counting once a pull request is reported; Foundry does not (spec,
+//!   `limits.minutes`), so a session that hangs on a gate failure sent back still counts.
 //! - A model is read as the launch line records it, `model_instance`, `model` and
 //!   `model_options`, with no T3 thread behind it.
 //! - [`run_names`] does not read a branch back from a worktree path: a Foundry launch line
@@ -136,6 +136,12 @@ pub const GATE_SENDING: &str = "gate-sending";
 pub const GATE_PASSED: &str = "gate-passed";
 /// The cause reason of a re-gate's `gate-passed` step with nothing cut short before it to repair.
 pub const GATE_PASSED_CLEAN: &str = "gate-passed-clean";
+/// The step that starts an attempt gated in CI (`gate_in_ci`), recorded before its checks are
+/// read: `ci-waiting <attempt> <head> <lease generation> <clock reading in ms> <base>`, the head
+/// the attempt waits on, the wait's start on the sleep-counting clock (as `checks-waiting`
+/// writes it) and the pull request's base branch. Like a gate's checkout it holds the time
+/// worked, so the wait stays out of `limits.minutes`.
+pub const CI_WAITING: &str = "ci-waiting ";
 /// The cause reason of the `checks_read` line written when the wait for the checks ran out.
 pub const CHECKS_TIMED_OUT: &str = "checks-timed-out";
 /// The ledger step that says the gate results are on the pull request.
@@ -562,6 +568,40 @@ fn parse_gate_passed(step: &str) -> Option<(String, u32)> {
     }
 }
 
+/// A `ci-waiting` step: the attempt gated in CI, the commit it waits on and where the wait began.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CiWaiting {
+    pub attempt: u32,
+    /// The head commit the attempt waits on, in lower case.
+    pub sha: String,
+    /// The lease generation and sleep-counting clock reading (ms) the wait began at.
+    pub since: (u64, u64),
+    /// The pull request's base branch when the attempt was chosen.
+    pub base: String,
+}
+
+/// The `ci-waiting` step, or `None` for text that breaks the rules.
+pub fn parse_ci_waiting(step: &str) -> Option<CiWaiting> {
+    let rest = step.strip_prefix(CI_WAITING)?;
+    let mut parts = rest.split(' ');
+    let (attempt, sha, generation, ms, base) = (
+        parts.next()?,
+        parts.next()?,
+        parts.next()?,
+        parts.next()?,
+        parts.next()?,
+    );
+    if parts.next().is_some() || !is_commit_id(sha) || base.is_empty() {
+        return None;
+    }
+    Some(CiWaiting {
+        attempt: canonical(attempt)?,
+        sha: sha.to_lowercase(),
+        since: (canonical(generation)?, canonical(ms)?),
+        base: base.to_owned(),
+    })
+}
+
 /// The item ids a feedback line names; anything but a string is not one.
 fn feedback_items(data: &Value) -> Vec<String> {
     field(data, "items")
@@ -969,6 +1009,10 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                 if let Some(sending) = parse_gate_sending(step) {
                     seen.sending = Some(sending);
                     seen.launched_since_sending = false;
+                }
+                if parse_ci_waiting(step).is_some() {
+                    // An attempt gated in CI waits for its checks: the time is the factory's.
+                    worked.hold(ms);
                 }
                 if let Some((sha, count)) = parse_gate_passed(step) {
                     // The wait for the required checks begins: it is the factory's.
