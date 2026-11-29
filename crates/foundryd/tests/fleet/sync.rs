@@ -2238,59 +2238,140 @@ async fn a_peer_whose_hello_names_no_factory_record_of_its_own_is_asked_from_zer
     .await;
     let hello = next(&mut conn).await.expect("the daemon's hello");
     assert_eq!(asked_above(&hello, peer), 0, "{hello}");
-    messages_for(&mut conn, Duration::from_secs(3)).await;
+    send_factory(&mut conn, &events_of(peer, 2)).await;
     drop(conn);
 
     let (_conn, hello) = link_as(a, peer, 0).await;
     assert_eq!(asked_above(&hello, peer), 0, "{hello}");
 }
 
+/// The next link the daemon dials to `peer`, and the hello it says first on it.
+async fn dialed_hello(
+    tap: &mut mpsc::UnboundedReceiver<(Machine, Conn)>,
+    peer: MachineId,
+) -> (Conn, serde_json::Value) {
+    loop {
+        let (machine, mut conn) = dialed(tap, Duration::from_secs(60)).await;
+        if machine.id == peer {
+            let hello = next(&mut conn).await.expect("the dialer says hello first");
+            return (conn, hello);
+        }
+    }
+}
+
 #[tokio::test(start_paused = true)]
-async fn a_dialing_end_asks_from_zero_once_a_link_to_the_peer_has_spoken_8_until_a_catch_up_ends() {
+async fn a_dialing_end_asks_from_zero_unless_the_last_link_to_the_peer_spoke_below_8_until_a_catch_up_ends()
+ {
     let (me, peer) = (MachineId::random(), MachineId::random());
     let (daemon, mut tap) = tapped(&[me, peer], false);
-    let theirs = events_of(peer, 3);
-    hold(&daemon, peer, &theirs);
+    let theirs = events_of(peer, 4);
+    hold(&daemon, peer, &theirs[..3]);
+    let answer = |protocol: u16| {
+        let newest = if protocol >= HOSTS_SINCE { 4 } else { 3 };
+        hello_factory(protocol, peer, BTreeMap::new(), [(peer, newest)].into())
+    };
 
-    // The dialer says hello before it hears the peer's protocol. No link to the peer has spoken 8
-    // yet, so it asks from the cursor, and a peer still on 7 is not sent for everything again.
-    let (_, mut conn) = dialed(&mut tap, Duration::from_secs(60)).await;
-    let hello = next(&mut conn).await.expect("the dialer says hello first");
-    assert_eq!(asked_above(&hello, peer), 3, "{hello}");
-    send(
-        &conn,
-        &hello_factory(BEFORE_HOSTS, peer, BTreeMap::new(), BTreeMap::new()),
-    )
-    .await;
+    // The dialer says hello before it hears the peer's protocol. No link to the peer has been
+    // noted, so the first asks from zero, whether or not the peer ever dials this machine.
+    let (mut conn, hello) = dialed_hello(&mut tap, peer).await;
+    assert_eq!(asked_above(&hello, peer), 0, "{hello}");
+    // The peer is still on 7, so the link catches up nothing, and the next asks from the cursor:
+    // a peer on an older build is not sent for everything on each link.
+    send(&conn, &answer(BEFORE_HOSTS)).await;
     messages_for(&mut conn, Duration::from_secs(3)).await;
     drop(conn);
-    let (_, mut conn) = dialed(&mut tap, Duration::from_secs(60)).await;
-    let hello = next(&mut conn).await.expect("the dialer says hello first");
+    let (mut conn, hello) = dialed_hello(&mut tap, peer).await;
     assert_eq!(asked_above(&hello, peer), 3, "{hello}");
 
-    // That link speaks 8, so from the next one on the dialer asks from zero.
-    send(
-        &conn,
-        &hello_factory(PROTOCOL, peer, BTreeMap::new(), [(peer, 3)].into()),
-    )
-    .await;
+    // That link speaks 8, but it asked from the cursor: even its record at the end the peer
+    // named does not end a catch-up, so the next link asks from zero.
+    send(&conn, &answer(PROTOCOL)).await;
+    send_factory(&mut conn, &theirs[3..]).await;
+    drop(conn);
+    let (mut conn, hello) = dialed_hello(&mut tap, peer).await;
+    assert_eq!(asked_above(&hello, peer), 0, "{hello}");
+
+    // Cut off part way, it asks from zero again.
+    send(&conn, &answer(PROTOCOL)).await;
+    send_factory(&mut conn, &theirs[..2]).await;
+    drop(conn);
+    let (mut conn, hello) = dialed_hello(&mut tap, peer).await;
+    assert_eq!(asked_above(&hello, peer), 0, "{hello}");
+
+    // The peer goes back to 7: the next link asks from the cursor, and the one after a link on 8
+    // from zero again.
+    send(&conn, &answer(BEFORE_HOSTS)).await;
     messages_for(&mut conn, Duration::from_secs(3)).await;
     drop(conn);
-    let (_, mut conn) = dialed(&mut tap, Duration::from_secs(60)).await;
-    let hello = next(&mut conn).await.expect("the dialer says hello first");
+    let (mut conn, hello) = dialed_hello(&mut tap, peer).await;
+    assert_eq!(asked_above(&hello, peer), 4, "{hello}");
+    send(&conn, &answer(PROTOCOL)).await;
+    messages_for(&mut conn, Duration::from_secs(3)).await;
+    drop(conn);
+    let (mut conn, hello) = dialed_hello(&mut tap, peer).await;
     assert_eq!(asked_above(&hello, peer), 0, "{hello}");
 
     // That one runs to its end, so the next asks from the cursor.
-    send(
-        &conn,
-        &hello_factory(PROTOCOL, peer, BTreeMap::new(), [(peer, 3)].into()),
-    )
-    .await;
+    send(&conn, &answer(PROTOCOL)).await;
     send_factory(&mut conn, &theirs).await;
     drop(conn);
-    let (_, mut conn) = dialed(&mut tap, Duration::from_secs(60)).await;
-    let hello = next(&mut conn).await.expect("the dialer says hello first");
-    assert_eq!(asked_above(&hello, peer), 3, "{hello}");
+    let (_conn, hello) = dialed_hello(&mut tap, peer).await;
+    assert_eq!(asked_above(&hello, peer), 4, "{hello}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_accepting_end_on_a_link_before_protocol_8_asks_from_the_cursor() {
+    let peer = MachineId::random();
+    let fleet = Fleet::start_with(1, &[peer]);
+    let a = &fleet.daemons[0];
+    hold(a, peer, &events_of(peer, 3));
+
+    for _ in 0..2 {
+        let mut conn = raw_link(&a.peers);
+        send(
+            &conn,
+            &hello_factory(BEFORE_HOSTS, peer, BTreeMap::new(), [(peer, 3)].into()),
+        )
+        .await;
+        let hello = next(&mut conn).await.expect("the daemon's hello");
+        assert_eq!(asked_above(&hello, peer), 3, "{hello}");
+        messages_for(&mut conn, Duration::from_secs(3)).await;
+        drop(conn);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_factory_catch_up_from_zero_whose_end_comes_in_a_message_the_store_refuses_asks_from_zero_again()
+ {
+    let peer = MachineId::random();
+    let fleet = Fleet::start_with(1, &[peer]);
+    let a = &fleet.daemons[0];
+    let theirs = events_of(peer, 4);
+    hold(a, peer, &theirs[..3]);
+
+    // The store holds versions only up to i64::MAX, so the first record is refused, and the one
+    // at the end the peer named, which comes after it in the same message, is not taken.
+    let (mut conn, hello) = link_as(a, peer, 4).await;
+    assert_eq!(asked_above(&hello, peer), 0, "{hello}");
+    let refused = FactoryRecord {
+        version: u64::MAX,
+        ..theirs[0].clone()
+    };
+    send(
+        &conn,
+        &PeerMessage::FactoryRecords {
+            protocol: PROTOCOL,
+            records: vec![refused, theirs[3].clone()],
+        },
+    )
+    .await;
+    assert!(
+        !keep_talking(&mut conn, RETRY_REFUSED + OFFLINE_AFTER).await,
+        "the link ends to ask again"
+    );
+
+    let (_conn, hello) = link_as(a, peer, 4).await;
+    assert_eq!(asked_above(&hello, peer), 0, "{hello}");
 }
 
 // --- why a peer is offline ---
