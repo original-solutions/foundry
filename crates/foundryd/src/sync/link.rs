@@ -356,9 +356,9 @@ fn refuse_factory(peer: MachineId, error: &str) -> Instant {
 
 /// Sends this machine's records above `sent`, reading and sending one message of at most
 /// [`BATCH`] at a time and moving `sent` past each one sent, and says whether the link is
-/// still open. When nothing was sent, it sends one empty message: the round ends with a
-/// heartbeat either way, so a read error never makes this machine look offline. While the
-/// round waits, [`sending`] sends the heartbeat itself.
+/// still open. When nothing was sent, it sends one empty message, the heartbeat, so a read
+/// error never makes this machine look offline. While a round waits, [`sending`] sends the
+/// heartbeat itself.
 ///
 /// A record of this machine's own that cannot be read (one a newer build wrote before a
 /// rollback) stops the send at the batch that holds it: the batches below it go, and nothing
