@@ -2007,19 +2007,6 @@ mod tests {
         };
         world.settings.projects.push(project.clone());
         world.settings.overwritten.insert(
-            SettingKey::Host(HostKind::Vims),
-            Overwritten {
-                kept: Some(SettingValue::Host(HostSettings::Vims(VimsSettings {
-                    owners: vec!["Trilogy-Care".into(), "rawphp".into()],
-                    ..VimsSettings::default()
-                }))),
-                lost: Some(SettingValue::Host(HostSettings::Vims(
-                    VimsSettings::default(),
-                ))),
-                lost_stamp: Stamp { seq: 2, by: peer },
-            },
-        );
-        world.settings.overwritten.insert(
             SettingKey::ProjectHost(project.id),
             Overwritten {
                 kept: Some(SettingValue::ProjectHost(ProjectHost {
