@@ -1109,9 +1109,9 @@ mod tests {
             }
         }
         assert_eq!(seen, written, "the records on the wire");
-        let quiet_for = Instant::now() + TICK * 3;
+        let quiet_until = Instant::now() + TICK * 3;
         while let Ok(Some(text)) = timeout(
-            quiet_for.saturating_duration_since(Instant::now()),
+            quiet_until.saturating_duration_since(Instant::now()),
             theirs.recv.recv(),
         )
         .await
