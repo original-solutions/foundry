@@ -17,7 +17,7 @@
 //!
 //! [`slots`] counts what is free of the fleet's `max_runs` and `max_gates`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use foundry_proto::factory::{FactorySettings, MachineHeld};
 use foundry_proto::ids::MachineId;
@@ -75,7 +75,38 @@ pub fn place_run(
     login: &str,
     reserved: &mut Reserved,
 ) -> Result<Target, Vec<String>> {
-    let machine = pick(view, settings, login, reserved, &settings.limits)?;
+    place_claim(view, settings, login, reserved, &[])
+}
+
+/// A machine kept for a stronger waiting project: the login it acts as and the project's name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Kept {
+    pub login: String,
+    pub name: String,
+}
+
+/// As [`place_run`], for a claim: a machine whose [`MachineHeld`] lists the login of a project in
+/// `kept` is passed over with `<machine>: kept for <name>` (every name that applies, joined by
+/// `, `), unless it is already refused for a limit or a missing token, which is the reason
+/// given. Among the rest it prefers the narrowest machine: the one that lists the fewest
+/// distinct logins of projects whose factory is on, then the order of [`placement::place`].
+/// A refusal reserves nothing.
+pub fn place_claim(
+    view: &dyn FleetView,
+    settings: &SharedSettings,
+    login: &str,
+    reserved: &mut Reserved,
+    kept: &[Kept],
+) -> Result<Target, Vec<String>> {
+    let machine = pick(
+        view,
+        settings,
+        login,
+        reserved,
+        &settings.limits,
+        kept,
+        true,
+    )?;
     reserved.hold(machine);
     Ok(Target::Machine(machine))
 }
@@ -97,7 +128,16 @@ pub fn place_gate(
             (*machine, limits)
         })
         .collect();
-    pick(view, settings, login, &Reserved::default(), &limits).map(Target::Machine)
+    pick(
+        view,
+        settings,
+        login,
+        &Reserved::default(),
+        &limits,
+        &[],
+        false,
+    )
+    .map(Target::Machine)
 }
 
 /// The run and gate slots free: `max_runs` less the `runs` that hold a slot as
@@ -115,13 +155,19 @@ fn saturated(count: usize) -> u32 {
 }
 
 /// The pick of [`placement::place`] among the machines that qualify, under `limits`, with the
-/// sessions `reserved` holds added to each machine's newest sample.
+/// sessions `reserved` holds added to each machine's newest sample. The machines that pass every
+/// limit are found by asking `place` again with each pick removed, so they come in its order.
+/// Of those, a machine kept for a project in `kept` is refused. With `narrow`, the pick is the
+/// one that lists the fewest logins of projects whose factory is on, the first of them in that
+/// order.
 fn pick(
     view: &dyn FleetView,
     settings: &SharedSettings,
     login: &str,
     reserved: &Reserved,
     limits: &BTreeMap<MachineId, Limits>,
+    kept: &[Kept],
+    narrow: bool,
 ) -> Result<MachineId, Vec<String>> {
     let samples = newest(view.samples());
     let mut refused: BTreeMap<MachineId, String> = BTreeMap::new();
@@ -151,17 +197,77 @@ fn pick(
         .map(|s| s.owner)
         .filter(|machine| view.online(Target::Machine(*machine)))
         .collect();
-    let reasons = match placement::place(&candidates, limits, &online) {
-        Ok(machine) => return Ok(machine),
-        Err(reasons) => reasons,
+    let mut passing = Vec::new();
+    let reasons = loop {
+        match placement::place(&candidates, limits, &online) {
+            Ok(machine) => {
+                passing.push(machine);
+                candidates.retain(|s| s.owner != machine);
+            }
+            Err(reasons) => break reasons,
+        }
     };
     for reason in reasons {
         refused.insert(reason.machine, reason.text(&name(settings, reason.machine)));
     }
-    Err(samples
+    let mut open = Vec::new();
+    for machine in passing {
+        let held = view.held(Target::Machine(machine));
+        match kept_for(held, kept) {
+            Some(names) => {
+                refused.insert(
+                    machine,
+                    format!("{}: kept for {names}", name(settings, machine)),
+                );
+            }
+            None => open.push((machine, held)),
+        }
+    }
+    if open.is_empty() {
+        return Err(samples
+            .iter()
+            .filter_map(|s| refused.remove(&s.owner))
+            .collect());
+    }
+    if !narrow {
+        return Ok(open[0].0);
+    }
+    let on: BTreeSet<&str> = settings
+        .project_factory
+        .values()
+        .filter(|f| f.on)
+        .map(|f| f.login.as_str())
+        .collect();
+    let width = |held: Option<&MachineHeld>| {
+        held.map_or(0, |held| {
+            held.logins
+                .iter()
+                .map(String::as_str)
+                .filter(|login| on.contains(login))
+                .collect::<BTreeSet<_>>()
+                .len()
+        })
+    };
+    // The first of the narrowest, so a tie keeps the order of `place`.
+    let narrowest = open.iter().map(|(_, held)| width(*held)).min();
+    Ok(open
         .iter()
-        .filter_map(|s| refused.remove(&s.owner))
-        .collect())
+        .find(|(_, held)| Some(width(*held)) == narrowest)
+        .map_or(open[0].0, |(machine, _)| *machine))
+}
+
+/// The names of the projects in `kept` whose login `held` lists, joined by `, `, or `None`.
+fn kept_for(held: Option<&MachineHeld>, kept: &[Kept]) -> Option<String> {
+    let held = held?;
+    let mut names: Vec<&str> = Vec::new();
+    for keep in kept {
+        if held.logins.iter().any(|login| *login == keep.login)
+            && !names.contains(&keep.name.as_str())
+        {
+            names.push(&keep.name);
+        }
+    }
+    (!names.is_empty()).then(|| names.join(", "))
 }
 
 /// Why a machine that holds `held` cannot take a run of `login`, or `None` when it can. The
