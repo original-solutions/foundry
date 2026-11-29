@@ -149,6 +149,7 @@ pub fn build(results: PassResults) -> FactoryStatus {
         gate_infra,
         finished,
         foreign,
+        to_remove: Vec::new(),
         credential: None,
     }
 }
@@ -178,6 +179,7 @@ pub fn not_holding(project: ProjectId, why: NotHolding) -> FactoryStatus {
         gate_infra: Vec::new(),
         finished: Vec::new(),
         foreign: Vec::new(),
+        to_remove: Vec::new(),
         credential: None,
     }
 }
@@ -668,6 +670,7 @@ mod tests {
             minutes_used: 12,
             workspaces: vec![],
             sessions: vec![],
+            host: None,
         }];
         let held_up = vec![HeldUp {
             run: run(7),
@@ -717,6 +720,7 @@ mod tests {
                 gate_infra: vec![run(9)],
                 finished: vec![finished(10)],
                 foreign,
+                to_remove: vec![],
                 credential: None,
             }
         );
@@ -778,6 +782,7 @@ mod tests {
                 gate_infra: vec![],
                 finished: vec![],
                 foreign: vec![],
+                to_remove: vec![],
                 credential: None,
             }
         );
