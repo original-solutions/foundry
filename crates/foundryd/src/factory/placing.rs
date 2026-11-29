@@ -890,4 +890,133 @@ mod tests {
             }
         );
     }
+
+    /// `settings` with a factory on for each of `logins`.
+    fn with_factories(mut settings: SharedSettings, logins: &[&str]) -> SharedSettings {
+        for (n, login) in logins.iter().enumerate() {
+            settings.project_factory.insert(
+                foundry_proto::ids::ProjectId(uuid::Uuid::from_u128(n as u128 + 1)),
+                foundry_proto::factory::ProjectFactory {
+                    on: true,
+                    login: (*login).to_owned(),
+                    ..Default::default()
+                },
+            );
+        }
+        settings
+    }
+
+    fn kept(login: &str, name: &str) -> Kept {
+        Kept {
+            login: login.to_owned(),
+            name: name.to_owned(),
+        }
+    }
+
+    #[test]
+    fn a_run_goes_to_the_narrowest_machine_that_passes_every_limit() {
+        let (mac, vps, settings) = two();
+        let settings = with_factories(settings, &["tomkaczocha", "rawphp"]);
+        // The mac holds only the one login and is the busier; the vps holds both.
+        let view = StoreView::builder()
+            .sample(sample(mac, 1, 0.6))
+            .sample(sample(vps, 0, 0.1))
+            .held(mac, holds(&["tomkaczocha"], true))
+            .held(vps, holds(&["tomkaczocha", "rawphp"], true))
+            .online(mac)
+            .online(vps)
+            .build();
+        let mut reserved = Reserved::default();
+        assert_eq!(
+            place_run(&view, &settings, "tomkaczocha", &mut reserved),
+            Ok(Target::Machine(mac))
+        );
+        // A gate keeps today's order: the lowest load.
+        assert_eq!(
+            place_gate(&view, &settings, "tomkaczocha"),
+            Ok(Target::Machine(vps))
+        );
+    }
+
+    #[test]
+    fn a_machine_over_a_limit_is_not_preferred_for_being_narrow() {
+        let (mac, vps, settings) = two();
+        let settings = with_factories(settings, &["tomkaczocha", "rawphp"]);
+        let view = StoreView::builder()
+            .sample(sample(mac, 4, 0.1))
+            .sample(sample(vps, 0, 0.1))
+            .held(mac, holds(&["tomkaczocha"], true))
+            .held(vps, holds(&["tomkaczocha", "rawphp"], true))
+            .online(mac)
+            .online(vps)
+            .build();
+        assert_eq!(
+            place_run(&view, &settings, "tomkaczocha", &mut Reserved::default()),
+            Ok(Target::Machine(vps))
+        );
+    }
+
+    #[test]
+    fn a_machine_kept_for_a_stronger_project_is_refused_and_another_is_picked() {
+        let (mac, vps, settings) = two();
+        let view = StoreView::builder()
+            .sample(sample(mac, 0, 0.1))
+            .sample(sample(vps, 2, 0.8))
+            .held(mac, holds(&[LOGIN, "other"], true))
+            .held(vps, holds(&[LOGIN], true))
+            .online(mac)
+            .online(vps)
+            .build();
+        let keep = [kept("other", "alpha")];
+        let mut reserved = Reserved::default();
+        assert_eq!(
+            place_claim(&view, &settings, LOGIN, &mut reserved, &keep),
+            Ok(Target::Machine(vps))
+        );
+        // Both kept: each is refused with the project it is kept for, in the samples' order.
+        let both = StoreView::builder()
+            .sample(sample(mac, 0, 0.1))
+            .sample(sample(vps, 2, 0.8))
+            .held(mac, holds(&[LOGIN, "other", "third"], true))
+            .held(vps, holds(&[LOGIN, "other"], true))
+            .online(mac)
+            .online(vps)
+            .build();
+        let keep = [kept("other", "alpha"), kept("third", "beta")];
+        let mut reserved = Reserved::default();
+        assert_eq!(
+            place_claim(&both, &settings, LOGIN, &mut reserved, &keep),
+            Err(vec![
+                "mac: kept for alpha, beta".to_owned(),
+                "vps: kept for alpha".to_owned()
+            ])
+        );
+        assert_eq!(reserved, Reserved::default());
+        // Nothing kept is today's pick.
+        assert_eq!(
+            place_claim(&both, &settings, LOGIN, &mut reserved, &[]),
+            place_run(&both, &settings, LOGIN, &mut Reserved::default())
+        );
+    }
+
+    #[test]
+    fn a_kept_machine_that_is_over_a_limit_gives_its_limit_and_not_kept_for() {
+        let (mac, vps, settings) = two();
+        let view = StoreView::builder()
+            .sample(sample(mac, 4, 0.1))
+            .sample(sample(vps, 0, 0.5))
+            .held(mac, holds(&[LOGIN, "other"], true))
+            .held(vps, holds(&[LOGIN, "other"], true))
+            .online(mac)
+            .online(vps)
+            .build();
+        let keep = [kept("other", "alpha")];
+        assert_eq!(
+            place_claim(&view, &settings, LOGIN, &mut Reserved::default(), &keep),
+            Err(vec![
+                "mac: sessions 4 at limit 4".to_owned(),
+                "vps: kept for alpha".to_owned()
+            ])
+        );
+    }
 }
