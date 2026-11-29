@@ -272,19 +272,19 @@ pub struct Memo {
     /// tracker has made a label write of the repo since. Dropped with the memo when this
     /// machine stops acting.
     snapshot: Option<IssueSnapshot>,
-    /// Each ready issue's blockers as last read, by issue number. A blocked verdict is reused
-    /// while the issue's `updatedAt` in the snapshot is the one it was read at, for
-    /// [`BLOCKERS_EVERY`]; a clear one is kept but never reused, since a clear issue is about
-    /// to be claimed and is read again live. An issue that leaves the ready list loses its
-    /// entry.
+    /// The ready issues last read as blocked, by issue number. A verdict is reused while the
+    /// issue's `updatedAt` in the snapshot is the one it was read at, for [`BLOCKERS_EVERY`].
+    /// An issue read clear has no entry: it goes on to its claim, which reads it live whatever
+    /// a kept verdict says, so a clear one would never be used. An issue that leaves the ready
+    /// list loses its entry.
     blockers: BTreeMap<u64, Blockers>,
 }
 
-/// A ready issue's blockers as one read found them.
+/// A ready issue's open blockers as one read found them.
 #[derive(Debug)]
 struct Blockers {
-    /// What the issue waits for: `None` when nothing open blocks it.
-    blocked: Option<String>,
+    /// What the issue waits for.
+    blocked: String,
     /// The issue's `updatedAt` in the snapshot the read used.
     updated_at: String,
     /// When it was read, on the pass clock.
@@ -1508,24 +1508,32 @@ impl<'a, 'w> Pass<'a, 'w> {
             };
             let now = world.clock.now();
             // Blocked as last read, with the issue unchanged since and the read recent: it
-            // waits, with no read. A clear verdict is never trusted, since the issue is about to
-            // be claimed: it is read live, once, from the snapshot's body.
+            // waits, with no read. Otherwise the issue is about to be claimed, and is read live,
+            // once. The body is the snapshot's, as #412 asks; #463 has the claim check its live
+            // body's Depends on.
             let kept = self
                 .memo
                 .blockers
                 .get(&n)
                 .filter(|kept| kept.holds(&snapped.updated_at, now))
-                .and_then(|kept| kept.blocked.clone());
+                .map(|kept| kept.blocked.clone());
             let blocked = match kept {
                 Some(blocked) => Some(blocked),
                 None => {
                     let blocked = read_blockers(world.tracker, &repo, n, &snapped.body)?;
-                    let read = Blockers {
-                        blocked: blocked.clone(),
-                        updated_at: snapped.updated_at.clone(),
-                        read_at: now,
-                    };
-                    self.memo.blockers.insert(n, read);
+                    match &blocked {
+                        Some(text) => {
+                            let read = Blockers {
+                                blocked: text.clone(),
+                                updated_at: snapped.updated_at.clone(),
+                                read_at: now,
+                            };
+                            self.memo.blockers.insert(n, read);
+                        }
+                        None => {
+                            self.memo.blockers.remove(&n);
+                        }
+                    }
                     blocked
                 }
             };
@@ -3582,7 +3590,7 @@ mod tests {
         }
 
         /// Issue 5 waits on #2, then #2 closes and `move_on` lets the kept verdict lapse: the next
-        /// pass reads again, finds nothing open, claims 5 and keeps no blocked verdict for it.
+        /// pass reads again, finds nothing open, claims 5 and keeps no verdict for it.
         fn a_lapsed_verdict_releases_it_once_its_blocker_closes(move_on: impl FnOnce(&mut Rig)) {
             let mut rig = rig_waiting_on_its_text();
             let report = rig.pass();
@@ -3594,10 +3602,7 @@ mod tests {
             assert_eq!(rig.claimed_issues(), vec![5], "{report:?}");
             assert_eq!(waiting_reason(&report, 5), None, "{report:?}");
             assert!(
-                rig.memo
-                    .blockers
-                    .get(&5)
-                    .is_none_or(|kept| kept.blocked.is_none()),
+                !rig.memo.blockers.contains_key(&5),
                 "{:?}",
                 rig.memo.blockers
             );
@@ -3620,17 +3625,19 @@ mod tests {
         }
 
         #[test]
-        fn a_kept_clear_verdict_is_read_again_live_before_the_claim() {
+        fn an_issue_read_clear_is_read_again_live_before_the_claim() {
             let mut rig = Rig::new();
             rig.hub.ready(5);
             rig.hub.issue(2, &[]);
-            // Nothing blocks it, but no machine can take it: it is read clear and not claimed.
+            // Nothing blocks it, but no machine can take it: it is read clear, keeps no verdict
+            // and is not claimed.
             rig.view = StoreView::builder().online(me()).build();
             let report = rig.pass();
             assert!(
                 waiting_reason(&report, 5).is_some_and(|r| r.contains("no machine")),
                 "{report:?}"
             );
+            assert!(!rig.memo.blockers.contains_key(&5));
 
             // A link blocks it now, and its `updatedAt` has not moved.
             rig.hub.edit(5, |i| i.linked = vec![2]);
