@@ -2380,6 +2380,9 @@ pub(crate) mod testing {
         pub(crate) pulls: BTreeMap<u64, String>,
         /// The label writes that succeeded, by the repo they named.
         pub(crate) label_writes: BTreeMap<String, u64>,
+        /// Whether the snapshot's search answers newest first, as GitHub's need not answer by
+        /// number: a claim order the pass owes then cannot come from the fake's.
+        pub(crate) search_newest_first: bool,
     }
 
     /// GitHub as one login sees one repo, every issue kept, every call recorded.
@@ -2536,12 +2539,9 @@ pub(crate) mod testing {
             match (word(0), word(1)) {
                 (Some("issue"), Some("list")) => {
                     let label = Self::flag_values(args, "--label").pop().unwrap_or_default();
-                    // Newest first, as `gh issue list` lists them, so no claim order the pass
-                    // owes comes from the fake's.
                     let rows: Vec<Value> = state
                         .issues
                         .iter()
-                        .rev()
                         .filter(|(_, issue)| !issue.closed && issue.labels.contains(&label))
                         .map(|(n, issue)| Self::issue_json(*n, issue))
                         .collect();
@@ -2602,12 +2602,18 @@ pub(crate) mod testing {
                         .flat_map(|list| list.split(','))
                         .collect();
                     let from: usize = flag("after=").and_then(|n| n.parse().ok()).unwrap_or(0);
-                    let matching: Vec<Value> = state
+                    let mut found: Vec<(&u64, &HubIssue)> = state
                         .issues
                         .iter()
                         .filter(|(_, issue)| {
                             !issue.closed && issue.labels.iter().any(|l| labels.contains(&l.as_str()))
                         })
+                        .collect();
+                    if state.search_newest_first {
+                        found.reverse();
+                    }
+                    let matching: Vec<Value> = found
+                        .into_iter()
                         .map(|(n, issue)| {
                             json!({
                                 "number": n,
@@ -4017,9 +4023,11 @@ mod tests {
     mod issues_labelled_priority_high {
         use super::*;
 
-        /// Ready issues #5, #7 labelled `label` and #9, with one run slot.
+        /// Ready issues #5, #7 labelled `label` and #9, with one run slot, the search answering
+        /// them newest first.
         fn rig_with_seven_labelled(label: &str) -> Rig {
             let mut rig = Rig::new();
+            rig.hub.lock().search_newest_first = true;
             rig.fleet_settings(|f| f.max_runs = 1);
             rig.hub.ready(5);
             rig.hub.issue(7, &["factory:ready", label]);
