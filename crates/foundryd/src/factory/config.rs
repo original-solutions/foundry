@@ -69,7 +69,9 @@ pub struct ProjectConfig {
     pub provision: Vec<String>,
     pub gate: Vec<String>,
     pub required_checks: Vec<String>,
-    /// Whether the required checks are the gate (`factory.gate_in_ci`). False when absent.
+    /// `factory.gate_in_ci`: false when absent, and `true` needs a non-empty `required_checks`.
+    /// It is loaded and checked only. No gate decision reads it until the CI gate (#423) does,
+    /// so setting it changes nothing yet.
     pub gate_in_ci: bool,
     pub limits: Limits,
     /// Whether `factory.owner` is set. The value is not kept.

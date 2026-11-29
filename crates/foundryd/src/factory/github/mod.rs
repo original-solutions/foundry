@@ -245,12 +245,14 @@ pub trait Tracker: Send + Sync {
         read::checks(self, repo, sha, names)
     }
 
-    /// The files pull request `pr` changes, and whether GitHub listed them all.
+    /// The files pull request `pr` changes, and whether GitHub listed them all. Nothing calls it
+    /// yet; the CI gate (#423) will.
     fn pull_request_files(&self, repo: &str, pr: u64) -> Result<ChangedFiles, TrackerError> {
         read::pull_request_files(self, repo, pr)
     }
 
-    /// How each named check stands on the commit `sha`, by the GitHub Actions runs alone.
+    /// How each named check stands on the commit `sha`, by the GitHub Actions runs alone. Nothing
+    /// calls it yet; the CI gate (#423) will.
     fn actions_checks(
         &self,
         repo: &str,
