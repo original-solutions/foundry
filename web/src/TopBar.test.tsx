@@ -21,6 +21,7 @@ function at(owner: string, update: Partial<Pick<MachineSample, "version" | "upda
 
 const calm = [sample(ME, 1), sample(OTHER, 1)];
 const asking: AnyRecord[] = [...calm, workspace(ME, "w1", "fix login"), terminal(ME, "t1", "w1"), session(ME, "s1", "w1", "t1", "waiting_for_you")];
+const askingTwice: AnyRecord[] = [...calm, workspace(ME, "w1", "fix login"), terminal(ME, "t1", "w1"), terminal(ME, "t2", "w1"), session(ME, "s1", "w1", "t1", "waiting_for_you"), session(ME, "s2", "w1", "t2", "waiting_for_you")];
 
 async function show(records: AnyRecord[], over: { online?: string[]; factory?: ReturnType<typeof factoryStatuses>; path?: string } = {}) {
   const onJump = vi.fn();
@@ -90,6 +91,12 @@ describe("TopBar", () => {
       const link = screen.getByRole("link", { name: "Board, 1 needs you" });
       expect(link.textContent).toContain("1");
       expect(link.querySelector(".bg-amber-400")).not.toBeNull();
+    });
+
+    it("counts terminals, not workspaces: two waiting in one workspace make 2", async () => {
+      await show(askingTwice);
+      const link = screen.getByRole("link", { name: "Board, 2 need you" });
+      expect(link.querySelector(".bg-amber-400")?.textContent).toBe("2");
     });
 
     it("is absent while none needs you", async () => {

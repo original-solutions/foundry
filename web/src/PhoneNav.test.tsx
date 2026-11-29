@@ -14,6 +14,7 @@ const two = settings({
 });
 const calm = [sample(ME, 1), sample(OTHER, 1)];
 const asking: AnyRecord[] = [...calm, workspace(ME, "w1", "fix login"), terminal(ME, "t1", "w1"), session(ME, "s1", "w1", "t1", "waiting_for_you")];
+const askingTwice: AnyRecord[] = [...calm, workspace(ME, "w1", "fix login"), terminal(ME, "t1", "w1"), terminal(ME, "t2", "w1"), session(ME, "s1", "w1", "t1", "waiting_for_you"), session(ME, "s2", "w1", "t2", "waiting_for_you")];
 
 async function show(records: AnyRecord[], over: { stale?: boolean; online?: string[]; factory?: ReturnType<typeof factoryStatuses>; path?: string } = {}) {
   const onMenu = vi.fn();
@@ -67,6 +68,12 @@ describe("PhoneNav", () => {
     const { bar } = await show(asking);
     const link = bar().getByRole("link", { name: "Board, 1 needs you" });
     expect(link.querySelector(".bg-amber-400")?.textContent).toBe("1");
+  });
+
+  it("counts terminals, not workspaces: two waiting in one workspace make 2", async () => {
+    const { bar } = await show(askingTwice);
+    const link = bar().getByRole("link", { name: "Board, 2 need you" });
+    expect(link.querySelector(".bg-amber-400")?.textContent).toBe("2");
   });
 
   it("shows no count while nothing needs you", async () => {
