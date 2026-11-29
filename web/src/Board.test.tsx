@@ -989,7 +989,8 @@ describe("Filtered to one machine", () => {
     await show(fleet(both(), two()), vi.fn(), { traced: new Set(["s1", "s9"]) }, false, `/timeline?machine=${ME}`);
     expect(await screen.findByRole("region", { name: "Timeline" })).toBeDefined();
     expect(screen.getByRole("button", { name: "Show every machine" }).parentElement!.textContent).toContain("studio");
-    // Its sessions are s1, s3 and s4; s1 took a turn, so two took none. Another machine's lane and session are not counted.
+    // Its sessions are s1, s3 and s4; s1 took a turn, so two took none. The count is the same fleet-wide, where s9 takes a
+    // turn too: what shows the other machine is left out is that its workspace, elsewhere, has no lane.
     expect(await screen.findByText(/2 more sessions took no turns/)).toBeDefined();
     expect(screen.queryByText("elsewhere")).toBeNull();
   });
