@@ -384,6 +384,22 @@ describe("SettingsProjects", () => {
       expect(bar()).toBeNull();
     });
 
+    it("labels the select with a visible Priority label", async () => {
+      await show();
+      const label = within(block("demo")).getByText("Priority", { selector: "label" }) as HTMLLabelElement;
+      expect(label.htmlFor).toBe(select("demo").id);
+      expect(select("demo").id).not.toBe("");
+    });
+
+    it("marks a priority that moved elsewhere and names it as the bar does", async () => {
+      await show();
+      choose("demo", "low");
+      act(() => setGiven({ factory: { ...both, p1: { ...both.p1, priority: "high" } } }));
+      const row = select("demo").closest("[data-row]")!;
+      expect(row.hasAttribute("data-stale")).toBe(true);
+      expect(row.textContent).toContain("This changed elsewhere, to High, since you edited it.");
+    });
+
     it("marks the block changed and lists the change in the bar, and puts it back out when set to what is saved", async () => {
       await show();
       choose("demo", "high");
