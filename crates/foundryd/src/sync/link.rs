@@ -10,6 +10,12 @@
 //! Past the hellos, sending and reading run side by side, so a send that waits on a slow peer
 //! never stops this end hearing it.
 //!
+//! The heartbeat is an empty records message. A round that sends nothing else ends with one, and
+//! on each tick that passes while a round is still running, because it waits on the store or on
+//! anything else, the link sends one without waiting for room in the queue. A slow store
+//! therefore never makes this machine look offline. The receiving end hears an empty message
+//! without touching its store.
+//!
 //! Once a coordinator is set ([`super::Peers::coordinate`]), each end of a link that speaks
 //! [`EDITS_SINCE`] or later sends the shared settings it holds first after the hellos, before
 //! any record, and again whenever their `seq` changes; a machine is therefore never heard from
@@ -69,31 +75,115 @@ pub(super) async fn run(
 /// removal. New factory records go last, on a link that carries them, one message a round and
 /// only into an empty queue; while more of them wait, the next round starts as soon as the
 /// writer has taken everything queued.
+///
+/// The settings go once before the first tick, so no heartbeat precedes them. A round that
+/// is still running when a tick passes, because it waits on the store or on anything else, is
+/// covered by a heartbeat on that tick ([`beat`]), so a slow round never makes this machine
+/// look offline.
 async fn sending(inner: &Inner, send: &Sender<String>, open: &Open) {
-    let mut sent = open.sent;
-    let mut factory_sent = Cursor::new(open.factory_sent);
-    let mut settings_sent: Option<u64> = None;
-    let mut warned: Option<Instant> = None;
+    let mut cursors = Cursors {
+        sent: open.sent,
+        factory_sent: Cursor::new(open.factory_sent),
+        settings_sent: None,
+        warned: None,
+    };
+    if !send_settings(inner, send, open, &mut cursors.settings_sent).await {
+        return;
+    }
     let mut every = tokio::time::interval(TICK);
     loop {
         every.tick().await;
         let room = empty(send);
-        if !send_settings(inner, send, open, &mut settings_sent).await {
-            return;
-        }
-        if !links_with(inner, open.peer).await {
-            tracing::info!("sync: {} left the machine list; link closed", open.peer);
-            return;
-        }
-        if !send_own(inner, send, open, &mut sent, &mut warned).await {
-            return;
-        }
-        match factory::send_own(inner, send, open.peer, open.speak, &mut factory_sent, room).await {
-            Sent::Closed => return,
-            Sent::More if drained(send).await => every.reset_immediately(),
-            Sent::More | Sent::Done => {}
+        let round = round(inner, send, open, &mut cursors, room);
+        tokio::pin!(round);
+        let next = loop {
+            tokio::select! {
+                biased;
+                next = &mut round => break next,
+                _ = every.tick() => {
+                    if !beat(send, open) {
+                        return;
+                    }
+                }
+            }
+        };
+        match next {
+            Next::Closed => return,
+            Next::Now => every.reset_immediately(),
+            Next::Tick => {}
         }
     }
+}
+
+/// Where a link's sending stands between one round and the next.
+struct Cursors {
+    /// The highest version of this machine's records sent on the link.
+    sent: u64,
+    factory_sent: Cursor,
+    /// The `seq` of the shared settings last sent.
+    settings_sent: Option<u64>,
+    /// When the warning about an unreadable record of this machine's own last went out.
+    warned: Option<Instant>,
+}
+
+/// What follows a round.
+enum Next {
+    /// The link is closed.
+    Closed,
+    /// The next round starts at the next tick.
+    Tick,
+    /// The next round starts now.
+    Now,
+}
+
+/// One round of [`sending`]: the changed settings, the check that the peer is still linked with,
+/// this machine's new records, then its new factory records. `room` is whether the writer had
+/// taken everything queued when the round began.
+async fn round(
+    inner: &Inner,
+    send: &Sender<String>,
+    open: &Open,
+    cursors: &mut Cursors,
+    room: bool,
+) -> Next {
+    if !send_settings(inner, send, open, &mut cursors.settings_sent).await {
+        return Next::Closed;
+    }
+    if !links_with(inner, open.peer).await {
+        tracing::info!("sync: {} left the machine list; link closed", open.peer);
+        return Next::Closed;
+    }
+    if !send_own(inner, send, open, &mut cursors.sent, &mut cursors.warned).await {
+        return Next::Closed;
+    }
+    match factory::send_own(
+        inner,
+        send,
+        open.peer,
+        open.speak,
+        &mut cursors.factory_sent,
+        room,
+    )
+    .await
+    {
+        Sent::Closed => Next::Closed,
+        Sent::More if drained(send).await => Next::Now,
+        Sent::More | Sent::Done => Next::Tick,
+    }
+}
+
+/// Queues an empty records message for the peer without waiting for room, and says whether the
+/// link is still open. When the queue is full the messages already in it go first and count as
+/// hearing from this machine, so the heartbeat is skipped rather than waited for, and it never
+/// takes a slot a slow catch-up waits for.
+fn beat(send: &Sender<String>, open: &Open) -> bool {
+    let Ok(text) = serde_json::to_string(&records_message(open, Vec::new())) else {
+        return true;
+    };
+    !matches!(
+        send.try_send(text),
+        Err(tokio::sync::mpsc::error::TrySendError::Closed(_))
+    )
 }
 
 /// Whether this end's writer has taken everything queued on `send`. It may still be writing
@@ -263,8 +353,9 @@ fn refuse_factory(peer: MachineId, error: &str) -> Instant {
 
 /// Sends this machine's records above `sent`, reading and sending one message of at most
 /// [`BATCH`] at a time and moving `sent` past each one sent, and says whether the link is
-/// still open. When nothing was sent, it sends one empty message: the heartbeat goes out
-/// either way, so a read error never makes this machine look offline.
+/// still open. When nothing was sent, it sends one empty message: the round ends with a
+/// heartbeat either way, so a read error never makes this machine look offline. While the
+/// round waits, [`sending`] sends the heartbeat itself.
 ///
 /// A record of this machine's own that cannot be read (one a newer build wrote before a
 /// rollback) stops the send at the batch that holds it: the batches below it go, and nothing
@@ -494,7 +585,8 @@ pub(super) async fn send_text(send: &Sender<String>, text: String) -> bool {
 
 /// Takes one message from `peer`, which sent it on a link in protocol `speak`: the records in
 /// it, each only if `peer` owns it and it is newer. A record that cannot be stored is an error,
-/// and nothing after it is taken: the store then holds a prefix of the peer's records.
+/// and nothing after it is taken: the store then holds a prefix of the peer's records. A message
+/// with no records is the heartbeat and does not touch the store.
 ///
 /// Shared settings are merged by the coordinator, an edit is handed to it to number or pass
 /// on, and an answer to the edit it waits on; with no coordinator set all three are ignored.
@@ -535,6 +627,9 @@ async fn take(
         // records on the link; none reaches this point.
         PeerMessage::FactoryRecords { .. } => return Ok(()),
     };
+    if records.is_empty() {
+        return Ok(());
+    }
     on_store(&inner.store, move |store| {
         store
             .apply_batch(&records, peer, |record| {
