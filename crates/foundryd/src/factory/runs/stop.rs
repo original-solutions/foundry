@@ -2933,8 +2933,9 @@ mod tests {
                 rig.sim.set_labels(&[]);
                 rig.snapshot = Some(snapshot_holding(&["bug"], &[LOGIN], UPDATED));
                 stopped(&rig, &run, LABEL_REMOVED);
-                // The live read that judged it, and the stuck path's own, as with no snapshot.
-                assert_eq!(issue_views(&rig.sim.calls(), ISSUE), 2);
+                // The live read that judged it, the one the stuck path makes before it writes
+                // (a snapshot is in the context), and the stuck path's own labels read.
+                assert_eq!(issue_views(&rig.sim.calls(), ISSUE), 3);
             }
 
             /// An assignee the snapshot and the live read agree on stops the run as before.

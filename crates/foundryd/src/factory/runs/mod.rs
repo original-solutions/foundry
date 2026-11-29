@@ -1103,7 +1103,9 @@ pub fn recorded_reason(stop: &Stop) -> String {
 /// kept, so a failure leaves the issue as it was and the next pass retries. Then `after_stop`,
 /// the actions [`transition`] asks for, `state_changed` and the summary line. A comment the
 /// ledger already records is skipped, a ready pull request goes back to draft first, and
-/// `code` is the reason of every line written.
+/// `code` is the reason of every line written. With a snapshot in the context the issue is read
+/// live first: a closed one is neither labelled nor commented on, and the run ends as the
+/// closed-issue path ends it (merged for its own merged pull request, abandoned otherwise).
 pub fn go_stuck(
     ctx: &RunContext<'_>,
     issue: u64,
@@ -1125,7 +1127,9 @@ pub enum Ending {
 }
 
 /// [`go_stuck`], with the session ended as `ending` says. A run already stuck is only
-/// finished: nothing is stopped or kept again.
+/// finished: nothing is stopped or kept again. A closed issue (read live when the context holds
+/// a snapshot; a failed read changes nothing) ends the run with nothing written and nothing
+/// kept: the session is stopped as `ending` says, and `after_stop` does not run.
 pub fn go_stuck_after(
     ctx: &RunContext<'_>,
     issue: u64,
@@ -1139,6 +1143,29 @@ pub fn go_stuck_after(
     if at.state == State::Stuck {
         ctx.ledger
             .finish(&at.run, Outcome::Stuck, None, None, &cause, None)?;
+        return Ok(());
+    }
+    // An issue that has closed is not labelled or commented on: the run ends as the closed-issue
+    // path ends it. A failed read is no answer, and the run goes stuck as it would have.
+    if ctx.snapshot.is_some()
+        && let Ok(closing @ (Closing::OwnMerge(_) | Closing::PersonsMove)) =
+            closed_issue_live(ctx, &at.run, &at.seen)
+    {
+        if ending == Ending::Stop {
+            stop_session(ctx, at)?;
+        }
+        // Stopped above, or by the caller: the helpers stop nothing again.
+        let bare = Seen {
+            thread_id: None,
+            launch_sent: false,
+            ..at.seen.clone()
+        };
+        match closing {
+            Closing::OwnMerge(pull) => end_own_merge(ctx, &at.run, &bare, at.step, &pull)?,
+            _ => {
+                abandon(ctx, &at.run, &bare, at.step)?;
+            }
+        }
         return Ok(());
     }
     let keep = match ending {
@@ -3907,10 +3934,7 @@ mod tests {
             let finished = rig.events(&run).pop().unwrap();
             assert_eq!(finished.event, "finished");
             assert_eq!(finished.data["outcome"], "stuck");
-            assert!(
-                finished.data.to_string().contains("issue-closed"),
-                "{finished:?}"
-            );
+            assert_eq!(finished.cause.as_ref().unwrap()["reason"], "issue-closed");
             assert_eq!(end_sessions(&rig), 1);
             assert!(rig.worker.host_calls().is_empty());
         }
@@ -3926,7 +3950,7 @@ mod tests {
             assert!(!rig.sim.comments().is_empty());
             let finished = rig.events(&run).pop().unwrap();
             assert_eq!(finished.data["outcome"], "stuck");
-            assert!(!finished.data.to_string().contains("issue-closed"));
+            assert_ne!(finished.cause.as_ref().unwrap()["reason"], "issue-closed");
         }
 
         #[test]
