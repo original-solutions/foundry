@@ -1141,12 +1141,13 @@ async fn project_factory(
             if !on_github(&held_project.repo) {
                 return Err(refused_url());
             }
-            // Read here and not through `secrets::github_default`, which takes a store that
-            // cannot be read for one with no default.
+            // Read through `secrets::try_github_default` and not `secrets::github_default`: it
+            // tells a store that cannot be read (503) apart from one with no default (422),
+            // which `github_default` takes for the same thing.
             let secrets = view.secrets.clone();
-            match blocking(move || secrets.get(secrets::GITHUB_DEFAULT)).await? {
-                Ok(Some(login)) if secrets::is_login(&login) => login,
-                Ok(_) => {
+            match blocking(move || secrets::try_github_default(&*secrets)).await? {
+                Ok(Some(login)) => login,
+                Ok(None) => {
                     return Err(unprocessable(
                         "no login was named and the coordinator names no default login: name \
                          the project's login, or set the coordinator's default with `foundryd \
