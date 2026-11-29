@@ -60,7 +60,9 @@ struct Fixture {
     me: MachineId,
     key: String,
     /// The store the sessions read the gateway key from.
-    secrets: Arc<Kept<MemorySecrets>>,
+    secrets: Arc<Kept<Arc<MemorySecrets>>>,
+    /// What `secrets` keeps, for a change that `secrets` does not see.
+    inner: Arc<MemorySecrets>,
     store: Arc<Mutex<Store>>,
     terminals: Arc<Terminals>,
     sessions: Sessions,
@@ -111,7 +113,8 @@ impl Fixture {
             hook_port: port,
             gateway_url: Some("http://127.0.0.1:9/gateway".into()),
         };
-        let secrets = Arc::new(Kept::new(MemorySecrets::default()));
+        let inner = Arc::new(MemorySecrets::default());
+        let secrets = Arc::new(Kept::new(inner.clone()));
         if with_key {
             secrets.set(GATEWAY, &key).unwrap();
         }
@@ -133,6 +136,7 @@ impl Fixture {
             me,
             key,
             secrets,
+            inner,
             store,
             terminals,
             sessions,
@@ -1721,6 +1725,8 @@ async fn the_given_file_is_0600_holds_the_key_and_is_gone_after_the_session_ends
         serde_json::from_str(&std::fs::read_to_string(&given).unwrap()).unwrap();
     assert!(json.to_string().contains(&f.key), "{json}");
     assert!(f.sessions.inner.memory_secrets().contains(&f.key));
+    // Changed behind Kept's back, so only the hold keeps the key hidden.
+    f.inner.set(GATEWAY, "gw-key-behind-the-back-9").unwrap();
     assert!(f.secrets.hidden().unwrap().contains(&f.key), "held");
     // The key is in no other file of the session.
     for path in [f.settings_file(id), f.curl_file(id)] {
@@ -1731,8 +1737,8 @@ async fn the_given_file_is_0600_holds_the_key_and_is_gone_after_the_session_ends
     until("the exit to be seen", || f.files_gone(id)).await;
 
     assert!(!given.exists());
-    // Another key keeps it held no longer; only the store's values stay.
-    f.secrets.set(GATEWAY, "gw-key-replaced-after-3").unwrap();
+    // Released: with the store now holding another key, nothing keeps this one.
+    assert!(!f.secrets.hidden().unwrap().contains(&f.key), "released");
     assert!(!f.sessions.inner.memory_secrets().contains(&f.key));
 }
 
@@ -1752,7 +1758,30 @@ async fn the_given_file_is_gone_after_a_failed_start_and_its_key_is_no_longer_he
         .map(|dir| dir.flatten().count())
         .unwrap_or(0);
     assert_eq!(left, 0, "a file is left");
+    f.inner.set(GATEWAY, "gw-key-behind-the-back-9").unwrap();
+    assert!(!f.secrets.hidden().unwrap().contains(&f.key), "released");
     assert!(!f.sessions.inner.memory_secrets().contains(&f.key));
+}
+
+#[tokio::test]
+async fn a_rename_hides_the_stored_key_and_a_replaced_one_with_no_live_session() {
+    let f = Fixture::new(GIVEN_SCRIPT).await;
+    let id = f.start().await;
+    f.enter(id).await;
+    until("the exit to be seen", || f.files_gone(id)).await;
+    // A short key `tokens_hidden` would not catch; the fixture's key is now a replaced one.
+    f.secrets.set(GATEWAY, "gwkey").unwrap();
+    assert!(lock(&f.sessions.inner.live).is_empty());
+
+    let renamed = f
+        .sessions
+        .rename(id, &format!("a gwkey b {} c", f.key))
+        .await
+        .unwrap();
+
+    assert!(renamed);
+    let name = f.record(id).unwrap().body.name.unwrap();
+    assert!(!name.contains("gwkey") && !name.contains(&f.key), "{name}");
 }
 
 #[test]
