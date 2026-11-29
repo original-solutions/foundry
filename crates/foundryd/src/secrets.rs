@@ -2001,6 +2001,37 @@ mod tests {
     }
 
     #[test]
+    fn set_from_refuses_a_blank_or_control_value_and_stores_nothing() {
+        let (_dir, secrets) = file();
+        for name in [GATEWAY, "github:octocat", VIMS] {
+            for (input, blank) in [("   \n", true), ("a\tb\n", false), ("a\0b\n", false)] {
+                let error = set_from(&secrets, name, input.as_bytes()).unwrap_err();
+                match (&error, blank) {
+                    (SetError::Store(StoreError::Blank), true)
+                    | (SetError::Store(StoreError::Control), false) => {}
+                    _ => panic!("{name} {input:?}: {error:?}"),
+                }
+                let text = error.to_string();
+                assert!(blank || !text.contains(input.trim()), "{text}");
+                assert_eq!(stored(&secrets, name), None, "{name} {input:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn set_from_names_why_the_store_failed() {
+        let (dir, secrets) = file();
+        secrets.set(GATEWAY, "sk-one").unwrap();
+        let path = dir.path().join("secrets.json");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        let error = set_from(&secrets, GATEWAY, "sk-new-value\n".as_bytes()).unwrap_err();
+        assert!(matches!(error, SetError::Secrets(_)), "{error:?}");
+        let text = error.to_string();
+        assert!(text.contains("644") && text.contains("0600"), "{text}");
+        assert!(!text.contains("sk-new-value"), "{text}");
+    }
+
+    #[test]
     fn set_from_refuses_any_other_name_and_stores_nothing() {
         let (_dir, secrets) = file();
         for name in [
