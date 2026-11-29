@@ -51,7 +51,7 @@ use super::{
     stop_session, workspace_id,
 };
 use crate::factory::github::read::{
-    gh_json, is_app_bot, is_branch_path, is_plain_ref_name, is_safe_branch_name, is_utc_second,
+    gh_json, is_branch_path, is_factory, is_plain_ref_name, is_safe_branch_name, is_utc_second,
     issue_query_args,
 };
 use crate::factory::github::{
@@ -602,12 +602,10 @@ pub fn open_pull_requests_closing<G: Tracker + ?Sized>(
 
 /// Whether a pull request opened by `author` is the run's own: its author is the project's
 /// login, matched without case, or the project's GitHub App bot `bot`, which the listings of
-/// the issue's pull requests name `app/<slug>` ([`is_app_bot`]). Any other App, the one a cloud
+/// the issue's pull requests name `app/<slug>` ([`is_factory`]). Any other App, the one a cloud
 /// workspace opens pull requests as among them, is never the run's own.
 pub fn is_own_pull(author: Option<&str>, login: &str, bot: Option<&str>) -> bool {
-    author.is_some_and(|author| {
-        author.eq_ignore_ascii_case(login) || bot.is_some_and(|bot| is_app_bot(author, None, bot))
-    })
+    author.is_some_and(|author| is_factory(author, None, login, bot))
 }
 
 /// Whether a session can be launched onto a pull request and told to push to its branch: it is

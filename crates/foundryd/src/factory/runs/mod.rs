@@ -37,6 +37,7 @@ use foundry_proto::ids::{ProjectId, SessionId, WorkspaceId};
 
 use super::config::ProjectConfig;
 use super::github::read::gh_pages;
+use super::github::write::is_own_comment;
 use super::github::{Commenting, MARKER, PullRequest, TrackerError};
 use super::ledger::events::{Cause, CauseStep, Event, Outcome, PrEnd};
 use super::ledger::{Ledger, LedgerError};
@@ -97,10 +98,12 @@ pub struct RunProject {
     /// The GitHub login the factory acts as on this project: the assignee of a claimed issue,
     /// the author of its claim comment and the account a session starts as.
     pub login: String,
-    /// The bot login (`<slug>[bot]`) of the GitHub App held for the repo's owner, which counts
-    /// as the factory wherever the login does: its label approves, its edits leave the text
-    /// approved, and its comments and pull requests are the factory's own. `None` when no App
-    /// is held for the owner or its slug could not be read: the factory is the login alone.
+    /// The bot login (`<slug>[bot]`) of the GitHub App held for the repo's owner, which is the
+    /// factory as the login is: its comments, its claim and its pull requests are the
+    /// factory's own. It is also trusted as an instructor is: its `factory:ready` label
+    /// approves an issue and its edits and renames leave the text approved, which the login's
+    /// do not unless the login is an instructor. `None` when no App is held for the owner or
+    /// its slug could not be read: the factory is the login alone.
     pub bot: Option<String>,
 }
 
@@ -751,9 +754,9 @@ fn post_once_on_pr(
 }
 
 /// A comment on `issue`, posted once. The `intent` step is recorded before the post, with the id
-/// of the newest marked comment of the login. A pass that finds the intent (`intended`) and not
+/// of the newest marked comment of the factory. A pass that finds the intent (`intended`) and not
 /// the line that follows the post does not know whether the post landed (an answer lost to a
-/// timeout or a 5xx), so it posts only when no comment of the login newer than that id is
+/// timeout or a 5xx), so it posts only when no comment of the factory newer than that id is
 /// already this text.
 fn post_once(
     ctx: &RunContext<'_>,
@@ -781,7 +784,7 @@ fn post_once(
 /// The first line of every stuck comment, as [`messages::stuck`] opens it.
 const STUCK_HEADER: &str = "The factory could not finish this issue and has released it.";
 
-/// Whether the newest comment of the project's login that carries the factory's marker, newer
+/// Whether the newest comment of the factory ([`newest_own`]) that carries its marker, newer
 /// than comment `above`, opens with `prefix`.
 fn newest_comment_starts_with(
     ctx: &RunContext<'_>,
@@ -793,7 +796,7 @@ fn newest_comment_starts_with(
     Ok(newest.is_some_and(|own| own.id > above && own.body.starts_with(prefix)))
 }
 
-/// A comment of the project's login as GitHub lists it.
+/// A comment as GitHub lists it.
 #[derive(serde::Deserialize)]
 struct CommentRow {
     id: u64,
@@ -810,7 +813,7 @@ struct CommentUser {
     login: String,
 }
 
-/// The newest comment of the project's login that ends with the factory's marker.
+/// The newest comment of the factory that ends with its marker: [`newest_own`].
 pub(crate) struct OwnComment {
     pub id: u64,
     /// As [`as_posted`] gives a text: lines ended `\n`, the end trimmed.
@@ -819,9 +822,10 @@ pub(crate) struct OwnComment {
     pub created_at: String,
 }
 
-/// The newest comment of the project's login on `issue` (or pull request) that ends with the
-/// factory's marker. Anyone can paste the marker, so only the login's own comment counts. The
-/// one reading of "has the factory already said this" for every comment it posts once.
+/// The newest comment of the factory on `issue` (or pull request), by the project's login or
+/// its App bot ([`is_own_comment`]), that ends with the factory's marker. Anyone can paste the
+/// marker, so only the factory's own comment counts. The one reading of "has the factory
+/// already said this" for every comment it posts once.
 pub(crate) fn newest_own(ctx: &RunContext<'_>, issue: u64) -> Result<Option<OwnComment>, RunError> {
     let args = vec![
         "api".to_string(),
@@ -832,9 +836,11 @@ pub(crate) fn newest_own(ctx: &RunContext<'_>, issue: u64) -> Result<Option<OwnC
     Ok(rows
         .into_iter()
         .filter(|row| {
-            row.user
-                .as_ref()
-                .is_some_and(|user| user.login.eq_ignore_ascii_case(&ctx.project.login))
+            is_own_comment(
+                row.user.as_ref().map(|user| user.login.as_str()),
+                &ctx.project.login,
+                ctx.project.bot.as_deref(),
+            )
         })
         .filter_map(|row| {
             let body = normal(&row.body.unwrap_or_default());
@@ -860,12 +866,12 @@ pub(crate) fn as_posted(ctx: &RunContext<'_>, said: &str) -> String {
     ))
 }
 
-/// The id of the newest comment of the login with the marker, 0 when there is none.
+/// The id of the newest comment of the factory with the marker, 0 when there is none.
 fn newest_own_id(ctx: &RunContext<'_>, issue: u64) -> Result<u64, RunError> {
     Ok(newest_own(ctx, issue)?.map_or(0, |own| own.id))
 }
 
-/// Whether the newest comment of the project's login that carries the factory's marker, newer
+/// Whether the newest comment of the factory ([`newest_own`]) that carries its marker, newer
 /// than comment `above`, is `said` as it is posted.
 fn newest_comment_is(
     ctx: &RunContext<'_>,

@@ -1608,6 +1608,21 @@ pub fn is_app_bot(login: &str, typename: Option<&str>, bot: &str) -> bool {
         || (typename == Some("Bot") && login.eq_ignore_ascii_case(slug))
 }
 
+/// Whether `login`, given by a read with GraphQL's `__typename` `typename` when it asked for one,
+/// is the factory on a project: its login `project_login`, matched without case, or the
+/// project's GitHub App bot `bot` ([`is_app_bot`]). The one rule for "the factory's own", behind
+/// its comments ([`is_own_comment`](super::write::is_own_comment)), its pull requests and its
+/// claim's removal of the ready label.
+pub fn is_factory(
+    login: &str,
+    typename: Option<&str>,
+    project_login: &str,
+    bot: Option<&str>,
+) -> bool {
+    login.eq_ignore_ascii_case(project_login)
+        || bot.is_some_and(|bot| is_app_bot(login, typename, bot))
+}
+
 /// Whose label approves an issue and whose edit or rename leaves its text approved: a human
 /// instructor ([`is_human_instructor`]), or the project's GitHub App bot `bot`, which is the
 /// factory itself. Any other App, one named like an instructor among them, is neither.
@@ -1724,10 +1739,10 @@ fn judge_text(
 
 /// Whether the factory may build the issue: an instructor (only ever a `User`) or the project's
 /// App bot `bot` applied the `ready` label in force now, and every body edit and title rename
-/// from that second on was an instructor's or the bot's. Only the newest timeline page is read: it holds the label in force and all
-/// after it, a full page without it is `label-history-incomplete`, and a page that may hide a
-/// rename in the label's second leaves the text unjudged. Label names match exactly; times
-/// compare as text.
+/// from that second on was an instructor's or the bot's. Only the newest timeline page is read:
+/// it holds the label in force and all after it, a full page without it is
+/// `label-history-incomplete`, and a page that may hide a rename in the label's second leaves
+/// the text unjudged. Label names match exactly; times compare as text.
 pub fn judge_approval(
     issue: &ApprovalIssue,
     ready: &str,
@@ -1751,13 +1766,13 @@ pub fn judge_approval(
 
 /// The approval a claim was made on, judged after the claim removed `ready`: [`judge_approval`]'s
 /// checks, made as of the claim rather than now. Only the label's newest event is judged. A
-/// removal by `project_login` (in any letter case) or by the project's App bot `bot` is the
-/// claim's, and the label it took off is
-/// the event before it; a label still on is the approval, as when the claim's removal is not on
-/// the timeline. Any other newest event (a removal by anyone else, a removal after a removal, or
-/// none) approves nothing, refused as [`judge_approval`] refuses a label it does not find. The
-/// text is judged from the label's second on, and a timeline page that may hide a rename in that
-/// second leaves it unjudged.
+/// removal by the factory, `project_login` (in any letter case) or the project's App bot `bot`
+/// ([`is_factory`]), is the claim's, and the label it took off is the event before it; a label
+/// still on is the approval, as when the claim's removal is not on the timeline. Any other
+/// newest event (a removal by anyone else, a removal after a removal, or none) approves nothing,
+/// refused as [`judge_approval`] refuses a label it does not find. The text is judged from the
+/// label's second on, and a timeline page that may hide a rename in that second leaves it
+/// unjudged.
 pub fn judge_claimed_approval(
     issue: &ApprovalIssue,
     ready: &str,
@@ -1784,9 +1799,7 @@ pub fn judge_claimed_approval(
         Some((true, label)) => Some(label),
         Some((false, removal))
             if removal.actor.as_ref().is_some_and(|actor| {
-                actor.login.eq_ignore_ascii_case(project_login)
-                    || bot
-                        .is_some_and(|bot| is_app_bot(&actor.login, actor.typename.as_deref(), bot))
+                is_factory(&actor.login, actor.typename.as_deref(), project_login, bot)
             }) =>
         {
             match events.next() {
@@ -1803,9 +1816,9 @@ pub fn judge_claimed_approval(
 /// `label-history-incomplete` on a full page of a longer history and `label-not-found`
 /// otherwise; a label applied by anyone but a human instructor or the project's App bot is
 /// refused; and every body edit and title rename from the label's second on must be an
-/// instructor's or the bot's, with a timeline page
-/// that may hide a rename in that second refused as `timeline-short-of-label` (when the body's
-/// edit history is whole) and a cut-off edit history as `edit-history-incomplete`.
+/// instructor's or the bot's, with a timeline page that may hide a rename in that second refused
+/// as `timeline-short-of-label` (when the body's edit history is whole) and a cut-off edit
+/// history as `edit-history-incomplete`.
 fn judge_chosen_label(
     issue: &ApprovalIssue,
     label: Option<&LabelChange>,

@@ -18,7 +18,7 @@ use std::str::FromStr;
 use foundry_proto::factory::RunId;
 use serde::Deserialize;
 
-use super::read::{gh_json, gh_pages, is_app_bot, pull_request};
+use super::read::{gh_json, gh_pages, is_factory, pull_request};
 use super::{Commenting, OtherKind, TextCheck, Tracker, TrackerError};
 use crate::factory::lifecycle::State;
 use crate::factory::text;
@@ -175,8 +175,9 @@ pub fn retry_stuck<G: Tracker + ?Sized>(
         Ok(instructors) => instructors,
         Err(why) => return Ok(Retried::NoInstructors(why)),
     };
-    // The Retry reads no project identity, so only the instructors' edits leave the text as it
-    // was: the factory never edits an issue's text, as its login or as its App.
+    // Deliberately stricter than a run's text checks, which also let the project's App bot
+    // edit: the Retry runs on whichever machine is asked, which need not hold the App, and it
+    // knows the project's login alone. Stricter only refuses a retry; it never approves text.
     if gh.text_check(repo, issue, approved_at, &instructors, None)? != TextCheck::Unchanged {
         return Ok(Retried::TextNotApproved);
     }
@@ -289,11 +290,9 @@ pub fn comment_on_pr<G: Commenting + ?Sized>(
 
 /// Whether a comment by `author` (`None`: a deleted account), as GitHub's REST listing names
 /// it, is the factory's: by `login`, matched ignoring ASCII case, or by the project's GitHub
-/// App bot `bot` ([`is_app_bot`]).
+/// App bot `bot` ([`is_factory`]).
 pub fn is_own_comment(author: Option<&str>, login: &str, bot: Option<&str>) -> bool {
-    author.is_some_and(|author| {
-        author.eq_ignore_ascii_case(login) || bot.is_some_and(|bot| is_app_bot(author, None, bot))
-    })
+    author.is_some_and(|author| is_factory(author, None, login, bot))
 }
 
 /// Writes the issue's one status comment, hidden, ending with [`STATUS_MARKER`]: edits the
