@@ -106,13 +106,16 @@ mod tests {
 
     use super::*;
 
-    const HOOKS: [Hook; 8] = [
+    const HOOKS: [Hook; 11] = [
         Hook::SessionStart,
         Hook::UserPromptSubmit,
         Hook::PreToolUse,
         Hook::PostToolUse,
         Hook::Notification,
+        Hook::IdleNotice,
         Hook::Stop,
+        Hook::SubagentStart,
+        Hook::SubagentStop,
         Hook::SessionEnd,
         Hook::Other,
     ];
@@ -221,6 +224,103 @@ mod tests {
         for state in [Idle, WaitingForYou] {
             assert_eq!(next_state(state, Event::Hook(Hook::Notification)), state);
         }
+    }
+
+    #[test]
+    fn claude_codes_idle_notice_is_its_own_hook_and_any_other_notification_is_not() {
+        let notification = |extra: serde_json::Value| {
+            let mut v = serde_json::json!({"hook_event_name": "Notification"});
+            v.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            Hook::from_payload(&v)
+        };
+        // What 2.1.322 sends 60 seconds after a turn ends, once no background agent is at work.
+        assert_eq!(
+            notification(serde_json::json!({
+                "message": "Claude is waiting for your input",
+                "notification_type": "idle_prompt",
+            })),
+            Some(Hook::IdleNotice)
+        );
+        // The kind decides, whatever the words, and the words alone do too.
+        assert_eq!(
+            notification(serde_json::json!({"message": "x", "notification_type": "idle_prompt"})),
+            Some(Hook::IdleNotice)
+        );
+        assert_eq!(
+            notification(serde_json::json!({"message": "Claude is waiting for your input"})),
+            Some(Hook::IdleNotice)
+        );
+        for asks in [
+            serde_json::json!({"message": "Which branch?"}),
+            serde_json::json!({
+                "message": "Claude needs your permission to use Bash",
+                "notification_type": "permission_prompt",
+            }),
+            serde_json::json!({"message": "Claude is waiting for your input now?"}),
+            serde_json::json!({}),
+        ] {
+            assert_eq!(notification(asks.clone()), Some(Hook::Notification), "{asks}");
+        }
+    }
+
+    #[test]
+    fn the_idle_notice_asks_nothing_from_any_state() {
+        for state in [Starting, Working, WaitingForYou, Idle] {
+            assert_eq!(next_state(state, Event::Hook(Hook::IdleNotice)), state);
+        }
+        // As any event does, it clears stuck.
+        assert_eq!(next_state(Stuck, Event::Hook(Hook::IdleNotice)), Working);
+    }
+
+    #[test]
+    fn subagent_hooks_are_named_and_change_nothing_but_stuck() {
+        assert_eq!(Hook::from_name("SubagentStart"), Hook::SubagentStart);
+        assert_eq!(Hook::from_name("SubagentStop"), Hook::SubagentStop);
+        for hook in [Hook::SubagentStart, Hook::SubagentStop] {
+            for state in STATES.into_iter().filter(|s| *s != Stuck) {
+                assert_eq!(next_state(state, Event::Hook(hook)), state, "{hook:?}");
+            }
+            assert_eq!(next_state(Stuck, Event::Hook(hook)), Working, "{hook:?}");
+        }
+    }
+
+    #[test]
+    fn a_stop_while_the_sessions_own_subagents_work_leaves_it_working() {
+        for state in [Starting, Working, WaitingForYou, Idle, Stuck] {
+            assert_eq!(
+                next_state_with_subagents(state, Event::Hook(Hook::Stop), true),
+                Working,
+                "{state:?}"
+            );
+            assert_eq!(
+                next_state_with_subagents(state, Event::Hook(Hook::Stop), false),
+                Idle,
+                "{state:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn subagents_at_work_change_no_other_rule() {
+        for state in STATES {
+            for event in events() {
+                if event == Event::Hook(Hook::Stop) && is_live(state) {
+                    continue;
+                }
+                assert_eq!(
+                    next_state_with_subagents(state, event, true),
+                    next_state(state, event),
+                    "{state:?} {event:?}"
+                );
+            }
+        }
+    }
+
+    /// Whether `state` is one a hook can still move.
+    fn is_live(state: SessionState) -> bool {
+        !matches!(state, Finished | Failed | Unreachable)
     }
 
     #[test]
