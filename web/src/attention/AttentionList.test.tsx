@@ -410,6 +410,29 @@ describe("Fleet alerts", () => {
     expect(within(group).queryByText(/foundryd secret set/)).toBeNull();
   });
 
+  it("opens a one-line alert, by click or keyboard, to all of what happened and what to do, its command as code", async () => {
+    const what = "Gateway on build-box cannot be checked: no token\nSecond line of detail";
+    const todo = "Run `foundryd secret set gateway-management` on it";
+    lists = [[as("gateway_unhealthy", { what, todo }), setupFailed]];
+    await renderApp(<Alerts />);
+    const group = await screen.findByRole("region", { name: "Fleet alerts" });
+    const line = within(group).getByRole("button", { name: "Gateway on build-box cannot be checked: no token" });
+    expect(line.getAttribute("aria-expanded")).toBe("false");
+    expect(within(group).queryByText("foundryd secret set gateway-management")).toBeNull();
+    fireEvent.click(line);
+    expect(line.getAttribute("aria-expanded")).toBe("true");
+    expect(within(group).getByText(/Second line of detail/)).toBeTruthy();
+    expect(within(group).getByText("foundryd secret set gateway-management").tagName).toBe("CODE");
+    fireEvent.click(line);
+    expect(within(group).queryByText("foundryd secret set gateway-management")).toBeNull();
+    const setup = within(group).getByRole("button", { name: setupFailed.what });
+    setup.focus();
+    expect(document.activeElement).toBe(setup);
+    fireEvent.click(setup);
+    expect(within(setup.closest("li")!).getByText(setupFailed.todo)).toBeTruthy();
+    expect(within(setup.closest("li")!).getByRole("button", { name: "Close terminal" })).toBeTruthy();
+  });
+
   it("keeps each one-line kind's todo in its line's title", async () => {
     const items = [offline, as("disk_low"), as("gateway_unhealthy"), as("update_refused"), overwritten, setupFailed];
     lists = [items];

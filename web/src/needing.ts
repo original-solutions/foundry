@@ -26,7 +26,7 @@ export interface Needing {
 export function needing(machines: MachineView[], board: { lane: Lane; cards: Card[] }[] = lanes(machines)): Needing[] {
   const needs = board.find((l) => l.lane === "needs")?.cards ?? [];
   return needs.flatMap((card) =>
-    needingRows(card.workspace).map((row) => ({ terminal: row.terminal, workspace: card.workspace.name, name: row.name, glyph: row.glyph, label: row.label, fullLabel: row.fullLabel, now: row.now })),
+    needingRows(card.workspace, card.rows).map((row) => ({ terminal: row.terminal, workspace: card.workspace.name, name: row.name, glyph: row.glyph, label: row.label, fullLabel: row.fullLabel, now: row.now })),
   );
 }
 

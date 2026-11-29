@@ -406,7 +406,7 @@ function Layout() {
                   </div>
                 )}
                 <main className="flex min-w-0 flex-1 flex-col">
-                  {/* In the flow, so what is below gives up the room it takes; none while all are empty, and at most half the screen. Folded cards sit beside the strip, an open one takes a row. */}
+                  {/* In the flow, so what is below gives up the room it takes; none while all are empty, and at most half the screen. The alerts chip sits beside the strip; on the first-run page the waiting list sits there, and the Fleet alerts group takes a row of its own. */}
                   <div className="flex max-h-[50dvh] shrink-0 flex-wrap content-start gap-2 overflow-y-auto p-2 empty:hidden">
                     {!lanesShown && next && <NextUp next={next.next} others={next.others} open={standing} />}
                     {firstRun && <WaitingList />}

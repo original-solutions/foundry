@@ -115,23 +115,46 @@ function Alerts({ items, error }: { items: AttentionItem[]; error: Error | null 
 }
 
 /**
- * One alert on one line: what happened (the first line of it; the whole, then what to do, in its title, so a
- * command such as `foundryd secret set …` is still there to read), its machine, then its link and buttons.
+ * One alert on one line: what happened (the first line of it; the whole, then what to do, in its title), its machine,
+ * then its link and buttons. As a group's line does, it opens, by click or keyboard, to all of what happened and what to
+ * do, so a command such as `foundryd secret set …` or a setup's "read its terminal" is there on a phone too.
  */
 function Alert({ item, acting }: { item: AttentionItem; acting: Acting }) {
+  const [open, setOpen] = useState(false);
   return (
     <li className="px-3 py-2">
       <div className="flex items-baseline gap-2">
         {/* w-0 and flex-1, as a group's line: the text is one unwrapped line and takes what is left. */}
-        <span title={`${item.what}\n\n${item.todo}`} className="w-0 min-w-0 flex-1 truncate text-neutral-200">
-          <Ticks text={collapsed(item.what)} />
-        </span>
+        <button
+          type="button"
+          aria-expanded={open}
+          title={`${item.what}\n\n${item.todo}`}
+          onClick={() => setOpen(!open)}
+          className="flex w-0 min-w-0 flex-1 items-baseline gap-1.5 text-left text-neutral-200 hover:text-neutral-50"
+        >
+          <span aria-hidden="true" className="text-neutral-500">
+            {open ? "▾" : "▸"}
+          </span>
+          <span className="truncate">
+            <Ticks text={collapsed(item.what)} />
+          </span>
+        </button>
         <span className="shrink-0 text-xs text-neutral-500">{item.machine_name}</span>
         <span className="flex shrink-0 gap-3">
           <Where item={item} />
           <Actions item={item} acting={acting} />
         </span>
       </div>
+      {open && (
+        <div className="space-y-1 py-1 pl-4">
+          <p className="whitespace-pre-line text-neutral-300">
+            <Ticks text={item.what} />
+          </p>
+          <p className="text-neutral-400">
+            <Ticks text={item.todo} />
+          </p>
+        </div>
+      )}
       <Outcome item={item} acting={acting} />
     </li>
   );

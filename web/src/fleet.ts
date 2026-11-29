@@ -527,10 +527,11 @@ export function sessionLabelIn(state: SessionState, run: FactoryRun | undefined)
 /**
  * The terminals of `workspace` that need you, most urgent first: those `needsYouIn` says do, and
  * no others. A held-up run none of whose terminals does has none; it is on the Factory view. The
- * board's needs-you lane, the tab's count and the next-up strip all go by it.
+ * board's needs-you lane, the tab's count and the next-up strip all go by it. A caller that holds the
+ * workspace's rows already sorted (a board card's) passes them as `sorted`, so they are not sorted again.
  */
-export function needingRows(workspace: WorkspaceView): Row[] {
-  return byUrgency(rows(workspace)).filter((r) => needsYouIn(r.glyph, workspace.factory));
+export function needingRows(workspace: WorkspaceView, sorted: Row[] = byUrgency(rows(workspace))): Row[] {
+  return sorted.filter((r) => needsYouIn(r.glyph, workspace.factory));
 }
 
 /** `rows` with what needs a person first, then what is busy, then the rest; ties keep their order. */
