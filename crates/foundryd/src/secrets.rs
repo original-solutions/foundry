@@ -3441,6 +3441,38 @@ mod tests {
         }
     }
 
+    /// A hand-edited key on one line, its armour and body run together, is still a key: every
+    /// form of it is hidden, also in text that leaves out the held ID.
+    #[test]
+    fn hide_known_hides_a_held_key_written_on_one_line() {
+        let pem = test_app_pem();
+        for glue in [" ", ""] {
+            let one_line = pem.lines().collect::<Vec<_>>().join(glue);
+            let secrets = MemorySecrets::default();
+            secrets
+                .set("github-app:acme", &format!("1\n{one_line}"))
+                .unwrap();
+            holds_no_key(&hide_known(&format!("quoted: {one_line} end"), &secrets));
+            for line in key_lines() {
+                assert_eq!(
+                    hide_known(&format!("line {line} seen"), &secrets),
+                    "line *** seen",
+                    "{glue:?}"
+                );
+            }
+        }
+    }
+
+    /// A body too short to be split matched is no key form: the held value is still hidden
+    /// whole, but its few characters are not hidden wherever they appear.
+    #[test]
+    fn a_held_app_with_a_short_body_hides_no_fragment_of_it() {
+        let secrets = MemorySecrets::default();
+        secrets.set("github-app:acme", "1\nab").unwrap();
+        assert!(app_key_values("1\nab").is_empty());
+        assert_eq!(hide_known("a tab of ab", &secrets), "a tab of ab");
+    }
+
     #[test]
     fn storing_an_app_or_a_github_token_says_no_restart_is_needed_and_others_say_restart() {
         for name in ["github-app:acme", "github:octocat"] {
