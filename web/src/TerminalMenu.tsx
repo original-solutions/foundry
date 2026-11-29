@@ -83,9 +83,14 @@ export function TerminalActions({ children, ...actions }: Actions & { children: 
     const timer = setTimeout(() => setArchived(undefined), ARCHIVED_FOR);
     return () => clearTimeout(timer);
   }, [archived]);
+  // Every terminal is tried, one that fails stopping none of the rest; the answer is the failures.
   const clearing = useMutation({
-    mutationFn: (ids: string[]) => Promise.all(ids.map(closeTerminal)),
-    onError: (error, ids) => setFailed(couldNot(ids.length === 1 ? "clear the terminal" : `clear ${ids.length} ended terminals`, error)),
+    mutationFn: async (ids: string[]) =>
+      (await Promise.allSettled(ids.map(closeTerminal))).flatMap((result): unknown[] => (result.status === "rejected" ? [result.reason] : [])),
+    onSuccess: (failures, ids) => {
+      if (failures.length === 0) return;
+      setFailed(couldNot(ids.length === 1 ? "clear the terminal" : `clear ${failures.length} of ${ids.length} ended terminals`, failures[0]));
+    },
   });
   const shell = useMutation({
     mutationFn: startShell,
