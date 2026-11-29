@@ -9776,6 +9776,107 @@ mod tests {
             );
         }
 
+        /// A session record of the builder in the workspace of issue 5, at `version`.
+        fn session_record(
+            id: SessionId,
+            owner: MachineId,
+            version: u64,
+            state: SessionState,
+        ) -> Record<Session> {
+            Record {
+                owner,
+                version,
+                deleted: false,
+                body: Session {
+                    id,
+                    workspace: WorkspaceId(uuid::Uuid::from_u128(0x77)),
+                    terminal: TerminalId(uuid::Uuid::from_u128(0x7a)),
+                    model: "opus".into(),
+                    state,
+                    name: None,
+                },
+            }
+        }
+
+        /// The builder at `version`, showing `sessions`, with an earlier session of the
+        /// workspace of issue 5 that had a turn, and `session_5` in `state`, at version 5.
+        fn builder_with_an_earlier_session(
+            version: u64,
+            sessions: u32,
+            state: SessionState,
+        ) -> StoreView {
+            let earlier = SessionId(uuid::Uuid::from_u128(0x7b));
+            builder_of(version, sessions, false)
+                .session(session_record(
+                    earlier,
+                    builder_machine(),
+                    2,
+                    SessionState::Finished,
+                ))
+                .turn(SessionTurn {
+                    session: earlier,
+                    workspace: WorkspaceId(uuid::Uuid::from_u128(0x77)),
+                    project: project_id(),
+                    turn: 1,
+                    prompts: 1,
+                    question: false,
+                })
+                .session(session_record(session_5(), builder_machine(), 5, state))
+                .build()
+        }
+
+        /// The run's own session is not the one its workspace answers first, and a sample newer
+        /// than the other session but older than this one does not end the hold.
+        #[test]
+        fn a_session_another_session_of_its_workspace_hides_still_holds_its_machine() {
+            let (mut x, mut y) = two_projects(1);
+            x.worker.inner.on_start_session(Ok(session_5()));
+            x.view = builder_at(3, 0, true);
+            x.hub.ready(5);
+            x.pass();
+            y.view = builder_with_an_earlier_session(4, 0, SessionState::Working);
+            y.hub.ready(7);
+            let theirs = y.pass();
+            assert!(y.claimed_issues().is_empty(), "{theirs:?}");
+            let reason = no_machine(&theirs, 7);
+            assert!(
+                reason.contains("builder: sessions 1 at limit 1"),
+                "{reason}"
+            );
+        }
+
+        /// The run's own session ended while another session of its workspace hid it: nothing
+        /// of it runs on the builder, and the hold ends.
+        #[test]
+        fn a_session_that_ended_while_another_hid_it_lets_its_machine_go() {
+            let (mut x, mut y) = two_projects(1);
+            x.worker.inner.on_start_session(Ok(session_5()));
+            x.view = builder_at(3, 0, true);
+            x.hub.ready(5);
+            x.pass();
+            y.view = builder_with_an_earlier_session(6, 0, SessionState::Failed);
+            y.hub.ready(7);
+            let theirs = y.pass();
+            assert_eq!(y.claimed_issues(), vec![7], "{theirs:?}");
+        }
+
+        /// The run's session runs on another machine than the one picked: the hold on the
+        /// picked machine ends at once.
+        #[test]
+        fn a_session_another_machine_runs_lets_the_picked_machine_go() {
+            let (mut x, mut y) = two_projects(1);
+            x.worker.inner.on_start_session(Ok(session_5()));
+            x.view = builder_at(3, 0, true);
+            x.hub.ready(5);
+            x.pass();
+            y.view = builder_of(3, 0, false)
+                .session(session_record(session_5(), me(), 9, SessionState::Working))
+                .build();
+            y.hub.ready(7);
+            let theirs = y.pass();
+            assert_eq!(y.claimed_issues(), vec![7], "{theirs:?}");
+        }
+
         /// A session start that never reached the builder launched nothing: the builder's next
         /// sample shows no session, and the run still holds it for the start the next pass sends.
         #[test]
