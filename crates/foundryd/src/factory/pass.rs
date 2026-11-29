@@ -15,11 +15,12 @@
 //!    on issues in `triage` or `building` that have no confirmed run, and the runs the fleet's
 //!    workspace names (`fac/<N>-<attempt>`) name on such issues, before any event. A run with
 //!    no event is carried on by `start::advance`, which reads the claim comment (the takeover).
-//! 4. An issue in `triage` or `building` whose newest claim comment by the project's login is
-//!    not Foundry's (the runner's marker, or a Foundry marker that does not parse), and that no
-//!    run of Foundry's holds, is a foreign claim: listed, and left alone. An issue with no claim
-//!    comment of the login and no workspace of a run is neither: it is left alone and not
-//!    listed, since nothing claimed it (a marker in another login's comment counts for nothing).
+//! 4. An issue in `triage` or `building` whose newest claim comment by the factory (the
+//!    project's login or its App bot, `newest_claim`) is not Foundry's (the runner's marker, or a
+//!    Foundry marker that does not parse), and that no run of Foundry's holds, is a foreign
+//!    claim: listed, and left alone. An issue with no claim comment of the factory and no
+//!    workspace of a run is neither: it is left alone and not listed, since nothing claimed it
+//!    (a marker in anyone else's comment counts for nothing).
 //!    The comments of such an issue are read again once its `updatedAt` in the snapshot has
 //!    moved, or after `RUN_READS_BACKSTOP` (30 minutes); until then the claim they last showed
 //!    is used.
@@ -325,8 +326,8 @@ pub struct Memo {
     /// What the run steps keep from one pass to the next, by run: each run's context shares
     /// it. A run that is no longer unfinished loses its entry.
     reads: Arc<Mutex<RunReads>>,
-    /// The newest claim comment of the login the comments of an issue in `triage` or
-    /// `building` that no run holds last showed, by issue number: reused while the issue's
+    /// The newest claim comment of the factory (the login or its App bot) the comments of an
+    /// issue in `triage` or `building` that no run holds last showed, by issue number: reused while the issue's
     /// `updatedAt` in the snapshot is the one they were read at, for [`RUN_READS_BACKSTOP`]. An
     /// issue that leaves both listings loses its entry.
     claims: BTreeMap<u64, KeptRead<Option<Claim>>>,
@@ -1454,7 +1455,11 @@ impl<'a, 'w> Pass<'a, 'w> {
             Some(claim) => claim,
             None => {
                 let comments = world.tracker.issue_comments(repo, issue.number)?;
-                let claim = newest_claim(&comments, &world.project.login);
+                let claim = newest_claim(
+                    &comments,
+                    &world.project.login,
+                    world.project.bot.as_deref(),
+                );
                 self.memo.keep_claim(issue.number, &claim, now);
                 claim
             }
@@ -3100,6 +3105,7 @@ mod tests {
                     id: project_id(),
                     repo: REPO.into(),
                     login: LOGIN.into(),
+                    bot: None,
                 },
                 shared,
                 book: Arc::new(Book::default()),
@@ -3831,6 +3837,51 @@ mod tests {
                 "{:?}",
                 rig.hub.writes()
             );
+        }
+
+        /// The project's GitHub App bot posts claim comments as the factory's login did: the
+        /// pass finds a claim of ours in one, and a claim of another factory's in another.
+        /// With no App held for the owner they are another login's comments, no claim at all.
+        #[test]
+        fn a_claim_comment_the_projects_app_bot_posted_is_found_as_the_logins_own() {
+            const BOT: &str = "original-solutions-foundry[bot]";
+            let run = RunId::new(REPO, 5, 1).unwrap();
+            let claim = |rig: &Rig| {
+                rig.hub.issue(5, &["factory:triage"]);
+                rig.hub.issue(4, &["factory:building"]);
+                for number in [4, 5] {
+                    rig.hub
+                        .edit(number, |issue| issue.assignees = vec![LOGIN.into()]);
+                }
+                rig.hub.comment_as(
+                    5,
+                    BOT,
+                    &crate::factory::github::claim_comment(
+                        &run,
+                        &Target::Machine(builder_machine()),
+                    ),
+                );
+                rig.hub.comment_as(
+                    4,
+                    BOT,
+                    "Claimed by machine vps.\n\n<!-- softfac:claim vps -->",
+                );
+            };
+            let mut rig = Rig::new();
+            rig.project.bot = Some(BOT.into());
+            claim(&rig);
+            let report = rig.pass();
+            assert_eq!(
+                report.foreign.iter().map(|f| f.issue).collect::<Vec<_>>(),
+                vec![4]
+            );
+            assert!(!rig.ledger.read(&run).unwrap().is_empty());
+
+            let mut rig = Rig::new();
+            claim(&rig);
+            let report = rig.pass();
+            assert!(report.foreign.is_empty(), "{:?}", report.foreign);
+            assert!(rig.ledger.read(&run).unwrap().is_empty());
         }
 
         #[test]
@@ -8493,6 +8544,7 @@ mod tests {
                 _: &str,
                 _: u64,
                 _: &str,
+                _: Option<&str>,
                 _: &str,
             ) -> Result<(), TrackerError> {
                 Err(TrackerError::Other {

@@ -46,6 +46,7 @@ use foundry_proto::ids::{ProjectId, SessionId, WorkspaceId};
 
 use super::config::ProjectConfig;
 use super::github::read::{factory_state, gh_pages};
+use super::github::write::is_own_comment;
 use super::github::{
     Commenting, IssueDetail, IssueSnapshot, MARKER, PullRequest, SnapshotIssue, TrackerError,
 };
@@ -98,7 +99,8 @@ pub enum RunError {
     Invalid(String),
 }
 
-/// The project a run belongs to: its id in P1, its repo and the login the factory acts as there.
+/// The project a run belongs to: its id in P1, its repo and who the factory is there: the login
+/// it acts as and, when the repo owner's GitHub App is held, that App's bot.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RunProject {
     pub id: ProjectId,
@@ -107,6 +109,13 @@ pub struct RunProject {
     /// The GitHub login the factory acts as on this project: the assignee of a claimed issue,
     /// the author of its claim comment and the account a session starts as.
     pub login: String,
+    /// The bot login (`<slug>[bot]`) of the GitHub App held for the repo's owner, which is the
+    /// factory as the login is: its comments, its claim and its pull requests are the
+    /// factory's own. It is also trusted as an instructor is: its `factory:ready` label
+    /// approves an issue and its edits and renames leave the text approved, which the login's
+    /// do not unless the login is an instructor. `None` when no App is held for the owner or
+    /// its slug could not be read: the factory is the login alone.
+    pub bot: Option<String>,
 }
 
 /// The factory settings a run reads: the fleet's (the model and effort a session starts with,
@@ -312,9 +321,13 @@ impl RunContext<'_> {
     /// The issue's status comment, written or edited.
     pub fn upsert_status(&self, issue: u64, body: &str) -> Result<(), RunError> {
         self.held()?;
-        Ok(self
-            .tracker
-            .upsert_status_comment(self.repo(), issue, &self.project.login, body)?)
+        Ok(self.tracker.upsert_status_comment(
+            self.repo(),
+            issue,
+            &self.project.login,
+            self.project.bot.as_deref(),
+            body,
+        )?)
     }
 
     /// A comment on pull request `pr`.
@@ -894,9 +907,9 @@ fn post_once_on_pr(
 }
 
 /// A comment on `issue`, posted once. The `intent` step is recorded before the post, with the id
-/// of the newest marked comment of the login. A pass that finds the intent (`intended`) and not
+/// of the newest marked comment of the factory. A pass that finds the intent (`intended`) and not
 /// the line that follows the post does not know whether the post landed (an answer lost to a
-/// timeout or a 5xx), so it posts only when no comment of the login newer than that id is
+/// timeout or a 5xx), so it posts only when no comment of the factory newer than that id is
 /// already this text.
 fn post_once(
     ctx: &RunContext<'_>,
@@ -924,7 +937,7 @@ fn post_once(
 /// The first line of every stuck comment, as [`messages::stuck`] opens it.
 const STUCK_HEADER: &str = "The factory could not finish this issue and has released it.";
 
-/// Whether the newest comment of the project's login that carries the factory's marker, newer
+/// Whether the newest comment of the factory ([`newest_own`]) that carries its marker, newer
 /// than comment `above`, opens with `prefix`.
 fn newest_comment_starts_with(
     ctx: &RunContext<'_>,
@@ -936,7 +949,7 @@ fn newest_comment_starts_with(
     Ok(newest.is_some_and(|own| own.id > above && own.body.starts_with(prefix)))
 }
 
-/// A comment of the project's login as GitHub lists it.
+/// A comment as GitHub lists it.
 #[derive(serde::Deserialize)]
 struct CommentRow {
     id: u64,
@@ -953,7 +966,7 @@ struct CommentUser {
     login: String,
 }
 
-/// The newest comment of the project's login that ends with the factory's marker.
+/// The newest comment of the factory that ends with its marker: [`newest_own`].
 pub(crate) struct OwnComment {
     pub id: u64,
     /// As [`as_posted`] gives a text: lines ended `\n`, the end trimmed.
@@ -962,9 +975,10 @@ pub(crate) struct OwnComment {
     pub created_at: String,
 }
 
-/// The newest comment of the project's login on `issue` (or pull request) that ends with the
-/// factory's marker. Anyone can paste the marker, so only the login's own comment counts. The
-/// one reading of "has the factory already said this" for every comment it posts once.
+/// The newest comment of the factory on `issue` (or pull request), by the project's login or
+/// its App bot ([`is_own_comment`]), that ends with the factory's marker. Anyone can paste the
+/// marker, so only the factory's own comment counts. The one reading of "has the factory
+/// already said this" for every comment it posts once.
 pub(crate) fn newest_own(ctx: &RunContext<'_>, issue: u64) -> Result<Option<OwnComment>, RunError> {
     let args = vec![
         "api".to_string(),
@@ -975,9 +989,11 @@ pub(crate) fn newest_own(ctx: &RunContext<'_>, issue: u64) -> Result<Option<OwnC
     Ok(rows
         .into_iter()
         .filter(|row| {
-            row.user
-                .as_ref()
-                .is_some_and(|user| user.login.eq_ignore_ascii_case(&ctx.project.login))
+            is_own_comment(
+                row.user.as_ref().map(|user| user.login.as_str()),
+                &ctx.project.login,
+                ctx.project.bot.as_deref(),
+            )
         })
         .filter_map(|row| {
             let body = normal(&row.body.unwrap_or_default());
@@ -1003,12 +1019,12 @@ pub(crate) fn as_posted(ctx: &RunContext<'_>, said: &str) -> String {
     ))
 }
 
-/// The id of the newest comment of the login with the marker, 0 when there is none.
+/// The id of the newest comment of the factory with the marker, 0 when there is none.
 fn newest_own_id(ctx: &RunContext<'_>, issue: u64) -> Result<u64, RunError> {
     Ok(newest_own(ctx, issue)?.map_or(0, |own| own.id))
 }
 
-/// Whether the newest comment of the project's login that carries the factory's marker, newer
+/// Whether the newest comment of the factory ([`newest_own`]) that carries its marker, newer
 /// than comment `above`, is `said` as it is posted.
 fn newest_comment_is(
     ctx: &RunContext<'_>,
@@ -1440,6 +1456,30 @@ pub(crate) mod testing {
     /// When the instructor applied `factory:ready`.
     pub const LABELED_AT: &str = "2026-10-04T10:00:00Z";
     pub const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+    /// The GitHub App bot of the project a test gives one, as REST names it.
+    pub const APP_BOT: &str = "original-solutions-foundry[bot]";
+    /// The same bot's login as GraphQL names it (`__typename: "Bot"`).
+    pub const APP_SLUG: &str = "original-solutions-foundry";
+
+    /// `answer`, an approval read, with every actor or editor whose login is [`APP_SLUG`] a
+    /// `Bot`, as GraphQL gives the App's own acts.
+    pub fn with_the_bot(answer: &str) -> String {
+        fn walk(value: &mut Value) {
+            match value {
+                Value::Object(map) => {
+                    if map.get("login").and_then(Value::as_str) == Some(APP_SLUG) {
+                        map.insert("__typename".into(), json!("Bot"));
+                    }
+                    map.values_mut().for_each(walk);
+                }
+                Value::Array(items) => items.iter_mut().for_each(walk),
+                _ => {}
+            }
+        }
+        let mut value: Value = serde_json::from_str(answer).unwrap();
+        walk(&mut value);
+        value.to_string()
+    }
 
     /// A pull request GitHub shows.
     #[derive(Clone, Debug)]
@@ -1577,6 +1617,20 @@ pub(crate) mod testing {
                 "baseRefName": base,
                 "isCrossRepository": cross,
                 "author": {"__typename": "User", "login": author},
+            }));
+        }
+
+        /// What the closing-pull-requests query answers: one open pull request closing the
+        /// issue, by the GitHub App bot [`APP_SLUG`].
+        pub fn closing_pull_by_the_bot(&self, number: u64, head: &str, base: &str) {
+            self.lock().closing.push(json!({
+                "number": number,
+                "url": format!("https://github.com/{REPO}/pull/{number}"),
+                "state": "OPEN",
+                "headRefName": head,
+                "baseRefName": base,
+                "isCrossRepository": false,
+                "author": {"__typename": "Bot", "login": APP_SLUG},
             }));
         }
 
@@ -2025,6 +2079,7 @@ pub(crate) mod testing {
                     id: project_id(),
                     repo: REPO.into(),
                     login: LOGIN.into(),
+                    bot: None,
                 },
                 config: config(),
                 settings: RunSettings {
@@ -4265,6 +4320,70 @@ mod tests {
         #[test]
         fn starts_again_with_no_record() {
             assert_eq!(time_waited(None, 3, 9_000), None);
+        }
+    }
+
+    mod the_status_comment_of_a_projects_app_bot {
+        use super::*;
+
+        /// The status comment the project's GitHub App bot posted is the project's own: the
+        /// next status edits it in place. With no App held for the owner it is another login's,
+        /// and a new comment is posted.
+        #[test]
+        fn is_edited_in_place_when_the_project_has_the_bot() {
+            let old = format!("old\n\n{STATUS_MARKER}");
+            let mut rig = Rig::new();
+            rig.project.bot = Some(APP_BOT.into());
+            let id = rig.sim.comment_as(APP_BOT, &old);
+            rig.ctx().upsert_status(ISSUE, "new").unwrap();
+            assert_eq!(rig.sim.comments().len(), 1);
+            assert!(rig.sim.comments()[0].starts_with("new"));
+            let writes = rig.sim.writes();
+            assert_eq!(writes.len(), 1, "{writes:?}");
+            assert!(
+                writes[0].contains(&format!("PATCH repos/{REPO}/issues/comments/{id}")),
+                "{writes:?}"
+            );
+
+            let rig = Rig::new();
+            rig.sim.comment_as(APP_BOT, &old);
+            rig.ctx().upsert_status(ISSUE, "new").unwrap();
+            assert_eq!(rig.sim.comments().len(), 2);
+            assert_eq!(rig.sim.comments()[0], old);
+            let writes = rig.sim.writes();
+            assert!(
+                writes.len() == 1 && writes[0].starts_with(&format!("issue comment {ISSUE}")),
+                "{writes:?}"
+            );
+        }
+    }
+
+    mod the_newest_own_comment_of_a_projects_app_bot {
+        use super::*;
+
+        /// A comment the project's GitHub App bot posted with the factory's marker is the
+        /// project's own, as its login's is. Another App's is not, and with no App held for the
+        /// owner neither is the bot's.
+        #[test]
+        fn is_found_when_the_project_has_the_bot() {
+            let marked = format!("said\n\n{MARKER}");
+            let mut rig = Rig::new();
+            rig.project.bot = Some(APP_BOT.into());
+            let id = rig.sim.comment_as(APP_BOT, &marked);
+            let found = newest_own(&rig.ctx(), ISSUE).unwrap();
+            assert_eq!(found.map(|own| own.id), Some(id));
+
+            rig.sim.comment_as("other-app[bot]", &marked);
+            let found = newest_own(&rig.ctx(), ISSUE).unwrap();
+            assert_eq!(
+                found.map(|own| own.id),
+                Some(id),
+                "another App's is no one's"
+            );
+
+            let rig = Rig::new();
+            rig.sim.comment_as(APP_BOT, &marked);
+            assert!(newest_own(&rig.ctx(), ISSUE).unwrap().is_none());
         }
     }
 }
