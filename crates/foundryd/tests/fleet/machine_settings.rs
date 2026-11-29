@@ -1,11 +1,9 @@
 //! Fleet tests of a secret stored from one machine's UI and carried to the machine it names:
 //! it lands in that machine's secret store only, and in no record, answer or log line.
 
-use std::collections::BTreeMap;
-use std::io;
 use std::net::SocketAddr;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use foundry_proto::ids::MachineId;
@@ -13,7 +11,7 @@ use foundry_proto::messages::{MACHINE_SETTINGS_SINCE, PeerMessage};
 use foundry_proto::settings::Machine;
 use foundryd::api::{self, Api};
 use foundryd::gateway::Reader;
-use foundryd::secrets::{Edit, Kept, Secrets, SecretsError};
+use foundryd::secrets::{Kept, Secrets};
 use foundryd::sessions::{self, Sessions};
 use foundryd::store::Store;
 use foundryd::sync::{Conn, Dialer, Peers};
@@ -31,85 +29,11 @@ const WAIT: Duration = Duration::from_secs(20);
 /// A token as a user pastes it.
 const TOKEN: &str = "ghp_FleetSettingsToken0123456789abcdef";
 
-/// Everything every thread logs, from the first call to the end of the test binary.
-#[derive(Clone, Default)]
-struct Logged(Arc<Mutex<Vec<u8>>>);
-
-impl io::Write for Logged {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
-impl Logged {
-    fn everywhere() -> Logged {
-        static EVERYWHERE: OnceLock<Logged> = OnceLock::new();
-        EVERYWHERE
-            .get_or_init(|| {
-                let logged = Logged::default();
-                let writer = logged.clone();
-                tracing::subscriber::set_global_default(
-                    tracing_subscriber::fmt()
-                        .with_max_level(tracing::level_filters::LevelFilter::TRACE)
-                        .with_writer(move || writer.clone())
-                        .with_ansi(false)
-                        .finish(),
-                )
-                .expect("no other test installs a global tracing subscriber");
-                logged
-            })
-            .clone()
-    }
-
-    fn text(&self) -> String {
-        String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
-    }
-}
-
-/// A secret store in memory.
-#[derive(Default)]
-struct Memory(Mutex<BTreeMap<String, String>>);
-
-impl Secrets for Memory {
-    fn get(&self, name: &str) -> Result<Option<String>, SecretsError> {
-        Ok(self.0.lock().unwrap().get(name).cloned())
-    }
-
-    fn set(&self, name: &str, value: &str) -> Result<(), SecretsError> {
-        self.0
-            .lock()
-            .unwrap()
-            .insert(name.to_owned(), value.to_owned());
-        Ok(())
-    }
-
-    fn update(&self, name: &str, edit: Edit<'_>) -> Result<(), SecretsError> {
-        let mut held = self.0.lock().unwrap();
-        if let Some(value) = edit(held.get(name).cloned()) {
-            held.insert(name.to_owned(), value);
-        }
-        Ok(())
-    }
-
-    fn names(&self) -> Result<Vec<String>, SecretsError> {
-        Ok(self.0.lock().unwrap().keys().cloned().collect())
-    }
-
-    fn entries(&self) -> Result<BTreeMap<String, String>, SecretsError> {
-        Ok(self.0.lock().unwrap().clone())
-    }
-}
-
 /// A machine's settings routes on a loopback port, over its store and peers and a secret store
 /// of its own, and the carry layer that sends a call naming another machine there.
 struct Served {
     addr: SocketAddr,
-    secrets: Arc<Kept<Memory>>,
+    secrets: Arc<Kept<crate::factory::Held>>,
     server: JoinHandle<()>,
     _dir: TempDir,
 }
@@ -148,7 +72,7 @@ impl Served {
                 gateway_url: Some("http://127.0.0.1:9/gateway".into()),
             },
         ));
-        let secrets = Arc::new(Kept::new(Memory::default()));
+        let secrets = Arc::new(Kept::new(crate::factory::Held::default()));
         let mut api = Api::new(
             store,
             peers.clone(),

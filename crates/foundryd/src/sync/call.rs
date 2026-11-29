@@ -15,9 +15,9 @@
 //!
 //! A call goes only to a machine in the machine list, heard from within [`OFFLINE_AFTER`], with
 //! an open record link that speaks the protocol its route needs ([`needs`]): [`UPDATES_SINCE`]
-//! for a machine's install, [`MACHINE_SETTINGS_SINCE`] for its secret or default login, [`CALLS_SINCE`] for every other. Any other is refused before a link
-//! opens, so the refusal changes nothing anywhere and an older machine is never sent one. No end
-//! ever logs a body.
+//! for a machine's install, [`MACHINE_SETTINGS_SINCE`] for its secret or default login,
+//! [`CALLS_SINCE`] for every other. Any other is refused before a link opens, so the refusal
+//! changes nothing anywhere and an older machine is never sent one. No end ever logs a body.
 //!
 //! A route whose answer must leave before this daemon stops, a machine's install, asks for the
 //! stop with [`STOP_AFTER`] on its answer to a carried call. B then fires the [`Stop`] its
