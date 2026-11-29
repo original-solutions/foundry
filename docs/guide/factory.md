@@ -16,7 +16,7 @@ With no project on, the line stands empty under `Nothing is on the line yet.`, a
 
 ## An issue's labels
 
-An issue's place on the line is its `factory:` label on GitHub, and it holds one at a time. The factory moves most of them. A person moves an issue into `factory:ready`, from `proposed`, from `needs-info`, or from `stuck`. A merged pull request or a closed issue ends the run and leaves the label at `factory:pr-open`.
+An issue's place on the line is its `factory:` label on GitHub, and it holds one at a time. The factory moves most of them. A person moves an issue into `factory:ready`: a new issue, or one at `proposed`, `needs-info` or `stuck`. When the run's pull request is merged or closed, or a person closes the issue, the run ends and the factory leaves the label as it is, so a pull request merged after it passed the gate leaves `factory:pr-open`.
 
 ![The factory labels: proposed, ready, triage, building and pr-open along the main line, with needs-info and stuck below it, and a person moving issues back to ready](images/factory-labels.png)
 
