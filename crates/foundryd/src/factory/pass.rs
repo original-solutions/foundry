@@ -4934,6 +4934,50 @@ mod tests {
             );
         }
 
+        /// The resume's machine is picked through the book: another project's pass counts it
+        /// once the resume is placed.
+        #[test]
+        fn a_resume_placed_on_the_builder_holds_it_against_another_project_s_claims() {
+            let mut rig = Rig::new();
+            rig.shared.limits.insert(builder_machine(), limits(1));
+            rig.shared.project_factory.insert(
+                other_project(),
+                ProjectFactory {
+                    on: true,
+                    login: LOGIN.into(),
+                    ..Default::default()
+                },
+            );
+            gated(&mut rig);
+            away(&mut rig, UNREACHABLE_FOR, 2);
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            rig.view = fleet();
+            rig.worker
+                .inner
+                .on_create(Ok(WorkspaceId(uuid::Uuid::from_u128(0x5e8))));
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            assert!(
+                rig.creates().iter().any(|c| c.name == "fac/5-1-r1"),
+                "the resume workspace is asked for: {:?}",
+                rig.creates()
+            );
+            let mut other = Rig::new();
+            other.project.id = other_project();
+            other.shared = rig.shared.clone();
+            other.book = rig.book.clone();
+            other.hub.ready(7);
+            let theirs = other.pass();
+            assert!(other.claimed_issues().is_empty(), "{theirs:?}");
+            let reason = waiting_reason(&theirs, 7).unwrap_or_default();
+            assert!(
+                reason.starts_with("no machine can take it now")
+                    && reason.contains("builder: sessions 1 at limit 1"),
+                "{reason}"
+            );
+        }
+
         #[test]
         fn records_nothing_and_stays_building_short_of_15_minutes() {
             let mut rig = Rig::new();
@@ -8756,13 +8800,38 @@ mod tests {
             run(&world, &mut rig.memo)
         }
 
+        /// The builder, which takes two sessions and runs one of another run, at `version`, with
+        /// the record of `session` when one is given.
+        fn builder_running_one(version: u64, session: Option<Record<Session>>) -> StoreView {
+            let mut view = StoreView::builder()
+                .online(me())
+                .online(builder_machine())
+                .sample(Record {
+                    version,
+                    ..sample(builder_machine(), 1)
+                })
+                .held(
+                    builder_machine(),
+                    MachineHeld {
+                        logins: vec![LOGIN.into()],
+                        skill: true,
+                        ..Default::default()
+                    },
+                );
+            if let Some(session) = session {
+                view = view.session(session);
+            }
+            view.build()
+        }
+
         /// A feedback round placed on the builder holds it against another project's claims
-        /// once its pass has ended, until the builder's samples show its session.
+        /// once its pass has ended, until the builder's samples are newer than the round's
+        /// session: then the round's session, if it still runs, is in the samples alone.
         #[test]
-        fn a_feedback_round_holds_its_machine_against_another_project_s_claims() {
+        fn a_feedback_round_holds_its_machine_until_a_sample_shows_its_session() {
             let mut rig = Rig::new();
-            rig.fleet_settings(|f| f.max_runs = 2);
-            rig.shared.limits.insert(builder_machine(), limits(1));
+            rig.fleet_settings(|f| f.max_runs = 3);
+            rig.shared.limits.insert(builder_machine(), limits(2));
             rig.shared.project_factory.insert(
                 other_project(),
                 ProjectFactory {
@@ -8771,6 +8840,7 @@ mod tests {
                     ..Default::default()
                 },
             );
+            rig.view = builder_running_one(3, None);
             let run = in_pr_open(&rig);
             let book = Arc::new(Book::default());
             let report = pass_finding(&mut rig, &book, vec![review()]);
@@ -8786,15 +8856,58 @@ mod tests {
             other.project.id = other_project();
             other.shared = rig.shared.clone();
             other.book = book.clone();
+            other.view = builder_running_one(3, None);
             other.hub.ready(7);
             let theirs = other.pass();
             assert!(other.claimed_issues().is_empty(), "{theirs:?}");
             let reason = waiting_reason(&theirs, 7).unwrap_or_default();
             assert!(
                 reason.starts_with("no machine can take it now")
-                    && reason.contains("builder: sessions 1 at limit 1"),
+                    && reason.contains("builder: sessions 2 at limit 2"),
                 "{reason}"
             );
+
+            // The round's session starts on the builder, and the run's pass reads its ledger.
+            let workspace = WorkspaceId(uuid::Uuid::from_u128(0x3f1));
+            let session = SessionId(uuid::Uuid::from_u128(0x3f2));
+            rig.ledger
+                .write(
+                    &run,
+                    &Event::SessionLaunched {
+                        thread_id: session.to_string(),
+                        worktree: Some(workspace.to_string()),
+                        branch: Some("fac/3-1".into()),
+                        model_instance: None,
+                        model: None,
+                        model_options: None,
+                        resumed_from: None,
+                        base: Some("main".into()),
+                        title: Some("Issue 3".into()),
+                    },
+                    &Cause::new(CauseStep::Start, "test"),
+                )
+                .unwrap();
+            pass_finding(&mut rig, &book, Vec::new());
+            // The round's session has run and ended, and the builder's sample after its record
+            // shows the one session of the other run: the round holds the builder no more.
+            other.view = builder_running_one(
+                6,
+                Some(Record {
+                    owner: builder_machine(),
+                    version: 4,
+                    deleted: false,
+                    body: Session {
+                        id: session,
+                        workspace,
+                        terminal: TerminalId(uuid::Uuid::from_u128(0x3f3)),
+                        model: "opus".into(),
+                        state: SessionState::Finished,
+                        name: None,
+                    },
+                }),
+            );
+            let theirs = other.pass();
+            assert_eq!(other.claimed_issues(), vec![7], "{theirs:?}");
         }
 
         #[test]
@@ -9617,6 +9730,15 @@ mod tests {
         /// workspace of issue 5 is set up, so a run of 5 starts its session in its claim's
         /// own advance.
         fn builder_at(version: u64, sessions: u32, ready: bool) -> StoreView {
+            builder_of(version, sessions, ready).build()
+        }
+
+        /// The builder of `builder_at`'s view, to add records to.
+        fn builder_of(
+            version: u64,
+            sessions: u32,
+            ready: bool,
+        ) -> crate::factory::worker::FleetViewBuilder {
             let mut view = StoreView::builder()
                 .online(me())
                 .online(builder_machine())
@@ -9661,7 +9783,32 @@ mod tests {
                         },
                     });
             }
-            view.build()
+            view
+        }
+
+        /// The session a run of issue 5 starts, in the workspace `builder_at` sets up.
+        fn session_5() -> SessionId {
+            SessionId(uuid::Uuid::from_u128(0x79))
+        }
+
+        /// As `builder_at`, and the record of `session_5` on the builder at `session_at`: the
+        /// builder's samples newer than it count the session.
+        fn builder_showing(version: u64, sessions: u32, session_at: u64) -> StoreView {
+            builder_of(version, sessions, false)
+                .session(Record {
+                    owner: builder_machine(),
+                    version: session_at,
+                    deleted: false,
+                    body: Session {
+                        id: session_5(),
+                        workspace: WorkspaceId(uuid::Uuid::from_u128(0x77)),
+                        terminal: TerminalId(uuid::Uuid::from_u128(0x7a)),
+                        model: "opus".into(),
+                        state: SessionState::Working,
+                        name: None,
+                    },
+                })
+                .build()
         }
 
         fn no_machine(report: &PassReport, issue: u64) -> String {
@@ -9728,6 +9875,7 @@ mod tests {
         #[test]
         fn a_run_whose_session_the_samples_show_is_not_counted_twice() {
             let (mut x, mut y) = two_projects(2);
+            x.worker.inner.on_start_session(Ok(session_5()));
             x.view = builder_at(3, 0, true);
             x.hub.ready(5);
             let report = x.pass();
@@ -9744,17 +9892,18 @@ mod tests {
                 let report = x.pass();
                 assert_eq!(report.failed, None, "{report:?}");
             }
-            y.view = builder_at(6, 1, false);
+            y.view = builder_showing(6, 1, 4);
             y.hub.ready(7);
             let theirs = y.pass();
             assert_eq!(y.claimed_issues(), vec![7], "{theirs:?}");
         }
 
-        /// The builder's first sample after the session started shows it, and another
+        /// The builder's first sample after the session's record shows it, and another
         /// project's pass reads that sample before this project's next pass: it is counted once.
         #[test]
         fn the_first_sample_after_the_session_started_counts_it_without_this_project_s_next_pass() {
             let (mut x, mut y) = two_projects(2);
+            x.worker.inner.on_start_session(Ok(session_5()));
             x.view = builder_at(3, 0, true);
             x.hub.ready(5);
             let report = x.pass();
@@ -9765,10 +9914,62 @@ mod tests {
                     .any(|(run, said)| run.issue() == 5 && said.contains("session started")),
                 "{report:?}"
             );
-            y.view = builder_at(4, 1, false);
+            y.view = builder_showing(5, 1, 4);
             y.hub.ready(7);
             let theirs = y.pass();
             assert_eq!(y.claimed_issues(), vec![7], "{theirs:?}");
+        }
+
+        /// A sample of the builder older than the session's record, which reaches this machine
+        /// after the session started, does not count it: the hold does.
+        #[test]
+        fn a_sample_written_before_the_session_s_record_does_not_end_its_hold() {
+            let (mut x, mut y) = two_projects(1);
+            x.worker.inner.on_start_session(Ok(session_5()));
+            x.view = builder_at(3, 0, true);
+            x.hub.ready(5);
+            let report = x.pass();
+            assert!(
+                report
+                    .runs
+                    .iter()
+                    .any(|(run, said)| run.issue() == 5 && said.contains("session started")),
+                "{report:?}"
+            );
+            y.view = builder_showing(4, 0, 5);
+            y.hub.ready(7);
+            let theirs = y.pass();
+            assert!(y.claimed_issues().is_empty(), "{theirs:?}");
+            let reason = no_machine(&theirs, 7);
+            assert!(
+                reason.contains("builder: sessions 1 at limit 1"),
+                "{reason}"
+            );
+        }
+
+        /// A session start that never reached the builder launched nothing: the builder's next
+        /// sample shows no session, and the run still holds it for the start the next pass sends.
+        #[test]
+        fn a_session_start_that_never_reached_the_machine_keeps_its_hold() {
+            let (mut x, mut y) = two_projects(1);
+            x.worker
+                .inner
+                .on_start_session(Err(crate::factory::worker::WorkerError::Unreachable(
+                    "cut off".into(),
+                )));
+            x.view = builder_at(3, 0, true);
+            x.hub.ready(5);
+            let report = x.pass();
+            assert_eq!(x.claimed_issues(), vec![5], "{report:?}");
+            y.view = builder_at(4, 0, false);
+            y.hub.ready(7);
+            let theirs = y.pass();
+            assert!(y.claimed_issues().is_empty(), "{theirs:?}");
+            let reason = no_machine(&theirs, 7);
+            assert!(
+                reason.contains("builder: sessions 1 at limit 1"),
+                "{reason}"
+            );
         }
 
         /// A pass of this project that runs again before the builder samples again still counts
