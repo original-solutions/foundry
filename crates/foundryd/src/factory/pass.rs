@@ -6194,21 +6194,23 @@ mod tests {
         }
 
         #[test]
-        fn a_claim_that_reuses_its_own_slot_is_not_claimed_when_no_machine_passes_the_limits() {
+        fn a_claim_that_reuses_its_own_slot_waits_behind_a_refusal_that_kept_no_machine() {
+            // Issue 4 is refused for the limits, with no machine kept. Issue 5 reuses its own
+            // slot and waits with that reason, its blockers left unread: it is blocked by #2,
+            // which it would say had it been read and placed again.
             let mut x = Rig::new();
             x.hub.ready(4);
             x.hub.ready(5);
+            x.hub.issue(2, &[]);
+            x.hub.edit(5, |issue| issue.linked = vec![2]);
             x.run_in(5, 1, State::Triage);
             x.view = StoreView::builder().online(me()).build();
             let report = x.pass();
             assert_eq!(report.failed, None, "{report:?}");
             assert!(x.claimed_issues().is_empty(), "{report:?}");
-            for n in [4, 5] {
-                assert!(
-                    waiting_reason(&report, n).is_some_and(|r| r.contains("no machine")),
-                    "{report:?}"
-                );
-            }
+            let refused = waiting_reason(&report, 4).unwrap_or_default();
+            assert!(refused.contains("no machine"), "{report:?}");
+            assert_eq!(waiting_reason(&report, 5), Some(refused), "{report:?}");
         }
 
         #[test]
