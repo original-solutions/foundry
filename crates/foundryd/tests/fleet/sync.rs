@@ -2341,6 +2341,54 @@ async fn an_accepting_end_on_a_link_before_protocol_8_asks_from_the_cursor() {
         messages_for(&mut conn, Duration::from_secs(3)).await;
         drop(conn);
     }
+
+    // The first link on 8 after them asks from zero: the accepting end goes by the link's own
+    // protocol, not the last one noted.
+    let (_conn, hello) = link_as(a, peer, 3).await;
+    assert_eq!(asked_above(&hello, peer), 0, "{hello}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_record_of_another_owners_at_the_end_does_not_end_a_factory_catch_up_from_zero() {
+    let peer = MachineId::random();
+    let fleet = Fleet::start_with(1, &[peer]);
+    let a = &fleet.daemons[0];
+    let theirs = events_of(peer, 4);
+    hold(a, peer, &theirs[..3]);
+
+    // A record the peer does not own is refused, and the link goes on, but it is not the
+    // peer's record at the end its hello named.
+    let (mut conn, hello) = link_as(a, peer, 4).await;
+    assert_eq!(asked_above(&hello, peer), 0, "{hello}");
+    let others = FactoryRecord {
+        owner: MachineId::random(),
+        ..theirs[3].clone()
+    };
+    send_factory(&mut conn, &[theirs[0].clone(), others]).await;
+    drop(conn);
+
+    let (_conn, hello) = link_as(a, peer, 4).await;
+    assert_eq!(asked_above(&hello, peer), 0, "{hello}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn while_the_catch_up_state_cannot_be_read_a_hello_asks_from_the_cursor() {
+    let peer = MachineId::random();
+    let fleet = Fleet::start_with(1, &[peer]);
+    let a = &fleet.daemons[0];
+    hold(a, peer, &events_of(peer, 3));
+    rusqlite::Connection::open(&a.db)
+        .unwrap()
+        .execute_batch("DROP TABLE factory_catch_up")
+        .unwrap();
+
+    // The store cannot say whether the peer was caught up, so the hello asks from the cursor
+    // rather than for everything, on each link.
+    for _ in 0..2 {
+        let (conn, hello) = link_as(a, peer, 3).await;
+        assert_eq!(asked_above(&hello, peer), 3, "{hello}");
+        drop(conn);
+    }
 }
 
 #[tokio::test(start_paused = true)]
