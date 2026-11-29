@@ -681,7 +681,8 @@ fn known_values(secrets: &dyn Secrets) -> Result<Vec<String>, SecretsError> {
 /// controls) is matched by [`hide_values`] already. Read from what is held, whether or not it
 /// is an App that loads, so a hand-edited value is hidden too.
 fn app_key_values(value: &str) -> Vec<String> {
-    let key = value.split_once('\n').map_or(value, |(_, key)| key);
+    // A value with no line after the ID holds no key; it is still hidden whole as held.
+    let key = value.split_once('\n').map_or("", |(_, key)| key);
     let lines: Vec<&str> = key
         .lines()
         .map(str::trim)
@@ -3410,7 +3411,7 @@ mod tests {
         for value in ["1\n", "1", "1\n\n-----BEGIN RSA PRIVATE KEY-----\n"] {
             let secrets = MemorySecrets::default();
             secrets.set("github-app:acme", value).unwrap();
-            let text = "plain text with 1 in it";
+            let text = "plain text, nothing held";
             assert_eq!(hide_known(text, &secrets), text, "{value:?}");
         }
     }

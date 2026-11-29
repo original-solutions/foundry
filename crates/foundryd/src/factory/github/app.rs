@@ -6,9 +6,8 @@
 //! owner's installation in `GET /app/installations`, and posts
 //! `/app/installations/{id}/access_tokens` for a token. It keeps that token, one per owner,
 //! until [`RENEW_BEFORE`] its `expires_at`, and then mints another; nothing it mints is written
-//! to disk. A selected installation's repos, once listed, are kept with its token and listed
-//! again with the next. The daemon makes one minter, with the
-//! [`Trackers`](crate::factory::Trackers), so every caller shares what it keeps.
+//! to disk. The daemon makes one minter, with the [`Trackers`](crate::factory::Trackers), so
+//! every caller shares what it keeps.
 //!
 //! No secret leaves through it: the debug forms of a token, a request and the minter hold
 //! neither the token, the JWT nor the key, and every [`MintError`] names the owner and, for a
@@ -17,7 +16,7 @@
 //! GitHub is reached through [`Http`]: [`UreqHttp`] in the daemon, a script in tests. Nothing in
 //! the factory calls the minter yet.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -261,9 +260,6 @@ struct Held {
     /// Whether the installation is on all the owner's repos (`repository_selection: all`).
     all_repos: bool,
     token: AppToken,
-    /// The `full_name`s, in lower case, of the repos a selected installation lists, once
-    /// [`AppTokens::reaches`] has listed them under this token.
-    repos: Option<Arc<BTreeSet<String>>>,
 }
 
 impl std::fmt::Debug for AppTokens {
@@ -304,9 +300,8 @@ impl AppTokens {
     /// Whether the installation of the App held for the owner of `repo`, `<owner>/<name>`,
     /// reaches it: yes when the installation is on all the owner's repos, and when it is on
     /// selected ones, yes only if `GET /installation/repositories`, read page by page with the
-    /// installation's token, lists it. That list is read once for each token and kept with it,
-    /// so a repo added to the installation is seen once the token is minted again. Names are
-    /// matched whatever their case. A `repo` with no `/` is reached by none.
+    /// installation's token at this call, lists it. Names are matched whatever their case. A
+    /// `repo` with no `/` is reached by none.
     pub fn reaches(&self, repo: &str) -> Result<bool, MintError> {
         let Some((owner, _)) = repo.split_once('/') else {
             return Ok(false);
@@ -315,48 +310,24 @@ impl AppTokens {
         if held.all_repos {
             return Ok(true);
         }
-        let repos = match held.repos {
-            Some(repos) => repos,
-            None => {
-                let listed = Arc::new(self.repos(owner, &held.token.token)?);
-                // Kept only with the token it was listed under, which a call between may have
-                // replaced.
-                if let Some(kept) = lock(&self.held).get_mut(&owner.to_ascii_lowercase())
-                    && kept.token.token == held.token.token
-                {
-                    kept.repos = Some(listed.clone());
-                }
-                listed
-            }
-        };
-        Ok(repos.contains(&repo.to_ascii_lowercase()))
-    }
-
-    /// Every repo a selected installation lists, read page by page with its `token`, by
-    /// `full_name` in lower case.
-    fn repos(&self, owner: &str, token: &str) -> Result<BTreeSet<String>, MintError> {
-        let mut repos = BTreeSet::new();
         for page in 1..=PAGES_MAX {
             let path = format!("/installation/repositories?per_page={PER_PAGE}&page={page}");
             let listed: Repositories = self.read(
                 owner,
                 Method::Get,
                 &path,
-                token,
+                &held.token.token,
                 "listing the installation's repositories",
             )?;
-            let count = listed.repositories.len();
-            repos.extend(
-                listed
-                    .repositories
-                    .into_iter()
-                    .map(|repo| repo.full_name.to_ascii_lowercase()),
-            );
-            if count < PER_PAGE {
+            let names = &listed.repositories;
+            if names.iter().any(|r| r.full_name.eq_ignore_ascii_case(repo)) {
+                return Ok(true);
+            }
+            if names.len() < PER_PAGE {
                 break;
             }
         }
-        Ok(repos)
+        Ok(false)
     }
 
     /// What is kept for `owner`, minted now when nothing usable is kept.
@@ -437,7 +408,6 @@ impl AppTokens {
                 bot: format!("{slug}[bot]"),
                 installation: installation.id,
             },
-            repos: None,
         })
     }
 
