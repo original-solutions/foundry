@@ -2536,6 +2536,69 @@ mod view_tests {
         assert_eq!(factory_of(alone), None);
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_edit_may_name_a_priority_and_one_that_leaves_it_out_keeps_the_stored_one() {
+        let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
+        let alone = &fleet[0];
+        let (status, answer) = alone
+            .post(
+                &project_path(),
+                Some(json!({ "on": false, "paused": false, "priority": "high" })),
+            )
+            .await;
+        assert_eq!(status, 200, "{answer}");
+        assert_eq!(answer["factory"]["priority"], "high");
+        until(|| factory_of(alone).is_some_and(|f| f.priority == Priority::High)).await;
+
+        // A client that does not know the field never resets it.
+        let (status, answer) = alone
+            .post(
+                &project_path(),
+                Some(json!({ "on": false, "paused": true })),
+            )
+            .await;
+        assert_eq!(status, 200, "{answer}");
+        assert_eq!(answer["factory"]["priority"], "high");
+        until(|| factory_of(alone).is_some_and(|f| f.paused)).await;
+        assert_eq!(factory_of(alone).unwrap().priority, Priority::High);
+
+        // GET /api/factory gives each project's priority.
+        let (_, view) = alone.get("/api/factory").await;
+        for project in view["projects"].as_array().unwrap() {
+            assert!(project["factory"]["priority"].is_string(), "{project}");
+        }
+        assert_eq!(view["projects"][0]["factory"]["priority"], "high");
+
+        let (status, answer) = alone
+            .post(
+                &project_path(),
+                Some(json!({ "on": false, "paused": true, "priority": "low" })),
+            )
+            .await;
+        assert_eq!(status, 200, "{answer}");
+        until(|| factory_of(alone).is_some_and(|f| f.priority == Priority::Low)).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_unknown_priority_is_refused_and_changes_nothing() {
+        let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
+        let alone = &fleet[0];
+        for priority in [json!("urgent"), json!("High"), json!(3), json!(null)] {
+            let (status, answer) = alone
+                .post(
+                    &project_path(),
+                    Some(json!({ "on": false, "paused": false, "priority": priority })),
+                )
+                .await;
+            let expected = if priority.is_null() { 200 } else { 422 };
+            assert_eq!(status, expected, "{priority}: {answer}");
+        }
+        assert_eq!(
+            factory_of(alone).map(|f| f.priority),
+            Some(Priority::Normal)
+        );
+    }
+
     // ----- POST /api/factory/settings -----
 
     /// The fleet's default factory settings as a body, changed by `change`.
