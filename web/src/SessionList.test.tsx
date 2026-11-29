@@ -45,6 +45,28 @@ describe("SessionList and the factory", () => {
     expect(within(screen.getByRole("group", { name: "Needs you" })).getAllByRole("link")).toHaveLength(2);
   });
 
+  it("leaves a live building run's waiting terminal out of the Needs you group, as it is out of needing and the pulse", async () => {
+    const machines = withFactory(
+      fleet(
+        [
+          sample(ME, 1),
+          workspace(ME, "w1", "fac/1-1"),
+          terminal(ME, "t1", "w1"),
+          session(ME, "s1", "w1", "t1", "waiting_for_you"),
+          workspace(ME, "w3", "by hand"),
+          terminal(ME, "t3", "w3"),
+          session(ME, "s3", "w3", "t3", "waiting_for_you"),
+        ],
+        settings(),
+      ),
+      factoryStatus("p1", { o__r__1__1: ["w1"] }),
+    );
+    expect(needing(machines)).toHaveLength(1);
+    expect(pulse(machines).needYou).toBe(1);
+    await renderApp(<SessionList machines={machines} docked focus={false} onDock={vi.fn()} onPick={vi.fn()} />);
+    expect(within(screen.getByRole("group", { name: "Needs you" })).getAllByRole("link")).toHaveLength(1);
+  });
+
   it("reads the same 2 with a third held-up run whose only terminal needs nothing", async () => {
     const machines = withFactory(
       fleet(

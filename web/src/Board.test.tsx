@@ -866,6 +866,15 @@ describe("Needs you and the fleet alerts", () => {
     expect(within(needs).getAllByText(/^\d+$/).map((e) => e.textContent)).toEqual(["0", "1"]);
   });
 
+  it("does not show the section when the only listed item is a run the Factory view holds", async () => {
+    attention = [{ ...diskLow, id: "run_stuck:r1", kind: "run_stuck" }];
+    await show(fleet(calm(), settings()));
+    await waitFor(() => expect(attentionReads).toBeGreaterThan(0));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(screen.queryByRole("region", { name: "Needs you" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Fleet alerts" })).toBeNull();
+  });
+
   it("shows the section with only sessions, and no Fleet alerts group", async () => {
     await show(fleet(records(), settings()));
     const needs = screen.getByRole("region", { name: "Needs you" });

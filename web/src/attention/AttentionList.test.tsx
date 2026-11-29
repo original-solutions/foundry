@@ -376,7 +376,8 @@ describe("Fleet alerts", () => {
   });
 
   it("is headed Fleet alerts with its own count, not folded", async () => {
-    lists = [[offline, as("disk_low"), overwritten]];
+    const gates = [as("gate_infra", { id: "gate_infra:a", what: "gate a" }), as("gate_infra", { id: "gate_infra:b", what: "gate b" })];
+    lists = [[offline, ...gates]];
     await renderApp(<Alerts />);
     const group = await screen.findByRole("region", { name: "Fleet alerts" });
     expect(within(group).getByText("3")).toBeTruthy();
@@ -444,6 +445,8 @@ describe("Fleet alerts", () => {
     await renderApp(<Alerts />);
     const group = await screen.findByRole("region", { name: "Fleet alerts" });
     expect(within(group).getByText("Gate could not run")).toBeTruthy();
+    expect(within(within(group).getByText("The gate could not run").closest("li")!).getByText("build-box")).toBeTruthy();
+    expect(within(within(group).getByText("Someone else claimed tc/x#2").closest("li")!).getByText("other-box")).toBeTruthy();
     expect(within(group).getByText("Fix the gate host")).toBeTruthy();
     expect(within(group).getByRole("link", { name: "Issue" }).getAttribute("href")).toBe("https://github.com/tc/x/issues/1");
     expect(within(group).getByText("Foreign claim")).toBeTruthy();
@@ -468,16 +471,19 @@ function Present() {
 }
 
 describe("useFleetAlerts present", () => {
-  it("is true for an item, false for none or only the kinds left out, and true for a failed first read", async () => {
-    lists = [[{ ...offline, id: "run_stuck:r", kind: "run_stuck" }]];
-    const { unmount } = await renderApp(<Present />);
+  it("is false while only the kinds left out are listed, once the read has landed, and true when an item comes", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    lists = [[{ ...offline, id: "run_stuck:r", kind: "run_stuck" }], [offline]];
+    await renderApp(<Present />);
     await waitFor(() => expect(reads()).toBe(1));
+    // Let the first answer render before saying it is still false.
+    await act(() => vi.advanceTimersByTimeAsync(50));
     expect(screen.getByText("false")).toBeTruthy();
-    unmount();
-    lists = [[offline]];
-    const second = await renderApp(<Present />);
+    await act(() => vi.advanceTimersByTimeAsync(ATTENTION_EVERY + 100));
     expect(await screen.findByText("true")).toBeTruthy();
-    second.unmount();
+  });
+
+  it("is true for a failed first read", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => json(500, { error: "the store cannot be read" })));
     await renderApp(<Present />);
     expect(await screen.findByText("true")).toBeTruthy();

@@ -262,6 +262,34 @@ describe("App", () => {
     expect(chip(/^\d+ alerts?$/)).toBeNull();
   });
 
+  it("gives the first-run page's Fleet alerts group a row of its own, so its one-line alerts have width", async () => {
+    attention = [diskLow];
+    mockActions();
+    await open("/", { type: "state", protocol: 1, records: [sample(ME, 1)], settings: settings() });
+    const group = await screen.findByRole("region", { name: "Fleet alerts" });
+    const row = group.closest(".basis-full")!;
+    expect(row).not.toBeNull();
+    expect(slot().contains(row)).toBe(true);
+    expect(row.className).toMatch(/\bpointer-events-auto\b/);
+  });
+
+  it("with only a run the Factory view holds listed, has no Needs you section on /, and no chip or dot on /machines", async () => {
+    attention = [{ ...diskLow, id: "run_stuck:r1", kind: "run_stuck" }];
+    mockActions();
+    await open("/", live);
+    await waitFor(() => expect(answered.filter((u) => u.endsWith("/api/attention")).length).toBeGreaterThan(0));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 100)));
+    expect(screen.queryByRole("region", { name: "Needs you" })).toBeNull();
+    cleanup();
+    answered = [];
+    await open("/machines", live);
+    await waitFor(() => expect(answered.filter((u) => u.endsWith("/api/attention")).length).toBeGreaterThan(0));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 100)));
+    expect(chip(/^\d+ alerts?$|^Alerts unread$/)).toBeNull();
+    const board = within(screen.getByRole("navigation", { name: "Foundry" })).getByRole("link", { name: /^Board/ });
+    expect(board.querySelector(".bg-neutral-400")).toBeNull();
+  });
+
   it("off the board, says the alerts could not be read, in the chip and on the Board link's dot, when the first read fails", async () => {
     attentionFails = true;
     mockActions();
