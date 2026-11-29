@@ -2,7 +2,7 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { json, renderApp } from "../test-utils";
 import type { AttentionItem } from "./attention";
-import { ATTENTION_EVERY, AttentionList } from "./AttentionList";
+import { ATTENTION_EVERY, AttentionList, FleetAlerts, useFleetAlerts } from "./AttentionList";
 
 const waiting: AttentionItem = {
   id: "session_waiting:s1",
@@ -582,5 +582,116 @@ describe("AttentionList", () => {
     lists = [[{ ...offline, id: "placement_waiting:r1", kind: "placement_waiting", terminal: null }]];
     await renderApp(<AttentionList />);
     expect(await screen.findByText("Placement waiting")).toBeTruthy();
+  });
+});
+
+/** The hook and the group, wired as the board wires them. */
+function Alerts() {
+  const alerts = useFleetAlerts();
+  return <FleetAlerts {...alerts} />;
+}
+
+describe("Fleet alerts", () => {
+  const as = (kind: string, patch: Partial<AttentionItem> = {}): AttentionItem => ({ ...offline, id: `${kind}:m3`, kind, what: `${kind} happened on build-box`, todo: `fix ${kind}`, ...patch });
+
+  it("leaves out the run, factory and placement kinds, which the Factory view and the waiting list hold", async () => {
+    lists = [[as("run_stuck"), as("run_needs_info"), as("factory_idle"), as("placement_waiting"), offline]];
+    await renderApp(<Alerts />);
+    const group = await screen.findByRole("region", { name: "Fleet alerts" });
+    expect(within(group).getByText(offline.what)).toBeTruthy();
+    expect(within(group).queryByText(/run_stuck|run_needs_info|factory_idle|placement_waiting/)).toBeNull();
+  });
+
+  it("shows nothing while only those kinds are listed", async () => {
+    lists = [[as("run_stuck"), as("factory_idle")]];
+    const { container } = await renderApp(<Alerts />);
+    await waitFor(() => expect(reads()).toBe(1));
+    expect(container.querySelector("section")).toBeNull();
+  });
+
+  it("is headed Fleet alerts with its own count, not folded", async () => {
+    lists = [[offline, as("disk_low"), overwritten]];
+    await renderApp(<Alerts />);
+    const group = await screen.findByRole("region", { name: "Fleet alerts" });
+    expect(within(group).getByText("3")).toBeTruthy();
+    expect(within(group).queryByRole("button", { name: /need attention/ })).toBeNull();
+    expect(group.textContent).not.toContain("need attention");
+  });
+
+  it("gives a machine offline, disk low and gateway unhealthy item one line with its machine and a Machines link", async () => {
+    const items = [offline, as("disk_low"), as("gateway_unhealthy")];
+    lists = [items];
+    await renderApp(<Alerts />);
+    const group = await screen.findByRole("region", { name: "Fleet alerts" });
+    for (const item of items) {
+      const line = within(group).getByText(item.what).closest("li")!;
+      expect(within(line).getByText("build-box")).toBeTruthy();
+      expect(within(line).getByRole("link", { name: "Machines" }).getAttribute("href")).toBe("/machines");
+      expect(within(line).queryByText(item.todo)).toBeNull();
+    }
+  });
+
+  it("cuts a line's what to its first line and keeps the whole in its title", async () => {
+    const what = "Gateway on build-box cannot be checked: no token\nSecond line of detail";
+    lists = [[as("gateway_unhealthy", { what })]];
+    await renderApp(<Alerts />);
+    const group = await screen.findByRole("region", { name: "Fleet alerts" });
+    const line = within(group).getByText("Gateway on build-box cannot be checked: no token");
+    expect(line.closest("[title]")!.getAttribute("title")).toBe(what);
+    expect(within(group).queryByText(/Second line of detail/)).toBeNull();
+  });
+
+  it("links an update refused item to Settings, Machines", async () => {
+    lists = [[as("update_refused")]];
+    await renderApp(<Alerts />);
+    const group = await screen.findByRole("region", { name: "Fleet alerts" });
+    expect(within(group).getByRole("link", { name: "Settings" }).getAttribute("href")).toBe("/settings/machines");
+    expect(within(group).queryByRole("link", { name: "Machines" })).toBeNull();
+  });
+
+  it("keeps Dismiss on a setting overwritten line and Close terminal on a setup failed line", async () => {
+    lists = [[overwritten, setupFailed]];
+    await renderApp(<Alerts />);
+    const group = await screen.findByRole("region", { name: "Fleet alerts" });
+    const dismiss = within(within(group).getByText(overwritten.what).closest("li")!).getByRole("button", { name: "Dismiss" });
+    const close = within(within(group).getByText(setupFailed.what).closest("li")!).getByRole("button", { name: "Close terminal" });
+    expect(within(group).getAllByRole("button", { name: "Dismiss" })).toHaveLength(1);
+    fireEvent.click(dismiss);
+    await waitFor(() => expect(requests.some((r) => r.url.endsWith("/dismiss") && r.method === "POST")).toBe(true));
+    fireEvent.click(close);
+    await waitFor(() => expect(requests.some((r) => r.url.endsWith("/close") && r.method === "POST")).toBe(true));
+  });
+
+  it("says why a dismissal failed under its line", async () => {
+    dismissAnswer = () => json(500, { error: "the store is read-only" });
+    lists = [[overwritten]];
+    await renderApp(<Alerts />);
+    fireEvent.click(await screen.findByRole("button", { name: "Dismiss" }));
+    expect((await screen.findByRole("alert")).textContent).toBe("the store is read-only");
+  });
+
+  it("renders a gate could not run, a foreign claim and an unknown kind as the card does, with their todo and actions", async () => {
+    const gate = as("gate_infra", { what: "The gate could not run", todo: "Fix the gate host", issue_url: "https://github.com/tc/x/issues/1" });
+    const foreign = as("foreign_claim", { what: "Someone else claimed tc/x#2", todo: "Ask who", machine_name: "other-box" });
+    const odd = as("lease_lost", { what: "Lease lost", todo: "Look at it" });
+    lists = [[gate, foreign, odd]];
+    await renderApp(<Alerts />);
+    const group = await screen.findByRole("region", { name: "Fleet alerts" });
+    expect(within(group).getByText("Gate could not run")).toBeTruthy();
+    expect(within(group).getByText("Fix the gate host")).toBeTruthy();
+    expect(within(group).getByRole("link", { name: "Issue" }).getAttribute("href")).toBe("https://github.com/tc/x/issues/1");
+    expect(within(group).getByText("Foreign claim")).toBeTruthy();
+    expect(within(group).getByText("Ask who")).toBeTruthy();
+    expect(within(group).getByText("lease_lost")).toBeTruthy();
+    expect(within(group).getByText("Look at it")).toBeTruthy();
+    expect(within(group).queryByRole("link", { name: "Machines" })).toBeNull();
+    expect(within(group).getByText("3")).toBeTruthy();
+  });
+
+  it("says it could not check, with its retry interval, inside the group when the first read fails", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => json(500, { error: "the store cannot be read" })));
+    await renderApp(<Alerts />);
+    const group = await screen.findByRole("region", { name: "Fleet alerts" });
+    expect(group.textContent).toContain("Could not check what needs attention: the store cannot be read. It tries again every 10 seconds.");
   });
 });

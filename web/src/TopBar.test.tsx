@@ -24,11 +24,11 @@ const calm = [sample(ME, 1), sample(OTHER, 1)];
 const asking: AnyRecord[] = [...calm, workspace(ME, "w1", "fix login"), terminal(ME, "t1", "w1"), session(ME, "s1", "w1", "t1", "waiting_for_you")];
 const askingTwice: AnyRecord[] = [...calm, workspace(ME, "w1", "fix login"), terminal(ME, "t1", "w1"), terminal(ME, "t2", "w1"), session(ME, "s1", "w1", "t1", "waiting_for_you"), session(ME, "s2", "w1", "t2", "waiting_for_you")];
 
-async function show(records: AnyRecord[], over: { online?: string[]; factory?: ReturnType<typeof factoryStatuses>; path?: string } = {}) {
+async function show(records: AnyRecord[], over: { online?: string[]; factory?: ReturnType<typeof factoryStatuses>; path?: string; alerts?: number } = {}) {
   const onJump = vi.fn();
   const onCreate = vi.fn();
   const machines = fleet(records, two, {}, over.online);
-  await renderApp(<TopBar machines={machines} factory={over.factory} onJump={onJump} onCreate={onCreate} />, over.path);
+  await renderApp(<TopBar machines={machines} factory={over.factory} alerts={over.alerts ?? 0} onJump={onJump} onCreate={onCreate} />, over.path);
   return { onJump, onCreate };
 }
 
@@ -119,6 +119,36 @@ describe("TopBar", () => {
       await show(calm);
       expect(screen.getByRole("link", { name: "Board" }).querySelector(".bg-amber-400")).toBeNull();
       expect(screen.queryByText(/need.* you/)).toBeNull();
+    });
+  });
+
+  describe("the fleet alerts dot", () => {
+    it("is a grey dot on the Board link while fleet alerts are present, with words, besides the amber count", async () => {
+      await show(asking, { alerts: 3 });
+      const link = screen.getByRole("link", { name: "Board, 1 needs you, 3 fleet alerts" });
+      expect(link.querySelector(".bg-amber-400")).not.toBeNull();
+      const dot = link.querySelector(".bg-neutral-400")!;
+      expect(dot.getAttribute("aria-hidden")).toBe("true");
+      expect(dot.className).toMatch(/size-1\.5/);
+    });
+
+    it("says one fleet alert in the singular, and shows the dot with no count when nothing needs you", async () => {
+      await show(calm, { alerts: 1 });
+      const link = screen.getByRole("link", { name: "Board, 1 fleet alert" });
+      expect(link.querySelector(".bg-neutral-400")).not.toBeNull();
+      expect(link.querySelector(".bg-amber-400")).toBeNull();
+    });
+
+    it("is absent while there are none, and on no other link", async () => {
+      await show(calm, { alerts: 0 });
+      expect(screen.getByRole("link", { name: "Board" }).querySelector(".bg-neutral-400")).toBeNull();
+      expect(screen.queryByText(/fleet alert/)).toBeNull();
+    });
+
+    it("stays off the Factory and Machines links", async () => {
+      await show(calm, { alerts: 2 });
+      expect(screen.getByRole("link", { name: "Factory" }).querySelector(".bg-neutral-400")).toBeNull();
+      expect(screen.getByRole("link", { name: "Machines" }).querySelector(".bg-neutral-400")).toBeNull();
     });
   });
 

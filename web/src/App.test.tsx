@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createMemoryHistory, createRouter, RouterProvider } from "@tanstack/react-router";
 import type { ILink, ILinkProvider } from "@xterm/xterm";
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { machineQuery, type AnyRecord, type Briefs, type Changes, type Shipping, type UiMessage } from "./api";
 import { router, routeTree } from "./App";
@@ -208,66 +208,84 @@ describe("App", () => {
     ["no matchMedia", () => {}],
   ] as const;
 
+  const otherAlert = { ...diskLow, id: "gateway_unhealthy:" + ME, kind: "gateway_unhealthy", what: "The gateway cannot be checked" };
+  const chip = (name: RegExp) => screen.queryByRole("link", { name });
+
   for (const [screenIs, size] of screens) {
-    for (const [name, toggle, shown] of [
-      ["Needs attention", /1 needs attention/, diskLow.what],
-      ["Waiting for a machine", /1 waiting for a machine/, held.reasons[0]],
-    ] as const) {
-      for (const path of ["/terminals/t1", "/", "/machines"]) {
-        it(`with ${screenIs} on ${path}, puts "${name}" folded at the head of the page, never over it`, async () => {
-          size();
-          attention = [diskLow];
-          placements = [held];
-          mockActions();
-          await open(path, live);
-          const list = await screen.findByRole("region", { name });
-          expect(screen.getAllByRole("region", { name })).toHaveLength(1);
-          expect(slot().contains(list)).toBe(true);
-          expect(list.closest(".fixed")).toBeNull();
-          const button = within(list).getByRole("button", { name: toggle });
-          expect(button.getAttribute("aria-expanded")).toBe("false");
-          expect(within(list).queryByText(shown)).toBeNull();
-          fireEvent.click(button);
-          expect(within(list).getByText(shown)).toBeDefined();
-        });
-      }
+    for (const path of ["/terminals/t1", "/", "/machines", "/shipping"]) {
+      it(`with ${screenIs} on ${path}, no longer puts an attention card or the waiting list in the strip`, async () => {
+        size();
+        attention = [diskLow];
+        placements = [held];
+        mockActions();
+        await open(path, live);
+        await screen.findByRole("navigation", { name: "Foundry" });
+        expect(screen.queryByRole("region", { name: "Needs attention" })).toBeNull();
+        if (path !== "/" && path !== "/shipping") expect(screen.queryByRole("region", { name: "Waiting for a machine" })).toBeNull();
+        expect(slot().querySelector("section")).toBeNull();
+      });
     }
   }
 
-  it("puts the lists above an open terminal's header", async () => {
-    attention = [diskLow];
+  for (const path of ["/terminals/t1", "/machines", "/factory", "/shipping", "/timeline"]) {
+    it(`on ${path}, says how many fleet alerts there are in a chip beside the strip that goes to the board`, async () => {
+      attention = [diskLow];
+      mockActions();
+      await open(path, live);
+      const one = await screen.findByRole("link", { name: "1 alert" });
+      expect(slot().contains(one)).toBe(true);
+      expect(one.getAttribute("href")).toBe("/");
+      expect(one.className).toMatch(/\bpointer-events-auto\b/);
+      expect(one.className).toMatch(/neutral/);
+      expect(one.className).not.toMatch(/amber/);
+    });
+  }
+
+  it("counts the chip's alerts, leaving out the kinds the Factory view holds", async () => {
+    attention = [diskLow, otherAlert, { ...diskLow, id: "run_stuck:r1", kind: "run_stuck" }, { ...diskLow, id: "factory_idle:p1", kind: "factory_idle" }];
     mockActions();
-    await open("/terminals/t1", live);
-    const list = await screen.findByRole("region", { name: "Needs attention" });
-    const header = document.querySelector('header[aria-label="Open terminal"]')!;
-    expect(list.compareDocumentPosition(header) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    await open("/machines", live);
+    expect(await screen.findByRole("link", { name: "2 alerts" })).toBeDefined();
   });
 
-  it("keeps the lists, and their fold, in place as the screen crosses the breakpoint", async () => {
-    let wide = false;
-    const listeners = new Set<() => void>();
-    vi.stubGlobal("matchMedia", (query: string) => ({
-      get matches() {
-        return query === "(min-width: 768px)" && wide;
-      },
-      addEventListener: (_: string, f: () => void) => listeners.add(f),
-      removeEventListener: (_: string, f: () => void) => listeners.delete(f),
-    }));
+  it("has no chip on / or while there are no fleet alerts", async () => {
     attention = [diskLow];
     mockActions();
-    await open("/terminals/t1", live);
-    const list = await screen.findByRole("region", { name: "Needs attention" });
-    fireEvent.click(within(list).getByRole("button", { name: /1 needs attention/ }));
+    await open("/", live);
+    await screen.findByRole("region", { name: "Fleet alerts" });
+    expect(chip(/alert/)).toBeNull();
+    cleanup();
+    attention = [];
+    await open("/machines", live);
+    await screen.findByRole("navigation", { name: "Foundry" });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(chip(/\d alerts?$/)).toBeNull();
+  });
 
-    wide = true;
-    act(() => listeners.forEach((f) => f()));
-    expect(screen.getByRole("region", { name: "Needs attention" })).toBe(list);
-    expect(within(list).getByText(diskLow.what)).toBeDefined();
+  it("hands the top bar the same count, so the Board link carries its grey dot", async () => {
+    attention = [diskLow];
+    mockActions();
+    await open("/machines", live);
+    const board = within(screen.getByRole("navigation", { name: "Foundry" })).getByRole("link", { name: /^Board/ });
+    await waitFor(() => expect(board.textContent).toContain(", 1 fleet alert"));
+  });
 
-    wide = false;
-    act(() => listeners.forEach((f) => f()));
-    expect(screen.getByRole("region", { name: "Needs attention" })).toBe(list);
-    expect(within(list).getByText(diskLow.what)).toBeDefined();
+  it("shows the fleet alerts in the Needs you section of the board", async () => {
+    attention = [diskLow];
+    mockActions();
+    await open("/", live);
+    const needs = await screen.findByRole("region", { name: "Needs you" });
+    expect(within(within(needs).getByRole("region", { name: "Fleet alerts" })).getByText(diskLow.what)).toBeDefined();
+  });
+
+  it("puts the waiting list under the board's task box", async () => {
+    placements = [held];
+    mockActions();
+    await open("/", live);
+    const waiting = await screen.findByRole("region", { name: "Waiting for a machine" });
+    const task = screen.getByRole("textbox", { name: "New task" });
+    expect(task.compareDocumentPosition(waiting) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(slot().contains(waiting)).toBe(false);
   });
 
   for (const [screenIs, size] of screens) {
@@ -608,7 +626,7 @@ describe("App", () => {
     await waitFor(() => expect(router.state.location.pathname).toBe("/terminals/t1"));
   });
 
-  for (const path of ["/", "/machines", "/factory"]) {
+  for (const path of ["/machines", "/factory", "/shipping", "/timeline"]) {
     it(`heads ${path} with the first that needs you, one way into them that every view shares`, async () => {
       mockActions();
       await open(path, asking);
@@ -618,6 +636,13 @@ describe("App", () => {
       expect(screen.queryByRole("link", { name: /^Go through/ })).toBeNull();
     });
   }
+
+  it("shows no strip to the next that needs you on /, where the Needs you section is the queue", async () => {
+    mockActions();
+    await open("/", asking);
+    await screen.findByRole("region", { name: "Needs you" });
+    expect(screen.queryByRole("link", { name: /^Next that needs you/ })).toBeNull();
+  });
 
   it("takes Cmd+J from the board to the first that needs you, and offers nothing when only the open terminal does", async () => {
     mockActions();
@@ -1452,13 +1477,13 @@ describe("App", () => {
       confirm.mockRestore();
     });
 
-    it("shows the attention strip on /settings, as on /factory", async () => {
+    it("shows the alerts chip on /settings, as on /factory", async () => {
       factoryNow = fleetFactory;
       attention = [diskLow];
       mockActions();
       await open("/settings", live);
-      const list = await screen.findByRole("region", { name: "Needs attention" });
-      expect(slot().contains(list)).toBe(true);
+      const one = await screen.findByRole("link", { name: "1 alert" });
+      expect(slot().contains(one)).toBe(true);
     });
 
     it("shows Settings, not the launchpad, for a fleet with no workspaces", async () => {

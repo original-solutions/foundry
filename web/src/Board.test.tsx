@@ -39,6 +39,9 @@ const records = (state: SessionState = "working"): AnyRecord[] => [
 
 const answers: Record<string, () => Response | Promise<Response>> = {};
 let reads: string[] = [];
+/** What the board's reads of the attention list and of the waiting creates answer. */
+let attention: unknown[] = [];
+let placements: unknown[] = [];
 const readsOf = (workspace: string) => reads.filter((u) => u.includes(`/${workspace}/`)).length;
 /** How many times `workspace`'s changes were read, leaving out where its branch stands. */
 const changesOf = (workspace: string) => reads.filter((u) => u === `/api/workspaces/${workspace}/changes`).length;
@@ -67,6 +70,8 @@ function scroll(name: string, onScreen: boolean) {
 
 beforeEach(() => {
   reads = [];
+  attention = [];
+  placements = [];
   watched = [];
   localStorage.clear();
   startOnScreen = true;
@@ -90,6 +95,8 @@ beforeEach(() => {
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string) => {
+      if (url === "/api/attention") return json(200, { items: attention });
+      if (url === "/api/placements") return json(200, { requests: placements });
       reads.push(url);
       return answers[url]();
     }),
@@ -809,4 +816,97 @@ describe("Board and the factory", () => {
     await show(fleet(factoryRecords(), settings()));
     expect(within(card("far away")).getByText("demo · fedcba9")).toBeDefined();
   });
+});
+
+describe("Needs you and the fleet alerts", () => {
+  const diskLow = {
+    id: "disk_low:" + ME,
+    kind: "disk_low",
+    machine: ME,
+    machine_name: "this-mac",
+    what: "this-mac has 2 GB of disk free",
+    todo: "Free some disk",
+    terminal: null,
+    issue_url: null,
+    pr_url: null,
+  };
+  const calm = (): AnyRecord[] => [sample(ME, 1), workspace(ME, "w1", "fix login"), terminal(ME, "t1", "w1"), session(ME, "s1", "w1", "t1", "working")];
+
+  it("puts the Fleet alerts group in the Needs you section, under the session cards, with its own count", async () => {
+    attention = [diskLow, { ...diskLow, id: "gateway_unhealthy:" + ME, kind: "gateway_unhealthy", what: "The gateway cannot be checked" }];
+    await show(fleet(records(), settings()));
+    const needs = screen.getByRole("region", { name: "Needs you" });
+    const group = await within(needs).findByRole("region", { name: "Fleet alerts" });
+    expect(within(group).getByText(diskLow.what)).toBeDefined();
+    expect(within(group).getByText("2")).toBeDefined();
+    const cardEl = within(needs).getByRole("article", { name: "tidy readme" });
+    expect(cardEl.compareDocumentPosition(group) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("leaves the section's amber count at the terminals that need you, not adding the alerts", async () => {
+    attention = [diskLow, { ...diskLow, id: "x", kind: "update_refused" }];
+    await show(fleet(records(), settings()));
+    const needs = screen.getByRole("region", { name: "Needs you" });
+    await within(needs).findByRole("region", { name: "Fleet alerts" });
+    const counts = within(needs).getAllByText(/^\d+$/).map((e) => e.textContent);
+    expect(counts).toEqual(["1", "2"]);
+  });
+
+  it("shows the section with only fleet alerts, saying 0 of its own", async () => {
+    attention = [diskLow];
+    await show(fleet(calm(), settings()));
+    const needs = await screen.findByRole("region", { name: "Needs you" });
+    expect(within(needs).getByRole("region", { name: "Fleet alerts" })).toBeDefined();
+    expect(within(needs).queryByRole("article")).toBeNull();
+    expect(within(needs).getAllByText(/^\d+$/).map((e) => e.textContent)).toEqual(["0", "1"]);
+  });
+
+  it("shows the section with only sessions, and no Fleet alerts group", async () => {
+    await show(fleet(records(), settings()));
+    const needs = screen.getByRole("region", { name: "Needs you" });
+    await waitFor(() => expect(reads.length).toBeGreaterThan(0));
+    expect(within(needs).queryByRole("region", { name: "Fleet alerts" })).toBeNull();
+  });
+
+  it("does not show the section with neither", async () => {
+    await show(fleet(calm(), settings()));
+    await waitFor(() => expect(reads.length).toBeGreaterThan(0));
+    expect(screen.queryByRole("region", { name: "Needs you" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Fleet alerts" })).toBeNull();
+  });
+
+  it("shows the section, saying it could not check, when the first read of the alerts fails", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => (url === "/api/attention" ? json(500, { error: "the store cannot be read" }) : url === "/api/placements" ? json(200, { requests: [] }) : answers[url]())),
+    );
+    await show(fleet(calm(), settings()));
+    const group = await screen.findByRole("region", { name: "Fleet alerts" });
+    expect(within(screen.getByRole("region", { name: "Needs you" })).getByRole("region", { name: "Fleet alerts" })).toBe(group);
+    expect(group.textContent).toContain("Could not check what needs attention: the store cannot be read.");
+  });
+
+  it("shows the section on the Lanes lens only", async () => {
+    attention = [diskLow];
+    await show(fleet(calm(), settings()), vi.fn(), {}, false, "/shipping");
+    await waitFor(() => expect(reads.length).toBeGreaterThan(0));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(screen.queryByRole("region", { name: "Fleet alerts" })).toBeNull();
+  });
+});
+
+describe("The waiting list under the task box", () => {
+  const held = { id: "r1", project: "p1", name: "docs", state: "waiting", waiting_since: Date.now(), reasons: ["laptop: offline"], error: null };
+
+  for (const path of ["/", "/shipping", "/timeline"]) {
+    it(`sits directly under the task box on ${path}, unfolded`, async () => {
+      placements = [held];
+      await show(fleet(records(), settings()), vi.fn(), {}, false, path);
+      const list = await screen.findByRole("region", { name: "Waiting for a machine" });
+      expect(within(list).getByText("laptop: offline")).toBeDefined();
+      const box = screen.getByRole("textbox", { name: "New task" });
+      expect(box.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(within(list).getByRole("button", { name: "Cancel" })).toBeDefined();
+    });
+  }
 });
