@@ -10672,5 +10672,73 @@ mod tests {
                 assert!(hub.lock().pulls[&12].draft, "{ready}");
             }
         }
+
+        // The mutation pass.
+
+        #[test]
+        fn a_pass_resumed_after_a_crash_mid_lines_writes_each_check_line_once() {
+            let (rig, run, hub) = ci_built();
+            busy(&hub, HEAD);
+            assert_eq!(go(&rig, &run), GateStep::ChecksPending);
+            // A pass that wrote its first line and died.
+            rig.write(
+                &run,
+                Event::GateCommand {
+                    attempt: 1,
+                    command: "required check lint".into(),
+                    exit_code: 0,
+                    duration_ms: 0,
+                },
+            );
+            green(&hub, HEAD);
+            assert_eq!(go(&rig, &run), GateStep::Passed { pr: 12 });
+            let lines: Vec<Value> = rig
+                .events(&run)
+                .into_iter()
+                .filter(|event| event.event == "gate_command")
+                .map(|event| event.data["command"].clone())
+                .collect();
+            assert_eq!(
+                lines,
+                [json!("required check lint"), json!("required check test")]
+            );
+            assert_eq!(event_count(&rig, &run, "gate_finished"), 1);
+        }
+
+        #[test]
+        fn a_failed_read_recorded_before_a_crash_is_the_decision_even_if_the_check_passes_on_a_rerun()
+         {
+            let (rig, run, hub) = ci_built();
+            busy(&hub, HEAD);
+            assert_eq!(go(&rig, &run), GateStep::ChecksPending);
+            // The read that decided the failure, recorded before the pass died.
+            rig.ctx()
+                .record(
+                    &run,
+                    Event::ChecksRead {
+                        sha: HEAD.into(),
+                        checks: vec![
+                            CheckRead {
+                                name: "lint".into(),
+                                state: "passed".into(),
+                                conclusion: Some("success".into()),
+                                url: None,
+                            },
+                            CheckRead {
+                                name: "test".into(),
+                                state: "failed".into(),
+                                conclusion: Some("failure".into()),
+                                url: None,
+                            },
+                        ],
+                    },
+                    &Cause::new(CauseStep::Gate, "required-checks-failed").attempt(1),
+                )
+                .unwrap();
+            green(&hub, HEAD);
+            assert_eq!(go(&rig, &run), GateStep::SentBack { attempt: 1 });
+            assert!(!has_step(&rig, &run, "gate-passed "));
+            assert!(!rig.sim.writes().iter().any(|w| w.contains("pr ready 12")));
+        }
     }
 }
