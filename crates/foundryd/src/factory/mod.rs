@@ -78,7 +78,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use foundry_proto::factory::FactorySettings;
+use foundry_proto::factory::{ActingAs, FactorySettings};
 use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::messages::{FACTORY_SINCE, PROTOCOL};
 use foundry_proto::settings::SharedSettings;
@@ -365,6 +365,12 @@ pub trait Host: Send + Sync + 'static {
     /// GitHub for `watched`, with the machine's hider, as the credential chosen for its repo
     /// and logins ([`Trackers::credential`]); `None` when it has none.
     fn tracker(&self, watched: &Watched) -> Option<Arc<dyn Commenting>>;
+    /// The credential [`Self::tracker`] chose for `watched` just before, as a person reads it:
+    /// the App's slug or a login. `None` when it says nothing, which is every host but the
+    /// daemon's.
+    fn acting_as(&self, _watched: &Watched) -> Option<ActingAs> {
+        None
+    }
     /// The first of `logins` this machine holds a usable token for, which is the login a run
     /// acts as; `None` when it holds none; an error when the secret store cannot be read.
     fn acting_login(&self, logins: &[String]) -> Result<Option<String>, String>;
@@ -930,11 +936,12 @@ fn one_pass<H: Host>(
         Ok(view) => view,
         Err(error) => return Err((poll, format!("the fleet could not be read: {error}"))),
     };
-    let (tracker, lease_state) = tracker_of(shared, watched, state);
+    let (tracker, lease_state, credential) = tracker_of(shared, watched, state);
     let guard = lease.guard();
     let worker = shared.host.worker();
     let project = run_project(&*shared.host, watched);
     let world = pass::World {
+        credential,
         project: &project,
         lease: &lease_state,
         guard: &*guard,
@@ -974,18 +981,19 @@ fn tracker_of<H: Host>(
     shared: &Shared<H>,
     watched: &Watched,
     state: &Mutex<Option<LeaseState>>,
-) -> (Arc<dyn Commenting>, LeaseState) {
+) -> (Arc<dyn Commenting>, LeaseState, Option<ActingAs>) {
     match shared.host.tracker(watched) {
         Some(tracker) => (
             tracker,
             lock(state).clone().unwrap_or(LeaseState::Unknown {
                 reason: "the lease ref has not been read",
             }),
+            shared.host.acting_as(watched),
         ),
         None => {
             let none: Arc<dyn Commenting> =
                 Arc::new(github::Hiding::new(Arc::new(NoTracker), shared.host.hide()));
-            (none, LeaseState::NoToken)
+            (none, LeaseState::NoToken, None)
         }
     }
 }
@@ -1001,11 +1009,12 @@ fn not_begun<H: Host>(
     memo: &mut pass::Memo,
     error: String,
 ) {
-    let (tracker, lease_state) = tracker_of(shared, watched, state);
+    let (tracker, lease_state, credential) = tracker_of(shared, watched, state);
     let guard = lease.guard();
     let project = run_project(&*shared.host, watched);
     let (view, settings) = (worker::StoreView::default(), SharedSettings::default());
     let world = pass::World {
+        credential,
         project: &project,
         lease: &lease_state,
         guard: &*guard,
@@ -1140,7 +1149,12 @@ const REACH_KEPT: Duration = Duration::from_secs(300);
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) enum Credential {
     /// The GitHub App held for `owner`, with an installation token.
-    App { owner: String, token: String },
+    App {
+        owner: String,
+        /// The App's slug: its bot is `<slug>[bot]`.
+        slug: String,
+        token: String,
+    },
     /// `login`, with the token held for it.
     Login { login: String, token: String },
 }
@@ -1173,8 +1187,19 @@ impl std::fmt::Debug for Credential {
 /// A [`Credential`] without its token: what was chosen for a repo.
 #[derive(Clone, Debug)]
 enum Chose {
-    App { owner: String },
+    App { owner: String, slug: String },
     Login { login: String },
+}
+
+impl Chose {
+    fn acting_as(&self) -> ActingAs {
+        match self {
+            Self::App { slug, .. } => ActingAs::App { slug: slug.clone() },
+            Self::Login { login } => ActingAs::Login {
+                login: login.clone(),
+            },
+        }
+    }
 }
 
 impl Trackers {
@@ -1243,8 +1268,9 @@ impl Trackers {
             .app_credential(repo, owner)
             .or_else(|| self.login_credential(logins));
         let remember = chosen.as_ref().map(|credential| match credential {
-            Credential::App { owner, .. } => Chose::App {
+            Credential::App { owner, slug, .. } => Chose::App {
                 owner: owner.clone(),
+                slug: slug.clone(),
             },
             Credential::Login { login, .. } => Chose::Login {
                 login: login.clone(),
@@ -1257,6 +1283,14 @@ impl Trackers {
         };
         drop(all);
         chosen
+    }
+
+    /// What [`Self::credential`] chose for `repo` last, as a person reads it; `None` when it
+    /// chose none. A spent App stays the answer: no login stands in for it.
+    pub(crate) fn chosen(&self, repo: &str) -> Option<ActingAs> {
+        lock(&self.chosen)
+            .get(&repo.to_ascii_lowercase())
+            .map(Chose::acting_as)
     }
 
     /// The App held for `owner` with a token now, when its installation reaches `repo`.
@@ -1306,6 +1340,11 @@ impl Trackers {
                 self.mint_went_well(owner);
                 Some(Credential::App {
                     owner: owner.to_owned(),
+                    slug: held
+                        .bot
+                        .strip_suffix("[bot]")
+                        .unwrap_or(&held.bot)
+                        .to_owned(),
                     token: held.token,
                 })
             }
@@ -1430,7 +1469,7 @@ impl Trackers {
         let chose = lock(&self.chosen).get(&repo.to_ascii_lowercase()).cloned();
         let served = match chose {
             None => return self.credential(repo, logins).map(given),
-            Some(Chose::App { owner }) => self.app_token(&owner, self.clock.now()),
+            Some(Chose::App { owner, .. }) => self.app_token(&owner, self.clock.now()),
             // Served only while the project still lists the login: a list that changed is
             // decided afresh.
             Some(Chose::Login { login }) => {
@@ -1677,6 +1716,10 @@ impl Host for Daemon {
 
     fn bot(&self, owner: &str) -> Option<String> {
         self.trackers.bot(owner)
+    }
+
+    fn acting_as(&self, watched: &Watched) -> Option<ActingAs> {
+        self.trackers.chosen(&watched.repo)
     }
 }
 
@@ -4777,6 +4820,12 @@ mod tests {
             assert_eq!(counted(&rig, "rawphp"), 0);
             let credential = rig.trackers.credential(REPO, &names(&["rawphp"])).unwrap();
             assert_eq!(credential.label(), "app:original-solutions");
+            assert_eq!(
+                rig.trackers.chosen(REPO),
+                Some(ActingAs::App {
+                    slug: "original-solutions-foundry".into()
+                })
+            );
             let shown = format!("{credential:?}");
             assert!(!shown.contains("ghs_"), "{shown}");
             assert!(!shown.contains(LOGIN_TOKEN), "{shown}");
@@ -4817,7 +4866,14 @@ mod tests {
             rig.call(REPO, &["nobody", "rawphp"]).unwrap();
             assert_eq!(rig.ran_with(), [LOGIN_TOKEN]);
             assert_eq!(counted(&rig, "rawphp"), 1);
+            assert_eq!(
+                rig.trackers.chosen(REPO),
+                Some(ActingAs::Login {
+                    login: "rawphp".into()
+                })
+            );
             assert!(rig.trackers.credential(REPO, &names(&["nobody"])).is_none());
+            assert_eq!(rig.trackers.chosen(REPO), None);
             assert!(rig.trackers.tracker(REPO, &[]).is_none());
         }
 

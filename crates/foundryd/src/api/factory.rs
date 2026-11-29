@@ -1759,6 +1759,7 @@ mod view_tests {
             gate_infra: Vec::new(),
             finished: Vec::new(),
             foreign: Vec::new(),
+            credential: None,
         }
     }
 

@@ -313,6 +313,28 @@ pub struct FactoryStatus {
     pub finished: Vec<FinishedRun>,
     /// Issues in `triage` or `building` whose newest claim is not Foundry's.
     pub foreign: Vec<ForeignClaim>,
+    /// The GitHub credential the writer's newest pass acted with. `None` before the first pass,
+    /// when the writer holds no token, and in a status from a peer that predates the field.
+    #[serde(default)]
+    pub credential: Option<ActingAs>,
+}
+
+/// The GitHub credential a factory pass acts with: the org's GitHub App, by its slug, or a
+/// login, by its name. Neither is a secret. Shown as `app <slug>` or `login <login>`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ActingAs {
+    App { slug: String },
+    Login { login: String },
+}
+
+impl fmt::Display for ActingAs {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::App { slug } => write!(f, "app {slug}"),
+            Self::Login { login } => write!(f, "login {login}"),
+        }
+    }
 }
 
 /// Why a writer does not hold a project's lease.

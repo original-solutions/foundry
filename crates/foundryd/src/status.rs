@@ -1,5 +1,6 @@
 //! `foundryd status`: asks the local daemon for its state and prints each machine with its
-//! numbers and each of its sessions.
+//! numbers and each of its sessions, then each watched project with the GitHub credential its
+//! factory acts with.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -7,6 +8,7 @@ use std::io;
 use std::process::ExitCode;
 use std::time::Duration;
 
+use foundry_proto::factory::ActingAs;
 use foundry_proto::ids::MachineId;
 use foundry_proto::messages::UiMessage;
 use foundry_proto::record::{AnyRecord, MachineSample, Record, Session};
@@ -28,6 +30,13 @@ pub fn status() -> ExitCode {
     match fetch(port).map(state_text) {
         Ok(Some(text)) => {
             print!("{text}");
+            // The machines are the answer; a factory that cannot be read does not take them away.
+            match fetch_factory(port) {
+                Ok(view) => print!("{}", factory_text(&view)),
+                Err(error) => {
+                    eprintln!("foundryd status: the factory could not be read: {error}");
+                }
+            }
             ExitCode::SUCCESS
         }
         Ok(None) => {
@@ -62,6 +71,55 @@ fn fetch(port: u16) -> Result<UiMessage, String> {
         .body_mut()
         .read_json()
         .map_err(|error| format!("the answer from {url} is not the state: {error}"))
+}
+
+/// What `GET /api/factory` answers, as far as `foundryd status` reads it.
+#[derive(Debug, serde::Deserialize)]
+struct FactoryView {
+    projects: Vec<FactoryProject>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct FactoryProject {
+    name: String,
+    factory: FactoryOn,
+    #[serde(default)]
+    status: Option<FactoryCredential>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct FactoryOn {
+    on: bool,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct FactoryCredential {
+    #[serde(default)]
+    credential: Option<ActingAs>,
+}
+
+/// `GET /api/factory` from the daemon on loopback at `port`.
+fn fetch_factory(port: u16) -> Result<FactoryView, String> {
+    let (url, mut response) = get(port, "/api/factory")?;
+    response
+        .body_mut()
+        .read_json()
+        .map_err(|error| format!("the answer from {url} is not the factory: {error}"))
+}
+
+/// One line for each project whose factory is on: `<name>  factory: <credential>`, where the
+/// credential is `app <slug>`, `login <login>`, or `none` when the newest pass named none.
+fn factory_text(view: &FactoryView) -> String {
+    let mut out = String::new();
+    for project in view.projects.iter().filter(|project| project.factory.on) {
+        let credential = project
+            .status
+            .as_ref()
+            .and_then(|status| status.credential.as_ref())
+            .map_or_else(|| "none".to_owned(), ToString::to_string);
+        let _ = writeln!(out, "{}  factory: {credential}", project.name);
+    }
+    out
 }
 
 /// `GET path` from the daemon on loopback at `port`, with the URL asked. An answer other than
