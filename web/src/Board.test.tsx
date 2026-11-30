@@ -231,6 +231,38 @@ describe("Board", () => {
     expect(peekAt("Peek at shell in fix login")).toBeNull();
   });
 
+  it("takes the keyboard into a peek as it opens, and gives it back to the row that opened it as it closes", async () => {
+    await show(fleet(records(), settings()));
+    const row = within(card("fix login")).getByRole("link", { name: /^shell/ });
+    row.focus();
+    fireEvent.click(row);
+    const peek = await screen.findByRole("complementary", { name: "Peek at shell in fix login" });
+    await waitFor(() => expect(document.activeElement).toBe(within(peek).getByRole("link", { name: "Open terminal" })));
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("complementary")).toBeNull());
+    expect(document.activeElement).toBe(row);
+  });
+
+  it("keeps the board behind a peek out of reach on a narrow screen, where the peek covers it", async () => {
+    let wide = false;
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(min-width: 768px)" && wide, addEventListener: () => {}, removeEventListener: () => {} }));
+    await show(fleet(records(), settings()));
+    const login = card("fix login");
+    expect(login.closest("[inert]")).toBeNull();
+    fireEvent.click(within(login).getByRole("link", { name: /^shell/ }));
+    await screen.findByRole("complementary", { name: "Peek at shell in fix login" });
+    expect(login.closest("[inert]")).not.toBeNull();
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => expect(login.closest("[inert]")).toBeNull());
+    // A wide screen keeps the cards beside the panel within reach.
+    cleanup();
+    wide = true;
+    await show(fleet(records(), settings()));
+    fireEvent.click(within(card("fix login")).getByRole("link", { name: /^shell/ }));
+    await screen.findByRole("complementary", { name: "Peek at shell in fix login" });
+    expect(card("fix login").closest("[inert]")).toBeNull();
+  });
+
   it("leaves a click with ⌘ or Ctrl on a row or a title to its link, with no peek", async () => {
     await show(fleet(records(), settings()));
     const login = card("fix login");
@@ -1041,6 +1073,21 @@ describe("Board and the factory", () => {
     cleanup();
     await show(machines, vi.fn(), { factory: statuses }, false, `/?machine=${ME}`);
     expect(within(screen.getByRole("region", { name: "Ready for review" })).getByRole("article", { name: "feat: the clock" })).toBeDefined();
+  });
+
+  it("draws no card from a run's status on the board of the machine it built on while its build workspace is on another", async () => {
+    const statuses = factoryStatus("p1", { "original-solutions__foundry__175__1": ["w9"] });
+    statuses.p1.runs[0].step = "pr-open";
+    statuses.p1.runs[0].title = "feat: the clock";
+    const two = settings({ machines: [{ id: ME, name: "studio", address: "" }, { id: OTHER, name: "laptop", address: "" }] });
+    const machines = withFactory(fleet([...factoryRecords(), sample(OTHER, 1), workspace(OTHER, "w9", "fac 175"), terminal(OTHER, "t9", "w9")], two), statuses);
+    await show(machines, vi.fn(), { factory: statuses }, false, `/?machine=${ME}`);
+    expect(screen.queryByRole("article", { name: "feat: the clock" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Ready for review" })).toBeNull();
+    cleanup();
+    await show(machines, vi.fn(), { factory: statuses }, false, `/?machine=${OTHER}`);
+    expect(within(screen.getByRole("region", { name: "Ready for review" })).getByRole("article", { name: "fac 175" })).toBeDefined();
+    expect(screen.queryByRole("article", { name: "feat: the clock" })).toBeNull();
   });
 
   it("marks a factory run's line and shows a commit's line by its commit in the list too", async () => {

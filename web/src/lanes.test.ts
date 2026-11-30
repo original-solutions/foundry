@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { Changes, HeldUp } from "./api";
 import { cards, glance, lanes, openPrs, topFiles } from "./lanes";
 import { needing } from "./needing";
-import { factoryRuns, fleet, QUIET, withFactory } from "./fleet";
+import { factoryLetsGo, factoryRuns, fleet, QUIET, withFactory } from "./fleet";
 import { factoryStatus, ME, OTHER, sample, session, settings, terminal, workspace } from "./test-fixtures";
 
 const machines = fleet(
@@ -252,6 +252,13 @@ describe("lanes of a factory run's stages", () => {
     ]);
   });
 
+  it("marks a gate workspace as its run's gate, which the factory does not hold back from an archive", () => {
+    const withGate = fleet([...records, workspace(ME, "w9", "fac/162-1-g1")], settings({ machines: [] }));
+    const [build, , gate] = withFactory(withGate, at("building"))[0].workspaces;
+    expect([build.name, build.factory?.gate, factoryLetsGo(build)]).toEqual(["fac/162-1", undefined, false]);
+    expect([gate.name, gate.factory?.gate, factoryLetsGo(gate)]).toEqual(["fac/162-1-g1", true, true]);
+  });
+
   it("counts a run on its way, from triage to its gate, as working in the glance, and a run ready for review on its own", () => {
     const many = fleet(
       [
@@ -273,7 +280,13 @@ describe("lanes of a factory run's stages", () => {
     expect(board.map((l) => l.lane)).toEqual(["triage", "building", "gate", "review", "working"]);
     // Triage, building, gate and the session by hand work; the run ready for review, and one whose build left the board, wait on a person.
     expect(glance(board, 0)).toBe("Nothing needs you · 4 working · 1 ready for review");
-    expect(glance(board, 0, 2)).toBe("Nothing needs you · 4 working · 3 ready for review");
+    // The runs whose build left the board join the review lane, and its count.
+    const left = { run: "o__r__170__1", issue: 170, url: "u", title: "t", project: "demo", machine: ME, minutes: 1 };
+    const withRuns = lanes(withFactory(many, statuses), undefined, [left, { ...left, run: "o__r__171__1", issue: 171 }]);
+    expect(withRuns.find((l) => l.lane === "review")?.runs.map((r) => r.issue)).toEqual([170, 171]);
+    expect(glance(withRuns, 0)).toBe("Nothing needs you · 4 working · 3 ready for review");
+    // With no card of its own, the review lane stands for its runs alone.
+    expect(lanes(fleet([sample(ME, 1)], settings({ machines: [] })), undefined, [left]).map((l) => [l.lane, l.cards.length, l.runs.length])).toEqual([["review", 0, 1]]);
   });
 
   it("leaves a gate workspace of another attempt or project unmarked", () => {
@@ -292,5 +305,14 @@ describe("openPrs", () => {
     const board = fleet([sample(ME, 1), workspace(ME, "w1", "fac/163-1"), terminal(ME, "t1", "w1")], settings({ machines: [] }));
     const prs = openPrs(statuses, cards(withFactory(board, statuses)), [{ id: "p1", name: "demo" }]);
     expect(prs.map((p) => [p.issue, p.project, p.url, p.pr])).toEqual([[162, "demo", "https://github.com/o/r/issues/162", { number: 12, url: "https://github.com/o/r/pull/12" }]]);
+  });
+
+  it("leaves out a run a card on the board carries the mark of, as a gate workspace left behind", () => {
+    const statuses = factoryStatus("p1", { "o__r__162__1": ["gone"] });
+    statuses.p1.runs[0].step = "pr-open";
+    const board = fleet([sample(ME, 1), workspace(ME, "w9", "fac/162-1-g1"), terminal(ME, "t9", "w9")], settings({ machines: [] }));
+    const all = cards(withFactory(board, statuses));
+    expect(all.map((c) => c.workspace.factory?.run)).toEqual(["o__r__162__1"]);
+    expect(openPrs(statuses, all, [{ id: "p1", name: "demo" }])).toEqual([]);
   });
 });

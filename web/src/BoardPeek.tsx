@@ -34,12 +34,30 @@ export const PEEKS = { "data-peeks": "" } as const;
  * what its session was asked, is doing and said, its last turn's steps and what its workspace
  * changed (`TerminalPreview`), live as the board is. Open terminal goes to it. Esc, the close
  * button or a press anywhere outside the panel closes it, except a press on another session,
- * which moves the peek there. On a phone it covers the board.
+ * which moves the peek there. It takes the keyboard as it opens and gives it back as it closes. On
+ * a narrow screen it covers the board, which the board then keeps out of reach (`inert`).
  */
 export function BoardPeek({ terminal, machines, onClose }: { terminal: string; machines: MachineView[]; onClose: () => void }) {
   const { data: here } = useQuery(machineQuery);
   const panel = useRef<HTMLElement>(null);
   const found = locate(machines, terminal);
+  // The keyboard follows the peek: into it as it opens or moves to another terminal, and back to
+  // what opened it as it closes, unless a press elsewhere has already taken it.
+  const opener = useRef<Element | null>(null);
+  const shown = found !== undefined;
+  useEffect(() => {
+    if (!shown) return;
+    opener.current = document.activeElement;
+    panel.current?.querySelector<HTMLElement>("a[href], button")?.focus();
+  }, [terminal, shown]);
+  useEffect(
+    () => () => {
+      const back = opener.current;
+      const lost = document.activeElement === null || document.activeElement === document.body;
+      if (lost && back instanceof HTMLElement && back.isConnected) back.focus();
+    },
+    [],
+  );
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") onClose();

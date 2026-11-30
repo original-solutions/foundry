@@ -2,7 +2,7 @@ import { useMutation, useMutationState, useQuery, type MutationState } from "@ta
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import { ARCHIVE_ICON, TerminalMenu, useTerminalActions } from "./TerminalMenu";
 import { Children, useCallback, useId, useState } from "react";
-import { cards, glance, laneOrder, lanes, openPrs, topFiles, type Card, type Lane, type OpenPr } from "./lanes";
+import { cards, glance, lanes, openPrs, topFiles, type Card, type Lane, type OpenPr } from "./lanes";
 import { viewLook } from "./Modal";
 import { StepChips } from "./NextSteps";
 import { nextSteps } from "./next";
@@ -13,7 +13,8 @@ import { ended } from "./ends";
 import { changesQuery } from "./ChangesPanel";
 import { ShipLine, shippingQuery } from "./Shipping";
 import { splitPath, totals } from "./changes";
-import { branchOf, factoryLetsGo, rows as rowsOf, type FactoryRun, type MachineView } from "./fleet";
+import { branchOf, factoryLetsGo, locate, rows as rowsOf, type FactoryRun, type MachineView } from "./fleet";
+import { MD, useMediaQuery } from "./media";
 import type { FactoryStatus, Project } from "./api";
 import { FactoryMark, RunPr } from "./FactoryMark";
 import { BoardPeek, BoardPeeking, PEEKS, peekOnClick, usePeeking } from "./BoardPeek";
@@ -149,20 +150,19 @@ export function Board({
   // A run whose pull request is open has had its build archived: it shows in Ready for review by its run. Filtered to
   // one machine, a run's workspace can be on another, so every machine's cards say which runs still have one.
   const prs = openPrs(factory, only ? cards(fleetWide) : all, projects).filter((pr) => !only || pr.machine === only.id);
-  const workspaceLanes = lanes(machines, all);
-  const board = prs.length > 0 && !workspaceLanes.some((l) => l.lane === "review") ? withLane(workspaceLanes, "review") : workspaceLanes;
+  const board = lanes(machines, all, prs);
   const needs = board.find((l) => l.lane === "needs")?.cards.length ?? 0;
   const waiting = needing(machines, board).length;
   const alerts = useFleetAlerts();
   // `lanes` leaves out an empty lane; the Needs-you section stays while the fleet has an alert, or a read of the alerts failed.
-  const withAlerts = alerts.present && !board.some((l) => l.lane === "needs") ? [{ lane: "needs" as const, cards: [] as Card[] }, ...board] : board;
+  const withAlerts = alerts.present && !board.some((l) => l.lane === "needs") ? [{ lane: "needs" as const, cards: [] as Card[], runs: [] }, ...board] : board;
   // The sweep is in the Quiet lane's header, so the lane stays while it has something to do, though no card is quiet.
   const over = workspaces.flatMap(ended);
   const sweep = useSweep();
   // A workspace already being archived (`archiveOf`'s key), by the sweep or from its card, is not offered again.
   const archiving = new Set(useMutationState({ filters: { mutationKey: ["archive"], status: "pending" }, select: (m) => String(m.options.mutationKey?.[1]) }));
   const empty = workspaces.filter((w) => rowsOf(w).length === 0 && factoryLetsGo(w) && !archiving.has(w.id)).map((w) => w.id);
-  const shown = (over.length > 0 || empty.length > 0) && !withAlerts.some((l) => l.lane === "quiet") ? [...withAlerts, { lane: "quiet" as const, cards: [] as Card[] }] : withAlerts;
+  const shown = (over.length > 0 || empty.length > 0) && !withAlerts.some((l) => l.lane === "quiet") ? [...withAlerts, { lane: "quiet" as const, cards: [] as Card[], runs: [] }] : withAlerts;
   const [layout, setLayout] = useState(loadLayout);
   const relayout = (next: Layout) => {
     setLayout(next);
@@ -187,15 +187,18 @@ export function Board({
   // The terminal peeked at from a card, if any: the board stays behind it.
   const [peeked, setPeeked] = useState<string>();
   const closePeek = useCallback(() => setPeeked(undefined), []);
+  // On a narrow screen the peek covers the board: the cards behind it take no keyboard or reader.
+  const wide = useMediaQuery(MD, true);
+  const covered = !wide && peeked !== undefined && locate(fleetWide, peeked) !== undefined;
   return (
     <BoardPeeking.Provider value={{ peeked, peek: setPeeked }}>
     <div className="absolute inset-0 flex flex-col">
-      <div className="min-h-0 flex-1 overflow-y-auto">
+      <div className="min-h-0 flex-1 overflow-y-auto" inert={covered || undefined}>
         <div className="mx-auto flex max-w-7xl flex-col gap-7 px-4 pt-4 pb-16 md:px-6 md:pt-6">
           <div className="flex flex-col gap-2">
             <p className={`flex items-center gap-2 px-1 pb-1 text-sm font-medium md:hidden ${needs ? "text-amber-300" : "text-neutral-400"}`}>
               <StateGlyph glyph={needs ? "waiting" : "ready"} still />
-              {glance(board, waiting, prs.length)}
+              {glance(board, waiting)}
             </p>
             <Composer mode="bar" id="board-task" projects={projects} workspaces={fleetWide.flatMap((m) => m.workspaces)} launch={launch} onCreated={(session, warning) => onCreated(session, warning)} onJump={onJump} doneLabel="Clear" />
             <WaitingList />
@@ -222,21 +225,21 @@ export function Board({
                       </LaneSection>
                     );
                   })
-                : shown.map(({ lane, cards }) => (
+                : shown.map(({ lane, cards, runs }) => (
                     <LaneSection
                       key={lane}
                       title={laneTitle[lane]}
                       hint={laneHint[lane]}
                       tone={laneTone[lane]}
                       icon={<StateGlyph glyph={laneGlyph[lane]} still />}
-                      count={lane === "needs" ? waiting : lane === "review" ? cards.length + prs.length : cards.length}
+                      count={lane === "needs" ? waiting : cards.length + runs.length}
                       list={layout === "list"}
                       after={lane === "needs" ? <FleetAlerts {...alerts} /> : undefined}
                       actions={lane === "quiet" ? <Tidy over={over} empty={empty} stale={stale} sweep={sweep} /> : undefined}
                     >
                       {[
                         ...cards.map((card) => <Shown key={card.workspace.id} card={card} showMachine={several} onChanges={onChanges} />),
-                        ...(lane === "review" ? prs.map((pr) => <PrRun key={pr.run} pr={pr} machine={several ? fleetWide.find((m) => m.id === pr.machine)?.name : undefined} list={layout === "list"} />) : []),
+                        ...runs.map((pr) => <PrRun key={pr.run} pr={pr} machine={several ? fleetWide.find((m) => m.id === pr.machine)?.name : undefined} list={layout === "list"} />),
                       ]}
                     </LaneSection>
                   ))}
@@ -248,11 +251,6 @@ export function Board({
     </div>
     </BoardPeeking.Provider>
   );
-}
-
-/** `board` with an empty `lane` added in its place in the board's order. */
-function withLane(board: { lane: Lane; cards: Card[] }[], lane: Lane): { lane: Lane; cards: Card[] }[] {
-  return [...board, { lane, cards: [] }].sort((a, b) => laneOrder.indexOf(a.lane) - laneOrder.indexOf(b.lane));
 }
 
 /**

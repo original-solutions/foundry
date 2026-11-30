@@ -320,6 +320,12 @@ export interface FactoryRun {
   gating?: boolean;
   /** The pull request its session reported, when its status names it. */
   prUrl?: string;
+  /**
+   * The mark of a gate workspace of the run, given by its name (a status does not list its gate
+   * workspaces). It places the workspace with its run, but it is not the workspace the factory
+   * builds in, so nothing holds it back from an archive (`factoryLetsGo`, the archive dialog).
+   */
+  gate?: true;
 }
 
 /**
@@ -345,7 +351,7 @@ export function factoryRuns(statuses: Record<string, FactoryStatus> | undefined)
       const mark: FactoryRun = { ...stands, ...(parts && { issue: parts.issue, url: issueUrl(parts) }) };
       for (const workspace of workspaces) named.set(`${status.project}/${workspace}`, mark);
       // A status does not list a run's gate workspaces; their names do (`fac/<issue>-<attempt>-g<k>`, P2's "A run").
-      if (parts && !stands.held) gates.set(`${status.project}/fac/${parts.issue}-${parts.attempt}`, mark);
+      if (parts && !stands.held) gates.set(`${status.project}/fac/${parts.issue}-${parts.attempt}`, { ...mark, gate: true });
     }
   }
   return (workspace) => {
@@ -369,9 +375,13 @@ const gateUnsaid = (run: FactoryRun): boolean => run.step === "building" && !run
 /** Whether the factory tends a workspace: its run is live, not held up for a person, so nothing in it needs you (G14). */
 export const tendedByFactory = (run: FactoryRun | undefined): boolean => run !== undefined && !run.held;
 
+/** Whether a live run builds in a workspace: it tends it, and it is one its status lists, not a gate workspace of the run. */
+export const builtByFactory = (run: FactoryRun | undefined): boolean => tendedByFactory(run) && !run?.gate;
+
 /**
- * Whether archiving `workspace` without asking first leaves the factory alone: no live run tends
- * it, and its project's factory status has arrived (no `statusUnknown`), so that is known. A live
+ * Whether archiving `workspace` without asking first leaves the factory alone: no live run builds
+ * in it (`builtByFactory`; a run's gate workspace is the factory's to archive too, but never
+ * held back, as before it carried its run's mark), and its project's factory status has arrived (no `statusUnknown`), so that is known. A live
  * run's workspace can be empty between its sessions while the factory still builds in it; a
  * held-up run's is kept only for a person to look at, and its next attempt starts a new workspace
  * from what is on `origin` (factory/runs/start.rs, `resume_from`), never from the old worktree. The
@@ -381,7 +391,7 @@ export const tendedByFactory = (run: FactoryRun | undefined): boolean => run !==
  * stuck reason lives on in the issue's comment and the run's events), not an oversight. The machine's sweep and a single Archive's no-dialog path
  * (`archivesAtOnce`) both ask here.
  */
-export const factoryLetsGo = (workspace: WorkspaceView): boolean => !tendedByFactory(workspace.factory) && !workspace.statusUnknown;
+export const factoryLetsGo = (workspace: WorkspaceView): boolean => !builtByFactory(workspace.factory) && !workspace.statusUnknown;
 
 /**
  * Whether a terminal showing `glyph` in a workspace of factory run `run` needs you: it waits, is

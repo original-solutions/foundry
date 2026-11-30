@@ -5,7 +5,7 @@ import { ApiError, archiveWorkspace, type Blockers, type FileChange } from "./ap
 import { changesQuery } from "./ChangesPanel";
 import { splitPath } from "./changes";
 import { Stop } from "./FactoryStop";
-import { rows, runStage, tendedByFactory, type FactoryRun, type MachineView, type WorkspaceView } from "./fleet";
+import { builtByFactory, rows, runStage, type FactoryRun, type MachineView, type WorkspaceView } from "./fleet";
 import { couldNot, plural, words, type Glyph } from "./labels";
 import { button, dangerButton, Modal, primaryButton } from "./Modal";
 import { Named } from "./Now";
@@ -77,7 +77,7 @@ export function useLeaving(workspace: string): boolean {
  * worktree said so, and a factory build that runs there said so too, and Archive anyway forces it;
  * when the last archive failed, it says why (`failed`).
  *
- * For a workspace a live factory run builds in (`tendedByFactory`), the dialog first says, above
+ * For a workspace a live factory run builds in (`builtByFactory`), the dialog first says, above
  * everything else, that the factory archives it itself, naming the run's issue and stage. Its
  * footer button is Leave it running, which has the keyboard and closes it; the run can be stopped
  * there as the Factory view stops one (`Stop`); and Archive anyway…, a link-like text button,
@@ -130,7 +130,7 @@ export function ArchiveDialog({
   const [seen, setSeen] = useState(workspace.factory);
   if (!workspace.statusUnknown && workspace.factory !== seen) setSeen(workspace.factory);
   const known = workspace.statusUnknown ? seen : workspace.factory;
-  const tended = tendedByFactory(known) ? known : undefined;
+  const tended = builtByFactory(known) ? known : undefined;
   // A live run's workspace asks first whether to leave it to the factory, until an archive was sent.
   // Once asked, it asks while open (only ever toward asking), so its buttons do not change under the pointer.
   const [asked, setAsked] = useState(tended);

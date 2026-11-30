@@ -508,9 +508,11 @@ describe("ArchiveDialog", () => {
       expect(onArchive).toHaveBeenCalledWith(true);
     });
 
-    it("gives today's dialog to a held-up run's workspace, one whose factory status has not arrived, and one with no run", async () => {
+    it("gives today's dialog to a held-up run's workspace, a live run's gate workspace, one whose factory status has not arrived, and one with no run", async () => {
       for (const view of [
         withFactory(fixLoginFleet(), factoryStatus("p1", {}, { [RUN]: { kind: "stuck", workspaces: ["w1"] } }))[0].workspaces[0],
+        // A gate workspace carries its run's mark by its name; the factory part speaks of the build's workspace, not of it.
+        { ...built(), factory: { ...built().factory!, gate: true as const } },
         withFactory(fixLoginFleet(), factoryStatus("p1", {}, { [RUN]: { kind: "needs_info", workspaces: ["w1"] } }))[0].workspaces[0],
         { ...fixLogin(), statusUnknown: true as const },
         fixLogin(),
