@@ -283,7 +283,7 @@ function FactoryPart({ run, live, onArchive }: { run: FactoryRun; live: boolean;
       {live ? (
         <>
           <p className="mt-1 text-xs text-neutral-300">
-            The factory is still running this. It ends the session and archives this workspace itself when the pull request is ready for review, or when the run ends. You don&apos;t need to archive it.
+            The factory is still running this. It ends the session and archives this workspace itself after the run's gate passes, or when the run ends. You don&apos;t need to archive it.
           </p>
           <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
             {run.issue !== undefined && <Stop run={run.run} issue={run.issue} label="Stop the run instead" />}

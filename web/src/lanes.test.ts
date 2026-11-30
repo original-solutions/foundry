@@ -223,6 +223,59 @@ describe("lanes of a factory run's stages", () => {
     expect(gate.cards.find((c) => c.workspace.id === "w9")?.workspace.factory?.issue).toBe(162);
   });
 
+  it("trusts a status that names the run's pull request over a gate workspace left behind", () => {
+    // The gate was sent back and its workspace not archived yet: a newer daemon names the pull request and says the run builds.
+    const withGate = fleet([...records, workspace(ME, "w9", "fac/162-1-g1"), terminal(ME, "t9", "w9")], settings({ machines: [] }));
+    const statuses = at("building");
+    statuses.p1.runs[0].pr_url = "https://github.com/o/r/pull/12";
+    const result = lanes(withFactory(withGate, statuses));
+    expect(result.find((l) => l.lane === "gate")).toBeUndefined();
+    expect(result.find((l) => l.lane === "building")?.cards.map((c) => c.workspace.name).sort()).toEqual(["fac/162-1", "fac/162-1-g1"]);
+  });
+
+  it("reads no gate from a gate workspace on a machine that is offline", () => {
+    const offline = fleet([...records, sample(OTHER, 1), workspace(OTHER, "w9", "fac/162-1-g1"), terminal(OTHER, "t9", "w9")], settings({ machines: [] }), {}, [ME]);
+    const marked = withFactory(offline, at("building")).flatMap((m) => m.workspaces).filter((w) => w.factory);
+    expect(marked.map((w) => [w.name, w.factory?.gating ?? false])).toEqual([
+      ["fac/162-1", false],
+      ["fac/162-1-g1", false],
+    ]);
+  });
+
+  it("reads a gate workspace of a run past building by the run's step, not as at its gate", () => {
+    const withGate = fleet([...records, workspace(ME, "w9", "fac/162-1-g1"), terminal(ME, "t9", "w9")], settings({ machines: [] }));
+    const result = lanes(withFactory(withGate, at("pr-open")));
+    const review = result.find((l) => l.lane === "review")!;
+    expect(review.cards.map((c) => [c.workspace.name, c.workspace.factory?.gating ?? false]).sort()).toEqual([
+      ["fac/162-1", false],
+      ["fac/162-1-g1", false],
+    ]);
+  });
+
+  it("counts a run on its way, from triage to its gate, as working in the glance, and a run ready for review on its own", () => {
+    const many = fleet(
+      [
+        ...records,
+        workspace(ME, "w3", "fac/163-1"),
+        workspace(ME, "w4", "fac/164-1"),
+        workspace(ME, "w5", "fac/165-1"),
+        terminal(ME, "t3", "w3"),
+        terminal(ME, "t4", "w4"),
+        terminal(ME, "t5", "w5"),
+      ],
+      settings({ machines: [] }),
+    );
+    const statuses = factoryStatus("p1", { [RUN]: ["w1"], "o__r__163__1": ["w3"], "o__r__164__1": ["w4"], "o__r__165__1": ["w5"] });
+    statuses.p1.runs[0].step = "triage";
+    statuses.p1.runs[2].gating = true;
+    statuses.p1.runs[3].step = "pr-open";
+    const board = lanes(withFactory(many, statuses));
+    expect(board.map((l) => l.lane)).toEqual(["triage", "building", "gate", "review", "working"]);
+    // Triage, building, gate and the session by hand work; the run ready for review, and one whose build left the board, wait on a person.
+    expect(glance(board, 0)).toBe("Nothing needs you · 4 working · 1 ready for review");
+    expect(glance(board, 0, 2)).toBe("Nothing needs you · 4 working · 3 ready for review");
+  });
+
   it("leaves a gate workspace of another attempt or project unmarked", () => {
     const other = fleet([...records, workspace(ME, "w9", "fac/162-2-g1"), workspace(ME, "w8", "fac/162-1-g1", { project: "p2" })], settings({ machines: [] }));
     const marked = withFactory(other, at("building"))[0].workspaces.filter((w) => w.factory).map((w) => w.name);

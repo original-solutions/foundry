@@ -13,7 +13,7 @@ import { ended } from "./ends";
 import { changesQuery } from "./ChangesPanel";
 import { ShipLine, shippingQuery } from "./Shipping";
 import { splitPath, totals } from "./changes";
-import { branchOf, factoryLetsGo, rows as rowsOf, type MachineView } from "./fleet";
+import { branchOf, factoryLetsGo, rows as rowsOf, type FactoryRun, type MachineView } from "./fleet";
 import type { FactoryStatus, Project } from "./api";
 import { FactoryMark, RunPr } from "./FactoryMark";
 import { BoardPeek, BoardPeeking, PEEKS, peekOnClick, usePeeking } from "./BoardPeek";
@@ -142,8 +142,9 @@ export function Board({
   const launch = useCreateWorkspace();
   // Every card once, sorted once: the lanes, the needs-you count and the shipping grouping all read it.
   const all = cards(machines);
-  // A run whose pull request is open has had its build archived: it shows in Ready for review by its run.
-  const prs = openPrs(factory, cards(fleetWide), projects).filter((pr) => !only || pr.machine === only.id);
+  // A run whose pull request is open has had its build archived: it shows in Ready for review by its run. Filtered to
+  // one machine, a run's workspace can be on another, so every machine's cards say which runs still have one.
+  const prs = openPrs(factory, only ? cards(fleetWide) : all, projects).filter((pr) => !only || pr.machine === only.id);
   const workspaceLanes = lanes(machines, all);
   const board = prs.length > 0 && !workspaceLanes.some((l) => l.lane === "review") ? withLane(workspaceLanes, "review") : workspaceLanes;
   const needs = board.find((l) => l.lane === "needs")?.cards.length ?? 0;
@@ -190,7 +191,7 @@ export function Board({
           <div className="flex flex-col gap-2">
             <p className={`flex items-center gap-2 px-1 pb-1 text-sm font-medium md:hidden ${needs ? "text-amber-300" : "text-neutral-400"}`}>
               <StateGlyph glyph={needs ? "waiting" : "ready"} still />
-              {glance(board, waiting)}
+              {glance(board, waiting, prs.length)}
             </p>
             <Composer mode="bar" id="board-task" projects={projects} workspaces={fleetWide.flatMap((m) => m.workspaces)} launch={launch} onCreated={(session, warning) => onCreated(session, warning)} onJump={onJump} doneLabel="Clear" />
             <WaitingList />
@@ -253,15 +254,14 @@ function withLane(board: { lane: Lane; cards: Card[] }[], lane: Lane): { lane: L
 /**
  * A factory run whose pull request is open, from its status: its build workspace is archived, so
  * there is no terminal to open. Its issue title, its project, the machine it built on and the
- * minutes it took; the issue links to GitHub, where its pull request is. A card, or a line in the list.
+ * minutes it took; its title and `PR #N` open its pull request, when its status names one, and its
+ * mark opens its issue. A card, or a line in the list.
  */
 function PrRun({ pr, machine, list }: { pr: OpenPr; machine?: string; list: boolean }) {
   const id = useId();
-  const issue = (
-    <a href={pr.url} target="_blank" rel="noreferrer" aria-label={`factory #${pr.issue}`} title="Open its issue" className="shrink-0 rounded border border-violet-500/40 px-1 text-[10px] leading-4 font-medium text-violet-300 hover:bg-violet-500/10">
-      #{pr.issue}
-    </a>
-  );
+  // Marked as every factory card is: the run's issue and its pull request.
+  const run: FactoryRun = { run: pr.run, issue: pr.issue, url: pr.url, step: "pr-open", ...(pr.pr && { prUrl: pr.pr.url }) };
+  const issue = <FactoryMark run={run} compact />;
   const name = pr.title || `Issue ${pr.issue}`;
   // The pull request is the factory's finished work: its title opens it, and so does its number.
   const title = pr.pr ? (
@@ -278,9 +278,7 @@ function PrRun({ pr, machine, list }: { pr: OpenPr; machine?: string; list: bool
       {pr.pr && (
         <>
           <span className="text-neutral-600">·</span>
-          <a href={pr.pr.url} target="_blank" rel="noreferrer" className="shrink-0 font-medium text-emerald-300 hover:underline">
-            PR #{pr.pr.number}
-          </a>
+          <RunPr run={run} />
         </>
       )}
       <span className="text-neutral-600">·</span>

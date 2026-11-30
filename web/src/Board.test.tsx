@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, RouterProvider } from "@tanstack/react-router";
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createContext, useContext, type ComponentProps } from "react";
 import type { AnyRecord, Changes, SessionState, Shipping } from "./api";
@@ -962,6 +962,49 @@ describe("Board and the factory", () => {
     // Its pull request is done on the factory's side: the title and its number open it.
     expect(within(run).getByRole("link", { name: "feat: the clock" }).getAttribute("href")).toBe("https://github.com/original-solutions/foundry/pull/12");
     expect(within(run).getByRole("link", { name: "PR #12" }).getAttribute("href")).toBe("https://github.com/original-solutions/foundry/pull/12");
+  });
+
+  const readyForReview = () => {
+    const statuses = factoryStatus("p1", { "original-solutions__foundry__175__1": ["archived"], "original-solutions__foundry__162__1": ["w1"] });
+    for (const run of statuses.p1.runs) run.step = "pr-open";
+    statuses.p1.runs[0].title = "feat: the clock";
+    statuses.p1.runs[0].pr_url = "https://github.com/original-solutions/foundry/pull/12";
+    return statuses;
+  };
+
+  it("marks a run ready for review as every factory card is, and counts it with the lane's cards and in the glance", async () => {
+    const statuses = readyForReview();
+    await show(withFactory(fleet(factoryRecords(), settings()), statuses), vi.fn(), { factory: statuses });
+    const prs = screen.getByRole("region", { name: "Ready for review" });
+    // Its build's card, and the run whose build has left the board.
+    expect(within(prs).getByRole("article", { name: "fac 162" })).toBeDefined();
+    const run = within(prs).getByRole("article", { name: "feat: the clock" });
+    expect(within(prs).getByText("2")).toBeDefined();
+    expect(screen.getByText(/· 2 ready for review/)).toBeDefined();
+    expect(within(run).getByRole("link", { name: "factory #175" }).getAttribute("title")).toBe("Factory run, Ready for review: open its issue");
+    expect(within(run).getByRole("link", { name: "PR #12" }).getAttribute("title")).toBe("Open its pull request");
+  });
+
+  it("draws a run ready for review as a line in the list, its title and its number opening its pull request", async () => {
+    localStorage.setItem("foundry.layout", "list");
+    const statuses = readyForReview();
+    await show(withFactory(fleet(factoryRecords(), settings()), statuses), vi.fn(), { factory: statuses });
+    const run = within(screen.getByRole("region", { name: "Ready for review" })).getByRole("article", { name: "feat: the clock" });
+    expect(within(run).getByRole("link", { name: "feat: the clock" }).getAttribute("href")).toBe("https://github.com/original-solutions/foundry/pull/12");
+    expect(within(run).getByRole("link", { name: "PR #12" }).getAttribute("href")).toBe("https://github.com/original-solutions/foundry/pull/12");
+    expect(within(run).getByRole("link", { name: "factory #175" }).getAttribute("href")).toBe("https://github.com/original-solutions/foundry/issues/175");
+  });
+
+  it("shows a run ready for review only on the board of the machine it built on, on ?machine=", async () => {
+    const statuses = readyForReview();
+    const two = settings({ machines: [{ id: ME, name: "studio", address: "" }, { id: OTHER, name: "laptop", address: "" }] });
+    const machines = withFactory(fleet([...factoryRecords(), sample(OTHER, 1)], two), statuses);
+    await show(machines, vi.fn(), { factory: statuses }, false, `/?machine=${OTHER}`);
+    expect(screen.queryByRole("article", { name: "feat: the clock" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Ready for review" })).toBeNull();
+    cleanup();
+    await show(machines, vi.fn(), { factory: statuses }, false, `/?machine=${ME}`);
+    expect(within(screen.getByRole("region", { name: "Ready for review" })).getByRole("article", { name: "feat: the clock" })).toBeDefined();
   });
 
   it("marks a factory run's line and shows a commit's line by its commit in the list too", async () => {

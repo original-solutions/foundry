@@ -5318,6 +5318,46 @@ mod tests {
         }
 
         #[test]
+        fn a_run_whose_gate_sent_it_back_is_no_longer_gating_and_still_names_its_pull_request() {
+            let mut rig = Rig::new();
+            let run = building_with_report(&mut rig);
+            rig.hub.lock().pulls.insert(12, "fac/5-1".into());
+            rig.worker.inner.on_turn(Ok(TurnText {
+                message: format!("Done.\nFACTORY-DONE: https://github.com/{REPO}/pull/12"),
+                question: None,
+            }));
+            rig.pass();
+            let gating = |rig: &Rig| {
+                let status = rig.status();
+                let live = status.runs.iter().find(|r| r.run == run).cloned();
+                live.unwrap_or_else(|| panic!("the run is live: {status:?}"))
+            };
+            assert!(gating(&rig).gating, "the report puts it at its gate");
+            rig.ledger
+                .write(
+                    &run,
+                    &Event::GateSentBack {
+                        attempt: 1,
+                        run_ordinal: 1,
+                    },
+                    &Cause::new(CauseStep::Gate, "test"),
+                )
+                .unwrap();
+            rig.pass();
+            let live = gating(&rig);
+            assert_eq!(live.step, "building");
+            assert!(
+                !live.gating,
+                "the session fixes what the gate sent back: {live:?}"
+            );
+            assert_eq!(
+                live.pr_url.as_deref(),
+                Some(format!("https://github.com/{REPO}/pull/12").as_str()),
+                "the pull request it reported stays named"
+            );
+        }
+
+        #[test]
         fn a_run_whose_pull_request_is_open_carries_its_issue_title_in_its_status() {
             let mut rig = Rig::new();
             rig.hub.issue(7, &["factory:pr-open"]);

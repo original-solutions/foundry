@@ -316,7 +316,7 @@ export interface FactoryRun {
   reason?: string;
   step?: string;
   gateTries?: number;
-  /** A `building` run whose pull request waits on its gate: its status says so, or a gate workspace of it is on the board. */
+  /** A `building` run whose pull request waits on its gate: its status says so, or, from an older daemon that does not say, a gate workspace of it is on a machine that is not offline. */
   gating?: boolean;
   /** The pull request its session reported, when its status names it. */
   prUrl?: string;
@@ -345,7 +345,7 @@ export function factoryRuns(statuses: Record<string, FactoryStatus> | undefined)
       const mark: FactoryRun = { ...stands, ...(parts && { issue: parts.issue, url: issueUrl(parts) }) };
       for (const workspace of workspaces) named.set(`${status.project}/${workspace}`, mark);
       // A status does not list a run's gate workspaces; their names do (`fac/<issue>-<attempt>-g<k>`, P2's "A run").
-      if (parts && !stands.held) gates.set(`${status.project}/fac/${parts.issue}-${parts.attempt}`, { ...mark, gating: true });
+      if (parts && !stands.held) gates.set(`${status.project}/fac/${parts.issue}-${parts.attempt}`, mark);
     }
   }
   return (workspace) => {
@@ -358,6 +358,13 @@ export function factoryRuns(statuses: Record<string, FactoryStatus> | undefined)
 
 /** A gate workspace's name, with the build's name before its `-g<k>`. */
 const GATE_NAME = /^(fac\/\d+-\d+)-g\d+$/;
+
+/**
+ * Whether a building run's status leaves unsaid whether it is at its gate: only an older daemon's
+ * does. A newer one names the run's pull request (`prUrl`) from the session's report, before any
+ * gate of the run starts, and from then on says whether it is at its gate.
+ */
+const gateUnsaid = (run: FactoryRun): boolean => run.step === "building" && !run.gating && run.prUrl === undefined;
 
 /** Whether the factory tends a workspace: its run is live, not held up for a person, so nothing in it needs you (G14). */
 export const tendedByFactory = (run: FactoryRun | undefined): boolean => run !== undefined && !run.held;
@@ -400,10 +407,12 @@ export function withFactory(machines: MachineView[], statuses: Record<string, Fa
       return workspace.projectId in statuses || !factories[workspace.projectId]?.on ? workspace : { ...workspace, statusUnknown: true as const };
     }),
   }));
-  // A building run with a gate workspace on the board is at its gate, though an older daemon's status does not say so.
-  const gated = new Set(marked.flatMap((m) => m.workspaces).flatMap((w) => (w.factory && GATE_NAME.test(w.name) ? [w.factory.run] : [])));
+  // An older daemon's building run with a gate workspace on a machine that is not offline is at its gate. A gate
+  // workspace on an offline machine can be one left behind by a gate that was sent back, which waits for its machine to archive it.
+  const reachable = marked.filter((m) => m.status !== "offline").flatMap((m) => m.workspaces);
+  const gated = new Set(reachable.flatMap((w) => (w.factory && GATE_NAME.test(w.name) && gateUnsaid(w.factory) ? [w.factory.run] : [])));
   if (gated.size === 0) return marked;
-  const atGate = (run: FactoryRun) => (run.step === "building" && !run.gating && gated.has(run.run) ? { ...run, gating: true } : run);
+  const atGate = (run: FactoryRun) => (gateUnsaid(run) && gated.has(run.run) ? { ...run, gating: true } : run);
   return marked.map((machine) => ({ ...machine, workspaces: machine.workspaces.map((w) => (w.factory ? { ...w, factory: atGate(w.factory) } : w)) }));
 }
 

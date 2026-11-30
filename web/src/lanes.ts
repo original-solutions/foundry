@@ -1,5 +1,5 @@
 import type { Changes, FactoryStatus } from "./api";
-import { issueUrl, parseRun } from "./factory";
+import { issueUrl, parseRun, prNumber } from "./factory";
 import { byUrgency, needsYouIn, rows, tendedByFactory, type FactoryRun, type MachineView, type Row, type WorkspaceView } from "./fleet";
 import { addsSteps, needsYou, urgency, type Glyph } from "./labels";
 
@@ -83,17 +83,20 @@ export function lanes(machines: MachineView[], all: Card[] = cards(machines)): {
 
 /**
  * The board's lanes in one line, for a glance from a phone: how many need you (said plainly when
- * none do), then how many workspaces work and rest. A lane with nothing in it is left out. How many
- * need you is `needs`, the terminals that do (`needing().length`): the number the Needs you
- * section and the phone bar's badge say.
+ * none do), then how many workspaces work, how many factory runs are ready for review, and how many
+ * rest. A lane with nothing in it is left out. How many need you is `needs`, the terminals that do
+ * (`needing().length`): the number the Needs you section and the phone bar's badge say. `prs` adds
+ * the runs ready for review whose build has left the board (`openPrs`).
  */
-export function glance(board: { lane: Lane; cards: Card[] }[], needs: number): string {
+export function glance(board: { lane: Lane; cards: Card[] }[], needs: number, prs = 0): string {
   const count = (lane: Lane) => board.find((l) => l.lane === lane)?.cards.length ?? 0;
   // A factory run on its way, from triage to its gate, works too.
   const busy = count("triage") + count("building") + count("gate") + count("working");
+  const review = count("review") + prs;
   return [
     needs === 0 ? "Nothing needs you" : `${needs} ${needs === 1 ? "needs" : "need"} you`,
     ...(busy ? [`${busy} working`] : []),
+    ...(review ? [`${review} ready for review`] : []),
     ...(count("quiet") ? [`${count("quiet")} quiet`] : []),
   ].join(" · ");
 }
@@ -136,8 +139,8 @@ export function openPrs(statuses: Record<string, FactoryStatus> | undefined, all
       const parts = parseRun(r.run);
       if (r.step !== "pr-open" || !parts || r.workspaces.some((w) => shown.has(`${status.project}/${w}`))) return [];
       const project = projects.find((p) => p.id === status.project)?.name ?? status.project;
-      const number = Number(/\/pull\/(\d+)/.exec(r.pr_url ?? "")?.[1]);
-      const pr = r.pr_url && number ? { pr: { number, url: r.pr_url } } : {};
+      const number = prNumber(r.pr_url);
+      const pr = r.pr_url && number !== undefined ? { pr: { number, url: r.pr_url } } : {};
       return [{ run: r.run, issue: parts.issue, url: issueUrl(parts), ...pr, title: r.title, project, machine: r.machine, minutes: r.minutes_used }];
     }),
   );

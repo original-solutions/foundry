@@ -3,6 +3,7 @@ import { Link } from "@tanstack/react-router";
 import { createContext, useContext, useEffect, useRef, type MouseEvent } from "react";
 import { machineQuery } from "./api";
 import { locate, type MachineView } from "./fleet";
+import { button } from "./Modal";
 import { TerminalPreview } from "./Peek";
 
 /** The board's peek: which terminal it shows, and how a card asks for one. Absent off the board. */
@@ -66,7 +67,7 @@ export function BoardPeek({ terminal, machines, onClose }: { terminal: string; m
         <Link
           to="/terminals/$terminalId"
           params={{ terminalId: terminal }}
-          className="rounded-md border border-neutral-700 px-2.5 py-1 text-xs font-medium text-neutral-100 hover:border-neutral-500 hover:bg-neutral-800"
+          className={`${button} font-medium text-neutral-100`}
         >
           Open terminal
         </Link>

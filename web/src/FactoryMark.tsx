@@ -1,3 +1,4 @@
+import { prNumber } from "./factory";
 import { runStage, type FactoryRun } from "./fleet";
 
 /** The factory's violet badge, as the mark wears it; a place that cannot hold a link wears it as plain text. */
@@ -29,8 +30,8 @@ export function FactoryMark({ run, compact = false }: { run: FactoryRun; compact
 
 /** A link to the pull request factory run `run` reported, as `PR #12`; nothing before it has one. */
 export function RunPr({ run }: { run: FactoryRun }) {
-  const number = /\/pull\/(\d+)/.exec(run.prUrl ?? "")?.[1];
-  if (!run.prUrl || !number) return null;
+  const number = prNumber(run.prUrl);
+  if (!run.prUrl || number === undefined) return null;
   return (
     <a href={run.prUrl} target="_blank" rel="noreferrer" title="Open its pull request" className="shrink-0 text-xs font-medium text-emerald-300 hover:underline">
       PR #{number}
