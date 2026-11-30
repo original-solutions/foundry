@@ -2686,6 +2686,18 @@ mod tests {
         fn to_remove(&self) -> Option<Vec<HostWorkspace>> {
             self.worker.to_remove()
         }
+        fn room(&self, gate: bool) -> Result<(), String> {
+            self.worker.room(gate)
+        }
+        fn host_state(&self) -> Option<HostState> {
+            self.worker.host_state()
+        }
+        fn host_place(&self, run: &RunId) -> Option<HostPlace> {
+            self.worker.host_place(run)
+        }
+        fn grant(&self, run: &RunId) {
+            self.worker.grant(run);
+        }
     }
 
     impl HostWorker for HostFake {
@@ -2710,6 +2722,50 @@ mod tests {
             sessions: vec![SessionId(id(12))],
             ..HostFake::default()
         }
+    }
+
+    fn a_run() -> RunId {
+        RunId::new("acme/widgets", 7, 1).unwrap()
+    }
+
+    #[test]
+    fn a_routed_room_state_place_and_grant_reach_the_host_and_the_fleet_has_none() {
+        let (fleet, host) = (FakeWorker::new(), the_host());
+        let place = HostPlace {
+            workspace: "fac/7-1".into(),
+            waits_on: Some("the quota".into()),
+            rested: true,
+            slotless: false,
+            waited: Duration::from_secs(3),
+        };
+        let state = HostState {
+            refused: None,
+            waits: Some("the quota".into()),
+        };
+        host.worker.on_room(Err("no room".into()));
+        host.worker.on_host_state(Some(state.clone()));
+        host.worker.on_host_place(&a_run(), place.clone());
+        let routed = Routed {
+            fleet: &fleet,
+            host: Some(&host),
+        };
+        assert_eq!(routed.room(true), Err("no room".to_owned()));
+        assert_eq!(routed.room(false), Ok(()));
+        assert_eq!(host.worker.rooms(), [true, false]);
+        assert_eq!(routed.host_state(), Some(state));
+        assert_eq!(routed.host_place(&a_run()), Some(place));
+        routed.grant(&a_run());
+        assert_eq!(host.worker.grants(), [a_run()]);
+        // A fleet project has no host: there is always room, and nothing to say or grant.
+        let none = Routed {
+            fleet: &fleet,
+            host: None,
+        };
+        assert_eq!(none.room(true), Ok(()));
+        assert_eq!(none.host_state(), None);
+        assert_eq!(none.host_place(&a_run()), None);
+        none.grant(&a_run());
+        assert!(fleet.grants().is_empty());
     }
 
     #[test]
