@@ -1,0 +1,262 @@
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+const BASELINE: &str = "crates/foundryd/tests/comment_baseline.txt";
+const WRITE_VAR: &str = "FOUNDRY_COMMENT_BASELINE";
+
+#[test]
+fn line_and_doc_comments_count_one_line_each() {
+    assert_eq!(
+        comment_lines("fn a() {} // x\n/// doc\n//! module\nfn b() {}\n"),
+        3
+    );
+}
+
+#[test]
+fn a_block_comment_counts_every_line_it_spans() {
+    assert_eq!(
+        comment_lines("/* a\n   b */ fn a() {}\n/* /* nested */ still */\n"),
+        3
+    );
+}
+
+#[test]
+fn slashes_inside_strings_and_chars_are_code() {
+    let source = concat!(
+        "let a = \"http://x\";\n",
+        "let b = \"q\\\"// not\";\n",
+        "let c = r#\"a // \"b\" \"#;\n",
+        "let d = br\"//\";\n",
+        "let e = '/'; let f = '\"'; let g = b'/'; let h = '\\'';\n",
+        "let i = \"\\\\\";\n",
+    );
+    assert_eq!(comment_lines(source), 0);
+}
+
+#[test]
+fn a_lifetime_does_not_open_a_char() {
+    assert_eq!(
+        comment_lines("fn f<'a>(x: &'a str) -> &'a str { x } // y\n"),
+        1
+    );
+}
+
+#[test]
+fn a_safety_comment_and_its_continuation_are_allowed() {
+    let source = "    // SAFETY: a\n    // b\n    unsafe {}\n";
+    assert_eq!(comment_lines(source), 0);
+    assert_eq!(comment_lines("// SAFETY: a\n\n// b\n"), 1);
+    assert_eq!(comment_lines("// SAFETY: a\nfn a() {} // b\n"), 1);
+}
+
+#[test]
+fn no_file_has_more_comments_than_its_baseline() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let counts = workspace_counts(&root);
+    let baseline_path = root.join(BASELINE);
+
+    if std::env::var(WRITE_VAR).as_deref() == Ok("write") {
+        let text: String = counts
+            .iter()
+            .map(|(path, count)| format!("{path} {count}\n"))
+            .collect();
+        fs::write(&baseline_path, text).expect("the baseline is written");
+        return;
+    }
+
+    let baseline = read_baseline(&baseline_path);
+    let mut over = Vec::new();
+    let mut under = Vec::new();
+    for path in counts.keys().chain(baseline.keys()) {
+        let now = counts.get(path).copied().unwrap_or(0);
+        let allowed = baseline.get(path).copied().unwrap_or(0);
+        if now > allowed {
+            over.push(format!("  {path}: {now} comment lines, baseline {allowed}"));
+        } else if now < allowed {
+            under.push(format!("  {path}: {now} comment lines, baseline {allowed}"));
+        }
+    }
+    over.dedup();
+    under.dedup();
+
+    assert!(
+        over.is_empty(),
+        "Foundry code carries no comments (docs/adr/0001-no-code-comments.md). \
+         Delete the comments these files gained:\n{}",
+        over.join("\n")
+    );
+    assert!(
+        under.is_empty(),
+        "These files lost comments. Lower the baseline with \
+         `{WRITE_VAR}=write cargo test -p foundryd --test no_comments` and commit it:\n{}",
+        under.join("\n")
+    );
+}
+
+fn read_baseline(path: &Path) -> BTreeMap<String, usize> {
+    let text = fs::read_to_string(path).expect("the comment baseline exists");
+    text.lines()
+        .filter(|line| !line.is_empty())
+        .map(|line| {
+            let (file, count) = line.rsplit_once(' ').expect("a line is `<path> <count>`");
+            (
+                file.to_string(),
+                count.parse().expect("the count is a number"),
+            )
+        })
+        .collect()
+}
+
+fn workspace_counts(root: &Path) -> BTreeMap<String, usize> {
+    let mut files = Vec::new();
+    collect_rust_files(&root.join("crates"), &mut files);
+    files
+        .into_iter()
+        .filter_map(|file| {
+            let source = fs::read_to_string(&file).expect("a source file is UTF-8");
+            let count = comment_lines(&source);
+            let relative = file.strip_prefix(root).expect("the file is under the root");
+            let name = relative.to_string_lossy().replace('\\', "/");
+            (count > 0).then_some((name, count))
+        })
+        .collect()
+}
+
+fn collect_rust_files(dir: &Path, files: &mut Vec<PathBuf>) {
+    for entry in fs::read_dir(dir).expect("the directory is readable") {
+        let path = entry.expect("the entry is readable").path();
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if path.is_dir() {
+            if name != "target" && !name.starts_with('.') {
+                collect_rust_files(&path, files);
+            }
+        } else if name.ends_with(".rs") {
+            files.push(path);
+        }
+    }
+}
+
+fn comment_lines(source: &str) -> usize {
+    let starts: Vec<usize> = std::iter::once(0)
+        .chain(source.match_indices('\n').map(|(i, _)| i + 1))
+        .collect();
+    let line_of = |offset: usize| starts.partition_point(|&s| s <= offset) - 1;
+    let own_line = |offset: usize| source[starts[line_of(offset)]..offset].trim().is_empty();
+
+    let mut lines = std::collections::BTreeSet::new();
+    let mut safety_line = None;
+    for comment in comments(source) {
+        let first = line_of(comment.start);
+        let last = line_of(comment.end.saturating_sub(1).max(comment.start));
+        let text = &source[comment.start..comment.end];
+        if let Some(body) = text.strip_prefix("//") {
+            let plain = !body.starts_with(['/', '!']);
+            let continues = safety_line == Some(first.wrapping_sub(1)) && own_line(comment.start);
+            if plain && (body.trim_start().starts_with("SAFETY:") || continues) {
+                safety_line = Some(first);
+                continue;
+            }
+        }
+        safety_line = None;
+        lines.extend(first..=last);
+    }
+    lines.len()
+}
+
+struct Span {
+    start: usize,
+    end: usize,
+}
+
+fn comments(source: &str) -> Vec<Span> {
+    let bytes = source.as_bytes();
+    let at = |i: usize| bytes.get(i).copied().unwrap_or(0);
+    let mut found = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        match (at(i), at(i + 1)) {
+            (b'/', b'/') => {
+                let end = source[i..].find('\n').map_or(bytes.len(), |n| i + n);
+                found.push(Span { start: i, end });
+                i = end;
+            }
+            (b'/', b'*') => {
+                let start = i;
+                let mut depth = 0;
+                while i < bytes.len() {
+                    match (at(i), at(i + 1)) {
+                        (b'/', b'*') => {
+                            depth += 1;
+                            i += 2;
+                        }
+                        (b'*', b'/') => {
+                            depth -= 1;
+                            i += 2;
+                            if depth == 0 {
+                                break;
+                            }
+                        }
+                        _ => i += 1,
+                    }
+                }
+                found.push(Span { start, end: i });
+            }
+            (b'"', _) => i = skip_string(bytes, i + 1),
+            (b'\'', _) => i = skip_char_or_lifetime(source, i),
+            (c, _) if c == b'_' || c.is_ascii_alphabetic() => {
+                let start = i;
+                while at(i) == b'_' || at(i).is_ascii_alphanumeric() {
+                    i += 1;
+                }
+                if matches!(&source[start..i], "r" | "br" | "cr") {
+                    i = skip_raw_string(bytes, i);
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    found
+}
+
+fn skip_string(bytes: &[u8], mut i: usize) -> usize {
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => i += 2,
+            b'"' => return i + 1,
+            _ => i += 1,
+        }
+    }
+    i
+}
+
+fn skip_raw_string(bytes: &[u8], start: usize) -> usize {
+    let mut i = start;
+    while bytes.get(i) == Some(&b'#') {
+        i += 1;
+    }
+    if bytes.get(i) != Some(&b'"') {
+        return start;
+    }
+    let hashes = i - start;
+    i += 1;
+    while i < bytes.len() {
+        if bytes[i] == b'"' && bytes[i + 1..].iter().take_while(|&&b| b == b'#').count() >= hashes {
+            return i + 1 + hashes;
+        }
+        i += 1;
+    }
+    i
+}
+
+fn skip_char_or_lifetime(source: &str, i: usize) -> usize {
+    let rest = &source[i + 1..];
+    if let Some(escaped) = rest.strip_prefix('\\') {
+        let after = escaped.get(1..).unwrap_or("");
+        return i + 3 + after.find('\'').map_or(after.len(), |n| n + 1);
+    }
+    match rest.chars().next() {
+        Some(c) if rest[c.len_utf8()..].starts_with('\'') => i + 1 + c.len_utf8() + 1,
+        _ => i + 1,
+    }
+}

@@ -13,4 +13,5 @@ Read `docs/specs/P1-core.md` (what to build) and `docs/specs/P1-core-plan.md` (h
 - Nothing orders records by wall-clock time. Use the record's version.
 - Secrets never reach a log line, an error message or an API response.
 - No `unsafe` block without a `// SAFETY:` comment.
+- No other comments: no `//`, `/* */`, doc comments or JSDoc (`docs/adr/0001-no-code-comments.md`). A decision goes in an ADR in `docs/adr/`, a workaround gets an issue. Removing commented code lowers the baseline in the same commit: `FOUNDRY_COMMENT_BASELINE=write cargo test -p foundryd --test no_comments`, and `npx eslint . --prune-suppressions` in `web/`.
 - Commits and pull requests contain the change only: no co-author trailers and no tool bylines.
