@@ -60,7 +60,7 @@ function stub(read: () => Response | Promise<Response>, stop?: () => Response | 
   return calls;
 }
 
-const posts = (calls: Call[]) => calls.filter((c) => c.method === "POST");
+const posts = (calls: Call[]) => calls.filter((c) => c.method === "POST" && !c.url.endsWith("/changes"));
 
 const studio = { id: ME, name: "studio" };
 const attic = { id: OTHER, name: "attic" };

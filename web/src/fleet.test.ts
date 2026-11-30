@@ -695,6 +695,7 @@ describe("a factory run's stage", () => {
     const building = "Building · gate attempt 2";
     // A ready session or an open shell reads the stage too, with its own state first in its uncut words.
     const has = (stage: string) => ` — ${stage}. The factory runs this session and archives its workspace when the run moves on.`;
+    const shellHas = (stage: string) => ` — ${stage}. The factory archives this workspace, and this shell with it, when the run moves on.`;
     expect(labels(statuses).map(([, label]) => label)).toEqual([building, "Working", "Needs you", building, building, building, building]);
     expect(rows(workspaceIn(statuses)).map((r) => r.fullLabel)).toEqual([
       building,
@@ -703,7 +704,7 @@ describe("a factory run's stage", () => {
       `Ready${has(building)}`,
       building,
       `Failed · exit 2 — ${building}`,
-      `Open${has(building)}`,
+      `Open${shellHas(building)}`,
     ]);
     // Nothing else changes for them: the glyph stays ready, and they do not need you.
     expect(rows(workspaceIn(statuses)).map((r) => r.glyph)).toEqual(["done", "working", "waiting", "ready", "done", "failed", "ready"]);
@@ -717,7 +718,7 @@ describe("a factory run's stage", () => {
     open.p1.runs[0].step = "pr-open";
     const [ready, shell] = [rows(workspaceIn(open))[3], rows(workspaceIn(open))[6]];
     expect([ready.label, ready.fullLabel]).toEqual(["PR open", "Ready — PR open. The factory runs this session and archives its workspace when the run moves on."]);
-    expect([shell.label, shell.fullLabel]).toEqual(["PR open", "Open — PR open. The factory runs this session and archives its workspace when the run moves on."]);
+    expect([shell.label, shell.fullLabel]).toEqual(["PR open", "Open — PR open. The factory archives this workspace, and this shell with it, when the run moves on."]);
   });
 
   it("keeps a held-up run's ready session's reason, and a live run's working session Working", () => {

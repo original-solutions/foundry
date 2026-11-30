@@ -34,7 +34,7 @@ describe("StepsPanel", () => {
   it("reads the session's trail and shows its newest turn step by step", async () => {
     const { calls, panel } = await opened(session, json(200, { steps: trail }));
     const turn = await within(panel).findByRole("listitem", { name: /now add a test/ });
-    expect(calls[0]).toEqual({ url: "/api/sessions/s1/trail", method: "GET", body: undefined });
+    expect(calls[0]).toEqual({ url: "/api/sessions/s1/trail", method: "POST", body: undefined });
     const steps = within(turn).getAllByRole("listitem").map((li) => li.textContent);
     expect(steps[0]).toContain("Edit src/login.test.ts");
     expect(steps[1]).toContain("Claude needs your permission to use Bash");

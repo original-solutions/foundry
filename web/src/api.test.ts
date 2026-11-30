@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ApiError, archiveWorkspace, closeTerminal, createWorkspace, installUpdate, listMachines, sendFile, sessionBriefs, sessionTrail, thisMachine, workspaceChanges, workspaceShipping } from "./api";
+import { ApiError, archiveWorkspace, closeTerminal, createWorkspace, installUpdate, listMachines, sendFile, sessionBriefs, sessionTrail, thisMachine, workspaceChanges, workspaceCommit, workspaceShipping } from "./api";
 import { json } from "./test-utils";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -56,6 +56,41 @@ describe("the reads", () => {
     expect(await workspaceChanges("w1")).toEqual({ base: "main", commits: [], files: [] });
     answer(json(200, { id: "m1" }));
     expect(await thisMachine()).toBe("m1");
+  });
+});
+
+describe("workspaceChanges, workspaceCommit and sessionTrail", () => {
+  const reads = [
+    ["workspaceChanges", () => workspaceChanges("w1"), "/api/workspaces/w1/changes", { base: "main", commits: [], files: [] }],
+    ["workspaceCommit", () => workspaceCommit("w1", "a/b c"), "/api/workspaces/w1/commits/a%2Fb%20c", { base: "main", commits: [], files: [] }],
+    ["sessionTrail", () => sessionTrail("s1"), "/api/sessions/s1/trail", { steps: [{ kind: "done", text: "", at: 1 }] }],
+  ] as const;
+
+  it("each post with no body, so another machine's workspace or session is carried to its owner", async () => {
+    for (const [, read, path, answerWith] of reads) {
+      const sent: { url: string; method?: string; body?: unknown }[] = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (url: string, init: RequestInit = {}) => {
+          sent.push({ url, method: init.method, body: init.body });
+          return json(200, answerWith);
+        }),
+      );
+      await read();
+      expect(sent).toEqual([{ url: path, method: "POST", body: undefined }]);
+    }
+  });
+
+  it("each refuse any status but 200 with the daemon's text and its status", async () => {
+    for (const [, read] of reads) {
+      for (const status of [201, 400, 404, 503, 504]) {
+        answer(json(status, { error: "no such route" }));
+        const error = await read().catch((e: unknown) => e);
+        expect(error).toBeInstanceOf(ApiError);
+        expect((error as ApiError).message).toBe("no such route");
+        expect((error as ApiError).status).toBe(status);
+      }
+    }
   });
 });
 
