@@ -168,6 +168,12 @@ export interface LiveRun {
   minutes_used: number;
   workspaces: string[];
   sessions: string[];
+  /** Whether the run holds one of the fleet's run slots. Absent from an older daemon: read as false. */
+  holds_slot?: boolean;
+  /** Whether a gate of the run is running, which holds one of the fleet's gate slots. Absent from an older daemon: read as false. */
+  holds_gate?: boolean;
+  /** Whether a newer session is owed or on its way, so the listed session is the old one. Absent from an older daemon: read as false. */
+  relaunching?: boolean;
   /** Where a run on a host other than the fleet is: absent for a fleet run, whose `machine` is where it builds. For a Vims run `machine` is the lease holder. */
   host?: RunHost | null;
 }

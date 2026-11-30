@@ -10,9 +10,17 @@ Before a project can use the factory, a machine needs a GitHub token and the bui
 
 ## The line
 
-The view opens on the line: four stations an issue moves along, **Ready**, **Building**, **Held up** and **Finished**, with how many issues stand at each across every project whose factory is on. A station with nothing at it is grey, and Building's dot pulses while a run builds. Under it, `across 2 of 3 projects` says how many projects it counts, and an amber `Claims are paused for every project` shows while the fleet's claims are paused.
+The view opens on the line: four stations an issue moves along, **Ready**, **Building**, **Held up** and **Finished**, with how many issues stand at each across every project whose factory is on. A station with nothing at it is grey, and Building's dot pulses while a run builds. Under it, `Run slots 2 of 3 · Gate slots 1 of 2` says how many of the fleet's run and gate slots are taken, out of **Runs at once** and **Gates at once** (see [Settings for the whole fleet](#settings-for-the-whole-fleet)). The run count turns amber once every run slot is taken. Then `across 2 of 3 projects` says how many projects the line counts, and an amber `Claims are paused for every project` shows while the fleet's claims are paused.
 
 With no project on, the line stands empty under `Nothing is on the line yet.`, and says what the factory does and what a project needs before you turn it on.
+
+## Slots
+
+Under the line, the **Slots** section lists every run that holds a run slot or a gate slot, from every project. Each row shows the project, the issue and its title, the step, the machine, the minutes used, the state of the run's newest session, and which slot it holds. With nothing held it reads `No slots held`. A run that is stuck or needs info, or whose record the factory cannot read, can hold a slot without a row, so the counts can read lower than the factory's own while one exists.
+
+A row is marked **dead** when the run holds a run slot and its newest session has failed or finished, or, once the page has the whole fleet's state, no machine has a record of that session. A row is never dead while the factory is starting a newer session for the run (it then reads `relaunching`), when it holds only a gate slot, or, for a missing record, when the run builds on Vims. A session that has just finished shows dead until the factory's next pass moves the run on, so look before you stop it.
+
+Each `building` row has the same **Stop** as [Stop a run](#stop-a-run) describes. When any `building` row is dead, **Stop 2 dead runs** asks once, then sends a stop for each dead `building` row in turn and lists each run's answer, such as `docs-site #12: stop requested: …; the issue goes to factory:stuck on the next pass`, or the reason it was refused. Rows not in `building` have no Stop, since the factory refuses to stop them.
 
 ## An issue's labels
 
@@ -56,7 +64,7 @@ To see which credential a project uses, read the **GitHub credential** line in t
 
 ## Settings for the whole fleet
 
-Under the line, one line shows them all, such as `opus · high effort · 2 runs at once · 3 gates at once · looks every 30s · feedback every 300s`, followed by a **Factory settings** link. The link opens **Settings → Factory**, where you change them. They apply to every project.
+Under the Slots section, one line shows them all, such as `opus · high effort · 2 runs at once · 3 gates at once · looks every 30s · feedback every 300s`, followed by a **Factory settings** link. The link opens **Settings → Factory**, where you change them. They apply to every project.
 
 - **Pause claims**. Stops every project from claiming new issues. Runs already going carry on.
 - **Model** and **Effort**. What each build session starts with. Each is one word.
