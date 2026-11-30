@@ -14,6 +14,7 @@ use foundry_proto::factory::{
 use foundry_proto::ids::{MachineId, ProjectId, ScheduleId, WorkspaceId};
 use foundry_proto::messages::{
     ANSWERS_SINCE, EDITS_SINCE, FACTORY_SINCE, HOSTS_SINCE, PROTOCOL, PeerMessage,
+    REFUSED_FIELDS_SINCE,
 };
 use foundry_proto::record::AnyRecord;
 use foundry_proto::settings::{
@@ -1423,11 +1424,23 @@ async fn acting_with_a_peer() -> (
     mpsc::Sender<String>,
     Arc<Mutex<Vec<serde_json::Value>>>,
 ) {
+    acting_with_a_peer_speaking(PROTOCOL).await
+}
+
+/// [`acting_with_a_peer`] whose link speaks `protocol`.
+async fn acting_with_a_peer_speaking(
+    protocol: u16,
+) -> (
+    Fleet,
+    MachineId,
+    mpsc::Sender<String>,
+    Arc<Mutex<Vec<serde_json::Value>>>,
+) {
     let peer = MachineId::random();
     let fleet = Fleet::start_coordinated_with(1, &[peer]);
     let daemon = &fleet.daemons[0];
-    let (conn, said) = recorded(raw_link(daemon, peer).await);
-    say(&conn, &settings_message(daemon.settings())).await;
+    let (conn, said) = recorded(raw_link_speaking(daemon, peer, protocol).await);
+    say(&conn, &settings_speaking(&daemon.settings(), protocol)).await;
     beating(conn.clone());
     until(WAIT, "the peer is online", || {
         daemon.peers.online().contains(&peer)
@@ -1475,7 +1488,10 @@ async fn an_add_of_a_held_name_forwarded_by_a_machine_that_has_not_heard_of_it_i
     say(&conn, &edit_with(id, set_project(2, " fOUNDRY "))).await;
     let (answered, outcome) = the_answer(&said).await;
     assert_eq!(answered, id);
-    let Outcome::Refused { reason, conflict } = outcome else {
+    let Outcome::Refused {
+        reason, conflict, ..
+    } = outcome
+    else {
         panic!("not refused: {outcome:?}");
     };
     assert!(conflict, "{reason}");
@@ -1483,6 +1499,66 @@ async fn an_add_of_a_held_name_forwarded_by_a_machine_that_has_not_heard_of_it_i
         assert!(!reason.contains(value), "{value} in {reason}");
     }
     assert_eq!(daemon.settings(), before);
+}
+
+/// The answer to a host setting edit forwarded by a peer that speaks `protocol`, for a project
+/// whose repo is not on GitHub, so its owner is not among the owners, as the wire carried it.
+async fn refused_host_edit_answered_to(protocol: u16) -> (Outcome, serde_json::Value) {
+    let (fleet, _, conn, said) = acting_with_a_peer_speaking(protocol).await;
+    let daemon = &fleet.daemons[0];
+    holding_project(daemon, 1, "foundry");
+    let host = ProjectHost {
+        on: false,
+        paused: false,
+        login: String::new(),
+        options: HostOptions::Vims(VimsOptions {
+            template: "t".into(),
+            gate_template: String::new(),
+        }),
+    };
+    let edit = Edit::SetProjectHost {
+        project: project(1, "").id,
+        host,
+    };
+    let id = EditId::random();
+    say(&conn, &edit_with(id, edit)).await;
+    let (answered, outcome) = the_answer(&said).await;
+    assert_eq!(answered, id);
+    let wire = lock(&said)
+        .iter()
+        .find(|m| m["type"] == "answer")
+        .cloned()
+        .unwrap();
+    (outcome, wire["outcome"].clone())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_host_edit_refused_is_answered_with_its_field_to_a_peer_at_protocol_10() {
+    let (outcome, wire) = refused_host_edit_answered_to(REFUSED_FIELDS_SINCE).await;
+    let Outcome::Refused {
+        conflict, field, ..
+    } = outcome
+    else {
+        panic!("not refused: {outcome:?}");
+    };
+    assert!(conflict);
+    assert_eq!(field.as_deref(), Some("owners"));
+    assert_eq!(wire["field"], "owners", "{wire}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_host_edit_refused_is_answered_as_the_sentence_alone_to_a_peer_before_protocol_10() {
+    let (outcome, wire) = refused_host_edit_answered_to(REFUSED_FIELDS_SINCE - 1).await;
+    let Outcome::Refused {
+        conflict, field, ..
+    } = outcome
+    else {
+        panic!("not refused: {outcome:?}");
+    };
+    assert!(conflict);
+    assert_eq!(field, None);
+    assert!(wire.get("field").is_none(), "{wire}");
+    assert!(wire["reason"].is_string(), "{wire}");
 }
 
 #[tokio::test(start_paused = true)]
@@ -1499,7 +1575,10 @@ async fn a_remove_forwarded_while_the_acting_machine_holds_a_live_workspace_of_i
     say(&conn, &edit_with(id, remove)).await;
     let (answered, outcome) = the_answer(&said).await;
     assert_eq!(answered, id);
-    let Outcome::Refused { reason, conflict } = outcome else {
+    let Outcome::Refused {
+        reason, conflict, ..
+    } = outcome
+    else {
         panic!("not refused: {outcome:?}");
     };
     assert!(conflict, "{reason}");
@@ -1776,6 +1855,7 @@ async fn an_edit_the_acting_machine_refuses_returns_its_reason() {
             Outcome::Refused {
                 reason: reason.clone(),
                 conflict: false,
+                field: None,
             },
         ),
     )
@@ -1786,7 +1866,7 @@ async fn an_edit_the_acting_machine_refuses_returns_its_reason() {
         .unwrap()
         .unwrap_err();
     match &error {
-        CoordinatorError::Refused { reason: given } => assert_eq!(given, &reason),
+        CoordinatorError::Refused { reason: given, .. } => assert_eq!(given, &reason),
         other => panic!("{other}"),
     }
 }
@@ -1856,6 +1936,7 @@ async fn a_machine_that_passes_a_forwarded_edit_on_passes_its_answer_back() {
     let refused = Outcome::Refused {
         reason: format!("{acting} could not store it"),
         conflict: false,
+        field: None,
     };
     say(&ca, &answer(id, refused.clone())).await;
     until(Duration::from_secs(2), "the answer is passed back", || {
@@ -2146,6 +2227,7 @@ async fn an_answer_on_a_link_that_refused_a_message_is_still_taken() {
             Outcome::Refused {
                 reason: "no".into(),
                 conflict: false,
+                field: None,
             },
         ),
     )
@@ -2411,6 +2493,7 @@ async fn a_refusal_from_a_second_machine_is_not_final_for_an_edit_sent_to_two() 
     let refused = Outcome::Refused {
         reason: "no".into(),
         conflict: false,
+        field: None,
     };
     say(&c2, &answer(id.unwrap(), refused)).await;
     let error = tokio::time::timeout(OFFLINE_AFTER * 3, editing)
@@ -2487,6 +2570,7 @@ async fn a_stamp_from_the_second_machine_replaces_the_first_machines_refusal() {
     let refused = Outcome::Refused {
         reason: "no".into(),
         conflict: false,
+        field: None,
     };
     // An answer is for an id, whichever link carries it.
     say(&c2, &answer(id, refused)).await;
