@@ -325,6 +325,56 @@ fn a_provision_that_fails_on_vims_ends_as_a_failed_setup_with_its_output_in_the_
     );
 }
 
+/// P2c, V7: a run that goes stuck on Vims ends its build workspace's sessions and stops it with
+/// `vims stop`, keyed `stop`, before the label moves. It is kept, never started again and not
+/// removed while the issue is stuck, and the stuck comment says when it is removed.
+#[test]
+fn a_run_stuck_on_vims_has_its_workspace_stopped_and_kept_and_its_comment_says_when_it_goes() {
+    isolated(
+        module_path!(),
+        "a_run_stuck_on_vims_has_its_workspace_stopped_and_kept_and_its_comment_says_when_it_goes",
+        || async {
+            let fake = vims_ending(Reply::ok(
+                r#"{"id":"op_3","status":"succeeded","exitCode":3}"#,
+            ));
+            fake.on("operation logs", Reply::ok("make deps failed"));
+            fake.on("stop", Reply::ok(r#"{"id":"wsp_1","status":"stopped"}"#));
+            let h = issue_12_ready(Options {
+                vims: Some(fake),
+                config: config(&["make deps"], &["test -f feature.txt"], 2),
+                ..Options::default()
+            })
+            .await;
+            h.reaches(12, "factory:stuck").await;
+            let vims = h.vims.clone().unwrap();
+            let stops: Vec<String> = vims
+                .calls()
+                .iter()
+                .filter(|c| c.command() == "stop")
+                .filter_map(|c| c.key().map(str::to_owned))
+                .collect();
+            assert_eq!(stops, ["foundry/acme__widgets__12__1/build/stop/1"]);
+            let comments = h.github.comments_on(12).join("\n");
+            assert!(
+                comments.contains(
+                    "Its Vims workspace is being stopped and is kept. It is removed when this issue leaves `factory:stuck`, or 14 days after this run stopped, whichever comes first."
+                ),
+                "{comments}"
+            );
+            // More passes go by: it is not started again, stopped again or removed.
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            let calls = vims.calls();
+            assert!(
+                calls
+                    .iter()
+                    .all(|c| !matches!(c.command(), "start" | "remove")),
+                "{calls:?}"
+            );
+            assert_eq!(calls.iter().filter(|c| c.command() == "stop").count(), 1);
+        },
+    );
+}
+
 #[test]
 fn an_outcome_that_stays_unknown_on_vims_makes_the_run_stuck_with_that_in_its_comment() {
     isolated(

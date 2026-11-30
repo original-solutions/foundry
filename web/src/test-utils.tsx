@@ -30,8 +30,9 @@ export async function renderApp(ui: ReactNode, path = "/") {
   const settings = createRoute({ getParentRoute: () => root, path: "/settings" });
   const category = createRoute({ getParentRoute: () => root, path: "/settings/$category" });
   const machine = createRoute({ getParentRoute: () => root, path: "/settings/machines/$machine" });
+  const integration = createRoute({ getParentRoute: () => root, path: "/settings/integrations/$integration" });
   const router = createRouter({
-    routeTree: root.addChildren([index, shipping, timeline, machines, factory, terminal, settings, category, machine]),
+    routeTree: root.addChildren([index, shipping, timeline, machines, factory, terminal, settings, category, machine, integration]),
     history: createMemoryHistory({ initialEntries: [path] }),
   });
   await router.load();

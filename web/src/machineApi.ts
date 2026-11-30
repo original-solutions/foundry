@@ -13,6 +13,9 @@ const gbShown = (bytes: number) => Number((bytes / 1e9).toFixed(3));
 /** A machine's limits in a line. */
 export const limitsText = (l: Limits) => `At most ${plural(l.max_sessions, "session")} · load ${l.max_load_per_core} per core · ${gbShown(l.min_free_disk)} GB disk free`;
 
+/** Whether `limits` pause the machine: a session limit of 0, so placement starts no new session there. */
+export const isPaused = (l: Limits | undefined) => l?.max_sessions === 0;
+
 /** What the limits dialog sends: the fields as numbers (a blank one is null, which the daemon refuses), or a clear. */
 export type LimitsAction = { fields: { max_sessions: number | null; max_load_per_core: number | null; min_free_disk_gb: number | null } } | "clear";
 

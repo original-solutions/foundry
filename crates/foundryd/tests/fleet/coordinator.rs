@@ -3013,6 +3013,7 @@ fn vims_status(project: ProjectId, holder: MachineId) -> FactoryStatus {
             kind: HostKind::Vims,
             run: RunId::new("Trilogy-Care/tc-supplier-portal-v2", 1679, 1).unwrap(),
             name: "portal-1679-g1".into(),
+            waits_on: None,
         }],
         credential: None,
     }

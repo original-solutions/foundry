@@ -1138,10 +1138,16 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
         );
         return report;
     }
-    // 1. The config, read again only when the default branch's head moved.
+    // 1. The config, read again only when the default branch's head moved. A host's owed stops
+    // and removals are carried on whatever the config read gave, while the lease is held.
     let config = match read_config(world, memo) {
         Ok(config) => config,
-        Err(error) => return failed(world, memo, report, pass, error),
+        Err(error) => {
+            if world.guard.check().is_ok() {
+                world.worker.tidy();
+            }
+            return failed(world, memo, report, pass, error);
+        }
     };
     // 2. The lease.
     let Ok(generation) = world.guard.check() else {
@@ -1153,6 +1159,9 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
         return report;
     };
     report.generation = Some(generation);
+    // What the project's host still owes on ended runs' workspaces is carried on each pass that
+    // holds the lease, whatever the config says: a workspace left running costs money.
+    world.worker.tidy();
     let config = match config {
         Ok(config) => config,
         Err(idle) => {
@@ -1163,6 +1172,7 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
             results.pass = pass;
             results.generation = generation;
             results.idle = Some(world.tracker.hide(&idle));
+            results.to_remove = world.worker.to_remove().unwrap_or_default();
             memo.last = Some(results.clone());
             write(world, &mut report, status::build(results));
             return report;
@@ -1209,11 +1219,14 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
     match one.go() {
         Ok(()) => {
             let Pass {
-                results,
+                mut results,
                 mut report,
                 memo,
                 ..
             } = one;
+            // The host's workspaces as they stand once the pass has acted. A pass that fails
+            // repeats these, as it repeats the rest of the last good results.
+            results.to_remove = world.worker.to_remove().unwrap_or_default();
             memo.failures = 0;
             memo.failed = None;
             memo.last = Some(results.clone());
@@ -1356,6 +1369,11 @@ fn failed(
         .unwrap_or_else(|| PassResults::new(world.project.id));
     results.pass = pass;
     results.generation = generation;
+    // The host's workspaces as the worker's records hold them now, which needs no read of
+    // GitHub or the host; only a worker that read no records leaves the last good list.
+    if let Some(listed) = world.worker.to_remove() {
+        results.to_remove = listed;
+    }
     if memo.failures >= IDLE_AFTER_FAILURES {
         results.idle = Some(format!(
             "{} passes in a row failed; the last: {error}",
@@ -3210,8 +3228,8 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use foundry_proto::factory::{
-        FactorySettings, FactoryStatus, MachineHeld, NotHolding, Priority, ProjectFactory, RunId,
-        SessionTurn,
+        FactorySettings, FactoryStatus, HostKind, HostWorkspace, MachineHeld, NotHolding, Priority,
+        ProjectFactory, RunId, SessionTurn,
     };
     use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
     use foundry_proto::record::{MachineSample, Record, Session, Workspace};
@@ -3228,8 +3246,8 @@ mod tests {
     use crate::factory::messages::Message;
     use crate::factory::runs::RunProject;
     use crate::factory::worker::{
-        AlwaysHeld, Call, CreateWorkspace, FakeWorker, Guard, LeaseLost, Lost, StoreView, Target,
-        Worker, WorkerError,
+        AlwaysHeld, Call, CreateWorkspace, FakeWorker, Guard, HostCall, LeaseLost, Lost, StoreView,
+        Target, Worker, WorkerError,
     };
     use crate::sessions::factory::{FactoryStart, SendRefused};
     use crate::sessions::turns::TurnText;
@@ -3353,6 +3371,13 @@ mod tests {
         fn keep(&self, w: WorkspaceId) -> Result<(), WorkerError> {
             self.note("keep");
             self.inner.keep(w)
+        }
+        fn tidy(&self) {
+            self.note("tidy");
+            self.inner.tidy();
+        }
+        fn to_remove(&self) -> Option<Vec<HostWorkspace>> {
+            self.inner.to_remove()
         }
     }
 
@@ -3708,6 +3733,90 @@ mod tests {
                     generation: 4
                 })
             );
+        }
+
+        #[test]
+        fn a_pass_that_holds_the_lease_carries_on_what_its_host_owes_once_and_one_that_does_not_never()
+         {
+            let tidies = |rig: &Rig| {
+                rig.worker
+                    .inner
+                    .host_calls()
+                    .iter()
+                    .filter(|(_, call)| *call == HostCall::Tidy)
+                    .count()
+            };
+            let mut rig = Rig::new();
+            rig.pass();
+            assert_eq!(tidies(&rig), 1);
+            rig.pass();
+            assert_eq!(tidies(&rig), 2);
+            // Whatever the config says: one that cannot be read.
+            rig.hub.fail("git/ref/heads/main", 1);
+            rig.pass();
+            assert_eq!(tidies(&rig), 3);
+            rig.lease = LeaseState::Unknown { reason: "x" };
+            rig.guard = Box::new(Lost);
+            rig.pass();
+            assert_eq!(tidies(&rig), 3);
+            // And one that does not load.
+            let mut rig = Rig::new();
+            rig.hub.lock().config = format!("{CONFIG}  autonomy: nonsense\n");
+            rig.pass();
+            assert!(rig.status().idle.is_some());
+            assert_eq!(tidies(&rig), 1);
+        }
+
+        #[test]
+        fn the_status_lists_the_workspaces_its_host_still_has_to_remove() {
+            let mut rig = Rig::new();
+            rig.pass();
+            assert!(rig.status().to_remove.is_empty());
+            let left = HostWorkspace {
+                kind: HostKind::Vims,
+                run: RunId::new(REPO, 4, 1).unwrap(),
+                name: "fac/4-1".into(),
+                waits_on: Some(
+                    "Vims cannot be reached, so the workspace may still be running".into(),
+                ),
+            };
+            // Read from the worker when the status is written, after the pass has acted.
+            rig.worker.inner.on_to_remove(Some(vec![left.clone()]));
+            rig.pass();
+            assert_eq!(rig.status().to_remove, vec![left.clone()]);
+            // A pass that fails lists what its worker's records hold now: here the workspace
+            // went during the failing pass.
+            rig.worker.inner.on_to_remove(Some(Vec::new()));
+            rig.hub.fail("git/ref/heads/main", 1);
+            rig.pass();
+            assert!(rig.status().holds);
+            assert!(rig.status().to_remove.is_empty());
+            // One whose worker read no records repeats the last good pass's list.
+            rig.worker.inner.on_to_remove(Some(vec![left.clone()]));
+            rig.pass();
+            rig.worker.inner.on_to_remove(None);
+            rig.hub.fail("git/ref/heads/main", 1);
+            rig.pass();
+            assert_eq!(rig.status().to_remove, vec![left.clone()]);
+            // A pass that fails with no good pass before it still lists what the records hold.
+            let mut rig = Rig::new();
+            rig.worker.inner.on_to_remove(Some(vec![left.clone()]));
+            rig.hub.fail("git/ref/heads/main", 1);
+            rig.pass();
+            assert!(rig.status().holds);
+            assert_eq!(rig.status().to_remove, vec![left.clone()]);
+            // And a pass whose config does not load.
+            let mut rig = Rig::new();
+            rig.worker.inner.on_to_remove(Some(vec![left.clone()]));
+            rig.hub.lock().config = format!("{CONFIG}  autonomy: nonsense\n");
+            rig.pass();
+            assert!(rig.status().idle.is_some());
+            assert_eq!(rig.status().to_remove, vec![left]);
+            // A status that does not hold the lease lists none.
+            rig.lease = LeaseState::Unknown { reason: "x" };
+            rig.guard = Box::new(Lost);
+            rig.pass();
+            assert!(rig.status().to_remove.is_empty());
         }
 
         #[test]

@@ -22,7 +22,7 @@ async function send(path: string, body: unknown): Promise<Record<string, unknown
 }
 
 /**
- * Stores `value` under `name` (`gateway`, `gateway-management` or `github:<login>`) in machine
+ * Stores `value` under `name` (`gateway`, `gateway-management`, a host's token such as `vims`, or `github:<login>`) in machine
  * `machine`'s secret store. `healthCheckNext` is true when the machine says its next health check
  * uses the new key. The value is kept nowhere.
  */

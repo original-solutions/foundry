@@ -3,11 +3,13 @@ import { Link } from "@tanstack/react-router";
 import { rows, type MachineView } from "./fleet";
 import { plural, urgency, type Glyph } from "./labels";
 import { NextTaskHead, RoomLine } from "./MachineRoom";
-import { checkMachine, limitsText, machineLink } from "./machineApi";
+import { checkMachine, isPaused, limitsText, machineLink } from "./machineApi";
 import { heardAgo, scaled, span, spanWords, type History, type Point } from "./samples";
 import { rooms, type Room } from "./room";
 import { glyphFill, glyphText, StateGlyph } from "./StateGlyph";
 import { useNow } from "./StepsPanel";
+// The extension is spelled out: on a case-insensitive disk (macOS) "./Usage" finds usage.ts first.
+import { Usage } from "./Usage.tsx";
 
 const statusText = { online: "text-neutral-400", offline: "text-red-400", unknown: "text-neutral-400" };
 const statusDot = { online: "bg-emerald-400", offline: "bg-red-400", unknown: "bg-neutral-500" };
@@ -101,6 +103,7 @@ export function Machines({ machines, history, here, connected, onCreate }: Props
           />
         ))}
       </div>
+      <Usage machines={sorted.filter((m) => m.listed || m.id === here).map((m) => ({ id: m.id, name: m.name }))} />
     </section>
   );
 }
@@ -148,6 +151,7 @@ function MachineCard({
         </h3>
         {here && <span className="rounded-full bg-neutral-800 px-2 py-px text-[11px] font-medium text-neutral-300">This machine</span>}
         {machine.acting && <span className="rounded-full bg-sky-400/10 px-2 py-px text-[11px] font-medium text-sky-300">Coordinator</span>}
+        {isPaused(machine.limits) && <span className="rounded-full bg-amber-400/10 px-2 py-px text-[11px] font-medium text-amber-300">Paused</span>}
         <span className="ml-auto flex items-baseline gap-1.5 text-xs">
           <span className={statusText[status]}>{status}</span>
           {ago && <span className="text-neutral-500">· heard {ago}</span>}

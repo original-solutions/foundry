@@ -1,12 +1,13 @@
-import type { FactorySettings, Project, ProjectFactory } from "./api";
+import type { FactorySettings, Project, ProjectFactory, SharedSettings } from "./api";
 import { settingsLine } from "./factory";
 import type { MachineView } from "./fleet";
+import { integrations } from "./integrations";
 import { plural } from "./labels";
 import type { Notify } from "./notify";
 import type { Theme } from "./theme";
 
 /** The categories of the Settings page, as `/settings/$category` names them. */
-export type Category = "factory" | "projects" | "machines" | "notifications" | "appearance" | "keyboard";
+export type Category = "factory" | "projects" | "machines" | "integrations" | "notifications" | "appearance" | "keyboard";
 
 /** What the nav's summaries are built from: state the page already holds, nothing fetched for it. */
 export interface NavInput {
@@ -15,6 +16,8 @@ export interface NavInput {
   projects: Project[];
   projectFactory: Record<string, ProjectFactory>;
   machines: MachineView[];
+  /** The shared settings' host section, which the integrations' summaries are built from. */
+  host?: SharedSettings["host"];
   notify: Notify;
   theme: Theme;
 }
@@ -26,6 +29,8 @@ export interface NavEntry {
   summary?: string;
   /** Under Machines: each machine, with the first of offline, update ready and coordinator that applies to it. */
   machines?: { id: string; name: string; chip?: "offline" | "update ready" | "coordinator" }[];
+  /** Under Integrations: each integration, with its summary. */
+  integrations?: { id: string; name: string; summary: string }[];
 }
 
 export interface NavGroup {
@@ -38,6 +43,7 @@ export const categories: { category: Category; label: string }[] = [
   { category: "factory", label: "Factory" },
   { category: "projects", label: "Projects" },
   { category: "machines", label: "Machines" },
+  { category: "integrations", label: "Integrations" },
   { category: "notifications", label: "Notifications" },
   { category: "appearance", label: "Appearance" },
   { category: "keyboard", label: "Keyboard" },
@@ -80,6 +86,11 @@ export function navEntries(input: NavInput): NavGroup[] {
             const c = chip(m);
             return { id: m.id, name: m.name, ...(c && { chip: c }) };
           }),
+        },
+        {
+          category: "integrations",
+          label: label("integrations"),
+          integrations: integrations.map((i) => ({ id: i.id, name: i.label, summary: i.summary(input.host) })),
         },
       ],
     },

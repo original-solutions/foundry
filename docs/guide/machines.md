@@ -10,7 +10,7 @@ Open the machines view from **Machines** in the top bar, on every page, or from 
 
 Each card holds:
 
-- **Name and status.** A green dot and `online`, with how long ago the page last heard from the machine, such as `heard 4 s ago`. Or a red dot and `offline`. **This machine** marks the machine whose page you are on. **Coordinator** marks the machine that holds the coordinator role now: every change to the fleet's shared settings goes through it. **Settings**, at the right, opens the machine's page in Settings. Under the name is the machine's id.
+- **Name and status.** A green dot and `online`, with how long ago the page last heard from the machine, such as `heard 4 s ago`. Or a red dot and `offline`. **This machine** marks the machine whose page you are on. **Coordinator** marks the machine that holds the coordinator role now: every change to the fleet's shared settings goes through it. **Paused** marks a machine whose session limit is 0: Foundry places no new runs there. See [Pause a machine](settings.md#pause-a-machine). **Settings**, at the right, opens the machine's page in Settings. Under the name is the machine's id.
 - **Version, limits and order.** The version the machine runs, with any release waiting on it, such as `Version 0.9.0 · v0.9.1 waiting`. Its limits, such as `At most 3 sessions · load 1.5 per core · 10 GB disk free`, or **No limits**. With two or more machines, its place in the coordinator order, such as `Coordinator order 1 of 2`.
 - **Load per core.** The big number is the machine's load divided by its cores. It turns amber from 0.70 and red at 1.00 or more. The graph under it covers the last ten minutes, or the time since you opened the page if that is shorter, and the dashed line is 1.00. The page draws what it has seen since it opened, so a fresh page starts with a short line.
 - **Memory free**, **Disk free** and **Sessions.** Free memory has its own small graph. **Sessions** counts the sessions running on the machine.
@@ -39,6 +39,8 @@ Only the machine you started the task from holds the waiting list, so only its p
 A machine's limits are the most it should take on: its sessions, its load per core and its free disk. Its card shows them, and says **Full** when it is at or over one. [Set a machine's limits](settings.md#set-a-machines-limits) says how to change them.
 
 A machine at or over a limit is skipped when you let Foundry choose a machine for a new task. If you pick the machine yourself, the task still starts, and the New task box tells you so.
+
+A session limit of 0 pauses the machine, and its card says **Paused**. [Pause a machine](settings.md#pause-a-machine) says how to pause one and resume it.
 
 ![The New task box after Start, with a warning that studio is over its limits: sessions 3 at limit 3](images/machines-over-limits.png)
 

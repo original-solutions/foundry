@@ -16,7 +16,10 @@ export function Stop({ run, issue, label }: { run: string; issue: number; label?
   });
   return (
     <span className="inline-flex flex-wrap items-center gap-2">
-      {asking ? (
+      {stop.isSuccess ? (
+        // Accepted, not done: the run is still listed until it ends, and a run that leaves the list is the completion.
+        <span className="rounded-full border border-amber-400/40 px-1.5 text-[0.6875rem] text-amber-200">Stop pending</span>
+      ) : asking ? (
         <>
           <span className="text-xs text-amber-200">Stop run #{issue}? It goes stuck on the holder&apos;s next pass.</span>
           <button type="button" onClick={() => setAsking(false)} className={button}>

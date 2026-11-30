@@ -121,10 +121,21 @@ pub enum HostKind {
 }
 
 impl HostKind {
+    /// Every kind this build knows.
+    pub const ALL: [Self; 1] = [Self::Vims];
+
     /// The kind's name, as a claim marker and the ledger write it.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Vims => "vims",
+        }
+    }
+
+    /// The protocol a machine must speak to be sent this host's token, or to take part in the
+    /// host's work: the one place that says so.
+    pub fn since(self) -> u16 {
+        match self {
+            Self::Vims => crate::messages::HOSTS_SINCE,
         }
     }
 }
@@ -584,6 +595,10 @@ pub struct HostWorkspace {
     pub run: RunId,
     /// Its name on the host.
     pub name: String,
+    /// What is still owed on it before it is stopped or gone, such as a stop that is pending, or
+    /// that the host cannot be reached and it may still be running. Not written when nothing is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waits_on: Option<String>,
 }
 
 /// The GitHub credential a factory pass acts with: the org's GitHub App, by its slug, or a
@@ -749,6 +764,20 @@ pub struct MachineHeld {
     /// not be read.
     #[serde(default)]
     pub gateway: Option<GatewayKeys>,
+    /// Whether the Vims token (`vims`) is set, never its value. None from a peer that predates
+    /// it, and when the names could not be read.
+    #[serde(default)]
+    pub vims: Option<bool>,
+}
+
+impl MachineHeld {
+    /// Whether the machine holds `kind`'s token: None when its record does not say (a peer that
+    /// predates the flag, or names that could not be read).
+    pub fn token(&self, kind: HostKind) -> Option<bool> {
+        match kind {
+            HostKind::Vims => self.vims,
+        }
+    }
 }
 
 /// Which gateway keys a machine holds.
@@ -944,6 +973,17 @@ pub(crate) mod tests {
 
     fn run(text: &str) -> RunId {
         text.parse().expect(text)
+    }
+
+    #[test]
+    fn every_host_kind_is_listed_in_all() {
+        // No wildcard arm: a new kind stops this compiling until it is named here.
+        let kinds = |kind: HostKind| match kind {
+            HostKind::Vims => [HostKind::Vims],
+        };
+        for kind in kinds(HostKind::Vims) {
+            assert!(HostKind::ALL.contains(&kind), "{kind:?} is not in ALL");
+        }
     }
 
     #[test]
@@ -1320,6 +1360,7 @@ pub(crate) mod tests {
             kind: HostKind::Vims,
             run: new_run("original-solutions/foundry", 99, 1),
             name: "foundry-99-g1".into(),
+            waits_on: Some("Vims cannot be reached, so it may still be running".into()),
         }];
         status
     }
@@ -1375,6 +1416,7 @@ pub(crate) mod tests {
 
     pub(crate) fn held() -> MachineHeld {
         MachineHeld {
+            vims: None,
             logins: vec!["tomkaczocha".into(), "rawphp".into()],
             skill: true,
             default: Some("rawphp".into()),
@@ -1567,12 +1609,31 @@ pub(crate) mod tests {
         assert_eq!(
             held,
             MachineHeld {
+                vims: None,
                 logins: vec!["a".into()],
                 skill: false,
                 default: None,
                 gateway: None,
             }
         );
+    }
+
+    #[test]
+    fn a_host_kind_says_which_protocol_its_token_needs() {
+        assert_eq!(HostKind::Vims.since(), crate::messages::HOSTS_SINCE);
+    }
+
+    #[test]
+    fn a_held_record_without_vims_parses_as_none_and_some_true_round_trips() {
+        let held: MachineHeld = serde_json::from_str(r#"{"logins":[],"skill":false}"#).unwrap();
+        assert_eq!(held.vims, None);
+        let held = MachineHeld {
+            vims: Some(true),
+            ..MachineHeld::default()
+        };
+        assert_round_trip(&held);
+        let json = serde_json::to_value(&held).unwrap();
+        assert_eq!(json["vims"], true);
     }
 
     #[test]
@@ -2088,11 +2149,17 @@ pub(crate) mod tests {
             json["to_remove"][0]["run"],
             "original-solutions__foundry__99__1"
         );
-        // A run that waits on nothing does not say so.
+        assert_eq!(
+            json["to_remove"][0]["waits_on"],
+            "Vims cannot be reached, so it may still be running"
+        );
+        // A run, or a workspace to remove, that waits on nothing does not say so.
         let mut status = vims_status();
         status.runs[0].host.as_mut().unwrap().waits_on = None;
+        status.to_remove[0].waits_on = None;
         let json = serde_json::to_value(&status).unwrap();
         assert!(json["runs"][0]["host"].get("waits_on").is_none(), "{json}");
+        assert!(json["to_remove"][0].get("waits_on").is_none(), "{json}");
         assert_round_trip(&status);
     }
 
