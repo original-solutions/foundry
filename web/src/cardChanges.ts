@@ -69,8 +69,9 @@ export function useCardChanges(card: Card, onScreen: boolean) {
  * (`POST /api/workspaces/{id}/pr`), under the `shippingQuery` entry the Shipping lens and the card's
  * `ShipLine` share, so a workspace on any machine of the fleet has one. Only while the card is on
  * screen: when it comes on screen, and when `useCardChanges` marks the entry out of date as one of its
- * terminals changes state. No timer, and not when the window comes back into focus or online: each
- * read is a GitHub read on the owner. A workspace whose read was answered 404 or 400 (see `gone`) is
+ * terminals changes state. No timer, and this hook asks for no read when the window comes back into
+ * focus or online, since each read is a GitHub read on the owner (a card of this machine keeps its
+ * `ShipLine`'s own reads of the same entry). A workspace whose read was answered 404 or 400 (see `gone`) is
  * not asked again, even by a card mounted after the cache let go of the reads no card showed, since
  * that answer is kept; one being archived is not read. A factory run whose status names its pull
  * request (`prUrl`) takes its link from there, so its card makes no read for it. A board served by a
