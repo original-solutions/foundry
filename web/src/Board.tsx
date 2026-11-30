@@ -1,8 +1,8 @@
 import { useMutation, useMutationState, useQuery, type MutationState } from "@tanstack/react-query";
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import { ARCHIVE_ICON, TerminalMenu, useTerminalActions } from "./TerminalMenu";
-import { Children, useId, useState } from "react";
-import { cards, glance, lanes, topFiles, type Card, type Lane } from "./lanes";
+import { Children, useCallback, useId, useState } from "react";
+import { cards, glance, lanes, openPrs, topFiles, type Card, type Lane, type OpenPr } from "./lanes";
 import { viewLook } from "./Modal";
 import { StepChips } from "./NextSteps";
 import { nextSteps } from "./next";
@@ -13,9 +13,11 @@ import { ended } from "./ends";
 import { changesQuery } from "./ChangesPanel";
 import { ShipLine, shippingQuery } from "./Shipping";
 import { splitPath, totals } from "./changes";
-import { branchOf, factoryLetsGo, rows as rowsOf, type MachineView } from "./fleet";
-import type { Project } from "./api";
-import { FactoryMark } from "./FactoryMark";
+import { branchOf, factoryLetsGo, locate, rows as rowsOf, type FactoryRun, type MachineView } from "./fleet";
+import { MD, useMediaQuery } from "./media";
+import type { FactoryStatus, Project } from "./api";
+import { FactoryMark, RunPr } from "./FactoryMark";
+import { BoardPeek, BoardPeeking, PEEKS, peekOnClick, usePeeking } from "./BoardPeek";
 import { Composer, useCreateWorkspace } from "./Composer";
 import { couldNot, plural, words, type Glyph } from "./labels";
 import { glyphFill, glyphText, StateGlyph, StateLabel } from "./StateGlyph";
@@ -54,18 +56,38 @@ export { BOARD_BUSY_EVERY };
 /** A card shows this many terminals, then says how many more. */
 const ROWS_SHOWN = 4;
 
-const laneTitle: Record<Lane, string> = { needs: "Needs you", working: "Working", quiet: "Quiet" };
-const laneHint: Record<Lane, string> = { needs: "Asked you something, stuck or failed", working: "An agent is working or starting", quiet: "Nothing is happening" };
-const laneTone: Record<Lane, string> = { needs: "text-amber-300", working: "text-sky-300", quiet: "text-neutral-400" };
-const laneGlyph: Record<Lane, Glyph> = { needs: "waiting", working: "working", quiet: "ready" };
+const laneTitle: Record<Lane, string> = { needs: "Needs you", triage: "Triage", building: "Building", gate: "Gate", review: "Ready for review", working: "Working", quiet: "Quiet" };
+const laneHint: Record<Lane, string> = {
+  needs: "Asked you something, stuck or failed",
+  triage: "The factory claimed the issue and is setting up its workspace",
+  building: "An agent builds the issue, or fixes what the gate or a review sent back",
+  gate: "The draft pull request is being gated, or waits on its required checks",
+  review: "Done on the factory's side: gate and checks passed, out of draft. An instructor's comment sends it back to Building",
+  working: "An agent is working or starting",
+  quiet: "Nothing is happening",
+};
+const laneTone: Record<Lane, string> = {
+  needs: "text-amber-300",
+  triage: "text-neutral-300",
+  building: "text-sky-300",
+  gate: "text-violet-300",
+  review: "text-emerald-300",
+  working: "text-sky-300",
+  quiet: "text-neutral-400",
+};
+const laneGlyph: Record<Lane, Glyph> = { needs: "waiting", triage: "starting", building: "working", gate: "working", review: "ready", working: "working", quiet: "ready" };
 
 /**
  * The view with nothing open: every workspace in the fleet as a card, in lanes by what it needs
- * (you, its agents, or nothing; a held-up factory run's with nothing to answer is on the Factory
- * view instead), each with its terminals' live states and what it has changed
- * since its base. The Needs-you section shows while a terminal needs you or the fleet has an alert,
- * and counts the terminals; under its cards sits the Fleet alerts group (`FleetAlerts`), counted on its own. A card's terminals open from it; its changes open the changes sheet. A fleet with
- * no workspaces yet opens on the first-run page instead (`Launchpad`).
+ * (you; a live factory run's by its run's step, Triage, Building, Gate or Ready for review; its
+ * agents, or nothing; a held-up factory run's with nothing to answer is on the Factory view
+ * instead), each with its terminals' live states and what it has changed since its base. A run
+ * ready for review whose build has left the board has a card of its own from its status
+ * (`openPrs`, `PrRun`). The Needs-you section shows while a terminal needs you or the fleet has an
+ * alert, and counts the terminals; under its cards sits the Fleet alerts group (`FleetAlerts`),
+ * counted on its own. A plain click on a card's terminal or its title peeks at that terminal
+ * in a panel over the board's right side (`BoardPeek`); a click with a modifier opens it. Its changes open the changes
+ * sheet. A fleet with no workspaces yet opens on the first-run page instead (`Launchpad`).
  *
  * At the top, a one-line box gives Claude its next task (`Composer`), beside the way to jump; under
  * it, the creates waiting for a machine (`WaitingList`), on every lens.
@@ -88,6 +110,7 @@ const laneGlyph: Record<Lane, Glyph> = { needs: "waiting", working: "working", q
 export function Board({
   machines: fleetWide,
   projects,
+  factory,
   onJump,
   onChanges,
   onSteps,
@@ -98,6 +121,8 @@ export function Board({
   machines: MachineView[];
   /** The fleet's projects, which a new task is started in. */
   projects: Project[];
+  /** Each project's factory status, for the runs whose pull request is open and whose build has left the board. */
+  factory?: Record<string, FactoryStatus>;
   onJump: () => void;
   /** Called with the session a new task started, so the layout lands in it, and the daemon's warning about its create, if any. */
   onCreated: (session: string, warning: string | null) => void;
@@ -122,19 +147,22 @@ export function Board({
   const launch = useCreateWorkspace();
   // Every card once, sorted once: the lanes, the needs-you count and the shipping grouping all read it.
   const all = cards(machines);
-  const board = lanes(machines, all);
+  // A run whose pull request is open has had its build archived: it shows in Ready for review by its run. Filtered to
+  // one machine, a run's workspace can be on another, so every machine's cards say which runs still have one.
+  const prs = openPrs(factory, only ? cards(fleetWide) : all, projects).filter((pr) => !only || pr.machine === only.id);
+  const board = lanes(machines, all, prs);
   const needs = board.find((l) => l.lane === "needs")?.cards.length ?? 0;
   const waiting = needing(machines, board).length;
   const alerts = useFleetAlerts();
   // `lanes` leaves out an empty lane; the Needs-you section stays while the fleet has an alert, or a read of the alerts failed.
-  const withAlerts = alerts.present && !board.some((l) => l.lane === "needs") ? [{ lane: "needs" as const, cards: [] as Card[] }, ...board] : board;
+  const withAlerts = alerts.present && !board.some((l) => l.lane === "needs") ? [{ lane: "needs" as const, cards: [] as Card[], runs: [] }, ...board] : board;
   // The sweep is in the Quiet lane's header, so the lane stays while it has something to do, though no card is quiet.
   const over = workspaces.flatMap(ended);
   const sweep = useSweep();
   // A workspace already being archived (`archiveOf`'s key), by the sweep or from its card, is not offered again.
   const archiving = new Set(useMutationState({ filters: { mutationKey: ["archive"], status: "pending" }, select: (m) => String(m.options.mutationKey?.[1]) }));
   const empty = workspaces.filter((w) => rowsOf(w).length === 0 && factoryLetsGo(w) && !archiving.has(w.id)).map((w) => w.id);
-  const shown = (over.length > 0 || empty.length > 0) && !withAlerts.some((l) => l.lane === "quiet") ? [...withAlerts, { lane: "quiet" as const, cards: [] as Card[] }] : withAlerts;
+  const shown = (over.length > 0 || empty.length > 0) && !withAlerts.some((l) => l.lane === "quiet") ? [...withAlerts, { lane: "quiet" as const, cards: [] as Card[], runs: [] }] : withAlerts;
   const [layout, setLayout] = useState(loadLayout);
   const relayout = (next: Layout) => {
     setLayout(next);
@@ -156,9 +184,16 @@ export function Board({
   );
 
   const several = fleetWide.length > 1;
+  // The terminal peeked at from a card, if any: the board stays behind it.
+  const [peeked, setPeeked] = useState<string>();
+  const closePeek = useCallback(() => setPeeked(undefined), []);
+  // On a narrow screen the peek covers the board: the cards behind it take no keyboard or reader.
+  const wide = useMediaQuery(MD, true);
+  const covered = !wide && peeked !== undefined && locate(fleetWide, peeked) !== undefined;
   return (
+    <BoardPeeking.Provider value={{ peeked, peek: setPeeked }}>
     <div className="absolute inset-0 flex flex-col">
-      <div className="min-h-0 flex-1 overflow-y-auto">
+      <div className="min-h-0 flex-1 overflow-y-auto" inert={covered || undefined}>
         <div className="mx-auto flex max-w-7xl flex-col gap-7 px-4 pt-4 pb-16 md:px-6 md:pt-6">
           <div className="flex flex-col gap-2">
             <p className={`flex items-center gap-2 px-1 pb-1 text-sm font-medium md:hidden ${needs ? "text-amber-300" : "text-neutral-400"}`}>
@@ -190,28 +225,97 @@ export function Board({
                       </LaneSection>
                     );
                   })
-                : shown.map(({ lane, cards }) => (
+                : shown.map(({ lane, cards, runs }) => (
                     <LaneSection
                       key={lane}
                       title={laneTitle[lane]}
                       hint={laneHint[lane]}
                       tone={laneTone[lane]}
                       icon={<StateGlyph glyph={laneGlyph[lane]} still />}
-                      count={lane === "needs" ? waiting : cards.length}
+                      count={lane === "needs" ? waiting : cards.length + runs.length}
                       list={layout === "list"}
                       after={lane === "needs" ? <FleetAlerts {...alerts} /> : undefined}
                       actions={lane === "quiet" ? <Tidy over={over} empty={empty} stale={stale} sweep={sweep} /> : undefined}
                     >
-                      {cards.map((card) => (
-                        <Shown key={card.workspace.id} card={card} showMachine={several} onChanges={onChanges} />
-                      ))}
+                      {[
+                        ...cards.map((card) => <Shown key={card.workspace.id} card={card} showMachine={several} onChanges={onChanges} />),
+                        ...runs.map((pr) => <PrRun key={pr.run} pr={pr} machine={several ? fleetWide.find((m) => m.id === pr.machine)?.name : undefined} list={layout === "list"} />),
+                      ]}
                     </LaneSection>
                   ))}
             </>
           )}
         </div>
       </div>
+      {peeked && <BoardPeek terminal={peeked} machines={fleetWide} onClose={closePeek} />}
     </div>
+    </BoardPeeking.Provider>
+  );
+}
+
+/**
+ * A factory run whose pull request is open, from its status: its build workspace is archived, so
+ * there is no terminal to open. Its issue title, its project, the machine it built on and the
+ * minutes it took; its title and `PR #N` open its pull request, when its status names one, and its
+ * mark opens its issue. A card, or a line in the list.
+ */
+function PrRun({ pr, machine, list }: { pr: OpenPr; machine?: string; list: boolean }) {
+  const id = useId();
+  // Marked as every factory card is: the run's issue and its pull request.
+  const run: FactoryRun = { run: pr.run, issue: pr.issue, url: pr.url, step: "pr-open", ...(pr.pr && { prUrl: pr.pr.url }) };
+  const issue = <FactoryMark run={run} compact />;
+  const name = pr.title || `Issue ${pr.issue}`;
+  // The pull request is the factory's finished work: its title opens it, and so does its number.
+  const title = pr.pr ? (
+    <a href={pr.pr.url} target="_blank" rel="noreferrer" className="hover:underline hover:decoration-neutral-600 hover:underline-offset-4">
+      {name}
+    </a>
+  ) : (
+    name
+  );
+  const project = (
+    <span className="flex min-w-0 items-center gap-1.5">
+      <ProjectFace project={pr.project} />
+      <span className="truncate">{pr.project}</span>
+    </span>
+  );
+  const facts = (
+    <>
+      {pr.pr && <RunPr run={run} />}
+      {pr.pr && <span className="text-neutral-600">·</span>}
+      <span className="shrink-0">{plural(pr.minutes, "min")}</span>
+      {machine && <span className="shrink-0">· {machine}</span>}
+    </>
+  );
+  if (list)
+    return (
+      <article aria-labelledby={id} className="flex items-center gap-3 px-4 py-2.5">
+        <h3 id={id} className="min-w-0 flex-1 truncate text-sm font-medium text-neutral-100" title={pr.title}>
+          {title}
+        </h3>
+        {issue}
+        <span className="hidden min-w-0 items-center gap-1.5 text-xs text-neutral-500 sm:flex">
+          {project}
+          <span className="text-neutral-600">·</span>
+          {facts}
+        </span>
+      </article>
+    );
+  return (
+    <article aria-labelledby={id} className="relative flex flex-col gap-1 overflow-hidden rounded-xl border border-neutral-800 bg-neutral-900/60 px-4 py-3">
+      <span aria-hidden="true" className="absolute inset-y-0 left-0 w-1 bg-emerald-500/70" />
+      <div className="flex items-baseline gap-2">
+        <h3 id={id} className="line-clamp-2 min-w-0 flex-1 text-[15px] font-semibold text-neutral-100" title={pr.title}>
+          {title}
+        </h3>
+        {issue}
+      </div>
+      {/* The project on a line of its own, so the pull request, the minutes and the machine never cut it short. */}
+      <span className="flex min-w-0 flex-col gap-0.5 text-xs text-neutral-500">
+        {project}
+        <span className="flex min-w-0 items-center gap-1.5">{facts}</span>
+      </span>
+    </article>
   );
 }
 
@@ -400,52 +504,78 @@ function WorkspaceCard({ card, showMachine, onChanges, arrived = false }: { card
   const leaving = useLeaving(workspace.id);
   // The session offered the next step: the first idle one, on this machine, which can type into it.
   const idle = terminals?.here === machine.id && !leaving ? rows.find((r) => r.session && r.glyph === "ready") : undefined;
+  const peeking = usePeeking();
+  const run = workspace.factory;
+  // What opens the card's most urgent terminal in a peek: its head's name.
+  const opener = (text: string) =>
+    lead ? (
+      <Link to="/terminals/$terminalId" params={{ terminalId: lead.terminal }} {...PEEKS} onClick={peekOnClick(peeking, lead.terminal)} className="hover:underline hover:decoration-neutral-600 hover:underline-offset-4">
+        {text}
+      </Link>
+    ) : (
+      text
+    );
+  const archive = terminals && (
+    <button
+      type="button"
+      aria-label={`Archive ${workspace.name}`}
+      title={words.archive}
+      onClick={() => terminals.archive(workspace.id)}
+      className="-my-1 grid size-6 shrink-0 place-items-center self-center rounded text-neutral-500 hover:bg-neutral-800 hover:text-neutral-100 pointer-fine:opacity-0 pointer-fine:group-focus-within/card:opacity-100 pointer-fine:group-hover/card:opacity-100"
+    >
+      <svg viewBox="0 0 16 16" className="size-3.5" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d={ARCHIVE_ICON} />
+      </svg>
+    </button>
+  );
   return (
     <article
       ref={ref}
-      aria-labelledby={id}
+      // A factory run's card shows no workspace name (`fac/<issue>-<attempt>` repeats its issue), but
+      // it is still its accessible name, so a run's gate card and build card are told apart.
+      {...(run ? { "aria-label": workspace.name } : { "aria-labelledby": id })}
       data-arrived={arrived || undefined}
       className={`group/card relative flex flex-col overflow-hidden rounded-xl border border-neutral-800 bg-neutral-900/60 transition-colors hover:border-neutral-700 ${arrived ? "motion-safe:animate-arrive" : ""}`}
     >
       <span aria-hidden="true" className={`absolute inset-y-0 left-0 w-1 ${lead ? glyphFill[lead.glyph] : "bg-neutral-800"}`} />
-      <header className="flex flex-col gap-0.5 px-4 pt-3 pb-2">
-        <div className="flex items-baseline gap-2">
-          <h3 id={id} className="min-w-0 flex-1 truncate text-[15px] font-semibold text-neutral-100">
-            {lead ? (
-              <Link to="/terminals/$terminalId" params={{ terminalId: lead.terminal }} className="hover:underline hover:decoration-neutral-600 hover:underline-offset-4">
-                {workspace.name}
-              </Link>
-            ) : (
-              workspace.name
-            )}
-          </h3>
-          {workspace.factory && <FactoryMark run={workspace.factory} />}
-          {showMachine && (
-            <span className="shrink-0 text-xs text-neutral-500" title={`Runs on ${machine.id}`}>
+      {run ? (
+        <header className="flex flex-col gap-1 px-4 pt-3 pb-2">
+          <div className="flex items-center gap-2">
+            <ProjectFace project={workspace.project} />
+            <h3 id={id} className="min-w-0 flex-1 truncate text-[15px] font-semibold text-neutral-100">
+              {opener(workspace.project)}
+            </h3>
+            {archive}
+          </div>
+          <p className="flex min-w-0 items-center gap-2 text-xs text-neutral-500">
+            <FactoryMark run={run} compact />
+            <RunPr run={run} />
+            <span className="truncate" title={`Runs on ${machine.id}`}>
               {machine.name}
             </span>
-          )}
-          {terminals && (
-            <button
-              type="button"
-              aria-label={`Archive ${workspace.name}`}
-              title={words.archive}
-              onClick={() => terminals.archive(workspace.id)}
-              className="-my-1 grid size-6 shrink-0 place-items-center self-center rounded text-neutral-500 hover:bg-neutral-800 hover:text-neutral-100 pointer-fine:opacity-0 pointer-fine:group-focus-within/card:opacity-100 pointer-fine:group-hover/card:opacity-100"
-            >
-              <svg viewBox="0 0 16 16" className="size-3.5" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d={ARCHIVE_ICON} />
-              </svg>
-            </button>
-          )}
-        </div>
-        <p className="flex min-w-0 items-center gap-1.5 font-mono text-xs text-neutral-500">
-          <ProjectFace project={workspace.project} />
-          <span className="truncate">
-            {workspace.project} · {branchOf(workspace)}
-          </span>
-        </p>
-      </header>
+          </p>
+        </header>
+      ) : (
+        <header className="flex flex-col gap-0.5 px-4 pt-3 pb-2">
+          <div className="flex items-baseline gap-2">
+            <h3 id={id} className="min-w-0 flex-1 truncate text-[15px] font-semibold text-neutral-100">
+              {opener(workspace.name)}
+            </h3>
+            {showMachine && (
+              <span className="shrink-0 text-xs text-neutral-500" title={`Runs on ${machine.id}`}>
+                {machine.name}
+              </span>
+            )}
+            {archive}
+          </div>
+          <p className="flex min-w-0 items-center gap-1.5 font-mono text-xs text-neutral-500">
+            <ProjectFace project={workspace.project} />
+            <span className="truncate">
+              {workspace.project} · {branchOf(workspace)}
+            </span>
+          </p>
+        </header>
+      )}
       <ul className="flex flex-col px-2 pb-2">
         {shown.map((row) => (
           <li key={row.terminal}>
@@ -454,7 +584,10 @@ function WorkspaceCard({ card, showMachine, onChanges, arrived = false }: { card
                 to="/terminals/$terminalId"
                 params={{ terminalId: row.terminal }}
                 title={row.title ? `${row.name}: ${row.title}` : undefined}
-                className={`flex items-start gap-2.5 rounded-md px-2 py-1 text-sm hover:bg-neutral-800/80 ${row.glyph === "done" || row.glyph === "away" ? "text-neutral-500" : "text-neutral-200"}`}
+                {...PEEKS}
+                onClick={peekOnClick(peeking, row.terminal)}
+                aria-current={peeking?.peeked === row.terminal ? "true" : undefined}
+                className={`flex items-start gap-2.5 rounded-md px-2 py-1 text-sm hover:bg-neutral-800/80 ${peeking?.peeked === row.terminal ? "bg-neutral-800 shadow-[inset_2px_0_0] shadow-sky-400" : ""} ${row.glyph === "done" || row.glyph === "away" ? "text-neutral-500" : "text-neutral-200"}`}
               >
                 <span className="flex h-5 shrink-0 items-center">
                   <StateGlyph glyph={row.glyph} />

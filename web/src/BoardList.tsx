@@ -11,7 +11,8 @@ import { TerminalMenu, useTerminalActions } from "./TerminalMenu";
 import { readStored, store } from "./storage";
 import { ProjectFace } from "./ProjectFace";
 import { branchOf } from "./fleet";
-import { FactoryMark } from "./FactoryMark";
+import { FactoryMark, RunPr } from "./FactoryMark";
+import { PEEKS, peekOnClick, usePeeking } from "./BoardPeek";
 
 /** Whether the board draws its workspaces as cards or as a list of one line each, kept for this browser. */
 export type Layout = "cards" | "list";
@@ -70,13 +71,17 @@ export function WorkspaceLine({ card, showMachine, onChanges, arrived = false }:
   const { workspace, machine, rows, lead } = card;
   const here = useTerminalActions()?.here === machine.id;
   const changes = useCardChanges(card, here && onScreen);
+  const peeking = usePeeking();
   // A phone gives the line's second row to what its terminal is doing when there is nothing to count, or no peer's archive to show.
   const none = here ? !changes.leaving && !changes.error && changes.data !== undefined && changes.data.files.length === 0 && changes.data.commits.length === 0 : !changes.leaving;
   const shown = rows.slice(0, rows.length > GLYPHS_ROOM ? GLYPHS_ROOM - 1 : GLYPHS_ROOM);
+  const run = workspace.factory;
+  // A factory run's line is headed by its project, as its card is: its workspace's name repeats its issue.
+  const title = run ? workspace.project : workspace.name;
   return (
     <article
       ref={ref}
-      aria-labelledby={id}
+      {...(run ? { "aria-label": workspace.name } : { "aria-labelledby": id })}
       data-arrived={arrived || undefined}
       className={`relative grid grid-cols-[3rem_minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 py-2 pr-3 pl-4 transition-colors hover:bg-neutral-800/40 md:grid-cols-[4.5rem_minmax(0,16rem)_minmax(0,1fr)_auto] ${arrived ? "motion-safe:animate-arrive" : ""}`}
     >
@@ -89,7 +94,10 @@ export function WorkspaceLine({ card, showMachine, onChanges, arrived = false }:
               params={{ terminalId: row.terminal }}
               aria-label={`${row.name} ${row.fullLabel}`}
               title={`${row.name}: ${row.fullLabel}${row.title ? ` · ${row.title}` : ""}`}
-              className="grid size-6 place-items-center rounded hover:bg-neutral-800"
+              {...PEEKS}
+              onClick={peekOnClick(peeking, row.terminal)}
+              aria-current={peeking?.peeked === row.terminal ? "true" : undefined}
+              className={`grid size-6 place-items-center rounded hover:bg-neutral-800 ${peeking?.peeked === row.terminal ? "bg-neutral-800 ring-1 ring-sky-400" : ""}`}
             >
               <StateGlyph glyph={row.glyph} />
             </Link>
@@ -101,26 +109,35 @@ export function WorkspaceLine({ card, showMachine, onChanges, arrived = false }:
         <span className="flex min-w-0 items-baseline gap-2">
           <h3 id={id} className="min-w-0 truncate text-sm font-semibold text-neutral-100">
             {lead ? (
-              <Link to="/terminals/$terminalId" params={{ terminalId: lead.terminal }} className="hover:underline hover:decoration-neutral-600 hover:underline-offset-4">
-                {workspace.name}
+              <Link to="/terminals/$terminalId" params={{ terminalId: lead.terminal }} {...PEEKS} onClick={peekOnClick(peeking, lead.terminal)} className="hover:underline hover:decoration-neutral-600 hover:underline-offset-4">
+                {title}
               </Link>
             ) : (
-              workspace.name
+              title
             )}
           </h3>
-          {workspace.factory && <FactoryMark run={workspace.factory} />}
-          {showMachine && (
+          {showMachine && !run && (
             <span className="shrink-0 text-[11px] text-neutral-500" title={`Runs on ${machine.id}`}>
               {machine.name}
             </span>
           )}
         </span>
-        <span className="flex min-w-0 items-center gap-1.5 font-mono text-[11px] text-neutral-500">
-          <ProjectFace project={workspace.project} className="size-3.5 text-[7px]" />
-          <span className="truncate">
-            {workspace.project} · {branchOf(workspace)}
+        {run ? (
+          // Under the project, as on its card: its issue, its pull request and the machine it runs on.
+          <span className="flex min-w-0 items-center gap-1.5 text-[11px] text-neutral-500">
+            <ProjectFace project={workspace.project} className="size-3.5 text-[7px]" />
+            <FactoryMark run={run} compact />
+            <RunPr run={run} />
+            <span className="truncate" title={`Runs on ${machine.id}`}>
+              {machine.name}
+            </span>
           </span>
-        </span>
+        ) : (
+          <span className="flex min-w-0 items-center gap-1.5 font-mono text-[11px] text-neutral-500">
+            <ProjectFace project={workspace.project} className="size-3.5 text-[7px]" />
+            <span className="truncate">{`${workspace.project} · ${branchOf(workspace)}`}</span>
+          </span>
+        )}
       </span>
       <span className={`col-start-2 row-start-2 flex min-w-0 items-baseline gap-2 text-xs md:col-span-1 md:col-start-3 md:row-start-1 ${none ? "col-span-2" : ""}`}>
         {lead ? (

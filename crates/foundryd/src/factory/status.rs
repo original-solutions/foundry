@@ -680,6 +680,8 @@ mod tests {
             holds_gate: false,
             relaunching: false,
             host: None,
+            gating: false,
+            pr_url: None,
         }];
         let held_up = vec![HeldUp {
             run: run(7),

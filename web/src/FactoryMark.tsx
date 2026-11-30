@@ -1,3 +1,4 @@
+import { prNumber } from "./factory";
 import { runStage, type FactoryRun } from "./fleet";
 
 /** The factory's violet badge, as the mark wears it; a place that cannot hold a link wears it as plain text. */
@@ -23,6 +24,17 @@ export function FactoryMark({ run, compact = false }: { run: FactoryRun; compact
   return (
     <a href={run.url} target="_blank" rel="noreferrer" aria-label={label} title={stage ? `Factory run, ${stage}: open its issue` : "Built by the factory: open its issue"} className={`${factoryBadge} hover:bg-violet-500/10`}>
       {text}
+    </a>
+  );
+}
+
+/** A link to the pull request factory run `run` reported, as `PR #12`; nothing before it has one. */
+export function RunPr({ run }: { run: FactoryRun }) {
+  const number = prNumber(run.prUrl);
+  if (!run.prUrl || number === undefined) return null;
+  return (
+    <a href={run.prUrl} target="_blank" rel="noreferrer" title="Open its pull request" className="shrink-0 text-xs font-medium text-emerald-300 hover:underline">
+      PR #{number}
     </a>
   );
 }
