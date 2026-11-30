@@ -1722,17 +1722,17 @@ pub(super) fn highest(events: &[RunEvent], event: &str, field: &str) -> u32 {
 }
 
 /// The build workspace's name: `fac/<N>-<attempt>`.
-pub(super) fn build_name(run: &RunId) -> String {
+pub(crate) fn build_name(run: &RunId) -> String {
     format!("fac/{}-{}", run.issue(), run.attempt())
 }
 
 /// The k-th resume workspace's name: `fac/<N>-<attempt>-r<k>`.
-pub(super) fn resume_name(run: &RunId, k: u32) -> String {
+pub(crate) fn resume_name(run: &RunId, k: u32) -> String {
     format!("{}-r{k}", build_name(run))
 }
 
 /// The name of feedback round `n`'s workspace: `fac/<N>-<attempt>-f<n>`.
-pub(super) fn feedback_name(run: &RunId, n: u32) -> String {
+pub(crate) fn feedback_name(run: &RunId, n: u32) -> String {
     format!("{}-f{n}", build_name(run))
 }
 
