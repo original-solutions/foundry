@@ -504,7 +504,7 @@ describe("NewTask repeat", () => {
     expect(within(dialog).getByLabelText("Branch").textContent).toBe("fix-login-2");
 
     choose(dialog, "weekday");
-    expect(within(dialog).getByLabelText("Branch").textContent).toBe("fix-login");
+    expect(within(dialog).getByLabelText("Branch").textContent).toBe("fix-login-YYMMDD-HHMM");
     fireEvent.click(button(dialog, "Schedule"));
     await waitFor(() => expect(calls).toHaveLength(1));
     expect((calls[0].body as { name: string }).name).toBe("fix login");
@@ -561,7 +561,7 @@ describe("NewTask repeat", () => {
     fireEvent.click(button(dialog, "Schedule"));
 
     await waitFor(() => expect(calls).toHaveLength(1));
-    expect(calls[0].body).toMatchObject({ project: "p1", base: "", name: "nightly deps", model: "opus", prompt: "Bump the deps", when: { every: "day", hour: 23, minute: 5 }, zone: "UTC" });
+    expect(calls[0].body).toEqual({ project: "p1", base: "", name: "nightly deps", model: "opus", prompt: "Bump the deps", when: { every: "day", hour: 23, minute: 5 }, zone: "UTC" });
   });
 
   it("keeps Schedule off while the task is empty, even with a name typed, and while the time is blank", async () => {
@@ -615,5 +615,84 @@ describe("NewTask repeat", () => {
     expect((await within(dialog).findByRole("status")).textContent).toContain("Scheduled. Next run Tue 1 Dec, 09:00.");
     expect(within(dialog).queryByRole("alert")).toBeNull();
     expect(calls).toHaveLength(2);
+  });
+});
+
+describe("NewTask repeat, more", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  const TUE_9AM_BRISBANE = Date.UTC(2026, 10, 30, 23, 0);
+  const choose = (dialog: HTMLElement, value: string) => fireEvent.change(within(dialog).getByLabelText("Repeat"), { target: { value } });
+  const button = (dialog: HTMLElement, name: string) => within(dialog).getByRole("button", { name }) as HTMLButtonElement;
+  const inZone = (timeZone: string) => {
+    const real = Intl.DateTimeFormat.prototype.resolvedOptions;
+    vi.spyOn(Intl.DateTimeFormat.prototype, "resolvedOptions").mockImplementation(function (this: Intl.DateTimeFormat) {
+      return { ...real.call(this), timeZone };
+    });
+  };
+
+  it("names the zone the time is in, the browser's own", async () => {
+    inZone("Australia/Brisbane");
+    await renderApp(<Harness />);
+    const dialog = await show();
+    expect(within(dialog).queryByText("Australia/Brisbane")).toBeNull();
+    choose(dialog, "day");
+    expect(within(dialog).getByText("Australia/Brisbane")).toBeDefined();
+  });
+
+  it("keeps Repeat, Day and Time fixed while a schedule is being sent, so its answer is still shown", async () => {
+    inZone("Australia/Brisbane");
+    let release: (answer: Response) => void = () => {};
+    const answer = new Promise<Response>((resolve) => (release = resolve));
+    const calls = mockFetch(answer as unknown as Response);
+    await renderApp(<Harness />);
+    const dialog = await show();
+    fireEvent.change(taskBox(dialog), { target: { value: "Bump the deps" } });
+    choose(dialog, "week");
+    fireEvent.click(button(dialog, "Schedule"));
+    await waitFor(() => expect(calls).toHaveLength(1));
+
+    for (const label of ["Repeat", "Day", "Time"]) expect((within(dialog).getByLabelText(label) as HTMLInputElement).disabled, label).toBe(true);
+    expect(button(dialog, "Schedule").disabled).toBe(true);
+    release(json(201, { id: "s9", next: TUE_9AM_BRISBANE }));
+    expect((await within(dialog).findByRole("status")).textContent).toContain("Scheduled. Next run Tue 1 Dec, 09:00.");
+  });
+
+  it("cuts a name made from the task to the 40 bytes the daemon allows a schedule's name", async () => {
+    inZone("UTC");
+    const calls = mockFetch(json(201, { id: "s9", next: TUE_9AM_BRISBANE }));
+    await renderApp(<Harness />);
+    const dialog = await show();
+    fireEvent.change(taskBox(dialog), { target: { value: "Проверяй размер базы данных каждый день" } });
+    choose(dialog, "day");
+    fireEvent.click(button(dialog, "Schedule"));
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect((calls[0].body as { name: string }).name).toBe("проверяй размер базы");
+  });
+
+  it("says Schedule needs a name when the task's first line gives none", async () => {
+    const calls = mockFetch();
+    await renderApp(<Harness />);
+    const dialog = await show();
+    fireEvent.change(taskBox(dialog), { target: { value: "https://ci.example.com/job/nightly\nCheck last night's build" } });
+    choose(dialog, "day");
+    expect(button(dialog, "Schedule").disabled).toBe(true);
+    expect(button(dialog, "Schedule").title).toBe("Name the workspace to schedule it");
+    fireEvent.change(within(dialog).getByLabelText("Workspace name"), { target: { value: "nightly build" } });
+    expect(button(dialog, "Schedule").disabled).toBe(false);
+    expect(calls).toEqual([]);
+  });
+
+  it("says only Scheduled when the daemon gives no next run", async () => {
+    inZone("UTC");
+    mockFetch(json(201, { id: "s9", next: null }));
+    await renderApp(<Harness />);
+    const dialog = await show();
+    fireEvent.change(taskBox(dialog), { target: { value: "Bump the deps" } });
+    choose(dialog, "day");
+    fireEvent.click(button(dialog, "Schedule"));
+    const status = await within(dialog).findByRole("status");
+    expect(within(status).getByText("Scheduled.")).toBeDefined();
+    expect(status.textContent).not.toContain("Next run");
   });
 });

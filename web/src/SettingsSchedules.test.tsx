@@ -31,6 +31,8 @@ const active: Entry = { ...base, fired: MON_9AM, next: TUE_9AM };
 const paused: Entry = { ...base, id: "s2", name: "weekly-triage", prompt: "Triage the new issues", when: { every: "week", day: "mon", hour: 8, minute: 30 }, paused: true, next: null };
 const orphan: Entry = { ...base, id: "s3", name: "summary", project: "gone", prompt: "Summarise the week", when: { every: "day", hour: 18, minute: 0 }, zone: "UTC", fired: MON_9AM, next: null };
 
+const pausedOrphan: Entry = { ...orphan, id: "s4", name: "digest", prompt: "Send the digest", paused: true, fired: null };
+
 const noContent = () => new Response(null, { status: 204 });
 const listed = (...schedules: Entry[]) => json(200, { schedules });
 
@@ -61,6 +63,7 @@ describe("SettingsSchedules", () => {
 
     const on = row("Bump the deps");
     expect(on.textContent).toContain("demo");
+    expect(on.textContent).toContain("nightly-deps");
     expect(on.textContent).toContain("Weekdays at 09:00 · Australia/Brisbane");
     expect(on.textContent).toContain("Next run Tue 1 Dec, 09:00");
     expect(on.textContent).toContain("Last fired Mon 30 Nov, 09:00");
@@ -165,5 +168,52 @@ describe("SettingsSchedules", () => {
     mockFetch(json(500, { error: "store unreadable" }));
     await renderApp(<Harness />);
     expect((await screen.findByRole("alert")).textContent).toContain("store unreadable");
+  });
+});
+
+describe("SettingsSchedules, more", () => {
+  /** An answer the test gives when it chooses, so a request stays in flight until then. */
+  function held() {
+    let release: (answer: Response) => void = () => {};
+    const answer = new Promise<Response>((resolve) => (release = resolve));
+    return { answer: answer as unknown as Response, release };
+  }
+
+  it("shows a paused schedule whose project was removed as not running, not as paused", async () => {
+    mockFetch(listed(pausedOrphan));
+    await renderApp(<Harness />);
+    const gone = await screen.findByRole("listitem", { name: "Send the digest" });
+    expect(gone.textContent).toContain("project removed");
+    expect(gone.textContent).toContain("—");
+    expect(gone.textContent).not.toContain("Paused");
+    expect(within(gone).queryByRole("button", { name: "Resume" })).toBeNull();
+  });
+
+  it("says why a remove was refused, on its row, and keeps the row", async () => {
+    mockFetch(listed(active, paused), json(409, { error: "not held" }));
+    await renderApp(<Harness />);
+    const on = await screen.findByRole("listitem", { name: "Bump the deps" });
+    fireEvent.click(within(on).getByRole("button", { name: "Remove" }));
+    fireEvent.click(within(on).getByRole("button", { name: "Remove schedule" }));
+
+    expect((await within(row("Bump the deps")).findByRole("alert")).textContent).toBe("not held");
+    expect(within(row("Triage the new issues")).queryByRole("alert")).toBeNull();
+  });
+
+  it("keeps a remove in flight on one row sent once, while another row is paused", async () => {
+    const remove = held();
+    const calls = mockFetch(listed(active, paused), remove.answer, noContent(), listed(paused), listed(paused));
+    await renderApp(<Harness />);
+    const on = await screen.findByRole("listitem", { name: "Bump the deps" });
+    fireEvent.click(within(on).getByRole("button", { name: "Remove" }));
+    fireEvent.click(within(on).getByRole("button", { name: "Remove schedule" }));
+    await waitFor(() => expect(calls).toHaveLength(2));
+
+    fireEvent.click(within(row("Triage the new issues")).getByRole("button", { name: "Resume" }));
+    await waitFor(() => expect(calls).toHaveLength(3));
+    expect((within(row("Bump the deps")).getByRole("button", { name: "Remove schedule" }) as HTMLButtonElement).disabled).toBe(true);
+    remove.release(noContent());
+    await waitFor(() => expect(screen.queryByRole("listitem", { name: "Bump the deps" })).toBeNull());
+    expect(calls.filter((c) => c.url === "/api/schedules/s1/remove")).toHaveLength(1);
   });
 });

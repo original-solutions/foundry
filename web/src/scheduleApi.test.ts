@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError, type Schedule } from "./api";
-import { createSchedule, firstLine, listSchedules, pauseSchedule, removeSchedule, slotText, whenText } from "./scheduleApi";
+import { safeBranch } from "./branch";
+import { createSchedule, firstLine, listSchedules, pauseSchedule, removeSchedule, scheduleStem, slotText, whenOf, whenText } from "./scheduleApi";
 import { json, mockFetch } from "./test-utils";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -89,5 +90,39 @@ describe("schedule words", () => {
   it("names a schedule by its prompt's first line that is not blank", () => {
     expect(firstLine("\n  Bump the deps  \nand run the tests")).toBe("Bump the deps");
     expect(firstLine("one")).toBe("one");
+  });
+});
+
+describe("schedule fields", () => {
+  it("reads a Repeat, a time and a day as a When, with a day only on Every week", () => {
+    expect(whenOf("day", "09:00", "mon")).toEqual({ every: "day", hour: 9, minute: 0 });
+    expect(whenOf("weekday", "17:05", "fri")).toEqual({ every: "weekday", hour: 17, minute: 5 });
+    expect(whenOf("week", "23:59", "sun")).toEqual({ every: "week", day: "sun", hour: 23, minute: 59 });
+  });
+
+  it("reads no When from a blank time or one that is not a time", () => {
+    expect(whenOf("day", "", "mon")).toBeUndefined();
+    expect(whenOf("day", "9am", "mon")).toBeUndefined();
+    expect(whenOf("day", "24:00", "mon")).toBeUndefined();
+    expect(whenOf("day", "12:60", "mon")).toBeUndefined();
+  });
+
+  const bytes = (name: string) => new TextEncoder().encode(safeBranch(name)).length;
+
+  it("keeps a name whose branch fits the daemon's 40 bytes as it is", () => {
+    expect(scheduleStem("bump the deps")).toBe("bump the deps");
+    expect(scheduleStem("")).toBe("");
+  });
+
+  it("drops words from the end of a name until its branch is 40 bytes at most, as the daemon counts them", () => {
+    // Cyrillic letters are 2 bytes each: the first five words make 64 bytes once made a branch.
+    expect(scheduleStem("проверяй размер базы данных каждый")).toBe("проверяй размер базы");
+    expect(bytes("проверяй размер базы")).toBeLessThanOrEqual(40);
+  });
+
+  it("cuts a single word that is still over 40 bytes by characters", () => {
+    const stem = scheduleStem("検証".repeat(10));
+    expect(stem).toBe("検証".repeat(6) + "検");
+    expect(bytes(stem)).toBeLessThanOrEqual(40);
   });
 });
