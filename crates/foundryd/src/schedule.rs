@@ -762,6 +762,9 @@ mod firing {
         doze_in_edit: AtomicBool,
         /// The schedule of each fired edit sent, in order.
         sent: Mutex<Vec<ScheduleId>>,
+        /// When set, the next fired edit takes 40 s, awake: tokio time and the sleep-counting
+        /// clock both move.
+        slow_edit: AtomicBool,
         sleep: Arc<FakeClock>,
     }
 
@@ -792,6 +795,11 @@ mod firing {
 
         async fn fired(&self, id: ScheduleId, slot: u64) -> Result<Stamp, CoordinatorError> {
             self.sent.lock().unwrap().push(id);
+            if self.slow_edit.swap(false, Ordering::SeqCst) {
+                let slow = Duration::from_secs(40);
+                tokio::time::sleep(slow).await;
+                self.sleep.advance(slow);
+            }
             let fired = if self.refuse.load(Ordering::SeqCst)
                 || self.refused.lock().unwrap().contains(&id)
             {
@@ -863,6 +871,7 @@ mod firing {
                 doze: AtomicBool::new(false),
                 doze_in_edit: AtomicBool::new(false),
                 sent: Mutex::new(Vec::new()),
+                slow_edit: AtomicBool::new(false),
                 sleep: Arc::clone(&sleep),
             });
             let looping = tokio::spawn(run_with(
@@ -1149,6 +1158,20 @@ mod firing {
         assert!(rig.placed().is_empty());
         pass(TICK).await;
         assert_eq!(rig.placed(), ["second-261201-0900"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_pass_slowed_by_its_edits_while_awake_still_places_every_run() {
+        let rig = Rig::start(
+            &[daily(1, 1, "first"), daily(2, 1, "second")],
+            ms(SLOT) - 60 * 60_000,
+        );
+        pass(PAST_THE_HOLD + TICK).await;
+        // The first edit takes 40 s, more than the gap, but the machine is awake throughout.
+        rig.here.slow_edit.store(true, Ordering::SeqCst);
+        rig.wall.set(ms(SLOT) + 30_000);
+        pass(TICK + Duration::from_secs(40)).await;
+        assert_eq!(rig.placed(), ["first-261201-0900", "second-261201-0900"]);
     }
 
     #[tokio::test(start_paused = true)]
