@@ -534,6 +534,11 @@ pub struct VimsWorkspace {
     /// Claude Code's own session id, once turn 1 has reported it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
+    /// Its run was stopped, went stuck or moved on, and its sessions were asked to end (P2c,
+    /// V7): what runs in it is cancelled, and it is never started again. Not written while
+    /// false, so a record from before it reads as it always has.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ending: bool,
 }
 
 /// One project's factory as one machine sees it, written by the acting coordinator each pass.
@@ -584,6 +589,10 @@ pub struct HostWorkspace {
     pub run: RunId,
     /// Its name on the host.
     pub name: String,
+    /// What is still owed on it before it is stopped or gone, such as a stop that is pending, or
+    /// that the host cannot be reached and it may still be running. Not written when nothing is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waits_on: Option<String>,
 }
 
 /// The GitHub credential a factory pass acts with: the org's GitHub App, by its slug, or a
@@ -1313,6 +1322,7 @@ pub(crate) mod tests {
             kind: HostKind::Vims,
             run: new_run("original-solutions/foundry", 99, 1),
             name: "foundry-99-g1".into(),
+            waits_on: Some("Vims cannot be reached, so it may still be running".into()),
         }];
         status
     }
@@ -1331,6 +1341,7 @@ pub(crate) mod tests {
                         attempts: [("create".to_owned(), 1), ("provision:1".to_owned(), 3)].into(),
                         vims_id: Some("wsp_01".into()),
                         session: Some("5f3c1c8e-claude".into()),
+                        ending: true,
                     },
                     VimsWorkspace {
                         role: WorkspaceRole::Gate(2),
@@ -1340,6 +1351,7 @@ pub(crate) mod tests {
                         attempts: [("create".to_owned(), 2)].into(),
                         vims_id: None,
                         session: None,
+                        ending: false,
                     },
                 ],
             }),
@@ -1985,6 +1997,9 @@ pub(crate) mod tests {
         let gate = json["workspaces"][1].as_object().unwrap();
         assert!(!gate.contains_key("vims_id"), "{json}");
         assert!(!gate.contains_key("session"), "{json}");
+        // A workspace whose sessions were asked to end says so, and one not yet does not.
+        assert_eq!(json["workspaces"][0]["ending"], true, "{json}");
+        assert!(!gate.contains_key("ending"), "{json}");
     }
 
     #[test]
@@ -2013,6 +2028,7 @@ pub(crate) mod tests {
                                     .into(),
                                 vims_id: Some("wsp_9".into()),
                                 session: Some("s-1".into()),
+                                ending: false,
                             },
                             VimsWorkspace {
                                 role: WorkspaceRole::Build,
@@ -2022,6 +2038,7 @@ pub(crate) mod tests {
                                 attempts: BTreeMap::new(),
                                 vims_id: None,
                                 session: None,
+                                ending: false,
                             },
                         ],
                     }),
@@ -2071,11 +2088,17 @@ pub(crate) mod tests {
             json["to_remove"][0]["run"],
             "original-solutions__foundry__99__1"
         );
-        // A run that waits on nothing does not say so.
+        assert_eq!(
+            json["to_remove"][0]["waits_on"],
+            "Vims cannot be reached, so it may still be running"
+        );
+        // A run, or a workspace to remove, that waits on nothing does not say so.
         let mut status = vims_status();
         status.runs[0].host.as_mut().unwrap().waits_on = None;
+        status.to_remove[0].waits_on = None;
         let json = serde_json::to_value(&status).unwrap();
         assert!(json["runs"][0]["host"].get("waits_on").is_none(), "{json}");
+        assert!(json["to_remove"][0].get("waits_on").is_none(), "{json}");
         assert_round_trip(&status);
     }
 

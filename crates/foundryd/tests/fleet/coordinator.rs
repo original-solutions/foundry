@@ -2921,6 +2921,7 @@ fn vims_status(project: ProjectId, holder: MachineId) -> FactoryStatus {
             kind: HostKind::Vims,
             run: RunId::new("Trilogy-Care/tc-supplier-portal-v2", 1679, 1).unwrap(),
             name: "portal-1679-g1".into(),
+            waits_on: None,
         }],
         credential: None,
     }
@@ -2939,6 +2940,7 @@ fn vims_host_run() -> FactoryBody {
                 attempts: [("create".to_owned(), 1)].into(),
                 vims_id: Some("wsp_1".into()),
                 session: None,
+                ending: false,
             }],
         }),
     })
