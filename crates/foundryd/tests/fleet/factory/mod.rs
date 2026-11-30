@@ -893,6 +893,35 @@ impl Harness {
         self.clock.now()
     }
 
+    /// Sets the factory's `feedback_seconds` to `seconds`, laid over the newest settings any
+    /// daemon holds, again until every daemon holds it.
+    pub async fn feedback_seconds(&self, seconds: u64) {
+        let holds = |settings: &foundry_proto::settings::SharedSettings| {
+            settings
+                .factory
+                .as_ref()
+                .is_some_and(|factory| factory.feedback_seconds == seconds)
+        };
+        until(WAIT, "every daemon holds the feedback_seconds", || {
+            let held: Vec<_> = self.fleet.daemons.iter().map(Daemon::settings).collect();
+            if held.iter().all(holds) {
+                return true;
+            }
+            let mut settings = held.into_iter().max_by_key(|s| s.seq).unwrap();
+            settings.seq += 1;
+            if let Some(factory) = settings.factory.as_mut() {
+                factory.feedback_seconds = seconds;
+            }
+            for daemon in &self.fleet.daemons {
+                lock(&daemon.store)
+                    .apply_settings(settings.clone())
+                    .unwrap();
+            }
+            false
+        })
+        .await;
+    }
+
     /// What the statuses of the project that the daemons hold say now: each one's pass, whether
     /// it lists a live run, and why it says the factory is idle, if it does.
     pub fn statuses(&self) -> Vec<(u64, bool, Option<String>)> {

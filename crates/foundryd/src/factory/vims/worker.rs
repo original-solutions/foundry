@@ -9,10 +9,10 @@
 //! by its key, and sends it again only when Vims never took it.
 //!
 //! What this holder knows is [`VimsState`], in memory. After a restart it is empty and
-//! everything is found again from the `host_run` record, which names the attempt each step is
-//! on, and from the keys, which Vims keeps. A step is never sent twice: the record is written
-//! before a call, so a holder that dies after Vims took the call finds it by its key, and one
-//! that dies before sends it once.
+//! everything but the waits is found again from the `host_run` record, which names the attempt
+//! each step is on, and from the keys, which Vims keeps. A step is never sent twice: the record
+//! is written before a call, so a holder that dies after Vims took the call finds it by its key,
+//! and one that dies before sends it once.
 //!
 //! [`VimsView`] is what the pass reads of Vims, once: whether `vims` answers, how long it has
 //! not, the workspaces the `host_run` records hold, and how each one's setup stands.
@@ -149,8 +149,10 @@ pub const RESTART_WAIT: &str = "a create Vims refused waits to be sent again";
 
 /// What a holder keeps in memory for the life of the factory service: since when `vims` has not
 /// answered, and for each workspace how its setup stands, the operation of each key it has seen
-/// taken and the path of its checkout. Nothing here is the only note of anything: after a
-/// restart it is empty and the record and the keys give it all again.
+/// taken and the path of its checkout. After a restart it is empty and the record and the keys
+/// give all of that again. The waits and their spans are the exception: they are noted nowhere
+/// else, so a holder that restarts, or takes the lease over, knows of no wait before its own
+/// passes, and `limits.minutes` counts the time of the ones it lost.
 #[derive(Debug, Default)]
 pub struct VimsState {
     inner: Mutex<Inner>,
@@ -164,7 +166,10 @@ struct Inner {
     /// not yet made has too: it is worked out from the run and the role.
     waits: HashMap<WorkspaceId, Wait>,
     /// The spans, in milliseconds on the ledger's wall clock, in which each run waited in waits
-    /// that `limits.minutes` leaves out and that have ended.
+    /// that `limits.minutes` leaves out and that have ended. They are kept for the life of the
+    /// service, a few numbers for each run that waited: a run's workspaces can all be let go
+    /// while it goes on (a resume), and `limits.minutes` counts only their overlap with the
+    /// periods the run's ledger counts.
     spans: HashMap<RunId, Vec<(u64, u64)>>,
     /// The workspaces whose create this holder sent and Vims has not answered, and that no
     /// lookup has settled: each holds its slot.
@@ -292,11 +297,6 @@ impl VimsState {
         inner.workspaces.remove(&workspace);
         inner.waits.remove(&workspace);
         inner.unanswered.remove(&workspace);
-    }
-
-    /// Forgets the spans of `run`, none of whose workspaces is held any more.
-    fn drop_run(&self, run: &RunId) {
-        self.lock().spans.remove(run);
     }
 
     /// Notes that the create or start of `workspace` is held back for `reason`, at `now` on the
@@ -1641,6 +1641,27 @@ impl Worker for VimsWorker<'_> {
         })?;
         let vcpu = if gate { sizes.gate } else { sizes.build };
         self.room_for(vims, room, sizes, vcpu, None)
+    }
+
+    /// [`room`](Worker::room) for gate `k` of `run`. A gate held back waits as the run's, under
+    /// the gate workspace's id, as a create does ([`start_room`](Self::start_room)): a hold for
+    /// room is left out of `limits.minutes`, and one for a condition that fails is not. The wait
+    /// ends on the pass that finds the room, which then makes the gate.
+    fn gate_room(&self, run: &RunId, k: u32) -> Result<(), String> {
+        if self.paced.is_none() {
+            return Ok(());
+        }
+        let said = |error: WorkerError| match error {
+            WorkerError::Unreachable(why)
+            | WorkerError::Failed(why)
+            | WorkerError::NotWritten(why) => why,
+        };
+        let vims = self.client().map_err(said)?;
+        let workspace = workspace_id(run, Role::Gate(k));
+        self.start_room(vims, run, workspace, None, |sizes| sizes.gate)
+            .map_err(said)?;
+        self.state.clear_wait(workspace, self.now_ms());
+        Ok(())
     }
 
     fn host_state(&self) -> Option<HostState> {

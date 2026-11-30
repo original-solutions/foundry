@@ -2443,10 +2443,11 @@ impl Gate<'_, '_> {
                         Err(error) => return Err(error),
                     }
                 }
-                // A host with no room for the gate's machine keeps the gate where it is.
+                // A host with no room for the gate's machine keeps the gate where it is, and
+                // keeps the wait as the run's.
                 if matches!(target, Target::Host(_)) {
                     ctx.held()?;
-                    if let Err(reason) = ctx.worker.room(true) {
+                    if let Err(reason) = ctx.worker.gate_room(self.run, req.k) {
                         return Ok(GateStep::Waiting { reason });
                     }
                 }
@@ -9647,6 +9648,7 @@ mod tests {
             );
             assert_eq!(creates(&rig), 0);
             assert_eq!(rig.worker.rooms(), [true]);
+            assert_eq!(rig.worker.gate_rooms(), [(run.clone(), 1)]);
             assert!(spent_no_retry(&rig, &run));
             // A pass with room asks for the gate.
             let _ = try_go(&rig, &run);

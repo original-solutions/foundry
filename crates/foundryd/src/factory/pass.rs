@@ -1780,17 +1780,8 @@ impl<'a, 'w> Pass<'a, 'w> {
                 continue;
             }
             let step = booking(Some(Step::of(k)));
-            // A run whose create the host refused holds no slot: it takes one to be sent again,
-            // and gives it back when the retry was not sent.
-            let slotless = self.slotless(run);
-            let took = slotless && world.book.take_run(ticket, self.settings.fleet.max_runs);
-            if took {
-                world.worker.grant(run);
-            }
-            let worked = self.work_run(k, &mut Reserved::sharing(&step));
-            if took && self.slotless(run) {
-                world.book.give_run(ticket);
-            }
+            let worked =
+                self.with_retry_slot(run, |pass| pass.work_run(k, &mut Reserved::sharing(&step)));
             let said = match worked {
                 Ok(said) => said,
                 Err(error) => ending(error)?,
@@ -1803,17 +1794,9 @@ impl<'a, 'w> Pass<'a, 'w> {
 
         for k in later {
             let step = booking(Some(Step::of(k)));
-            // As a run's: a round whose create the host refused takes a slot to be sent again.
-            let run = &k.info.id;
-            let took =
-                self.slotless(run) && world.book.take_run(ticket, self.settings.fleet.max_runs);
-            if took {
-                world.worker.grant(run);
-            }
-            let fed = self.feedback(k, &mut Reserved::sharing(&step));
-            if took && self.slotless(run) {
-                world.book.give_run(ticket);
-            }
+            let fed = self.with_retry_slot(&k.info.id, |pass| {
+                pass.feedback(k, &mut Reserved::sharing(&step))
+            });
             let said = match fed {
                 Ok(said) => said,
                 Err(error) => ending(error)?,
@@ -1843,6 +1826,25 @@ impl<'a, 'w> Pass<'a, 'w> {
 
     fn ticket(&self) -> Ticket {
         self.ticket
+    }
+
+    /// Works `run`'s step with `step`. A run or feedback round whose create the host refused
+    /// holds no slot: it takes one first, so the host may send the create again, and gives it
+    /// back in the same pass when the retry was not sent.
+    fn with_retry_slot<T>(&mut self, run: &RunId, step: impl FnOnce(&mut Self) -> T) -> T {
+        let world = self.world;
+        let took = self.slotless(run)
+            && world
+                .book
+                .take_run(self.ticket, self.settings.fleet.max_runs);
+        if took {
+            world.worker.grant(run);
+        }
+        let stepped = step(self);
+        if took && self.slotless(run) {
+            world.book.give_run(self.ticket);
+        }
+        stepped
     }
 
     /// Whether `run` is on a host and its create was refused, so it holds no slot.
@@ -3616,6 +3618,9 @@ mod tests {
         }
         fn room(&self, gate: bool) -> Result<(), String> {
             self.inner.room(gate)
+        }
+        fn gate_room(&self, run: &RunId, k: u32) -> Result<(), String> {
+            self.inner.gate_room(run, k)
         }
         fn host_state(&self) -> Option<crate::factory::worker::HostState> {
             self.inner.host_state()

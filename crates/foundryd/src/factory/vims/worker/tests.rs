@@ -3372,3 +3372,90 @@ fn a_refused_pause_shown_paused_counts_nothing() {
     rig.worker().rest(build_id()).unwrap();
     assert_eq!(Worker::room(&rig.paced(4, 100), false), Ok(()));
 }
+
+#[test]
+fn a_gate_held_back_for_room_waits_as_its_run_s_excused_wait_until_a_pass_finds_the_room() {
+    let rig = Rig::new();
+    rig.running(8);
+    rig.running(9);
+    let no_room = "Vims's quota: 8 of 8 vCPU in use, and the template takes 4";
+    let full = rig.paced(8, 100);
+    assert_eq!(Worker::gate_room(&full, &run(), 1), Err(no_room.to_owned()));
+    let waiting = rig.place(&rig.paced(8, 160));
+    assert_eq!(waiting.waits_on.as_deref(), Some(no_room));
+    assert_eq!(waiting.excused, [(100_000, 160_000)]);
+    // Held back by our own count, not refused by Vims: no claim is held back for it.
+    assert_eq!(Worker::host_state(&full).unwrap().waits, None);
+    // The pass that finds the room ends the wait there and keeps its span.
+    let room = rig.paced(12, 250);
+    assert_eq!(Worker::gate_room(&room, &run(), 1), Ok(()));
+    let made = rig.place(&rig.paced(12, 900));
+    assert_eq!(made.waits_on, None);
+    assert_eq!(made.excused, [(100_000, 250_000)]);
+    // A condition that fails holds the gate back too, and that wait is counted.
+    let rig = Rig::new();
+    let mut room = paced_room(100, 100);
+    room.ready = Err(NotReady::Unasked("Vims could not be asked".into()));
+    let unasked = rig.worker().paced(room);
+    assert!(Worker::gate_room(&unasked, &run(), 1).is_err());
+    let place = rig.place(&unasked);
+    assert_eq!(place.waits_on.as_deref(), Some("Vims could not be asked"));
+    assert!(place.excused.is_empty());
+}
+
+#[test]
+fn a_run_keeps_its_excused_waits_when_its_last_workspace_is_let_go_and_it_goes_on() {
+    // A start refused for quota, then taken: a closed span.
+    let rig = Rig::new();
+    at_rest(&rig);
+    rig.fake.on(
+        "start",
+        Reply::refused("QUOTA_EXCEEDED", "the quota is spent"),
+    );
+    assert!(rig.paced(100, 100).wake(build_id()).is_err());
+    rig.on("start", "{}");
+    rig.paced(100, 250).wake(build_id()).unwrap();
+    // The resume removes the build workspace before it makes the next.
+    rig.fake
+        .on("remove", Reply::refused("NOT_FOUND", "no such workspace"));
+    rig.paced(100, 300).archive(build_id()).unwrap();
+    assert!(rig.record().is_empty());
+    assert_eq!(
+        rig.place(&rig.paced(100, 900)).excused,
+        [(100_000, 250_000)]
+    );
+    // A wait still open when its workspace is let go ends there, and is kept.
+    let rig = Rig::new();
+    at_rest(&rig);
+    rig.fake.on(
+        "start",
+        Reply::refused("QUOTA_EXCEEDED", "the quota is spent"),
+    );
+    assert!(rig.paced(100, 100).wake(build_id()).is_err());
+    rig.fake
+        .on("remove", Reply::refused("NOT_FOUND", "no such workspace"));
+    rig.paced(100, 300).archive(build_id()).unwrap();
+    assert!(rig.record().is_empty());
+    let place = rig.place(&rig.paced(100, 900));
+    assert_eq!(place.excused, [(100_000, 300_000)]);
+    assert_eq!(place.waits_on, None);
+}
+
+#[test]
+fn a_rest_that_waits_on_its_pause_is_the_run_s_wait_and_counts_until_the_pause_is_seen_done() {
+    let rig = Rig::new();
+    set_up(&rig);
+    rig.fake
+        .on("pause", Reply::refused("PRECONDITION_FAILED", "busy"));
+    rig.on("show", r#"{"id":"wsp_1","status":"running"}"#);
+    assert!(rig.paced(100, 100).rest(build_id()).is_err());
+    let waiting = rig.place(&rig.paced(100, 160));
+    assert_eq!(
+        waiting.waits_on.as_deref(),
+        Some("the build workspace's pause was refused and is sent again")
+    );
+    assert!(waiting.excused.is_empty(), "a pause is not a wait on room");
+    rig.on("pause", "{}");
+    rig.paced(100, 200).rest(build_id()).unwrap();
+    assert_eq!(rig.place(&rig.paced(100, 300)).waits_on, None);
+}

@@ -228,6 +228,14 @@ pub trait Worker: Send + Sync {
         Ok(())
     }
 
+    /// [`room`](Worker::room) for gate `k` of `run`, at the gate template's machine. A host keeps
+    /// a gate held back as a wait of the run, which the Factory view shows and, when it is for
+    /// room, `limits.minutes` leaves out, until a pass finds the room.
+    fn gate_room(&self, run: &RunId, k: u32) -> Result<(), String> {
+        let _ = (run, k);
+        self.room(true)
+    }
+
     /// What the host says of the project as a whole, this pass. `None` from the fleet.
     fn host_state(&self) -> Option<HostState> {
         None
@@ -718,6 +726,10 @@ impl Worker for Routed<'_> {
         self.host.map_or(Ok(()), |host| host.room(gate))
     }
 
+    fn gate_room(&self, run: &RunId, k: u32) -> Result<(), String> {
+        self.host.map_or(Ok(()), |host| host.gate_room(run, k))
+    }
+
     fn host_state(&self) -> Option<HostState> {
         self.host.and_then(Worker::host_state)
     }
@@ -912,8 +924,10 @@ struct FakeState {
     to_remove: Option<Vec<HostWorkspace>>,
     /// The answers of `room`, one a call; `Ok` when none is left.
     room: VecDeque<Result<(), String>>,
-    /// Every call of `room`, with its `gate` argument.
+    /// Every call of `room`, with its `gate` argument; a `gate_room` is a `room` for a gate.
     rooms: Vec<bool>,
+    /// The run and the gate of every call of `gate_room`.
+    gate_rooms: Vec<(RunId, u32)>,
     /// What `host_state` answers.
     host_state: Option<HostState>,
     /// What `host_place` answers for each run.
@@ -1067,6 +1081,11 @@ impl FakeWorker {
     /// The `gate` argument of every call of [`Worker::room`], in order.
     pub fn rooms(&self) -> Vec<bool> {
         self.lock().rooms.clone()
+    }
+
+    /// The run and the gate of every call of [`Worker::gate_room`], in order.
+    pub fn gate_rooms(&self) -> Vec<(RunId, u32)> {
+        self.lock().gate_rooms.clone()
     }
 
     /// Every run [`Worker::grant`] was called for, in order.
@@ -1245,6 +1264,11 @@ impl Worker for FakeWorker {
         let mut state = self.lock();
         state.rooms.push(gate);
         state.room.pop_front().unwrap_or(Ok(()))
+    }
+
+    fn gate_room(&self, run: &RunId, k: u32) -> Result<(), String> {
+        self.lock().gate_rooms.push((run.clone(), k));
+        self.room(true)
     }
 
     fn host_state(&self) -> Option<HostState> {
@@ -2714,6 +2738,9 @@ mod tests {
         fn room(&self, gate: bool) -> Result<(), String> {
             self.worker.room(gate)
         }
+        fn gate_room(&self, run: &RunId, k: u32) -> Result<(), String> {
+            self.worker.gate_room(run, k)
+        }
         fn host_state(&self) -> Option<HostState> {
             self.worker.host_state()
         }
@@ -2777,6 +2804,12 @@ mod tests {
         assert_eq!(routed.room(true), Err("no room".to_owned()));
         assert_eq!(routed.room(false), Ok(()));
         assert_eq!(host.worker.rooms(), [true, false]);
+        host.worker.on_room(Err("no room for the gate".into()));
+        assert_eq!(
+            routed.gate_room(&a_run(), 2),
+            Err("no room for the gate".to_owned())
+        );
+        assert_eq!(host.worker.gate_rooms(), [(a_run(), 2)]);
         assert_eq!(routed.host_state(), Some(state));
         assert_eq!(routed.host_place(&a_run()), Some(place));
         routed.grant(&a_run());
@@ -2787,6 +2820,8 @@ mod tests {
             host: None,
         };
         assert_eq!(none.room(true), Ok(()));
+        assert_eq!(none.gate_room(&a_run(), 1), Ok(()));
+        assert!(fleet.gate_rooms().is_empty());
         assert_eq!(none.host_state(), None);
         assert_eq!(none.host_place(&a_run()), None);
         none.grant(&a_run());

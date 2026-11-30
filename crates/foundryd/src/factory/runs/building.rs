@@ -4323,6 +4323,29 @@ mod tests {
             );
         }
 
+        /// A gate asked for at a host that waits for the build workspace's pause, which may
+        /// never finish, is no gate that runs: the clock goes on until the gate's checkout, so
+        /// `limits.minutes` ends the wait (P2c, "Claiming": a gate is made only once the pause
+        /// is seen to finish).
+        #[test]
+        fn charges_a_gate_asked_for_at_a_host_until_its_checkout() {
+            let (rig, run, cell) = timed_built();
+            stamp(&cell, 20 * MINUTE);
+            rig.write(
+                &run,
+                Event::PrOpened {
+                    pr: 12,
+                    url: URL12.into(),
+                },
+            );
+            let requested = crate::factory::runs::progress::GATE_REQUESTED;
+            rig.step(&run, &format!("{requested}1 1 {SHA} {SHA} vims"));
+            clock_to(&cell, LIMIT_MS);
+            assert_eq!(limit(&rig, &run, &cell), LimitStep::Within);
+            clock_to(&cell, LIMIT_MS + 1);
+            assert_eq!(limit(&rig, &run, &cell), stopped(TIME_LIMIT));
+        }
+
         #[test]
         fn does_not_charge_the_factorys_gate_to_a_run_it_sent_back() {
             let (rig, run, cell) = timed_built();

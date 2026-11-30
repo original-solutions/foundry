@@ -306,6 +306,10 @@ impl VimsWorker<'_> {
     /// no answer from Vims, wait. A pause Vims refused or whose operation failed is done when
     /// Vims shows the workspace paused, asleep or stopped; otherwise it is sent again under the
     /// next attempt, at most [`PAUSE_TRIES`] times, and the rest waits.
+    ///
+    /// While the rest waits, the run waits on it, with the reason, so the Factory view says why
+    /// its gate is not made; the wait counts toward `limits.minutes`, which ends a pause that
+    /// never finishes. It ends once the pause has.
     pub(super) fn rest_of(&self, workspace: WorkspaceId) -> Result<(), WorkerError> {
         let Some((run, entry)) = self.located(workspace) else {
             return Ok(());
@@ -313,6 +317,25 @@ impl VimsWorker<'_> {
         if ending(&entry) || entry.vims_id.is_none() {
             return Ok(());
         }
+        let rested = self.pause(workspace, run.clone(), entry);
+        match &rested {
+            Ok(()) => self.state.clear_wait(workspace, self.now_ms()),
+            Err(WorkerError::Unreachable(why)) => {
+                self.state
+                    .hold(workspace, &run, why, self.now(), self.now_ms(), false);
+            }
+            Err(_) => {}
+        }
+        rested
+    }
+
+    /// [`rest_of`](Self::rest_of)'s pause of the workspace, which exists and is not ending.
+    fn pause(
+        &self,
+        workspace: WorkspaceId,
+        run: RunId,
+        entry: VimsWorkspace,
+    ) -> Result<(), WorkerError> {
         let vims = self.client()?;
         let (pauses, starts) = rounds(&entry);
         let k = if pauses > starts { pauses } else { pauses + 1 };
@@ -765,17 +788,12 @@ impl VimsWorker<'_> {
     }
 
     /// The workspace of `role` let go from the record: Vims has said it has gone, or that it
-    /// never made it.
+    /// never made it. The run keeps its excused spans: a resume removes the run's last workspace
+    /// before it makes the next, in the same stint. The workspace's own wait ended, its span
+    /// kept, when its end was owed ([`owe_end`](Self::owe_end)).
     fn let_go(&self, run: &RunId, role: Role) -> Result<(), WorkerError> {
         self.write(run, |vims| vims.workspaces.retain(|w| w.role != role))?;
         self.state.forget(workspace_id(run, role));
-        let held = self.snapshot().iter().any(|host| {
-            let HostRunBody::Vims(vims) = &host.body;
-            host.run == *run && !vims.workspaces.is_empty()
-        });
-        if !held {
-            self.state.drop_run(run);
-        }
         Ok(())
     }
 }
@@ -1041,7 +1059,8 @@ impl VimsWorker<'_> {
             .map(|w| workspace_id(run, w.role))
             .collect();
         let waits_on = self.state.waits_of(run, &ignored);
-        if entries.is_empty() && waits_on.is_none() {
+        let excused = self.state.excused(run, self.now_ms());
+        if entries.is_empty() && waits_on.is_none() && excused.is_empty() {
             return None;
         }
         let mine = || entries.iter().filter(|w| !is_gate(w.role));
@@ -1084,7 +1103,7 @@ impl VimsWorker<'_> {
             waits_on,
             rested,
             slotless,
-            excused: self.state.excused(run, self.now_ms()),
+            excused,
         })
     }
 
@@ -1098,15 +1117,15 @@ impl VimsWorker<'_> {
             }) => Some(why.clone()),
             _ => None,
         };
+        let records = self.snapshot();
         let runs: Vec<RunId> = {
-            let mut runs: Vec<RunId> = self.snapshot().iter().map(|h| h.run.clone()).collect();
+            let mut runs: Vec<RunId> = records.iter().map(|h| h.run.clone()).collect();
             runs.sort();
             runs
         };
         // A step waits on a refusal while its workspace is not ending.
         let waits = runs.iter().find_map(|run| {
-            let live: Vec<WorkspaceId> = self
-                .snapshot()
+            let live: Vec<WorkspaceId> = records
                 .iter()
                 .filter(|host| host.run == *run)
                 .flat_map(|host| {

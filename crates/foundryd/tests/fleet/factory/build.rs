@@ -426,6 +426,61 @@ fn a_refusal_keeps_a_ready_issue_in_ready_and_factory_idle_comes_on_the_third_pa
     );
 }
 
+/// P2c, "Claiming": a create Vims refuses for credit is sent again under the next attempt once
+/// the factory's `feedback_seconds` have passed, here 60 against a pass every 10, and not on the
+/// next pass.
+#[test]
+fn a_create_refused_for_credit_is_sent_again_once_the_factory_s_feedback_seconds_have_passed() {
+    isolated(
+        module_path!(),
+        "a_create_refused_for_credit_is_sent_again_once_the_factory_s_feedback_seconds_have_passed",
+        || async {
+            let fake = vims_after(
+                vec![Reply::refused("CREDIT_EXHAUSTED", "out of credit")],
+                Reply::ok(
+                    r#"{"id":"op_x","status":"succeeded","exitCode":0,"workspaceId":"wsp_1"}"#,
+                ),
+            );
+            let h = Harness::start(Options {
+                vims: Some(fake),
+                config: config(&["make deps"], &["test -f feature.txt"], 2),
+                ..Options::default()
+            })
+            .await;
+            h.feedback_seconds(60).await;
+            h.github.pull(101, "fac/12-1", 12);
+            h.script(12, &builds_and_opens(101));
+            h.ready(12, "Make the widgets faster");
+            until(WAIT, "the first create is sent", || {
+                !new_keys(&h).is_empty()
+            })
+            .await;
+            // The refusal came no later than this, and the create was sent again after the last
+            // look that found it not yet sent.
+            let refused_by = h.clock_now();
+            let mut not_yet = refused_by;
+            until(WAIT, "the create is sent again", || {
+                let again = new_keys(&h).len() >= 2;
+                if !again {
+                    not_yet = h.clock_now();
+                }
+                again
+            })
+            .await;
+            let run = "foundry/acme__widgets__12__1/build";
+            assert_eq!(
+                &new_keys(&h)[..2],
+                [format!("{run}/create/1"), format!("{run}/create/2")]
+            );
+            let waited = not_yet.saturating_sub(refused_by);
+            assert!(
+                waited >= Duration::from_secs(50),
+                "sent again {waited:?} after the refusal"
+            );
+        },
+    );
+}
+
 const NOISY: &str = "build failed: abcdefghij0123456789klmnopqr, see https://github.com/acme/widgets/pull/1 for more";
 
 /// Takes issue 12 to the stuck label with a provision that ends as `provision`, and answers the
