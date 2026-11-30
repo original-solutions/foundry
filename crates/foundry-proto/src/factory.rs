@@ -744,6 +744,10 @@ pub struct MachineHeld {
     /// not be read.
     #[serde(default)]
     pub gateway: Option<GatewayKeys>,
+    /// Whether the Vims token (`vims`) is set, never its value. None from a peer that predates
+    /// it, and when the names could not be read.
+    #[serde(default)]
+    pub vims: Option<bool>,
 }
 
 /// Which gateway keys a machine holds.
@@ -1368,6 +1372,7 @@ pub(crate) mod tests {
 
     pub(crate) fn held() -> MachineHeld {
         MachineHeld {
+            vims: None,
             logins: vec!["tomkaczocha".into(), "rawphp".into()],
             skill: true,
             default: Some("rawphp".into()),
@@ -1560,6 +1565,7 @@ pub(crate) mod tests {
         assert_eq!(
             held,
             MachineHeld {
+                vims: None,
                 logins: vec!["a".into()],
                 skill: false,
                 default: None,

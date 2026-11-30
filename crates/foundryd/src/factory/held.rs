@@ -1,4 +1,4 @@
-//! The GitHub logins, the skill and the gateway keys this machine holds.
+//! The GitHub logins, the skill, the gateway keys and the Vims token this machine holds.
 //!
 //! Every [`CHECK_EVERY`] this machine reads the logins it holds a token for, its default login,
 //! which gateway keys are set, and whether the `factory-build` skill is installed for the
@@ -9,8 +9,9 @@
 //! no token or key is read, and none is ever logged.
 //!
 //! A list of names that cannot be read at all, or a default login that cannot be read, fails
-//! the check: nothing is written and the old record stays. `gateway` is `None` only when the
-//! list for the gateway keys alone cannot be read.
+//! the check: nothing is written and the old record stays. `gateway` and `vims` (whether the
+//! Vims token's name is listed, never its value) are `None` only when the list read for them
+//! alone cannot be read.
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -145,16 +146,20 @@ fn check(
     last: Option<MachineHeld>,
 ) -> Result<MachineHeld, HeldError> {
     let logins = secrets::github_logins(secrets)?;
+    // The list read again for the keys: when only this read fails, they are unknown.
+    let names = secrets.names().ok();
     let held = MachineHeld {
         logins,
         skill: skill.is_some_and(|path| path.exists()),
         // Read so that a failed read fails the check rather than being written as no default.
         default: secrets::try_github_default(secrets)?,
-        // The list read again for the keys: when only this read fails, the keys are unknown.
-        gateway: secrets.names().ok().map(|names| GatewayKeys {
+        gateway: names.as_ref().map(|names| GatewayKeys {
             key: names.iter().any(|name| name == secrets::GATEWAY),
             management: names.iter().any(|name| name == secrets::GATEWAY_MANAGEMENT),
         }),
+        vims: names
+            .as_ref()
+            .map(|names| names.iter().any(|name| name == secrets::VIMS)),
     };
     if last.as_ref() == Some(&held) {
         return Ok(held);
@@ -306,6 +311,7 @@ mod tests {
         assert_eq!(
             held(&rig),
             Some(MachineHeld {
+                vims: Some(false),
                 logins: vec![],
                 skill: false,
                 default: None,

@@ -540,12 +540,13 @@ mod tests {
     fn a_held_message_is_the_wire_line_the_browser_reads() {
         let machine = MachineId::random();
         let line = format!(
-            r#"{{"type":"held","protocol":6,"machine":"{machine}","held":{{"logins":["os-factory"],"skill":true,"default":"os-factory","gateway":{{"key":true,"management":false}}}}}}"#
+            r#"{{"type":"held","protocol":6,"machine":"{machine}","held":{{"logins":["os-factory"],"skill":true,"default":"os-factory","gateway":{{"key":true,"management":false}},"vims":null}}}}"#
         );
         let message = UiMessage::Held {
             protocol: 6,
             machine,
             held: MachineHeld {
+                vims: None,
                 logins: vec!["os-factory".into()],
                 skill: true,
                 default: Some("os-factory".into()),
