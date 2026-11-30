@@ -179,6 +179,12 @@ impl Ledger {
         Self { wall, ..self }
     }
 
+    /// The wall-clock time an event written now would be stamped with, as Unix epoch
+    /// milliseconds: for an age measured against an event's own time across machines.
+    pub fn now_ms(&self) -> u64 {
+        (self.wall)()
+    }
+
     /// The same ledger at lease `generation`.
     pub fn at(&self, generation: u64) -> Self {
         Self {

@@ -217,7 +217,9 @@ use super::placing::{self, Reserved, Slots};
 use super::runs::building::{self, BuildStep, LimitStep};
 use super::runs::feedback::{self, FeedbackStep};
 use super::runs::gating::{self, GateStep};
-use super::runs::progress::{read_placement, read_progress};
+use super::runs::progress::{
+    newest_round_machine, read_placement, read_progress, sessions_of, stuck_machine, workspaces_of,
+};
 use super::runs::resume::{self, ResumeStep};
 use super::runs::start::{self, ClaimOutcome, StartStep};
 use super::runs::stop::{self, ReconcileStep, StopStep};
@@ -1136,10 +1138,16 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
         );
         return report;
     }
-    // 1. The config, read again only when the default branch's head moved.
+    // 1. The config, read again only when the default branch's head moved. A host's owed stops
+    // and removals are carried on whatever the config read gave, while the lease is held.
     let config = match read_config(world, memo) {
         Ok(config) => config,
-        Err(error) => return failed(world, memo, report, pass, error),
+        Err(error) => {
+            if world.guard.check().is_ok() {
+                world.worker.tidy();
+            }
+            return failed(world, memo, report, pass, error);
+        }
     };
     // 2. The lease.
     let Ok(generation) = world.guard.check() else {
@@ -1151,6 +1159,9 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
         return report;
     };
     report.generation = Some(generation);
+    // What the project's host still owes on ended runs' workspaces is carried on each pass that
+    // holds the lease, whatever the config says: a workspace left running costs money.
+    world.worker.tidy();
     let config = match config {
         Ok(config) => config,
         Err(idle) => {
@@ -1161,6 +1172,7 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
             results.pass = pass;
             results.generation = generation;
             results.idle = Some(world.tracker.hide(&idle));
+            results.to_remove = world.worker.to_remove().unwrap_or_default();
             memo.last = Some(results.clone());
             write(world, &mut report, status::build(results));
             return report;
@@ -1191,6 +1203,7 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
                 .cloned()
                 .unwrap_or_default(),
         },
+        machines: world.shared.machines.clone(),
     };
     let mut one = Pass {
         world,
@@ -1206,11 +1219,14 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
     match one.go() {
         Ok(()) => {
             let Pass {
-                results,
+                mut results,
                 mut report,
                 memo,
                 ..
             } = one;
+            // The host's workspaces as they stand once the pass has acted. A pass that fails
+            // repeats these, as it repeats the rest of the last good results.
+            results.to_remove = world.worker.to_remove().unwrap_or_default();
             memo.failures = 0;
             memo.failed = None;
             memo.last = Some(results.clone());
@@ -1353,6 +1369,11 @@ fn failed(
         .unwrap_or_else(|| PassResults::new(world.project.id));
     results.pass = pass;
     results.generation = generation;
+    // The host's workspaces as the worker's records hold them now, which needs no read of
+    // GitHub or the host; only a worker that read no records leaves the last good list.
+    if let Some(listed) = world.worker.to_remove() {
+        results.to_remove = listed;
+    }
     if memo.failures >= IDLE_AFTER_FAILURES {
         results.idle = Some(format!(
             "{} passes in a row failed; the last: {error}",
@@ -2470,6 +2491,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                         sessions: sessions_of(&k.seen),
                         retryable: super::runs::retryable(&k.seen),
                         approved_at: k.seen.approved_at.clone(),
+                        machine: stuck_machine(&k.seen),
                     });
                 }
                 _ if k.info.unreadable || !k.info.confirmed => {}
@@ -2580,6 +2602,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                         sessions: progress.as_ref().map(sessions_of).unwrap_or_default(),
                         retryable: progress.as_ref().is_some_and(super::runs::retryable),
                         approved_at: progress.as_ref().and_then(|seen| seen.approved_at.clone()),
+                        machine: progress.as_ref().and_then(stuck_machine),
                     });
                 }
             }
@@ -2663,50 +2686,10 @@ impl PassResults {
     }
 }
 
-/// The session a run's progress says it launched last, as a list of at most one.
-fn sessions_of(seen: &super::runs::progress::Seen) -> Vec<SessionId> {
-    seen.thread_id
-        .as_deref()
-        .and_then(|s| s.parse().ok().map(SessionId))
-        .into_iter()
-        .collect()
-}
-
-/// The workspaces a run's progress names, oldest first: the build workspace, then each resume and
-/// feedback round's, none twice.
-fn workspaces_of(seen: &super::runs::progress::Seen) -> Vec<WorkspaceId> {
-    let mut listed: Vec<WorkspaceId> = seen
-        .workspace
-        .as_deref()
-        .and_then(|w| w.parse().ok().map(WorkspaceId))
-        .into_iter()
-        .collect();
-    for round in &seen.round_workspaces {
-        if let Some(id) = round.workspace.parse().ok().map(WorkspaceId)
-            && !listed.contains(&id)
-        {
-            listed.push(id);
-        }
-    }
-    listed
-}
-
-/// The machine of a run's newest workspace: the machine its newest round named, when that round's
-/// workspace is the newest listed; otherwise the claim's. `None` when neither parses.
+/// The machine of a run's newest workspace: the machine its newest round named, when that
+/// round's workspace is the newest listed; otherwise the claim's. `None` when neither parses.
 fn live_machine_of(seen: &super::runs::progress::Seen) -> Option<MachineId> {
-    let newest = workspaces_of(seen).pop();
-    let build = seen
-        .workspace
-        .as_deref()
-        .and_then(|w| w.parse().ok().map(WorkspaceId));
-    let from_round = seen
-        .round_workspaces
-        .iter()
-        .rev()
-        .find(|round| round.workspace.parse().ok().map(WorkspaceId) == newest)
-        .filter(|_| build != newest)
-        .and_then(|round| round.machine.as_deref().and_then(machine_id));
-    from_round.or_else(|| seen.machine.as_deref().and_then(machine_id))
+    newest_round_machine(seen).or_else(|| seen.machine.as_deref().and_then(machine_id))
 }
 
 /// A machine id as the ledger writes one.
@@ -3245,8 +3228,8 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use foundry_proto::factory::{
-        FactorySettings, FactoryStatus, MachineHeld, NotHolding, Priority, ProjectFactory, RunId,
-        SessionTurn,
+        FactorySettings, FactoryStatus, HostKind, HostWorkspace, MachineHeld, NotHolding, Priority,
+        ProjectFactory, RunId, SessionTurn,
     };
     use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
     use foundry_proto::record::{MachineSample, Record, Session, Workspace};
@@ -3263,8 +3246,8 @@ mod tests {
     use crate::factory::messages::Message;
     use crate::factory::runs::RunProject;
     use crate::factory::worker::{
-        AlwaysHeld, Call, CreateWorkspace, FakeWorker, Guard, LeaseLost, Lost, StoreView, Target,
-        Worker, WorkerError,
+        AlwaysHeld, Call, CreateWorkspace, FakeWorker, Guard, HostCall, LeaseLost, Lost, StoreView,
+        Target, Worker, WorkerError,
     };
     use crate::sessions::factory::{FactoryStart, SendRefused};
     use crate::sessions::turns::TurnText;
@@ -3388,6 +3371,13 @@ mod tests {
         fn keep(&self, w: WorkspaceId) -> Result<(), WorkerError> {
             self.note("keep");
             self.inner.keep(w)
+        }
+        fn tidy(&self) {
+            self.note("tidy");
+            self.inner.tidy();
+        }
+        fn to_remove(&self) -> Option<Vec<HostWorkspace>> {
+            self.inner.to_remove()
         }
     }
 
@@ -3746,6 +3736,90 @@ mod tests {
         }
 
         #[test]
+        fn a_pass_that_holds_the_lease_carries_on_what_its_host_owes_once_and_one_that_does_not_never()
+         {
+            let tidies = |rig: &Rig| {
+                rig.worker
+                    .inner
+                    .host_calls()
+                    .iter()
+                    .filter(|(_, call)| *call == HostCall::Tidy)
+                    .count()
+            };
+            let mut rig = Rig::new();
+            rig.pass();
+            assert_eq!(tidies(&rig), 1);
+            rig.pass();
+            assert_eq!(tidies(&rig), 2);
+            // Whatever the config says: one that cannot be read.
+            rig.hub.fail("git/ref/heads/main", 1);
+            rig.pass();
+            assert_eq!(tidies(&rig), 3);
+            rig.lease = LeaseState::Unknown { reason: "x" };
+            rig.guard = Box::new(Lost);
+            rig.pass();
+            assert_eq!(tidies(&rig), 3);
+            // And one that does not load.
+            let mut rig = Rig::new();
+            rig.hub.lock().config = format!("{CONFIG}  autonomy: nonsense\n");
+            rig.pass();
+            assert!(rig.status().idle.is_some());
+            assert_eq!(tidies(&rig), 1);
+        }
+
+        #[test]
+        fn the_status_lists_the_workspaces_its_host_still_has_to_remove() {
+            let mut rig = Rig::new();
+            rig.pass();
+            assert!(rig.status().to_remove.is_empty());
+            let left = HostWorkspace {
+                kind: HostKind::Vims,
+                run: RunId::new(REPO, 4, 1).unwrap(),
+                name: "fac/4-1".into(),
+                waits_on: Some(
+                    "Vims cannot be reached, so the workspace may still be running".into(),
+                ),
+            };
+            // Read from the worker when the status is written, after the pass has acted.
+            rig.worker.inner.on_to_remove(Some(vec![left.clone()]));
+            rig.pass();
+            assert_eq!(rig.status().to_remove, vec![left.clone()]);
+            // A pass that fails lists what its worker's records hold now: here the workspace
+            // went during the failing pass.
+            rig.worker.inner.on_to_remove(Some(Vec::new()));
+            rig.hub.fail("git/ref/heads/main", 1);
+            rig.pass();
+            assert!(rig.status().holds);
+            assert!(rig.status().to_remove.is_empty());
+            // One whose worker read no records repeats the last good pass's list.
+            rig.worker.inner.on_to_remove(Some(vec![left.clone()]));
+            rig.pass();
+            rig.worker.inner.on_to_remove(None);
+            rig.hub.fail("git/ref/heads/main", 1);
+            rig.pass();
+            assert_eq!(rig.status().to_remove, vec![left.clone()]);
+            // A pass that fails with no good pass before it still lists what the records hold.
+            let mut rig = Rig::new();
+            rig.worker.inner.on_to_remove(Some(vec![left.clone()]));
+            rig.hub.fail("git/ref/heads/main", 1);
+            rig.pass();
+            assert!(rig.status().holds);
+            assert_eq!(rig.status().to_remove, vec![left.clone()]);
+            // And a pass whose config does not load.
+            let mut rig = Rig::new();
+            rig.worker.inner.on_to_remove(Some(vec![left.clone()]));
+            rig.hub.lock().config = format!("{CONFIG}  autonomy: nonsense\n");
+            rig.pass();
+            assert!(rig.status().idle.is_some());
+            assert_eq!(rig.status().to_remove, vec![left]);
+            // A status that does not hold the lease lists none.
+            rig.lease = LeaseState::Unknown { reason: "x" };
+            rig.guard = Box::new(Lost);
+            rig.pass();
+            assert!(rig.status().to_remove.is_empty());
+        }
+
+        #[test]
         fn every_status_a_pass_writes_names_the_credential_it_acted_with() {
             let app = ActingAs::App {
                 slug: "original-solutions-foundry".into(),
@@ -3886,6 +3960,19 @@ mod tests {
 
     mod claiming_new_issues {
         use super::*;
+
+        #[test]
+        fn a_claims_status_comment_names_the_machine_by_the_shared_settings_name() {
+            let mut rig = Rig::new();
+            rig.hub.ready(5);
+            rig.pass();
+            assert_eq!(rig.claimed_issues(), vec![5]);
+            let writes = rig.hub.writes();
+            assert!(
+                writes.iter().any(|w| w.contains("- Machine: builder")),
+                "{writes:?}"
+            );
+        }
 
         #[test]
         fn ready_issues_are_claimed_oldest_first() {
@@ -8188,6 +8275,7 @@ mod tests {
                     sessions: vec![],
                     retryable: false,
                     approved_at: Some(LABELED_AT.into()),
+                    machine: None,
                 }]
             );
         }
@@ -8209,6 +8297,7 @@ mod tests {
                     sessions: vec![],
                     retryable: false,
                     approved_at: Some(LABELED_AT.into()),
+                    machine: None,
                 }]
             );
         }
@@ -8235,6 +8324,7 @@ mod tests {
                     sessions: vec![],
                     retryable: false,
                     approved_at: None,
+                    machine: None,
                 }]
             );
         }
@@ -8442,6 +8532,82 @@ mod tests {
             let held = held_of(&mut rig, 5);
             assert_eq!(held.pr_url, None);
             assert_eq!(held.sessions, vec![thread_of(5)]);
+        }
+
+        #[test]
+        fn a_stuck_run_names_the_machine_its_session_ran_on() {
+            let mut rig = Rig::new();
+            stuck_run_reporting(&rig, 5, false, None);
+            assert_eq!(
+                held_of(&mut rig, 5).machine,
+                Some(builder_machine().to_string())
+            );
+            // A finished one reads it from its events.
+            let mut rig = Rig::new();
+            stuck_run_reporting(&rig, 5, false, Some(None));
+            assert_eq!(
+                held_of(&mut rig, 5).machine,
+                Some(builder_machine().to_string())
+            );
+        }
+
+        #[test]
+        fn a_stuck_run_resumed_on_another_machine_names_the_new_one() {
+            let mut rig = Rig::new();
+            let run = stuck_run_reporting(&rig, 5, false, None);
+            steps(&rig, &run, &resumed(5));
+            assert_eq!(held_of(&mut rig, 5).machine, Some(mover().to_string()));
+        }
+
+        #[test]
+        fn a_stuck_run_whose_last_round_was_feedback_on_another_machine_names_that_machine() {
+            let mut rig = Rig::new();
+            let run = stuck_run_reporting(&rig, 5, false, None);
+            steps(
+                &rig,
+                &run,
+                &[
+                    format!("feedback-machine 1 {}", mover()),
+                    format!("feedback-workspace 1 {}", round_workspace(5, 2)),
+                ],
+            );
+            assert_eq!(held_of(&mut rig, 5).machine, Some(mover().to_string()));
+        }
+
+        #[test]
+        fn a_stuck_run_whose_claim_moved_to_another_machine_names_the_machine_it_moved_to() {
+            let mut rig = Rig::new();
+            let run = stuck_run_reporting(&rig, 5, false, None);
+            steps(&rig, &run, &[format!("claim-moved {}", mover())]);
+            assert_eq!(held_of(&mut rig, 5).machine, Some(mover().to_string()));
+            // A move given up again leaves the claim's own machine.
+            let mut rig = Rig::new();
+            let run = stuck_run_reporting(&rig, 5, false, None);
+            steps(
+                &rig,
+                &run,
+                &[
+                    format!("claim-moved {}", mover()),
+                    format!("claim-moved-given-up {}", mover()),
+                ],
+            );
+            assert_eq!(
+                held_of(&mut rig, 5).machine,
+                Some(builder_machine().to_string())
+            );
+        }
+
+        #[test]
+        fn a_stuck_run_that_placed_no_session_names_no_machine() {
+            let mut rig = Rig::new();
+            let run = rig.run_in(5, 1, State::Building);
+            let cause = Cause::new(CauseStep::Start, "test");
+            let event = Event::StateChanged {
+                from: State::Building,
+                to: State::Stuck,
+            };
+            rig.ledger.write(&run, &event, &cause).unwrap();
+            assert_eq!(held_of(&mut rig, 5).machine, None);
         }
 
         #[test]
@@ -8892,6 +9058,7 @@ mod tests {
                     sessions: vec![],
                     retryable: false,
                     approved_at: Some(LABELED_AT.into()),
+                    machine: None,
                 }]
             );
         }

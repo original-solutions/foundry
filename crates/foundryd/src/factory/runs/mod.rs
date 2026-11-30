@@ -43,6 +43,7 @@ use std::time::Duration;
 
 use foundry_proto::factory::{FactorySettings, ProjectFactory, RunId};
 use foundry_proto::ids::{ProjectId, SessionId, WorkspaceId};
+use foundry_proto::settings::Machine;
 
 use super::config::ProjectConfig;
 use super::github::read::{factory_state, gh_pages};
@@ -139,11 +140,14 @@ impl RunProject {
 }
 
 /// The factory settings a run reads: the fleet's (the model and effort a session starts with,
-/// whether claims are paused) and the project's (its own pause).
+/// whether claims are paused), the project's (its own pause) and the fleet's machines, whose
+/// names its comments show.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RunSettings {
     pub fleet: FactorySettings,
     pub project: ProjectFactory,
+    /// The fleet's machines as the shared settings name them.
+    pub machines: Vec<Machine>,
 }
 
 /// What a step of a run calls. Everything is borrowed for one pass.
@@ -289,6 +293,12 @@ impl RunReads {
 }
 
 impl RunContext<'_> {
+    /// How a comment names `target`, a [`Target`] or its text as the ledger writes it: see
+    /// [`messages::machine_name`], with the fleet's names from the shared settings.
+    pub fn machine_name(&self, target: impl std::fmt::Display) -> String {
+        messages::machine_name(target, &self.settings.machines)
+    }
+
     /// The issue numbered `issue` as the pass's snapshot holds it: `None` with no snapshot, or
     /// for an issue it does not hold.
     pub fn snapped(&self, issue: u64) -> Option<&SnapshotIssue> {
@@ -497,7 +507,9 @@ pub struct Progress {
     pub thread_id: Option<String>,
     /// The id of the build workspace, once the worker answered its create.
     pub worktree: Option<String>,
-    /// The machine the run was claimed on, as its `claimed` line names it.
+    /// The machine of the run's newest workspace as the ledger writes it
+    /// ([`progress::run_machine`]), which the status comment names; a relaunch sets it to its
+    /// target.
     pub machine: Option<String>,
     /// The run's newest pull request, for the status comment; none when absent.
     pub pr: Option<u64>,
@@ -547,7 +559,7 @@ pub fn progress_from(run: &RunId, step: CauseStep, seen: &Seen, fallback: State)
         state: seen.state.unwrap_or(fallback),
         thread_id: seen.thread_id.clone(),
         worktree: seen.worktree.clone().or_else(|| seen.workspace.clone()),
-        machine: seen.machine.clone(),
+        machine: progress::run_machine(seen),
         pr: seen.last_pr.as_ref().map(|pull| pull.pr),
         stop: None,
         seen: seen.clone(),
@@ -662,13 +674,29 @@ pub fn apply_actions(
                             base: ctx.config.base.clone(),
                         })
                     });
+                    let machine = progress::stuck_machine(&at.seen).map(|m| ctx.machine_name(m));
                     let body = match &at.stop {
-                        None => messages::stuck("the factory stopped this run", None, None),
+                        None => messages::stuck(
+                            "the factory stopped this run",
+                            None,
+                            None,
+                            machine.as_deref(),
+                        ),
                         Some(stop) => messages::stuck(
                             &stop.reason,
                             stop.session_text.as_deref(),
                             work.as_ref(),
+                            machine.as_deref(),
                         ),
+                    };
+                    // A run claimed at a host keeps its stopped workspace for a while (P2c, V7).
+                    let host = super::worker::Target::claimed_host(at.machine.as_deref());
+                    let body = match host {
+                        Some(kind) if at.worktree.is_some() => format!(
+                            "{body}\n\n{}",
+                            messages::kept_on_host(kind, stop::HOST_KEPT_FOR)
+                        ),
+                        _ => body,
                     };
                     // The intent is found: the post may have landed, with text this pass no
                     // longer holds (the session's), so a newest comment of ours that opens as a
@@ -786,10 +814,13 @@ pub fn apply_actions(
                 ctx.record_step(&at.run, step, cause)?;
             }
             Action::UpdateStatusComment => {
-                let machine = at.machine.as_deref().unwrap_or("none");
+                let machine = at
+                    .machine
+                    .as_deref()
+                    .map_or_else(|| "none".to_owned(), |text| ctx.machine_name(text));
                 let body = messages::status(
                     moved_to.unwrap_or(at.state),
-                    machine,
+                    &machine,
                     at.thread_id.as_deref(),
                     at.pr,
                 );
@@ -1567,6 +1598,16 @@ pub(crate) mod testing {
     use crate::factory::ledger::testing::{T0, open_store, ticking};
     use crate::factory::worker::{AlwaysHeld, FakeWorker, StoreView, Target};
 
+    /// A machine of the fleet as the shared settings name it.
+    pub fn named_machine(id: MachineId, name: &str) -> foundry_proto::settings::Machine {
+        foundry_proto::settings::Machine {
+            id,
+            name: name.into(),
+            address: String::new(),
+            key: String::new(),
+        }
+    }
+
     pub const REPO: &str = "rawphp/softfac";
     pub const LOGIN: &str = "softfac-bot";
     pub const ISSUE: u64 = 8;
@@ -2228,6 +2269,7 @@ pub(crate) mod testing {
                         paused: false,
                         ..Default::default()
                     },
+                    machines: Vec::new(),
                 },
                 machine: MachineId(uuid::Uuid::from_u128(0x2)),
                 snapshot: None,
@@ -2301,6 +2343,7 @@ pub(crate) mod testing {
 
 #[cfg(test)]
 mod tests {
+    use foundry_proto::factory::HostKind;
     use foundry_proto::ids::MachineId;
 
     use super::testing::*;
@@ -3545,12 +3588,288 @@ mod tests {
         }
 
         #[test]
+        fn a_stuck_comment_says_when_a_kept_host_workspace_is_removed_and_only_then() {
+            // A run claimed at Vims with a workspace kept says so; a fleet run, and a Vims run
+            // that has no workspace, do not.
+            for (claimed, worktree, says) in [
+                (None, true, false),
+                (Some("vims"), true, true),
+                (Some("vims"), false, false),
+            ] {
+                let mut rig = Rig::new();
+                rig.project.host = Some(HostKind::Vims);
+                let run = run_id(1);
+                building(&rig, &run);
+                let mut at = progress(&rig, &run, State::Building);
+                if let Some(claimed) = claimed {
+                    at.machine = Some(claimed.into());
+                }
+                if !worktree {
+                    at.worktree = None;
+                }
+                let _ = go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
+                let comments = rig.sim.comments();
+                let stuck = comments
+                    .iter()
+                    .find(|c| c.contains("Reason: the session said stuck"))
+                    .expect("a stuck comment");
+                assert!(stuck.starts_with(STUCK_HEADER), "{stuck}");
+                assert_eq!(
+                    stuck.contains(
+                        "Its Vims workspace is being stopped and is kept. It is removed when this issue leaves `factory:stuck`, or 14 days after this run stopped, whichever comes first."
+                    ),
+                    says,
+                    "{claimed:?} {worktree}: {stuck}"
+                );
+            }
+        }
+
+        #[test]
+        fn a_stuck_comment_names_the_machine_the_runs_session_ran_on() {
+            let mut rig = Rig::new();
+            rig.settings.machines = vec![named_machine(machine(), "foundry-w2")];
+            let run = run_id(1);
+            building(&rig, &run);
+            let mut at = progress(&rig, &run, State::Building);
+            let _ = go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
+            let comments = rig.sim.comments();
+            let comment = comments
+                .iter()
+                .find(|c| c.contains("could not finish"))
+                .expect("a stuck comment");
+            assert!(
+                comment.contains("Reason: the session said stuck\n\nMachine: foundry-w2\n\n"),
+                "{comment}"
+            );
+        }
+
+        /// The stuck comment the run's last go_stuck posted.
+        fn stuck_comment(rig: &Rig) -> String {
+            rig.sim
+                .comments()
+                .into_iter()
+                .find(|c| c.contains("could not finish"))
+                .expect("a stuck comment")
+        }
+
+        #[test]
+        fn a_stuck_comment_of_a_machine_the_settings_do_not_name_shows_its_id() {
+            let rig = Rig::new();
+            let run = run_id(1);
+            building(&rig, &run);
+            let mut at = progress(&rig, &run, State::Building);
+            let _ = go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
+            let comment = stuck_comment(&rig);
+            assert!(
+                comment.contains(&format!("\n\nMachine: {}\n\n", machine())),
+                "{comment}"
+            );
+        }
+
+        #[test]
+        fn a_stuck_comment_of_a_run_on_a_host_names_the_host() {
+            let rig = Rig::new();
+            // A run claimed on the vims host.
+            let host = run_id(2);
+            rig.step(&host, &format!("approved {LABELED_AT}"));
+            rig.write(
+                &host,
+                Event::Claimed {
+                    machine: "vims".into(),
+                    github_user: LOGIN.into(),
+                },
+            );
+            rig.moved(&host, State::Ready, State::Triage);
+            rig.write(
+                &host,
+                Event::SessionLaunched {
+                    thread_id: SESSION.into(),
+                    worktree: None,
+                    branch: None,
+                    model_instance: None,
+                    model: None,
+                    model_options: None,
+                    resumed_from: None::<ResumedFrom>,
+                    base: None,
+                    title: None,
+                },
+            );
+            rig.moved(&host, State::Triage, State::Building);
+            let mut at = progress(&rig, &host, State::Building);
+            let _ = go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
+            let comment = stuck_comment(&rig);
+            assert!(comment.contains("\n\nMachine: vims\n\n"), "{comment}");
+        }
+
+        #[test]
+        fn a_stuck_comment_without_a_recorded_stop_names_the_machine_too() {
+            let mut rig = Rig::new();
+            rig.settings.machines = vec![named_machine(machine(), "foundry-w2")];
+            let run = run_id(1);
+            building(&rig, &run);
+            let mut at = progress(&rig, &run, State::Building);
+            assert!(at.stop.is_none());
+            let actions = [Action::PostStuckComment {
+                reason: "unknown".into(),
+            }];
+            let cause = Cause::new(CauseStep::Start, "test");
+            apply_actions(
+                &rig.ctx(),
+                ISSUE,
+                &mut at,
+                &actions,
+                &cause,
+                &ActionPayload::default(),
+            )
+            .unwrap();
+            let comment = stuck_comment(&rig);
+            assert!(
+                comment.contains("Reason: the factory stopped this run\n\nMachine: foundry-w2\n\n"),
+                "{comment}"
+            );
+        }
+
+        #[test]
+        fn a_stuck_comment_of_a_claim_that_moved_names_the_machine_it_moved_to() {
+            let mut rig = Rig::new();
+            let moved_to = MachineId(uuid::Uuid::from_u128(0x7));
+            rig.settings.machines = vec![
+                named_machine(machine(), "foundry-w2"),
+                named_machine(moved_to, "foundry-w7"),
+            ];
+            let run = run_id(1);
+            building(&rig, &run);
+            rig.step(&run, &format!("claim-moved {moved_to}"));
+            let mut at = progress(&rig, &run, State::Building);
+            let _ = go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
+            let comment = stuck_comment(&rig);
+            assert!(comment.contains("Machine: foundry-w7\n\n"), "{comment}");
+            assert!(!comment.contains("foundry-w2"), "{comment}");
+        }
+
+        #[test]
+        fn a_run_resumed_onto_another_machine_names_it_in_the_stuck_comment_and_the_status_after() {
+            let mut rig = Rig::new();
+            let moved_to = MachineId(uuid::Uuid::from_u128(0x7));
+            rig.settings.machines = vec![
+                named_machine(machine(), "foundry-w2"),
+                named_machine(moved_to, "foundry-w7"),
+            ];
+            let run = run_id(1);
+            building(&rig, &run);
+            rig.step(&run, &format!("resume-machine 1 {moved_to}"));
+            rig.step(
+                &run,
+                "resume-workspace 1 00000000-0000-0000-0000-000000000b22",
+            );
+            let mut at = progress(&rig, &run, State::Building);
+            let cause = Cause::new(CauseStep::Start, "test");
+            // The status written for the run names the new machine, not the claim's.
+            apply_actions(
+                &rig.ctx(),
+                ISSUE,
+                &mut at,
+                &[Action::UpdateStatusComment],
+                &cause,
+                &ActionPayload::default(),
+            )
+            .unwrap();
+            let status = rig.sim.comments().pop().unwrap();
+            assert!(status.contains("- Machine: foundry-w7\n"), "{status}");
+            let _ = go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
+            let comment = stuck_comment(&rig);
+            assert!(comment.contains("Machine: foundry-w7\n\n"), "{comment}");
+            // The status the stuck path then writes still names it.
+            let status = rig
+                .sim
+                .comments()
+                .into_iter()
+                .rfind(|c| c.contains("Factory status:"))
+                .unwrap();
+            assert!(status.contains("- Machine: foundry-w7\n"), "{status}");
+        }
+
+        #[test]
+        fn a_run_whose_last_round_was_feedback_on_another_machine_names_it_in_the_stuck_comment() {
+            let mut rig = Rig::new();
+            let moved_to = MachineId(uuid::Uuid::from_u128(0x7));
+            rig.settings.machines = vec![
+                named_machine(machine(), "foundry-w2"),
+                named_machine(moved_to, "foundry-w7"),
+            ];
+            let run = run_id(1);
+            building(&rig, &run);
+            rig.step(&run, &format!("feedback-machine 1 {moved_to}"));
+            rig.step(
+                &run,
+                "feedback-workspace 1 00000000-0000-0000-0000-000000000b22",
+            );
+            let mut at = progress(&rig, &run, State::Building);
+            let _ = go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
+            let comment = stuck_comment(&rig);
+            assert!(comment.contains("Machine: foundry-w7\n\n"), "{comment}");
+            assert!(!comment.contains("foundry-w2"), "{comment}");
+        }
+
+        #[test]
+        fn a_stuck_comment_of_a_run_that_placed_no_session_names_no_machine() {
+            let mut rig = Rig::new();
+            rig.settings.machines = vec![named_machine(machine(), "foundry-w2")];
+            let run = run_id(1);
+            rig.step(&run, &format!("approved {LABELED_AT}"));
+            rig.write(
+                &run,
+                Event::Claimed {
+                    machine: machine().to_string(),
+                    github_user: LOGIN.into(),
+                },
+            );
+            rig.moved(&run, State::Ready, State::Triage);
+            let mut at = progress(&rig, &run, State::Triage);
+            let _ = go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
+            let comments = rig.sim.comments();
+            let comment = comments
+                .iter()
+                .find(|c| c.contains("could not finish"))
+                .expect("a stuck comment");
+            assert!(!comment.contains("Machine:"), "{comment}");
+        }
+
+        #[test]
+        fn the_status_comment_the_runner_updates_names_the_machine() {
+            let mut rig = Rig::new();
+            rig.settings.machines = vec![named_machine(machine(), "foundry-w2")];
+            let run = run_id(1);
+            building(&rig, &run);
+            let mut at = progress(&rig, &run, State::Building);
+            let cause = Cause::new(CauseStep::Start, "test");
+            let actions = [Action::UpdateStatusComment];
+            apply_actions(
+                &rig.ctx(),
+                ISSUE,
+                &mut at,
+                &actions,
+                &cause,
+                &ActionPayload::default(),
+            )
+            .unwrap();
+            assert!(
+                rig.sim
+                    .comments()
+                    .iter()
+                    .any(|c| c.contains("- Machine: foundry-w2\n")),
+                "{:?}",
+                rig.sim.comments()
+            );
+        }
+
+        #[test]
         fn a_stuck_comment_intended_and_already_the_newest_is_not_posted_again() {
             let rig = Rig::new();
             let run = run_id(1);
             building(&rig, &run);
             rig.step(&run, "stuck-commenting");
-            let said = messages::stuck(&stuck_stop().reason, None, None);
+            let said = messages::stuck(&stuck_stop().reason, None, None, None);
             rig.tracker.post_comment(REPO, ISSUE, &said).unwrap();
             let before = rig.sim.comments().len();
             let mut at = progress(&rig, &run, State::Building);
@@ -3654,7 +3973,7 @@ mod tests {
             let rig = Rig::new();
             let run = run_id(1);
             building(&rig, &run);
-            let said = messages::stuck(&stuck_stop().reason, None, None);
+            let said = messages::stuck(&stuck_stop().reason, None, None, None);
             rig.tracker.post_comment(REPO, ISSUE, &said).unwrap();
             let id = rig
                 .ctx()
@@ -3784,7 +4103,7 @@ mod tests {
                 .filter(|c| c.contains("which one?"))
                 .count();
             assert_eq!(asked, 2, "mallory's and the factory's");
-            let stuck = messages::stuck(&stuck_stop().reason, None, None);
+            let stuck = messages::stuck(&stuck_stop().reason, None, None, None);
             rig.sim.fail("issue comment", 1);
             let mut at = progress(&rig, &run, State::Building);
             assert!(go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).is_err());

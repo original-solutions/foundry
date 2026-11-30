@@ -787,7 +787,7 @@ pub(super) fn read_round(events: &[RunEvent]) -> Option<Round> {
 
 /// The machine a claim moved to since its workspace was last asked for, and the machines it
 /// was moved to and given up.
-fn moved_to(events: &[RunEvent]) -> (Option<MachineId>, Vec<MachineId>) {
+pub(super) fn moved_to(events: &[RunEvent]) -> (Option<MachineId>, Vec<MachineId>) {
     let (mut moved, mut gave_up) = (None, Vec::new());
     for step in events.iter().filter_map(step_text) {
         if step.starts_with(WORKSPACE_REQUESTED) {
@@ -2032,7 +2032,7 @@ impl Launched<'_> {
             self.run.issue(),
             &messages::status(
                 State::Building,
-                &self.target.to_string(),
+                &ctx.machine_name(self.target),
                 Some(&session.to_string()),
                 at.pr,
             ),
@@ -2172,7 +2172,12 @@ fn moved_claim(
     }
     ctx.upsert_status(
         issue,
-        &messages::status(State::Triage, &target.to_string(), None, None),
+        &messages::status(
+            State::Triage,
+            &ctx.machine_name(Target::Machine(target)),
+            None,
+            None,
+        ),
     )?;
     let checkout = match &seen.launch_resumed_from {
         Some(branch) => Checkout::Branch {
@@ -4058,6 +4063,7 @@ mod tests {
         #[test]
         fn the_resumed_session_is_started_recorded_and_named_in_the_status() {
             let mut rig = Rig::new();
+            rig.settings.machines = vec![named_machine(m2(), "foundry-w2")];
             let run = run_id(1);
             building(&rig, &run);
             rig.view = failed();
@@ -4115,8 +4121,8 @@ mod tests {
             assert_eq!(launched.data["resumed_from"]["branch"], PR_BRANCH);
             let status = rig.sim.comments().pop().unwrap();
             assert!(status.contains("**Factory status:** building"), "{status}");
-            assert!(status.contains(&m2().to_string()), "{status}");
-            // A comment hides what looks like a token, so the id itself is not shown.
+            assert!(status.contains("- Machine: foundry-w2\n"), "{status}");
+            // The name is shown, not the id a comment would hide.
             assert!(!status.contains("Session: none"), "{status}");
             // Once launched the interruption is sent: a later pass is skipped.
             rig.view = with_resume_workspace("fac/8-1-r1", None)
@@ -4208,6 +4214,7 @@ mod tests {
         #[test]
         fn a_claim_whose_machine_is_unreachable_is_launched_on_another_and_spends_no_resume() {
             let mut rig = Rig::new();
+            rig.settings.machines = vec![named_machine(m2(), "foundry-w2")];
             let run = run_id(1);
             claimed_not_built(&rig, &run);
             rig.view = StoreView::builder()
@@ -4260,7 +4267,7 @@ mod tests {
             );
             let status = rig.sim.comments().pop().unwrap();
             assert!(status.contains("**Factory status:** triage"), "{status}");
-            assert!(status.contains(&m2().to_string()), "{status}");
+            assert!(status.contains("- Machine: foundry-w2\n"), "{status}");
             // No resume was spent, and the run goes on as a start.
             assert!(is_skipped(&pass(&rig, &run)));
         }

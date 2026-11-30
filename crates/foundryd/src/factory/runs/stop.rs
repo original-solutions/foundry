@@ -195,9 +195,10 @@ use super::{
 };
 use crate::factory::github::{IssueDetail, TrackerError};
 use crate::factory::ledger::Ledger;
-use crate::factory::ledger::events::{Cause, CauseStep, Event};
+use crate::factory::ledger::events::{Cause, CauseStep, Event, names};
 use crate::factory::lifecycle::State;
 use crate::factory::messages::STOPPED_BY_HAND;
+use crate::factory::worker::Target;
 use crate::factory::worker::{Guard, WorkerError};
 
 /// How long a `pr-open` run's pull request, read open, is not read again: a pull request can
@@ -979,8 +980,28 @@ fn archive_one(
     Ok(Archived::Done)
 }
 
+/// How long a stuck run's workspace on a host is kept after the stop, at most (P2c, V7): a
+/// stopped Vims workspace keeps its files, and Foundry's own rule removes it after 14 days.
+pub const HOST_KEPT_FOR: Duration = Duration::from_secs(14 * 24 * 60 * 60);
+
+/// Whether a finished run claimed at a host has kept its workspaces for [`HOST_KEPT_FOR`] since
+/// its `finished` event, on the wall clock events are stamped with: the time is the run's own,
+/// so a new lease holder counts from the same stop. A run claimed on the fleet keeps its
+/// workspaces while its issue is stuck, however long, whatever host the project has since.
+fn kept_long_enough(ctx: &RunContext<'_>, events: &[RunEvent], seen: &Seen) -> bool {
+    if Target::claimed_host(seen.machine.as_deref()).is_none() {
+        return false;
+    }
+    let Some(stopped) = events.iter().rev().find(|e| e.event == names::FINISHED) else {
+        return false;
+    };
+    let kept = u64::try_from(HOST_KEPT_FOR.as_millis()).unwrap_or(u64::MAX);
+    ctx.ledger.now_ms() >= stopped.ms.saturating_add(kept)
+}
+
 /// The workspaces of a run that is finished: a run that did not go stuck has none to keep, and
-/// a stuck run's are kept until its issue leaves `factory:stuck`, or is closed or gone. The
+/// a stuck run's are kept until its issue leaves `factory:stuck`, or is closed or gone, or, for
+/// a run claimed at a host, until [`HOST_KEPT_FOR`] after the stop. The
 /// ledger of a finished run takes no line, so nothing is recorded: the fleet no longer showing
 /// a workspace is what says it was archived, and a call asked twice before it does is answered
 /// "not a live workspace".
@@ -994,7 +1015,7 @@ fn sweep(
     if live.is_empty() {
         return Ok(ReconcileStep::Unchanged);
     }
-    if seen.state == Some(State::Stuck) || begun(seen) {
+    if (seen.state == Some(State::Stuck) || begun(seen)) && !kept_long_enough(ctx, events, seen) {
         match ctx.tracker.issue(ctx.repo(), run.issue()) {
             Ok(detail)
                 if !detail.closed
@@ -1032,6 +1053,8 @@ fn sweep(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
     use std::time::Duration;
 
     use foundry_proto::ids::{MachineId, WorkspaceId};
@@ -1086,11 +1109,17 @@ mod tests {
 
     /// A run as `start` leaves it building: approved, claimed, launched, labelled and assigned.
     fn built(rig: &mut Rig, run: &RunId) {
+        let machine = rig.machine.to_string();
+        built_at(rig, run, &machine);
+    }
+
+    /// [`built`], with the claim at `claimed`: a machine's id, or a host's kind.
+    fn built_at(rig: &mut Rig, run: &RunId, claimed: &str) {
         rig.step(run, &format!("approved {LABELED_AT}"));
         rig.write(
             run,
             Event::Claimed {
-                machine: rig.machine.to_string(),
+                machine: claimed.into(),
                 github_user: LOGIN.into(),
             },
         );
@@ -3536,6 +3565,75 @@ mod tests {
                         workspaces: vec![ws()]
                     }
                 );
+            }
+
+            /// A run claimed at Vims, gone stuck with its workspace kept.
+            fn stuck_vims_run() -> (Rig, RunId) {
+                let mut rig = Rig::new();
+                rig.project.host = Some(foundry_proto::factory::HostKind::Vims);
+                let run = run_id(1);
+                built_at(&mut rig, &run, "vims");
+                rig.write(&run, stop_line());
+                advance(&rig.ctx(), &run).unwrap();
+                assert!(rig.finished(&run));
+                (rig, run)
+            }
+
+            /// The stuck run's `finished` time, and a ledger whose wall clock reads `now`.
+            fn on_host_at(rig: &mut Rig, run: &RunId) -> (u64, Arc<AtomicU64>) {
+                let stopped = rig
+                    .events(run)
+                    .iter()
+                    .rev()
+                    .find(|e| e.event == "finished")
+                    .expect("a finished stuck run")
+                    .ms;
+                let now = Arc::new(AtomicU64::new(stopped));
+                let read = now.clone();
+                rig.ledger = rig
+                    .ledger
+                    .clone()
+                    .with_wall(Arc::new(move || read.load(AtomicOrdering::SeqCst)));
+                (stopped, now)
+            }
+
+            const DAYS_14: u64 = 14 * 24 * 60 * 60 * 1000;
+
+            #[test]
+            fn on_a_host_is_removed_14_days_after_the_stop_though_the_issue_is_still_stuck() {
+                let (mut rig, run) = stuck_vims_run();
+                let (stopped, now) = on_host_at(&mut rig, &run);
+                now.store(stopped + DAYS_14 - 1, AtomicOrdering::SeqCst);
+                assert_eq!(pass(&rig, &run), ReconcileStep::Unchanged);
+                assert_eq!(archives(&rig), 0);
+                now.store(stopped + DAYS_14, AtomicOrdering::SeqCst);
+                assert_eq!(rig.sim.labels(), vec!["factory:stuck"]);
+                assert_eq!(
+                    pass(&rig, &run),
+                    ReconcileStep::Archived {
+                        workspaces: vec![ws()]
+                    }
+                );
+                assert_eq!(archives(&rig), 1);
+            }
+
+            #[test]
+            fn on_a_host_is_removed_before_14_days_once_the_issue_leaves_stuck() {
+                let (mut rig, run) = stuck_vims_run();
+                on_host_at(&mut rig, &run);
+                rig.sim.set_labels(&["factory:ready"]);
+                assert!(matches!(pass(&rig, &run), ReconcileStep::Archived { .. }));
+            }
+
+            #[test]
+            fn on_the_fleet_is_kept_past_14_days_while_the_issue_is_stuck_though_the_project_is_now_on_vims()
+             {
+                let (mut rig, run) = stuck_run();
+                let (stopped, now) = on_host_at(&mut rig, &run);
+                rig.project.host = Some(foundry_proto::factory::HostKind::Vims);
+                now.store(stopped + 30 * DAYS_14, AtomicOrdering::SeqCst);
+                assert_eq!(pass(&rig, &run), ReconcileStep::Unchanged);
+                assert_eq!(archives(&rig), 0);
             }
 
             #[test]
