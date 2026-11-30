@@ -39,6 +39,8 @@ const records = (state: SessionState = "working"): AnyRecord[] => [
 
 const answers: Record<string, () => Response | Promise<Response>> = {};
 let reads: string[] = [];
+/** The JSON body of each /archive request, by url. */
+let archiveBodies: { url: string; body: unknown }[] = [];
 /** What the board's reads of the attention list and of the waiting creates answer. */
 let attention: unknown[] = [];
 let placements: unknown[] = [];
@@ -71,6 +73,7 @@ function scroll(name: string, onScreen: boolean) {
 
 beforeEach(() => {
   reads = [];
+  archiveBodies = [];
   attention = [];
   placements = [];
   attentionReads = 0;
@@ -96,7 +99,8 @@ beforeEach(() => {
   answers["/api/workspaces/w3/pr"] = () => json(404, { error: "workspace not found" });
   vi.stubGlobal(
     "fetch",
-    vi.fn(async (url: string) => {
+    vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/archive")) archiveBodies.push({ url, body: typeof init?.body === "string" ? JSON.parse(init.body) : undefined });
       if (url === "/api/attention") {
         attentionReads += 1;
         return json(200, { items: attention });
@@ -1092,6 +1096,7 @@ describe("The Quiet lane's sweep", () => {
     const busy = await quiet().findByRole("button", { name: "Archiving 2…" });
     expect(busy.hasAttribute("disabled")).toBe(true);
     expect(archived()).toEqual(["/api/workspaces/w7/archive", "/api/workspaces/w9/archive"]);
+    expect(archiveBodies.map((a) => a.body)).toEqual([{ force: false }, { force: false }]);
     await waitFor(() => expect(within(card("empty here")).getByText("Archiving…")).toBeDefined());
     expect(screen.queryByRole("dialog")).toBeNull();
   });

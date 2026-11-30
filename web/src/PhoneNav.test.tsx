@@ -63,6 +63,15 @@ describe("PhoneNav", () => {
     for (const name of ["Board", "Factory", "Machines"]) expect(bar().getByRole("link", { name }).getAttribute("aria-current")).toBeNull();
   });
 
+  it.each(["/", "/factory", "/machines"])("draws no place lit or underlined while the Sessions page shows over %s", async (path) => {
+    const { bar } = await show(calm, { sessions: true, path });
+    for (const name of ["Board", "Factory", "Machines"]) {
+      const link = bar().getByRole("link", { name });
+      expect(link.className.split(" ").includes("text-neutral-50"), `${name} on ${path}`).toBe(false);
+      expect(link.querySelector(".bg-neutral-100"), `${name} on ${path}`).toBeNull();
+    }
+  });
+
   it("draws Sessions lit and underlined while it is the page, and plain otherwise", async () => {
     const { bar } = await show(calm, { sessions: true });
     const tab = bar().getByRole("button", { name: "Sessions" });
