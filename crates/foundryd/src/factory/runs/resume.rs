@@ -6952,7 +6952,8 @@ mod tests {
         }
 
         /// The session took its launch and wrote its first turn, and neither record has
-        /// synced: the turn is waited for, and nothing is decided or written.
+        /// synced: the turn is waited for, and nothing is decided. The only line written is the
+        /// wait's start (#614).
         #[test]
         fn a_first_turn_the_worker_has_written_is_waited_for() {
             let turns = [None, Some(turn_of(session(), old(), 0, 0))];
@@ -7156,6 +7157,65 @@ mod tests {
             assert_eq!(records(&rig, &run), [waiting(1, 0), shown()]);
             assert_eq!(interruptions(&rig, &run).len(), 1);
             assert_eq!(rig.worker.calls()[..2], [probe(1), probe(1)]);
+        }
+
+        /// The wait is cleared once: a turn record that goes from the view again later is
+        /// waited for from a fresh first answer, not from the wait that was cleared.
+        #[test]
+        fn a_cleared_wait_is_not_counted_again_when_the_turn_record_goes() {
+            let (mut rig, run) = answered_and_not_shown();
+            waits(&rig, &run);
+            minutes(&rig, 20);
+            rig.view = failed();
+            for _ in 0..2 {
+                rig.worker
+                    .on_turn(Err(WorkerError::Unreachable("timed out".into())));
+                assert!(advance(&rig.ctx(), &run).is_err());
+            }
+            assert_eq!(records(&rig, &run), [waiting(1, 0), shown()]);
+            rig.view = fleet(Some(SessionState::Failed)).build();
+            waits(&rig, &run);
+            assert_eq!(
+                records(&rig, &run),
+                [waiting(1, 0), shown(), waiting(1, 1_200_000)]
+            );
+        }
+
+        /// The turn its machine answered when the wait ran out is kept for the person, a done
+        /// message included, and the ledger says the session's turn record never showed, not
+        /// that it never took its launch.
+        #[test]
+        fn a_waited_out_turn_keeps_what_its_machine_answered() {
+            let (rig, run) = answered_and_not_shown();
+            waits(&rig, &run);
+            minutes(&rig, 15);
+            say(&rig, DONE_MESSAGE);
+            assert_eq!(
+                pass(&rig, &run),
+                ResumeStep::Stuck {
+                    reason: messages::session_failed_at_launch(&session())
+                }
+            );
+            let stuck = rig
+                .events(&run)
+                .into_iter()
+                .find(|e| e.event == "stuck")
+                .unwrap();
+            assert_eq!(stuck.cause.unwrap()["reason"], STUCK_AT_LAUNCH);
+            let recorded = stuck.data["reason"].as_str().unwrap();
+            assert!(recorded.contains(SESSION), "{recorded}");
+            assert!(recorded.contains("ended as failed"), "{recorded}");
+            assert!(
+                recorded.contains("its turn record did not show for 15 minutes"),
+                "{recorded}"
+            );
+            assert!(
+                !recorded.contains("before it took its launch"),
+                "{recorded}"
+            );
+            assert!(recorded.contains("pull/12"), "{recorded}");
+            let comment = the_stuck_comment(&rig);
+            assert!(comment.contains("pull/12"), "{comment}");
         }
 
         #[test]

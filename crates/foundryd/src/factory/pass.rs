@@ -12806,7 +12806,7 @@ cat "$d/answer""#,
         }
 
         /// Passes a minute apart on the test clock, from the first that sees the failed
-        /// session, until the run is finished or `UNREACHABLE_FOR` and a minute have passed.
+        /// session, until the run is finished or the pass at `UNREACHABLE_FOR` has run.
         /// What each pass said of the run, in order.
         fn passes(rig: &mut Rig, run: &RunId) -> Vec<String> {
             let mut said = Vec::new();
@@ -12820,7 +12820,7 @@ cat "$d/answer""#,
                         .filter(|(r, _)| r == run)
                         .map(|(_, s)| s.clone()),
                 );
-                if finished(rig, run) || waited > UNREACHABLE_FOR {
+                if finished(rig, run) || waited >= UNREACHABLE_FOR {
                     return said;
                 }
                 rig.clock.advance(Duration::from_secs(60));
