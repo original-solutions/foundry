@@ -20,7 +20,8 @@ function Harness({ start, integration }: { start?: VimsHost; integration?: strin
   const state = { ...emptyState, synced: true, settings: settings({ ...(host && { host: { vims: host } }) }) };
   return <SettingsIntegrations {...pageProps({ state })} integration={integration} />;
 }
-const show = (start?: VimsHost, integration: string | undefined = "vims") => renderApp(<Harness start={start} integration={integration} />);
+/** `integration` null shows the list. */
+const show = (start?: VimsHost, integration: string | null = "vims") => renderApp(<Harness start={start} integration={integration ?? undefined} />);
 const incoming = (host: VimsHost | undefined) => act(() => setHost(host));
 
 const bar = () => screen.queryByRole("region", { name: "Unsaved changes" });
@@ -30,7 +31,7 @@ const save = () => fireEvent.click(screen.getByRole("button", { name: /^Save/ })
 
 describe("SettingsIntegrations", () => {
   it("lists the integrations with their summaries, each linking to its page", async () => {
-    await show(vims({ owners: ["A", "B"], vcpu_limit: 4 }), undefined);
+    await show(vims({ owners: ["A", "B"], vcpu_limit: 4 }), null);
     const link = screen.getByRole("link", { name: /Vims/ });
     expect(link.getAttribute("href")).toBe("/settings/integrations/vims");
     expect(link.textContent).toContain("A, B · tomkaczocha · 4 vCPU");
@@ -59,8 +60,8 @@ describe("SettingsIntegrations", () => {
       type("vCPU limit", "12");
       const region = bar()!;
       expect(region.textContent).toContain("2 changes");
-      expect(within(region).getByLabelText("Owners").textContent).toContain("A, B → A, B, C");
-      expect(within(region).getByLabelText("vCPU limit").textContent).toContain("8 → 12");
+      expect(within(region).getByLabelText("Vims owners").textContent).toContain("A, B → A, B, C");
+      expect(within(region).getByLabelText("Vims vCPU limit").textContent).toContain("8 → 12");
       type("vCPU limit", "8");
       expect(bar()!.textContent).toContain("1 change");
     });
@@ -124,7 +125,7 @@ describe("SettingsIntegrations", () => {
       expect(row("vCPU limit").getAttribute("data-stale")).toBe("true");
       expect(row("vCPU limit").textContent).toContain("This changed elsewhere, to 10, since you edited it.");
       expect((screen.getByLabelText("vCPU limit") as HTMLInputElement).value).toBe("12");
-      save();
+      fireEvent.click(screen.getByRole("button", { name: "Look again" }));
       expect(calls).toHaveLength(0);
       expect(screen.getByRole("button", { name: "Save 1 change" })).toBeDefined();
     });
