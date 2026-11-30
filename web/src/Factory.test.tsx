@@ -5,6 +5,7 @@ import type { FactoryOverview, FactorySettings, FactoryStatus, FinishedRun, Proj
 // The extension is spelled out: on a case-insensitive disk (macOS) "./Factory" finds factory.ts first.
 import { Factory } from "./Factory.tsx";
 import { fleet } from "./fleet";
+import type { AnyRecord } from "./api";
 import { ME, OTHER, sample, session, settings, terminal, workspace } from "./test-fixtures";
 import type { SharedSettings } from "./api";
 import { json, mockFetch, renderApp } from "./test-utils";
@@ -92,7 +93,7 @@ function overview(entry: { status?: FactoryStatus | null; factory?: ProjectFacto
 
 async function show(over: FactoryOverview, statuses?: Record<string, FactoryStatus>, extra: Response[] = [], onChanges: (workspace: string) => void = () => {}, given: SharedSettings = shared) {
   const calls = mockFetch(json(200, over), ...extra);
-  await renderApp(<Factory statuses={statuses} settings={given} machines={machines} onChanges={onChanges} />);
+  await renderApp(<Factory statuses={statuses} settings={given} machines={machines} onChanges={onChanges} records={[]} synced={false} />);
   return { calls, project: await screen.findByRole("region", { name: "foundry" }) };
 }
 
@@ -252,7 +253,7 @@ describe("Factory", () => {
       const calls = mockFetch(json(200, overview(entry)));
       const inner = globalThis.fetch;
       vi.stubGlobal("fetch", (url: string, init?: RequestInit) => (url === "/api/attention" ? Promise.resolve(json(200, { items })) : inner(url, init)));
-      await renderApp(<Factory statuses={statuses} settings={shared} machines={machines} onChanges={() => {}} />);
+      await renderApp(<Factory statuses={statuses} settings={shared} machines={machines} onChanges={() => {}} records={[]} synced={false} />);
       return { calls, project: await screen.findByRole("region", { name: "foundry" }) };
     }
 
@@ -305,13 +306,13 @@ describe("Factory", () => {
 
   it("shows the alert when the overview is refused", async () => {
     mockFetch(json(500, { error: "the store cannot be read" }));
-    await renderApp(<Factory statuses={undefined} settings={shared} machines={machines} onChanges={() => {}} />);
+    await renderApp(<Factory statuses={undefined} settings={shared} machines={machines} onChanges={() => {}} records={[]} synced={false} />);
     expect((await screen.findByRole("alert")).textContent).toContain("the store cannot be read");
   });
 
   it("says what could not be read, not only the daemon's or the browser's bare words", async () => {
     mockFetch(json(500, { error: "disk full" }));
-    await renderApp(<Factory statuses={undefined} settings={shared} machines={machines} onChanges={() => {}} />);
+    await renderApp(<Factory statuses={undefined} settings={shared} machines={machines} onChanges={() => {}} records={[]} synced={false} />);
     expect((await screen.findByRole("alert")).textContent).toBe("Could not read the factory: disk full.");
   });
 
@@ -351,7 +352,7 @@ describe("Factory", () => {
       const [props, setProps] = useState<Props>({ seq: 1 });
       set = setProps;
       const withSeq: SharedSettings = { ...shared, seq: props.seq };
-      return <Factory statuses={props.statuses} settings={withSeq} machines={machines} onChanges={() => {}} />;
+      return <Factory statuses={props.statuses} settings={withSeq} machines={machines} onChanges={() => {}} records={[]} synced={false} />;
     }
     const reads = (calls: { url: string; method: string }[]) => calls.filter((c) => c.url === "/api/factory" && c.method === "GET").length;
     const believed = (extra: Partial<FactoryStatus> = {}) => status({ pass: 3, generation: 7, ...extra });
@@ -378,7 +379,7 @@ describe("Factory", () => {
         const [, setN] = useState(0);
         bump = () => setN((x) => x + 1);
         // A fresh machines array and settings object on every render, with the same statuses and seq.
-        return <Factory statuses={same} settings={{ ...shared, seq: 1 }} machines={[...machines]} onChanges={() => {}} />;
+        return <Factory statuses={same} settings={{ ...shared, seq: 1 }} machines={[...machines]} onChanges={() => {}} records={[]} synced={false} />;
       }
       await renderApp(<Quiet />);
       await screen.findByRole("region", { name: "foundry" });
@@ -414,7 +415,7 @@ describe("Factory", () => {
 
   it("shows an empty state for a fleet with no projects, that says to add one in Settings → Projects", async () => {
     mockFetch(json(200, { settings: fleetSettings, projects: [] }));
-    await renderApp(<Factory statuses={undefined} settings={shared} machines={machines} onChanges={() => {}} />);
+    await renderApp(<Factory statuses={undefined} settings={shared} machines={machines} onChanges={() => {}} records={[]} synced={false} />);
     const empty = await screen.findByText(/No projects yet\. Add one in/);
     expect(empty.textContent).toBe("No projects yet. Add one in Settings → Projects, then turn its factory on there.");
     expect(within(empty).getByRole("link", { name: "Settings → Projects" }).getAttribute("href")).toBe("/settings/projects");
@@ -641,6 +642,220 @@ describe("Factory", () => {
       const { project } = await show(overview({ status: s, factory: off }), { p1: s });
       const list = within(project).getByRole("list", { name: "Workspaces still to be removed" });
       expect(within(list).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["vims-ws-old"]);
+    });
+  });
+
+  describe("Slots", () => {
+    const held = (n: number, extra: Partial<FactoryStatus["runs"][number]> = {}): FactoryStatus["runs"][number] => ({
+      run: `acme__foundry__${n}__1`,
+      title: `Run ${n}`,
+      step: "building",
+      machine: ME,
+      gate_retries_used: 0,
+      minutes_used: 7,
+      workspaces: [],
+      sessions: [`slot-s${n}`],
+      holds_slot: true,
+      holds_gate: false,
+      ...extra,
+    });
+    const alive = (n: number): AnyRecord => session(ME, `slot-s${n}`, "w1", "t2", "working");
+    const dead = (n: number): AnyRecord => session(ME, `slot-s${n}`, "w1", "t2", "failed");
+    const stops = (calls: { url: string; method: string }[]) => calls.filter((c) => c.method === "POST");
+
+    async function showSlots(runs: FactoryStatus["runs"], records: AnyRecord[], extra: Response[] = [], synced = true, given: SharedSettings = shared) {
+      const s = status({ runs });
+      const calls = mockFetch(json(200, overview({ status: s })), ...extra);
+      await renderApp(<Factory statuses={{ p1: s }} settings={given} machines={machines} onChanges={() => {}} records={records} synced={synced} />);
+      await screen.findByRole("region", { name: "foundry" });
+      return { calls, slots: screen.getByRole("region", { name: "Slots" }) };
+    }
+
+    it("counts the run and gate slots taken against the fleet's limits", async () => {
+      await showSlots([held(1), held(2, { holds_slot: false, holds_gate: true }), held(3, { holds_slot: false })], [alive(1), alive(2), alive(3)]);
+      const counts = screen.getByTestId("slot-counts");
+      expect(counts.textContent).toBe("Run slots 1 of 2 \u00b7 Gate slots 1 of 3");
+      expect(screen.getByTestId("run-slots").className).not.toContain("text-amber-300");
+      cleanup();
+      await showSlots([held(1), held(2)], [alive(1), alive(2)]);
+      expect(screen.getByTestId("slot-counts").textContent).toBe("Run slots 2 of 2 \u00b7 Gate slots 0 of 3");
+      expect(screen.getByTestId("run-slots").className).toContain("text-amber-300");
+    });
+
+    it("lists each holder with its project, issue, step, machine, minutes and newest session, marking the dead one", async () => {
+      const { slots } = await showSlots([held(1), held(2)], [dead(1), alive(2)]);
+      const [first, second] = within(slots).getAllByRole("listitem");
+      for (const text of ["foundry", "#1", "Run 1", "building", "studio", "7 min", "session failed", "dead"]) expect(first.textContent).toContain(text);
+      expect(second.textContent).toContain("session working");
+      expect(second.textContent).not.toContain("dead");
+    });
+
+    it("says a listed session has no record when the page is synced, and marks it dead", async () => {
+      const { slots } = await showSlots([held(1)], []);
+      const [row] = within(slots).getAllByRole("listitem");
+      expect(row.textContent).toContain("no session record");
+      expect(row.textContent).toContain("dead");
+    });
+
+    it("does not mark a run dead for a missing record before the page is synced", async () => {
+      const { slots } = await showSlots([held(1)], [], [], false);
+      expect(within(slots).getAllByRole("listitem")[0].textContent).not.toContain("dead");
+      expect(within(slots).queryByRole("button", { name: /dead run/ })).toBeNull();
+    });
+
+    it("reads No slots held when no run holds a slot", async () => {
+      const { slots } = await showSlots([held(1, { holds_slot: false })], [alive(1)]);
+      expect(within(slots).getByText("No slots held")).toBeDefined();
+      expect(within(slots).queryAllByRole("listitem")).toHaveLength(0);
+    });
+
+    it("stops each dead building run in turn after one question, and no other run", async () => {
+      const runs = [held(1), held(2), held(3, { step: "triage" }), held(4), held(5, { relaunching: true })];
+      const records = [dead(1), dead(2), dead(3), alive(4), dead(5)];
+      const answer = (n: number) => json(200, { stopped: true, already: false, message: `Stop recorded for #${n}.` });
+      let release: (r: Response) => void = () => {};
+      const first = new Promise<Response>((resolve) => (release = resolve));
+      const { calls, slots } = await showSlots(runs, records, [first as unknown as Response, json(404, { error: "no such run" }), answer(2)]);
+      // Only building rows carry a Stop.
+      expect(within(slots).getAllByRole("button", { name: /^Stop #/ }).map((b) => b.getAttribute("aria-label"))).toEqual(["Stop #1", "Stop #2", "Stop #4", "Stop #5"]);
+      fireEvent.click(within(slots).getByRole("button", { name: "Stop 2 dead runs" }));
+      expect(stops(calls)).toHaveLength(0);
+      fireEvent.click(within(slots).getByRole("button", { name: "Stop the dead runs" }));
+      await waitFor(() => expect(stops(calls)).toHaveLength(1));
+      // The second stop waits for the first's answer.
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 20));
+      });
+      expect(stops(calls)).toHaveLength(1);
+      release(answer(1));
+      await waitFor(() => expect(stops(calls)).toHaveLength(2));
+      expect(stops(calls).map((c) => c.url)).toEqual(["acme__foundry__1__1", "acme__foundry__2__1"].map((r) => `/api/factory/runs/${encodeURIComponent(r)}/stop`));
+      expect(await within(slots).findByText("foundry #1: Stop recorded for #1.")).toBeDefined();
+      expect(within(slots).getByRole("alert").textContent).toBe("foundry #2: no such run");
+    });
+
+    it("does not offer to stop, or mark dead, a run the factory is relaunching", async () => {
+      const { slots, calls } = await showSlots([held(1, { relaunching: true })], [dead(1)]);
+      const [row] = within(slots).getAllByRole("listitem");
+      expect(row.textContent).toContain("relaunching");
+      expect(row.textContent).not.toContain("dead");
+      expect(within(slots).queryByRole("button", { name: /dead run/ })).toBeNull();
+      expect(stops(calls)).toHaveLength(0);
+    });
+
+    it("does not mark a run dead for a missing record when the project builds on a host", async () => {
+      const onVims: SharedSettings = { ...shared, project_host: { p1: { kind: "vims", on: true, paused: false, login: "tomkaczocha", template: "t", gate_template: "g" } } };
+      const { slots } = await showSlots([held(1)], [], [], true, onVims);
+      expect(within(slots).getAllByRole("listitem")[0].textContent).not.toContain("dead");
+    });
+
+    it("tells two projects' answers for the same issue number apart", async () => {
+      const a = status({ runs: [held(1)] });
+      const b = status({ runs: [{ ...held(1), run: "acme__bar__1__1" }] });
+      const two = { ...overview({ status: a }), projects: [overview({ status: a }).projects[0], { ...overview({ status: b }).projects[0], id: "p2", name: "bar" }] };
+      mockFetch(json(200, two), json(200, { stopped: true, already: false, message: "Stopped." }), json(200, { stopped: true, already: false, message: "Stopped too." }));
+      await renderApp(<Factory statuses={{ p1: a, p2: b }} settings={shared} machines={machines} onChanges={() => {}} records={[session(ME, "slot-s1", "w1", "t2", "failed")]} synced />);
+      const slots = await screen.findByRole("region", { name: "Slots" });
+      fireEvent.click(within(slots).getByRole("button", { name: "Stop 2 dead runs" }));
+      fireEvent.click(within(slots).getByRole("button", { name: "Stop the dead runs" }));
+      const answers = within(await within(slots).findByRole("list", { name: "Stop answers" }));
+      await waitFor(() => expect(answers.getAllByRole("listitem")).toHaveLength(2));
+      expect(answers.getAllByRole("listitem").map((li) => li.textContent)).toEqual(["foundry #1: Stopped.", "bar #1: Stopped too."]);
+    });
+
+    it("keeps the answers once the stopped runs have left the list", async () => {
+      type Props = { statuses: Record<string, FactoryStatus>; records: AnyRecord[] };
+      let set: (props: Props) => void = () => {};
+      const s = status({ runs: [held(1)] });
+      function Harness() {
+        const [props, setProps] = useState<Props>({ statuses: { p1: s }, records: [dead(1)] });
+        set = setProps;
+        return <Factory statuses={props.statuses} settings={shared} machines={machines} onChanges={() => {}} records={props.records} synced />;
+      }
+      mockFetch(json(200, overview({ status: s })), json(200, { stopped: true, already: false, message: "Stop recorded for #1." }), json(200, overview({ status: status() })));
+      await renderApp(<Harness />);
+      const slots = await screen.findByRole("region", { name: "Slots" });
+      fireEvent.click(within(slots).getByRole("button", { name: "Stop 1 dead run" }));
+      fireEvent.click(within(slots).getByRole("button", { name: "Stop the dead runs" }));
+      expect(await within(slots).findByText("foundry #1: Stop recorded for #1.")).toBeDefined();
+      act(() => set({ statuses: { p1: status({ pass: 2 }) }, records: [] }));
+      await waitFor(() => expect(within(slots).getByText("No slots held")).toBeDefined());
+      expect(within(slots).queryByRole("button", { name: /dead run/ })).toBeNull();
+      expect(within(slots).getByText("foundry #1: Stop recorded for #1.")).toBeDefined();
+    });
+
+    it("does not stop a run that stopped being dead while the earlier stops were answered", async () => {
+      type Props = { statuses: Record<string, FactoryStatus>; records: AnyRecord[] };
+      let set: (props: Props) => void = () => {};
+      const s = status({ runs: [held(1), held(2)] });
+      function Harness() {
+        const [props, setProps] = useState<Props>({ statuses: { p1: s }, records: [dead(1), dead(2)] });
+        set = setProps;
+        return <Factory statuses={props.statuses} settings={shared} machines={machines} onChanges={() => {}} records={props.records} synced />;
+      }
+      let release: (r: Response) => void = () => {};
+      const first = new Promise<Response>((resolve) => (release = resolve));
+      const calls = mockFetch(json(200, overview({ status: s })), first as unknown as Response, json(200, overview({ status: s })));
+      await renderApp(<Harness />);
+      const slots = await screen.findByRole("region", { name: "Slots" });
+      fireEvent.click(within(slots).getByRole("button", { name: "Stop 2 dead runs" }));
+      fireEvent.click(within(slots).getByRole("button", { name: "Stop the dead runs" }));
+      await waitFor(() => expect(stops(calls)).toHaveLength(1));
+      // While #1's stop is answered, a new status says the factory is relaunching #2.
+      act(() => set({ statuses: { p1: status({ pass: 2, runs: [held(1), held(2, { relaunching: true })] }) }, records: [dead(1), dead(2)] }));
+      release(json(200, { stopped: true, already: false, message: "Stop recorded for #1." }));
+      expect(await within(slots).findByText("foundry #2: not stopped, it is no longer dead")).toBeDefined();
+      expect(stops(calls).map((c) => c.url)).toEqual([`/api/factory/runs/${encodeURIComponent("acme__foundry__1__1")}/stop`]);
+    });
+
+    it("gives up on a stop that gets no answer in 30 s, says so, and stops the next run", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      try {
+        const posts: string[] = [];
+        const inner = mockFetch(json(200, overview({ status: status({ runs: [held(1), held(2)] }) })));
+        const read = globalThis.fetch;
+        vi.stubGlobal("fetch", (url: string, init: RequestInit = {}) => {
+          if (init.method !== "POST") return read(url, init);
+          posts.push(url);
+          // The first stop hangs until it is aborted; the second is answered.
+          if (posts.length === 1) return new Promise((_, reject) => init.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError"))));
+          return Promise.resolve(json(200, { stopped: true, already: false, message: "Stop recorded for #2." }));
+        });
+        const s = status({ runs: [held(1), held(2)] });
+        await renderApp(<Factory statuses={{ p1: s }} settings={shared} machines={machines} onChanges={() => {}} records={[dead(1), dead(2)]} synced />);
+        const slots = await screen.findByRole("region", { name: "Slots" });
+        fireEvent.click(within(slots).getByRole("button", { name: "Stop 2 dead runs" }));
+        fireEvent.click(within(slots).getByRole("button", { name: "Stop the dead runs" }));
+        await waitFor(() => expect(posts).toHaveLength(1));
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(30_000);
+        });
+        await waitFor(() => expect(posts).toHaveLength(2));
+        expect(within(slots).getByRole("alert").textContent).toBe("foundry #1: no answer in 30 s; the stop may still have been recorded");
+        expect(await within(slots).findByText("foundry #2: Stop recorded for #2.")).toBeDefined();
+        expect(inner).toHaveLength(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("sits the counts under the line and the Slots section between the line and the projects", async () => {
+      const { slots } = await showSlots([held(1)], [alive(1)]);
+      const counts = screen.getByTestId("slot-counts");
+      const line = screen.getByRole("list", { name: "The line" });
+      const project = screen.getByRole("region", { name: "foundry" });
+      const follows = (a: Node, b: Node) => Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+      expect(follows(line, counts)).toBe(true);
+      expect(follows(counts, slots)).toBe(true);
+      expect(follows(slots, project)).toBe(true);
+    });
+
+    it("says Stop 1 dead run for one, and offers no bulk Stop for a dead run that is not building", async () => {
+      const { slots } = await showSlots([held(1)], [dead(1)]);
+      expect(within(slots).getByRole("button", { name: "Stop 1 dead run" })).toBeDefined();
+      cleanup();
+      const other = await showSlots([held(1, { step: "triage" })], [dead(1)]);
+      expect(within(other.slots).queryByRole("button", { name: /dead run/ })).toBeNull();
     });
   });
 });

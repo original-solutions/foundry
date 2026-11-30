@@ -121,7 +121,7 @@ The board is the directory of workspaces. The **Sessions** list is the one list 
 
 Press **Sessions** in the top bar, or `Cmd+B` (`Ctrl+B` on Windows and Linux, outside a terminal), to open it, and again to close it. The button shows the key.
 
-Rows are grouped **Needs you**, **Working**, **Ready**, **Ended** and **Unreachable**, with empty groups left out. **Needs you** holds exactly what the board's Needs you lane holds. Each row shows its state, its workspace, the factory issue as **#N** when it is a factory run's, the terminal's name with what it is doing or its title, and its machine when there is more than one. A row is a link to its terminal. **Ended** has a **Clear N** button that clears the terminals in it.
+Rows are grouped **Needs you**, **Working**, **Ready**, **Ended** and **Unreachable**, with empty groups left out. **Needs you** holds exactly what the board's Needs you lane holds. Each row shows its state, its project and its workspace. A factory run's row shows the issue as **#N** instead of the workspace, whose name only repeats the issue. The second line has the terminal's name with what it is doing or its title, and its machine when there is more than one. A row is a link to its terminal. **Ended** has a **Clear N** button that clears the terminals in it.
 
 ### Docked or floating
 
