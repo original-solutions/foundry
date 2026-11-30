@@ -3058,6 +3058,97 @@ fn bulk_reads_fail_naming_the_key_on_an_unreadable_row_or_another_kind() {
     assert!(error.to_string().contains(&machine.to_string()), "{error}");
 }
 
+/// `host_runs` answers the newest record (the highest generation) of each run of the repo, from
+/// whichever machine wrote it, folding the repo's case and leaving other repos' runs out.
+#[test]
+fn host_runs_gives_the_newest_generation_of_each_run_of_the_repo_only() {
+    use foundry_proto::factory::{HostRun, HostRunBody, VimsRun};
+
+    let (_dir, mut store) = open();
+    let (one, two) = (MachineId::random(), MachineId::random());
+    let mut put = |owner, version, run: &RunId, generation| {
+        let record = FactoryRecord {
+            owner,
+            version,
+            body: FactoryBody::HostRun(HostRun {
+                run: run.clone(),
+                generation,
+                body: HostRunBody::Vims(VimsRun::default()),
+            }),
+        };
+        assert_eq!(
+            store.apply_factory(&record, owner).unwrap(),
+            Applied::Stored
+        );
+    };
+    let (a, b) = (run_id("Acme/Widgets", 1, 1), run_id("acme/widgets", 2, 1));
+    put(one, 1, &a, 3);
+    put(two, 1, &a, 7);
+    put(one, 2, &a, 5);
+    put(one, 3, &b, 2);
+    put(one, 4, &run_id("acme/other", 1, 1), 9);
+    put(one, 5, &run_id("acme/widgets__more", 1, 1), 9);
+    let found = store.host_runs("ACME/widgets").unwrap();
+    let found: Vec<(RunId, u64)> = found.into_iter().map(|h| (h.run, h.generation)).collect();
+    assert_eq!(found, vec![(a, 7), (b, 2)]);
+    assert!(store.host_runs("acme/none").unwrap().is_empty());
+    assert!(store.host_runs("not a repo").unwrap().is_empty());
+}
+
+/// A `host_run` row of the repo that this build cannot read stops `host_runs` with an error
+/// naming its key, beside a good row: the record is the only note of what was sent to the host,
+/// so skipping it would let the next create start from an empty record.
+#[test]
+fn host_runs_fails_on_a_row_of_the_repo_it_cannot_read_naming_its_key() {
+    use foundry_proto::factory::{HostRun, HostRunBody, VimsRun};
+
+    let (_dir, mut store) = open();
+    let owner = MachineId::random();
+    let good = HostRun {
+        run: run_id("acme/widgets", 7, 1),
+        generation: 1,
+        body: HostRunBody::Vims(VimsRun::default()),
+    };
+    store
+        .apply_factory(&fr(owner, 1, FactoryBody::HostRun(good.clone())), owner)
+        .unwrap();
+    let bad = HostRun {
+        run: run_id("acme/widgets", 8, 1),
+        ..good
+    };
+    let mut body = serde_json::to_value(&bad).unwrap();
+    body["generation"] = serde_json::json!("from a newer build");
+    let key = format!("{}/{}", bad.run, bad.generation);
+    insert_unreadable_factory(&store, owner, 2, "host_run", &key, body);
+    let error = store.host_runs("acme/widgets").unwrap_err();
+    assert!(matches!(error, StoreError::Json(_)), "{error}");
+    assert!(error.to_string().contains(&key), "{error}");
+}
+
+/// `host_runs` decodes only each run's newest generation, picked by key: an older generation's
+/// row is never read again, so one this build cannot read does not stop the read.
+#[test]
+fn host_runs_never_decodes_a_generation_older_than_the_runs_newest() {
+    use foundry_proto::factory::{HostRun, HostRunBody, VimsRun};
+
+    let (_dir, mut store) = open();
+    let owner = MachineId::random();
+    let newest = HostRun {
+        run: run_id("acme/widgets", 7, 1),
+        generation: 12,
+        body: HostRunBody::Vims(VimsRun::default()),
+    };
+    store
+        .apply_factory(&fr(owner, 5, FactoryBody::HostRun(newest.clone())), owner)
+        .unwrap();
+    let mut body = serde_json::to_value(&newest).unwrap();
+    body["generation"] = serde_json::json!("from an older build");
+    // Generation 9 sorts after 12 as text: the pick is by number.
+    let old = format!("{}/9", newest.run);
+    insert_unreadable_factory(&store, owner, 2, "host_run", &old, body);
+    assert_eq!(store.host_runs("acme/widgets").unwrap(), vec![newest]);
+}
+
 #[test]
 fn a_peers_factory_catch_up_is_kept_across_a_reopen_and_a_finished_one_stays_finished() {
     let (dir, mut store) = open();

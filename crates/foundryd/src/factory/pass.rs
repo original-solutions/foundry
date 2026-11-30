@@ -226,7 +226,7 @@ use super::runs::{
     run_config,
 };
 use super::status::{self, PassResults};
-use super::worker::{FleetView, Guard, Target, Worker, fleet_machine};
+use super::worker::{FleetView, Guard, Target, Worker};
 use crate::clock::Clock;
 use crate::store::{Applied, Store, StoreError};
 
@@ -1173,12 +1173,24 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
     let ledger = world.ledger.at(generation);
     let settings = RunSettings {
         fleet: world.shared.factory.clone().unwrap_or_default(),
-        project: world
-            .shared
-            .project_factory
-            .get(&project)
-            .cloned()
-            .unwrap_or_default(),
+        // A project on a host is paused by its host setting, where a fleet project is paused by
+        // its factory setting.
+        project: match world.project.host {
+            Some(_) => foundry_proto::factory::ProjectFactory {
+                paused: world
+                    .shared
+                    .project_host
+                    .get(&project)
+                    .is_some_and(|host| host.paused),
+                ..Default::default()
+            },
+            None => world
+                .shared
+                .project_factory
+                .get(&project)
+                .cloned()
+                .unwrap_or_default(),
+        },
     };
     let mut one = Pass {
         world,
@@ -1874,12 +1886,14 @@ impl<'a, 'w> Pass<'a, 'w> {
             }
         };
         match claim {
-            // A claim at a host is left alone, as before a claim could name one: this build
-            // makes no workspace on a host. #360 lifts this.
+            // A claim at a host is the project's own when the project is on that kind of host,
+            // and another factory's otherwise. A project on a host whose own claim names a
+            // machine has a fleet run from before the host was turned on, which the coordinator
+            // refuses while such a run has not ended (#555): it is carried on at that machine.
             Some(Claim::Foundry {
-                target: Target::Host(_),
+                target: Target::Host(kind),
                 ..
-            }) => Ok(Found::Foreign),
+            }) if world.project.host != Some(kind) => Ok(Found::Foreign),
             Some(Claim::Foundry { run, .. })
                 if run.repo().eq_ignore_ascii_case(repo) && run.issue() == issue.number =>
             {
@@ -2166,6 +2180,17 @@ impl<'a, 'w> Pass<'a, 'w> {
                 wait(self, pause.reason().into());
                 continue;
             }
+            // A project on a host claims only while the host answers: its workspace is made
+            // there, and a claim now would only wait on it (a part of #364's rules).
+            if let Some(kind) = world.project.host
+                && !world.view.online(Target::Host(kind))
+            {
+                wait(
+                    self,
+                    format!("host {kind} does not answer, so nothing is claimed"),
+                );
+                continue;
+            }
             if stale {
                 wait(self, STALE_SNAPSHOT.into());
                 continue;
@@ -2278,15 +2303,20 @@ impl<'a, 'w> Pass<'a, 'w> {
                     name: name.clone(),
                 })
                 .collect();
-            // Picked and held under the book's lock: another project's pass may have placed a
-            // run on the machine since this one began.
-            let target = match placing::place_claim(
-                world.view,
-                world.shared,
-                &world.project.login,
-                reserved,
-                &kept,
-            ) {
+            // Placement is not asked for a project on a host: its claim is at the host. A
+            // machine of the fleet is picked and held under the book's lock: another project's
+            // pass may have placed a run on it since this one began.
+            let placed = match world.project.host {
+                Some(kind) => Ok(Target::Host(kind)),
+                None => placing::place_claim(
+                    world.view,
+                    world.shared,
+                    &world.project.login,
+                    reserved,
+                    &kept,
+                ),
+            };
+            let target = match placed {
                 Ok(target) => target,
                 Err(refused) => {
                     give_back(book);
@@ -2318,14 +2348,11 @@ impl<'a, 'w> Pass<'a, 'w> {
                 ClaimOutcome::Claimed { run } => {
                     book.grant(ticket);
                     self.report.claimed.push(run.clone());
-                    // Its machine is held now, whatever the ledger shows of it later.
+                    // Its machine is held now, whatever the ledger shows of it later. A host
+                    // has no machine to hold.
                     book.claimed(ticket, &run);
-                    // Placement answers a machine of the fleet: a host is refused as the fleet
-                    // worker refuses one.
                     let ctx = self.ctx(self.config);
-                    let started = fleet_machine(target)
-                        .map_err(RunError::from)
-                        .and_then(|_| start::advance(&ctx, &run));
+                    let started = start::advance(&ctx, &run);
                     let said = match started {
                         Ok(step) => match step {
                             StartStep::Started { .. } => "claimed, session started".to_owned(),
@@ -3280,7 +3307,7 @@ mod tests {
     use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
     use foundry_proto::record::{MachineSample, Record, Session, Workspace};
     use foundry_proto::settings::{Limits, Machine, SharedSettings};
-    use foundry_proto::state::SessionState;
+    use foundry_proto::state::{SessionState, TerminalState};
 
     use super::*;
     use crate::clock::FakeClock;
@@ -3438,6 +3465,48 @@ mod tests {
         book: Arc<Book>,
         memo: Memo,
         credential: Option<ActingAs>,
+        /// Whether the host of a project on one answers this pass; `None` leaves the fleet's
+        /// view as it is, which reads every host as not answering.
+        host_online: Option<bool>,
+    }
+
+    /// The fleet's view with a host that answers, or does not.
+    struct HostOnline<'a>(&'a StoreView, bool);
+
+    impl FleetView for HostOnline<'_> {
+        fn workspaces_named(&self, p: ProjectId, n: &str) -> Vec<&Record<Workspace>> {
+            self.0.workspaces_named(p, n)
+        }
+        fn archived(&self, w: WorkspaceId) -> bool {
+            self.0.archived(w)
+        }
+        fn session_of(&self, w: WorkspaceId) -> Option<Record<Session>> {
+            self.0.session_of(w)
+        }
+        fn session_state(&self, s: SessionId) -> Option<SessionState> {
+            self.0.session_state(s)
+        }
+        fn terminal(&self, t: TerminalId) -> Option<(TerminalState, Option<i32>)> {
+            self.0.terminal(t)
+        }
+        fn session_turn(&self, s: SessionId) -> Option<&SessionTurn> {
+            self.0.session_turn(s)
+        }
+        fn online(&self, target: Target) -> bool {
+            match target {
+                Target::Host(_) => self.1,
+                Target::Machine(_) => self.0.online(target),
+            }
+        }
+        fn unreachable_for(&self, target: Target) -> Duration {
+            self.0.unreachable_for(target)
+        }
+        fn samples(&self) -> &[Record<MachineSample>] {
+            self.0.samples()
+        }
+        fn held(&self, target: Target) -> Option<&MachineHeld> {
+            self.0.held(target)
+        }
     }
 
     fn limits(max_sessions: u32) -> Limits {
@@ -3542,11 +3611,13 @@ mod tests {
                     login: LOGIN.into(),
                     logins: vec![LOGIN.into()],
                     bot: None,
+                    host: None,
                 },
                 shared,
                 book: Arc::new(Book::default()),
                 memo: Memo::default(),
                 credential: None,
+                host_online: None,
             }
         }
 
@@ -3570,6 +3641,11 @@ mod tests {
         }
 
         fn pass(&mut self) -> PassReport {
+            let hosted = HostOnline(&self.view, self.host_online.unwrap_or(false));
+            let view: &dyn FleetView = match self.host_online {
+                Some(_) => &hosted,
+                None => &self.view,
+            };
             let world = World {
                 credential: self.credential.clone(),
                 project: &self.project,
@@ -3577,7 +3653,7 @@ mod tests {
                 guard: self.guard.as_ref(),
                 tracker: &self.tracker,
                 worker: &self.worker,
-                view: &self.view,
+                view,
                 ledger: &self.ledger,
                 store: &self.store,
                 me: me(),
@@ -4300,6 +4376,168 @@ mod tests {
                 "{:?}",
                 rig.hub.writes()
             );
+        }
+
+        /// On a project that is on Vims, Foundry's claim at the host is the project's own: no
+        /// foreign claim is reported, and the run is carried on from it.
+        #[test]
+        fn a_foundry_claim_at_the_projects_own_host_is_not_foreign() {
+            let mut rig = Rig::new();
+            rig.project.host = Some(foundry_proto::factory::HostKind::Vims);
+            let run = RunId::new(REPO, 5, 1).unwrap();
+            rig.hub.issue(5, &["factory:triage"]);
+            rig.hub
+                .edit(5, |issue| issue.assignees = vec![LOGIN.into()]);
+            rig.hub.comment_as(
+                5,
+                LOGIN,
+                &crate::factory::github::claim_comment(
+                    &run,
+                    &Target::Host(foundry_proto::factory::HostKind::Vims),
+                ),
+            );
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            assert_eq!(report.foreign, vec![], "{report:?}");
+        }
+
+        /// On a project now on Vims, its own claim at a fleet machine is a fleet run from
+        /// before Vims was turned on (#555 refuses the turn-on while one has not ended). It is
+        /// the project's own, not foreign, and its workspace is asked of that machine.
+        #[test]
+        fn a_vims_projects_own_claim_at_a_machine_is_its_own_and_carried_on_there() {
+            let mut rig = Rig::new();
+            rig.project.host = Some(foundry_proto::factory::HostKind::Vims);
+            rig.host_online = Some(true);
+            let run = RunId::new(REPO, 5, 1).unwrap();
+            rig.hub.issue(5, &["factory:triage"]);
+            rig.hub
+                .edit(5, |issue| issue.assignees = vec![LOGIN.into()]);
+            rig.hub.comment_as(
+                5,
+                LOGIN,
+                &crate::factory::github::claim_comment(&run, &Target::Machine(builder_machine())),
+            );
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            assert_eq!(report.foreign, vec![], "{report:?}");
+            let targets: Vec<Target> = rig
+                .worker
+                .inner
+                .calls()
+                .into_iter()
+                .filter_map(|call| match call {
+                    Call::Create { target, .. } => Some(target),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                targets,
+                vec![Target::Machine(builder_machine())],
+                "{report:?}"
+            );
+        }
+
+        /// A claim at another kind of host than the project's own is still another factory's.
+        #[test]
+        fn a_fleet_project_still_reads_a_claim_at_a_host_as_foreign() {
+            let mut rig = Rig::new();
+            assert_eq!(rig.project.host, None);
+            let run = RunId::new(REPO, 5, 1).unwrap();
+            rig.hub.issue(5, &["factory:triage"]);
+            rig.hub
+                .edit(5, |issue| issue.assignees = vec![LOGIN.into()]);
+            rig.hub.comment_as(
+                5,
+                LOGIN,
+                &crate::factory::github::claim_comment(
+                    &run,
+                    &Target::Host(foundry_proto::factory::HostKind::Vims),
+                ),
+            );
+            let report = rig.pass();
+            assert_eq!(report.foreign.len(), 1, "{report:?}");
+        }
+
+        /// A project on Vims claims at its host, and placement is asked of no machine: a
+        /// machine of the fleet is online and would be placed on if it were asked, and the claim
+        /// names `vims` and no machine.
+        #[test]
+        fn a_vims_project_claims_at_its_host_with_no_placement() {
+            let mut rig = Rig::new();
+            rig.project.host = Some(foundry_proto::factory::HostKind::Vims);
+            rig.host_online = Some(true);
+            rig.hub.ready(5);
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            assert_eq!(rig.claimed_issues(), vec![5], "{:?}", rig.hub.writes());
+            assert_eq!(report.claimed.len(), 1);
+            let claim: Vec<String> = rig
+                .hub
+                .writes()
+                .into_iter()
+                .filter(|w| w.contains("foundry:claim"))
+                .collect();
+            assert!(claim.iter().all(|w| w.contains(" vims -->")), "{claim:?}");
+            let machine = builder_machine().to_string();
+            assert!(
+                rig.hub.writes().iter().all(|w| !w.contains(&machine)),
+                "{:?}",
+                rig.hub.writes()
+            );
+        }
+
+        /// A project on a host claims nothing while the host does not answer, and each ready
+        /// issue says so.
+        #[test]
+        fn a_vims_project_claims_nothing_while_vims_does_not_answer() {
+            let mut rig = Rig::new();
+            rig.project.host = Some(foundry_proto::factory::HostKind::Vims);
+            rig.host_online = Some(false);
+            rig.hub.ready(5);
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            assert!(rig.claimed_issues().is_empty());
+            let reason = waiting_reason(&report, 5).expect("a reason");
+            assert!(reason.contains("does not answer"), "{reason}");
+        }
+
+        /// A project on a host is paused by its own host setting, as a fleet project is by its
+        /// factory setting.
+        #[test]
+        fn a_paused_vims_project_claims_nothing_and_says_why() {
+            use foundry_proto::factory::{HostOptions, ProjectHost, VimsOptions};
+            let mut rig = Rig::new();
+            rig.project.host = Some(foundry_proto::factory::HostKind::Vims);
+            rig.host_online = Some(true);
+            rig.shared.project_host.insert(
+                project_id(),
+                ProjectHost {
+                    on: true,
+                    paused: true,
+                    login: LOGIN.into(),
+                    options: HostOptions::Vims(VimsOptions::default()),
+                },
+            );
+            rig.hub.ready(5);
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            assert!(rig.claimed_issues().is_empty());
+            assert_eq!(
+                waiting_reason(&report, 5).as_deref(),
+                Some("claims are paused for this project")
+            );
+        }
+
+        /// A fleet project with no machine to place on claims nothing, as before.
+        #[test]
+        fn a_fleet_project_with_no_machine_still_claims_nothing() {
+            let mut rig = Rig::new();
+            rig.view = StoreView::default();
+            rig.hub.ready(5);
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            assert!(rig.claimed_issues().is_empty());
         }
 
         /// The project's GitHub App bot posts claim comments as the factory's login did: the
