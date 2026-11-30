@@ -1,14 +1,16 @@
 import { Link, useRouterState } from "@tanstack/react-router";
-import type { ReactNode } from "react";
+import type { ReactNode, Ref } from "react";
 import type { FactoryStatus } from "./api";
 import type { FleetAlertsSummary } from "./attention/AttentionList";
 import { lensOf } from "./Board";
+import { sessionsKey } from "./collapsed";
 import { SparkIcon } from "./FirstPrompt";
 import type { MachineView } from "./fleet";
 import { jumpKey, SearchIcon } from "./JumpPalette";
 import { Mark } from "./Mark";
 import { button, viewLook } from "./Modal";
 import { needing } from "./needing";
+import { SessionsIcon } from "./SessionList";
 import { SettingsIcon } from "./ThemeButton";
 
 /** Whether any listed machine has a release waiting: the Settings link's dot. */
@@ -54,10 +56,30 @@ const destination = "relative hidden items-center gap-1.5 rounded-md px-2.5 py-1
  * right. The board carries how many terminals need you and a grey dot while the fleet has alerts
  * (`alerts`: how many, or that they could not be read; the board's Fleet alerts group lists them), the factory how many runs are held up, the
  * machines a dot while one is offline, and Settings a dot while a release waits (its link then goes
- * to Settings → Machines, where the checklist installs it). Below `md` it keeps the mark and the
- * three buttons: the phone bar (`PhoneNav`) carries the places.
+ * to Settings → Machines, where the checklist installs it). Beside Jump to, the Sessions button
+ * (with its key) opens or closes the list of every terminal (`SessionList`); `sessionsOpen` says
+ * whether it shows, and `sessionsButton` is the ref the list gives the focus back to. Below `md` it keeps the mark and the
+ * three buttons: the phone bar (`PhoneNav`) carries the places and Sessions.
  */
-export function TopBar({ machines, factory, alerts, onJump, onCreate }: { machines: MachineView[]; factory: Record<string, FactoryStatus> | undefined; alerts: FleetAlertsSummary; onJump: () => void; onCreate: () => void }) {
+export function TopBar({
+  machines,
+  factory,
+  alerts,
+  sessionsOpen,
+  sessionsButton,
+  onSessions,
+  onJump,
+  onCreate,
+}: {
+  machines: MachineView[];
+  factory: Record<string, FactoryStatus> | undefined;
+  alerts: FleetAlertsSummary;
+  sessionsOpen: boolean;
+  sessionsButton?: Ref<HTMLButtonElement>;
+  onSessions: () => void;
+  onJump: () => void;
+  onCreate: () => void;
+}) {
   const path = useRouterState({ select: (s) => s.location.pathname });
   const marks = navMarks(machines, factory);
   const release = releaseWaiting(machines);
@@ -91,6 +113,20 @@ export function TopBar({ machines, factory, alerts, onJump, onCreate }: { machin
         })}
       </nav>
       <div className="ml-auto flex shrink-0 items-center gap-1">
+        <button
+          ref={sessionsButton}
+          type="button"
+          aria-expanded={sessionsOpen}
+          title={`Every terminal by state (${sessionsKey})`}
+          onClick={onSessions}
+          className="hidden items-center gap-1.5 rounded p-1 text-sm text-neutral-400 hover:bg-neutral-800 hover:text-neutral-200 md:flex md:px-2"
+        >
+          <SessionsIcon className="size-4" />
+          Sessions
+          <kbd aria-hidden="true" className="rounded border border-neutral-700 px-1 font-mono text-[11px] text-neutral-500">
+            {sessionsKey}
+          </kbd>
+        </button>
         <button type="button" aria-label="Jump to" title={`Jump to (${jumpKey})`} onClick={onJump} className="flex items-center gap-1.5 rounded p-1 text-sm text-neutral-400 hover:bg-neutral-800 hover:text-neutral-200 md:px-2">
           <SearchIcon className="size-4" />
           <span aria-hidden="true" className="hidden md:inline">

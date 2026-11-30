@@ -1,4 +1,4 @@
-import { useMutationState, useQuery } from "@tanstack/react-query";
+import { useMutation, useMutationState, useQuery } from "@tanstack/react-query";
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import { ARCHIVE_ICON, TerminalMenu, useTerminalActions } from "./TerminalMenu";
 import { Children, useId, useState } from "react";
@@ -8,15 +8,16 @@ import { StepChips } from "./NextSteps";
 import { nextSteps } from "./next";
 import { needing } from "./needing";
 import { shipLanes, useStaged, type ShipLane } from "./staged";
-import { useLeaving } from "./Archive";
+import { useArchive, useLeaving } from "./Archive";
+import { ended } from "./ends";
 import { changesQuery } from "./ChangesPanel";
 import { ShipLine, shippingQuery } from "./Shipping";
 import { splitPath, totals } from "./changes";
-import { branchOf, type MachineView } from "./fleet";
+import { branchOf, factoryLetsGo, rows as rowsOf, type MachineView } from "./fleet";
 import type { Project } from "./api";
 import { FactoryMark } from "./FactoryMark";
 import { Composer, useCreateWorkspace } from "./Composer";
-import { plural, words, type Glyph } from "./labels";
+import { couldNot, plural, words, type Glyph } from "./labels";
 import { glyphFill, glyphText, StateGlyph, StateLabel } from "./StateGlyph";
 import { Named, Now } from "./Now";
 import { reply } from "./reply";
@@ -72,6 +73,9 @@ const laneGlyph: Record<Lane, Glyph> = { needs: "waiting", working: "working", q
  * workspaces. A chip beside the lens links names the machine, and its remove button drops the
  * param; an id the fleet does not hold shows the whole fleet. The task box's workspace list, the
  * fleet alerts and whether cards name their machine stay fleet-wide.
+ * The Quiet lane's header carries the board's one sweep, across every machine it shows: Clear N
+ * ended clears every terminal that ended, and Archive N empty archives every workspace left with no
+ * terminals (`Tidy`). The lane shows, with no cards if it has none, while either has something to do.
  * Three links beside the counts choose the lens (`Lens`): the lanes, the shipping grouping or the
  * timeline. The lenses share this head, kept mounted, so it never moves and a task half typed
  * survives a change of lens. In the shipping grouping the cards are grouped by how far each
@@ -89,6 +93,7 @@ export function Board({
   onSteps,
   onCreated,
   traced,
+  stale = false,
 }: {
   machines: MachineView[];
   /** The fleet's projects, which a new task is started in. */
@@ -101,6 +106,8 @@ export function Board({
   onSteps: (terminal: string) => void;
   /** The sessions this machine keeps steps for, which the timeline reads. */
   traced: Set<string>;
+  /** Whether the fleet shown is not the daemon's live word (remembered, or the link is lost): the sweep waits for it. */
+  stale?: boolean;
 }) {
   const lens = useRouterState({ select: (s) => lensOf(s.location.pathname) ?? "lanes" });
   const search = useRouterState({ select: (s) => s.location.search }) as { machine?: unknown };
@@ -120,7 +127,11 @@ export function Board({
   const waiting = needing(machines, board).length;
   const alerts = useFleetAlerts();
   // `lanes` leaves out an empty lane; the Needs-you section stays while the fleet has an alert, or a read of the alerts failed.
-  const shown = alerts.present && !board.some((l) => l.lane === "needs") ? [{ lane: "needs" as const, cards: [] as Card[] }, ...board] : board;
+  const withAlerts = alerts.present && !board.some((l) => l.lane === "needs") ? [{ lane: "needs" as const, cards: [] as Card[] }, ...board] : board;
+  // The sweep is in the Quiet lane's header, so the lane stays while it has something to do, though no card is quiet.
+  const over = workspaces.flatMap(ended);
+  const empty = workspaces.filter((w) => rowsOf(w).length === 0 && factoryLetsGo(w)).map((w) => w.id);
+  const shown = (over.length > 0 || empty.length > 0) && !withAlerts.some((l) => l.lane === "quiet") ? [...withAlerts, { lane: "quiet" as const, cards: [] as Card[] }] : withAlerts;
   const [layout, setLayout] = useState(loadLayout);
   const relayout = (next: Layout) => {
     setLayout(next);
@@ -186,6 +197,7 @@ export function Board({
                       count={lane === "needs" ? waiting : cards.length}
                       list={layout === "list"}
                       after={lane === "needs" ? <FleetAlerts {...alerts} /> : undefined}
+                      actions={lane === "quiet" ? <Tidy over={over} empty={empty} stale={stale} /> : undefined}
                     >
                       {cards.map((card) => (
                         <Shown key={card.workspace.id} card={card} showMachine={several} onChanges={onChanges} />
@@ -258,6 +270,7 @@ function LaneSection({
   count,
   list = false,
   after,
+  actions,
   children,
 }: {
   title: string;
@@ -269,12 +282,22 @@ function LaneSection({
   list?: boolean;
   /** Under its cards, in the section. */
   after?: React.ReactNode;
+  /** In its header, after its name and count. */
+  actions?: React.ReactNode;
   children: React.ReactNode;
 }) {
   const id = useId();
+  const head = <SectionHead id={id} title={title} tone={tone} icon={icon} count={count} hint={hint} />;
   return (
     <section aria-labelledby={id} className="flex flex-col gap-3">
-      <SectionHead id={id} title={title} tone={tone} icon={icon} count={count} hint={hint} />
+      {actions ? (
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+          <div className="min-w-0 flex-1">{head}</div>
+          {actions}
+        </div>
+      ) : (
+        head
+      )}
       {Children.count(children) === 0 ? null : list ? (
         <ul className="divide-y divide-neutral-800/80 overflow-hidden rounded-xl border border-neutral-800 bg-neutral-900/60">
           {Children.map(children, (child) => (
@@ -286,6 +309,60 @@ function LaneSection({
       )}
       {after}
     </section>
+  );
+}
+
+/**
+ * The board's sweep, in the Quiet lane's header: clear every terminal that ended (`over`), and
+ * archive every workspace left with no terminals (`empty`), on every machine the board shows.
+ * Archiving is not forced, so the daemon keeps any workspace with work it would lose, and the line
+ * says how many it kept. Each archive runs as a single one does (`useArchive`), so every view sees
+ * it under way; one that fails leaves the others to finish, and the line says how many could not
+ * be archived and why. While the fleet shown is not the daemon's live word (`stale`), both wait:
+ * what it lists as ended or empty may not be.
+ */
+function Tidy({ over, empty, stale }: { over: string[]; empty: string[]; stale: boolean }) {
+  const terminals = useTerminalActions();
+  const one = useArchive();
+  const archive = useMutation({
+    mutationFn: async (ids: string[]) => {
+      const results = await Promise.allSettled(ids.map((id) => one.start(id, false)));
+      const failed = results.flatMap((r) => (r.status === "rejected" ? [r.reason as unknown] : []));
+      return { of: ids.length, kept: results.filter((r) => r.status === "fulfilled" && r.value !== null).length, failed: failed.length, why: failed[0] };
+    },
+  });
+  const action = "rounded px-1.5 py-0.5 text-xs text-neutral-400 hover:bg-neutral-800 hover:text-neutral-200 disabled:opacity-50";
+  // What was kept or could not be archived is still empty, so the line stays until those go too.
+  const { kept = 0, failed = 0, of = 0, why = undefined } = archive.data ?? {};
+  const said = [
+    kept > 0 && `${kept} kept: ${kept === 1 ? "it has" : "they have"} work archiving would lose. Archive ${kept === 1 ? "it from its row" : "them from their rows"}.`,
+    failed > 0 && couldNot(`archive ${failed} of the ${of} empty workspaces`, why),
+  ].filter((line) => line !== false);
+  return (
+    <>
+      {terminals && over.length > 0 && (
+        <button type="button" onClick={() => terminals.clear(over)} disabled={stale} title="Clear the terminals that ended, in every workspace shown, with their final screens" className={action}>
+          Clear {over.length} ended
+        </button>
+      )}
+      {empty.length > 0 && (
+        // One click and no confirm: the archive is never forced, so the daemon keeps any workspace with work to lose, and branches stay.
+        <button
+          type="button"
+          onClick={() => archive.mutate(empty)}
+          disabled={stale || archive.isPending}
+          title="Archive every workspace shown with no terminals left. Their branches stay; one with work archiving would lose is kept."
+          className={action}
+        >
+          {archive.isPending ? `Archiving ${archive.variables.length}…` : `Archive ${empty.length} empty`}
+        </button>
+      )}
+      {empty.length > 0 && said.length > 0 && (
+        <p role="status" className="basis-full px-1 text-xs text-amber-400">
+          {said.join(" ")}
+        </p>
+      )}
+    </>
   );
 }
 

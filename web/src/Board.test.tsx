@@ -1066,7 +1066,7 @@ describe("The Quiet lane's sweep", () => {
 
   it("puts Clear N ended and Archive N empty in the Quiet lane's header, counted across every machine", async () => {
     await show(fleet(swept(), two()), vi.fn(), {}, true);
-    const head = quiet().getByRole("heading", { name: "Quiet" }).closest("div")!.parentElement!;
+    const head = quiet().getByRole("heading", { name: "Quiet" }).closest("div")!.parentElement!.parentElement!;
     expect(within(head).getByRole("button", { name: "Clear 3 ended" })).toBeDefined();
     expect(within(head).getByRole("button", { name: "Archive 2 empty" })).toBeDefined();
   });
@@ -1124,7 +1124,7 @@ describe("The Quiet lane's sweep", () => {
   it("shows no sweep, and no Quiet lane it has no cards for, when there is nothing to clear or archive", async () => {
     await show(fleet([sample(ME, 1), workspace(ME, "w1", "fix login"), terminal(ME, "t1", "w1"), session(ME, "s1", "w1", "t1", "working")], settings()), vi.fn(), {}, true);
     expect(screen.queryByRole("region", { name: "Quiet" })).toBeNull();
-    expect(screen.queryByRole("button", { name: /ended$|empty$/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^(Clear \d+ ended|Archive \d+ empty)$/ })).toBeNull();
   });
 
   it("narrows its counts to the machine the board is filtered to", async () => {
@@ -1136,6 +1136,6 @@ describe("The Quiet lane's sweep", () => {
   it("is on the lanes only, not on the shipping grouping or the timeline", async () => {
     await show(fleet(swept(), two()), vi.fn(), {}, true, "/shipping");
     await screen.findAllByRole("article");
-    expect(screen.queryByRole("button", { name: /ended$|empty$/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^(Clear \d+ ended|Archive \d+ empty)$/ })).toBeNull();
   });
 });

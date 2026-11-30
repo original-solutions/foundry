@@ -215,7 +215,7 @@ describe("App", () => {
   /** The Sessions list, which the top bar's button and ⌘B open: floating until it is docked. */
   const list = () => screen.queryByRole("region", { name: "Sessions" });
   /** The top bar's Sessions button, which the terminal's own phone button shares a name with. */
-  const topButton = () => within(screen.getByRole("banner")).getByRole("button", { name: "Sessions" });
+  const topButton = () => within(screen.getByRole("navigation", { name: "Foundry" }).closest("header")!).getByRole("button", { name: "Sessions" });
   /** Opens the Sessions list with ⌘B and gives its rows. */
   const sessions = () => {
     fireEvent.keyDown(window, { key: "b", metaKey: true });
@@ -584,9 +584,9 @@ describe("App", () => {
     expect(within(header).getByText("studio")).toBeDefined();
     // The tabs are in the bar, not a second row above it, and the open tab carries the state.
     expect(screen.getAllByRole("tablist")).toEqual([within(header).getByRole("tablist", { name: "Terminals in fix login" })]);
-    const open_ = within(header).getByRole("tab", { selected: true });
-    expect(open_.textContent).toMatch(/^sonnet/);
-    expect(within(open_).getByText("Working")).toBeDefined();
+    const openTab = within(header).getByRole("tab", { selected: true });
+    expect(openTab.textContent).toMatch(/^sonnet/);
+    expect(within(openTab).getByText("Working")).toBeDefined();
     // Nothing else in the bar repeats the terminal's name or state.
     expect(within(header).getAllByText("sonnet")).toHaveLength(1);
     expect(within(header).getAllByText("Working")).toHaveLength(1);
@@ -657,7 +657,7 @@ describe("App", () => {
 
     fireEvent.click(button);
     expect(button.getAttribute("aria-expanded")).toBe("true");
-    expect(within(list()!).getByRole("link", { name: "fix login / sonnet: Working" }).getAttribute("aria-current")).toBe("true");
+    expect(within(list()!).getByRole("link", { name: "fix login / sonnet: Working" }).getAttribute("aria-current")).toBe("page");
     fireEvent.click(button);
     expect(list()).toBeNull();
 
@@ -1065,13 +1065,13 @@ describe("App", () => {
       },
       null,
     );
-    const open = sessions();
+    const rows = sessions();
     // Until the machine query answers, c is a machine the list does not hold. Let every other read settle first.
     await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
-    expect(open.queryByRole("link", { name: /^still here/ })).toBeNull();
+    expect(rows.queryByRole("link", { name: /^still here/ })).toBeNull();
 
     await act(async () => answer(json(200, { id: "c" })));
-    expect(await open.findByRole("link", { name: "still here / opus: Needs you" })).toBeDefined();
+    expect(await rows.findByRole("link", { name: "still here / opus: Needs you" })).toBeDefined();
   });
 
   it("shows each machine online or offline by the machines the daemon hears, before any terminal", async () => {
@@ -1948,7 +1948,7 @@ describe("App", () => {
 
   it("marks a tab in the background whose state changed since you looked, until you look", async () => {
     const router = await open("/terminals/t1", live);
-    fireEvent.click(screen.getByRole("link", { name: /^shell/ }));
+    fireEvent.click(sessions().getByRole("link", { name: /^fix login \/ shell/ }));
     await waitFor(() => expect(router.state.location.pathname).toBe("/terminals/t2"));
     const tab = () => screen.getByRole("tab", { name: /^sonnet/ });
     expect(tab().getAttribute("data-changed")).toBeNull();
@@ -2006,7 +2006,7 @@ describe("App", () => {
 
   it("drops the tab of a terminal that is gone, as when its workspace is archived", async () => {
     const router = await open("/terminals/t1", live);
-    fireEvent.click(screen.getByRole("link", { name: /^shell/ }));
+    fireEvent.click(sessions().getByRole("link", { name: /^fix login \/ shell/ }));
     await waitFor(() => expect(router.state.location.pathname).toBe("/terminals/t2"));
     fireEvent.click(screen.getByRole("tab", { name: /^sonnet/ }));
     await waitFor(() => expect(router.state.location.pathname).toBe("/terminals/t1"));
@@ -2117,9 +2117,9 @@ describe("App", () => {
     await open("/terminals/t1", ended);
 
     // The shell that failed needs you, as on the board; only the clean exit has ended.
-    const open_ = sessions();
-    expect(within(open_.getByRole("group", { name: "Needs you" })).getByRole("link").getAttribute("aria-label")).toMatch(/Failed · exit 2$/);
-    fireEvent.click(within(open_.getByRole("group", { name: "Ended" })).getByRole("button", { name: "Clear 1" }));
+    const rows = sessions();
+    expect(within(rows.getByRole("group", { name: "Needs you" })).getByRole("link").getAttribute("aria-label")).toMatch(/Failed · exit 2$/);
+    fireEvent.click(within(rows.getByRole("group", { name: "Ended" })).getByRole("button", { name: "Clear 1" }));
 
     await waitFor(() => expect(calls.map((c) => c.url)).toEqual(["/api/terminals/t3/close"]));
   });
@@ -2271,7 +2271,7 @@ describe("App", () => {
   it("ends a running session from the header's menu only after asking, then moves to the next tab once it is gone", async () => {
     const calls = mockActions(new Response(null, { status: 204 }));
     const router = await open("/terminals/t1", live);
-    fireEvent.click(screen.getByRole("link", { name: /^shell/ }));
+    fireEvent.click(sessions().getByRole("link", { name: /^fix login \/ shell/ }));
     await waitFor(() => expect(router.state.location.pathname).toBe("/terminals/t2"));
     fireEvent.click(screen.getByRole("tab", { name: /^sonnet/ }));
     await waitFor(() => expect(router.state.location.pathname).toBe("/terminals/t1"));
@@ -2331,12 +2331,14 @@ describe("App", () => {
     fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
     await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
 
-    const failed = remote.getByRole("link", { name: /^remote job \/ .*Failed · exit 101$/ });
+    // Escape closed the menu, and the floating list with it.
+    const failed = sessions().getByRole("link", { name: /^remote job \/ .*Failed · exit 101$/ });
     expect(await entries(failed)).toEqual(["Open", "Open beside", "Changes in remote job", "Clear", "Archive remote job…"]);
     fireEvent.click(within(screen.getByRole("menu")).getByRole("menuitem", { name: "Clear" }));
     await waitFor(() => expect(calls).toEqual([{ url: "/api/terminals/t9/close", method: "POST", body: undefined }]));
 
-    fireEvent.contextMenu(failed);
+    // The running terminal's menu clears the workspace's ended ones, which the daemon carries to the other machine too.
+    fireEvent.contextMenu(within(list()!).getByRole("link", { name: /^remote job \/ shell.*: Open$/ }));
     fireEvent.click(within(await screen.findByRole("menu")).getByRole("menuitem", { name: "Clear 1 ended in remote job" }));
     await waitFor(() => expect(calls).toHaveLength(2));
     expect(calls[1]).toEqual({ url: "/api/terminals/t9/close", method: "POST", body: undefined });
@@ -2841,7 +2843,7 @@ describe("App", () => {
     const events = sockets("/api/events").at(-1)!;
     act(() => events.deliver(JSON.stringify({ type: "record", protocol: 1, record: session(ME, "s1", "w1", "t1", "working", { model: "sonnet", version: 2, name: "login redirect" }) })));
     expect(within(tabs).getByRole("tab", { name: /^sonnet login redirect/ })).toBeDefined();
-    expect(sessions().getByRole("link", { name: /^fix login \/ sonnet login redirect/ })).toBeDefined();
+    expect(within(sessions().getByRole("link", { name: /^fix login \/ sonnet/ })).getByText("login redirect")).toBeDefined();
   });
 
   it("offers Rename in a session's menu, which opens the field in its tab, and none for a shell", async () => {
@@ -2856,7 +2858,7 @@ describe("App", () => {
     expect(within(list() ?? document.body).queryByRole("textbox")).toBeNull();
     fireEvent.keyDown(within(tabs).getByRole("textbox", { name: "Session name" }), { key: "Escape" });
 
-    fireEvent.contextMenu(sessions().getByRole("link", { name: /^fix login \/ shell/ }));
+    fireEvent.contextMenu(rows.getByRole("link", { name: /^fix login \/ shell/ }));
     const menu = await screen.findByRole("menu");
     expect(within(menu).queryByRole("menuitem", { name: "Rename" })).toBeNull();
     fireEvent.keyDown(menu, { key: "Escape" });

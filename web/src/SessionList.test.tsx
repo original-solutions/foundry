@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { fireEvent, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { pulse } from "./alerts";
@@ -113,10 +113,11 @@ function machines() {
 
 /** The list as the app holds it: a Sessions button, a main pane, and the list while it is open. */
 function Held({ machines, selected }: { machines: MachineView[]; selected?: string }) {
-  const list = useSessionsList(selected);
+  const button = useRef<HTMLButtonElement>(null);
+  const list = useSessionsList(selected, button);
   return (
     <>
-      <button ref={list.button} type="button" aria-expanded={list.open} onClick={list.toggle}>
+      <button ref={button} type="button" aria-expanded={list.open} onClick={list.toggle}>
         Sessions
       </button>
       <main>pane</main>
