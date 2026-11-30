@@ -258,7 +258,8 @@ function SessionRow({
 }) {
   const name = `${workspace.name} / ${row.name}: ${row.fullLabel}`;
   const quiet = row.glyph === "done" || row.glyph === "away";
-  const factoryRow = workspace.factory?.issue !== undefined;
+  const issue = workspace.factory?.issue;
+  const factoryRow = issue !== undefined;
   // No place for the menu: its Rename opens the terminal and edits the name in its tab, since the list has no field of its own.
   return (
     <TerminalMenu id={row.terminal}>
@@ -293,7 +294,7 @@ function SessionRow({
         </span>
         {/* The issue as text: the row is already a link, and FactoryMark is one too. */}
         {factoryRow ? (
-          <span className={factoryBadge}>#{workspace.factory.issue}</span>
+          <span className={factoryBadge}>#{issue}</span>
         ) : (
           <span />
         )}
