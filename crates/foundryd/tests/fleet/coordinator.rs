@@ -2908,6 +2908,7 @@ fn vims_status(project: ProjectId, holder: MachineId) -> FactoryStatus {
             sessions: vec![],
             holds_slot: false,
             holds_gate: false,
+            relaunching: false,
             host: Some(RunOnHost {
                 kind: HostKind::Vims,
                 workspace: "portal-1680-build".into(),

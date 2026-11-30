@@ -460,7 +460,7 @@ function Layout() {
                       {/* On a phone, the Sessions page takes the place of whichever page the address names. */}
                       {sessionsPage && <SessionList machines={machines} selected={terminalId} docked={false} page focus={false} onPick={() => setPageAt(undefined)} />}
                       {firstRun && !sessionsPage && <Launchpad projects={state.settings.projects} workspaces={workspaces} launch={launch} onCreated={started} onMenu={openSessionsPage} />}
-                      {!terminalId && !sessionsPage && onFactory && state.synced && <Factory statuses={state.factory} settings={state.settings} machines={machines} onChanges={openChanges} records={state.records} synced={state.synced} />}
+                      {!terminalId && !sessionsPage && onFactory && state.synced && <Factory statuses={state.factory} settings={state.settings} machines={machines} onChanges={openChanges} records={state.records} synced={sent.synced} />}
                       {!terminalId && !sessionsPage && onSettings && state.synced && <SettingsPage notify={notify} machines={machines} here={here} state={state} />}
                       {!terminalId && !sessionsPage && onMachines && <MachinesPage machines={machines} history={samples} here={here} connected={connected} onCreate={(machine) => openCreate("", machine)} />}
                       {/* The lanes, the shipping grouping and the timeline are one element, so their shared head is never remounted. */}

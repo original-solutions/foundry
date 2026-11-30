@@ -3122,6 +3122,7 @@ mod tests {
             sessions,
             holds_slot: false,
             holds_gate: false,
+            relaunching: false,
             host: None,
         });
         status
@@ -3756,6 +3757,7 @@ mod tests {
             sessions: vec![session],
             holds_slot: false,
             holds_gate: false,
+            relaunching: false,
             host: None,
         });
         let record = FactoryRecord {

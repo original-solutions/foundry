@@ -255,19 +255,21 @@ function Overview({
   const on = overview.projects.filter((p) => p.factory.on || vimsOn(p.id));
   const idle = useFactoryIdle();
   const slots = slotRows(
-    overview.projects.map((entry) => ({ name: entry.name, status: statusOf(entry) })),
+    overview.projects.map((entry) => ({ name: entry.name, status: statusOf(entry), onHost: vimsOn(entry.id) })),
     records,
     synced,
   );
   const held = slotCounts(overview.projects.map(statusOf));
   return (
     <>
-      <SlotCounts runs={held.runs} gates={held.gates} maxRuns={overview.settings.max_runs} maxGates={overview.settings.max_gates} />
-      <Slots rows={slots} name={name} />
       <div className="mt-5">
         <Line tally={tally(on.map(statusOf))} label="The line" />
+        <div className="mt-2">
+          <SlotCounts runs={held.runs} gates={held.gates} maxRuns={overview.settings.max_runs} maxGates={overview.settings.max_gates} />
+        </div>
         {on.length > 0 ? <LineNote on={on.length} total={overview.projects.length} paused={overview.settings.paused} /> : <Intro paused={overview.settings.paused} />}
       </div>
+      <Slots rows={slots} name={name} />
       <div className="mt-5">
         <SettingsFold settings={overview.settings} />
       </div>
@@ -343,8 +345,8 @@ function Overview({
  * queue with each issue's reason, feedback rounds that wait, live runs each with a link to its
  * workspace and a Stop that asks first, runs held up (each with a link to its workspace, "workspace
  * not here" when no machine holds it, and a Changes button that calls `onChanges`, as a board card's
- * does), and the last 20 finished. Above the projects, a Slots section lists the runs that hold a run
- * or gate slot, marks those whose session is dead and stops them together, under the slot counts. The statuses the events socket sends win over what the
+ * does), and the last 20 finished. The slot counts sit under the line; under the line's note, above the projects,
+ * a Slots section lists the runs that hold a run or gate slot, marks those whose session is dead and stops them together. The statuses the events socket sends win over what the
  * overview read. The overview is read again whenever `statuses` changes (a state message resets
  * it, and each status after is a new one) or the settings' seq does, so its writer and settings
  * follow the socket and a failed read heals on the next one. Claims by another factory are not
@@ -355,17 +357,17 @@ export function Factory({
   settings,
   machines,
   onChanges,
-  records = [],
-  synced = false,
+  records,
+  synced,
 }: {
   statuses: Record<string, FactoryStatus> | undefined;
   settings: SharedSettings;
   machines: MachineView[];
   onChanges: (workspace: string) => void;
   /** The fleet's records, whose session records say which slot holders have a dead session. */
-  records?: AnyRecord[];
+  records: AnyRecord[];
   /** Whether the fleet's state is fully synced, so that a session with no record is known to be gone. */
-  synced?: boolean;
+  synced: boolean;
 }) {
   const { data: overview, error } = useFactoryOverview(statuses, settings.seq);
 

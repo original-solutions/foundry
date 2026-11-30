@@ -2514,6 +2514,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                         sessions: sessions_of(&k.seen),
                         holds_slot: holds_slot(&k.info),
                         holds_gate: gating::gate_running(&k.events),
+                        relaunching: relaunching(&k.seen, &k.events),
                         host: None,
                         run,
                     });
@@ -3224,6 +3225,16 @@ pub(crate) mod testing {
             self.lock().label_writes.get(repo).copied().unwrap_or(0)
         }
     }
+}
+
+/// Whether a newer session is owed or on its way, so that the run's listed session is the old
+/// one: an interruption carried on, a relaunch decided and not yet named by a launch, or a
+/// feedback round with no session launched. A run whose session was lost with nothing decided
+/// (a launch, then the move to building, then nothing) is not.
+fn relaunching(seen: &Seen, events: &[foundry_proto::factory::RunEvent]) -> bool {
+    seen.interruption.is_some()
+        || super::runs::progress::pending_relaunch(seen).is_some()
+        || feedback::round_pending(events)
 }
 
 /// The minutes a run has worked: its finished stretches and the one under way at `now_ms`, as
@@ -5384,10 +5395,16 @@ mod tests {
             let report = rig.pass();
             assert_eq!(report.failed, None, "{report:?}");
             let runs = rig.status().runs;
-            let listed = runs.iter().find(|r| r.run == open).expect("the pr-open run");
+            let listed = runs
+                .iter()
+                .find(|r| r.run == open)
+                .expect("the pr-open run");
             assert_eq!(listed.step, "pr-open", "{listed:?}");
             assert!(!listed.holds_slot && !listed.holds_gate, "{listed:?}");
-            let building = runs.iter().find(|r| r.run != open).expect("the building run");
+            let building = runs
+                .iter()
+                .find(|r| r.run != open)
+                .expect("the building run");
             assert!(building.holds_slot, "{building:?}");
             let held = rig.book.lock().held.get(&project_id()).map(|h| h.runs);
             assert_eq!(held, Some(1), "{runs:?}");

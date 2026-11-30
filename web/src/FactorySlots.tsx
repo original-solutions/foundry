@@ -16,24 +16,32 @@ export function SlotCounts({ runs, gates, maxRuns, maxGates }: { runs: number; g
   );
 }
 
-const stateText = (row: SlotRow) => (row.session === undefined ? "no session" : row.state === undefined ? "no session record" : `session ${row.state.replace(/_/g, " ")}`);
+const sessionText = (row: SlotRow) => (row.session === undefined ? "no session" : row.state === undefined ? "no session record" : `session ${row.state.replace(/_/g, " ")}`);
+const stateText = (row: SlotRow) => (row.relaunching ? `${sessionText(row)} \u00b7 relaunching` : sessionText(row));
+
+interface Answer {
+  run: string;
+  label: string;
+  text: string;
+  error: boolean;
+}
 
 /** Stops every dead building run, one at a time after one question, and shows each run's answer. */
 function StopDead({ rows }: { rows: SlotRow[] }) {
   const [asking, setAsking] = useState(false);
   const [running, setRunning] = useState(false);
-  const [answers, setAnswers] = useState<{ issue: number | string; text: string; error: boolean }[]>([]);
+  const [answers, setAnswers] = useState<Answer[]>([]);
   const send = async () => {
     setAsking(false);
     setRunning(true);
     setAnswers([]);
     for (const row of rows) {
-      const issue = parseRun(row.run.run)?.issue ?? row.run.run;
-      let answer: { issue: number | string; text: string; error: boolean };
+      const label = `${row.project} #${parseRun(row.run.run)?.issue ?? row.run.run}`;
+      let answer: Answer;
       try {
-        answer = { issue, text: await stopRun(row.run.run), error: false };
+        answer = { run: row.run.run, label, text: await stopRun(row.run.run), error: false };
       } catch (e) {
-        answer = { issue, text: e instanceof Error ? e.message : "The stop was not sent.", error: true };
+        answer = { run: row.run.run, label, text: e instanceof Error ? e.message : "The stop was not sent.", error: true };
       }
       setAnswers((all) => [...all, answer]);
     }
@@ -42,7 +50,7 @@ function StopDead({ rows }: { rows: SlotRow[] }) {
   const label = rows.length === 1 ? "Stop 1 dead run" : `Stop ${rows.length} dead runs`;
   return (
     <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
-      {asking ? (
+      {rows.length === 0 ? null : asking ? (
         <>
           <span className="text-amber-200">{label}? Each goes stuck on its holder&apos;s next pass.</span>
           <button type="button" onClick={() => setAsking(false)} className={button}>
@@ -60,8 +68,8 @@ function StopDead({ rows }: { rows: SlotRow[] }) {
       {answers.length > 0 && (
         <ul aria-label="Stop answers" className="w-full space-y-0.5">
           {answers.map((a) => (
-            <li key={a.issue} role={a.error ? "alert" : undefined} className={a.error ? "text-red-400" : "text-emerald-300"}>
-              #{a.issue}: {a.text}
+            <li key={a.run} role={a.error ? "alert" : undefined} className={a.error ? "text-red-400" : "text-emerald-300"}>
+              {a.label}: {a.text}
             </li>
           ))}
         </ul>
@@ -114,7 +122,7 @@ export function Slots({ rows, name }: { rows: SlotRow[]; name: (id: string) => s
           })}
         </ul>
       )}
-      {deadBuilding.length > 0 && <StopDead rows={deadBuilding} />}
+      <StopDead rows={deadBuilding} />
     </section>
   );
 }

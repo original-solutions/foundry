@@ -678,6 +678,7 @@ mod tests {
             sessions: vec![],
             holds_slot: false,
             holds_gate: false,
+            relaunching: false,
             host: None,
         }];
         let held_up = vec![HeldUp {

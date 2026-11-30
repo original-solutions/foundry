@@ -660,6 +660,12 @@ pub struct LiveRun {
     /// a status from a peer built before it was written.
     #[serde(default)]
     pub holds_gate: bool,
+    /// Whether a newer session is owed or on its way: an interruption the factory carries on, a
+    /// relaunch it decided whose session the ledger does not name yet, or a feedback round with
+    /// no session launched yet. Its listed session is then the old one. False in a status from a
+    /// peer built before it was written.
+    #[serde(default)]
+    pub relaunching: bool,
     /// Where the run is on its host. Absent for a fleet run, and then not written, so a peer
     /// before [`HOSTS_SINCE`](crate::messages::HOSTS_SINCE) reads every run as it always has.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1312,6 +1318,7 @@ pub(crate) mod tests {
                 sessions: vec![SessionId::random()],
                 holds_slot: true,
                 holds_gate: false,
+                relaunching: false,
                 host: None,
             }],
             held_up: vec![
@@ -1362,9 +1369,11 @@ pub(crate) mod tests {
         let fields = json.as_object_mut().unwrap();
         fields.remove("holds_slot");
         fields.remove("holds_gate");
+        fields.remove("relaunching");
         let read: LiveRun = serde_json::from_value(json).unwrap();
         assert!(!read.holds_slot);
         assert!(!read.holds_gate);
+        assert!(!read.relaunching);
     }
 
     /// [`status`] for a project on Vims: its run is on the host, and a workspace of an ended
