@@ -1,6 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import { type ReactNode } from "react";
-import { type FactoryOverview, type FactoryStatus, type FactoryWaiting, type FinishedRun, type HeldUp, type LiveRun, type RunHost, type SharedSettings, type ToRemove as ToRemoveItem } from "./api";
+import { type AnyRecord, type FactoryOverview, type FactoryStatus, type FactoryWaiting, type FinishedRun, type HeldUp, type LiveRun, type RunHost, type SharedSettings, type ToRemove as ToRemoveItem } from "./api";
 import { credentialText, githubRepo, issueUrl, parseRun, projectLine, tally, useFactoryOverview, type Repo, type Tally } from "./factory";
 import { Intro, Line, LineNote, SettingsFold, STATIONS } from "./FactoryLine";
 import { integrationOf } from "./integrations";
@@ -10,6 +10,8 @@ import { useFactoryIdle } from "./attention/AttentionList";
 import { Ticks } from "./Ticks";
 import { button } from "./Modal";
 import { Stop } from "./FactoryStop";
+import { Slots, SlotCounts } from "./FactorySlots";
+import { slotCounts, slotRows } from "./slots";
 
 /** How many finished runs a project shows. */
 const FINISHED_SHOWN = 20;
@@ -235,7 +237,11 @@ function Overview({
   machines,
   name,
   onChanges,
+  records,
+  synced,
 }: {
+  records: AnyRecord[];
+  synced: boolean;
   overview: FactoryOverview;
   statuses: Record<string, FactoryStatus> | undefined;
   settings: SharedSettings;
@@ -248,8 +254,16 @@ function Overview({
   const vimsOn = (id: string) => settings.project_host?.[id]?.on === true;
   const on = overview.projects.filter((p) => p.factory.on || vimsOn(p.id));
   const idle = useFactoryIdle();
+  const slots = slotRows(
+    overview.projects.map((entry) => ({ name: entry.name, status: statusOf(entry) })),
+    records,
+    synced,
+  );
+  const held = slotCounts(overview.projects.map(statusOf));
   return (
     <>
+      <SlotCounts runs={held.runs} gates={held.gates} maxRuns={overview.settings.max_runs} maxGates={overview.settings.max_gates} />
+      <Slots rows={slots} name={name} />
       <div className="mt-5">
         <Line tally={tally(on.map(statusOf))} label="The line" />
         {on.length > 0 ? <LineNote on={on.length} total={overview.projects.length} paused={overview.settings.paused} /> : <Intro paused={overview.settings.paused} />}
@@ -329,13 +343,30 @@ function Overview({
  * queue with each issue's reason, feedback rounds that wait, live runs each with a link to its
  * workspace and a Stop that asks first, runs held up (each with a link to its workspace, "workspace
  * not here" when no machine holds it, and a Changes button that calls `onChanges`, as a board card's
- * does), and the last 20 finished. The statuses the events socket sends win over what the
+ * does), and the last 20 finished. Above the projects, a Slots section lists the runs that hold a run
+ * or gate slot, marks those whose session is dead and stops them together, under the slot counts. The statuses the events socket sends win over what the
  * overview read. The overview is read again whenever `statuses` changes (a state message resets
  * it, and each status after is a new one) or the settings' seq does, so its writer and settings
  * follow the socket and a failed read heals on the next one. Claims by another factory are not
  * listed here; they are an attention item.
  */
-export function Factory({ statuses, settings, machines, onChanges }: { statuses: Record<string, FactoryStatus> | undefined; settings: SharedSettings; machines: MachineView[]; onChanges: (workspace: string) => void }) {
+export function Factory({
+  statuses,
+  settings,
+  machines,
+  onChanges,
+  records = [],
+  synced = false,
+}: {
+  statuses: Record<string, FactoryStatus> | undefined;
+  settings: SharedSettings;
+  machines: MachineView[];
+  onChanges: (workspace: string) => void;
+  /** The fleet's records, whose session records say which slot holders have a dead session. */
+  records?: AnyRecord[];
+  /** Whether the fleet's state is fully synced, so that a session with no record is known to be gone. */
+  synced?: boolean;
+}) {
   const { data: overview, error } = useFactoryOverview(statuses, settings.seq);
 
   const name = (id: string) => machines.find((m) => m.id === id)?.name ?? settings.machines.find((m) => m.id === id)?.name ?? id;
@@ -350,7 +381,7 @@ export function Factory({ statuses, settings, machines, onChanges }: { statuses:
           {couldNot("read the factory", error)}
         </p>
       )}
-      {overview && <Overview overview={overview} statuses={statuses} settings={settings} machines={machines} name={name} onChanges={onChanges} />}
+      {overview && <Overview overview={overview} statuses={statuses} settings={settings} machines={machines} name={name} onChanges={onChanges} records={records} synced={synced} />}
     </div>
   );
 }
