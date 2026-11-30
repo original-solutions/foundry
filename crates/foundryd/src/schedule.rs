@@ -760,6 +760,8 @@ mod firing {
         doze: AtomicBool,
         /// When set, the next fired edit sleeps the machine for ten minutes before it answers.
         doze_in_edit: AtomicBool,
+        /// The schedule of each fired edit sent, in order.
+        sent: Mutex<Vec<ScheduleId>>,
         sleep: Arc<FakeClock>,
     }
 
@@ -789,6 +791,7 @@ mod firing {
         }
 
         async fn fired(&self, id: ScheduleId, slot: u64) -> Result<Stamp, CoordinatorError> {
+            self.sent.lock().unwrap().push(id);
             let fired = if self.refuse.load(Ordering::SeqCst)
                 || self.refused.lock().unwrap().contains(&id)
             {
@@ -859,6 +862,7 @@ mod firing {
                 refused: Mutex::new(BTreeSet::new()),
                 doze: AtomicBool::new(false),
                 doze_in_edit: AtomicBool::new(false),
+                sent: Mutex::new(Vec::new()),
                 sleep: Arc::clone(&sleep),
             });
             let looping = tokio::spawn(run_with(
@@ -1019,6 +1023,11 @@ mod firing {
         assert_eq!(rig.placed(), ["due-261201-0900"]);
         assert_eq!(rig.fired(1), None);
         assert_eq!(rig.fired(2), None);
+        // No fired edit was sent for the other two, so none was left to the coordinator to refuse.
+        assert_eq!(
+            *rig.here.sent.lock().unwrap(),
+            [ScheduleId(uuid::Uuid::from_u128(3))]
+        );
     }
 
     #[tokio::test(start_paused = true)]
