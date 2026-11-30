@@ -25,6 +25,8 @@ pub mod sync;
 pub mod tailscale;
 pub mod terminals;
 #[cfg(test)]
+mod test_env;
+#[cfg(test)]
 mod test_log;
 pub mod update;
 pub mod usage;
