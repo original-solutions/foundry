@@ -81,9 +81,11 @@ export function useLeaving(workspace: string): boolean {
  * footer button is Leave it running, which has the keyboard and closes it; the run can be stopped
  * there as the Factory view stops one (`Stop`); and Archive anyway…, a link-like text button,
  * shows what the run does next (`RUN_NEXT`) and End the run and archive, which asks for the
- * unforced archive. It keeps asking while open when the run is stopped or held up meanwhile,
- * showing the run's new stage, so no button under the pointer turns into Archive. Once the daemon
- * held that archive up, or it failed, the dialog is today's.
+ * unforced archive. A dialog that has asked keeps its shape while open, so no button under the
+ * pointer turns into Archive: a run stopped, held up or gone meanwhile is said to be no longer
+ * live, with its new stage, and Leave it running becomes Close. One opened as today's asks once a
+ * live run shows up, as when the factory status arrives late. Once the daemon held that archive
+ * up, or it failed, the dialog is today's.
  *
  * For a workspace on another machine than `here`, the one serving the UI, its changes are not read:
  * that read answers only for this machine's workspaces. The dialog says so, still lists the
@@ -120,9 +122,13 @@ export function ArchiveDialog({
   const terminals = rows(workspace);
   const cuts = terminals.some((r) => cut[r.glyph]);
   const risky = lost.length > 0 || cuts || blockers !== null;
-  // A live run's workspace, as the dialog opened, asks first whether to leave it to the factory, until an archive was sent.
-  const [asked] = useState(() => (tendedByFactory(workspace.factory) ? workspace.factory : undefined));
-  const run = asked && held === undefined && failed === undefined ? (workspace.factory ?? asked) : undefined;
+  // A live run's workspace asks first whether to leave it to the factory, until an archive was sent.
+  // Once asked, it asks while open (only ever toward asking), so its buttons do not change under the pointer.
+  const tended = tendedByFactory(workspace.factory) ? workspace.factory : undefined;
+  const [asked, setAsked] = useState(tended);
+  if (tended && !asked) setAsked(tended);
+  const asking = asked !== undefined && held === undefined && failed === undefined;
+  const live = tended !== undefined;
 
   return (
     <Modal
@@ -137,7 +143,7 @@ export function ArchiveDialog({
       }
     >
       <div className="mt-4 flex max-h-[min(60dvh,32rem)] flex-col gap-4 overflow-y-auto">
-        {run && <FactoryPart run={run} onArchive={() => onArchive(false)} />}
+        {asking && <FactoryPart run={workspace.factory ?? asked} live={live} onArchive={() => onArchive(false)} />}
         <Part title={`Kept on ${workspace.branch}`} tone="text-emerald-400" icon="M4 2.5v11M4 5.5c0 2 1.5 3 4 3h1.5M11.5 8.5a1.5 1.5 0 1 0 3 0 1.5 1.5 0 0 0-3 0">
           {elsewhere ? (
             <p className="text-xs text-neutral-500">
@@ -213,9 +219,9 @@ export function ArchiveDialog({
         </p>
       )}
       <div className="mt-5 flex justify-end gap-2">
-        {run ? (
+        {asking ? (
           <Dialog.Close autoFocus className={primaryButton}>
-            Leave it running
+            {live ? "Leave it running" : "Close"}
           </Dialog.Close>
         ) : (
           <>
@@ -234,15 +240,17 @@ export function ArchiveDialog({
  * The factory part of a live run's archive dialog: the run's issue and stage, that the factory
  * archives the workspace itself, Stop the run instead, and Archive anyway…, which shows what the
  * run does next and End the run and archive (`onArchive`). The line takes the keyboard as it
- * shows, since the text button that showed it is gone.
+ * shows, since the text button that showed it is gone. A run no longer `live` (stopped, held up or
+ * gone while the dialog is open) is said to be so, with no Stop and no archive here.
  */
-function FactoryPart({ run, onArchive }: { run: FactoryRun; onArchive: () => void }) {
+function FactoryPart({ run, live, onArchive }: { run: FactoryRun; live: boolean; onArchive: () => void }) {
   const [ending, setEnding] = useState(false);
   const next = useRef<HTMLParagraphElement>(null);
   useEffect(() => {
     if (ending) next.current?.focus();
   }, [ending]);
-  const stage = runStage(run);
+  // A run gone from the view has no stage now; the one it had when the dialog asked is stale.
+  const stage = live || run.held ? runStage(run) : undefined;
   return (
     <Part title="Factory run" tone="text-sky-300" icon="M2.5 13.5v-7l3.5 2.5V6.5l3.5 2.5V3h4v10.5z">
       <p className="flex flex-wrap items-baseline gap-x-2 text-xs">
@@ -255,18 +263,26 @@ function FactoryPart({ run, onArchive }: { run: FactoryRun; onArchive: () => voi
         )}
         {stage && <span className="text-neutral-300">{stage.label}</span>}
       </p>
-      <p className="mt-1 text-xs text-neutral-300">
-        The factory is still running this. It ends the session and archives this workspace itself when the pull request is ready for review, or when the run ends. You don&apos;t need to archive it.
-      </p>
-      <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-        {run.issue !== undefined && <Stop run={run.run} issue={run.issue} label="Stop the run instead" />}
-        {!ending && (
-          <button type="button" onClick={() => setEnding(true)} className="text-neutral-400 underline underline-offset-2 hover:text-neutral-200">
-            Archive anyway…
-          </button>
-        )}
-      </div>
-      {ending && (
+      {live ? (
+        <>
+          <p className="mt-1 text-xs text-neutral-300">
+            The factory is still running this. It ends the session and archives this workspace itself when the pull request is ready for review, or when the run ends. You don&apos;t need to archive it.
+          </p>
+          <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+            {run.issue !== undefined && <Stop run={run.run} issue={run.issue} label="Stop the run instead" />}
+            {!ending && (
+              <button type="button" onClick={() => setEnding(true)} className="text-neutral-400 underline underline-offset-2 hover:text-neutral-200">
+                Archive anyway…
+              </button>
+            )}
+          </div>
+        </>
+      ) : (
+        <p className="mt-1 text-xs text-neutral-300">
+          The run is no longer live, so the factory no longer looks after this workspace. Close this and archive it again to see what archiving does now.
+        </p>
+      )}
+      {live && ending && (
         <div className="mt-2 rounded-lg border border-red-400/30 bg-red-400/5 px-3 py-2">
           <p ref={next} tabIndex={-1} className="text-xs text-neutral-200 outline-none">
             {RUN_NEXT}
