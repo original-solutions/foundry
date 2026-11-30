@@ -348,4 +348,32 @@ mod tests {
             Some("nightly-deps-261202-0905")
         );
     }
+
+    #[test]
+    fn a_stored_time_out_of_range_is_never_due_and_never_panics() {
+        let now = ms("2026-12-01T12:00:00+10:00");
+        for when in [
+            When::Day {
+                hour: 24,
+                minute: 0,
+            },
+            When::Day {
+                hour: 9,
+                minute: 60,
+            },
+            When::Weekday {
+                hour: 200,
+                minute: 0,
+            },
+            When::Week {
+                day: Day::Mon,
+                hour: 9,
+                minute: 255,
+            },
+        ] {
+            let s = schedule(when, BRISBANE, 0, None);
+            assert_eq!(latest_due(&s, now), None, "{when:?}");
+            assert_eq!(next(&s, now), None, "{when:?}");
+        }
+    }
 }
