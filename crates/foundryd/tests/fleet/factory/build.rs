@@ -866,6 +866,15 @@ fn a_vims_session_that_fails_in_the_turn_after_a_send_back_is_resumed_not_read_a
             .await;
 
             assert_eq!(named(&h, 12, "gate_sent_back").len(), 1);
+            let gates: Vec<u64> = named(&h, 12, "gate_checkout")
+                .iter()
+                .map(|d| d["attempt"].as_u64().unwrap())
+                .collect();
+            assert_eq!(
+                gates,
+                vec![1],
+                "one gate: turn 1's report is not gated again"
+            );
             assert_eq!(named(&h, 12, "session_interrupted").len(), 1);
             let kinds: Vec<String> = h
                 .events(12, 1)
