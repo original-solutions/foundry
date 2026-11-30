@@ -21,7 +21,7 @@ describe("pollEvery", () => {
     expect(pollEvery(2000, true)(read("error", new ApiError("no session here", 404)))).toBe(false);
   });
 
-  it("stops on a 400: the owner runs an older Foundry, or the id is malformed", () => {
+  it("stops on a 400: the owner runs an older Foundry", () => {
     expect(pollEvery(2000, true)(read("error", new ApiError("unknown route", 400)))).toBe(false);
   });
 });

@@ -4,9 +4,10 @@ import { ApiError } from "./api";
 export const RETRY_EVERY = 10_000;
 
 /**
- * Whether a read failed in a way asking again will not change. The read is carried to the machine
- * that owns what it reads, so a 404 is that machine saying it no longer has it, and, as these reads
- * take no body, a 400 is an owner on an older Foundry refusing the read, or a malformed id.
+ * Whether a read failed in a way asking again will not change: a 404 or a 400. A read carried to
+ * the machine that owns what it reads (steps, changes, shipping) takes no body, so a 404 is that
+ * machine saying it no longer has it, and a 400 is an owner on an older Foundry refusing a route it
+ * does not carry.
  */
 export function gone(error: unknown): boolean {
   return error instanceof ApiError && (error.status === 404 || error.status === 400);
