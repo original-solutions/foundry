@@ -1,16 +1,34 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { sessionLabel } from "../src/labels";
 
 /**
- * The session's line in the sidebar once it took its task and went idle: its model, the title its
- * task gave it, then the idle state. A session that has not taken the task yet has no title. After
+ * The session's row in the Sessions list once it took its task and went idle: its workspace, its
+ * model, then the idle state. A session that has not taken the task yet has another state. After
  * the reload, only the Stop that ends the turn can make it idle again.
  */
-const idle = new RegExp(`^opus e2e work ${sessionLabel.idle}$`);
+const idle = new RegExp(`^e2e work / opus: ${sessionLabel.idle}$`);
+
+/**
+ * The page shows once the daemon's fleet has arrived: the board, whose counts line names the
+ * machine, or, while the fleet has no workspace, the first-run page's question.
+ */
+const boardShows = (page: Page) => expect(page.getByText(/\b1 machine\b/).or(page.getByRole("heading", { name: "What should Claude work on?" }))).toBeVisible();
+
+/**
+ * The Sessions list, opened from the top bar. A floating list closes when a session is picked, so
+ * each look at it opens it again; a docked one stays open, so it is opened only when it is not.
+ */
+async function sessions(page: Page) {
+  const button = page.getByRole("button", { name: "Sessions" });
+  if ((await button.getAttribute("aria-expanded")) !== "true") await button.click();
+  const list = page.getByRole("region", { name: "Sessions" });
+  await expect(list).toBeVisible();
+  return list;
+}
 
 test("start a task, use its workspace's shell, and see the same screen after a reload", async ({ page }) => {
   await page.goto(`${process.env.FOUNDRY_E2E_URL}/`);
-  await expect(page.getByRole("region", { name: "e2e-machine" })).toBeVisible();
+  await boardShows(page);
 
   await page.getByRole("button", { name: "New task" }).click();
   const dialog = page.getByRole("dialog", { name: "New task" });
@@ -19,25 +37,28 @@ test("start a task, use its workspace's shell, and see the same screen after a r
   await dialog.getByRole("radiogroup", { name: "Project" }).getByRole("radio", { name: "demo" }).check();
   await dialog.getByRole("button", { name: "Start" }).click();
 
-  const workspace = page.getByRole("group", { name: "e2e work" });
-  await expect(workspace).toBeVisible();
+  // Start lands in the new session's terminal. Back on the board, its card is the workspace, and
+  // the Sessions list holds its terminals.
+  await expect(page).toHaveURL(/\/terminals\/[0-9a-f-]+$/);
+  await page.getByRole("navigation", { name: "Foundry" }).getByRole("link", { name: /^Board/ }).click();
+  await expect(page.getByRole("article", { name: "e2e work" })).toBeVisible();
   // The fake agent takes the task as its first prompt and ends its turn.
-  const session = workspace.getByRole("link", { name: idle });
+  const session = (await sessions(page)).getByRole("link", { name: idle });
   await expect(session).toBeVisible({ timeout: 60_000 });
   await session.click();
   await expect(page).toHaveURL(/\/terminals\/[0-9a-f-]+$/);
   await expect(page.getByTestId(`pane-${page.url().split("/").at(-1)}`).locator(".xterm-rows")).toContainText('PROMPT="e2e work"');
 
-  // A workspace's actions show while the pointer is over it.
-  await workspace.hover();
-  await workspace.getByRole("button", { name: "New shell" }).click();
-  const shell = workspace.getByRole("link", { name: /^shell/ });
-  // The page is on the session's terminal, so a check of the URL's shape would pass before the
-  // move to the shell: wait for the URL to leave the session's.
+  // The terminal's tab strip starts a shell in its workspace, and opens it. The page is on the
+  // session's terminal, so a check of the URL's shape would pass before the move to the shell:
+  // wait for the URL to leave the session's.
   const sessionUrl = page.url();
-  await shell.click();
+  await page.getByRole("button", { name: "New in e2e work" }).click();
+  await page.getByRole("menuitem", { name: "New shell" }).click();
   await expect(page).not.toHaveURL(sessionUrl);
   await expect(page).toHaveURL(/\/terminals\/[0-9a-f-]+$/);
+  // The Sessions list holds the shell too; picking it closes the floating list.
+  await (await sessions(page)).getByRole("link", { name: /^e2e work \/ shell/ }).click();
   const url = page.url();
   // The session's terminal stays mounted, hidden, beside the shell's: read the shell's pane.
   const pane = page.getByTestId(`pane-${url.split("/").at(-1)}`);
@@ -54,10 +75,9 @@ test("start a task, use its workspace's shell, and see the same screen after a r
   await page.reload();
 
   await expect(page).toHaveURL(url);
-  const again = page.getByRole("group", { name: "e2e work" });
-  await expect(again).toBeVisible();
+  const again = await sessions(page);
   await expect(again.getByRole("link", { name: idle })).toBeVisible();
-  await expect(again.getByRole("link", { name: /^shell/ })).toBeVisible();
+  await expect(again.getByRole("link", { name: /^e2e work \/ shell/ })).toBeVisible();
   await expect(rows).toContainText("e2e-42");
 });
 
@@ -70,13 +90,13 @@ test("the Factory view on a daemon with no factory project shows each project's 
   await expect(demo.getByRole("button", { name: /^Stop/ })).toHaveCount(0);
   // No workspace on the board is a factory run.
   await page.goto(`${process.env.FOUNDRY_E2E_URL}/`);
-  await expect(page.getByRole("region", { name: "e2e-machine" })).toBeVisible();
+  await boardShows(page);
   await expect(page.getByRole("link", { name: /^factory #/ })).toHaveCount(0);
 });
 
 test("open Settings with the keyboard, change Runs at once, review it, save it, and see it in the nav", async ({ page }) => {
   await page.goto(`${process.env.FOUNDRY_E2E_URL}/`);
-  await expect(page.getByRole("region", { name: "e2e-machine" })).toBeVisible();
+  await boardShows(page);
 
   // ⌘, on a Mac, Ctrl+, elsewhere.
   await page.keyboard.press(process.platform === "darwin" ? "Meta+," : "Control+,");

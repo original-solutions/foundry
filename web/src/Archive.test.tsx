@@ -96,6 +96,8 @@ describe("ArchiveDialog", () => {
     expect(dialog.textContent).toContain("fix-login");
 
     const kept = await within(dialog).findByRole("region", { name: "Kept on fix-login" });
+    // The heading is set in capitals; the branch keeps the case git knows it by.
+    expect(within(kept).getByText("fix-login").classList.contains("normal-case")).toBe(true);
     expect(kept.textContent).toContain("abc1234");
     expect(kept.textContent).toContain("Check the session on login");
     expect(kept.textContent).toContain("Add the login form");

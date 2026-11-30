@@ -32,8 +32,8 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
 use foundry_proto::factory::{
-    ActingAs, FactoryBody, FactoryRecord, FactorySettings, MachineHeld, ProjectFactory, RunEvent,
-    RunId,
+    ActingAs, FactoryBody, FactoryRecord, FactorySettings, HostOptions, HostRunBody, MachineHeld,
+    ProjectFactory, ProjectHost, RunEvent, RunId, VimsOptions, VimsWorkspace,
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::record::{AnyRecord, Record, Session, Workspace};
@@ -47,6 +47,7 @@ use foundryd::factory::lease::Lease;
 use foundryd::factory::ledger::Hide;
 use foundryd::factory::messages::Message;
 use foundryd::factory::status::Freshness;
+use foundryd::factory::vims::{Call, FakeVims, Vims, VimsError};
 use foundryd::factory::worker::{CreateWorkspace, Target, Worker, WorkerError};
 use foundryd::factory::{Answering, Factory, Host, Leasing, Watched};
 use foundryd::git_auth::GitAuth;
@@ -452,6 +453,8 @@ struct FleetHost {
     data: PathBuf,
     runtime: tokio::runtime::Handle,
     sent: Arc<Mutex<Vec<Sent>>>,
+    /// Vims, for a project that is on it; none otherwise.
+    vims: Option<Arc<dyn Vims>>,
 }
 
 impl FleetHost {
@@ -522,6 +525,10 @@ impl Host for FleetHost {
         })
     }
 
+    fn vims(&self) -> Option<Arc<dyn Vims>> {
+        self.vims.clone()
+    }
+
     fn online(&self) -> BTreeSet<MachineId> {
         self.api.peers.online()
     }
@@ -568,6 +575,10 @@ pub struct Options {
     pub max_runs: u32,
     /// The default branch's `.dw/config.yml`, with `{marks}` standing for [`Harness::marks`].
     pub config: String,
+    /// Puts the project on Vims, answered by this fake: its host setting is on (template
+    /// `widgets`, acting as the project's login) and its factory setting is off. The
+    /// coordinator calls Vims through [`Watching`], which keeps what each call saw.
+    pub vims: Option<Arc<FakeVims>>,
 }
 
 impl Default for Options {
@@ -576,7 +587,56 @@ impl Default for Options {
             builders: vec![1, 2],
             max_runs: 3,
             config: config(&[], &["test -f feature.txt"], 2),
+            vims: None,
         }
+    }
+}
+
+/// The project's host setting when it is on Vims: template `widgets`, as the project's login.
+fn vims_host() -> ProjectHost {
+    ProjectHost {
+        on: true,
+        paused: false,
+        login: LOGIN.into(),
+        options: HostOptions::Vims(VimsOptions {
+            template: "widgets".into(),
+            gate_template: String::new(),
+        }),
+    }
+}
+
+/// A `Vims` that passes every call to the fake and keeps, for each call that carries a key, the
+/// workspace the coordinator's `host_run` record held at that moment, which is the proof that
+/// a call is sent after the record of it is written.
+pub struct Watching {
+    inner: Arc<FakeVims>,
+    store: Arc<Mutex<foundryd::store::Store>>,
+    seen: Mutex<Vec<(Call, Option<VimsWorkspace>)>>,
+}
+
+impl Watching {
+    /// The calls that carried a key, in order, with the record each found.
+    pub fn changing(&self) -> Vec<(Call, Option<VimsWorkspace>)> {
+        lock(&self.seen).clone()
+    }
+
+    /// Every call made, in order.
+    pub fn calls(&self) -> Vec<Call> {
+        self.inner.calls()
+    }
+}
+
+impl Vims for Watching {
+    fn call(&self, call: &Call) -> Result<String, VimsError> {
+        if call.key().is_some() {
+            let held = lock(&self.store).host_runs(REPO).unwrap_or_default();
+            let entry = held.into_iter().find_map(|h| {
+                let HostRunBody::Vims(vims) = h.body;
+                vims.workspaces.into_iter().next()
+            });
+            lock(&self.seen).push((call.clone(), entry));
+        }
+        self.inner.call(call)
     }
 }
 
@@ -587,6 +647,8 @@ pub struct Harness {
     _machines: Vec<Machine>,
     pub github: Arc<FakeTracker>,
     pub clock: Arc<FakeClock>,
+    /// What Vims was asked, when the project is on it.
+    pub vims: Option<Arc<Watching>>,
     /// The bare repo that is the project's `origin`.
     pub origin: PathBuf,
     /// A clone of `origin` the test commits from, as a person would.
@@ -676,9 +738,15 @@ impl Harness {
             min_free_disk: 0,
         };
         let ids: Vec<MachineId> = fleet.daemons.iter().map(|d| d.id).collect();
+        let on_vims = options.vims.is_some();
         let holds = |settings: &foundry_proto::settings::SharedSettings| {
             settings.projects.iter().any(|p| p.id == project)
-                && settings.project_factory.get(&project) == Some(&on)
+                && if on_vims {
+                    settings.project_host.get(&project) == Some(&vims_host())
+                        && !settings.project_factory.contains_key(&project)
+                } else {
+                    settings.project_factory.get(&project) == Some(&on)
+                }
                 && settings.factory.as_ref() == Some(&factory)
                 && ids
                     .iter()
@@ -698,7 +766,11 @@ impl Harness {
                     repo: format!("https://github.com/{REPO}.git"),
                 });
             }
-            settings.project_factory.insert(project, on.clone());
+            if on_vims {
+                settings.project_host.insert(project, vims_host());
+            } else {
+                settings.project_factory.insert(project, on.clone());
+            }
             settings.factory = Some(factory.clone());
             for id in &ids {
                 settings.limits.insert(*id, limits.clone());
@@ -711,6 +783,13 @@ impl Harness {
             false
         })
         .await;
+        let watching = options.vims.clone().map(|fake| {
+            Arc::new(Watching {
+                inner: fake,
+                store: fleet.daemons[0].store.clone(),
+                seen: Mutex::default(),
+            })
+        });
         let mut machines = Vec::new();
         for (i, daemon) in fleet.daemons.iter().enumerate() {
             let builds = options.builders.contains(&i);
@@ -723,6 +802,7 @@ impl Harness {
                 clock.clone(),
                 sent.clone(),
                 None,
+                watching.clone().map(|w| w as Arc<dyn Vims>),
             )
             .await;
             write_held(daemon, i == 0 || builds, builds);
@@ -748,6 +828,7 @@ impl Harness {
             _machines: machines,
             github,
             clock,
+            vims: watching,
             origin,
             work,
             marks,
@@ -961,6 +1042,7 @@ impl Machine {
         clock: Arc<FakeClock>,
         sent: Arc<Mutex<Vec<Sent>>>,
         earlier: Option<(TempDir, TempDir)>,
+        vims: Option<Arc<dyn Vims>>,
     ) -> Machine {
         let (me, store, peers) = (daemon.id, daemon.store.clone(), daemon.peers.clone());
         let restarted = earlier.is_some();
@@ -1043,6 +1125,7 @@ impl Machine {
             data: data.path().to_path_buf(),
             runtime: tokio::runtime::Handle::current(),
             sent,
+            vims,
         });
         let clock = clock as Arc<dyn Clock>;
         let factory = Factory::new(

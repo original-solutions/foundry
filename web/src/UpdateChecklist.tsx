@@ -239,9 +239,12 @@ export function UpdateChecklist({ machines, here }: { machines: MachineView[]; h
             Done
           </button>
         ) : (
-          <button type="button" className={primaryButton} disabled={here === undefined || held !== undefined || !waiting.some((w) => ticked(w.machine.id))} onClick={() => void installTicked()}>
-            Install
-          </button>
+          // With no machine waiting there is nothing to install: no dimmed button under "No machine has a release waiting."
+          waiting.length > 0 && (
+            <button type="button" className={primaryButton} disabled={here === undefined || held !== undefined || !waiting.some((w) => ticked(w.machine.id))} onClick={() => void installTicked()}>
+              Install
+            </button>
+          )
         )}
       </div>
     </section>

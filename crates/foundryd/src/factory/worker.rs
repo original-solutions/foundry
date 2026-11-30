@@ -503,6 +503,217 @@ impl FleetViewBuilder {
     }
 }
 
+/// A worker for the workspaces of one kind of host, beside the fleet's.
+///
+/// It says which ids are its own, so [`Routed`] sends every call about a workspace, a session or
+/// a terminal to the worker that made it. A host's ids are worked out by the host (Vims's are
+/// version 5 UUIDs of its keys), so ownership is a question the host answers, not one the id's
+/// shape does.
+pub trait HostWorker: Worker {
+    /// The kind of host this worker is for.
+    fn kind(&self) -> HostKind;
+
+    /// Whether `id` is a workspace of this host.
+    fn owns_workspace(&self, id: WorkspaceId) -> bool;
+
+    /// Whether `id` is the setup terminal of a workspace of this host.
+    fn owns_terminal(&self, id: TerminalId) -> bool;
+
+    /// Whether `id` is the session of a workspace of this host.
+    fn owns_session(&self, id: SessionId) -> bool;
+}
+
+/// The worker a pass calls: the fleet's, and a host's when the project is on one. A create goes
+/// by its target, and every call about an id to the host that owns the id, else to the fleet.
+pub struct Routed<'a> {
+    /// The fleet's worker, which makes the workspaces of a machine.
+    pub fleet: &'a dyn Worker,
+    /// The worker of the project's host, if it is on one.
+    pub host: Option<&'a dyn HostWorker>,
+}
+
+impl Routed<'_> {
+    /// The host's worker when it owns the workspace, else the fleet's.
+    fn of_workspace(&self, id: WorkspaceId) -> &dyn Worker {
+        match self.host {
+            Some(host) if host.owns_workspace(id) => host,
+            _ => self.fleet,
+        }
+    }
+
+    /// The host's worker when it owns the session, else the fleet's.
+    fn of_session(&self, id: SessionId) -> &dyn Worker {
+        match self.host {
+            Some(host) if host.owns_session(id) => host,
+            _ => self.fleet,
+        }
+    }
+}
+
+impl Worker for Routed<'_> {
+    /// A machine's create goes to the fleet, a host's to its worker; a host with none fails
+    /// naming its kind.
+    fn create(&self, target: Target, request: CreateWorkspace) -> Result<WorkspaceId, WorkerError> {
+        match (target, self.host) {
+            (Target::Machine(_), _) => self.fleet.create(target, request),
+            (Target::Host(kind), Some(host)) if host.kind() == kind => host.create(target, request),
+            (Target::Host(kind), _) => Err(WorkerError::Failed(format!(
+                "no worker for host {kind} is set up for this project"
+            ))),
+        }
+    }
+
+    fn start_session(
+        &self,
+        workspace: WorkspaceId,
+        start: FactoryStart,
+        first: Message,
+    ) -> Result<SessionId, WorkerError> {
+        self.of_workspace(workspace)
+            .start_session(workspace, start, first)
+    }
+
+    fn send(
+        &self,
+        session: SessionId,
+        message: Message,
+        only_if_prompts: Option<u64>,
+    ) -> Result<u64, SendRefused> {
+        self.of_session(session)
+            .send(session, message, only_if_prompts)
+    }
+
+    fn turn(&self, session: SessionId, n: u64) -> Result<TurnText, WorkerError> {
+        self.of_session(session).turn(session, n)
+    }
+
+    fn tail(&self, terminal: TerminalId) -> Result<String, WorkerError> {
+        match self.host {
+            Some(host) if host.owns_terminal(terminal) => host.tail(terminal),
+            _ => self.fleet.tail(terminal),
+        }
+    }
+
+    fn end_sessions(&self, workspace: WorkspaceId) -> Result<(), WorkerError> {
+        self.of_workspace(workspace).end_sessions(workspace)
+    }
+
+    fn archive(&self, workspace: WorkspaceId) -> Result<(), WorkerError> {
+        self.of_workspace(workspace).archive(workspace)
+    }
+
+    fn advance(&self, workspace: WorkspaceId) -> Result<(), WorkerError> {
+        self.of_workspace(workspace).advance(workspace)
+    }
+
+    fn rest(&self, workspace: WorkspaceId) -> Result<(), WorkerError> {
+        self.of_workspace(workspace).rest(workspace)
+    }
+
+    fn wake(&self, workspace: WorkspaceId) -> Result<(), WorkerError> {
+        self.of_workspace(workspace).wake(workspace)
+    }
+
+    fn keep(&self, workspace: WorkspaceId) -> Result<(), WorkerError> {
+        self.of_workspace(workspace).keep(workspace)
+    }
+}
+
+/// What a pass read of a host, once: the host's side of a [`HostedView`].
+pub trait HostSource: Send + Sync {
+    /// The workspaces of `project` named `name`, as the host's records show them.
+    fn workspaces_named(&self, project: ProjectId, name: &str) -> Vec<&Record<Workspace>>;
+
+    /// The state and exit code of the host's terminal `terminal`, when it is the host's.
+    fn terminal(&self, terminal: TerminalId) -> Option<(TerminalState, Option<i32>)>;
+
+    /// Whether the host answered this pass.
+    fn online(&self) -> bool;
+
+    /// How long the host has not answered: zero while it does.
+    fn unreachable_for(&self) -> Duration;
+}
+
+/// What a pass reads when its project may be on a host: the fleet's [`StoreView`] and, for a
+/// project on a host, the one read of that host it made. A workspace is looked for in the fleet
+/// and then the host; a terminal is the host's when the host knows it; a host's reachability is
+/// the host's and a machine's is the fleet's. Sessions, archives and samples are the fleet's:
+/// a host's sessions are #362's, and a host's workspace is never archived here (#361).
+pub struct HostedView<'a> {
+    /// The fleet, read from the store.
+    pub fleet: &'a StoreView,
+    /// The project's host, with its kind, when the project is on one.
+    pub host: Option<(HostKind, &'a dyn HostSource)>,
+}
+
+impl HostedView<'_> {
+    /// The host's side, for a call about `kind` of host.
+    fn of(&self, kind: HostKind) -> Option<&dyn HostSource> {
+        self.host
+            .filter(|(held, _)| *held == kind)
+            .map(|(_, source)| source)
+    }
+}
+
+impl FleetView for HostedView<'_> {
+    fn workspaces_named(&self, project: ProjectId, name: &str) -> Vec<&Record<Workspace>> {
+        let mut found = self.fleet.workspaces_named(project, name);
+        if let Some((_, host)) = self.host {
+            found.extend(host.workspaces_named(project, name));
+        }
+        found
+    }
+
+    fn archived(&self, workspace: WorkspaceId) -> bool {
+        self.fleet.archived(workspace)
+    }
+
+    fn session_of(&self, workspace: WorkspaceId) -> Option<Record<Session>> {
+        self.fleet.session_of(workspace)
+    }
+
+    fn session_state(&self, session: SessionId) -> Option<SessionState> {
+        self.fleet.session_state(session)
+    }
+
+    fn terminal(&self, terminal: TerminalId) -> Option<(TerminalState, Option<i32>)> {
+        self.host
+            .and_then(|(_, host)| host.terminal(terminal))
+            .or_else(|| self.fleet.terminal(terminal))
+    }
+
+    fn session_turn(&self, session: SessionId) -> Option<&SessionTurn> {
+        self.fleet.session_turn(session)
+    }
+
+    fn online(&self, target: Target) -> bool {
+        match target {
+            Target::Machine(_) => self.fleet.online(target),
+            Target::Host(kind) => self.of(kind).is_some_and(HostSource::online),
+        }
+    }
+
+    fn unreachable_for(&self, target: Target) -> Duration {
+        match target {
+            Target::Machine(_) => self.fleet.unreachable_for(target),
+            Target::Host(kind) => self
+                .of(kind)
+                .map_or(Duration::ZERO, HostSource::unreachable_for),
+        }
+    }
+
+    fn samples(&self) -> &[Record<MachineSample>] {
+        self.fleet.samples()
+    }
+
+    fn held(&self, target: Target) -> Option<&MachineHeld> {
+        match target {
+            Target::Machine(_) => self.fleet.held(target),
+            Target::Host(_) => None,
+        }
+    }
+}
+
 /// One call to a [`FakeWorker`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Call {
@@ -2228,5 +2439,341 @@ mod tests {
                 question: None
             })
         );
+    }
+
+    // The routed worker and the combined view of a project on a host.
+
+    /// A host's worker: a fake that owns the ids it was given.
+    #[derive(Default)]
+    struct HostFake {
+        worker: FakeWorker,
+        workspaces: Vec<WorkspaceId>,
+        terminals: Vec<TerminalId>,
+        sessions: Vec<SessionId>,
+    }
+
+    impl Worker for HostFake {
+        fn create(&self, t: Target, r: CreateWorkspace) -> Result<WorkspaceId, WorkerError> {
+            self.worker.create(t, r)
+        }
+        fn start_session(
+            &self,
+            w: WorkspaceId,
+            s: FactoryStart,
+            m: Message,
+        ) -> Result<SessionId, WorkerError> {
+            self.worker.start_session(w, s, m)
+        }
+        fn send(&self, s: SessionId, m: Message, o: Option<u64>) -> Result<u64, SendRefused> {
+            self.worker.send(s, m, o)
+        }
+        fn turn(&self, s: SessionId, n: u64) -> Result<TurnText, WorkerError> {
+            self.worker.turn(s, n)
+        }
+        fn tail(&self, t: TerminalId) -> Result<String, WorkerError> {
+            self.worker.tail(t)
+        }
+        fn end_sessions(&self, w: WorkspaceId) -> Result<(), WorkerError> {
+            self.worker.end_sessions(w)
+        }
+        fn archive(&self, w: WorkspaceId) -> Result<(), WorkerError> {
+            self.worker.archive(w)
+        }
+        fn advance(&self, w: WorkspaceId) -> Result<(), WorkerError> {
+            self.worker.advance(w)
+        }
+        fn rest(&self, w: WorkspaceId) -> Result<(), WorkerError> {
+            self.worker.rest(w)
+        }
+        fn wake(&self, w: WorkspaceId) -> Result<(), WorkerError> {
+            self.worker.wake(w)
+        }
+        fn keep(&self, w: WorkspaceId) -> Result<(), WorkerError> {
+            self.worker.keep(w)
+        }
+    }
+
+    impl HostWorker for HostFake {
+        fn kind(&self) -> HostKind {
+            HostKind::Vims
+        }
+        fn owns_workspace(&self, id: WorkspaceId) -> bool {
+            self.workspaces.contains(&id)
+        }
+        fn owns_terminal(&self, id: TerminalId) -> bool {
+            self.terminals.contains(&id)
+        }
+        fn owns_session(&self, id: SessionId) -> bool {
+            self.sessions.contains(&id)
+        }
+    }
+
+    fn the_host() -> HostFake {
+        HostFake {
+            workspaces: vec![WorkspaceId(id(10))],
+            terminals: vec![TerminalId(id(11))],
+            sessions: vec![SessionId(id(12))],
+            ..HostFake::default()
+        }
+    }
+
+    #[test]
+    fn a_routed_create_goes_to_the_worker_of_its_target() {
+        let (fleet, host) = (FakeWorker::new(), the_host());
+        let routed = Routed {
+            fleet: &fleet,
+            host: Some(&host),
+        };
+        let on_machine = Target::Machine(machine(1));
+        let on_vims = Target::Host(HostKind::Vims);
+        routed.create(on_machine, request("a", "r")).unwrap();
+        let _ = routed.create(on_vims, request("b", "r"));
+        let creates = |worker: &FakeWorker| -> Vec<Target> {
+            worker
+                .calls()
+                .into_iter()
+                .filter_map(|call| match call {
+                    Call::Create { target, .. } => Some(target),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(creates(&fleet), vec![on_machine]);
+        assert_eq!(creates(&host.worker), vec![on_vims]);
+    }
+
+    #[test]
+    fn a_routed_create_at_a_host_with_no_worker_for_it_fails_naming_the_kind() {
+        let fleet = FakeWorker::new();
+        let routed = Routed {
+            fleet: &fleet,
+            host: None,
+        };
+        let Err(WorkerError::Failed(said)) =
+            routed.create(Target::Host(HostKind::Vims), request("a", "r"))
+        else {
+            panic!("no worker for the host");
+        };
+        assert!(said.contains("vims"), "{said}");
+        assert!(fleet.calls().is_empty());
+    }
+
+    #[test]
+    fn a_routed_call_about_an_id_goes_to_the_host_that_owns_it_else_to_the_fleet() {
+        let (fleet, host) = (FakeWorker::new(), the_host());
+        let routed = Routed {
+            fleet: &fleet,
+            host: Some(&host),
+        };
+        let (mine, other) = (WorkspaceId(id(10)), WorkspaceId(id(20)));
+        for workspace in [mine, other] {
+            routed.advance(workspace).unwrap();
+            routed.rest(workspace).unwrap();
+            routed.wake(workspace).unwrap();
+            routed.keep(workspace).unwrap();
+            routed.end_sessions(workspace).unwrap();
+            routed.archive(workspace).unwrap();
+            routed.start_session(workspace, start(), msg("hi")).unwrap();
+        }
+        for session in [SessionId(id(12)), SessionId(id(22))] {
+            routed.turn(session, 1).unwrap();
+            let _ = routed.send(session, msg("hi"), None);
+        }
+        for terminal in [TerminalId(id(11)), TerminalId(id(21))] {
+            routed.tail(terminal).unwrap();
+        }
+        let owners = |worker: &FakeWorker| -> (Vec<(usize, HostCall)>, Vec<Call>) {
+            (worker.host_calls(), worker.calls())
+        };
+        let (host_calls, calls) = owners(&host.worker);
+        assert_eq!(
+            host_calls.iter().map(|(_, c)| *c).collect::<Vec<_>>(),
+            vec![
+                HostCall::Advance { workspace: mine },
+                HostCall::Rest { workspace: mine },
+                HostCall::Wake { workspace: mine },
+                HostCall::Keep { workspace: mine },
+            ]
+        );
+        assert_eq!(calls.len(), 6);
+        assert!(matches!(calls[0], Call::EndSessions { workspace } if workspace == mine));
+        assert!(matches!(calls[1], Call::Archive { workspace } if workspace == mine));
+        assert!(matches!(calls[2], Call::StartSession { workspace, .. } if workspace == mine));
+        assert!(matches!(calls[3], Call::Turn { session, .. } if session == SessionId(id(12))));
+        let (fleet_host_calls, fleet_calls) = owners(&fleet);
+        assert_eq!(fleet_host_calls.len(), 4);
+        assert!(fleet_host_calls.iter().all(
+            |(_, c)| matches!(c, HostCall::Advance { workspace: w }
+                    | HostCall::Rest { workspace: w }
+                    | HostCall::Wake { workspace: w }
+                    | HostCall::Keep { workspace: w } if *w == other)
+        ));
+        assert_eq!(fleet_calls.len(), 6);
+        assert!(
+            fleet_calls
+                .iter()
+                .any(|c| matches!(c, Call::Tail { terminal } if *terminal == TerminalId(id(21))))
+        );
+        assert!(
+            host.worker
+                .calls()
+                .iter()
+                .any(|c| matches!(c, Call::Tail { terminal } if *terminal == TerminalId(id(11))))
+        );
+    }
+
+    /// A host's side of a view: one workspace named `fac/7-1` and its setup terminal.
+    struct Source {
+        online: bool,
+        unreachable: Duration,
+        workspaces: Vec<Record<Workspace>>,
+        terminal: TerminalId,
+    }
+
+    impl HostSource for Source {
+        fn workspaces_named(&self, project: ProjectId, name: &str) -> Vec<&Record<Workspace>> {
+            self.workspaces
+                .iter()
+                .filter(|r| r.body.project == project && r.body.name == name)
+                .collect()
+        }
+        fn terminal(&self, terminal: TerminalId) -> Option<(TerminalState, Option<i32>)> {
+            (terminal == self.terminal).then_some((TerminalState::Running, None))
+        }
+        fn online(&self) -> bool {
+            self.online
+        }
+        fn unreachable_for(&self) -> Duration {
+            self.unreachable
+        }
+    }
+
+    fn the_source(online: bool) -> Source {
+        Source {
+            online,
+            unreachable: if online {
+                Duration::ZERO
+            } else {
+                Duration::from_secs(77)
+            },
+            workspaces: vec![workspace_record(machine(9), 1, false, 6, 1, "fac/7-1")],
+            terminal: TerminalId(id(60)),
+        }
+    }
+
+    const VIMS: HostKind = HostKind::Vims;
+
+    #[test]
+    fn a_hosted_view_gives_the_fleets_workspaces_then_the_hosts() {
+        let fleet = StoreView::builder()
+            .workspace(workspace_record(machine(1), 1, false, 5, 1, "fac/7-1"))
+            .build();
+        let host = the_source(true);
+        let hosted = HostedView {
+            fleet: &fleet,
+            host: Some((VIMS, &host)),
+        };
+        let found = hosted.workspaces_named(project(1), "fac/7-1");
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[0].owner, machine(1));
+        assert_eq!(found[1].owner, machine(9));
+        assert!(hosted.workspaces_named(project(1), "fac/8-1").is_empty());
+        let alone = HostedView {
+            fleet: &fleet,
+            host: None,
+        };
+        assert_eq!(alone.workspaces_named(project(1), "fac/7-1").len(), 1);
+    }
+
+    #[test]
+    fn a_hosted_view_reads_a_terminal_from_the_host_when_it_knows_it_else_from_the_fleet() {
+        let fleet = StoreView::builder()
+            .online(machine(1))
+            .terminal(terminal_record(
+                machine(1),
+                false,
+                31,
+                TerminalState::Exited,
+                Some(3),
+            ))
+            .build();
+        let host = the_source(true);
+        let hosted = HostedView {
+            fleet: &fleet,
+            host: Some((VIMS, &host)),
+        };
+        assert_eq!(
+            hosted.terminal(TerminalId(id(31))),
+            Some((TerminalState::Exited, Some(3)))
+        );
+        assert_eq!(
+            hosted.terminal(host.terminal),
+            Some((TerminalState::Running, None))
+        );
+        assert_eq!(hosted.terminal(TerminalId(id(99))), None);
+    }
+
+    #[test]
+    fn a_hosted_view_answers_a_hosts_reachability_from_vims_and_a_machines_from_the_fleet() {
+        let fleet = StoreView::builder()
+            .online(machine(1))
+            .unreachable(machine(2), Duration::from_secs(40))
+            .build();
+        let vims = Target::Host(HostKind::Vims);
+        let up = the_source(true);
+        let hosted = HostedView {
+            fleet: &fleet,
+            host: Some((VIMS, &up)),
+        };
+        assert!(hosted.online(vims));
+        assert_eq!(hosted.unreachable_for(vims), Duration::ZERO);
+        assert!(hosted.online(Target::Machine(machine(1))));
+        assert_eq!(
+            hosted.unreachable_for(Target::Machine(machine(2))),
+            Duration::from_secs(40)
+        );
+        let down = the_source(false);
+        let hosted = HostedView {
+            fleet: &fleet,
+            host: Some((VIMS, &down)),
+        };
+        assert!(!hosted.online(vims));
+        assert_eq!(hosted.unreachable_for(vims), Duration::from_secs(77));
+        assert!(hosted.online(Target::Machine(machine(1))));
+        let none = HostedView {
+            fleet: &fleet,
+            host: None,
+        };
+        assert!(!none.online(vims));
+        assert_eq!(none.unreachable_for(vims), Duration::ZERO);
+        assert_eq!(none.held(vims), None);
+    }
+
+    #[test]
+    fn a_hosted_view_keeps_sessions_archives_and_samples_to_the_fleet() {
+        let fleet = StoreView::builder()
+            .online(machine(1))
+            .workspace(workspace_record(machine(1), 1, true, 5, 1, "fac/7-1"))
+            .session(session_record(
+                machine(1),
+                1,
+                false,
+                40,
+                5,
+                SessionState::Working,
+            ))
+            .build();
+        let hosted = HostedView {
+            fleet: &fleet,
+            host: None,
+        };
+        assert!(hosted.archived(WorkspaceId(id(5))));
+        assert!(hosted.session_of(WorkspaceId(id(5))).is_some());
+        assert_eq!(
+            hosted.session_state(SessionId(id(40))),
+            Some(SessionState::Working)
+        );
+        assert!(hosted.samples().is_empty());
+        assert!(hosted.session_turn(SessionId(id(40))).is_none());
     }
 }

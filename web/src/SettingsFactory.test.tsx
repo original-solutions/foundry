@@ -95,8 +95,10 @@ describe("SettingsFactory", () => {
     const { calls } = await show();
     type("Poll seconds", "5");
     fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
-    await waitFor(() => expect(row("Poll seconds").textContent).toContain("poll_seconds must be a whole number from 10 to 60"));
-    expect(bar()?.textContent).toContain("poll_seconds must be a whole number from 10 to 60");
+    // Said with the row's own label, not the setting's key.
+    await waitFor(() => expect(row("Poll seconds").textContent).toContain("Poll interval must be a whole number from 10 to 60"));
+    expect(bar()?.textContent).toContain("Poll interval must be a whole number from 10 to 60");
+    expect(screen.queryByText(/poll_seconds/)).toBeNull();
     await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
     expect(calls.filter((c) => c.method === "POST")).toHaveLength(0);
     expect(row("Max runs").textContent).not.toContain("must be");

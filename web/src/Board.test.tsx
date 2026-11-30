@@ -39,6 +39,8 @@ const records = (state: SessionState = "working"): AnyRecord[] => [
 
 const answers: Record<string, () => Response | Promise<Response>> = {};
 let reads: string[] = [];
+/** The JSON body of each /archive request, by url. */
+let archiveBodies: { url: string; body: unknown }[] = [];
 /** What the board's reads of the attention list and of the waiting creates answer. */
 let attention: unknown[] = [];
 let placements: unknown[] = [];
@@ -71,6 +73,7 @@ function scroll(name: string, onScreen: boolean) {
 
 beforeEach(() => {
   reads = [];
+  archiveBodies = [];
   attention = [];
   placements = [];
   attentionReads = 0;
@@ -96,7 +99,8 @@ beforeEach(() => {
   answers["/api/workspaces/w3/pr"] = () => json(404, { error: "workspace not found" });
   vi.stubGlobal(
     "fetch",
-    vi.fn(async (url: string) => {
+    vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/archive")) archiveBodies.push({ url, body: typeof init?.body === "string" ? JSON.parse(init.body) : undefined });
       if (url === "/api/attention") {
         attentionReads += 1;
         return json(200, { items: attention });
@@ -115,7 +119,7 @@ afterEach(() => {
 
 const Machines = createContext<MachineView[]>([]);
 
-async function show(machines: MachineView[], onChanges = vi.fn(), props: Partial<ComponentProps<typeof Board>> = {}, served = false, path = "/") {
+async function show(machines: MachineView[], onChanges = vi.fn(), props: Partial<ComponentProps<typeof Board>> = {}, served = false, path = "/", client = new QueryClient()) {
   function Shown() {
     const machines = useContext(Machines);
     const board = (
@@ -145,7 +149,6 @@ async function show(machines: MachineView[], onChanges = vi.fn(), props: Partial
     history: createMemoryHistory({ initialEntries: [path] }),
   });
   await router.load();
-  const client = new QueryClient();
   const tree = (list: MachineView[]) => (
     <Machines.Provider value={list}>
       <QueryClientProvider client={client}>
@@ -154,7 +157,7 @@ async function show(machines: MachineView[], onChanges = vi.fn(), props: Partial
     </Machines.Provider>
   );
   const view = render(tree(machines));
-  return { router, client, update: (next: MachineView[]) => view.rerender(tree(next)) };
+  return { router, client, update: (next: MachineView[]) => view.rerender(tree(next)), unmount: view.unmount };
 }
 
 const card = (name: string) => screen.getByRole("article", { name });
@@ -1039,5 +1042,151 @@ describe("Filtered to one machine", () => {
     fireEvent.click(link);
     await waitFor(() => expect(router.state.location.pathname).toBe("/shipping"));
     expect(screen.getByRole("button", { name: "Show every machine" })).toBeDefined();
+  });
+});
+
+describe("The Quiet lane's sweep", () => {
+  const two = () => settings({ machines: [{ id: ME, name: "studio", address: "" }, { id: OTHER, name: "laptop", address: "" }] });
+  /** Two machines: three ended terminals (two here, one on the laptop) and two empty workspaces (one each). */
+  const swept = (): AnyRecord[] => [
+    ...records(),
+    terminal(ME, "t5", "w1", "exited", { exit_code: 0 }),
+    terminal(ME, "t6", "w1", "exited", { exit_code: 0 }),
+    workspace(ME, "w7", "empty here"),
+    sample(OTHER, 1),
+    workspace(OTHER, "w8", "far off"),
+    terminal(OTHER, "t9", "w8", "exited", { exit_code: 0 }),
+    workspace(OTHER, "w9", "far empty"),
+  ];
+  const quiet = () => within(screen.getByRole("region", { name: "Quiet" }));
+  const closed = () => reads.filter((u) => u.endsWith("/close")).sort();
+  const archived = () => reads.filter((u) => u.endsWith("/archive")).sort();
+
+  beforeEach(() => {
+    for (const id of ["t5", "t6", "t9"]) answers[`/api/terminals/${id}/close`] = () => new Response(null, { status: 204 });
+    for (const id of ["w7", "w9"]) answers[`/api/workspaces/${id}/archive`] = () => new Response(null, { status: 204 });
+  });
+
+  it("puts Clear N ended and Archive N empty in the Quiet lane's header, counted across every machine, before its cards", async () => {
+    await show(fleet(swept(), two()), vi.fn(), {}, true);
+    const heading = quiet().getByRole("heading", { name: "Quiet" });
+    const head = heading.closest("section > div")!;
+    const cards = quiet().getAllByRole("article");
+    expect(cards.length).toBeGreaterThan(0);
+    for (const name of ["Clear 3 ended", "Archive 2 empty"]) {
+      const button = quiet().getByRole("button", { name });
+      expect(head.contains(button)).toBe(true);
+      expect(button.compareDocumentPosition(cards[0]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    }
+  });
+
+  it("clears every ended terminal of every machine in one click, asking nothing", async () => {
+    await show(fleet(swept(), two()), vi.fn(), {}, true);
+    fireEvent.click(quiet().getByRole("button", { name: "Clear 3 ended" }));
+    await waitFor(() => expect(closed()).toEqual(["/api/terminals/t5/close", "/api/terminals/t6/close", "/api/terminals/t9/close"]));
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("archives every empty workspace of every machine in one click, asking nothing, and says it is archiving", async () => {
+    answers["/api/workspaces/w7/archive"] = () => new Promise<Response>(() => {});
+    answers["/api/workspaces/w9/archive"] = () => new Promise<Response>(() => {});
+    await show(fleet(swept(), two()), vi.fn(), {}, true);
+    fireEvent.click(quiet().getByRole("button", { name: "Archive 2 empty" }));
+    const busy = await quiet().findByRole("button", { name: "Archiving 2…" });
+    expect(busy.hasAttribute("disabled")).toBe(true);
+    expect(archived()).toEqual(["/api/workspaces/w7/archive", "/api/workspaces/w9/archive"]);
+    expect(archiveBodies.map((a) => a.body)).toEqual([{ force: false }, { force: false }]);
+    await waitFor(() => expect(within(card("empty here")).getByText("Archiving…")).toBeDefined());
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("says how many it kept and could not archive, and why", async () => {
+    answers["/api/workspaces/w7/archive"] = () => json(409, { uncommitted: ["a.txt"], unpushed: [], submodules: [], detached: false });
+    answers["/api/workspaces/w9/archive"] = () => json(500, { error: "disk full" });
+    await show(fleet(swept(), two()), vi.fn(), {}, true);
+    fireEvent.click(quiet().getByRole("button", { name: "Archive 2 empty" }));
+    expect((await quiet().findByRole("status")).textContent).toBe(
+      "1 kept: it has work archiving would lose. Archive it from its card. Could not archive 1 of the 2 empty workspaces: disk full.",
+    );
+  });
+
+  it("keeps a sweep under way, and what it said, across leaving the lanes or the board and coming back", async () => {
+    const answer: Record<string, (r: Response) => void> = {};
+    answers["/api/workspaces/w7/archive"] = () => new Promise<Response>((done) => (answer.w7 = done));
+    answers["/api/workspaces/w9/archive"] = () => new Promise<Response>((done) => (answer.w9 = done));
+    const first = await show(fleet(swept(), two()), vi.fn(), {}, true);
+    fireEvent.click(quiet().getByRole("button", { name: "Archive 2 empty" }));
+    await quiet().findByRole("button", { name: "Archiving 2…" });
+    await act(() => first.router.navigate({ to: "/shipping" }));
+    expect(screen.queryByRole("region", { name: "Quiet" })).toBeNull();
+    await act(() => first.router.navigate({ to: "/" }));
+    expect(quiet().getByRole("button", { name: "Archiving 2…" }).hasAttribute("disabled")).toBe(true);
+    // Off the board altogether, as to a terminal, and back: a new board on the same page.
+    first.unmount();
+    const { unmount, client } = await show(fleet(swept(), two()), vi.fn(), {}, true, "/", first.client);
+    const busy = quiet().getByRole("button", { name: "Archiving 2…" });
+    expect(busy.hasAttribute("disabled")).toBe(true);
+    fireEvent.click(busy);
+    expect(archived()).toEqual(["/api/workspaces/w7/archive", "/api/workspaces/w9/archive"]);
+    unmount();
+    await act(async () => {
+      answer.w7!(json(409, { uncommitted: ["a.txt"], unpushed: [], submodules: [], detached: false }));
+      answer.w9!(json(500, { error: "disk full" }));
+    });
+    await show(fleet(swept(), two()), vi.fn(), {}, true, "/", client);
+    expect((await quiet().findByRole("status")).textContent).toBe(
+      "1 kept: it has work archiving would lose. Archive it from its card. Could not archive 1 of the 2 empty workspaces: disk full.",
+    );
+  });
+
+  it("leaves a workspace already being archived out of Archive N empty", async () => {
+    answers["/api/workspaces/w7/archive"] = () => new Promise<Response>(() => {});
+    const { client } = await show(fleet(swept(), two()), vi.fn(), {}, true);
+    act(() => void client.getMutationCache().build(client, archiveOf("w7")).execute(false));
+    fireEvent.click(await quiet().findByRole("button", { name: "Archive 1 empty" }));
+    await waitFor(() => expect(archived()).toEqual(["/api/workspaces/w7/archive", "/api/workspaces/w9/archive"]));
+    expect(archiveBodies.filter((a) => a.url.endsWith("/w7/archive"))).toHaveLength(1);
+  });
+
+  it("waits while the fleet shown is stale, both buttons disabled", async () => {
+    await show(fleet(swept(), two()), vi.fn(), { stale: true }, true);
+    expect(quiet().getByRole("button", { name: "Clear 3 ended" }).hasAttribute("disabled")).toBe(true);
+    expect(quiet().getByRole("button", { name: "Archive 2 empty" }).hasAttribute("disabled")).toBe(true);
+  });
+
+  it("leaves a workspace of a live factory run out of Archive N empty, and counts a held-up run's", async () => {
+    const run = withFactory(fleet(swept(), two()), factoryStatus("p1", { "original-solutions__foundry__162__1": ["w7"] }));
+    await show(run, vi.fn(), {}, true);
+    expect(quiet().getByRole("button", { name: "Archive 1 empty" })).toBeDefined();
+  });
+
+  it("shows the Quiet lane, with no cards, while only a sweep has something to do", async () => {
+    // The one workspace works, so it sits in the Working lane; its shell ended.
+    const working = [sample(ME, 1), workspace(ME, "w1", "fix login"), terminal(ME, "t1", "w1"), session(ME, "s1", "w1", "t1", "working"), terminal(ME, "t5", "w1", "exited", { exit_code: 0 })];
+    await show(fleet(working, settings()), vi.fn(), {}, true);
+    expect(screen.queryByRole("article", { name: "fix login" })).not.toBeNull();
+    expect(within(quiet().getByRole("heading", { name: "Quiet" }).closest("section")!).queryAllByRole("article")).toEqual([]);
+    expect(quiet().getByRole("button", { name: "Clear 1 ended" })).toBeDefined();
+  });
+
+  it("shows no sweep, and no Quiet lane it has no cards for, when there is nothing to clear or archive", async () => {
+    await show(fleet([sample(ME, 1), workspace(ME, "w1", "fix login"), terminal(ME, "t1", "w1"), session(ME, "s1", "w1", "t1", "working")], settings()), vi.fn(), {}, true);
+    expect(screen.queryByRole("region", { name: "Quiet" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^(Clear \d+ ended|Archive \d+ empty)$/ })).toBeNull();
+  });
+
+  it("narrows its counts to the machine the board is filtered to", async () => {
+    await show(fleet(swept(), two()), vi.fn(), {}, true, `/?machine=${OTHER}`);
+    expect(quiet().getByRole("button", { name: "Clear 1 ended" })).toBeDefined();
+    expect(quiet().getByRole("button", { name: "Archive 1 empty" })).toBeDefined();
+  });
+
+  it.each([
+    ["/shipping", "article"],
+    ["/timeline", "region"],
+  ] as const)("is on the lanes only, not on %s", async (path, role) => {
+    await show(fleet(swept(), two()), vi.fn(), {}, true, path);
+    await screen.findAllByRole(role);
+    expect(screen.queryByRole("button", { name: /^(Clear \d+ ended|Archive \d+ empty)$/ })).toBeNull();
   });
 });

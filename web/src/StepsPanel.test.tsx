@@ -39,6 +39,8 @@ describe("StepsPanel", () => {
     expect(steps[0]).toContain("Edit src/login.test.ts");
     expect(steps[1]).toContain("Claude needs your permission to use Bash");
     expect(turn.textContent).toContain("Needs you");
+    // Each step's time says it is an age, not how long the step took.
+    expect(steps[0]).toMatch(/(now|\d+[smhd] ago)$/);
   });
 
   it("folds an earlier turn to its prompt, what it did and how long it took, and opens it on a click", async () => {
