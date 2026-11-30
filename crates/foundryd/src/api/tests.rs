@@ -2723,13 +2723,21 @@ async fn events_follow_a_peer_that_comes_online_writes_and_goes_offline() {
         .send(serde_json::to_string(&heartbeat).unwrap())
         .await
         .unwrap();
-    let online = loop {
-        if let UiMessage::State { online, .. } = next_message(&mut socket).await {
-            break online.expect("the state carries the online set");
+    // The hello changes the peer's protocols before the heartbeat puts it online, so a state
+    // without it can come first when a tick falls between the two.
+    let online = tokio::time::timeout(WAIT, async {
+        loop {
+            if let UiMessage::State { online, .. } = next_message(&mut socket).await {
+                let online = online.expect("the state carries the online set");
+                if online.contains(&peer) {
+                    return online;
+                }
+            }
         }
-    };
+    })
+    .await
+    .expect("the state comes again with the peer online");
     assert!(daemon.peers.online().contains(&peer));
-    assert!(online.contains(&peer), "{online:?}");
     assert!(online.contains(&daemon.me), "{online:?}");
 
     let session = peer_session(peer, 1, SessionState::Working);
