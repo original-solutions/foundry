@@ -143,3 +143,30 @@ describe("Usage", () => {
     await waitFor(() => expect(calls.map((c) => c.id).sort()).toEqual(["m1", "m1", "m2", "m2"]));
   });
 });
+
+// Every source file in src, tests included, to check how each one names the modules it imports.
+const everySource = import.meta.glob(["./**/*.ts", "./**/*.tsx"], { query: "?raw", import: "default", eager: true }) as Record<string, string>;
+
+describe("the Usage module's name", () => {
+  it("is imported by a path that finds the same file on a case-insensitive disk as on a case-sensitive one", () => {
+    // usage.ts and Usage.tsx differ only in case. A bare "./Usage" finds Usage.tsx on Linux, but on a
+    // case-insensitive disk (macOS) the bundler tries ".ts" first and finds usage.ts, so that import has to spell its extension.
+    const files = Object.keys(everySource).map((path) => path.replace(/^\.\//, ""));
+    const wrong: string[] = [];
+    for (const [path, source] of Object.entries(everySource)) {
+      const dir = path.replace(/^\.\//, "").replace(/[^/]*$/, "");
+      for (const [, spec] of source.matchAll(/from "(\.\/[^"]+)"/g)) {
+        if (/\.[cm]?[jt]sx?$/.test(spec)) continue;
+        const target = dir + spec.slice(2);
+        for (const ext of [".ts", ".tsx"]) {
+          const sensitive = files.find((f) => f === target + ext);
+          const insensitive = files.find((f) => f.toLowerCase() === (target + ext).toLowerCase());
+          if (insensitive === undefined) continue;
+          if (sensitive !== insensitive) wrong.push(`${path} imports "${spec}"`);
+          break;
+        }
+      }
+    }
+    expect(wrong).toEqual([]);
+  });
+});
