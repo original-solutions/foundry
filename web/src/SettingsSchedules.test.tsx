@@ -63,8 +63,9 @@ describe("SettingsSchedules", () => {
 
     const on = row("Bump the deps");
     expect(on.textContent).toContain("demo");
-    expect(on.textContent).toContain("nightly-deps");
     expect(on.textContent).toContain("Weekdays at 09:00 · Australia/Brisbane");
+    // The row shows what the issue lists, and no more: the project, then the schedule in words with its zone.
+    expect(on.querySelectorAll("p")[1].textContent).toBe("demo · Weekdays at 09:00 · Australia/Brisbane");
     expect(on.textContent).toContain("Next run Tue 1 Dec, 09:00");
     expect(on.textContent).toContain("Last fired Mon 30 Nov, 09:00");
     expect(on.textContent).not.toContain("and run the tests");

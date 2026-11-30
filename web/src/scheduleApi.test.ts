@@ -100,6 +100,11 @@ describe("schedule fields", () => {
     expect(whenOf("week", "23:59", "sun")).toEqual({ every: "week", day: "sun", hour: 23, minute: 59 });
   });
 
+  it("reads a time a browser gives with seconds, and nothing from a time with more after it", () => {
+    expect(whenOf("day", "09:00:30", "mon")).toEqual({ every: "day", hour: 9, minute: 0 });
+    expect(whenOf("day", "09:00x", "mon")).toBeUndefined();
+  });
+
   it("reads no When from a blank time or one that is not a time", () => {
     expect(whenOf("day", "", "mon")).toBeUndefined();
     expect(whenOf("day", "9am", "mon")).toBeUndefined();
@@ -118,6 +123,14 @@ describe("schedule fields", () => {
     // Cyrillic letters are 2 bytes each: the first five words make 64 bytes once made a branch.
     expect(scheduleStem("проверяй размер базы данных каждый")).toBe("проверяй размер базы");
     expect(bytes("проверяй размер базы")).toBeLessThanOrEqual(40);
+  });
+
+  it("keeps a name whose branch is exactly 40 bytes, and cuts one of 41", () => {
+    expect(scheduleStem("a".repeat(40))).toBe("a".repeat(40));
+    // 20 Cyrillic letters are 40 bytes; one more ASCII letter makes 41.
+    expect(scheduleStem("д".repeat(20))).toBe("д".repeat(20));
+    expect(scheduleStem("д".repeat(20) + "a")).toBe("д".repeat(20));
+    expect(scheduleStem("a".repeat(41))).toBe("a".repeat(40));
   });
 
   it("cuts a single word that is still over 40 bytes by characters", () => {
