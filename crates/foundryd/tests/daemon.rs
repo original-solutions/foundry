@@ -15,6 +15,9 @@ compile_error!(
 #[cfg(not(debug_assertions))]
 compile_error!("run these tests in a debug build: a release build asks the real Tailscale");
 
+#[path = "../src/test_env.rs"]
+mod test_env;
+
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr, TcpListener};
 use std::os::unix::fs::PermissionsExt as _;

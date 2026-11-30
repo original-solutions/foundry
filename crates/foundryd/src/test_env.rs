@@ -50,6 +50,31 @@ fn is_index(rest: &str) -> bool {
     !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit())
 }
 
+/// Drops a build session's variables from this process's environment (#601: a build session's
+/// shell carries them, and every child a test or the code under test starts would inherit
+/// them). It runs as the binary loads, so no fixture has to remove them from each child it
+/// starts, and a git the code under test starts in this process, which no fixture sees, gets
+/// none either. A test about one of them sets it on the child it starts.
+extern "C" fn drop_session_vars() {
+    for (name, _) in std::env::vars_os() {
+        if carried(&name) {
+            // SAFETY: this runs from the binary's initialisers, before `main`, so the process
+            // has one thread and nothing else reads or writes the environment.
+            unsafe { std::env::remove_var(&name) };
+        }
+    }
+}
+
+/// [`drop_session_vars`] as an initialiser: the loader runs it before `main`, before the test
+/// harness starts a thread.
+#[used]
+// SAFETY: these sections hold a list of initialiser pointers, and this is one: an `extern "C"`
+// function that takes nothing and returns nothing, which ignores the arguments the loader may
+// pass.
+#[cfg_attr(target_os = "linux", unsafe(link_section = ".init_array"))]
+#[cfg_attr(target_os = "macos", unsafe(link_section = "__DATA,__mod_init_func"))]
+static DROP_SESSION_VARS: extern "C" fn() = drop_session_vars;
+
 #[cfg(test)]
 mod tests {
     use std::process::Command;
