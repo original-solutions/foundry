@@ -1170,6 +1170,7 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
             results.pass = pass;
             results.generation = generation;
             results.idle = Some(world.tracker.hide(&idle));
+            results.to_remove = world.worker.to_remove();
             memo.last = Some(results.clone());
             write(world, &mut report, status::build(results));
             return report;
@@ -1215,11 +1216,14 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
     match one.go() {
         Ok(()) => {
             let Pass {
-                results,
+                mut results,
                 mut report,
                 memo,
                 ..
             } = one;
+            // The host's workspaces as they stand once the pass has acted. A pass that fails
+            // repeats these, as it repeats the rest of the last good results.
+            results.to_remove = world.worker.to_remove();
             memo.failures = 0;
             memo.failed = None;
             memo.last = Some(results.clone());
@@ -1411,11 +1415,6 @@ pub(super) fn store_status(
 /// Writes `status` as this machine's record, and keeps it on the report.
 fn write(world: &World<'_>, report: &mut PassReport, mut status: FactoryStatus) {
     status.credential = world.credential.clone();
-    // Only the holder's status speaks for the project's workspaces, as they stand once the pass
-    // has acted.
-    if status.holds {
-        status.to_remove = world.worker.to_remove();
-    }
     let mut store = world.store.lock().unwrap_or_else(PoisonError::into_inner);
     if let Err(error) = store_status(&mut store, world.me, status.clone()) {
         tracing::warn!(project = %status.project, "factory: {error}");

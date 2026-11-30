@@ -1167,7 +1167,7 @@ fn host_refusal(
                     "cannot remove a project while its {} switch is on",
                     host.kind()
                 ))
-            } else if left_on_host(store, *id)? {
+            } else if left_on_host(store, held, *id)? {
                 Some(still_to_remove(
                     "remove a project",
                     held.project_host.get(id),
@@ -1232,7 +1232,8 @@ fn keeps_repo(
             host.kind()
         )));
     }
-    Ok(left_on_host(store, project)?.then(|| still_to_remove("change a project's repo", host)))
+    Ok(left_on_host(store, held, project)?
+        .then(|| still_to_remove("change a project's repo", host)))
 }
 
 /// Whether `new` takes out of the owners Vims builds for one that a project with Vims on has.
@@ -1260,9 +1261,30 @@ fn run_not_ended(store: &Store, url: &str) -> Result<bool, StoreError> {
     Ok(false)
 }
 
-/// Whether a workspace of `project` is still to be removed from a host, as the lease holder says:
-/// the statuses that hold the lease at the highest generation among those that hold it.
-fn left_on_host(store: &Store, project: ProjectId) -> Result<bool, StoreError> {
+/// Whether a workspace of `project` is still to be removed from a host: a `host_run` record of
+/// its repo still holds one, since the records keep a workspace until the host has said it has
+/// gone (P2c, "Workspaces left behind"), or the lease holder says so, in the statuses that hold
+/// the lease at the highest generation among those that hold it. The records answer even when
+/// the newest status was written by a pass that could not read the host.
+fn left_on_host(
+    store: &Store,
+    held: &SharedSettings,
+    project: ProjectId,
+) -> Result<bool, StoreError> {
+    let repo = held
+        .projects
+        .iter()
+        .find(|p| p.id == project)
+        .and_then(|p| github_repo(&p.repo));
+    if let Some(repo) = repo {
+        let held_one = store.host_runs(&repo)?.iter().any(|host| {
+            let foundry_proto::factory::HostRunBody::Vims(vims) = &host.body;
+            !vims.workspaces.is_empty()
+        });
+        if held_one {
+            return Ok(true);
+        }
+    }
     let statuses = store.statuses(project)?;
     let newest = statuses
         .iter()
@@ -1339,7 +1361,7 @@ fn project_host(
                  that has not ended"
             ));
         }
-        if left_on_host(store, project)? {
+        if left_on_host(store, held, project)? {
             return breaks(still_to_remove(
                 &format!("turn {kind} off or change its templates"),
                 Some(prev),

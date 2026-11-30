@@ -14,7 +14,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use foundry_proto::factory::{
-    FactoryStatus, FinishedRun, ForeignClaim, HeldUp, LiveRun, NotHolding, RunId, Waiting,
+    FactoryStatus, FinishedRun, ForeignClaim, HeldUp, HostWorkspace, LiveRun, NotHolding, RunId,
+    Waiting,
 };
 use foundry_proto::ids::{MachineId, ProjectId};
 
@@ -93,6 +94,9 @@ pub struct PassResults {
     pub finished: Vec<FinishedRun>,
     /// Issues in `triage` or `building` whose newest claim is not Foundry's.
     pub foreign: Vec<ForeignClaim>,
+    /// The project's workspaces on a host still to be removed, as the worker gives them once
+    /// the pass has acted.
+    pub to_remove: Vec<HostWorkspace>,
 }
 
 impl PassResults {
@@ -111,6 +115,7 @@ impl PassResults {
             gate_infra: Vec::new(),
             finished: Vec::new(),
             foreign: Vec::new(),
+            to_remove: Vec::new(),
         }
     }
 }
@@ -132,6 +137,7 @@ pub fn build(results: PassResults) -> FactoryStatus {
         gate_infra,
         mut finished,
         foreign,
+        to_remove,
     } = results;
     finished.truncate(FINISHED_KEPT);
     FactoryStatus {
@@ -149,7 +155,7 @@ pub fn build(results: PassResults) -> FactoryStatus {
         gate_infra,
         finished,
         foreign,
-        to_remove: Vec::new(),
+        to_remove,
         credential: None,
     }
 }
@@ -701,6 +707,7 @@ mod tests {
             gate_infra: vec![run(9)],
             finished: vec![finished(10)],
             foreign: foreign.clone(),
+            to_remove: Vec::new(),
         });
 
         assert_eq!(

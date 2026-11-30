@@ -2214,8 +2214,12 @@ fn a_new_holder_sees_through_a_change_vims_answered_with_the_workspace_and_sends
     set_up(&rig);
     rig.on("stop", r#"{"id":"wsp_1","status":"stopping"}"#);
     rig.worker().keep(build_id()).unwrap();
-    rig.on("show", r#"{"id":"wsp_1","status":"stopped"}"#)
-        .on("show", r#"{"id":"wsp_1","status":"stopped"}"#);
+    // The new holder reads the setup's last step ended, then sees the stop through.
+    rig.on(
+        "operation show",
+        r#"{"id":"op_3","status":"succeeded","exitCode":0}"#,
+    );
+    rig.on("show", r#"{"id":"wsp_1","status":"stopped"}"#);
     let fresh = rig.worker_with(Arc::default());
     tidy(&fresh);
     tidy(&fresh);

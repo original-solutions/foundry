@@ -691,7 +691,12 @@ impl<'a> VimsWorker<'a> {
         if let Some(operation) = self.state.op(workspace, key) {
             return Ok(Some(operation));
         }
-        let found = vims.operations_by_key(key)?.into_iter().next();
+        // An entry that is a workspace (`wsp_…`) is a change Vims answered with the workspace,
+        // not an operation: it has none to read, and the key is seen through another way.
+        let found = vims
+            .operations_by_key(key)?
+            .into_iter()
+            .find(|operation| !operation.id.starts_with("wsp_"));
         if let Some(operation) = &found {
             self.state.keep_op(workspace, key, &operation.id);
         }
