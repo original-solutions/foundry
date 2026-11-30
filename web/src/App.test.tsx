@@ -979,9 +979,11 @@ describe("App", () => {
       phone();
       mockActions();
       await open("/", { ...live, records: [sample(ME, 1)] });
-      // Launchpad's own button, which is not ours to rename: it opens the same page.
+      // Launchpad's own button, named like the bottom bar's tab: it opens the same page.
       expect(screen.getByRole("heading", { name: "What should Claude work on?" })).toBeDefined();
-      fireEvent.click(screen.getByRole("button", { name: "Show the sidebar" }));
+      const menu = within(document.querySelector("main")!).getAllByRole("button", { name: "Sessions" }).filter((b) => b !== tab());
+      expect(menu).toHaveLength(1);
+      fireEvent.click(menu[0]);
       expect(page()).not.toBeNull();
       expect(tab().getAttribute("aria-current")).toBe("page");
       expect(screen.queryByRole("heading", { name: "What should Claude work on?" })).toBeNull();
