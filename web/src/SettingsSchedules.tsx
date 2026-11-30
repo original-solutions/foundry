@@ -78,7 +78,7 @@ function Row({
             {name}
           </p>
           <p className="text-xs text-neutral-400">
-            {orphan ? <span className="text-amber-300">project removed</span> : project} · <code className="font-mono">{s.name}</code> · {whenText(s.when)} · {s.zone}
+            {orphan ? <span className="text-amber-300">project removed</span> : project} · {whenText(s.when)} · {s.zone}
           </p>
           <p className="text-xs text-neutral-500">
             <span className={s.paused && !orphan ? "text-amber-300" : undefined}>{nextText(s, orphan)}</span> · {s.fired === null ? "Never fired" : `Last fired ${slotText(s.fired, s.zone)}`}
