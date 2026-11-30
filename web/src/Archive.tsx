@@ -83,7 +83,8 @@ export function useLeaving(workspace: string): boolean {
  * shows what the run does next (`RUN_NEXT`) and End the run and archive, which asks for the
  * unforced archive. A dialog that has asked keeps its shape while open, so no button under the
  * pointer turns into Archive: a run stopped, held up or gone meanwhile is said to be no longer
- * live, with its new stage, and Leave it running becomes Close. One opened as today's asks once a
+ * live, with its new stage, and Leave it running becomes Close; one whose status is merely not
+ * known again (`statusUnknown`) stays live as last seen. One opened as today's asks once a
  * live run shows up, as when the factory status arrives late. Once the daemon held that archive
  * up, or it failed, the dialog is today's.
  *
@@ -128,7 +129,9 @@ export function ArchiveDialog({
   const [asked, setAsked] = useState(tended);
   if (tended && !asked) setAsked(tended);
   const asking = asked !== undefined && held === undefined && failed === undefined;
-  const live = tended !== undefined;
+  // A status not known again (a resend of the fleet drops every status until they follow) is no
+  // news: the run stays live as last seen, as alerts.ts keeps such a session tended.
+  const live = tended !== undefined || (asked !== undefined && workspace.statusUnknown === true);
 
   return (
     <Modal
