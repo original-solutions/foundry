@@ -10846,16 +10846,17 @@ mod tests {
                 .collect()
         }
 
-        /// Six ready issues and several passes before the builder's next sample: four runs are
-        /// placed on it, and the other two wait for a machine.
+        /// Six issues made ready two at a time, a pass after each two, then two passes more, all
+        /// before the builder's next sample: each pass's claims count the runs the passes before
+        /// it placed. Four runs are placed on the builder, and the other two wait for a machine.
         #[test]
         fn several_passes_before_the_next_sample_place_four_runs_on_a_machine_of_four() {
             let mut rig = one_project();
-            for issue in READY {
-                rig.hub.ready(issue);
-            }
             let mut last = None;
-            for _ in 0..5 {
+            for pass in 0..5 {
+                for issue in READY.chunks(2).nth(pass).unwrap_or_default() {
+                    rig.hub.ready(*issue);
+                }
                 let report = rig.pass();
                 assert_eq!(report.failed, None, "{report:?}");
                 last = Some(report);
@@ -10898,9 +10899,11 @@ mod tests {
         }
 
         /// Two runs of the six are placed on the builder as on the day, and the other four are
-        /// ready. With `restarted`, the daemon started again since: the book is new, seeded
-        /// from the ledger as the service seeds it. Several passes before the builder's next
-        /// sample place two more runs on it, four in all, and the last two wait for a machine.
+        /// ready. The book is new and has never held the two runs. With `restarted`, it is
+        /// seeded from the ledger as the service seeds it when the daemon starts, and already
+        /// counts them on the builder before any pass; without, the first pass's own read of
+        /// the ledger is what counts them. Several passes before the builder's next sample place
+        /// two more runs on it, four in all, and the last two wait for a machine.
         fn placed_runs_as_on_the_day_and_several_passes(restarted: bool) {
             let mut rig = one_project();
             let (earlier, ready) = READY.split_at(2);
@@ -10912,6 +10915,11 @@ mod tests {
             }
             if restarted {
                 seed(&rig.book, &rig.ledger, project_id(), REPO).unwrap();
+                assert_eq!(
+                    rig.book.lock().counted(&rig.view).get(&builder_machine()),
+                    Some(&2),
+                    "the seeded book holds the two runs on the builder"
+                );
             }
             let mut last = None;
             for _ in 0..5 {
@@ -10939,7 +10947,7 @@ mod tests {
         }
 
         #[test]
-        fn runs_placed_as_on_the_day_count_toward_the_limit_over_several_passes() {
+        fn runs_placed_as_on_the_day_count_toward_the_limit_in_a_book_that_never_held_them() {
             placed_runs_as_on_the_day_and_several_passes(false);
         }
 
