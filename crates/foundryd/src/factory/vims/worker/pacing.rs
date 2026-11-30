@@ -25,11 +25,12 @@ const KEEP_EVERY: u64 = 5 * 60_000;
 
 impl VimsWorker<'_> {
     /// Writes the spans each run waited in that `limits.minutes` leaves out to its record, so a
-    /// holder that restarts or takes the lease over leaves them out of `limits.minutes` too. A pass writes a run's record
-    /// when a wait has ended and its span is not in the record, or the open waits have grown the
-    /// excused time by [`KEEP_EVERY`]; otherwise it writes nothing. A run whose first create is
-    /// held for room has no record yet: it gets one with no workspaces, and the create that
-    /// follows adds its workspace to it. A record that cannot be written is told of and the pass goes on.
+    /// holder that restarts or takes the lease over leaves them out of `limits.minutes` too. A
+    /// pass writes a run's record when a wait has ended and its span is not in the record, or the
+    /// open waits have grown the excused time by [`KEEP_EVERY`]; otherwise it writes nothing. A
+    /// run whose first create is held for room has no record yet: it gets one with no
+    /// workspaces, and the create that follows adds its workspace to it. A record that cannot be
+    /// written is told of and the pass goes on.
     pub(super) fn keep_excused(&self) {
         let now = self.now_ms();
         let mut runs: Vec<(RunId, Vec<(u64, u64)>)> = self

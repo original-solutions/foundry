@@ -14,7 +14,8 @@
 //! is written before a call, so a holder that dies after Vims took the call finds it by its key,
 //! and one that dies before sends it once. The waits themselves stay in memory, but their
 //! excused spans, which `limits.minutes` leaves out, are written to the record too
-//! ([`VimsWorker::keep_excused`]), so a holder that restarts or takes the lease over leaves them out of `limits.minutes` too.
+//! ([`VimsWorker::keep_excused`]), so a holder that restarts or takes the lease over leaves them
+//! out of `limits.minutes` too.
 //!
 //! [`VimsView`] is what the pass reads of Vims, once: whether `vims` answers, how long it has
 //! not, the workspaces the `host_run` records hold, and how each one's setup stands.
