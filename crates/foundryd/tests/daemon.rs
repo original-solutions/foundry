@@ -1694,6 +1694,46 @@ fn the_project_routes_refuse_a_request_from_another_site() {
     assert_eq!(ask(&remove, "evil.example", None, ""), 403);
 }
 
+#[test]
+fn the_schedule_routes_refuse_a_request_from_another_site() {
+    use std::io::{Read as _, Write as _};
+    let mut fixture = Fixture::new();
+    fixture.start();
+    let ask = |method: &str, path: &str, host: &str, origin: Option<&str>, body: &str| {
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", fixture.port)).unwrap();
+        let origin = origin.map_or_else(String::new, |o| format!("Origin: {o}\r\n"));
+        write!(
+            stream,
+            "{method} {path} HTTP/1.1\r\nHost: {host}\r\n{origin}Connection: close\r\n\
+             Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).unwrap();
+        response.split(' ').nth(1).unwrap().parse::<u16>().unwrap()
+    };
+    let here = format!("127.0.0.1:{}", fixture.port);
+    let foreign = Some("http://evil.example");
+    // Served here: a schedule with no name is refused by the route itself.
+    let nameless = format!(
+        r#"{{"project":"{}","base":"","name":"","model":"sonnet","prompt":"x","when":{{"every":"day","hour":9,"minute":0}},"zone":"UTC"}}"#,
+        ProjectId::random()
+    );
+    assert_eq!(ask("POST", "/api/schedules", &here, None, &nameless), 422);
+    assert_eq!(ask("GET", "/api/schedules", &here, None, ""), 200);
+    assert_eq!(ask("GET", "/api/schedules", &here, foreign, ""), 403);
+    let id = foundry_proto::ids::ScheduleId::random();
+    for path in [
+        "/api/schedules".to_owned(),
+        format!("/api/schedules/{id}/pause"),
+        format!("/api/schedules/{id}/remove"),
+    ] {
+        assert_eq!(ask("POST", &path, &here, foreign, ""), 403, "{path}");
+        assert_eq!(ask("POST", &path, "evil.example", None, ""), 403, "{path}");
+    }
+}
+
 /// `GET /api/machines` once it answers 200: which machine is this one, and the list.
 fn machines(fixture: &Fixture) -> (String, Vec<serde_json::Value>) {
     let (status, body) = fixture.call("GET", "/api/machines", None);

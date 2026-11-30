@@ -377,4 +377,40 @@ mod tests {
             assert_eq!(next(&s, now), None, "{when:?}");
         }
     }
+
+    #[test]
+    fn a_slot_is_due_at_its_instant_unless_armed_at_it() {
+        let slot = ms("2026-12-01T09:00:00+10:00");
+        let s = schedule(NINE, BRISBANE, slot - 1, None);
+        assert_eq!(latest_due(&s, slot), Some(slot));
+        let s = schedule(NINE, BRISBANE, slot, None);
+        assert_eq!(latest_due(&s, slot), None);
+    }
+
+    #[test]
+    fn each_weekday_lands_on_its_own_date() {
+        // Monday 2026-11-30 at noon.
+        let monday = ms("2026-11-30T12:00:00+10:00");
+        let days = [
+            Day::Mon,
+            Day::Tue,
+            Day::Wed,
+            Day::Thu,
+            Day::Fri,
+            Day::Sat,
+            Day::Sun,
+        ];
+        for (offset, day) in days.into_iter().enumerate() {
+            let when = When::Week {
+                day,
+                hour: 9,
+                minute: 0,
+            };
+            let s = schedule(when, BRISBANE, 0, None);
+            // Monday 09:00 is already past at noon, so Monday's next is a week on.
+            let date = if offset == 0 { 7 } else { offset };
+            let expected = ms("2026-11-30T09:00:00+10:00") + date as u64 * 86_400_000;
+            assert_eq!(next(&s, monday), Some(expected), "{day:?}");
+        }
+    }
 }

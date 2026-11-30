@@ -477,14 +477,52 @@ mod tests {
         assert_eq!(stored.name, safe_branch("Nightly deps"));
         assert_eq!(stored.base, "main");
         assert_eq!(stored.project, id);
+        assert_eq!(stored.prompt, "update the dependencies");
+        assert_eq!(stored.model, "sonnet");
+        assert_eq!(
+            stored.when,
+            When::Weekday {
+                hour: 9,
+                minute: 30
+            }
+        );
+        assert_eq!(stored.zone, "Australia/Brisbane");
         assert!(!stored.paused);
+        let mut asked = held(id, &safe_branch("Nightly deps"), false);
+        asked.when = When::Weekday {
+            hour: 9,
+            minute: 30,
+        };
+        asked.armed = stored.armed;
         let json: Value = serde_json::from_str(&body).unwrap();
         assert_eq!(
             json["next"].as_u64(),
-            schedule::next(&stored, stored.armed),
+            schedule::next(&asked, asked.armed),
             "{body}"
         );
         assert!(json["next"].as_u64().is_some());
+    }
+
+    #[tokio::test]
+    async fn the_edges_a_schedule_accepts_are_201() {
+        let p = project("foundry");
+        let id = p.id;
+        let served = Served::new(move |_, s| s.projects = vec![p]).await;
+        let mut body = request(id);
+        body["name"] = json!("n".repeat(NAME_AT_MOST));
+        body["when"] = json!({ "every": "day", "hour": 23, "minute": 59 });
+        let (status, text) = served.post("/api/schedules", Some(body)).await;
+        assert_eq!(status, 201, "{text}");
+    }
+
+    #[test]
+    fn a_model_that_could_be_read_as_an_option_is_refused() {
+        for good in ["sonnet", "claude-opus-5-5"] {
+            assert!(one_word("model", good).is_ok(), "{good}");
+        }
+        for bad in ["", "-x", "--dangerously", "two words", "tab\there", "nl\n"] {
+            assert!(one_word("model", bad).is_err(), "{bad:?}");
+        }
     }
 
     #[tokio::test]
@@ -507,7 +545,9 @@ mod tests {
             }
         })
         .await;
+        let before = SystemWall.now();
         let (status, body) = served.get("/api/schedules").await;
+        let after = SystemWall.now();
         assert_eq!(status, 200, "{body}");
         let json: Value = serde_json::from_str(&body).unwrap();
         let rows = json["schedules"].as_array().unwrap();
@@ -527,8 +567,13 @@ mod tests {
         );
         assert_eq!(rows[0]["paused"], true);
         assert!(rows[0]["next"].is_null(), "paused: {body}");
-        assert!(rows[1]["next"].as_u64().is_some(), "{body}");
-        assert!(rows[2]["next"].as_u64().is_some(), "{body}");
+        for (row, fixture) in [(&rows[1], &schedules[1]), (&rows[2], &schedules[0])] {
+            let next = row["next"].as_u64();
+            assert!(
+                next >= schedule::next(fixture, before) && next <= schedule::next(fixture, after),
+                "{body}"
+            );
+        }
         assert!(rows[3]["next"].is_null(), "project gone: {body}");
         assert_eq!(rows[3]["project"], gone.to_string());
         assert_eq!(
