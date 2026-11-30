@@ -85,8 +85,8 @@
 //! [`SCHEDULES_SINCE`]: [`keep_schedules`], [`schedule_seen`] and a refusal to pass an edit of
 //! one to an acting machine before it. [`breaks`] judges their four edits, and reads the wall
 //! clock the coordinator was given ([`WallClock`]) for a create and a resume, and rewrites each
-//! accepted one to a [`Edit::CreateSchedule`] with the whole value, and [`merge`] keeps the later
-//! `fired` of two copies and never brings a removed schedule back.
+//! accepted create, pause or fired edit to a [`Edit::CreateSchedule`] with the whole value, and
+//! [`merge`] keeps the later `fired` of two copies and never brings a removed schedule back.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
@@ -1172,6 +1172,18 @@ struct Facts {
     vims: Option<(VimsAsk, Result<(), String>)>,
 }
 
+/// The first machine in `held`'s list, other than this one, not known to speak protocol `needs`
+/// or later, with the protocol it speaks when known.
+fn behind(held: &SharedSettings, facts: &Facts, needs: u16) -> Option<(MachineId, Option<u16>)> {
+    held.machines
+        .iter()
+        .filter(|machine| machine.id != facts.me)
+        .find_map(|machine| match facts.protocols.get(&machine.id) {
+            Some(speaks) if *speaks >= needs => None,
+            speaks => Some((machine.id, speaks.copied())),
+        })
+}
+
 /// The project rule `edit` breaks in `held` and the workspaces `store` holds, as a fixed phrase
 /// that names no setting value, or the edit to number. A project for an id `held` does not hold
 /// breaks it when another project has its name, compared trimmed and in any case. Removing a
@@ -1238,24 +1250,17 @@ fn schedule_verdict(held: &SharedSettings, edit: &Edit, facts: &Facts) -> Option
             {
                 return breaks("holds another schedule of that project with that name");
             }
-            for machine in held.machines.iter().filter(|m| m.id != facts.me) {
-                match facts.protocols.get(&machine.id) {
-                    Some(speaks) if *speaks >= SCHEDULES_SINCE => {}
-                    Some(speaks) => {
-                        return breaks(&format!(
-                            "cannot create a schedule while machine {} speaks protocol {speaks}, \
-                             below {SCHEDULES_SINCE}",
-                            machine.id
-                        ));
-                    }
-                    None => {
-                        return breaks(&format!(
-                            "cannot create a schedule while the protocol of machine {} is not \
-                             known",
-                            machine.id
-                        ));
-                    }
-                }
+            if let Some((machine, speaks)) = behind(held, facts, SCHEDULES_SINCE) {
+                return breaks(&match speaks {
+                    Some(speaks) => format!(
+                        "cannot create a schedule while machine {machine} speaks protocol \
+                         {speaks}, below {SCHEDULES_SINCE}"
+                    ),
+                    None => format!(
+                        "cannot create a schedule while the protocol of machine {machine} is \
+                         not known"
+                    ),
+                });
             }
             holds(Schedule {
                 armed: facts.now,
@@ -1558,23 +1563,16 @@ fn project_host(
         if fleet_login.is_empty() {
             return breaks(rules::NO_FLEET_LOGIN.to_owned());
         }
-        for machine in held.machines.iter().filter(|m| m.id != facts.me) {
-            match facts.protocols.get(&machine.id) {
-                Some(speaks) if *speaks >= HOSTS_SINCE => {}
-                Some(speaks) => {
-                    return breaks(format!(
-                        "cannot turn {kind} on while machine {} speaks protocol {speaks}, below \
-                         {HOSTS_SINCE}",
-                        machine.id
-                    ));
-                }
-                None => {
-                    return breaks(format!(
-                        "cannot turn {kind} on while the protocol of machine {} is not known",
-                        machine.id
-                    ));
-                }
-            }
+        if let Some((machine, speaks)) = behind(held, facts, HOSTS_SINCE) {
+            return breaks(match speaks {
+                Some(speaks) => format!(
+                    "cannot turn {kind} on while machine {machine} speaks protocol {speaks}, \
+                     below {HOSTS_SINCE}"
+                ),
+                None => format!(
+                    "cannot turn {kind} on while the protocol of machine {machine} is not known"
+                ),
+            });
         }
         if run_not_ended(store, &entry.repo)? {
             return breaks(format!(
