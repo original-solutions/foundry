@@ -77,6 +77,11 @@ const NO_CONNECTION: &str = "Vims gives no GitHub connection to grant";
 /// Why a gate whose record names no connection could not run its grant or its removal.
 const NO_RECORDED_CONNECTION: &str = "the record names no GitHub connection for the gate's grant";
 
+/// Why a gate whose record has lost its provision count or its checkout path, as a build from
+/// before them leaves a record it writes, is run no further: which of its commands ran, or where
+/// they run, cannot be told.
+const GATE_RECORD_INCOMPLETE: &str = "the gate's record holds no provision count or checkout path, so which of its commands ran, or where, cannot be told";
+
 /// How long a setup command may run, in seconds.
 pub const COMMAND_SECONDS: u64 = 1800;
 
@@ -968,14 +973,19 @@ fn op_by_key(
     Ok(found.map(|operation| operation.id))
 }
 
+/// What an operation printed, through P2's comment rule: empty when its logs cannot be read.
+/// Read once, for a build's setup and a gate's alike; reading them again is #702.
+fn read_logs(vims: &dyn Vims, operation: &str) -> String {
+    vims.operation_logs(operation)
+        .map(|logs| text::for_comment(&logs))
+        .unwrap_or_default()
+}
+
 /// What an operation printed as words for a reason: its logs through P2's comment rule, or
 /// `fallback` when it printed nothing or its logs cannot be read. Vims's output is not known to
 /// hold no secret, so nothing else reaches an event or a comment.
 fn logs_reason(vims: &dyn Vims, operation: &str, fallback: String) -> String {
-    let logs = vims
-        .operation_logs(operation)
-        .map(|logs| text::for_comment(&logs))
-        .unwrap_or_default();
+    let logs = read_logs(vims, operation);
     if logs.trim().is_empty() {
         fallback
     } else {
@@ -1370,20 +1380,11 @@ impl<'a> VimsWorker<'a> {
         &self,
         vims: &dyn Vims,
         workspace: WorkspaceId,
-        role: Role,
     ) -> Result<Result<String, String>, WorkerError> {
         if let Some(path) = self.state.checkout(workspace) {
             return Ok(Ok(path));
         }
-        let named = if is_gate(role) {
-            self.scope
-                .options
-                .gate_template()
-                .or_else(|| self.scope.options.template())
-        } else {
-            self.scope.options.template()
-        };
-        let name = named.ok_or_else(|| {
+        let name = self.scope.options.template().ok_or_else(|| {
             WorkerError::Failed("the project's host settings name no Vims template".into())
         })?;
         let template = match vims.template(name) {
@@ -1495,17 +1496,24 @@ impl<'a> VimsWorker<'a> {
             ))
         })?;
         let id = workspace_id(run, entry.role);
-        // A gate's path is the one recorded with its key; a record with none is read from the
-        // template, as a build's is.
-        let cwd = match entry.gate_path.clone().filter(|_| is_gate(entry.role)) {
-            Some(path) => path,
-            None => match self.checkout_path(vims, id, entry.role)? {
+        // A gate's path is the one recorded with its key, never the template's now; a build's
+        // is read from its template.
+        let cwd = if is_gate(entry.role) {
+            match entry.gate_path.clone() {
+                Some(path) => path,
+                None => {
+                    self.cannot(id, entry.role, step, GATE_RECORD_INCOMPLETE);
+                    return Ok(Sent::Settled);
+                }
+            }
+        } else {
+            match self.checkout_path(vims, id)? {
                 Ok(cwd) => cwd,
                 Err(why) => {
                     self.cannot(id, entry.role, step, &text::for_comment(&why));
                     return Ok(Sent::Settled);
                 }
-            },
+            }
         };
         let exec = Exec {
             cwd: Some(cwd),
@@ -1655,8 +1663,8 @@ impl<'a> VimsWorker<'a> {
         if *limit_secs != COMMAND_SECONDS {
             return refuse("a gate's commands are stopped after the limit the Vims worker holds");
         }
-        // The newest round's own key and path: no key on an entry a takeover adopted from `vims
-        // show`, and no path on a record written before paths were kept.
+        // The newest round's own key and path: neither on an entry a takeover adopted from `vims
+        // show`, or on one a build from before them wrote.
         let round = self
             .snapshot()
             .iter()
@@ -1669,8 +1677,8 @@ impl<'a> VimsWorker<'a> {
                     .find(|w| !is_gate(w.role))
                     .map(|w| (w.gate_source.clone(), w.gate_path.clone()))
             });
-        let Some((Some(source), path)) = round else {
-            return refuse("the round holds no source key for its gate");
+        let Some((Some(source), Some(path))) = round else {
+            return refuse("the round holds no source key and checkout path for its gate");
         };
         let vims = self.client()?;
         let repo = &self.scope.repo;
@@ -1715,14 +1723,11 @@ impl<'a> VimsWorker<'a> {
             sleep_starts: Default::default(),
             gate_source: None,
             provisions: Some(provisions),
-            gate_path: path.clone(),
+            gate_path: Some(path),
             grant_connection: Some(connection.id.clone()),
         };
         let id = workspace_id(run, role);
         self.write(run, |vims| vims.workspaces.push(entry.clone()))?;
-        if let Some(path) = &path {
-            self.state.keep_checkout(id, path);
-        }
         let sent = self.send_step(vims, run, &entry, &Step::Create, 1)?;
         self.sent(run, &entry, &Step::Create, 1, sent)?;
         Ok(id)
@@ -1904,10 +1909,7 @@ impl<'a> VimsWorker<'a> {
         if is_gate(role) {
             // A gate's output is read through P2's comment rule too, and a tail is made of it
             // that the fleet's gate result reads: the failing command named, with its output.
-            let logs = vims
-                .operation_logs(operation)
-                .map(|logs| text::for_comment(&logs))
-                .unwrap_or_default();
+            let logs = read_logs(vims, operation);
             if vims_gate::before_commands(step) {
                 let said = format!("ended with exit code {code}");
                 let why = if logs.trim().is_empty() {
@@ -2246,6 +2248,17 @@ impl Worker for VimsWorker<'_> {
         };
         // A workspace that is ending sends no further setup step.
         if self.state.setup(workspace) != SetupState::Running || ending(&entry) {
+            return Ok(());
+        }
+        // Read with no provision count, a gate's steps would be numbered afresh, and a command
+        // that ran would be sent again under another step's key.
+        if is_gate(entry.role) && entry.provisions.is_none() {
+            self.state.set_setup(
+                workspace,
+                SetupState::CouldNotRun {
+                    reason: GATE_RECORD_INCOMPLETE.to_owned(),
+                },
+            );
             return Ok(());
         }
         let stepped = self.step(self.client()?, &run, entry);

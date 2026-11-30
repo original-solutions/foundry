@@ -730,7 +730,7 @@ fn a_gate_is_made_only_at_a_commit_with_the_coordinator_s_commands_and_a_known_g
 }
 
 #[test]
-fn a_round_whose_gate_key_is_not_known_makes_no_gate() {
+fn a_round_whose_gate_key_or_path_is_not_known_makes_no_gate() {
     let rig = Rig::new();
     round(&rig);
     // As a takeover that adopted the build from `vims show` holds it (#365).
@@ -745,6 +745,22 @@ fn a_round_whose_gate_key_is_not_known_makes_no_gate() {
         panic!("no gate key, no gate");
     };
     assert!(said.contains("gate"), "{said}");
+    assert_eq!(rig.calls_of("new").len(), 1);
+    // A round whose gate key is known and whose gate path is not, as a build from before the
+    // path writes it: no gate either.
+    let rig = Rig::new();
+    round(&rig);
+    rig.worker()
+        .write_entry(&run(), Role::Build, |e| e.gate_path = None)
+        .unwrap();
+    rig.on("templates show", TEMPLATE);
+    rig.on("connection list", CONNECTIONS);
+    let Err(WorkerError::Failed(said)) =
+        rig.worker().create(VIMS, gate_request(1, HEAD, commands()))
+    else {
+        panic!("no gate path, no gate");
+    };
+    assert!(said.contains("checkout path"), "{said}");
     assert_eq!(rig.calls_of("new").len(), 1);
     // With no round at all, none either.
     let rig = Rig::new();
@@ -1269,4 +1285,49 @@ fn a_failed_gate_whose_removal_vims_keeps_refusing_holds_the_build_s_wake_listed
     // `limits.minutes` counts the wait, so the run goes stuck once it runs out rather than
     // waiting for ever: none of it is left out.
     assert!(rig.place(&rig.paced(100, 900)).excused.is_empty());
+}
+
+#[test]
+fn a_gate_record_rewritten_without_its_provision_count_or_its_path_runs_nothing_more() {
+    for lost in ["provisions", "gate_path"] {
+        let rig = Rig::new();
+        round(&rig);
+        script_gate(&rig, 1, &[]);
+        rig.worker()
+            .create(VIMS, gate_request(1, HEAD, commands()))
+            .unwrap();
+        let provision = "exec provision:1".to_owned();
+        for _ in 0..10 {
+            if gate_steps(&rig, 1).contains(&provision) {
+                break;
+            }
+            rig.worker().advance(gate_id(1)).unwrap();
+        }
+        assert!(gate_steps(&rig, 1).contains(&provision), "{lost}");
+        // A build that predates the field takes the lease and writes the record without it.
+        rig.worker()
+            .write_entry(&run(), Role::Gate(1), |entry| match lost {
+                "provisions" => entry.provisions = None,
+                _ => entry.gate_path = None,
+            })
+            .unwrap();
+        let sent = gate_steps(&rig, 1);
+        // The next holder, with no state of its own, and a gate template that has moved since.
+        rig.fake.when(
+            "templates show",
+            "widgets-gate",
+            Reply::ok(GATE_TEMPLATE.replace("/workspace/gated", "/workspace/moved")),
+        );
+        let state: Arc<VimsState> = Arc::default();
+        for _ in 0..4 {
+            let _ = with_gate_template_state(&rig, state.clone()).advance(gate_id(1));
+        }
+        let settled = state.setup(gate_id(1));
+        assert!(
+            matches!(settled, SetupState::CouldNotRun { .. }),
+            "{lost}: {settled:?}"
+        );
+        // No command was sent again, under its own key or a renumbered one.
+        assert_eq!(gate_steps(&rig, 1), sent, "{lost}");
+    }
 }
