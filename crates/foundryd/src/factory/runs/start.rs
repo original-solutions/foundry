@@ -1413,9 +1413,20 @@ fn build(
             Some((TerminalState::Exited, _)) => {
                 // A machine that cannot be reached is asked again; one that answered it has no
                 // tail gives the reason alone, which ends the run.
+                //
+                // On a host, a setup that exited with no code is an outcome that stays
+                // unknown: its reason is that outcome itself, the first line of the tail.
+                let unknown = matches!(target, Target::Host(_))
+                    && matches!(ctx.view.terminal(terminal), Some((_, None)));
                 let stop = match ctx.tail(terminal) {
                     Ok(tail) => Stop {
-                        reason: SETUP_FAILED.into(),
+                        reason: match tail.lines().find(|line| !line.trim().is_empty()) {
+                            Some(line) if unknown => {
+                                let line: String = line.trim().chars().take(200).collect();
+                                format!("{SETUP_FAILED}: {}", text::sanitize(&line, false))
+                            }
+                            _ => SETUP_FAILED.into(),
+                        },
                         session_text: Some(messages::prepare_output_tail(&tail)),
                         recorded_text: Some(text::sanitize(&tail, true)),
                         ..Stop::default()
@@ -1423,10 +1434,9 @@ fn build(
                     Err(RunError::Worker(WorkerError::Failed(_))) => Stop::new(SETUP_FAILED),
                     Err(error) => return Err(error),
                 };
+                let reason = stop.reason.clone();
                 go_stuck(ctx, issue, at, "setup-failed", stop, None)?;
-                return Ok(StartStep::Stuck {
-                    reason: SETUP_FAILED.into(),
-                });
+                return Ok(StartStep::Stuck { reason });
             }
             _ => {
                 ctx.advance(workspace)?;
