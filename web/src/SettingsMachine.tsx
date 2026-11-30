@@ -33,7 +33,7 @@ export function SettingsMachine({ state, machines, here, machineId }: PageProps 
       <div key={machine.id} className="flex flex-col gap-8">
         <Update machine={machine} machines={machines} here={here} />
         <Shared machine={machine} />
-        <MachineKept machine={machine} held={state.held[machine.id]} protocols={state.protocols} here={here} />
+        <MachineKept machine={machine} held={state.held[machine.id]} capabilities={state.capabilities} here={here} />
         {machine.listed && here !== undefined && machine.id !== here && <Remove machine={machine} />}
       </div>
     </Page>

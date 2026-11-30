@@ -143,7 +143,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use foundry_proto::factory::MachineHeld;
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
-use foundry_proto::messages::{PROTOCOL, UiMessage};
+use foundry_proto::messages::{Capabilities, PROTOCOL, UiMessage};
 use foundry_proto::settings::{SettingValue, SharedSettings};
 use serde::Deserialize;
 use tokio::net::TcpListener;
@@ -667,13 +667,19 @@ async fn full_state_for(
 > {
     let (versions, records, settings) = api.peers.state_snapshot_for(online).await?;
     let (held_at, held) = on_store(&api.store, read_helds).await?;
+    let protocols = api.peers.protocols();
+    let capabilities = protocols
+        .iter()
+        .map(|(machine, protocol)| (*machine, Capabilities::of(*protocol)))
+        .collect();
     let state = UiMessage::State {
         protocol: PROTOCOL,
         records,
         settings: shown(settings),
         online: Some(online.iter().copied().collect()),
         held,
-        protocols: api.peers.protocols(),
+        protocols,
+        capabilities,
     };
     Ok((state, versions, held_at))
 }

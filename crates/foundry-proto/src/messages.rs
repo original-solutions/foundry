@@ -159,6 +159,29 @@ impl PeerMessage {
     }
 }
 
+/// What a machine takes from a peer, as the protocol its link speaks lets it. The daemon works
+/// it out from each link and sends it to the UI, which asks nothing of a protocol number.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Capabilities {
+    /// The machine takes secrets and a default login from a peer: protocol
+    /// [`MACHINE_SETTINGS_SINCE`] or later.
+    #[serde(default)]
+    pub machine_settings: bool,
+    /// The machine knows hosts' fleet settings and tokens: protocol [`HOSTS_SINCE`] or later.
+    #[serde(default)]
+    pub hosts: bool,
+}
+
+impl Capabilities {
+    /// What a machine whose link speaks `protocol` takes.
+    pub fn of(protocol: u16) -> Self {
+        Self {
+            machine_settings: protocol >= MACHINE_SETTINGS_SINCE,
+            hosts: protocol >= HOSTS_SINCE,
+        }
+    }
+}
+
 /// A message from the daemon to the UI, tagged by `type`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -178,6 +201,10 @@ pub enum UiMessage {
         /// The protocol each machine with an open link speaks, and the daemon itself.
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
         protocols: BTreeMap<MachineId, u16>,
+        /// What each machine in `protocols` takes, as its protocol lets it. None from a daemon
+        /// that predates it.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        capabilities: BTreeMap<MachineId, Capabilities>,
     },
     /// One record changed.
     Record { protocol: u16, record: AnyRecord },
@@ -585,7 +612,10 @@ mod tests {
             hosts,
         };
         assert_eq!(Capabilities::of(6), both(false, false));
-        assert_eq!(Capabilities::of(MACHINE_SETTINGS_SINCE - 1), both(false, false));
+        assert_eq!(
+            Capabilities::of(MACHINE_SETTINGS_SINCE - 1),
+            both(false, false)
+        );
         assert_eq!(Capabilities::of(7), both(true, false));
         assert_eq!(Capabilities::of(8), both(true, true));
         assert_eq!(Capabilities::of(PROTOCOL), both(true, true));
@@ -614,8 +644,7 @@ mod tests {
 
         let mut without = json.clone();
         without.as_object_mut().unwrap().remove("capabilities");
-        let UiMessage::State { capabilities, .. } = serde_json::from_value(without).unwrap()
-        else {
+        let UiMessage::State { capabilities, .. } = serde_json::from_value(without).unwrap() else {
             panic!("not a state");
         };
         assert!(capabilities.is_empty());

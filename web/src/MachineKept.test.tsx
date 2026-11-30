@@ -315,7 +315,7 @@ describe("MachineKept", () => {
     type("Token", "ghp_typed");
     await lock({});
     expect(document.body.innerHTML).not.toContain("ghp_typed");
-    await lock({ [OTHER]: 7 });
+    await lock({ [OTHER]: speaking(7) });
     expect(value("Login")).toBe("");
     expect(value("Token")).toBe("");
     expect(document.body.innerHTML).not.toContain("ghp_typed");
@@ -326,7 +326,7 @@ describe("MachineKept", () => {
     type("New gateway key", "k-typed");
     await lock({});
     expect(document.body.innerHTML).not.toContain("k-typed");
-    await lock({ [OTHER]: 7 });
+    await lock({ [OTHER]: speaking(7) });
     expect(value("New gateway key")).toBe("");
     expect(document.body.innerHTML).not.toContain("k-typed");
   });

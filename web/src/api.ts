@@ -112,6 +112,14 @@ export interface MachineHeld {
   vims?: boolean | null;
 }
 
+/** What a machine takes from a peer, as the daemon works it out from the protocol its link speaks. */
+export interface Capabilities {
+  /** It takes secrets and a default login from a peer. */
+  machine_settings: boolean;
+  /** It knows hosts' fleet settings and tokens. */
+  hosts: boolean;
+}
+
 export type UiMessage =
   | {
       type: "state";
@@ -123,6 +131,8 @@ export type UiMessage =
       held?: Record<string, MachineHeld>;
       /** The protocol each open link speaks, by machine id; this machine's own is the daemon's. */
       protocols?: Record<string, number>;
+      /** What each machine in `protocols` takes from a peer, by machine id. Absent from a daemon that predates it. */
+      capabilities?: Record<string, Capabilities>;
     }
   | { type: "held"; protocol: number; machine: string; held: MachineHeld }
   | { type: "record"; protocol: number; record: AnyRecord }
