@@ -18,7 +18,18 @@
 //! making the run stuck. Ending a turn is #362's, and the room a create or a start needs is
 //! #364's.
 
+use super::turns::{newest, probe_turn};
 use super::*;
+use crate::factory::vims::turns as scripts;
+use crate::factory::vims::turns::Probe;
+
+/// Whether the sessions of the workspace were ended, which records the end of its newest turn:
+/// the workspace itself is not ending, and the end of the turn is carried on all the same.
+fn is_ending_turn(entry: &VimsWorkspace) -> bool {
+    entry
+        .attempts
+        .contains_key(&Step::EndTurn(newest(entry)).to_string())
+}
 
 /// What a workspace that is ending says it waits on before its first carry-on in this holder's
 /// life.
@@ -28,7 +39,7 @@ const NOT_YET: &str = "its end has not been sent to Vims yet";
 const AWAY: &str = "Vims cannot be reached, so the workspace may still be running";
 
 /// What one change step came to, this pass.
-enum Came {
+pub(super) enum Came {
     /// Vims did it.
     Done,
     /// Vims took it, and it is under way.
@@ -44,19 +55,19 @@ enum Came {
 /// Where a workspace's pauses and starts stand. `start:<k>` is the k-th start whatever caused
 /// it, and a start sent for a workspace Vims put to sleep while a turn ran (`sleep_starts`) is no
 /// wake: only the others end a rest of ours.
-struct Rounds {
+pub(super) struct Rounds {
     /// The k of the newest `pause:<k>`.
-    pauses: u32,
+    pub pauses: u32,
     /// How many starts were wakes.
-    wakes: u32,
+    pub wakes: u32,
     /// The k of the newest `start:<k>` of any kind.
-    newest: u32,
+    pub newest: u32,
     /// The k of the newest wake, or 0.
-    newest_wake: u32,
+    pub newest_wake: u32,
 }
 
 impl Rounds {
-    fn of(entry: &VimsWorkspace) -> Self {
+    pub(super) fn of(entry: &VimsWorkspace) -> Self {
         let ks = |prefix: &str| -> Vec<u32> {
             entry
                 .attempts
@@ -79,13 +90,13 @@ impl Rounds {
     }
 
     /// Whether a workspace is at rest: its pauses are ahead of its wakes.
-    fn at_rest(&self) -> bool {
+    pub(super) fn at_rest(&self) -> bool {
         self.pauses > self.wakes
     }
 }
 
 /// The key of `step` of the workspace of `entry` at the attempt the record holds.
-fn key_at(run: &RunId, entry: &VimsWorkspace, step: &Step) -> Option<String> {
+pub(super) fn key_at(run: &RunId, entry: &VimsWorkspace, step: &Step) -> Option<String> {
     let attempt = entry.attempts.get(&step.to_string())?;
     Some(key(run, entry.role, step, *attempt))
 }
@@ -105,7 +116,7 @@ fn reached(step: &Step, state: &WorkspaceState) -> bool {
 }
 
 /// What the record's Vims id is needed for and missing.
-fn no_vims_id(run: &RunId, role: Role) -> WorkerError {
+pub(super) fn no_vims_id(run: &RunId, role: Role) -> WorkerError {
     WorkerError::Failed(format!(
         "the record of {run} holds no Vims id for its {role} workspace"
     ))
@@ -116,7 +127,7 @@ impl VimsWorker<'_> {
     /// through with `vims show` when Vims answered it with the workspace, its operation looked up
     /// by its key and read, or sent when Vims never took the key. Only a lost lease or a step the
     /// record does not hold is an error.
-    fn drive(
+    pub(super) fn drive(
         &self,
         vims: &dyn Vims,
         run: &RunId,
@@ -160,7 +171,7 @@ impl VimsWorker<'_> {
             Err(error) => return Ok(Came::NoAnswer(said(&error))),
         };
         Ok(match vims.operation(&operation) {
-            Ok(shown) => self.came(workspace, &key, &shown),
+            Ok(shown) => self.came(workspace, &key, &shown, step),
             Err(VimsError::Refused { refusal, .. }) if refusal.code == "NOT_FOUND" => Came::Failed(
                 format!("Vims no longer knows the operation of its {step} (key {key})"),
             ),
@@ -171,9 +182,20 @@ impl VimsWorker<'_> {
     /// What `operation` of the step under `key` says: done once it has finished. One that
     /// ended on quota, credit or a member's limit is refused for it, as if Vims had said so up
     /// front (V10), so a wake waits rather than fail.
-    fn came(&self, workspace: WorkspaceId, key: &str, operation: &Operation) -> Came {
+    fn came(&self, workspace: WorkspaceId, key: &str, operation: &Operation, step: &Step) -> Came {
         match &operation.state {
             OpState::Running | OpState::Other(_) => Came::Pending,
+            // The end of a turn is a command: one that exited with a failure has not ended it.
+            OpState::Finished
+                if matches!(step, Step::EndTurn(_)) && operation.exit_code != Some(0) =>
+            {
+                Came::Failed(format!(
+                    "its command exited with {}",
+                    operation
+                        .exit_code
+                        .map_or("no exit code".to_owned(), |code| format!("code {code}"))
+                ))
+            }
             OpState::Finished => {
                 self.state.mark_done(workspace, key);
                 Came::Done
@@ -239,6 +261,14 @@ impl VimsWorker<'_> {
             Step::Stop => vims.stop(on()?, key),
             Step::Remove => vims.remove(on()?, key),
             Step::Cancel(operation) => vims.cancel(operation, key),
+            // The end of a turn is a command run in the workspace, keyed like any other step.
+            Step::EndTurn(n) => vims
+                .exec(
+                    on()?,
+                    &scripts::end_exec(&scripts::session_dir(session_id(run, entry.role)), *n),
+                    key,
+                )
+                .map(Change::Operation),
             other => {
                 return Err(WorkerError::Failed(format!(
                     "{other} is not a change the Vims worker sends"
@@ -248,7 +278,7 @@ impl VimsWorker<'_> {
         Ok(match answer {
             Ok(Change::Operation(operation)) => {
                 self.state.keep_op(workspace, key, &operation.id);
-                self.came(workspace, key, &operation)
+                self.came(workspace, key, &operation, step)
             }
             // A cancel answered with the workspace has nothing more to show.
             Ok(Change::Workspace(_)) if matches!(step, Step::Cancel(_)) => {
@@ -275,7 +305,7 @@ impl VimsWorker<'_> {
 
     /// Writes `step` of the workspace at attempt 1 when the record holds no attempt of it, and
     /// answers the entry as it stands.
-    fn owe(
+    pub(super) fn owe(
         &self,
         run: &RunId,
         entry: VimsWorkspace,
@@ -291,7 +321,7 @@ impl VimsWorker<'_> {
     }
 
     /// `step` moved to the attempt after the one the record holds, for the next pass to send.
-    fn again(
+    pub(super) fn again(
         &self,
         run: &RunId,
         entry: &VimsWorkspace,
@@ -456,7 +486,7 @@ impl VimsWorker<'_> {
                 let HostRunBody::Vims(vims) = &host.body;
                 vims.workspaces
                     .iter()
-                    .filter(|w| ending(w))
+                    .filter(|w| ending(w) || is_ending_turn(w))
                     .map(|w| (host.run.clone(), w.role))
                     .collect::<Vec<_>>()
             })
@@ -468,6 +498,7 @@ impl VimsWorker<'_> {
                 );
             }
         }
+        self.tidy_turns();
     }
 
     /// The workspaces that are ending, as the records stand now, each with what is still owed
@@ -562,6 +593,9 @@ impl VimsWorker<'_> {
                 }
             }
         }
+        // The turn's processes: ended before the stop, which is still sent whatever this owes.
+        let mut turn_owed = Vec::new();
+        entry = self.end_turn(vims, run, entry, &mut turn_owed)?;
         // Something is being cancelled, or whether anything runs cannot be read.
         let may_run = !owed.is_empty();
         if entry.attempts.contains_key(&Step::Stop.to_string()) {
@@ -587,8 +621,12 @@ impl VimsWorker<'_> {
                 }
             }
         }
+        // A turn's processes that may still run hold the removal back, unless Vims shows the
+        // workspace stopped, which ends them.
+        let turn_runs = !turn_owed.is_empty() && !self.stopped(vims, &entry);
+        owed.extend(turn_owed);
         if entry.attempts.contains_key(&Step::Remove.to_string()) {
-            if may_run {
+            if may_run || turn_runs {
                 owed.push("its removal waits until nothing runs in it".to_owned());
             } else {
                 match self.drive(vims, run, &entry, &Step::Remove)? {
@@ -616,6 +654,154 @@ impl VimsWorker<'_> {
         self.state
             .set_owed(workspace, (!owed.is_empty()).then(|| owed.join("; ")));
         Ok(())
+    }
+
+    /// Ends the workspace's newest turn, as far as Vims lets it this pass: records `end-turn:<n>`
+    /// (from then on no turn is launched), and, only when Vims says the workspace runs and the
+    /// turn's supervisor id was written, runs the script that signals the supervisor's
+    /// descendants and its session and sees that none is left. A turn launched with no id written
+    /// cannot be found that way: the workspace's one `stop` is owed instead. What is still owed
+    /// is added to `owed`.
+    fn end_turn(
+        &self,
+        vims: &dyn Vims,
+        run: &RunId,
+        entry: VimsWorkspace,
+        owed: &mut Vec<String>,
+    ) -> Result<VimsWorkspace, WorkerError> {
+        let last = newest(&entry);
+        if last == 0 || is_gate(entry.role) {
+            return Ok(entry);
+        }
+        let step = Step::EndTurn(last);
+        let mut entry = self.owe(run, entry, &step)?;
+        let workspace = workspace_id(run, entry.role);
+        let Some(end_key) = key_at(run, &entry, &step) else {
+            return Ok(entry);
+        };
+        if self.state.is_done(workspace, &end_key) {
+            return Ok(entry);
+        }
+        // The command is sent already, by this holder or an earlier one: it is carried on.
+        let sent = match self.op_for(vims, workspace, &end_key) {
+            Ok(found) => found.is_some(),
+            Err(error) => {
+                owed.push(format!(
+                    "whether turn {last}'s end was sent cannot be read ({})",
+                    said(&error)
+                ));
+                return Ok(entry);
+            }
+        };
+        if !sent {
+            match self.to_end(vims, run, &entry, last) {
+                ToEnd::Nothing => {
+                    self.state.mark_done(workspace, &end_key);
+                    return Ok(entry);
+                }
+                ToEnd::Wait(why) => {
+                    owed.push(why);
+                    return Ok(entry);
+                }
+                ToEnd::Stop(why) => {
+                    entry = self.owe(run, entry, &Step::Stop)?;
+                    self.state.mark_done(workspace, &end_key);
+                    owed.push(why);
+                    return Ok(entry);
+                }
+                ToEnd::Processes => {}
+            }
+        }
+        match self.drive(vims, run, &entry, &step)? {
+            Came::Done => {}
+            Came::Pending => owed.push(format!("turn {last}'s processes are being ended")),
+            Came::NoAnswer(why) => owed.push(format!(
+                "turn {last}'s processes may still run: its end has no answer to read ({why})"
+            )),
+            Came::Refused(refusal) => {
+                entry = self.again(run, &entry, &step)?;
+                owed.push(text::for_comment(&format!(
+                    "Vims refused to end turn {last}'s processes ({refusal}), which is sent again"
+                )));
+            }
+            Came::Failed(why) => {
+                entry = self.again(run, &entry, &step)?;
+                owed.push(format!(
+                    "the end of turn {last}'s processes failed ({why}) and is sent again"
+                ));
+            }
+        }
+        Ok(entry)
+    }
+
+    /// What there is to end of turn `last`: read from its launch's operation, whether the
+    /// workspace runs, and one short `vims exec` that says whether a supervisor id was written.
+    fn to_end(&self, vims: &dyn Vims, run: &RunId, entry: &VimsWorkspace, last: u32) -> ToEnd {
+        let workspace = workspace_id(run, entry.role);
+        let launch = key_at(run, entry, &Step::Turn(last))
+            .unwrap_or_else(|| key(run, entry.role, &Step::Turn(last), 1));
+        let operation = match self.op_for(vims, workspace, &launch) {
+            // Vims never took it: nothing ran, and it is never sent now.
+            Ok(None) => return ToEnd::Nothing,
+            Ok(Some(operation)) => operation,
+            Err(error) => {
+                return ToEnd::Wait(format!(
+                    "whether turn {last} was launched cannot be read ({})",
+                    said(&error)
+                ));
+            }
+        };
+        let shown = match vims.operation(&operation) {
+            Ok(shown) => shown,
+            Err(VimsError::Refused { refusal, .. }) if refusal.code == "NOT_FOUND" => {
+                return ToEnd::Stop(format!(
+                    "Vims no longer knows turn {last}'s launch, so the workspace is stopped"
+                ));
+            }
+            Err(error) => {
+                return ToEnd::Wait(format!(
+                    "turn {last}'s launch cannot be read ({})",
+                    said(&error)
+                ));
+            }
+        };
+        match shown.state {
+            // Not cancelled: the script may be making its folder as it is read.
+            OpState::Running | OpState::Other(_) => {
+                return ToEnd::Wait(format!("turn {last}'s launch is being settled"));
+            }
+            OpState::Failed | OpState::Cancelled if shown.exit_code.is_none() => {
+                return ToEnd::Stop(format!(
+                    "whether turn {last} was launched cannot be told, so the workspace is stopped"
+                ));
+            }
+            _ => {}
+        }
+        let Some(vims_id) = entry.vims_id.as_deref() else {
+            return ToEnd::Wait("the workspace's Vims id is not known".to_owned());
+        };
+        match vims.show(vims_id) {
+            Ok(shown) if shown.state != WorkspaceState::Running => return ToEnd::Nothing,
+            Ok(_) => {}
+            Err(VimsError::Refused { refusal, .. }) if refusal.code == "NOT_FOUND" => {
+                return ToEnd::Nothing;
+            }
+            Err(error) => {
+                return ToEnd::Wait(format!(
+                    "whether the workspace runs cannot be read ({})",
+                    said(&error)
+                ));
+            }
+        }
+        let dir = scripts::session_dir(session_id(run, entry.role));
+        match probe_turn(vims, &self.state, workspace, vims_id, &dir, last) {
+            None => ToEnd::Wait(format!("turn {last}'s supervisor is being looked for")),
+            Some(Probe::NoFolder) => ToEnd::Nothing,
+            Some(Probe::NoPid) => ToEnd::Stop(format!(
+                "turn {last} was launched with no supervisor id written, so the workspace is stopped"
+            )),
+            Some(Probe::Alive | Probe::Gone { .. }) => ToEnd::Processes,
+        }
     }
 
     /// Whether Vims says it no longer has the workspace.
@@ -729,6 +915,18 @@ impl VimsWorker<'_> {
         self.state.forget(workspace_id(run, role));
         Ok(())
     }
+}
+
+/// What a turn that is to end leaves to do.
+enum ToEnd {
+    /// Nothing ran, or nothing runs.
+    Nothing,
+    /// Something cannot be read yet: asked again next pass, with the words for the status.
+    Wait(String),
+    /// The turn cannot be found: the workspace is stopped, which ends whatever runs.
+    Stop(String),
+    /// The supervisor's id was written: its processes are ended by the command.
+    Processes,
 }
 
 /// What a create whose answer named no workspace made.

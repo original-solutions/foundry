@@ -19,20 +19,21 @@
 //!
 //! Rest, wake, keep, the end of a workspace's sessions and its removal are [`ends`]'s: each is
 //! a keyed step recorded before it is sent, and [`VimsWorker::tidy`] carries every one still
-//! owed on, each pass, until Vims has done it. Turns and the gate's workspace are other issues'
-//! (#362, #363); their calls answer as the doc of each says.
+//! owed on, each pass, until Vims has done it. A session's turns are [`turns`]'s: Claude Code
+//! launched once each by a supervisor in the workspace, and read from the result file it
+//! publishes. The gate's workspace is another issue's (#363).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use foundry_proto::factory::{
-    FactoryBody, FactoryRecord, HostKind, HostRun, HostRunBody, HostWorkspace, RunId, VimsOptions,
-    VimsRun, VimsWorkspace,
+    FactoryBody, FactoryRecord, HostKind, HostRun, HostRunBody, HostWorkspace, RunId, SessionTurn,
+    VimsOptions, VimsRun, VimsWorkspace,
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
-use foundry_proto::record::{Record, Workspace};
-use foundry_proto::state::TerminalState;
+use foundry_proto::record::{Record, Session, Workspace};
+use foundry_proto::state::{SessionState, TerminalState};
 
 use super::ids::{session_id, setup_terminal, workspace_id};
 use super::{
@@ -129,6 +130,8 @@ struct Known {
     /// What is still owed on a workspace that is ending, as its last carry-on found: `None`
     /// before one in this holder's life, and `Some(None)` once nothing is.
     owed: Option<Option<String>>,
+    /// What this holder knows of the workspace's turns ([`turns`]).
+    turns: turns::Turns,
 }
 
 impl VimsState {
@@ -474,6 +477,31 @@ impl<'a> Shape<'a> {
     }
 }
 
+/// The operation Vims took under `key`: the one `state` kept, else the first `operation list`
+/// gives for the key, kept from then on. `None` is a key Vims never took. The one rule for
+/// finding the operation of a call whose answer was lost (P2c, "Keys"), for the worker and for
+/// the view alike.
+fn op_by_key(
+    vims: &dyn Vims,
+    state: &VimsState,
+    workspace: WorkspaceId,
+    key: &str,
+) -> Result<Option<String>, VimsError> {
+    if let Some(operation) = state.op(workspace, key) {
+        return Ok(Some(operation));
+    }
+    // An entry that is a workspace (`wsp_…`) is a change Vims answered with the workspace,
+    // not an operation: it has none to read, and the key is seen through another way.
+    let found = vims
+        .operations_by_key(key)?
+        .into_iter()
+        .find(|operation| !operation.id.starts_with("wsp_"));
+    if let Some(operation) = &found {
+        state.keep_op(workspace, key, &operation.id);
+    }
+    Ok(found.map(|operation| operation.id))
+}
+
 /// What a send answered, for the caller to settle.
 enum Sent {
     /// Vims answered, or did not.
@@ -688,19 +716,7 @@ impl<'a> VimsWorker<'a> {
         workspace: WorkspaceId,
         key: &str,
     ) -> Result<Option<String>, VimsError> {
-        if let Some(operation) = self.state.op(workspace, key) {
-            return Ok(Some(operation));
-        }
-        // An entry that is a workspace (`wsp_…`) is a change Vims answered with the workspace,
-        // not an operation: it has none to read, and the key is seen through another way.
-        let found = vims
-            .operations_by_key(key)?
-            .into_iter()
-            .find(|operation| !operation.id.starts_with("wsp_"));
-        if let Some(operation) = &found {
-            self.state.keep_op(workspace, key, &operation.id);
-        }
-        Ok(found.map(|operation| operation.id))
+        op_by_key(vims, &self.state, workspace, key)
     }
 
     /// The checkout path of the project's repo in `template`: the source that names it, or the
@@ -831,7 +847,7 @@ impl<'a> VimsWorker<'a> {
 
     /// Sends `step` at `attempt` under its key, and answers what Vims said. Only a call that
     /// cannot be made at all is an error here.
-    fn send(
+    fn send_step(
         &self,
         vims: &dyn Vims,
         run: &RunId,
@@ -967,7 +983,7 @@ impl<'a> VimsWorker<'a> {
             }
             e.attempts.insert(name, 1);
         })?;
-        let sent = self.send(vims, run, &written, next, 1)?;
+        let sent = self.send_step(vims, run, &written, next, 1)?;
         self.sent(run, &written, next, 1, sent)
     }
 
@@ -1028,7 +1044,7 @@ impl<'a> VimsWorker<'a> {
             .map_err(|e| from_vims(&format!("looking up the {step} step"), &e))?;
         let Some(operation) = found else {
             // Vims never took it: sent now, under its key.
-            let sent = self.send(vims, run, &entry, &step, attempt)?;
+            let sent = self.send_step(vims, run, &entry, &step, attempt)?;
             return self.sent(run, &entry, &step, attempt, sent);
         };
         let shown = match vims.operation(&operation) {
@@ -1180,41 +1196,35 @@ impl Worker for VimsWorker<'_> {
         };
         self.write(&run, |vims| vims.workspaces.push(entry.clone()))?;
         self.state.keep_checkout(id, &chosen.path);
-        let sent = self.send(vims, &run, &entry, &Step::Create, 1)?;
+        let sent = self.send_step(vims, &run, &entry, &Step::Create, 1)?;
         self.sent(&run, &entry, &Step::Create, 1, sent)?;
         Ok(id)
     }
 
-    /// Turns are #362's: the run waits.
+    /// Writes the session's first body and starts turn 1 ([`turns`]).
     fn start_session(
         &self,
-        _workspace: WorkspaceId,
-        _start: FactoryStart,
-        _first: Message,
+        workspace: WorkspaceId,
+        start: FactoryStart,
+        first: Message,
     ) -> Result<SessionId, WorkerError> {
-        Err(WorkerError::Unreachable(
-            "the Vims worker starts no session yet (#362)".into(),
-        ))
+        self.start_session_of(workspace, start, first)
     }
 
-    /// Turns are #362's: the send could not be made.
+    /// Writes the message's body, if it has one, and starts the next turn with `--resume`, once
+    /// per ledger message ([`turns`]).
     fn send(
         &self,
-        _session: SessionId,
-        _message: Message,
-        _only_if_prompts: Option<u64>,
+        session: SessionId,
+        message: Message,
+        only_if_prompts: Option<u64>,
     ) -> Result<u64, SendRefused> {
-        Err(SendRefused::Failed {
-            reason: "the Vims worker sends no message yet (#362)".into(),
-            prompts: None,
-        })
+        self.send_of(session, message, only_if_prompts)
     }
 
-    /// Turns are #362's: the run waits.
-    fn turn(&self, _session: SessionId, _n: u64) -> Result<TurnText, WorkerError> {
-        Err(WorkerError::Unreachable(
-            "the Vims worker reads no turn yet (#362)".into(),
-        ))
+    /// Turn `n`'s final message, from what the view read of its result file ([`turns`]).
+    fn turn(&self, session: SessionId, n: u64) -> Result<TurnText, WorkerError> {
+        self.turn_of(session, n)
     }
 
     /// The output of a failed setup, which went through P2's comment rule when it was read, or
@@ -1233,8 +1243,8 @@ impl Worker for VimsWorker<'_> {
         })
     }
 
-    /// Records that the workspace's sessions are to end, then cancels what still runs in it
-    /// ([`ends`]). Ending a turn is #362's.
+    /// Records that the workspace's sessions are to end, then cancels what still runs in it and
+    /// ends its turn ([`ends`]).
     fn end_sessions(&self, workspace: WorkspaceId) -> Result<(), WorkerError> {
         self.end_sessions_of(workspace)
     }
@@ -1312,6 +1322,8 @@ pub struct VimsView {
     unreachable: Duration,
     workspaces: Vec<Record<Workspace>>,
     terminals: BTreeMap<TerminalId, (TerminalState, Option<i32>)>,
+    sessions: BTreeMap<SessionId, turns::Seen>,
+    session_by_workspace: BTreeMap<WorkspaceId, SessionId>,
 }
 
 impl VimsView {
@@ -1336,6 +1348,10 @@ impl VimsView {
         let unreachable = state.heard(online, now);
         let mut workspaces = Vec::new();
         let mut terminals = BTreeMap::new();
+        let mut sessions = BTreeMap::new();
+        let mut session_by_workspace = BTreeMap::new();
+        // The turns are read only while Vims answers; otherwise from what this holder knows.
+        let reading = vims.filter(|_| online);
         for host in runs {
             let HostRunBody::Vims(vims) = &host.body;
             for w in &vims.workspaces {
@@ -1356,6 +1372,10 @@ impl VimsView {
                     },
                 });
                 terminals.insert(terminal, as_terminal(&state.setup(id)));
+                if let Some(seen) = turns::read_session(reading, state, host, w, project, me) {
+                    session_by_workspace.insert(id, seen.session);
+                    sessions.insert(seen.session, seen);
+                }
             }
         }
         VimsView {
@@ -1363,6 +1383,8 @@ impl VimsView {
             unreachable,
             workspaces,
             terminals,
+            sessions,
+            session_by_workspace,
         }
     }
 
@@ -1406,9 +1428,27 @@ impl HostSource for VimsView {
     fn unreachable_for(&self) -> Duration {
         VimsView::unreachable_for(self)
     }
+
+    fn session_state(&self, session: SessionId) -> Option<SessionState> {
+        self.sessions.get(&session).map(|seen| seen.state)
+    }
+
+    fn session_turn(&self, session: SessionId) -> Option<&SessionTurn> {
+        self.sessions.get(&session).map(|seen| &seen.turn)
+    }
+
+    fn session_of(&self, workspace: WorkspaceId) -> Option<Record<Session>> {
+        let session = self.session_by_workspace.get(&workspace)?;
+        self.sessions.get(session).map(|seen| seen.record.clone())
+    }
+
+    fn session_refused(&self, session: SessionId) -> Option<String> {
+        self.sessions.get(&session)?.refused.clone()
+    }
 }
 
 mod ends;
+mod turns;
 
 #[cfg(test)]
 mod tests;

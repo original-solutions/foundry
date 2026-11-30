@@ -133,6 +133,8 @@ pub const SESSION_WAITING: &str = "the session stopped to wait for a person";
 
 /// The code of the stuck path of a session that waited for a person.
 const WAITING_CODE: &str = "session-waiting";
+/// The code of a run stuck because the host launched no turn: its launch script failed.
+const TURN_REFUSED_CODE: &str = "turn-refused";
 /// The code of the stuck path of a session that reported a pull request that is not its own.
 const NOT_BOUND_CODE: &str = "pr-not-bound";
 /// The code of the stuck path of any other stop the session reported.
@@ -262,6 +264,22 @@ pub fn advance(ctx: &RunContext<'_>, run: &RunId) -> Result<BuildStep, RunError>
         finish_building(ctx, issue, &mut at)?;
     }
     let session = session_id(&thread)?;
+    // A host that launched nothing, because the script that launches a turn ran, failed and
+    // left no trace, is a result and never run again: the run is stuck with its output, and no
+    // resume is spent (the session reads as working, so `resume` never sees an end).
+    if let Some(reason) = ctx.view.session_refused(session) {
+        return Ok(stuck_step(
+            go_stuck(
+                ctx,
+                issue,
+                &mut at,
+                TURN_REFUSED_CODE,
+                Stop::new(reason.clone()),
+                None,
+            )?,
+            BuildStep::Stuck { reason },
+        ));
+    }
     let Some(state) = ctx.view.session_state(session) else {
         return Ok(BuildStep::Interrupted);
     };
@@ -5071,7 +5089,10 @@ mod tests {
             fn unreachable_for(&self, target: crate::factory::worker::Target) -> Duration {
                 self.inner.unreachable_for(target)
             }
-            fn samples(&self) -> &[foundry_proto::record::Record<foundry_proto::record::MachineSample>] {
+            fn samples(
+                &self,
+            ) -> &[foundry_proto::record::Record<foundry_proto::record::MachineSample>]
+            {
                 self.inner.samples()
             }
             fn held(

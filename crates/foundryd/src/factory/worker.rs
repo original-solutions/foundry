@@ -367,6 +367,15 @@ pub trait FleetView: Send + Sync {
     /// The newest turn of `session`, when it is a factory session.
     fn session_turn(&self, session: SessionId) -> Option<&SessionTurn>;
 
+    /// Why the host refused to launch the newest turn of `session`, through P2's rule for
+    /// comments: the turn's script ran, failed and left nothing behind, so nothing was
+    /// launched and it is never sent again. The run goes stuck with it at once, spending no
+    /// resume. `None` for the fleet, which never refuses a launch, and for a launch not refused.
+    fn session_refused(&self, session: SessionId) -> Option<String> {
+        let _ = session;
+        None
+    }
+
     /// Whether `target` has been heard from.
     fn online(&self, target: Target) -> bool;
 
@@ -673,13 +682,40 @@ pub trait HostSource: Send + Sync {
 
     /// How long the host has not answered: zero while it does.
     fn unreachable_for(&self) -> Duration;
+
+    /// The state of `session` when it is one of the host's: what its newest turn shows. `None`
+    /// for a session the host does not know, which the fleet answers.
+    fn session_state(&self, session: SessionId) -> Option<SessionState> {
+        let _ = session;
+        None
+    }
+
+    /// The newest turn of `session` when it is one of the host's.
+    fn session_turn(&self, session: SessionId) -> Option<&SessionTurn> {
+        let _ = session;
+        None
+    }
+
+    /// The session of `workspace` when the workspace is the host's and has one.
+    fn session_of(&self, workspace: WorkspaceId) -> Option<Record<Session>> {
+        let _ = workspace;
+        None
+    }
+
+    /// Why the host refused to launch `session`'s newest turn, when it did
+    /// ([`FleetView::session_refused`]).
+    fn session_refused(&self, session: SessionId) -> Option<String> {
+        let _ = session;
+        None
+    }
 }
 
 /// What a pass reads when its project may be on a host: the fleet's [`StoreView`] and, for a
 /// project on a host, the one read of that host it made. A workspace is looked for in the fleet
 /// and then the host; a terminal is the host's when the host knows it; a host's reachability is
-/// the host's and a machine's is the fleet's. Sessions, archives and samples are the fleet's:
-/// a host's sessions are #362's, and a host's workspace is gone once its records let it go.
+/// the host's and a machine's is the fleet's. A session is the host's when the host knows it
+/// (a host's session is read from the host's own turns) and the fleet's otherwise. Archives and
+/// samples are the fleet's: a host's workspace is gone once its records let it go.
 pub struct HostedView<'a> {
     /// The fleet, read from the store.
     pub fleet: &'a StoreView,
@@ -710,11 +746,15 @@ impl FleetView for HostedView<'_> {
     }
 
     fn session_of(&self, workspace: WorkspaceId) -> Option<Record<Session>> {
-        self.fleet.session_of(workspace)
+        self.host
+            .and_then(|(_, host)| host.session_of(workspace))
+            .or_else(|| self.fleet.session_of(workspace))
     }
 
     fn session_state(&self, session: SessionId) -> Option<SessionState> {
-        self.fleet.session_state(session)
+        self.host
+            .and_then(|(_, host)| host.session_state(session))
+            .or_else(|| self.fleet.session_state(session))
     }
 
     fn terminal(&self, terminal: TerminalId) -> Option<(TerminalState, Option<i32>)> {
@@ -724,7 +764,15 @@ impl FleetView for HostedView<'_> {
     }
 
     fn session_turn(&self, session: SessionId) -> Option<&SessionTurn> {
-        self.fleet.session_turn(session)
+        self.host
+            .and_then(|(_, host)| host.session_turn(session))
+            .or_else(|| self.fleet.session_turn(session))
+    }
+
+    fn session_refused(&self, session: SessionId) -> Option<String> {
+        self.host
+            .and_then(|(_, host)| host.session_refused(session))
+            .or_else(|| self.fleet.session_refused(session))
     }
 
     fn online(&self, target: Target) -> bool {
@@ -2891,9 +2939,8 @@ mod tests {
             (session == self.session).then_some(&self.turn)
         }
         fn session_of(&self, workspace: WorkspaceId) -> Option<Record<Session>> {
-            (workspace == WorkspaceId(id(5))).then(|| {
-                session_record(machine(9), 4, false, 77, 5, SessionState::WaitingForYou)
-            })
+            (workspace == WorkspaceId(id(5)))
+                .then(|| session_record(machine(9), 4, false, 77, 5, SessionState::WaitingForYou))
         }
         fn session_refused(&self, session: SessionId) -> Option<String> {
             (session == self.session).then(|| "the script said no".to_owned())
