@@ -2,9 +2,11 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useLeaving } from "./Archive";
 import { changesQuery } from "./ChangesPanel";
+import type { PullRequest } from "./api";
 import type { Card } from "./lanes";
 import { BOARD_BUSY_EVERY, gone, pollEvery } from "./poll";
-import { shippingQuery } from "./Shipping";
+import { SHIPPING_STALE, shippingQuery } from "./Shipping";
+import { useTerminalActions } from "./TerminalMenu";
 
 /** Whether the element is on screen, or near it; always true where the browser cannot tell. */
 export function useOnScreen<T extends Element>() {
@@ -27,7 +29,9 @@ export function useOnScreen<T extends Element>() {
  * works. A state change off screen is read when the card comes back. A failed read is tried again
  * on the timer; a workspace whose read was answered 404 or 400 (see `gone`) is not asked again, on
  * a timer or when a terminal changes state. Once its workspace is being archived, nothing is read. A card of this
- * machine's workspace and a line of the list read the same way.
+ * machine's workspace and a line of the list read the same way. Every card and line, on any machine,
+ * marks its workspace's pull request read (`shippingQuery`) out of date on the same change, for
+ * `useCardPr` and the card's `ShipLine`; only a card of this machine's workspace reads its changes.
  */
 export function useCardChanges(card: Card, onScreen: boolean) {
   const busy = card.rows.some((r) => r.glyph === "working");
@@ -57,4 +61,31 @@ export function useCardChanges(card: Card, onScreen: boolean) {
     stale(shippingQuery(workspace).queryKey);
   }, [states, client, workspace, leaving]);
   return { data, error, leaving };
+}
+
+/**
+ * The open pull request, draft or not, of a board card's workspace, for the link in the card's head;
+ * nothing for a merged or closed one, or none. Read through the machine that owns the workspace
+ * (`POST /api/workspaces/{id}/pr`), under the `shippingQuery` entry the Shipping lens and the card's
+ * `ShipLine` share, so a workspace on any machine of the fleet has one. Only while the card is on
+ * screen: when it comes on screen, and when `useCardChanges` marks the entry out of date as one of its
+ * terminals changes state. No timer. A workspace whose read was answered 404 or 400 (see `gone`) is
+ * not asked again, and one being archived is not read. A factory run whose status names its pull
+ * request (`prUrl`) takes its link from there, so its card makes no read for it. A board served by a
+ * daemon waits to know its machine first: a card of that machine is read by its `ShipLine` as it
+ * mounts, and a read started before would be one more for an entry that failed.
+ */
+export function useCardPr(card: Card, onScreen: boolean): PullRequest | undefined {
+  const workspace = card.workspace.id;
+  const told = card.workspace.factory?.prUrl !== undefined;
+  const leaving = useLeaving(workspace);
+  const actions = useTerminalActions();
+  const known = !actions || actions.here !== undefined;
+  const { data } = useQuery({
+    ...shippingQuery(workspace),
+    enabled: (query) => onScreen && known && !leaving && !told && !gone(query.state.error),
+    staleTime: SHIPPING_STALE,
+    retry: false,
+  });
+  return !told && data?.pr?.state === "open" ? data.pr : undefined;
 }

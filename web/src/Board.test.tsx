@@ -46,6 +46,8 @@ let attention: unknown[] = [];
 let placements: unknown[] = [];
 let attentionReads = 0;
 const readsOf = (workspace: string) => reads.filter((u) => u.includes(`/${workspace}/`)).length;
+/** How many reads of `workspace` there were besides its pull request, which every card on screen reads for its head's link. */
+const besidesPr = (workspace: string) => reads.filter((u) => u.includes(`/${workspace}/`) && u !== `/api/workspaces/${workspace}/pr`).length;
 /** How many times `workspace`'s changes were read, leaving out where its branch stands. */
 const changesOf = (workspace: string) => reads.filter((u) => u === `/api/workspaces/${workspace}/changes`).length;
 
@@ -585,6 +587,7 @@ describe("As a list", () => {
   it("reads changes only for a line of this machine's workspace, as a card does, and shows a peer's line no count", async () => {
     localStorage.setItem("foundry.layout", "list");
     answers["/api/workspaces/w8/changes"] = () => json(200, { base: "main", commits: [], files: [file("src/far.ts", 7, 1)] } satisfies Changes);
+    answers["/api/workspaces/w8/pr"] = () => json(200, { branch: "on-the-laptop", pushed: true, unpushed: 0, pr: null, unreachable: false } satisfies Shipping);
     const peer = (state: SessionState) => [sample(OTHER, 1), workspace(OTHER, "w8", "on the laptop"), terminal(OTHER, "t8", "w8"), session(OTHER, "s8", "w8", "t8", state)];
     const machines = settings({ machines: [{ id: ME, name: "studio", address: "127.0.0.1" }, { id: OTHER, name: "laptop", address: "127.0.0.2" }] });
     const { update } = await show(fleet([...records("waiting_for_you"), ...peer("working")], machines), vi.fn(), {}, true);
@@ -606,6 +609,7 @@ describe("As a list", () => {
   it("says on a peer workspace's line that it is archiving while its archive runs, and still reads none of its changes", async () => {
     localStorage.setItem("foundry.layout", "list");
     answers["/api/workspaces/w8/archive"] = () => new Promise<Response>(() => {});
+    answers["/api/workspaces/w8/pr"] = () => json(200, { branch: "on-the-laptop", pushed: true, unpushed: 0, pr: null, unreachable: false } satisfies Shipping);
     const machines = settings({ machines: [{ id: ME, name: "studio", address: "127.0.0.1" }, { id: OTHER, name: "laptop", address: "127.0.0.2" }] });
     const { client } = await show(fleet([...records(), sample(OTHER, 1), workspace(OTHER, "w8", "on the laptop"), terminal(OTHER, "t8", "w8")], machines), vi.fn(), {}, true);
     await waitFor(() => expect(within(card("fix login")).getByText("+34")).toBeDefined());
@@ -613,7 +617,7 @@ describe("As a list", () => {
 
     void client.getMutationCache().build(client, archiveOf("w8")).execute(false);
     await waitFor(() => expect(within(card("on the laptop")).getByText("Archiving…")).toBeDefined());
-    expect(readsOf("w8")).toBe(1); // the archive itself
+    expect(besidesPr("w8")).toBe(1); // the archive itself
   });
 
   it("opens as a list for a browser that kept it, and goes back to cards", async () => {
@@ -667,6 +671,7 @@ describe("Grouped by shipping", () => {
     answers["/api/workspaces/w4/pr"] = () => json(200, shipping({ pushed: true, pr: pr(9, "merged", "passing") }));
     answers["/api/workspaces/w5/changes"] = () => json(200, { base: "main", commits: [], files: [] } satisfies Changes);
     answers["/api/workspaces/w5/pr"] = () => json(200, shipping());
+    answers["/api/workspaces/w6/pr"] = () => json(200, shipping({ pushed: true }));
   });
 
   it("keeps a workspace whose changes could not be read in Not read from here, and does not read it again and again", async () => {
@@ -715,9 +720,10 @@ describe("Grouped by shipping", () => {
     expect(within(lane("Pushed")).getByRole("article", { name: "push docs" })).toBeDefined();
     expect(within(lane("In review")).getByRole("article", { name: "fix footer" })).toBeDefined();
     expect(within(lane("No changes yet")).getByRole("article", { name: "say hi" })).toBeDefined();
-    // Another machine's workspace keeps its card, said to be unread from here, and where its branch stands is never asked.
+    // Another machine's workspace keeps its card, said to be unread from here: its card reads its pull request for its link, through its machine, and the lane does not take it.
     expect(within(lane("Not read from here")).getByRole("article", { name: "far off" })).toBeDefined();
-    expect(reads).not.toContain("/api/workspaces/w6/pr");
+    expect(reads).toContain("/api/workspaces/w6/pr");
+    expect(changesOf("w6")).toBe(0);
     // The lanes of the need view are gone while grouped by shipping.
     expect(screen.queryByRole("region", { name: "Quiet" })).toBeNull();
     const sum = screen.getByText((_, el) => el?.tagName === "P" && /only here/.test(el.textContent ?? ""));
@@ -758,7 +764,7 @@ describe("Grouped by shipping", () => {
     const dialog = await screen.findByRole("dialog", { name: "Archive far off?" });
     expect(within(dialog).getByRole("region", { name: "Kept on far-off" }).textContent).toContain("laptop lists any work that would be lost");
     await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(readsOf("w6")).toBe(0);
+    expect(besidesPr("w6")).toBe(0);
   });
 
   it("says on the card of a workspace on another machine that it is archiving while its archive runs", async () => {
@@ -769,7 +775,7 @@ describe("Grouped by shipping", () => {
 
     void client.getMutationCache().build(client, archiveOf("w6")).execute(false);
     await waitFor(() => expect(within(card("far off")).getByText("Archiving…")).toBeDefined());
-    expect(readsOf("w6")).toBe(1); // the archive itself
+    expect(besidesPr("w6")).toBe(1); // the archive itself
   });
 
   it("moves a card to its new lane when one of its terminals changes state, and lights it up once there", async () => {
@@ -1477,7 +1483,7 @@ describe("The Quiet lane's sweep", () => {
 
 describe("A card's pull request", () => {
   const two = () => settings({ machines: [{ id: ME, name: "studio", address: "127.0.0.1" }, { id: OTHER, name: "laptop", address: "127.0.0.2" }] });
-  const peer = (state: SessionState = "idle"): AnyRecord[] => [...records(), sample(OTHER, 1), workspace(OTHER, "w8", "on the laptop"), terminal(OTHER, "t8", "w8"), session(OTHER, "s8", "w8", "t8", state)];
+  const peer = (state: SessionState = "idle"): AnyRecord[] => [...records(state), sample(OTHER, 1), workspace(OTHER, "w8", "on the laptop"), terminal(OTHER, "t8", "w8"), session(OTHER, "s8", "w8", "t8", state)];
   const shipping = (pr: Shipping["pr"] = null): Shipping => ({ branch: "on-the-laptop", pushed: true, unpushed: 0, pr, unreachable: false });
   const pr = (number: number, state: "open" | "merged" | "closed", draft = false) => ({ number, title: `PR ${number}`, url: `https://github.com/o/r/pull/${number}`, state, draft, checks: "none" as const, review: "none" as const });
   const prOf = (workspace: string) => reads.filter((u) => u === `/api/workspaces/${workspace}/pr`).length;
@@ -1549,20 +1555,21 @@ describe("A card's pull request", () => {
   });
 
   it("reads a card's pull request again when one of its terminals changes state", async () => {
-    const { update } = await show(fleet(peer("working"), two()), vi.fn(), {}, true);
+    // Its session stops to ask, then fails: its card stays in Needs you, so it is the card that reads again.
+    const { update } = await show(fleet(peer("waiting_for_you"), two()), vi.fn(), {}, true);
     await waitFor(() => expect(prOf("w8")).toBe(1));
     answers["/api/workspaces/w8/pr"] = () => json(200, shipping(pr(9, "open")));
-    update(fleet(peer("waiting_for_you"), two()));
+    update(fleet(peer("failed"), two()));
     await waitFor(() => expect(prOf("w8")).toBe(2));
     expect(await within(card("on the laptop")).findByRole("link", { name: "PR #9" })).toBeDefined();
   });
 
   it("does not read again a card whose pull request read was answered 404, when one of its terminals changes state", async () => {
     answers["/api/workspaces/w8/pr"] = () => json(404, { error: "workspace w8 is not a live workspace of this machine" });
-    const { update } = await show(fleet(peer("working"), two()), vi.fn(), {}, true);
+    const { update } = await show(fleet(peer("waiting_for_you"), two()), vi.fn(), {}, true);
     await waitFor(() => expect(prOf("w8")).toBe(1));
     const login = changesOf("w1");
-    update(fleet([...records("failed"), ...peer("waiting_for_you").slice(records().length)], two()));
+    update(fleet(peer("failed"), two()));
     // This machine's card reads its changes again, so the change reached the board.
     await waitFor(() => expect(changesOf("w1")).toBe(login + 1));
     await act(() => new Promise((resolve) => setTimeout(resolve, 20)));

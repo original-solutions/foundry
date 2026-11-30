@@ -1,7 +1,7 @@
 import { Link } from "@tanstack/react-router";
 import { useId } from "react";
 import { buttonShape, pressed } from "./Modal";
-import { useCardChanges, useOnScreen } from "./cardChanges";
+import { useCardChanges, useCardPr, useOnScreen } from "./cardChanges";
 import { totals } from "./changes";
 import type { Card } from "./lanes";
 import { words } from "./labels";
@@ -11,7 +11,7 @@ import { TerminalMenu, useTerminalActions } from "./TerminalMenu";
 import { readStored, store } from "./storage";
 import { ProjectFace } from "./ProjectFace";
 import { branchOf } from "./fleet";
-import { FactoryMark, RunPr } from "./FactoryMark";
+import { FactoryMark, OpenPrLink, RunPr } from "./FactoryMark";
 import { PEEKS, peekOnClick, usePeeking } from "./BoardPeek";
 
 /** Whether the board draws its workspaces as cards or as a list of one line each, kept for this browser. */
@@ -71,6 +71,7 @@ export function WorkspaceLine({ card, showMachine, onChanges, arrived = false }:
   const { workspace, machine, rows, lead } = card;
   const here = useTerminalActions()?.here === machine.id;
   const changes = useCardChanges(card, here && onScreen);
+  const pr = useCardPr(card, onScreen);
   const peeking = usePeeking();
   // A phone gives the line's second row to what its terminal is doing when there is nothing to count, or no peer's archive to show.
   const none = here ? !changes.leaving && !changes.error && changes.data !== undefined && changes.data.files.length === 0 && changes.data.commits.length === 0 : !changes.leaving;
@@ -116,6 +117,7 @@ export function WorkspaceLine({ card, showMachine, onChanges, arrived = false }:
               title
             )}
           </h3>
+          {!run && <OpenPrLink pr={pr} />}
           {showMachine && !run && (
             <span className="shrink-0 text-[11px] text-neutral-500" title={`Runs on ${machine.id}`}>
               {machine.name}
@@ -128,6 +130,7 @@ export function WorkspaceLine({ card, showMachine, onChanges, arrived = false }:
             <ProjectFace project={workspace.project} className="size-3.5 text-[7px]" />
             <FactoryMark run={run} compact />
             <RunPr run={run} />
+            <OpenPrLink pr={pr} />
             <span className="truncate" title={`Runs on ${machine.id}`}>
               {machine.name}
             </span>
