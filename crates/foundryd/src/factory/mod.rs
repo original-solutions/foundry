@@ -93,7 +93,8 @@ use lease::{Lease, LeaseState};
 use ledger::Hide;
 use status::Freshness;
 use vims::Vims;
-use vims::worker::{Scope, VimsState, VimsView, VimsWorker};
+use vims::room::Ask;
+use vims::worker::{Room, Scope, VimsState, VimsView, VimsWorker};
 use worker::{Guard, HostSource, HostWorker, HostedView, Routed, Worker};
 
 /// How often a project's lease ticks.
@@ -1012,16 +1013,41 @@ fn one_pass<H: Host>(
         }
         None => Vec::new(),
     };
-    let vims_view = watched.host.as_ref().map(|_| {
-        VimsView::read(
+    // The one read of Vims a pass makes: `vims github`, which says whether Vims answers and
+    // whether the sign-in works, and the conditions of P2c's "Claiming" from it.
+    let vims_view = watched.host.as_ref().map(|host| {
+        let HostOptions::Vims(options) = &host.options;
+        let ask = Ask {
+            login: &watched.login,
+            repo: &watched.repo,
+            options,
+        };
+        VimsView::read_asked(
             vims.as_deref(),
             &shared.vims,
             &runs,
             watched.project,
             shared.me,
             shared.clock.now(),
+            &ask,
         )
     });
+    let room = vims_view
+        .as_ref()
+        .and_then(VimsView::readiness)
+        .map(|ready| Room {
+            ready,
+            vcpu_limit: vims_vcpu_limit(&settings),
+            retry_after: Duration::from_secs(
+                settings
+                    .factory
+                    .as_ref()
+                    .map_or(FactorySettings::default().feedback_seconds, |f| {
+                        f.feedback_seconds
+                    }),
+            ),
+            now: shared.clock.now(),
+        });
     let view = HostedView {
         fleet: &fleet,
         host: vims_view
@@ -1030,7 +1056,7 @@ fn one_pass<H: Host>(
     };
     let vims_worker = watched.host.as_ref().map(|host| {
         let HostOptions::Vims(options) = &host.options;
-        VimsWorker::new(
+        let worker = VimsWorker::new(
             vims,
             shared.vims.clone(),
             &shared.store,
@@ -1043,7 +1069,11 @@ fn one_pass<H: Host>(
                 options: options.clone(),
             },
             runs,
-        )
+        );
+        match room {
+            Some(room) => worker.paced(room),
+            None => worker,
+        }
     });
     let worker = Routed {
         fleet: &*fleet_worker,
@@ -1066,6 +1096,14 @@ fn one_pass<H: Host>(
     };
     pass::run(&world, memo);
     Ok(poll)
+}
+
+/// `host:vims.vcpu_limit`: the vCPU the lease holder counts its running Vims workspaces against.
+fn vims_vcpu_limit(settings: &SharedSettings) -> u32 {
+    match settings.host.get(&HostKind::Vims) {
+        Some(foundry_proto::factory::HostSettings::Vims(vims)) => vims.vcpu_limit,
+        None => foundry_proto::factory::VimsSettings::default().vcpu_limit,
+    }
 }
 
 /// The project of a pass of `watched`: its repo, and who the factory is there, its login and

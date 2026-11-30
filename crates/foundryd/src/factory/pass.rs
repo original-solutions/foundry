@@ -199,7 +199,7 @@ use std::time::Duration;
 
 use foundry_proto::factory::{
     ActingAs, FactoryBody, FactoryRecord, FactoryStatus, FinishedRun, ForeignClaim, HeldUp,
-    HeldUpKind, LiveRun, NotHolding, Priority, RunId, RunOutcome, Waiting,
+    HeldUpKind, HostKind, LiveRun, NotHolding, Priority, RunId, RunOnHost, RunOutcome, Waiting,
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 use foundry_proto::settings::SharedSettings;
@@ -303,6 +303,13 @@ pub struct World<'a> {
     pub clock: &'a dyn Clock,
 }
 
+/// How a reason names a host.
+fn host_name(kind: Option<HostKind>) -> &'static str {
+    match kind {
+        Some(HostKind::Vims) | None => "Vims",
+    }
+}
+
 /// What one project's passes keep from one to the next.
 #[derive(Debug, Default)]
 pub struct Memo {
@@ -348,6 +355,11 @@ pub struct Memo {
     /// `updatedAt` in the snapshot is the one they were read at, for [`RUN_READS_BACKSTOP`]. An
     /// issue that leaves both listings loses its entry.
     claims: BTreeMap<u64, KeptRead<Option<Claim>>>,
+    /// Passes in a row on which a step of a project on a host waited on a refusal for quota,
+    /// credit or a member's limit.
+    waiting_passes: u32,
+    /// Passes in a row on which the project's host did not answer.
+    silent_passes: u32,
 }
 
 impl Memo {
@@ -1099,9 +1111,10 @@ pub fn run(world: &World<'_>, memo: &mut Memo) -> PassReport {
             // book is set from the ledger, as after any failed pass. A ledger that cannot be
             // read leaves it to the next pass.
             if let Ok(known) = known_of(world.ledger, &world.project.repo) {
-                world
-                    .book
-                    .finish(ticket, Pass::holding(&known, Some(world.view)));
+                world.book.finish(
+                    ticket,
+                    Pass::holding(&known, Some(world.view), Some(world.worker)),
+                );
             }
             // The panic's own text is left out: it may quote what a call answered.
             failed(
@@ -1239,9 +1252,10 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
             // is noted, so the hold ends once a sample shows it even if no pass of this project
             // begins again here.
             if let Ok(known) = one.known() {
-                world
-                    .book
-                    .finish(ticket, Pass::holding(&known, Some(world.view)));
+                world.book.finish(
+                    ticket,
+                    Pass::holding(&known, Some(world.view), Some(world.worker)),
+                );
             }
             let mut report = one.report;
             report.lease_lost = true;
@@ -1253,9 +1267,10 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
             // A step that failed may have recorded a run that holds a slot: the book is set
             // from the ledger before the next pass, so that no other project's pass claims it.
             if let Ok(known) = one.known() {
-                world
-                    .book
-                    .finish(ticket, Pass::holding(&known, Some(world.view)));
+                world.book.finish(
+                    ticket,
+                    Pass::holding(&known, Some(world.view), Some(world.worker)),
+                );
             }
             let Pass { report, memo, .. } = one;
             failed(world, memo, report, pass, error)
@@ -1539,7 +1554,7 @@ pub fn seed(
     project: ProjectId,
     repo: &str,
 ) -> Result<(), StoreError> {
-    let held = Pass::holding(&known_of(ledger, repo)?, None);
+    let held = Pass::holding(&known_of(ledger, repo)?, None, None);
     book.seed(project, held);
     Ok(())
 }
@@ -1608,7 +1623,7 @@ impl<'a, 'w> Pass<'a, 'w> {
     /// until its machine's samples count that session.
     fn recount(&mut self) -> Result<(), Ended> {
         let known = self.known()?;
-        let held = Self::holding(&known, Some(self.world.view));
+        let held = Self::holding(&known, Some(self.world.view), Some(self.world.worker));
         self.world.book.update(self.ticket, held);
         Ok(())
     }
@@ -1631,10 +1646,21 @@ impl<'a, 'w> Pass<'a, 'w> {
 
     /// What this project's runs hold of the fleet, by their events, with the records of their
     /// sessions that `view` shows.
-    fn holding(known: &[Known], view: Option<&dyn FleetView>) -> Held {
-        let infos: Vec<RunInfo> = known.iter().map(|k| k.info.clone()).collect();
+    fn holding(known: &[Known], view: Option<&dyn FleetView>, worker: Option<&dyn Worker>) -> Held {
+        // A run on a host whose create the host refused has no workspace and holds no slot
+        // while it waits (P2c, "Claiming").
+        let slotless = |k: &Known| {
+            worker
+                .and_then(|worker| worker.host_place(&k.info.id))
+                .is_some_and(|place| place.slotless)
+        };
         Held {
-            runs: count(infos.iter().filter(|info| holds_slot(info)).count()),
+            runs: count(
+                known
+                    .iter()
+                    .filter(|k| holds_slot(&k.info) && !slotless(k))
+                    .count(),
+            ),
             gates: count(
                 known
                     .iter()
@@ -1670,7 +1696,7 @@ impl<'a, 'w> Pass<'a, 'w> {
         let known = self.known()?;
         // The fleet's slots: this project's runs hold what their events say, and every other
         // project's entry in the book holds theirs.
-        let held = Self::holding(&known, Some(world.view));
+        let held = Self::holding(&known, Some(world.view), Some(world.worker));
         let ticket = self.ticket;
         // Every pick of the pass, a claim's, a resume's or a feedback round's, counts what the
         // book holds of every project's runs, and is held there, under the book's lock, in the
@@ -1732,9 +1758,10 @@ impl<'a, 'w> Pass<'a, 'w> {
             self.recount()?;
         }
 
-        // 5. Every run, then the feedback steps, before the claims as the issue orders them.
+        // 5. Every run, then the feedback steps, before the claims as the issue orders them. On a
+        // host, room goes first to wakes, then gates, then resumes and feedback rounds.
         let mut later = Vec::new();
-        for k in &known {
+        for k in self.in_order(&known) {
             let run = &k.info.id;
             if k.info.unreadable {
                 self.note(
@@ -1752,7 +1779,17 @@ impl<'a, 'w> Pass<'a, 'w> {
                 continue;
             }
             let step = booking(Some(Step::of(k)));
+            // A run whose create the host refused holds no slot: it takes one to be sent again,
+            // and gives it back when the retry was not sent.
+            let slotless = self.slotless(run);
+            let took = slotless && world.book.take_run(ticket, self.settings.fleet.max_runs);
+            if took {
+                world.worker.grant(run);
+            }
             let worked = self.work_run(k, &mut Reserved::sharing(&step));
+            if took && self.slotless(run) {
+                world.book.give_run(ticket);
+            }
             let said = match worked {
                 Ok(said) => said,
                 Err(error) => ending(error)?,
@@ -1779,13 +1816,15 @@ impl<'a, 'w> Pass<'a, 'w> {
 
         // 7. The sweeps: orphans for a machine heard from again, and finished runs.
         self.sweep()?;
+        self.host_idle();
 
         // 8. What the status says. Nothing is written after its read of the ledger, so the book
         // is set from the same read.
         let after = self.results_of()?;
-        world
-            .book
-            .finish(ticket, Self::holding(&after, Some(world.view)));
+        world.book.finish(
+            ticket,
+            Self::holding(&after, Some(world.view), Some(world.worker)),
+        );
         // The pass ran to its end: the marks of the other projects are seen once more.
         world.book.passed(ticket);
         Ok(())
@@ -1793,6 +1832,89 @@ impl<'a, 'w> Pass<'a, 'w> {
 
     fn ticket(&self) -> Ticket {
         self.ticket
+    }
+
+    /// Whether `run` is on a host and its create was refused, so it holds no slot.
+    fn slotless(&self, run: &RunId) -> bool {
+        self.world.project.host.is_some()
+            && self
+                .world
+                .worker
+                .host_place(run)
+                .is_some_and(|place| place.slotless)
+    }
+
+    /// The runs in the order a pass works them. On a host the order is, stable: a run at rest
+    /// with no gate in flight, whose next start is a wake; a run whose gate is in flight or whose
+    /// pull request is reported; then the rest.
+    fn in_order<'k>(&self, known: &'k [Known]) -> Vec<&'k Known> {
+        let mut order: Vec<&Known> = known.iter().collect();
+        if self.world.project.host.is_some() {
+            let class = |k: &&Known| {
+                let gating = gating::gate_running(&k.events);
+                let rested = self
+                    .world
+                    .worker
+                    .host_place(&k.info.id)
+                    .is_some_and(|place| place.rested);
+                if rested && !gating {
+                    0
+                } else if gating || k.info.pr_reported {
+                    1
+                } else {
+                    2
+                }
+            };
+            order.sort_by_key(class);
+        }
+        order
+    }
+
+    /// What a project on a host says of itself once its pass has acted. A condition that fails
+    /// leaves it idle at once, as each pass checks again. A step that waits on a refusal for
+    /// quota, credit or a member's limit raises "factory idle" with the host's reason on the
+    /// third pass of the wait and not the second, and so do three passes on which the host did
+    /// not answer.
+    fn host_idle(&mut self) {
+        let world = self.world;
+        let Some(kind) = world.project.host else {
+            return;
+        };
+        let state = world.worker.host_state().unwrap_or_default();
+        let answering = world.view.online(Target::Host(kind));
+        self.memo.waiting_passes = if state.waits.is_some() {
+            self.memo.waiting_passes.saturating_add(1)
+        } else {
+            0
+        };
+        self.memo.silent_passes = if answering {
+            0
+        } else {
+            self.memo.silent_passes.saturating_add(1)
+        };
+        let idle = if let Some(why) = state.refused {
+            Some(why)
+        } else if let Some(why) = state
+            .waits
+            .filter(|_| self.memo.waiting_passes >= IDLE_AFTER_FAILURES)
+        {
+            Some(format!(
+                "a step has waited on {} for {} passes: {why}",
+                host_name(Some(kind)),
+                self.memo.waiting_passes
+            ))
+        } else if self.memo.silent_passes >= IDLE_AFTER_FAILURES {
+            Some(format!(
+                "{} has not answered for {} passes",
+                host_name(Some(kind)),
+                self.memo.silent_passes
+            ))
+        } else {
+            None
+        };
+        if let Some(idle) = idle {
+            self.results.idle = Some(world.tracker.hide(&idle));
+        }
     }
 
     /// Reads the project's snapshot again when there is none, when it is [`SNAPSHOT_EVERY`]
@@ -1922,7 +2044,11 @@ impl<'a, 'w> Pass<'a, 'w> {
             }
         }
         if matches!(state, None | Some(State::Triage | State::Building)) {
-            match building::time_limit(&ctx, run)? {
+            let waited = world
+                .worker
+                .host_place(run)
+                .map_or(Duration::ZERO, |place| place.waited);
+            match building::time_limit_excusing(&ctx, run, waited)? {
                 LimitStep::Stopped { reason } => return Ok(format!("stuck: {reason}")),
                 step @ (LimitStep::Abandoned | LimitStep::Ended) => {
                     return Ok(format!("limit: {step:?}"));
@@ -2155,6 +2281,31 @@ impl<'a, 'w> Pass<'a, 'w> {
                     format!("host {kind} does not answer, so nothing is claimed"),
                 );
                 continue;
+            }
+            // Nor while a condition of the host fails, a step of the project waits on a refusal, or
+            // the host has no room for the machine of the build template: the issue stays in
+            // `ready`, with no comment and no workspace. These are waits and not
+            // `leave`s: keeping a machine back for the project would not help it.
+            if world.project.host.is_some() {
+                let state = world.worker.host_state().unwrap_or_default();
+                if let Some(why) = state.refused {
+                    wait(self, why);
+                    continue;
+                }
+                if let Some(why) = state.waits {
+                    wait(
+                        self,
+                        format!(
+                            "a step waits on {}, so nothing new is claimed: {why}",
+                            host_name(world.project.host)
+                        ),
+                    );
+                    continue;
+                }
+                if let Err(why) = world.worker.room(false) {
+                    wait(self, why);
+                    continue;
+                }
             }
             if stale {
                 wait(self, STALE_SNAPSHOT.into());
@@ -2497,6 +2648,22 @@ impl<'a, 'w> Pass<'a, 'w> {
                 _ if k.info.unreadable || !k.info.confirmed => {}
                 state => {
                     let machine = live_machine_of(&k.seen).unwrap_or(world.me);
+                    let place = world.project.host.map(|kind| {
+                        let place = world.worker.host_place(&run);
+                        let host = RunOnHost {
+                            kind,
+                            workspace: place.as_ref().map_or_else(
+                                || super::runs::progress::build_name(&run),
+                                |place| place.workspace.clone(),
+                            ),
+                            unreachable: !world.view.online(Target::Host(kind)),
+                            waits_on: place.as_ref().and_then(|place| place.waits_on.clone()),
+                        };
+                        (host, place.map_or(Duration::ZERO, |place| place.waited))
+                    });
+                    let waited_ms = place.as_ref().map_or(0, |(_, waited)| {
+                        u64::try_from(waited.as_millis()).unwrap_or(u64::MAX)
+                    });
                     let used = super::runs::progress::next_gate_attempt(&k.seen).saturating_sub(1);
                     self.results.live(LiveRun {
                         title: self.title(run.issue()),
@@ -2507,10 +2674,10 @@ impl<'a, 'w> Pass<'a, 'w> {
                             .to_owned(),
                         machine,
                         gate_retries_used: used,
-                        minutes_used: k.seen.worked_ms / 60_000,
+                        minutes_used: k.seen.worked_ms.saturating_sub(waited_ms) / 60_000,
                         workspaces: workspaces_of(&k.seen),
                         sessions: sessions_of(&k.seen),
-                        host: None,
+                        host: place.map(|(host, _)| host),
                         run,
                     });
                 }
@@ -7931,6 +8098,14 @@ mod tests {
             }
         }
 
+        /// A run of `issue` in `state`, with its issue on the hub as the label says.
+        fn live(rig: &Rig, issue: u64, state: State) -> RunId {
+            let run = rig.run_in(issue, 1, state);
+            rig.hub.issue(issue, &[state.label()]);
+            rig.hub.edit(issue, |i| i.assignees = vec![LOGIN.into()]);
+            run
+        }
+
         fn claim_writes(rig: &Rig) -> usize {
             rig.hub
                 .writes()
@@ -7965,7 +8140,10 @@ mod tests {
             assert_eq!(report.failed, None, "{report:?}");
             assert!(rig.hub.writes().is_empty(), "{:?}", rig.hub.writes());
             let reason = waiting_reason(&report, 5).expect("a reason");
-            assert!(reason.contains("a step waits on Vims, so nothing new is claimed"), "{reason}");
+            assert!(
+                reason.contains("a step waits on Vims, so nothing new is claimed"),
+                "{reason}"
+            );
             assert!(reason.contains(QUOTA), "{reason}");
             assert_eq!(rig.book.waiting_pass(project_id()), None);
         }
@@ -7997,7 +8175,8 @@ mod tests {
         }
 
         #[test]
-        fn factory_idle_is_raised_with_vims_s_reason_on_the_third_pass_of_a_wait_and_not_the_second() {
+        fn factory_idle_is_raised_with_vims_s_reason_on_the_third_pass_of_a_wait_and_not_the_second()
+         {
             let mut rig = on_vims();
             rig.worker.inner.on_host_state(waits(QUOTA));
             rig.pass();
@@ -8026,7 +8205,10 @@ mod tests {
             assert_eq!(rig.status().idle, None);
             rig.pass();
             let idle = rig.status().idle.expect("idle on the third pass");
-            assert!(idle.contains("Vims has not answered for 3 passes"), "{idle}");
+            assert!(
+                idle.contains("Vims has not answered for 3 passes"),
+                "{idle}"
+            );
             rig.host_online = Some(true);
             rig.pass();
             assert_eq!(rig.status().idle, None);
@@ -8036,12 +8218,12 @@ mod tests {
         fn a_run_whose_create_was_refused_holds_no_slot_and_takes_one_to_send_it_again() {
             let mut rig = on_vims();
             rig.fleet_settings(|f| f.max_runs = 1);
-            let run = rig.run_in(5, 1, State::Triage);
+            let run = live(&rig, 5, State::Triage);
             let mut slotless = place(Some(QUOTA));
             slotless.slotless = true;
             rig.worker.inner.on_host_place(&run, slotless);
             rig.pass();
-            assert_eq!(rig.worker.inner.grants(), [run.clone()]);
+            assert_eq!(rig.worker.inner.grants(), [run]);
             // The retry was not sent, so the slot taken for it is given back.
             assert_eq!(rig.book.runs_free(1), 1);
         }
@@ -8050,7 +8232,7 @@ mod tests {
         fn a_slotless_run_is_not_granted_a_slot_when_none_is_free() {
             let mut rig = on_vims();
             rig.fleet_settings(|f| f.max_runs = 0);
-            let run = rig.run_in(5, 1, State::Triage);
+            let run = live(&rig, 5, State::Triage);
             let mut slotless = place(Some(QUOTA));
             slotless.slotless = true;
             rig.worker.inner.on_host_place(&run, slotless);
@@ -8062,7 +8244,7 @@ mod tests {
         fn a_run_with_a_workspace_holds_its_slot_and_is_granted_nothing() {
             let mut rig = on_vims();
             rig.fleet_settings(|f| f.max_runs = 1);
-            let run = rig.run_in(5, 1, State::Building);
+            let run = live(&rig, 5, State::Building);
             rig.worker.inner.on_host_place(&run, place(None));
             rig.pass();
             assert!(rig.worker.inner.grants().is_empty());
@@ -8074,7 +8256,7 @@ mod tests {
             let mut rig = on_vims();
             // Run 1 reported its pull request: its gate. Run 2 is building. Run 3 is at rest
             // with no gate in flight: its next start is a wake.
-            let gating = rig.run_in(1, 1, State::Building);
+            let gating = live(&rig, 1, State::Building);
             rig.ledger
                 .write(
                     &gating,
@@ -8085,8 +8267,8 @@ mod tests {
                     &Cause::new(CauseStep::Start, "test"),
                 )
                 .unwrap();
-            let building = rig.run_in(2, 1, State::Building);
-            let rested = rig.run_in(3, 1, State::Building);
+            let building = live(&rig, 2, State::Building);
+            let rested = live(&rig, 3, State::Building);
             let mut at_rest = place(None);
             at_rest.rested = true;
             rig.worker.inner.on_host_place(&rested, at_rest);
@@ -8098,11 +8280,15 @@ mod tests {
         #[test]
         fn a_vims_run_shows_where_it_is_and_what_it_waits_on() {
             let mut rig = on_vims();
-            let run = rig.run_in(5, 1, State::Building);
+            let run = live(&rig, 5, State::Building);
             rig.worker.inner.on_host_place(&run, place(Some(QUOTA)));
             rig.pass();
             let status = rig.status();
-            let live = status.runs.iter().find(|r| r.run == run).expect("a live run");
+            let live = status
+                .runs
+                .iter()
+                .find(|r| r.run == run)
+                .expect("a live run");
             assert_eq!(
                 live.host,
                 Some(RunOnHost {
@@ -8115,17 +8301,25 @@ mod tests {
             rig.host_online = Some(false);
             rig.pass();
             let status = rig.status();
-            let live = status.runs.iter().find(|r| r.run == run).expect("a live run");
+            let live = status
+                .runs
+                .iter()
+                .find(|r| r.run == run)
+                .expect("a live run");
             assert!(live.host.as_ref().is_some_and(|host| host.unreachable));
         }
 
         #[test]
         fn a_fleet_run_has_no_place_on_a_host() {
             let mut rig = Rig::new();
-            let run = rig.run_in(5, 1, State::Building);
+            let run = live(&rig, 5, State::Building);
             rig.pass();
             let status = rig.status();
-            let live = status.runs.iter().find(|r| r.run == run).expect("a live run");
+            let live = status
+                .runs
+                .iter()
+                .find(|r| r.run == run)
+                .expect("a live run");
             assert_eq!(live.host, None);
         }
     }

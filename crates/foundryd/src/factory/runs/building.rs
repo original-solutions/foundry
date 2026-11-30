@@ -98,6 +98,8 @@
 //!   [`end_run`], [`abandon`] and [`end_own_merge`]; the cases
 //!   here are Foundry's own.
 
+use std::time::Duration;
+
 use foundry_proto::factory::{RunId, SessionTurn};
 use foundry_proto::ids::SessionId;
 use foundry_proto::state::SessionState;
@@ -960,7 +962,18 @@ impl Step<'_, '_> {
 /// sleep-counting clock of [`RunContext::clock`], whose readings are never compared with a
 /// stored record. See [`time_limit_at`].
 pub fn time_limit(ctx: &RunContext<'_>, run: &RunId) -> Result<LimitStep, RunError> {
-    time_limit_at(ctx, run, crate::factory::ledger::system_ms())
+    time_limit_excusing(ctx, run, Duration::ZERO)
+}
+
+/// [`time_limit`] with `excused` left out of the time worked: the time a run on a host waited
+/// on a refusal for quota, credit or a member's limit, or for room (P2c, "Claiming"), which does
+/// not count toward `limits.minutes`.
+pub fn time_limit_excusing(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    excused: Duration,
+) -> Result<LimitStep, RunError> {
+    time_limit_excusing_at(ctx, run, crate::factory::ledger::system_ms(), excused)
 }
 
 /// Whether `turn` ended and was not read yet, `read` being the newest turn read since the last
@@ -1008,7 +1021,18 @@ fn advance_can_finish_questions(ctx: &RunContext<'_>, seen: &Seen) -> bool {
 /// the words it decided on), and a launch sent with no session recorded. A pull request that was reported
 /// does not skip the run (spec, `limits.minutes`): the time a gate ran and the checks were
 /// waited for are already left out of [`Seen::worked_ms`].
+#[cfg(test)]
 fn time_limit_at(ctx: &RunContext<'_>, run: &RunId, now_ms: u64) -> Result<LimitStep, RunError> {
+    time_limit_excusing_at(ctx, run, now_ms, Duration::ZERO)
+}
+
+/// [`time_limit_at`] with `excused` left out of the time worked.
+fn time_limit_excusing_at(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    now_ms: u64,
+    excused: Duration,
+) -> Result<LimitStep, RunError> {
     let events = ctx.ledger.read(run)?;
     let seen = read_progress(&events);
     let skipped = |why: &str| {
@@ -1048,10 +1072,11 @@ fn time_limit_at(ctx: &RunContext<'_>, run: &RunId, now_ms: u64) -> Result<Limit
     if seen.thread_id.is_none() && seen.launch_sent {
         return skipped("has a launch that was sent and no session recorded");
     }
-    let worked = seen.worked_ms
+    let worked = (seen.worked_ms
         + seen
             .working_since
-            .map_or(0, |since| elapsed_ms(since, now_ms));
+            .map_or(0, |since| elapsed_ms(since, now_ms)))
+    .saturating_sub(u64::try_from(excused.as_millis()).unwrap_or(u64::MAX));
     if worked <= ctx.config.limits.minutes.saturating_mul(60_000) {
         return Ok(LimitStep::Within);
     }
