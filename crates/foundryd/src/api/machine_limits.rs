@@ -569,6 +569,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_session_limit_out_of_range_is_refused_with_the_range_from_0() {
+        let served = Served::new(|_, _| {}).await;
+        for sessions in [json!(-1), json!(4_294_967_296_u64), json!(0.5)] {
+            let (status, answer) = served
+                .limit(served.me, &wanted(sessions.clone(), json!(1), json!(1)))
+                .await;
+            assert_eq!(status, 422, "{sessions}: {answer}");
+            assert_eq!(
+                error_of(&answer),
+                "the maximum sessions is a whole number from 0 to 4294967295",
+                "{sessions}"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn a_machine_the_list_does_not_hold_is_404_and_nothing_is_sent() {
         let served = Served::new(|_, _| {}).await;
         let seq = served.settings().seq;
