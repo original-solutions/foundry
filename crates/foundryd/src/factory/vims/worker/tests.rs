@@ -4247,6 +4247,35 @@ fn a_holder_that_gets_the_lease_back_ends_what_it_kept_of_the_project_s_waits_at
 }
 
 #[test]
+fn a_pass_writes_no_record_for_another_project_s_run_that_has_none() {
+    let rig = Rig::new();
+    rig.on("templates show", TEMPLATE);
+    rig.fake.on(
+        "new",
+        Reply::refused("QUOTA_EXCEEDED", "the quota is spent"),
+    );
+    rig.paced(100, WAITED_FROM)
+        .create(VIMS, new_branch("fac/7-1", "main"))
+        .unwrap();
+    // Another project's wait, in the same daemon's state, with no record of its own.
+    let other = RunId::new("acme/gadgets", 3, 1).unwrap();
+    rig.state.wait_for_test(&other);
+    rig.paced(100, WAITED_FROM + 600).tidy();
+    assert!(
+        rig.store
+            .lock()
+            .unwrap()
+            .host_runs("acme/gadgets")
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        rig.recorded().1,
+        [(WAITED_FROM * 1_000, (WAITED_FROM + 600) * 1_000)]
+    );
+}
+
+#[test]
 fn a_pass_that_cannot_ask_vims_for_one_project_leaves_another_project_s_waits_excused() {
     let rig = Rig::new();
     rig.on("templates show", TEMPLATE);
