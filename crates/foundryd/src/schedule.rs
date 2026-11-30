@@ -18,14 +18,45 @@
 //! is the one lookup, and the schedule routes validate a zone with it. A zone that does not load
 //! makes a schedule never due. Nothing here reads the clock or does I/O.
 //!
+//! [`run`] is the firing loop, on every machine; only the acting coordinator fires. Every
+//! [`EVERY`] of tokio time, starting one tick after it starts, it looks at each schedule that is
+//! not paused and whose project is held, and for each with a slot due ([`latest_due`] on the wall
+//! clock it shares with the coordinator) it records the slot with
+//! [`Edit::ScheduleFired`](foundry_proto::settings::Edit::ScheduleFired), and only once that is
+//! numbered puts the run in this machine's placement queue
+//! ([`Queue::wait`](crate::placement::Queue::wait)), which makes the workspace and starts its
+//! session on whichever machine has room. A refused edit, or one with no answer, places nothing,
+//! and the next tick looks at the slot again. The slot is recorded before the run is placed, so
+//! a coordinator that stops between the two loses that run: at most once, on purpose.
+//!
+//! **The hold.** The loop fires only once this machine has acted on every tick for the last
+//! [`HOLD`] of tokio time, and no two ticks were more than [`GAP`] apart by [`crate::clock`],
+//! which counts through sleep while tokio time does not. A start, a wake or a role change
+//! restarts the hold, and a tick whose acting state cannot be read fires nothing. A Mac first in
+//! priority wakes believing it acts, on a copy from before it slept, because
+//! [`Peers::online`](crate::sync::Peers::online) ages peers on tokio time; the hold gives the
+//! other machine's copy, holding the slot it fired, time to land first.
+//!
 //! [`Disambiguation::Compatible`]: jiff::tz::Disambiguation::Compatible
 
-use std::sync::LazyLock;
+use std::collections::BTreeSet;
+use std::future::Future;
+use std::sync::{Arc, LazyLock};
+use std::time::Duration;
 
-use foundry_proto::settings::{Day, Schedule, When};
+use foundry_proto::ids::{MachineId, ScheduleId};
+use foundry_proto::settings::{Day, Edit, Schedule, SharedSettings, Stamp, When};
 use jiff::Timestamp;
 use jiff::civil::{Date, DateTime, Time, Weekday};
 use jiff::tz::{TimeZone, TimeZoneDatabase};
+use tokio::time::{Instant, MissedTickBehavior};
+
+use crate::api::Api;
+use crate::clock::Clock;
+use crate::coordinator::{Coordinator, CoordinatorError, WallClock};
+use crate::placement::Want;
+use crate::store::StoreError;
+use crate::sync::on_store;
 
 /// The bundled zone database, built once.
 static ZONES: LazyLock<TimeZoneDatabase> = LazyLock::new(TimeZoneDatabase::bundled);
@@ -94,6 +125,181 @@ pub fn workspace_name(s: &Schedule, slot: u64) -> Option<String> {
         at.hour(),
         at.minute()
     ))
+}
+
+/// How often the firing loop looks at the schedules, on tokio time.
+pub const EVERY: Duration = Duration::from_secs(15);
+
+/// How long this machine must have acted, on every tick, before it fires: twice
+/// [`OFFLINE_AFTER`](crate::sync::OFFLINE_AFTER), so a peer's copy lands first.
+pub const HOLD: Duration = Duration::from_secs(30);
+
+/// Two ticks further apart than this by [`crate::clock`] mean the machine slept between them.
+pub const GAP: Duration = Duration::from_secs(30);
+
+/// Fires each due schedule while this machine acts, for as long as the daemon runs ([`self`]).
+/// `wall` is the wall clock the coordinator judges schedule edits by.
+pub async fn run(coordinator: Arc<Coordinator>, api: Api, wall: Arc<dyn WallClock>) {
+    run_with(Live { coordinator, api }, wall, crate::clock::system()).await;
+}
+
+/// What the loop asks of this machine: the role, the settings it holds, the fired edit and the
+/// placement queue. [`Live`] in the daemon.
+pub(crate) trait Here: Send + Sync + 'static {
+    /// This machine.
+    fn me(&self) -> MachineId;
+    /// The machine that acts, as this one sees it now.
+    fn acting(&self) -> impl Future<Output = Result<MachineId, StoreError>> + Send;
+    /// The shared settings this machine holds.
+    fn settings(&self) -> impl Future<Output = Result<SharedSettings, StoreError>> + Send;
+    /// Records `slot` as fired for schedule `id`, through the coordinator.
+    fn fired(
+        &self,
+        id: ScheduleId,
+        slot: u64,
+    ) -> impl Future<Output = Result<Stamp, CoordinatorError>> + Send;
+    /// Puts a run in this machine's placement queue.
+    fn place(&self, want: Want);
+}
+
+/// This machine's coordinator and its placement queue.
+pub(crate) struct Live {
+    pub(crate) coordinator: Arc<Coordinator>,
+    pub(crate) api: Api,
+}
+
+impl Here for Live {
+    fn me(&self) -> MachineId {
+        self.api.peers.me()
+    }
+
+    async fn acting(&self) -> Result<MachineId, StoreError> {
+        self.coordinator.acting().await
+    }
+
+    async fn settings(&self) -> Result<SharedSettings, StoreError> {
+        on_store(&self.api.store, |store| store.settings()).await
+    }
+
+    async fn fired(&self, id: ScheduleId, slot: u64) -> Result<Stamp, CoordinatorError> {
+        self.coordinator
+            .edit(Edit::ScheduleFired { id, slot })
+            .await
+    }
+
+    fn place(&self, want: Want) {
+        self.api.placements.wait(want, Vec::new());
+    }
+}
+
+/// The hold ([`self`]): how long this machine has acted on every tick, and when the last tick
+/// was by the clock that counts through sleep.
+#[derive(Default)]
+struct Hold {
+    /// The first tick of the run of acting ticks the last one belongs to, on tokio time.
+    since: Option<Instant>,
+    /// The last tick, by the clock that counts through sleep.
+    last: Option<Duration>,
+}
+
+impl Hold {
+    /// Notes a tick at `at` on tokio time and `read` on the clock that counts through sleep,
+    /// with `acting` whether this machine acted on it, and says whether it may fire.
+    fn tick(&mut self, at: Instant, read: Duration, acting: bool) -> bool {
+        let woke = self
+            .last
+            .is_some_and(|last| read.saturating_sub(last) > GAP);
+        self.last = Some(read);
+        if !acting || woke {
+            self.since = None;
+        }
+        if !acting {
+            return false;
+        }
+        let since = *self.since.get_or_insert(at);
+        at.duration_since(since) >= HOLD
+    }
+}
+
+/// The loop of [`run`], on `here`, `wall` and `clock`, the clock that counts through sleep.
+pub(crate) async fn run_with(here: impl Here, wall: Arc<dyn WallClock>, clock: Arc<dyn Clock>) {
+    let mut every = tokio::time::interval_at(Instant::now() + EVERY, EVERY);
+    every.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut hold = Hold::default();
+    // The schedules whose zone did not load, each logged once.
+    let mut lost = BTreeSet::new();
+    loop {
+        every.tick().await;
+        let (at, read) = (Instant::now(), clock.now());
+        let acting = match here.acting().await {
+            Ok(acting) => acting == here.me(),
+            Err(error) => {
+                tracing::warn!("schedules: who acts cannot be read, so nothing fires: {error}");
+                false
+            }
+        };
+        if !hold.tick(at, read, acting) {
+            continue;
+        }
+        let settings = match here.settings().await {
+            Ok(settings) => settings,
+            Err(error) => {
+                tracing::warn!("schedules: the settings cannot be read, so nothing fires: {error}");
+                continue;
+            }
+        };
+        fire_due(&here, &settings, wall.now(), &mut lost).await;
+    }
+}
+
+/// Fires each schedule in `settings` with a slot due at `now`: not paused, its project held,
+/// and its zone loaded. A zone that does not load is logged once for each schedule, in `lost`.
+async fn fire_due(
+    here: &impl Here,
+    settings: &SharedSettings,
+    now: u64,
+    lost: &mut BTreeSet<ScheduleId>,
+) {
+    for s in settings.schedules.values() {
+        if s.paused || !settings.projects.iter().any(|p| p.id == s.project) {
+            continue;
+        }
+        let Some(tz) = zone(&s.zone) else {
+            if lost.insert(s.id) {
+                tracing::warn!(
+                    "schedule {}: its zone {:?} is not in the bundled database, so it never runs",
+                    s.id,
+                    s.zone
+                );
+            }
+            continue;
+        };
+        let Some(slot) = latest_due(s, now) else {
+            continue;
+        };
+        let (Some(name), Some(at)) = (workspace_name(s, slot), timestamp(slot)) else {
+            continue;
+        };
+        if let Err(error) = here.fired(s.id, slot).await {
+            tracing::warn!(
+                "schedule {}: its slot was not recorded, so no run is placed: {error}",
+                s.id
+            );
+            continue;
+        }
+        tracing::info!(
+            "schedule {} fired for {}, workspace {name}",
+            s.id,
+            at.display_with_offset(tz.to_offset(at))
+        );
+        here.place(Want {
+            project: s.project,
+            base: s.base.clone(),
+            name,
+            model: s.model.clone(),
+            prompt: Some(s.prompt.clone()),
+        });
+    }
 }
 
 fn timestamp(ms: u64) -> Option<Timestamp> {
