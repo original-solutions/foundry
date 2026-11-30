@@ -1346,6 +1346,17 @@ pub(crate) mod tests {
         }
     }
 
+    #[test]
+    fn a_live_run_from_a_peer_before_slots_were_shown_reads_as_holding_neither() {
+        let mut json = serde_json::to_value(status().runs[0].clone()).unwrap();
+        let fields = json.as_object_mut().unwrap();
+        fields.remove("holds_slot");
+        fields.remove("holds_gate");
+        let read: LiveRun = serde_json::from_value(json).unwrap();
+        assert!(!read.holds_slot);
+        assert!(!read.holds_gate);
+    }
+
     /// [`status`] for a project on Vims: its run is on the host, and a workspace of an ended
     /// run is still to be removed.
     pub(crate) fn vims_status() -> FactoryStatus {

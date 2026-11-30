@@ -5241,6 +5241,106 @@ mod tests {
         }
     }
 
+    // #615: the status says which runs hold a slot, and counts the stretch of work under way.
+    mod what_a_live_run_holds {
+        use super::following_a_building_run::building_with_report;
+        use super::*;
+        use crate::factory::ledger::system_ms;
+        use crate::factory::runs::progress::Seen;
+
+        #[test]
+        fn minutes_used_adds_the_stretch_under_way_to_the_worked_time() {
+            const MINUTE: u64 = 60_000;
+            let seen = Seen {
+                worked_ms: 10 * MINUTE,
+                working_since: Some(1_000),
+                ..Seen::default()
+            };
+            let now = 1_000 + 120 * MINUTE;
+            assert_eq!(minutes_used(&seen, now), 130);
+            let idle = Seen {
+                worked_ms: 10 * MINUTE,
+                ..Seen::default()
+            };
+            assert_eq!(minutes_used(&idle, now), 10);
+            let two_hours = Seen {
+                working_since: Some(5_000),
+                ..Seen::default()
+            };
+            assert_eq!(minutes_used(&two_hours, 5_000 + 120 * MINUTE), 120);
+            assert_eq!(minutes_used(&two_hours, 1_000), 0, "a clock behind counts 0");
+        }
+
+        #[test]
+        fn a_run_building_for_an_hour_with_no_event_since_shows_about_an_hour() {
+            let mut rig = Rig::new();
+            rig.ledger = rig
+                .ledger
+                .at(1)
+                .with_wall(Arc::new(|| system_ms() - 60 * 60 * 1000));
+            building_with_report(&mut rig);
+            rig.ledger = rig.ledger.at(1).with_wall(Arc::new(system_ms));
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            let runs = rig.status().runs;
+            assert_eq!(runs.len(), 1, "{runs:?}");
+            assert!(
+                (59..=61).contains(&runs[0].minutes_used),
+                "{}",
+                runs[0].minutes_used
+            );
+        }
+
+        #[test]
+        fn the_runs_that_hold_a_slot_are_as_many_as_the_book_was_given() {
+            let mut rig = Rig::new();
+            rig.fleet_settings(|f| f.max_runs = 5);
+            rig.hub.issue(3, &["factory:building"]);
+            rig.run_in(3, 1, State::Building);
+            let gated = building_with_report(&mut rig);
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            let runs = rig.status().runs;
+            let slots = runs.iter().filter(|r| r.holds_slot).count();
+            let gates = runs.iter().filter(|r| r.holds_gate).count();
+            let held = rig
+                .book
+                .lock()
+                .held
+                .get(&project_id())
+                .map(|h| (h.runs, h.gates))
+                .expect("the book holds the project");
+            assert!(slots > 0, "{runs:?}");
+            assert_eq!(slots as u32, held.0, "{runs:?}");
+            assert_eq!(gates as u32, held.1, "{runs:?}");
+            let _ = gated;
+        }
+
+        #[test]
+        fn a_run_whose_gate_is_running_holds_a_gate_and_no_run_slot() {
+            let mut rig = Rig::new();
+            rig.fleet_settings(|f| f.max_runs = 5);
+            rig.hub.issue(3, &["factory:building"]);
+            rig.run_in(3, 1, State::Building);
+            let run = super::a_reported_pull_request_cut_off_at_work::gated(&mut rig);
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            let runs = rig.status().runs;
+            let gated = runs.iter().find(|r| r.run == run).expect("the gated run");
+            assert!(gated.holds_gate && !gated.holds_slot, "{gated:?}");
+            let plain = runs.iter().find(|r| r.run != run).expect("the plain run");
+            assert!(plain.holds_slot && !plain.holds_gate, "{plain:?}");
+            let held = rig
+                .book
+                .lock()
+                .held
+                .get(&project_id())
+                .map(|h| (h.runs, h.gates))
+                .unwrap();
+            assert_eq!(held, (1, 1));
+        }
+    }
+
     // #367: a session that may be at work on a machine cut off for 15 minutes is interrupted
     // with its pull request reported, as one with none reported is.
     mod a_reported_pull_request_cut_off_at_work {
@@ -5257,7 +5357,7 @@ mod tests {
 
         /// A building run whose session reported its pull request on the builder, gated there
         /// in the same pass: the gate is in flight.
-        fn gated(rig: &mut Rig) -> RunId {
+        pub(super) fn gated(rig: &mut Rig) -> RunId {
             let run = building_with_report(rig);
             rig.hub.lock().pulls.insert(12, "fac/5-1".into());
             rig.worker.inner.on_turn(Ok(TurnText {
