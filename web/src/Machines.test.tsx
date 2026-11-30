@@ -285,30 +285,46 @@ describe("Machines", () => {
     });
   });
 
-  it("charts utilisation for the listed machines and this one, in the cards' order, and not for an unlisted one", async () => {
-    const THIRD = "machine-3";
-    const sent: string[] = [];
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (url: string, init: RequestInit = {}) => {
-        if (url.endsWith("/usage")) sent.push(`${init.method} ${url}`);
-        return json(200, { bucket_seconds: 3600, from: 0, to: 3600, points: [] });
-      }),
-    );
-    const view = fleet([...records, sample(THIRD, 1)], twoMachines);
-    await renderApp(<Machines machines={view} history={{}} here={ME} connected />);
-    const region = await screen.findByRole("region", { name: "Utilisation" });
-    await within(region).findByText("Fleet: no utilisation recorded in this range");
-    expect([...sent].sort()).toEqual([`POST /api/machines/${ME}/usage`, `POST /api/machines/${OTHER}/usage`]);
-    const cardNames = screen
-      .getAllByRole("heading", { level: 3 })
-      .filter((h) => !region.contains(h))
-      .map((h) => h.textContent);
-    const rows = within(region)
-      .getAllByRole("listitem")
-      .map((li) => li.getAttribute("aria-label"));
-    const expected = cardNames.filter((name) => name === "studio" || name === "laptop");
-    expect(expected).toHaveLength(2);
-    expect(rows).toEqual(["Fleet", ...expected]);
+  describe("utilisation", () => {
+    const stubUsage = () => {
+      const sent: string[] = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (url: string, init: RequestInit = {}) => {
+          if (url.endsWith("/usage")) sent.push(`${init.method} ${url}`);
+          return json(200, { bucket_seconds: 3600, from: 0, to: 3600, points: [] });
+        }),
+      );
+      return sent;
+    };
+    const rowNames = (region: HTMLElement) =>
+      within(region)
+        .getAllByRole("listitem")
+        .map((li) => li.getAttribute("aria-label"));
+
+    it("charts the listed machines in the cards' order, and not an unlisted one", async () => {
+      const sent = stubUsage();
+      const ranked = settings({ machines: twoMachines.machines, priority: [OTHER, ME] });
+      const view = fleet([...records, sample("machine-3", 1)], ranked);
+      expect(view.map((m) => m.name).slice(0, 2)).toEqual(["studio", "laptop"]);
+      await renderApp(<Machines machines={view} history={{}} here={ME} connected />);
+      const region = await screen.findByRole("region", { name: "Utilisation" });
+      await within(region).findByText("Fleet: no utilisation recorded in this range");
+      expect([...sent].sort()).toEqual([`POST /api/machines/${ME}/usage`, `POST /api/machines/${OTHER}/usage`]);
+      expect(rowNames(region)).toEqual(["Fleet", "laptop", "studio"]);
+    });
+
+    it("charts this machine when it is not in the machine list", async () => {
+      const sent = stubUsage();
+      const listed = settings({ machines: [{ id: OTHER, name: "laptop", address: "" }] });
+      const view = fleet([sample(ME, 1), sample(OTHER, 1)], listed, {}, undefined, ME);
+      const mine = view.find((m) => m.id === ME)!;
+      expect(mine.listed).toBe(false);
+      await renderApp(<Machines machines={view} history={{}} here={ME} connected />);
+      const region = await screen.findByRole("region", { name: "Utilisation" });
+      await within(region).findByText("Fleet: no utilisation recorded in this range");
+      expect([...sent].sort()).toEqual([`POST /api/machines/${ME}/usage`, `POST /api/machines/${OTHER}/usage`]);
+      expect(rowNames(region)).toEqual(["Fleet", "laptop", mine.name]);
+    });
   });
 });

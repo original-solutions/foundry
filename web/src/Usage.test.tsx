@@ -65,6 +65,7 @@ describe("Usage", () => {
     await renderApp(<Usage machines={machines} />);
     const row = await screen.findByRole("listitem", { name: "studio" });
     expect(row.querySelectorAll('polyline[data-series="cpu-mean"]')).toHaveLength(2);
+    expect(row.querySelectorAll('polyline[data-series="cpu-mean"]')[1].getAttribute("points")).toBe("75.00,24.00 100.00,24.00");
     expect(within(row).getByText(/CPU average 20%, peak 30% · memory average 40%/)).toBeDefined();
   });
 
