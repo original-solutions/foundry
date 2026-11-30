@@ -155,6 +155,8 @@ pub struct Item {
     /// read while the item stands.
     pub id: String,
     pub kind: Kind,
+    /// The project it is about, when it is about one: the "factory idle" item names it here.
+    pub project: Option<ProjectId>,
     /// The machine it is about.
     pub machine: MachineId,
     /// That machine's name in the shared settings, or its id when it has none.
@@ -207,6 +209,7 @@ impl Fleet {
         Item {
             id: format!("{kind}:{about}"),
             kind,
+            project: None,
             machine,
             machine_name: self.name(machine),
             what,
@@ -790,7 +793,9 @@ fn idle(
     acting: MachineId,
 ) -> Option<Item> {
     let item = |machine, what: String, todo: String| {
-        Some(fleet.item(Kind::FactoryIdle, project, machine, what, todo))
+        let mut item = fleet.item(Kind::FactoryIdle, project, machine, what, todo);
+        item.project = Some(project);
+        Some(item)
     };
     // A project the factory builds on neither host nor fleet is idle at once, whatever its
     // status says: the reason is in the settings, not in a status that may not be written.
