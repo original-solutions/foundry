@@ -592,6 +592,7 @@ mod tests {
     #[test]
     fn the_token_is_in_the_childs_environment_and_in_no_argument() {
         let data = tempfile::tempdir().unwrap();
+        let before = std::env::var_os(TOKEN_VAR);
         let seen = run_fake_git(&auth(data.path()), &["ls-remote", "--", "origin"]);
         assert_eq!(seen.env.get(TOKEN_VAR).map(String::as_str), Some(TOKEN));
         assert!(!seen.argv.contains(TOKEN), "{}", seen.argv);
@@ -602,8 +603,11 @@ mod tests {
             .map(|(key, _)| key)
             .collect();
         assert!(elsewhere.is_empty(), "the token is also in {elsewhere:?}");
-        // Set on that child only: this process never holds it.
-        assert!(std::env::var_os(TOKEN_VAR).is_none());
+        // Set on that child only: `apply` never puts it in this process's environment. Compared
+        // with what the process held before the call, not with none, since the shell the suite
+        // runs in may hold a token of its own (#601).
+        assert_ne!(before.as_deref(), Some(std::ffi::OsStr::new(TOKEN)));
+        assert_eq!(std::env::var_os(TOKEN_VAR), before);
     }
 
     /// Every variable `apply` drops when it is inherited: the whole list in the code, so a name
