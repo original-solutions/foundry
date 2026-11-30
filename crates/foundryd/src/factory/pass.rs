@@ -10803,7 +10803,7 @@ mod tests {
     mod one_project_s_passes_and_a_machine_s_session_limit {
         use super::*;
 
-        /// The issues that are ready at first.
+        /// The six issues the tests make ready or place.
         const READY: [u64; 6] = [11, 12, 13, 14, 15, 16];
 
         /// One project whose only machine is the builder, which takes four sessions and whose
