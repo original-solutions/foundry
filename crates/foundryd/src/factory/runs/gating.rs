@@ -36,7 +36,8 @@
 //!    last). With none free it is [`GateStep::Queued`] and nothing is written or asked. A
 //!    pull request GitHub says conflicts with its base is a failed attempt at once, sent back
 //!    with the conflict message and taking no slot. Otherwise the pass reads the pull
-//!    request's head and the base branch's tip, picks a machine with `placing::place_gate`,
+//!    request's head and the base branch's tip, picks a machine with `placing::place_gate` (a
+//!    run claimed at a host gates at that host, and no machine is asked),
 //!    and writes `gate-requested <attempt> <k> <head> <base-tip> <machine>` (the commit gated,
 //!    recorded before the create) and then asks for the workspace
 //!    `gate::request` builds from the config the context carries (the default branch's, never
@@ -357,7 +358,7 @@ use crate::factory::messages::{
     prepare_output_tail, prepare_session_text,
 };
 use crate::factory::placing::{self, Slots};
-use crate::factory::text::{is_commit_id, sanitize};
+use crate::factory::text::{self, is_commit_id, sanitize};
 use crate::factory::worker::{Target, WorkerError, fleet_machine};
 use crate::sessions::factory::BODY_PATH;
 
@@ -2485,6 +2486,18 @@ impl Gate<'_, '_> {
             ctx.view.unreachable_for(Target::Machine(owner)),
             terminal.map(|(_, state, code)| (state, code)),
         );
+        // A host's gate that ended with no exit code says why in its tail (the step that could
+        // not be done), which the record keeps instead of the fixed words; a fleet gate's is the
+        // pull request's own output and is not read here.
+        let gone = match (&gone, terminal, target) {
+            (Some(_), Some((id, TerminalState::Exited, None)), Target::Host(_)) => ctx
+                .tail(id)
+                .ok()
+                .map(|tail| text::for_comment(tail.trim()))
+                .filter(|tail| !tail.is_empty())
+                .or(gone),
+            _ => gone,
+        };
         if gone.is_some() {
             return self.running_or_gone(&req, gone);
         }
