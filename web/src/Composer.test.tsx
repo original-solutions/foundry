@@ -211,6 +211,26 @@ describe("Composer bar on a phone", () => {
     }
   });
 
+  it("closes on a later blur to nothing after a press inside ended with focus moved outside the bar", async () => {
+    const elsewhere = document.body.appendChild(document.createElement("button"));
+    try {
+      await renderApp(<Bar />);
+      fireEvent.focus(barBox());
+      // The press on the chip never gets its click or pointercancel: focus leaves for a control outside first.
+      fireEvent.pointerDown(chip("api"));
+      fireEvent.blur(barBox(), { relatedTarget: elsewhere });
+      expect(screen.queryByRole("radiogroup", { name: "Project" })).toBeNull();
+
+      fireEvent.focus(barBox());
+      expect(screen.getByRole("radiogroup", { name: "Project" })).toBeDefined();
+      fireEvent.blur(barBox(), { relatedTarget: null });
+
+      expect(screen.queryByRole("radiogroup", { name: "Project" })).toBeNull();
+    } finally {
+      elsewhere.remove();
+    }
+  });
+
   it("closes on a blur to nothing once a press inside has finished with its click", async () => {
     await renderApp(<Bar />);
     fireEvent.focus(barBox());
@@ -242,6 +262,30 @@ describe("Composer bar on a phone", () => {
     fireEvent.keyDown(barBox(), { key: "Escape" });
 
     expect(screen.queryByRole("radiogroup", { name: "Project" })).toBeNull();
+  });
+});
+
+describe("Composer base", () => {
+  it("starts from the repo's default branch: the base starts empty, reads default branch, and Start needs no base", async () => {
+    const calls = mockFetch(json(201, { id: "w9" }), json(201, { id: "s9" }));
+    await renderApp(<Harness initial={[demo]} />);
+    const base = screen.getByLabelText("Base") as HTMLInputElement;
+    expect(base.value).toBe("");
+    expect(base.placeholder).toBe("default branch");
+    fireEvent.change(taskBox(), { target: { value: "Fix it" } });
+    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    await waitFor(() => expect(calls.length).toBeGreaterThan(0));
+    expect(calls[0].body).toMatchObject({ project: "p1", base: "" });
+  });
+
+  it("sends a base that was typed", async () => {
+    const calls = mockFetch(json(201, { id: "w9" }), json(201, { id: "s9" }));
+    await renderApp(<Harness initial={[demo]} />);
+    fireEvent.change(taskBox(), { target: { value: "Fix it" } });
+    fireEvent.change(screen.getByLabelText("Base"), { target: { value: " develop " } });
+    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    await waitFor(() => expect(calls.length).toBeGreaterThan(0));
+    expect(calls[0].body).toMatchObject({ base: "develop" });
   });
 });
 
@@ -454,7 +498,7 @@ describe("Composer draft", () => {
     await waitFor(() => expect(created).toHaveBeenCalled());
     expect(radio("demo").checked).toBe(true);
     expect(radio("api").checked).toBe(false);
-    expect((screen.getByLabelText("Base") as HTMLInputElement).value).toBe("main");
+    expect((screen.getByLabelText("Base") as HTMLInputElement).value).toBe("");
     expect((screen.getByLabelText("Model") as HTMLInputElement).value).toBe("opus");
     expect(taskBox().value).toBe("");
   });

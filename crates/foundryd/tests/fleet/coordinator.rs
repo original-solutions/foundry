@@ -53,6 +53,16 @@ fn set_project(n: u128, name: &str) -> Edit {
     }
 }
 
+/// Adds project `n`, whose repo is on GitHub under an owner Vims builds for.
+fn set_github_project(n: u128) -> Edit {
+    Edit::SetProject {
+        project: Project {
+            repo: format!("https://github.com/Trilogy-Care/p{n}"),
+            ..project(n, &format!("p{n}"))
+        },
+    }
+}
+
 fn set_limits(machine: MachineId, max_sessions: u32) -> Edit {
     Edit::SetLimits {
         machine,
@@ -2815,13 +2825,15 @@ fn set_host(vcpu_limit: u32) -> Edit {
     }
 }
 
+/// The host setting of project `n` with Vims off, which the acting machine takes for a project
+/// it holds ([`set_github_project`]); turning Vims on is a rule of its own.
 fn set_project_host(n: u128, template: &str) -> Edit {
     Edit::SetProjectHost {
         project: project(n, "").id,
         host: ProjectHost {
-            on: true,
+            on: false,
             paused: false,
-            login: "tomkaczocha".into(),
+            login: String::new(),
             options: HostOptions::Vims(VimsOptions {
                 template: template.into(),
                 gate_template: String::new(),
@@ -2996,6 +3008,7 @@ async fn a_peer_on_protocol_7_is_sent_no_host_key_and_no_host_run_and_is_sent_a_
     assert_eq!(daemon.coordinator().acting().await.unwrap(), daemon.id);
 
     let coordinator = daemon.coordinator();
+    coordinator.edit(set_github_project(7)).await.unwrap();
     let host_stamp = coordinator.edit(set_host(12)).await.unwrap();
     let project_stamp = coordinator
         .edit(set_project_host(7, "portal"))

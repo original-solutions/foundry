@@ -727,7 +727,7 @@ describe("The task bar", () => {
 
     await waitFor(() => expect(created).toHaveBeenCalledWith("s9", null));
     expect(posts).toEqual([
-      { url: "/api/workspaces", body: { project: "p1", base: "main", name: "add a footer" } },
+      { url: "/api/workspaces", body: { project: "p1", base: "", name: "add a footer" } },
       { url: "/api/workspaces/w9/sessions", body: { model: "opus", prompt: "Add a footer.\nKeep it small." } },
     ]);
   });
