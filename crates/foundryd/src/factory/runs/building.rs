@@ -5068,6 +5068,48 @@ mod tests {
             assert!(comment.contains("Which database should I use?\n@\u{200b}octocat"));
         }
 
+        /// A permission prompt is a wait like any other: stuck in the same pass, and the reason
+        /// and the comment carry the tool and command the session's question names (#624).
+        #[test]
+        fn a_session_waiting_on_a_permission_prompt_goes_stuck_at_once_naming_the_tool_and_command()
+        {
+            let question = "Claude needs your permission\n\nTool: Bash\n\
+                            Command: rm -rf \"$(cat .factory/warp-dir)\"";
+            let (mut rig, run) = built();
+            show_with(&mut rig, SessionState::WaitingForYou, 1, 1, true);
+            rig.worker.on_turn(Ok(TurnText {
+                message: String::new(),
+                question: Some(question.into()),
+            }));
+            let step = pass(&rig, &run);
+            assert_stuck(
+                &rig,
+                &run,
+                &step,
+                "session-waiting",
+                SESSION_WAITING,
+                None,
+                Some(question),
+            );
+            let BuildStep::Stuck { reason } = &step else {
+                unreachable!()
+            };
+            assert!(
+                reason.contains("Tool: Bash\nCommand: rm -rf \"$(cat .factory/warp-dir)\""),
+                "{reason}"
+            );
+            let comment = rig
+                .sim
+                .comments()
+                .into_iter()
+                .find(|comment| comment.contains("could not finish"))
+                .unwrap();
+            assert!(
+                comment.contains("Command: rm -rf \"$(cat .factory/warp-dir)\""),
+                "{comment}"
+            );
+        }
+
         use crate::factory::runs::RunContext;
         use crate::factory::worker::FleetView;
         use foundry_proto::ids::{ProjectId, TerminalId, WorkspaceId};

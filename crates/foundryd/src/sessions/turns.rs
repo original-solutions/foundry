@@ -3,7 +3,9 @@
 //! For a factory session, a `Stop` writes `turns/<n>.txt` in the session's folder and only then
 //! the session's `session_turn` record with turn `n`, so a reader who sees the number finds the
 //! file. A `UserPromptSubmit` adds one to the prompt count and takes the question away; a
-//! `Notification` that makes the session wait writes `question.txt`. A session keeps the counts
+//! `Notification` that makes the session wait writes `question.txt`. A `PermissionRequest`
+//! writes what it asks about to `asked.txt`, which the question names when the dialog shows
+//! after all; a prompt, a `Stop` and that question take it away. A session keeps the counts
 //! it `want`s in memory, and the counts its record holds as `stored`; both are read from the
 //! store when the daemon has not seen the session since it started.
 //!
@@ -34,6 +36,10 @@ const TURNS: &str = "turns";
 
 /// The file in a session's folder that holds the newest question.
 const QUESTION: &str = "question.txt";
+
+/// The file in a session's folder that holds what the newest permission request asked about,
+/// until the dialog shows, a prompt comes or the turn ends.
+const ASKED: &str = "asked.txt";
 
 /// The file in a session's folder that holds the counts it wants.
 const COUNTS: &str = "counts";
@@ -134,6 +140,26 @@ pub(super) fn turn_file(folder: &Path, turn: u64) -> PathBuf {
 /// The file that holds the counts the session wants, in the session's `folder`.
 pub(super) fn counts_file(folder: &Path) -> PathBuf {
     folder.join(COUNTS)
+}
+
+/// Removes the file at `path`, `what` naming it in an error. A file that is not there is no
+/// error.
+async fn remove(path: PathBuf, what: &str) -> Result<(), SessionError> {
+    blocking(move || match std::fs::remove_file(&path) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    })
+    .await?
+    .map_err(|source| SessionError::Io {
+        what: format!("{what}: remove it"),
+        source,
+    })
+}
+
+/// The file that holds what the newest permission request asked about, in the session's
+/// `folder`.
+fn asked_file(folder: &Path) -> PathBuf {
+    folder.join(ASKED)
 }
 
 /// The file that holds the newest question, in the session's `folder`.
@@ -314,22 +340,20 @@ impl Inner {
                 let next = self.tally(id).await?.want.after_stop();
                 self.write_file(turn_file(&folder, next.turn), text).await?;
                 self.save_counts(&folder, next).await?;
+                remove(asked_file(&folder), "the asked file").await?;
                 self.change(id, |want| *want = next);
             }
             Hook::UserPromptSubmit => {
                 let next = self.tally(id).await?.want.after_prompt();
-                let question = question_file(&folder);
-                blocking(move || match std::fs::remove_file(&question) {
-                    Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
-                    _ => Ok(()),
-                })
-                .await?
-                .map_err(|source| SessionError::Io {
-                    what: "the question file: remove it".into(),
-                    source,
-                })?;
+                remove(question_file(&folder), "the question file").await?;
+                remove(asked_file(&folder), "the asked file").await?;
                 self.save_counts(&folder, next).await?;
                 self.change(id, |want| *want = next);
+            }
+            // What a dialog would ask about. The factory's hook refuses the request, so no
+            // dialog shows and nothing waits; a `Notification` after it means one showed.
+            Hook::PermissionRequest => {
+                self.write_file(asked_file(&folder), text).await?;
             }
             // Claude Code's notice after a minute idle is `Hook::IdleNotice`, which asks
             // nothing and writes no question.
@@ -339,8 +363,18 @@ impl Inner {
                     && next_state(body.state, Event::Hook(hook)) == SessionState::WaitingForYou;
                 if asks {
                     let next = self.tally(id).await?.want.after_question();
-                    self.write_file(question_file(&folder), text).await?;
+                    let asked = asked_file(&folder);
+                    let read = asked.clone();
+                    let question = match blocking(move || std::fs::read_to_string(read).ok())
+                        .await?
+                        .filter(|asked| !asked.is_empty())
+                    {
+                        Some(asked) => format!("{text}\n\n{asked}"),
+                        None => text.to_owned(),
+                    };
+                    self.write_file(question_file(&folder), &question).await?;
                     self.save_counts(&folder, next).await?;
+                    remove(asked, "the asked file").await?;
                     self.change(id, |want| *want = next);
                 }
             }

@@ -90,11 +90,7 @@ pub fn shell_quote(text: &str) -> String {
 /// repos are the user's own, and `sessions` already marks each worktree trusted, which lets
 /// their hooks run unasked.
 pub fn settings_json(curl_config: &Path) -> Value {
-    let command = format!(
-        "p=$(cat); n=0; while printf '%s' \"$p\" | curl -q -sS -m 5 -K {} -X POST --data-binary @- \
-         >/dev/null 2>&1; [ $? -eq 7 ] && [ $n -lt {HOOK_RETRIES} ]; do n=$((n+1)); sleep 1; done; true",
-        shell_quote(&curl_config.to_string_lossy())
-    );
+    let command = post_command(curl_config);
     let hooks: Map<String, Value> = EVENTS
         .iter()
         .map(|event| {
@@ -108,12 +104,53 @@ pub fn settings_json(curl_config: &Path) -> Value {
     json!({ "hooks": hooks, "enableAllProjectMcpServers": true })
 }
 
-/// What a factory session's settings file holds: [`settings_json`], and the key that lets a
-/// machine that never accepted the mode start without Claude Code stopping at the
-/// confirmation.
+/// The command that posts a hook's event to the daemon: see [`settings_json`].
+fn post_command(curl_config: &Path) -> String {
+    format!(
+        "p=$(cat); n=0; while printf '%s' \"$p\" | curl -q -sS -m 5 -K {} -X POST --data-binary @- \
+         >/dev/null 2>&1; [ $? -eq 7 ] && [ $n -lt {HOOK_RETRIES} ]; do n=$((n+1)); sleep 1; done; true",
+        shell_quote(&curl_config.to_string_lossy())
+    )
+}
+
+/// What a factory session's `PermissionRequest` hook tells the agent when it refuses a call.
+///
+/// A factory session runs with `--dangerously-skip-permissions`, yet Claude Code 2.1.332 still
+/// asks a person about some calls, and no allow rule or permission mode can answer for them:
+/// its safety checks on a removal it cannot resolve before it runs, such as `rm -rf` of a
+/// command substitution's output or of a relative glob after a `cd` (#624). Nobody watches a
+/// factory session, so each such dialog would stop the run until the factory gave up on it.
+pub const PERMISSION_REFUSED: &str = "Foundry runs this session with nobody to answer a \
+     permission prompt, so this call was refused and did not run. Do the step another way that \
+     needs no approval: a removal names its literal paths, with no glob after a cd, no variable \
+     and no command substitution. If there is no other way, end with FACTORY-STOP: stuck and \
+     say what the call was.";
+
+/// What a factory session's settings file holds: [`settings_json`], the key that lets a machine
+/// that never accepted the mode start without Claude Code stopping at the confirmation, and a
+/// `PermissionRequest` hook for every tool.
+///
+/// The hook posts the request to the daemon, as every hook does, so the daemon knows the tool
+/// and its input, and then prints a decision that refuses it with [`PERMISSION_REFUSED`].
+/// Claude Code then shows no dialog and tells the agent why, and the agent goes on. It prints
+/// the refusal whatever the post did, so a session never waits on a person while the daemon is
+/// down. Refusing is safe where allowing is not: the calls bypass mode still asks about are the
+/// removals Claude Code cannot check, and a refused call has not run. Seen with Claude Code
+/// 2.1.332, also for a call made by a background subagent.
 pub fn factory_settings_json(curl_config: &Path) -> Value {
     let mut settings = settings_json(curl_config);
     settings["skipDangerousModePermissionPrompt"] = json!(true);
+    let refusal = json!({"hookSpecificOutput": {
+        "hookEventName": "PermissionRequest",
+        "decision": {"behavior": "deny", "message": PERMISSION_REFUSED},
+    }});
+    let command = format!(
+        "{}; printf '%s' {}",
+        post_command(curl_config),
+        shell_quote(&refusal.to_string())
+    );
+    settings["hooks"]["PermissionRequest"] =
+        json!([{"matcher": "*", "hooks": [{"type": "command", "command": command}]}]);
     settings
 }
 
@@ -476,6 +513,57 @@ mod tests {
     }
 
     #[test]
+    fn a_factory_session_registers_a_permission_request_hook_and_a_plain_one_does_not() {
+        let plain = settings_json(Path::new(CURL));
+        assert!(plain["hooks"].get("PermissionRequest").is_none(), "{plain}");
+        let factory = factory_settings_json(Path::new(CURL));
+        let entries = factory["hooks"]["PermissionRequest"].as_array().unwrap();
+        assert_eq!(entries.len(), 1, "{factory}");
+        assert_eq!(entries[0]["matcher"], "*");
+        let commands = entries[0]["hooks"].as_array().unwrap();
+        assert_eq!(commands.len(), 1);
+        assert_eq!(commands[0]["type"], "command");
+        // Every other event is registered as for a plain session.
+        for event in EVENTS {
+            assert_eq!(factory["hooks"][event], plain["hooks"][event], "{event}");
+        }
+    }
+
+    /// Claude Code refuses the call when the hook prints this, and shows no dialog. The hook
+    /// posts first, so the daemon knows what was asked, and prints the refusal whatever the
+    /// daemon answers: a factory session never waits on a person, even while the daemon is down.
+    #[test]
+    fn the_permission_hook_posts_the_request_then_refuses_it_whatever_the_daemon_answers() {
+        for status in ["204 No Content", "500 Internal Server Error"] {
+            let (posts, printed) =
+                hook_run_answered_with(&factory_settings_json, "PermissionRequest", status);
+            assert_eq!(posts, 1, "{status}");
+            let printed: Value = serde_json::from_str(&printed)
+                .unwrap_or_else(|e| panic!("{status}: not JSON ({e}): {printed:?}"));
+            assert_eq!(
+                printed,
+                json!({"hookSpecificOutput": {
+                    "hookEventName": "PermissionRequest",
+                    "decision": {"behavior": "deny", "message": PERMISSION_REFUSED},
+                }}),
+                "{status}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_refusal_tells_the_agent_nobody_answers_and_what_to_do_instead() {
+        for words in [
+            "nobody",
+            "did not run",
+            "literal paths",
+            "FACTORY-STOP: stuck",
+        ] {
+            assert!(PERMISSION_REFUSED.contains(words), "{words}");
+        }
+    }
+
+    #[test]
     fn every_session_approves_the_mcp_servers_its_project_declares() {
         for settings in [
             settings_json(Path::new(CURL)),
@@ -587,6 +675,18 @@ mod tests {
     /// Runs a session's hook command through `sh` against a listener on loopback that answers
     /// every request with `status`, and gives how many requests reached it.
     fn hook_posts_answered_with(status: &str) -> usize {
+        hook_run_answered_with(&settings_json, "Stop", status).0
+    }
+
+    /// Runs the command `settings` registers for `event` through `sh`, with
+    /// `{"hook_event_name":"<event>"}` on its stdin, against a listener on loopback that
+    /// answers every request with `status`. Gives how many requests reached it, and what the
+    /// command printed.
+    fn hook_run_answered_with(
+        settings: &dyn Fn(&Path) -> Value,
+        event: &str,
+        status: &str,
+    ) -> (usize, String) {
         use std::io::{Read as _, Write as _};
         let dir = tempfile::tempdir().unwrap();
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -595,6 +695,8 @@ mod tests {
         let url = format!("http://127.0.0.1:{port}/hooks/67e55044-10b1-426f-9247-bb680e5fe0c8");
         write_curl_config(&curl, &url, TOKEN).unwrap();
         let answer = format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        let payload = format!(r#"{{"hook_event_name":"{event}"}}"#);
+        let end_of_payload = format!(r#""{event}"}}"#);
         listener.set_nonblocking(true).unwrap();
         let server = std::thread::spawn(move || {
             let (mut posts, end) = (
@@ -607,7 +709,7 @@ mod tests {
                         stream.set_nonblocking(false).unwrap();
                         let mut seen = Vec::new();
                         let mut chunk = [0u8; 4096];
-                        while !String::from_utf8_lossy(&seen).contains(r#""Stop"}"#) {
+                        while !String::from_utf8_lossy(&seen).contains(&end_of_payload) {
                             let n = stream.read(&mut chunk).unwrap();
                             assert!(n > 0, "the request ended early");
                             seen.extend_from_slice(&chunk[..n]);
@@ -625,15 +727,20 @@ mod tests {
         });
         let mut child = std::process::Command::new("sh")
             .arg("-c")
-            .arg(command(&settings_json(&curl), "Stop"))
+            .arg(command(&settings(&curl), event))
             .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
             .spawn()
             .unwrap();
         let mut stdin = child.stdin.take().unwrap();
-        stdin.write_all(br#"{"hook_event_name":"Stop"}"#).unwrap();
+        stdin.write_all(payload.as_bytes()).unwrap();
         drop(stdin);
-        assert!(child.wait().unwrap().success(), "the hook command fails");
-        server.join().unwrap()
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success(), "the hook command fails");
+        (
+            server.join().unwrap(),
+            String::from_utf8(output.stdout).unwrap(),
+        )
     }
 
     #[test]

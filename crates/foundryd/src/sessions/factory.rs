@@ -2408,6 +2408,66 @@ exec "$agent" "$@""#;
         assert!(!f.turn_of(id).unwrap().question);
     }
 
+    /// When a permission dialog shows after all, the question names what it asks about: the tool
+    /// and its command, from the `PermissionRequest` posted just before it. Claude Code
+    /// 2.1.332's own notice says only "Claude needs your permission".
+    #[tokio::test]
+    async fn a_permission_prompt_names_the_tool_and_command_its_request_asked_about() {
+        let f = Fx::new(&format!(
+            "{IDLE}- wait_prompt\n\
+             - hook: {{event: PermissionRequest, tool_name: Bash, agent_type: general-purpose, \
+             tool_input: {{command: \"cd $W; rm -rf .factory/warp-run/*\"}}}}\n\
+             - notify: \"Claude needs your permission\"\n- wait_input\n"
+        ))
+        .await;
+        let id = f
+            .start_factory(WorkspaceId::random(), ProjectId::random())
+            .await;
+
+        until("the question", || f.turn_of(id).is_some_and(|t| t.question)).await;
+
+        let asked = f.sessions.turn_text(id, 0).await.unwrap();
+        assert_eq!(
+            asked.question.as_deref(),
+            Some(
+                "Claude needs your permission\n\nTool: Bash\nCommand: cd $W; rm -rf \
+                 .factory/warp-run/*\nAsked by: a general-purpose subagent"
+            )
+        );
+        assert_eq!(f.state(id), Some(SessionState::WaitingForYou));
+    }
+
+    /// A request the hook refused asks nothing, and what it asked about is not put on a later
+    /// question once the turn has ended and a new prompt has come.
+    #[tokio::test]
+    async fn a_refused_permission_request_asks_nothing_and_names_no_later_question() {
+        let f = Fx::new(&format!(
+            "{IDLE}- wait_prompt\n\
+             - hook: {{event: PermissionRequest, tool_name: Bash, \
+             tool_input: {{command: \"rm -rf \\\"$(cat x)\\\"\"}}}}\n\
+             - stop: {{last_assistant_message: \"it was refused\"}}\n\
+             - wait_prompt\n- notify: \"Which branch?\"\n- wait_input\n"
+        ))
+        .await;
+        let id = f
+            .start_factory(WorkspaceId::random(), ProjectId::random())
+            .await;
+
+        f.until_turn(id, 1, 1).await;
+        assert!(!f.turn_of(id).unwrap().question);
+        assert_eq!(f.sessions.turn_text(id, 1).await.unwrap().question, None);
+        assert_eq!(f.state(id), Some(SessionState::Idle));
+
+        f.sessions
+            .send_factory(id, Fx::message("go on"), None)
+            .await
+            .unwrap();
+        until("the question", || f.turn_of(id).is_some_and(|t| t.question)).await;
+
+        let asked = f.sessions.turn_text(id, 1).await.unwrap();
+        assert_eq!(asked.question.as_deref(), Some("Which branch?"));
+    }
+
     #[tokio::test]
     async fn a_notification_writes_the_question_and_the_next_prompt_clears_it() {
         let f = Fx::new(&format!(
