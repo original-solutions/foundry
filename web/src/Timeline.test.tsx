@@ -155,8 +155,10 @@ describe("Timeline", () => {
     const workspace = within(lane(/opus · fix login/)).getByText("fix login", { selector: ".truncate" });
     expect(workspace.classList.contains("shrink-[100]")).toBe(true);
     expect(wait.classList.contains("shrink-[100]")).toBe(false);
-    // Where the name column is wide, the state and its wait never give way at all.
-    expect(wait.classList.contains("lg:shrink-0")).toBe(true);
+    // The state and its wait never give way while the name has room to (flex shrink is weighted by width, so a shrinking
+    // state lost its last letters, "Rea…", beside a name already cut); cut only when they alone are wider than the row.
+    expect(wait.classList.contains("shrink-0")).toBe(true);
+    expect(wait.classList.contains("max-w-[calc(100%-0.75rem)]")).toBe(true);
 
     const you = lane(/^Time waited$/);
     expect(you.textContent).toContain("20m 0s in the last hour · 1 now");

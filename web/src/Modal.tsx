@@ -74,6 +74,7 @@ export function Modal({
   title,
   description,
   wide,
+  onOpenAutoFocus,
   children,
 }: {
   open: boolean;
@@ -82,6 +83,8 @@ export function Modal({
   title: ReactNode;
   description: ReactNode;
   wide?: boolean;
+  /** Where the keyboard goes as it opens, in place of the first thing that takes it (Radix's `onOpenAutoFocus`). */
+  onOpenAutoFocus?: (event: Event) => void;
   children: ReactNode;
 }) {
   const focus = useReturnFocus();
@@ -96,6 +99,7 @@ export function Modal({
         <Dialog.Overlay className="fixed inset-0 z-50 bg-black/60" />
         <Dialog.Content
           {...(trigger === undefined ? focus : {})}
+          onOpenAutoFocus={onOpenAutoFocus}
           className={`fixed left-1/2 top-1/2 z-50 max-h-[calc(100dvh-1.5rem)] overflow-y-auto ${wide ? "w-[min(32rem,calc(100vw-1.5rem))] rounded-xl border border-neutral-700/70 p-5" : "w-96 rounded p-4"} -translate-x-1/2 -translate-y-1/2 bg-neutral-900 text-sm text-neutral-100 shadow-xl`}>
           <Dialog.Title className="font-semibold">{title}</Dialog.Title>
           <Dialog.Description className="mt-1 text-neutral-400">{description}</Dialog.Description>

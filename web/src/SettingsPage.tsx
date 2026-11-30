@@ -1,5 +1,5 @@
 import { Link, useParams } from "@tanstack/react-router";
-import type { ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import type { DesktopStatus } from "./AlertsBell";
 import { useFactoryOverview } from "./factory";
 import type { FleetState, MachineView } from "./fleet";
@@ -160,10 +160,16 @@ export function SettingsPage({ notify, machines, here, state }: PageProps) {
     theme,
   });
   const props: PageProps = { state, machines, here, notify };
+  // A phone shows the categories as one row that scrolls, which cuts the last ones off: the open one is scrolled into sight.
+  const nav = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const open = nav.current?.querySelectorAll('[aria-current="page"]');
+    open?.[open.length - 1]?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  }, [category, machine]);
 
   return (
     <div className="flex h-full flex-col min-[720px]:flex-row">
-      <nav aria-label="Settings" className="flex shrink-0 gap-1 overflow-x-auto border-b border-neutral-800 p-2 min-[720px]:w-64 min-[720px]:flex-col min-[720px]:gap-0 min-[720px]:overflow-x-visible min-[720px]:overflow-y-auto min-[720px]:border-r min-[720px]:border-b-0 min-[720px]:p-3">
+      <nav ref={nav} aria-label="Settings" className="flex shrink-0 gap-1 overflow-x-auto border-b border-neutral-800 p-2 min-[720px]:w-64 min-[720px]:flex-col min-[720px]:gap-0 min-[720px]:overflow-x-visible min-[720px]:overflow-y-auto min-[720px]:border-r min-[720px]:border-b-0 min-[720px]:p-3">
         {groups.map((group) => (
           <div key={group.title} className="flex gap-1 min-[720px]:mt-3 min-[720px]:flex-col min-[720px]:gap-0">
             <p className="hidden px-2.5 pb-1 text-[11px] font-semibold tracking-wider text-neutral-500 uppercase min-[720px]:block">{group.title}</p>

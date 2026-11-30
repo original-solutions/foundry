@@ -1612,12 +1612,14 @@ async fn a_detached_workspace_reads_as_not_found_and_its_archive_says_detached()
         "workspace {workspace}'s folder is no longer a git worktree of its project; archive it \
          to remove the folder"
     );
-    for read in ["changes", "pr"] {
-        let reply = daemon
-            .call("GET", &format!("/api/workspaces/{workspace}/{read}"), None)
-            .await;
-        assert_eq!(reply.status, 404, "{read}: {}", reply.body);
-        assert_eq!(reply.json()["error"], message.as_str(), "{read}");
+    for method in ["GET", "POST"] {
+        for read in ["changes", "pr"] {
+            let reply = daemon
+                .call(method, &format!("/api/workspaces/{workspace}/{read}"), None)
+                .await;
+            assert_eq!(reply.status, 404, "{method} {read}: {}", reply.body);
+            assert_eq!(reply.json()["error"], message.as_str(), "{method} {read}");
+        }
     }
 
     let path = format!("/api/workspaces/{workspace}/archive");
@@ -2448,8 +2450,11 @@ async fn every_route_refuses_another_site_and_another_host_and_does_nothing() {
         ("GET", "/api/machine", None, false),
         ("GET", "/api/machines", None, false),
         ("GET", &trail, None, false),
+        ("POST", &trail, None, false),
         ("GET", &changes, None, false),
+        ("POST", &changes, None, false),
         ("GET", &commit, None, false),
+        ("POST", &commit, None, false),
         ("GET", &shipping, None, false),
         ("POST", &shipping, None, false),
     ];
@@ -3645,6 +3650,94 @@ async fn a_post_to_pr_answers_what_the_get_answers_with_credentials_hidden() {
     assert_eq!(daemon.call("POST", &missing, None).await.status, 404);
 }
 
+/// The changes, a commit's diff and a session's steps answer a `POST` with no body as their
+/// `GET`, passwords in URLs hidden the same, so the read can be carried to the owner.
+#[tokio::test]
+async fn a_post_to_changes_a_commit_and_a_trail_answers_what_the_get_answers() {
+    let daemon = Daemon::new(
+        "
+- hook: {event: UserPromptSubmit, prompt: \"fetch https://me:hunter2@example.com/a\"}
+- hook: {event: PreToolUse, tool_name: Read, tool_input: {file_path: \"notes.md\"}}
+- hook: {event: Stop}
+- wait_input
+",
+    )
+    .await;
+    let project = daemon.project();
+    let workspace = daemon.create_workspace(project, "twins").await;
+    let worktree = daemon.workspaces.worktree(workspace).await.unwrap();
+    std::fs::write(
+        worktree.join("notes.md"),
+        "see https://bot:hunter2@example.com/r.git\n",
+    )
+    .unwrap();
+    git(&worktree, &["add", "notes.md"]);
+    git(
+        &worktree,
+        &[
+            "commit",
+            "-q",
+            "-m",
+            "mirror to https://bot:hunter2@example.com/r.git",
+        ],
+    );
+    let out = std::process::Command::new("git")
+        .args(["rev-parse", "--short", "HEAD"])
+        .current_dir(&worktree)
+        .output()
+        .unwrap();
+    let hash = String::from_utf8(out.stdout).unwrap().trim().to_owned();
+    let reply = daemon
+        .call(
+            "POST",
+            &format!("/api/workspaces/{workspace}/sessions"),
+            Some(serde_json::json!({"model": MODEL})),
+        )
+        .await;
+    assert_eq!(reply.status, 201, "{}", reply.body);
+    let session: SessionId = reply.id();
+    let trail = format!("/api/sessions/{session}/trail");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    while daemon.call("GET", &trail, None).await.json()["steps"]
+        .as_array()
+        .map_or(0, Vec::len)
+        < 3
+    {
+        assert!(tokio::time::Instant::now() < deadline, "not three steps");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    let changes = format!("/api/workspaces/{workspace}/changes");
+    let commit = format!("/api/workspaces/{workspace}/commits/{hash}");
+    for path in [&changes, &commit, &trail] {
+        let read = daemon.call("GET", path, None).await;
+        let post = daemon.call("POST", path, None).await;
+        assert_eq!(read.status, 200, "{path}: {}", read.body);
+        assert_eq!(post.status, read.status, "{path}: {}", post.body);
+        assert_eq!(post.json(), read.json(), "{path}");
+        assert!(!post.body.contains("hunter2"), "{path}: {}", post.body);
+    }
+    let changed = daemon.call("POST", &changes, None).await.json();
+    assert_eq!(changed["files"][0]["path"], "notes.md", "{changed}");
+    let one = daemon.call("POST", &commit, None).await.json();
+    assert_eq!(one["files"][0]["path"], "notes.md", "{one}");
+    let steps = daemon.call("POST", &trail, None).await.json();
+    assert_eq!(steps["steps"].as_array().map(Vec::len), Some(3), "{steps}");
+
+    let gone = WorkspaceId::random();
+    for path in [
+        format!("/api/workspaces/{gone}/changes"),
+        format!("/api/workspaces/{gone}/commits/{hash}"),
+        format!("/api/sessions/{}/trail", SessionId::random()),
+    ] {
+        let read = daemon.call("GET", &path, None).await;
+        let post = daemon.call("POST", &path, None).await;
+        assert_eq!(read.status, 404, "{path}: {}", read.body);
+        assert_eq!(post.status, read.status, "{path}: {}", post.body);
+        assert_eq!(post.json(), read.json(), "{path}");
+    }
+}
+
 // --- calls carried to another machine ---
 
 /// A workspace of `owner`, held here as a peer's record is.
@@ -4018,6 +4111,46 @@ async fn a_pr_read_posted_for_an_offline_machines_workspace_is_carried_and_503()
     assert_eq!(reply.status, 503, "{}", reply.body);
     assert_eq!(reply.json()["error"], "peer is offline");
     assert_eq!(daemon.call("GET", &path, None).await.status, 404);
+}
+
+/// The changes and a commit's diff of another machine's workspace, and the steps of its
+/// session: a `POST` of each is carried and `503` while the owner is offline, the `GET` is
+/// answered here and `404`, and one carried here runs only here and is `404`.
+#[tokio::test]
+async fn a_changes_commit_or_trail_read_of_another_machines_is_carried_and_a_carried_one_is_404() {
+    let daemon = Daemon::new(TURN).await;
+    let peer = daemon.add_machine();
+    let workspace = peer_workspace(&daemon, peer);
+    let theirs = peer_session(peer, 1, SessionState::Working);
+    daemon.store.lock().unwrap().apply(&theirs, peer).unwrap();
+    let AnyRecord::Session(record) = &theirs else {
+        unreachable!()
+    };
+    let not_live = format!("workspace {workspace} is not a live workspace of this machine");
+    let no_session = format!("no session \"{}\" here", record.body.id);
+    for (path, refused) in [
+        (format!("/api/workspaces/{workspace}/changes"), &not_live),
+        (
+            format!("/api/workspaces/{workspace}/commits/abc1234"),
+            &not_live,
+        ),
+        (
+            format!("/api/sessions/{}/trail", record.body.id),
+            &no_session,
+        ),
+    ] {
+        let reply = daemon.call("POST", &path, None).await;
+        assert_eq!(reply.status, 503, "{path}: {}", reply.body);
+        assert_eq!(reply.json()["error"], "peer is offline", "{path}");
+
+        let reply = daemon.call("GET", &path, None).await;
+        assert_eq!(reply.status, 404, "{path}: {}", reply.body);
+        assert_eq!(reply.json()["error"], refused.as_str(), "{path}");
+
+        let reply = carried(&daemon, &path, None).await;
+        assert_eq!(reply.status, 404, "{path}: {}", reply.body);
+        assert_eq!(reply.json()["error"], refused.as_str(), "{path}");
+    }
 }
 
 #[tokio::test]
@@ -5185,4 +5318,60 @@ async fn the_settings_routes_refuse_another_site_and_another_host() {
         .await;
     assert_eq!(origin.status, 403, "{}", origin.body);
     assert_eq!(daemon.held("github:octocat"), None);
+}
+
+#[tokio::test]
+async fn a_machine_answers_its_own_usage_by_bucket_and_refuses_a_range_it_has_none_for() {
+    let daemon = Daemon::new(TURN).await;
+    let me = daemon.me;
+    let hour = crate::usage::unix_now() / 3600 * 3600 - 3600;
+    {
+        let mut store = daemon.store.lock().unwrap();
+        store.record_usage(hour, 20.0, 50.0).unwrap();
+        store.record_usage(hour + 60, 40.0, 55.0).unwrap();
+        store.record_usage(hour + 120, 90.0, 60.0).unwrap();
+    }
+    let path = format!("/api/machines/{me}/usage");
+
+    let reply = daemon
+        .call("POST", &path, Some(serde_json::json!({"days": 7})))
+        .await;
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    let body: serde_json::Value = serde_json::from_str(&reply.body).unwrap();
+    assert_eq!(body["bucket_seconds"], 3600);
+    let (from, to) = (body["from"].as_i64().unwrap(), body["to"].as_i64().unwrap());
+    assert_eq!(from % 3600, 0);
+    assert!(
+        (to - 7 * 86_400 - 3600..=to - 7 * 86_400).contains(&from),
+        "{body}"
+    );
+    assert_eq!(
+        body["points"],
+        serde_json::json!([{
+            "at": hour, "minutes": 3, "cpu_mean": 50.0, "cpu_max": 90.0,
+            "memory_mean": 55.0, "memory_max": 60.0,
+        }])
+    );
+
+    for wrong in [
+        Some(serde_json::json!({"days": 8})),
+        Some(serde_json::json!({"days": "7"})),
+        Some(serde_json::json!({})),
+        None,
+    ] {
+        let reply = daemon.call("POST", &path, wrong.clone()).await;
+        assert_eq!(reply.status, 400, "{wrong:?}: {}", reply.body);
+        let body: serde_json::Value = serde_json::from_str(&reply.body).unwrap();
+        assert!(body["error"].is_string(), "{}", reply.body);
+    }
+
+    let stranger = MachineId::random();
+    let reply = daemon
+        .settings(
+            &format!("/api/machines/{stranger}/usage"),
+            r#"{"days": 7}"#,
+            true,
+        )
+        .await;
+    assert_eq!(reply.status, 404, "{}", reply.body);
 }

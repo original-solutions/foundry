@@ -248,6 +248,8 @@ function Shared({ machine }: { machine: MachineView }) {
                   type="number"
                   inputMode="decimal"
                   {...def.attrs}
+                  // All three blank send none, as Clear limits does, and the empty boxes say so. One blank beside a set limit is refused, so it says nothing.
+                  placeholder={blank(values) ? "No limit" : undefined}
                   disabled={!listed}
                   value={values[key]}
                   onChange={(e) => set({ [key]: e.target.value })}

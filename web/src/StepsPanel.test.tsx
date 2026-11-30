@@ -34,11 +34,13 @@ describe("StepsPanel", () => {
   it("reads the session's trail and shows its newest turn step by step", async () => {
     const { calls, panel } = await opened(session, json(200, { steps: trail }));
     const turn = await within(panel).findByRole("listitem", { name: /now add a test/ });
-    expect(calls[0]).toEqual({ url: "/api/sessions/s1/trail", method: "GET", body: undefined });
+    expect(calls[0]).toEqual({ url: "/api/sessions/s1/trail", method: "POST", body: undefined });
     const steps = within(turn).getAllByRole("listitem").map((li) => li.textContent);
     expect(steps[0]).toContain("Edit src/login.test.ts");
     expect(steps[1]).toContain("Claude needs your permission to use Bash");
     expect(turn.textContent).toContain("Needs you");
+    // Each step's time says it is an age, not how long the step took.
+    expect(steps[0]).toMatch(/(now|\d+[smhd] ago)$/);
   });
 
   it("folds an earlier turn to its prompt, what it did and how long it took, and opens it on a click", async () => {

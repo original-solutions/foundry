@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { machineQuery, type Briefs, type Changes, type Mark } from "./api";
 import { fleet, withFactory, type MachineView } from "./fleet";
 import { JumpPalette } from "./JumpPalette";
-import { factoryStatus, ME, onCommit, OTHER, session, settings, terminal, workspace } from "./test-fixtures";
+import { factoryStatus, ME, onCommit, OTHER, sample, session, settings, terminal, workspace } from "./test-fixtures";
 import { json, renderApp } from "./test-utils";
 
 const records = [
@@ -77,6 +77,12 @@ async function open(fleetNow: MachineView[] = machines) {
 }
 
 describe("the jump palette's preview", () => {
+  it("counts the terminals in its footer in the singular for one", async () => {
+    const one = fleet([sample(ME, 1), workspace(ME, "w1", "fix login"), terminal(ME, "t1", "w1"), session(ME, "s1", "w1", "t1", "idle")], settings());
+    const { dialog } = await open(one);
+    expect(within(dialog).getByText("1 terminal")).toBeDefined();
+  });
+
   it("shows the highlighted session's state, what it was asked, what Claude said, its last turn and its workspace's changes", async () => {
     const { dialog } = await open();
     const peek = within(dialog).getByRole("region", { name: "Preview of fix login / opus" });

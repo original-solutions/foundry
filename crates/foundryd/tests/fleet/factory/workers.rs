@@ -324,6 +324,7 @@ async fn restart(h: &mut Harness, i: usize) {
         h.clock.clone(),
         h.sent.clone(),
         Some((data, home)),
+        None,
     )
     .await;
     h._machines[i] = machine;

@@ -1,6 +1,6 @@
 # Working in a terminal
 
-A terminal is where you talk to Claude Code, watch what it does, read its changes and answer it. Open one from the board, the sidebar or the jump palette. See [The board and the sidebar](board.md).
+A terminal is where you talk to Claude Code, watch what it does, read its changes and answer it. Open one from the board, the Sessions list or the jump palette. See [The board and the Sessions list](board.md).
 
 ## The header
 
@@ -14,15 +14,15 @@ One bar runs along the top of the terminal. From left to right:
 - **Changes**, which opens what the workspace changed. Once you have opened it, the button also shows how many lines were added and removed.
 - **Steps**, **Find** and a split button. **More**, the three dots, holds the rest.
 
-On a phone the bar also has a button that opens the workspaces list, and a **Jump to** button.
+On a phone the bar also has a **Sessions** button that shows the Sessions list, and a **Jump to** button.
 
-When the bar is short of room, for example with the sidebar and Steps both open, what you need least gives way first, so nothing spills out of the bar. First the next steps and the machine name go, and **Changes** and **Steps** shrink to their icons. At its narrowest, as on a phone, **Changes** and **Steps** move into **More**, and two or more tabs get a row of their own. The workspace name and the tab you are on always stay.
+When the bar is short of room, for example with the Sessions list docked and Steps open, what you need least gives way first, so nothing spills out of the bar. First the next steps and the machine name go, and **Changes** and **Steps** shrink to their icons. At its narrowest, as on a phone, **Changes** and **Steps** move into **More**, and two or more tabs get a row of their own. The workspace name and the tab you are on always stay.
 
 **+** only shows for workspaces on this machine. For a workspace on another machine, the menu also leaves out the entries that start a session or a shell.
 
 ## Sessions and shells
 
-A session is Claude Code. A shell is a plain command line in the same worktree, for running tests, checking git or making an edit yourself. Both show in the tab strip and the sidebar, and both take typing: click in the terminal and type.
+A session is Claude Code. A shell is a plain command line in the same worktree, for running tests, checking git or making an edit yourself. Both show in the tab strip and the Sessions list, and both take typing: click in the terminal and type.
 
 Only a session reports what it is doing. A shell shows **Open** while it is open, **Ended** after a clean exit and **Failed · exit N** after any other. In a factory run's workspace, a terminal that has ended says where the run stands instead, and so does an open shell. See [Session states](#session-states).
 
@@ -39,7 +39,7 @@ Press **+**, then choose:
 
 ### Rename a session
 
-A session shows its first prompt beside its model until you name it. Double-click the name in the sidebar or in the tab strip, or pick **Rename** in the terminal's menu anywhere it is listed. Type the name and press `Enter`, or click away; `Esc` puts the old one back. The name shows everywhere the session is listed, on every machine. Clear the field and press `Enter` to go back to the first prompt. A shell keeps its name.
+A session shows its first prompt beside its model until you name it. Double-click the name in the tab strip, or pick **Rename** in the terminal's menu anywhere it is listed. Type the name and press `Enter`, or click away; `Esc` puts the old one back. The name shows everywhere the session is listed, on every machine. Clear the field and press `Enter` to go back to the first prompt. A shell keeps its name.
 
 ## Go through what needs you
 
@@ -47,7 +47,7 @@ While any session needs you, an amber strip heads every page but the board's Lan
 
 ## Session states
 
-The tab, the sidebar and the board all show a session's state the same way. Three states matter most.
+The tab, the Sessions list and the board all show a session's state the same way. Three states matter most.
 
 | State | What it means | What to do |
 | --- | --- | --- |
@@ -187,8 +187,8 @@ Only a workspace on this machine gets the new entries. End, clear and archive sh
 End and clear work for a terminal on any machine Foundry can reach. This machine's daemon passes the request to the machine that runs the terminal. If that machine is offline, a refused End says so in its dialog, and a refused Clear in a line at the foot of the screen. Archive works for a workspace on any machine Foundry can reach, and the request goes to the machine that owns it.
 
 - **End** stops a terminal that still runs. Foundry asks first and says what is lost: a turn in progress stops where it is, or Claude closes without your answer. The workspace, its worktree and its branch stay. It is in the terminal's menu.
-- **Clear** removes a terminal that has already ended, with its final screen, without asking. **Clear N ended** does it for every ended terminal of a workspace. Both are in the terminal's menu, and **Clear N ended** is also among the sidebar's workspace actions. Each machine in the sidebar has its own **Clear N ended** for all its workspaces, and the rail's Sessions list has **Clear N** for its **Ended** group. See [The sidebar](board.md#the-sidebar).
-- **Archive** stops a workspace's terminals and removes its worktree. It is in the terminal's menu, among the sidebar's workspace actions, behind the box button on a board card, and, for a workspace on this machine, on the board card's pull request line once that pull request is merged. When nothing in the workspace runs and no live factory run builds in it, it archives at once. Otherwise Foundry asks first. See [Archive a workspace](#archive-a-workspace) for when it still asks.
+- **Clear** removes a terminal that has already ended, with its final screen, without asking. **Clear N ended** does it for every ended terminal of a workspace. Both are in the terminal's menu. The Board's **Quiet** lane has **Clear N ended** for every ended terminal of the fleet, and the Sessions list has **Clear N** for its **Ended** group. See [Tidy the fleet](board.md#tidy-the-fleet).
+- **Archive** stops a workspace's terminals and removes its worktree. It is in the terminal's menu, behind the box button on a board card, and, for a workspace on this machine, on the board card's pull request line once that pull request is merged. When nothing in the workspace runs and no live factory run builds in it, it archives at once. Otherwise Foundry asks first. See [Archive a workspace](#archive-a-workspace) for when it still asks.
 
 When the open terminal goes, its neighbouring tab shows, or the board if it was the last.
 
@@ -200,11 +200,13 @@ When the open terminal goes, its neighbouring tab shows, or the board if it was 
 
 The dialog names every terminal that stops, and marks one that would stop mid-turn or without your answer. For a workspace on this machine it also lists the commits that stay on the branch and the uncommitted files that go with the worktree. For another machine's workspace it cannot read those, and says that machine lists any work that would be lost before it archives.
 
-Press **Archive** and the dialog closes at once. The archive runs in the background. The workspace's sidebar row and board card read **Archiving…** until it is gone. Then a line at the foot of the screen says it was archived and names the branch it kept. The line goes after a few seconds, or press **Dismiss**.
+Press **Archive** and the dialog closes at once. The archive runs in the background. The workspace's board card reads **Archiving…** until it is gone. Then a line at the foot of the screen says it was archived and names the branch it kept. The line goes after a few seconds, or press **Dismiss**.
 
 The machine that owns the workspace checks again before it removes anything. If archiving would lose work, it holds the archive up and the dialog opens, or comes back, with **Archiving now would lose this work**. That part lists the uncommitted files, the unpushed commits and any submodules, or says the folder is no longer a git worktree, so nothing in it can be checked. **Archive anyway** forces it. If the archive fails, the dialog opens, or comes back, and says why. The branch is always kept.
 
-The archive is held up the same way while a factory build runs in the workspace, even when the page shows it as empty: a build session can sit idle there between turns. The dialog then says **A factory build is running here. Archiving ends it.** **Archive anyway** ends the build and archives. A machine's **Archive N empty** never forces, so it keeps such a workspace and counts it among those kept. A factory session that has finished or failed, or whose terminal has exited, holds nothing up.
+A workspace a live factory run builds in opens the dialog with a factory part above everything else, before anything is sent. It links the run's issue, says the run's stage, and says the factory ends the session and archives the workspace itself when the pull request is ready for review, or when the run ends, so you don't need to archive it. **Leave it running** has the keyboard and closes the dialog; no button of that first view archives. If the run is stopped, held up or ends while the dialog is open, the factory part says it is no longer live and **Leave it running** becomes **Close**; archive the workspace again from there. While the factory's status is not known, as while it is sent again or its machine is not heard from, the run stays as the dialog last saw it. A dialog opened before the factory's status arrived gains the factory part once that status shows a live run there. **Stop the run instead** stops the run as the Factory view's **Stop** does, after the same question, and the run's workspace is then kept for you until the issue leaves `stuck`. **Archive anyway…**, a small text button under the factory part, shows what the run does next and a red **End the run and archive**. Archiving ends the factory's session. While the session is still at work, before it has reported its pull request, the factory resumes the run in a new workspace from its open pull request, or from its branch once that is pushed, and otherwise starts it again from the base; once it has used its resumes, it sends the run stuck instead. After the session has reported its pull request, as while the gate or the checks run (the stage still reads **Building**), the run goes stuck and waits for you, since no session is left to send a failure back to; only a gate that has already passed still marks the pull request ready when its checks pass. **End the run and archive** sends the archive unforced, as **Archive** does. A held-up run's workspace (stuck or needs info), and one in a project whose factory status has not arrived yet, get the dialog without the factory part.
+
+The machine still holds the archive up while a factory session runs in the workspace, even when the page shows it as empty: a build session can sit idle there between turns. The dialog comes back with **A factory build is running here. Archiving ends it.** **Archive anyway** ends the build and archives. The Quiet lane's **Archive N empty** never forces, so it keeps such a workspace and counts it among those kept. A factory session that has finished or failed, or whose terminal has exited, holds nothing up.
 
 ## On a phone
 
@@ -218,11 +220,13 @@ While a session **Needs you**, the bar leads with **Answer** and amber **1**, **
 
 A ready session on this machine leads with its next steps. The paperclip attaches files.
 
+The bottom bar's **Sessions** tab shows every terminal as a list, as the board's tabs show their pages. Pick a row to open that terminal. The header's **Sessions** button shows the same list from a terminal.
+
 ## Keyboard
 
 ![The keyboard sheet](images/sessions-keys.png)
 
-Press `?` outside a text field or the terminal, the sidebar's **Keyboard** button, or **Keyboard shortcuts** in the jump palette, for the list of every key. `Esc` closes it. [Settings → Keyboard](settings.md#keyboard) shows the same list. On a Mac the keys use `Cmd`. Elsewhere they use `Ctrl`, which the terminal keeps for itself while it has focus.
+Press `?` outside a text field or the terminal, or **Keyboard shortcuts** in the jump palette, for the list of every key. `Esc` closes it. [Settings → Keyboard](settings.md#keyboard) shows the same list. On a Mac the keys use `Cmd`. Elsewhere they use `Ctrl`, which the terminal keeps for itself while it has focus.
 
 | Where | Keys | What it does |
 | --- | --- | --- |
@@ -230,9 +234,9 @@ Press `?` outside a text field or the terminal, the sidebar's **Keyboard** butto
 | | `Cmd+J` | Go to the next terminal that needs you |
 | | `Cmd+F` | Find in the open terminal |
 | | `Cmd+\` | Open a terminal beside this one, or close the split |
-| | `Cmd+B` | Collapse the workspaces list to a rail, or expand it |
+| | `Cmd+B` | Open or close the Sessions list |
 | | `Cmd+,` | Open [Settings](settings.md), from outside a text field or the terminal |
-| | `Esc` | Close what is on top: a dialog, sheet, drawer or card |
+| | `Esc` | Close what is on top: a dialog, sheet or card |
 | | `?` | The keyboard list |
 | Find | `Enter` / `Shift+Enter` | The older / the newer match |
 | | `Esc` | Close find |
@@ -246,4 +250,4 @@ Press `?` outside a text field or the terminal, the sidebar's **Keyboard** butto
 | A reply box, on a card or a toast | `Enter` | Send the reply |
 | | `Esc` | Close the box; on a toast, dismiss it |
 
-The task box keys, `Cmd+Enter` to start and `Esc` to leave the board's empty task line, are in [Getting started](getting-started.md). The keys for the workspaces list are in [Using the keyboard](board.md#using-the-keyboard), and the jump palette's in [Jump to anything](board.md#jump-to-anything).
+The task box keys, `Cmd+Enter` to start and `Esc` to leave the board's empty task line, are in [Getting started](getting-started.md). The keys for the Sessions list are in [Using the keyboard](board.md#using-the-keyboard), and the jump palette's in [Jump to anything](board.md#jump-to-anything).

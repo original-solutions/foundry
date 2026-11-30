@@ -4,7 +4,7 @@ The factory builds GitHub issues for you. For each project that has its factory 
 
 Open it from **Factory** in the top bar, which shows how many runs are held up. On a phone the bottom bar has a **Factory** tab, and on any screen the jump palette goes there: open it and pick **Factory**. **Board** and **Machines** take you back: they are in the top bar, and on a phone in the bottom bar.
 
-![The Factory view: the line, the settings line, and three projects, each with a Factory settings link, one of them on and idle because the machine holds no token for its login](images/factory-overview.png)
+![The Factory view: the line, the settings line ending in a Factory settings link, and three projects, each with a Factory settings link: storefront and billing-api off, and docs-site on, with one issue ready, one building on build-box and one finished](images/factory-overview.png)
 
 Before a project can use the factory, a machine needs a GitHub token and the build skill. You set those up as [Set up the factory](../install.md#set-up-the-factory) describes. A token can also be added from the machine's page in Settings, as [What a machine keeps](settings.md#what-a-machine-keeps) describes.
 
@@ -65,7 +65,7 @@ Under the line, one line shows them all, such as `opus · high effort · 2 runs 
 - **Poll interval**. How often the factory looks for new issues, from 10 to 60 seconds.
 - **Feedback interval**. How often the factory looks for new comments on a pull request that is open.
 
-An edit is not sent at once: it waits in the bar at the foot of the page until you save it, as [Save your changes](settings.md#save-your-changes) describes. Save checks every field before it sends and says what is wrong beside the field, so a poll of 5 stops with `poll_seconds must be a whole number from 10 to 60`.
+An edit is not sent at once: it waits in the bar at the foot of the page until you save it, as [Save your changes](settings.md#save-your-changes) describes. Save checks every field before it sends and says what is wrong beside the field, so a poll of 5 stops with `Poll interval must be a whole number from 10 to 60`.
 
 ![Settings → Factory with two edits in the bar at the foot, and a poll interval of 5 refused beside its field](images/factory-settings.png)
 
@@ -109,7 +109,7 @@ On a live run, click **Stop**. The row asks `Stop run #12? It goes stuck on the 
 
 ## A run on the board
 
-A workspace the factory builds in carries a violet **factory #N** mark, a link to its issue, on its board card and its list line. The sidebar shows the same link as **#N**, and the **Sessions** list shows **#N** as plain text. Hover the mark to see where the run stands, such as "Factory run, Building: open its issue". While the run is live, its card stays under **Working**, since the factory tends its sessions. A held-up (stuck or needs-info) run's card is on **Needs you** only while one of its terminals waits, is stuck or failed; otherwise it leaves the Lanes lens (Shipping still shows it) and the run is on the Factory view, whose Held up row links to its workspace and, when the workspace is on this fleet, has a **Changes** button. Its ended terminals then read **Stuck ·** or **Needs info ·** and the reason, not **Ended**. [Reading a card](board.md#reading-a-card), [Group the board](board.md#group-the-board) and [Session states](sessions.md#session-states) have the detail.
+A workspace the factory builds in carries a violet **factory #N** mark, a link to its issue, on its board card and its list line. The **Sessions** list shows **#N** as plain text. Hover the mark to see where the run stands, such as "Factory run, Building: open its issue". While the run is live, its card stays under **Working**, since the factory tends its sessions. A held-up (stuck or needs-info) run's card is on **Needs you** only while one of its terminals waits, is stuck or failed; otherwise it leaves the Lanes lens (Shipping still shows it) and the run is on the Factory view, whose Held up row links to its workspace and, when the workspace is on this fleet, has a **Changes** button. Its ended terminals then read **Stuck ·** or **Needs info ·** and the reason, not **Ended**. [Reading a card](board.md#reading-a-card), [Group the board](board.md#group-the-board) and [Session states](sessions.md#session-states) have the detail.
 
 ## When a run needs you
 

@@ -13,6 +13,7 @@ import { button, pressed } from "./Modal";
 import { NextSteps, offersNext } from "./NextSteps";
 import { words } from "./labels";
 import { reply } from "./reply";
+import { SessionsIcon } from "./SessionList";
 import { StepsIcon } from "./StepsPanel";
 import { TabStrip } from "./TabStrip";
 import { TerminalMenuButton } from "./TerminalMenu";
@@ -42,8 +43,8 @@ const SNUG = 640;
  * The one bar above a terminal: its workspace and the machine it runs on, then the workspace's
  * terminals as tabs (the open one with its state), and the ways into the workspace's changes, the
  * session's steps, finding text in it and a menu with the rest, ending it included. On a narrow
- * screen it holds the button that opens the sidebar as a drawer, and the way to jump that the
- * sidebar holds on a wide one. On a wide one it opens another terminal beside this one, or, in a
+ * screen it holds the Sessions button, which opens the list of every terminal as the page (`onSessions`), and the way to jump that the
+ * top bar holds on a wide one. On a wide one it opens another terminal beside this one, or, in a
  * split, closes its own side. In a split each side has its bar; the side with the keyboard has a
  * lit edge and the other is dimmed. An idle session of this machine offers its workspace's next
  * steps (commit, open a pull request, fix failing checks) in the bar, each sent to it as a prompt;
@@ -54,8 +55,7 @@ const SNUG = 640;
 export function TerminalHeader({
   id,
   located,
-  drawerOpen,
-  onMenu,
+  onSessions,
   onJump,
   onChanges,
   onSteps,
@@ -70,8 +70,8 @@ export function TerminalHeader({
   /** The terminal it heads, for its menu. */
   id?: string;
   located?: Located;
-  drawerOpen: boolean;
-  onMenu: () => void;
+  /** Opens the Sessions page, on a narrow screen. */
+  onSessions: () => void;
   onJump: () => void;
   /** Opens the changes of the terminal's workspace. */
   onChanges: (workspace: string) => void;
@@ -104,15 +104,11 @@ export function TerminalHeader({
       {onClosePane && !beside && <span aria-hidden="true" className="absolute inset-x-0 bottom-0 h-0.5 bg-sky-400/70" />}
       <button
         type="button"
-        aria-label="Workspaces"
-        aria-controls="sidebar"
-        aria-expanded={drawerOpen}
-        onClick={onMenu}
+        aria-label="Sessions"
+        onClick={onSessions}
         className="-ml-1 shrink-0 rounded p-1.5 text-neutral-300 hover:bg-neutral-800 pointer-coarse:p-3 md:hidden"
       >
-        <svg viewBox="0 0 16 16" className="size-4" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
-          <path d="M2 4h12M2 8h12M2 12h12" strokeLinecap="round" />
-        </svg>
+        <SessionsIcon className="size-4" />
       </button>
       {located ? (
         <>

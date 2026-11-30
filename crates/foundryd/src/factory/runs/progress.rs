@@ -292,7 +292,10 @@ pub struct RoundWorkspace {
 }
 
 /// The machine, machine-given-up and workspace step prefixes of the resume and the feedback rounds.
-/// Keep in step with `resume::read_round` and the feedback round reader.
+/// The machine and given-up steps are read through [`placement_step`], which [`read_placement`],
+/// `read_progress`, `resume::read_round`, `resume::moved_to` and the feedback round reader
+/// share; keep the workspace steps in step with `resume::read_round` and the feedback round
+/// reader.
 const ROUND_STEPS: [(&str, &str, &str); 2] = [
     (
         super::resume::MACHINE,
@@ -845,18 +848,31 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                 }
                 // As in the round readers, a round holds one workspace: its machine step, its
                 // given-up step and a newer workspace step of it each drop the one it had.
-                for (machine, given_up, workspace) in ROUND_STEPS {
+                for (machine, _, workspace) in ROUND_STEPS {
                     let mut drop_round = |count: u32| {
                         seen.round_workspaces
                             .retain(|round| round.round != (machine, count));
                     };
-                    if let Some((count, id)) = counted(step, machine) {
-                        drop_round(count);
-                        round_machines.insert((machine, count), id.to_owned());
-                    } else if let Some((count, _)) = counted(step, given_up) {
-                        drop_round(count);
-                        round_machines.remove(&(machine, count));
-                    } else if let Some((count, id)) = counted(step, workspace) {
+                    match placement_step(step) {
+                        Some(PlacementStep::Round {
+                            round,
+                            count,
+                            target,
+                        }) if round == machine => {
+                            drop_round(count);
+                            round_machines.insert((machine, count), target.to_owned());
+                            continue;
+                        }
+                        Some(PlacementStep::RoundGivenUp { round, count, .. })
+                            if round == machine =>
+                        {
+                            drop_round(count);
+                            round_machines.remove(&(machine, count));
+                            continue;
+                        }
+                        _ => {}
+                    }
+                    if let Some((count, id)) = counted(step, workspace) {
                         drop_round(count);
                         seen.round_workspaces.push(RoundWorkspace {
                             workspace: id.to_owned(),
@@ -1573,12 +1589,125 @@ fn counted<'a>(step: &'a str, prefix: &str) -> Option<(u32, &'a str)> {
     Some((canonical(count)?, tail))
 }
 
-/// What follows `prefix` and the count `n` in `step`, or `None` for a step of another kind or
-/// another count.
-pub(super) fn numbered<'a>(step: &'a str, prefix: &str, n: u32) -> Option<&'a str> {
+/// One placement step of a run: a step that puts the run on a machine or gives that machine up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PlacementStep<'a> {
+    /// `claim-moved <machine>`: the claim moved to the machine.
+    ClaimMoved(&'a str),
+    /// `claim-moved-given-up <machine>`: the machine the claim moved to was given up.
+    ClaimGivenUp(&'a str),
+    /// `resume-machine <k> <target>` or `feedback-machine <n> <target>`: a round picked a machine.
+    /// `round` is the machine step prefix of the round's kind, as [`RoundWorkspace`] holds it.
+    Round {
+        /// The machine step prefix of the round's kind.
+        round: &'static str,
+        /// The round's count.
+        count: u32,
+        /// What follows the count: the machine's id, as written.
+        target: &'a str,
+    },
+    /// `resume-machine-given-up <k> <target>` or `feedback-machine-given-up <n> <target>`: a
+    /// round gave up the machine it picked.
+    RoundGivenUp {
+        /// The machine step prefix of the round's kind.
+        round: &'static str,
+        /// The round's count.
+        count: u32,
+        /// What follows the count: the machine's id, as written.
+        target: &'a str,
+    },
+}
+
+/// The count and what follows it in `step` after `prefix`: the rest up to the first space and
+/// after it, or the whole rest and `""` when it has no space. `None` for a step of another kind
+/// or a count that is not canonical.
+fn counted_or_bare<'a>(step: &'a str, prefix: &str) -> Option<(u32, &'a str)> {
     let rest = step.strip_prefix(prefix)?;
     let (count, tail) = rest.split_once(' ').unwrap_or((rest, ""));
-    (count == n.to_string()).then_some(tail)
+    Some((canonical(count)?, tail))
+}
+
+/// The placement step `step` is, or `None` for any other step.
+pub(super) fn placement_step(step: &str) -> Option<PlacementStep<'_>> {
+    if let Some(machine) = step.strip_prefix(super::resume::CLAIM_MOVED) {
+        return Some(PlacementStep::ClaimMoved(machine));
+    }
+    if let Some(machine) = step.strip_prefix(super::resume::CLAIM_GIVEN_UP) {
+        return Some(PlacementStep::ClaimGivenUp(machine));
+    }
+    ROUND_STEPS.iter().find_map(|&(round, given_up, _)| {
+        if let Some((count, target)) = counted_or_bare(step, round) {
+            Some(PlacementStep::Round {
+                round,
+                count,
+                target,
+            })
+        } else {
+            counted_or_bare(step, given_up).map(|(count, target)| PlacementStep::RoundGivenUp {
+                round,
+                count,
+                target,
+            })
+        }
+    })
+}
+
+/// What a run's events record of its placements, in the order they were read.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Placement {
+    /// How many placements: the claim, each machine the claim moved to, and each machine a
+    /// resume or a feedback round picked.
+    pub(crate) count: usize,
+    /// Whether the newest placement was given up before its session started.
+    pub(crate) given_up: bool,
+    /// The newest placement's machine while it waits for its session (neither given up nor
+    /// followed by a launch), with whether it is the claim's; `None` for none.
+    pub(crate) waiting: Option<(MachineId, bool)>,
+}
+
+/// The [`Placement`] of `events`: the newest placement step decides, a give-up means no machine,
+/// and a launched session means none is waiting. A placement whose target is not a machine id
+/// still counts, but names no machine.
+pub(crate) fn read_placement(events: &[RunEvent]) -> Placement {
+    let mut placement = Placement::default();
+    for event in events {
+        let (waiting, claim) = match event.event.as_str() {
+            names::SESSION_LAUNCHED => {
+                placement.given_up = false;
+                placement.waiting = None;
+                continue;
+            }
+            "claimed" => (text(&event.data, "machine").and_then(parse_machine), true),
+            _ => match step_text(event).and_then(placement_step) {
+                Some(PlacementStep::ClaimMoved(target)) => (parse_machine(target), true),
+                Some(PlacementStep::Round { target, .. }) => (parse_machine(target), false),
+                Some(PlacementStep::ClaimGivenUp(_) | PlacementStep::RoundGivenUp { .. }) => {
+                    placement.given_up = true;
+                    placement.waiting = None;
+                    continue;
+                }
+                None => continue,
+            },
+        };
+        placement.count += 1;
+        placement.given_up = false;
+        placement.waiting = waiting.map(|id| (id, claim));
+    }
+    placement
+}
+
+/// What follows `prefix` and the count `n` in `step`, or `None` for a step of another kind or
+/// another count. The count is read as [`counted_or_bare`] reads it, so only `n` as it is
+/// written canonically matches.
+pub(super) fn numbered<'a>(step: &'a str, prefix: &str, n: u32) -> Option<&'a str> {
+    counted_or_bare(step, prefix)
+        .filter(|&(count, _)| count == n)
+        .map(|(_, tail)| tail)
+}
+
+/// A machine id as the ledger writes one.
+pub(super) fn parse_machine(text: &str) -> Option<MachineId> {
+    uuid::Uuid::parse_str(text).ok().map(MachineId)
 }
 
 /// The highest number `field` holds in the `event` lines of `events`, 0 for none.
@@ -1593,17 +1722,17 @@ pub(super) fn highest(events: &[RunEvent], event: &str, field: &str) -> u32 {
 }
 
 /// The build workspace's name: `fac/<N>-<attempt>`.
-pub(super) fn build_name(run: &RunId) -> String {
+pub(crate) fn build_name(run: &RunId) -> String {
     format!("fac/{}-{}", run.issue(), run.attempt())
 }
 
 /// The k-th resume workspace's name: `fac/<N>-<attempt>-r<k>`.
-pub(super) fn resume_name(run: &RunId, k: u32) -> String {
+pub(crate) fn resume_name(run: &RunId, k: u32) -> String {
     format!("{}-r{k}", build_name(run))
 }
 
 /// The name of feedback round `n`'s workspace: `fac/<N>-<attempt>-f<n>`.
-pub(super) fn feedback_name(run: &RunId, n: u32) -> String {
+pub(crate) fn feedback_name(run: &RunId, n: u32) -> String {
     format!("{}-f{n}", build_name(run))
 }
 
@@ -4655,6 +4784,188 @@ mod tests {
                 text_stop(&rig.ctx(), ISSUE, &seen()).unwrap(),
                 Some((TEXT_CODE, CHANGED_DURING_BUILD))
             );
+        }
+    }
+
+    mod placement {
+        use super::*;
+
+        fn machine(n: u128) -> MachineId {
+            MachineId(uuid::Uuid::from_u128(n))
+        }
+
+        fn claimed(ms: u64, on: MachineId) -> Line {
+            line(ms, "claimed", json!({ "machine": on.0.to_string() }))
+        }
+
+        fn read(lines: &[Line]) -> Placement {
+            read_placement(&read_lines(lines))
+        }
+
+        fn placed(count: usize, given_up: bool, waiting: Option<(MachineId, bool)>) -> Placement {
+            Placement {
+                count,
+                given_up,
+                waiting,
+            }
+        }
+
+        #[test]
+        fn nothing_is_placed_without_a_placement_step() {
+            assert_eq!(read(&[]), Placement::default());
+            assert_eq!(read(&[step(0, "resume-sending 1")]), Placement::default());
+        }
+
+        #[test]
+        fn a_claim_line_alone_waits_on_its_machine() {
+            let a = machine(1);
+            assert_eq!(read(&[claimed(0, a)]), placed(1, false, Some((a, true))));
+        }
+
+        #[test]
+        fn a_claim_move_waits_on_the_new_machine() {
+            let (a, b) = (machine(1), machine(2));
+            let lines = [claimed(0, a), step(1, &format!("claim-moved {b}"))];
+            assert_eq!(read(&lines), placed(2, false, Some((b, true))));
+        }
+
+        #[test]
+        fn a_resume_machine_step_waits_on_its_target_and_is_not_the_claim() {
+            let (a, b) = (machine(1), machine(2));
+            let lines = [claimed(0, a), step(1, &format!("resume-machine 1 {b}"))];
+            assert_eq!(read(&lines), placed(2, false, Some((b, false))));
+        }
+
+        #[test]
+        fn a_feedback_machine_step_waits_on_its_target_and_is_not_the_claim() {
+            let (a, b) = (machine(1), machine(2));
+            let lines = [claimed(0, a), step(1, &format!("feedback-machine 3 {b}"))];
+            assert_eq!(read(&lines), placed(2, false, Some((b, false))));
+        }
+
+        #[test]
+        fn a_claim_give_up_names_no_machine() {
+            let (a, b) = (machine(1), machine(2));
+            let lines = [
+                claimed(0, a),
+                step(1, &format!("claim-moved {b}")),
+                step(2, &format!("claim-moved-given-up {b}")),
+            ];
+            assert_eq!(read(&lines), placed(2, true, None));
+        }
+
+        #[test]
+        fn a_resume_give_up_names_no_machine() {
+            let (a, b) = (machine(1), machine(2));
+            let lines = [
+                claimed(0, a),
+                step(1, &format!("resume-machine 1 {b}")),
+                step(2, &format!("resume-machine-given-up 1 {b}")),
+            ];
+            assert_eq!(read(&lines), placed(2, true, None));
+        }
+
+        #[test]
+        fn a_feedback_give_up_names_no_machine() {
+            let (a, b) = (machine(1), machine(2));
+            let lines = [
+                claimed(0, a),
+                step(1, &format!("feedback-machine 1 {b}")),
+                step(2, &format!("feedback-machine-given-up 1 {b}")),
+            ];
+            assert_eq!(read(&lines), placed(2, true, None));
+        }
+
+        #[test]
+        fn a_placement_after_a_give_up_decides_again() {
+            let (a, b, c) = (machine(1), machine(2), machine(3));
+            let lines = [
+                claimed(0, a),
+                step(1, &format!("resume-machine 1 {b}")),
+                step(2, &format!("resume-machine-given-up 1 {b}")),
+                step(3, &format!("resume-machine 1 {c}")),
+            ];
+            assert_eq!(read(&lines), placed(3, false, Some((c, false))));
+        }
+
+        #[test]
+        fn a_launch_ends_the_wait() {
+            let a = machine(1);
+            let lines = [claimed(0, a), launched(1)];
+            assert_eq!(read(&lines), placed(1, false, None));
+        }
+
+        #[test]
+        fn a_launch_clears_a_give_up_too() {
+            let (a, b) = (machine(1), machine(2));
+            let lines = [
+                claimed(0, a),
+                step(1, &format!("claim-moved-given-up {b}")),
+                launched(2),
+            ];
+            assert_eq!(read(&lines), placed(1, false, None));
+        }
+
+        #[test]
+        fn a_round_target_that_is_not_a_machine_id_counts_and_nothing_waits() {
+            let a = machine(1);
+            let lines = [claimed(0, a), step(1, "resume-machine 1 not-a-machine")];
+            assert_eq!(read(&lines), placed(2, false, None));
+        }
+
+        #[test]
+        fn placement_step_reads_each_kind() {
+            assert_eq!(
+                placement_step("claim-moved m"),
+                Some(PlacementStep::ClaimMoved("m"))
+            );
+            assert_eq!(
+                placement_step("claim-moved-given-up m"),
+                Some(PlacementStep::ClaimGivenUp("m"))
+            );
+            assert_eq!(
+                placement_step("resume-machine 2 m"),
+                Some(PlacementStep::Round {
+                    round: crate::factory::runs::resume::MACHINE,
+                    count: 2,
+                    target: "m",
+                })
+            );
+            assert_eq!(
+                placement_step("feedback-machine 0 m"),
+                Some(PlacementStep::Round {
+                    round: crate::factory::runs::feedback::MACHINE,
+                    count: 0,
+                    target: "m",
+                })
+            );
+            assert_eq!(
+                placement_step("resume-machine-given-up 2 m"),
+                Some(PlacementStep::RoundGivenUp {
+                    round: crate::factory::runs::resume::MACHINE,
+                    count: 2,
+                    target: "m",
+                })
+            );
+            assert_eq!(
+                placement_step("feedback-machine-given-up 7"),
+                Some(PlacementStep::RoundGivenUp {
+                    round: crate::factory::runs::feedback::MACHINE,
+                    count: 7,
+                    target: "",
+                })
+            );
+        }
+
+        #[test]
+        fn placement_step_ignores_a_count_that_is_not_canonical_and_other_steps() {
+            assert_eq!(placement_step("resume-machine 01 x"), None);
+            assert_eq!(placement_step("resume-machine +1 x"), None);
+            assert_eq!(placement_step("resume-machine x y"), None);
+            assert_eq!(placement_step("resume-workspace 1 x"), None);
+            assert_eq!(placement_step("feedback-sending 1"), None);
+            assert_eq!(placement_step("claim-movedx"), None);
+            assert_eq!(placement_step(""), None);
         }
     }
 }

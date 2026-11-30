@@ -449,6 +449,9 @@ describe("Factory", () => {
       const { calls, project } = await show(overview({ factory: off, status: null }), { p1: holding });
       expect(stations("The line")).toEqual(["0 Ready", "0 Building", "0 Held up", "0 Finished"]);
       expect(screen.getByText(/builds the GitHub issues labelled/)).toBeDefined();
+      // It says what the machine needs, and where a token is added.
+      expect(screen.getByText(/builds the GitHub issues labelled/).textContent).toContain("needs a GitHub token for the project's login");
+      expect(screen.getByRole("link", { name: "Settings → Machines" }).getAttribute("href")).toBe("/settings/machines");
       expect(screen.queryByText(/^across/)).toBeNull();
       expect(within(project).queryByRole("list", { name: "Line for foundry" })).toBeNull();
       expect(within(project).getByText("Factory off")).toBeDefined();

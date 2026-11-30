@@ -1,7 +1,6 @@
-import { useMutation } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { useState, type ReactNode } from "react";
-import { stopRun, type FactoryOverview, type FactoryStatus, type FactoryWaiting, type FinishedRun, type HeldUp, type LiveRun, type RunHost, type SharedSettings, type ToRemove as ToRemoveItem } from "./api";
+import { type ReactNode } from "react";
+import { type FactoryOverview, type FactoryStatus, type FactoryWaiting, type FinishedRun, type HeldUp, type LiveRun, type RunHost, type SharedSettings, type ToRemove as ToRemoveItem } from "./api";
 import { credentialText, githubRepo, issueUrl, parseRun, projectLine, tally, useFactoryOverview, type Repo, type Tally } from "./factory";
 import { Intro, Line, LineNote, SettingsFold, STATIONS } from "./FactoryLine";
 import { integrationOf } from "./integrations";
@@ -9,7 +8,8 @@ import { rows, type MachineView, type WorkspaceView } from "./fleet";
 import { couldNot } from "./labels";
 import { useFactoryIdle } from "./attention/AttentionList";
 import { Ticks } from "./Ticks";
-import { button, dangerButton } from "./Modal";
+import { button } from "./Modal";
+import { Stop } from "./FactoryStop";
 
 /** How many finished runs a project shows. */
 const FINISHED_SHOWN = 20;
@@ -71,51 +71,6 @@ function WorkspaceLink({ workspaces, sessions = [], machines, missing }: { works
     <Link to="/terminals/$terminalId" params={{ terminalId: terminal }} className="text-sky-300 hover:underline">
       {workspace.name}
     </Link>
-  );
-}
-
-/** A Stop button that asks once more before it sends, then says what the daemon answered. */
-function Stop({ run, issue }: { run: string; issue: number }) {
-  const [asking, setAsking] = useState(false);
-  const stop = useMutation({
-    mutationFn: stopRun,
-    onSettled: () => setAsking(false),
-  });
-  return (
-    <span className="inline-flex flex-wrap items-center gap-2">
-      {stop.isSuccess ? (
-        // Accepted, not done: the run is still listed until it ends, and a run that leaves the list is the completion.
-        <span className="rounded-full border border-amber-400/40 px-1.5 text-[0.6875rem] text-amber-200">Stop pending</span>
-      ) : asking ? (
-        <>
-          <span className="text-xs text-amber-200">Stop run #{issue}? It goes stuck on the holder&apos;s next pass.</span>
-          <button type="button" onClick={() => setAsking(false)} className={button}>
-            Cancel
-          </button>
-          <button type="button" onClick={() => stop.mutate(run)} disabled={stop.isPending} className={dangerButton}>
-            Stop the run
-          </button>
-        </>
-      ) : (
-        <button
-          type="button"
-          aria-label={`Stop #${issue}`}
-          onClick={() => {
-            stop.reset();
-            setAsking(true);
-          }}
-          className={button}
-        >
-          Stop
-        </button>
-      )}
-      {stop.isSuccess && <span className="text-xs text-emerald-300">{stop.data}</span>}
-      {stop.isError && (
-        <span role="alert" className="text-xs text-red-400">
-          {stop.error.message}
-        </span>
-      )}
-    </span>
   );
 }
 

@@ -8,7 +8,7 @@ import { pollEvery } from "./poll";
 import { glyphText, StateGlyph, StateLabel } from "./StateGlyph";
 import { STEPS_EVERY, useNow } from "./StepsPanel";
 import { bars, heading, layers, placed, RANGES, sum, ticks, waits, type Bar, type Wait } from "./spans";
-import { ago, kindOf, tally, took } from "./trail";
+import { agoText, kindOf, tally, took } from "./trail";
 import { readStored, store } from "./storage";
 
 /**
@@ -240,11 +240,11 @@ function LaneRow({
           <span className="flex">
             <Named name={lane.name} title={lane.title} />
           </span>
-          {/* The workspace's name gives way before the state and how long it has waited, which is what the row is read for. */}
+          {/* The workspace's name gives way before the state and how long it has waited, which is what the row is read for: the state keeps its width (a weighted shrink cut "Ready" to "Rea…") unless it alone is wider than the row. */}
           <span className="flex min-w-0 overflow-hidden text-[11px] text-neutral-500">
             <span className="min-w-0 shrink-[100] truncate">{lane.workspace}</span>
             <span className="shrink-0 px-1">·</span>
-            <span className="min-w-0 truncate lg:shrink-0">
+            <span className="max-w-[calc(100%-0.75rem)] shrink-0 truncate">
               <StateLabel of={lane} className={glyphText[lane.glyph]} />
               {waitingNow && <span className={glyphText[lane.glyph]}>{` for ${took(now - waitingNow.start)}`}</span>}
             </span>
@@ -258,7 +258,7 @@ function LaneRow({
           const at = placed(bar, from, to)!;
           const key = `${lane.session}:${bar.start}`;
           const span = took(bar.end - bar.start);
-          const label = [heading(bar), tally(bar.steps), bar.open ? `running for ${span}` : `took ${span}, ${ago(bar.start, now)} ago`, held(bar, lane, now)]
+          const label = [heading(bar), tally(bar.steps), bar.open ? `running for ${span}` : `took ${span}, ${agoText(bar.start, now)}`, held(bar, lane, now)]
             .filter(Boolean)
             .join(", ");
           const look = bar.open ? (openLook[lane.glyph] ?? "bg-neutral-400 border-neutral-300") : doneLook;
@@ -333,7 +333,7 @@ function Peek({ bar, held, now, left }: { bar: Bar; held?: string; now: number; 
       {held && <span className="text-amber-300">{held.charAt(0).toUpperCase() + held.slice(1)}</span>}
       <span className="flex justify-between font-mono text-[11px] text-neutral-500">
         <span>{bar.open ? `running ${span}` : `took ${span}`}</span>
-        <span>{ago(bar.start, now)} ago</span>
+        <span>{agoText(bar.start, now)}</span>
       </span>
       <span className="text-[11px] text-neutral-600">Click to open its steps</span>
     </span>
