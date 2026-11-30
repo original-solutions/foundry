@@ -7,13 +7,7 @@ crates/foundry-holder/src/pty.rs 15
 crates/foundry-holder/src/scrollback.rs 42
 crates/foundry-holder/src/server.rs 37
 crates/foundry-holder/tests/holder.rs 56
-crates/foundry-proto/src/factory.rs 295
-crates/foundry-proto/src/ids.rs 8
-crates/foundry-proto/src/lib.rs 5
-crates/foundry-proto/src/messages.rs 65
-crates/foundry-proto/src/record.rs 37
-crates/foundry-proto/src/settings.rs 179
-crates/foundry-proto/src/state.rs 14
+crates/foundry-proto/src/factory.rs 11
 crates/foundryd/build.rs 2
 crates/foundryd/src/api/assets.rs 18
 crates/foundryd/src/api/briefs.rs 3

@@ -39,7 +39,6 @@ describe("StepsPanel", () => {
     expect(steps[0]).toContain("Edit src/login.test.ts");
     expect(steps[1]).toContain("Claude needs your permission to use Bash");
     expect(turn.textContent).toContain("Needs you");
-    // Each step's time says it is an age, not how long the step took.
     expect(steps[0]).toMatch(/(now|\d+[smhd] ago)$/);
   });
 
@@ -146,7 +145,6 @@ describe("StepsPanel by file", () => {
     expect(open.textContent).toContain("+12");
     fireEvent.click(open);
     expect(onFile).toHaveBeenCalledWith("src/login.test.ts");
-    // A file only read, and not in the changes, has no diff to open.
     expect(within(panel).queryByRole("button", { name: /src\/login\.ts/ })).toBeNull();
   });
 
@@ -162,7 +160,6 @@ describe("StepsPanel by file", () => {
   it("keeps the choice of turns or files for the next session", async () => {
     await byFile();
     expect(screen.getByRole("button", { name: "Files" }).getAttribute("aria-pressed")).toBe("true");
-    // Turns and Files are drawn as the app's other switches: the shared button with its pressed look.
     for (const name of ["Turns", "Files"]) {
       expect(`${buttonShape} ${pressed}`.split(" ").filter((c) => !screen.getByRole("button", { name }).classList.contains(c))).toEqual([]);
     }
@@ -180,7 +177,6 @@ describe("StepsPanel by file", () => {
     await renderApp(<StepsPanel of={inWorkspace} onClose={() => {}} onFile={onFile} />);
     fireEvent.click(await screen.findByRole("button", { name: /Edit src\/login\.test\.ts/ }));
     expect(onFile).toHaveBeenCalledWith("src/login.test.ts");
-    // A read is not a change: it opens nothing.
     fireEvent.click(within(screen.getByRole("listitem", { name: /fix the login bug/ })).getByRole("button", { expanded: false }));
     expect(screen.queryByRole("button", { name: /Read src\/login\.ts/ })).toBeNull();
   });
@@ -195,7 +191,6 @@ describe("StepsPanel reading again", () => {
   let answer: () => Response;
   let reads = 0;
 
-  /** The panel for `first`, with a button that moves the session to `then`, as a hook would. */
   function Moving({ first, then }: { first: StepsOf; then: StepsOf }) {
     const [of, setOf] = useState(first);
     return (

@@ -13,10 +13,6 @@ import { diff, type Field, type Refusal } from "./reviewDiff";
 import { ReviewBar, useLeaveGuard } from "./ReviewBar";
 import { Page, Row, type PageProps } from "./SettingsPage";
 
-/**
- * What each project's rows hold, as `{id}:on`, `{id}:logins` (the logins as one text field), `{id}:paused` and `{id}:priority`,
- * and for a project that may run on Vims `{id}:vims`, `{id}:vpause`, `{id}:template` and `{id}:gate`, so edits and changes are keyed alike.
- */
 type Values = Record<string, boolean | string>;
 type Edits = Partial<Values>;
 
@@ -28,13 +24,11 @@ const keyVims = (id: string) => `${id}:vims`;
 const keyVPause = (id: string) => `${id}:vpause`;
 const keyTemplate = (id: string) => `${id}:template`;
 const keyGate = (id: string) => `${id}:gate`;
-/** Not a value: the key a refusal naming the Vims login is shown by. */
 const keyVLogin = (id: string) => `${id}:vlogin`;
 
 const factoryKeys = (id: string) => [keyOn(id), keyLogins(id), keyPaused(id), keyPriority(id)];
 const hostKeys = (id: string) => [keyVims(id), keyVPause(id), keyTemplate(id), keyGate(id)];
 
-/** A project's Vims setting with its absent fields read as off, not paused and blank. */
 interface HostView {
   on: boolean;
   paused: boolean;
@@ -50,17 +44,14 @@ const PRIORITIES: { value: Priority; label: string }[] = [
   { value: "low", label: "Low" },
 ];
 
-/** One project's setting as the flat values the bar compares; the logins are compared as the list they parse to, so spacing and separators do not count. */
 function flat(id: string, f: ProjectFactory): Values {
   return { [keyOn(id)]: f.on, [keyLogins(id)]: showLogins(f.logins), [keyPaused(id)]: f.paused, [keyPriority(id)]: f.priority ?? "normal" };
 }
 
-/** One project's Vims setting as the flat values the bar compares. */
 function flatHost(id: string, h: HostView): Values {
   return { [keyVims(id)]: h.on, [keyVPause(id)]: h.paused, [keyTemplate(id)]: h.template, [keyGate(id)]: h.gate_template };
 }
 
-/** The fields the bar lists for `projects`: each project's switch, logins, pause and priority, and for those in `vimsIds` its Vims switch, pause and templates. */
 function fieldsOf(projects: Project[], vimsIds: Set<string>): Field<Values>[] {
   const onOff = (v: boolean | string) => (v ? "on" : "off");
   return projects.flatMap((p) => [
@@ -85,7 +76,6 @@ const without = (from: Edits, keys: string[]): Edits => {
   return out;
 };
 
-/** The part of a coverage line that names machines: each a link to its page. */
 function Machines({ ids, machines }: { ids: string[]; machines: MachineView[] }) {
   return ids.map((id, i) => (
     <Fragment key={id}>
@@ -97,7 +87,6 @@ function Machines({ ids, machines }: { ids: string[]; machines: MachineView[] })
   ));
 }
 
-/** Which machines hold `login`, as a line under it; amber when no online machine does. */
 function CoverageLine({ login, state, machines }: { login: string; state: PageProps["state"]; machines: MachineView[] }) {
   const found = coverage(login, state.held, machines);
   if (!found) return null;
@@ -128,19 +117,6 @@ function CoverageLine({ login, state, machines }: { login: string; state: PagePr
   );
 }
 
-/**
- * Settings → Projects: a block per project (`id="project-{id}"`, which the Factory view links
- * to) with its repo as the settings show it and its factory switch, GitHub logins (an ordered list), pause and priority, then
- * the form that adds a project. The controls collect in the review bar, each as old → new,
- * and one Save sends one request per changed project, the whole setting built from the newest
- * value the settings hold for it plus its edits; a refused project stays, with the reason beside
- * its field. Before the daemon's settings arrive the setting is unknown and no control is shown,
- * since a change built from a guess would overwrite it. Under the logins of a project whose factory
- * is on, a line for each says which machines hold it (the saved logins, until a changed list is saved).
- * Remove, which asks once more, and Add send at once, outside the bar: Add keeps what was typed
- * on a refusal and sends again under the same id until the typing changes, and a project added is
- * picked in the task box.
- */
 export const SettingsProjects: FC<PageProps> = ({ state, machines }) => {
   const projects = state.settings.projects;
   const context = useProjectFactory();
@@ -157,26 +133,13 @@ export const SettingsProjects: FC<PageProps> = ({ state, machines }) => {
 function Blocks({ projects, context, state, machines }: { projects: Project[]; context: Record<string, ProjectFactory> | undefined; state: PageProps["state"]; machines: MachineView[] }) {
   const client = useQueryClient();
   const id = useId();
-  /**
-   * What was typed, by `{id}:field` (only the fields touched; the rest are the settings'), and what
-   * the settings held for each edited field when it was last edited or looked at, to tell that it
-   * moved since.
-   */
   const [draft, setDraft] = useState<{ edits: Edits; from: Edits }>({ edits: {}, from: {} });
   const { edits, from } = draft;
-  /** The reason a project's save was refused, by project id, and the field it is shown by. */
   const [refused, setRefused] = useState<Record<string, { key?: string; message: string }>>({});
-  /**
-   * What the daemon answered to a project's last accepted save, by project id, kept by the rule the
-   * Projects dialog keeps its answers by, so the page does not fall back to an older value while
-   * the new one is on its way over the events socket.
-   */
   const [answered, setAnswered] = useState<Record<string, KeptAnswer>>({});
-  /** The Vims setting the coordinator answered to a project's last accepted save, and the settings' seq it was answered under: it holds until the settings change. */
   const [answeredHost, setAnsweredHost] = useState<Record<string, { value: HostView; seq: number }>>({});
   const removal = useRemoval();
   const owners = vimsSettings(state.settings.host).owners.map((o) => o.toLowerCase());
-  /** The projects whose repo owner is in `host:vims.owners`, in any case. */
   const vimsIds = new Set(projects.filter((p) => owners.includes(repoOwner(p.repo)?.toLowerCase() ?? "\0")).map((p) => p.id));
   const hostOf = (projectId: string): HostView | undefined => {
     if (!vimsIds.has(projectId)) return undefined;
@@ -188,7 +151,6 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
     setAnswered((a) => Object.fromEntries(Object.entries(a).filter(([pid, kept]) => stillKept(kept, context[pid] ?? FACTORY_OFF))));
   }
 
-  /** A project's saved factory setting: the settings', or the answer to a save they have not caught up with. */
   const savedOf = (projectId: string): ProjectFactory | undefined => {
     if (!context) return undefined;
     const held = context[projectId] ?? FACTORY_OFF;
@@ -205,7 +167,6 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
     if (saved && savedHost) Object.assign(now, flatHost(p.id, savedHost));
   }
   const values = { ...now, ...edits } as Values;
-  // A logins field is compared as its parsed list, so spacing and separators do not count as an edit.
   const loginsKeys = new Set(projects.map((p) => keyLogins(p.id)));
   const trimmed = (v: Values): Values => Object.fromEntries(Object.entries(v).map(([k, x]) => [k, typeof x === "string" ? (loginsKeys.has(k) ? showLogins(parseLogins(x)) : x.trim()) : x]));
   const changes = diff(trimmed(now), trimmed(values), fields);
@@ -224,14 +185,12 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
     setRefused({});
   };
 
-  /** Takes what the settings hold now as seen for every stale field, so each is marked again only if it moves again. */
   const look = () => setDraft((d) => ({ ...d, from: { ...d.from, ...Object.fromEntries(stale.map((key) => [key, now[key]])) } }));
 
   const save = async (): Promise<Refusal[]> => {
     const changed = projects.filter((p) => changes.some((c) => c.key.startsWith(`${p.id}:`)));
     const sent = { ...edits };
     type Outcome = { factory?: ProjectFactory; host?: HostView; refusal?: { key?: string; message: string } };
-    /** One project's saves: its factory setting and its Vims setting, each only when something of it changed. A refusal stops the project's next save. */
     const saveOne = async (p: Project): Promise<Outcome> => {
       const touched = (keys: string[]) => changes.some((c) => keys.includes(c.key));
       const factoryChanged = touched(factoryKeys(p.id));
@@ -242,12 +201,10 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
           outcome.factory = await saveProjectFactory(
             p.id,
             { on: Boolean(values[keyOn(p.id)]), paused: Boolean(values[keyPaused(p.id)]), logins: parseLogins(String(values[keyLogins(p.id)])) },
-            // Only a priority that differs from the saved one is sent; otherwise the stored one stays.
             changes.some((c) => c.key === keyPriority(p.id)) ? (String(values[keyPriority(p.id)]) as Priority) : undefined,
           );
           return true;
         } catch (e) {
-          // The daemon names no field; the logins are what a factory is most often refused for.
           const edited = factoryKeys(p.id).filter((key) => key in sent);
           const key = edited.includes(keyLogins(p.id)) ? keyLogins(p.id) : (edited[0] ?? keyOn(p.id));
           outcome.refusal = { key, message: e instanceof Error ? e.message : "The factory setting was not saved." };
@@ -259,19 +216,16 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
           const answer = hostView(
             await saveProjectHost(p.id, { on: Boolean(values[keyVims(p.id)]), paused: Boolean(values[keyVPause(p.id)]), template: String(values[keyTemplate(p.id)]), gate_template: String(values[keyGate(p.id)]) }),
           );
-          // The login is the coordinator's, written at turn-on; an answer that leaves it out leaves it as it was.
           outcome.host = { ...answer, login: answer.login || (hostOf(p.id)?.login ?? "") };
           return true;
         } catch (e) {
           const message = e instanceof Error ? e.message : "The Vims setting was not saved.";
-          // Placed by the key of the field the daemon names; one that names none is shown at the top of the project's block.
           const field = hostRefusalField(e instanceof ApiError ? e.field : undefined);
           const key = field && { gate: keyGate, template: keyTemplate, fleet: keyOn, login: keyVLogin, vims: keyVims, paused: keyVPause }[field](p.id);
           outcome.refusal = { key, message };
           return false;
         }
       };
-      // Turning Vims off goes first, so the fleet switch can be turned on after it; every other order is the fleet's first, so Vims can be turned on after it is turned off.
       const vimsOff = hostChanged && now[keyVims(p.id)] === true && values[keyVims(p.id)] === false;
       const steps = [factoryChanged && sendFactory, hostChanged && sendHost].filter((step): step is () => Promise<boolean> => step !== false);
       if (vimsOff) steps.reverse();
@@ -300,11 +254,9 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
       }
     });
     setAnsweredHost((a) => ({ ...a, ...Object.fromEntries(Object.entries(keptHost).map(([pid, value]) => [pid, { value, seq: state.settings.seq }])) }));
-    // Each answer is kept after the one kept when the save was sent, from the settings it was sent from.
     const prior = answered;
     setAnswered((a) => ({ ...a, ...Object.fromEntries(Object.entries(kept).map(([pid, value]) => [pid, keepAnswer(prior[pid], value, context?.[pid] ?? FACTORY_OFF)])) }));
     setRefused((r) => ({ ...r, ...nextRefused }));
-    // A saved field leaves unless typing since the send changed it: that stays, measured from what was saved.
     setDraft((d) => {
       const nextEdits = { ...d.edits };
       const nextFrom = { ...d.from };
@@ -493,7 +445,6 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
                 )}
               </div>
             ) : (
-              // Before the settings arrive the factory setting is unknown: a change built from a guess would overwrite it.
               <p className="mt-2 pb-3 text-xs text-neutral-500">The factory setting shows once the daemon&apos;s settings arrive.</p>
             )}
           </section>
@@ -504,7 +455,6 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
   );
 }
 
-/** A project's Remove, which asks once more before it sends; one project of the list asks at a time. */
 export function RemoveButtons({ project, removal }: { project: Project; removal: Removal }) {
   const { confirming, setConfirming, remove } = removal;
   return confirming === project.id ? (
@@ -532,7 +482,6 @@ export function RemoveButtons({ project, removal }: { project: Project; removal:
   );
 }
 
-/** Why the daemon refused to remove `project`, when it did. */
 export function RemoveRefusal({ project, removal }: { project: Project; removal: Removal }) {
   const { remove } = removal;
   if (!remove.isError || remove.variables !== project.id) return null;
@@ -543,12 +492,6 @@ export function RemoveRefusal({ project, removal }: { project: Project; removal:
   );
 }
 
-/**
- * The form that adds a project. A refused add keeps what was typed and says why under the form;
- * an add sent again with nothing retyped goes under the same id, so an add whose answer came too
- * late is not made twice. `onAdded` is given the new project's id. `heading` goes above the
- * fields, and `children` (a dialog's Close) before Add.
- */
 export function AddProjectForm({
   onAdded,
   className,
@@ -559,13 +502,11 @@ export function AddProjectForm({
   onAdded: (id: string) => void;
   className: string;
   heading?: ReactNode;
-  /** Name's field, for a dialog that starts the keyboard there. */
   nameRef?: Ref<HTMLInputElement>;
   children?: ReactNode;
 }) {
   const [name, setName] = useState("");
   const [repo, setRepo] = useState("");
-  /** The id the typed project is added under, until it is added or the typing changes. */
   const pendingId = useRef<string | null>(null);
   const add = useMutation({
     mutationFn: addProject,

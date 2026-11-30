@@ -1,7 +1,6 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { focusManager } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
-// The extension is spelled out: on a case-insensitive disk (macOS) "./Usage" finds usage.ts first.
 import { Usage } from "./Usage.tsx";
 import { json, renderApp } from "./test-utils";
 import type { UsagePoint } from "./usage";
@@ -14,7 +13,6 @@ const machines = [
 const point = (at: number, cpu: number): UsagePoint => ({ at, minutes: 60, cpu_mean: cpu, cpu_max: cpu + 10, memory_mean: 40, memory_max: 45 });
 const body = (ats: number[]) => ({ bucket_seconds: 3600, from: 0, to: 4 * 3600, points: ats.map((at) => point(at, 20)) });
 
-/** Stubs fetch with `answer(id, days)` per usage call, and returns every call's machine and body. */
 function stub(answer: (id: string, days: number) => Response | Promise<Response>) {
   const calls: { id: string; body: { days: number } }[] = [];
   vi.stubGlobal(
@@ -171,7 +169,6 @@ describe("Usage", () => {
 });
 
 describe("Usage with a machine that does not answer", () => {
-  /** Stubs fetch so `silent(id, days)` reads never answer and fail only once their signal aborts; others get `body([0])`. */
   function hang(silent: (id: string, days: number) => boolean) {
     const signals: { id: string; days: number; signal: AbortSignal | undefined }[] = [];
     vi.stubGlobal(
@@ -224,13 +221,10 @@ describe("Usage with a machine that does not answer", () => {
   });
 });
 
-// Every source file in src, tests included, to check how each one names the modules it imports.
 const everySource = import.meta.glob(["./**/*.ts", "./**/*.tsx"], { query: "?raw", import: "default", eager: true }) as Record<string, string>;
 
 describe("the Usage module's name", () => {
   it("is imported by a path that finds the same file on a case-insensitive disk as on a case-sensitive one", () => {
-    // usage.ts and Usage.tsx differ only in case. A bare "./Usage" finds Usage.tsx on Linux, but on a
-    // case-insensitive disk (macOS) the bundler tries ".ts" first and finds usage.ts, so that import has to spell its extension.
     const files = Object.keys(everySource).map((path) => path.replace(/^\.\//, ""));
     const wrong: string[] = [];
     for (const [path, source] of Object.entries(everySource)) {

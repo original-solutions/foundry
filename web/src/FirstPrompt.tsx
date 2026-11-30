@@ -1,19 +1,12 @@
 import { jumpKey } from "./JumpPalette";
 
-/** The chord that sends a form from the first-prompt box: Enter alone writes a new line. */
 export const sendKey = jumpKey === "⌘K" ? "⌘ Enter" : "Ctrl Enter";
 
-/** The prompt to send, or `undefined` when nothing but space was written. */
 export function promptOf(text: string): string | undefined {
   const trimmed = text.trim();
   return trimmed === "" ? undefined : trimmed;
 }
 
-/**
- * The box a new session's first prompt is written in: Claude Code starts on it, so you land on
- * an agent already working instead of an empty prompt. Grows with what is written; Cmd+Enter
- * (Ctrl+Enter elsewhere) sends the form it is in.
- */
 export function FirstPrompt({ id, value, onChange, autoFocus }: { id: string; value: string; onChange: (value: string) => void; autoFocus?: boolean }) {
   return (
     <div className="group relative rounded-lg border border-neutral-700 bg-neutral-950 focus-within:border-neutral-400">

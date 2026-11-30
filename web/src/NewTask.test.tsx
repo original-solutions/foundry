@@ -16,7 +16,6 @@ const open = fleet(
   settings({ projects }),
 ).flatMap((m) => m.workspaces);
 
-/** The dialog behind a "New task" button, as the layout holds it. */
 function Harness(props: Partial<ComponentProps<typeof NewTask>>) {
   const [shown, setShown] = useState(false);
   return (
@@ -56,7 +55,6 @@ describe("NewTask", () => {
   });
 
   describe("what it keeps", () => {
-    /** The dialog opened from two places: with a machine given, and with nothing. */
     function TwoWays() {
       const [shown, setShown] = useState(false);
       const [machine, setMachine] = useState("");
@@ -84,7 +82,6 @@ describe("NewTask", () => {
 
       fireEvent.click(screen.getByRole("button", { name: "Open plain" }));
       const plain = await screen.findByRole("dialog", { name: "New task" });
-      // A change tells the probe what the box holds.
       fireEvent.change(taskBox(plain), { target: { value: "x" } });
       expect(screen.getByRole("status", { name: "Machine", hidden: true }).textContent).toBe("");
     });
@@ -210,7 +207,6 @@ describe("NewTask", () => {
     expect(calls[1]).toEqual({ url: "/api/workspaces/w9/sessions", method: "POST", body: { model: "opus", prompt: "Far work" } });
   });
 
-  /** The fleet's machines, and `answers` to the requests the dialog sends, which it records. */
   function fleetOf(...answers: Response[]): Call[] {
     const machines = {
       me: ME,

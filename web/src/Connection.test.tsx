@@ -67,7 +67,6 @@ describe("LinkBanner", () => {
     const line = screen.getByRole("status");
     expect(line.textContent).toContain("Connecting");
     expect(line.textContent).toContain("last saw 4 min ago");
-    // Not trouble yet: no amber, and nothing to press.
     expect(line.className).not.toMatch(/amber/);
     expect(screen.queryByRole("button")).toBeNull();
   });

@@ -7,7 +7,6 @@ import { emptyState } from "./fleet";
 import { buttonShape, fieldLook } from "./Modal";
 import type { PageProps } from "./SettingsPage";
 
-/** The props every settings page takes: a synced empty fleet, no machines, and the default notify choices. Each can be replaced. */
 export function pageProps(over: Partial<PageProps> = {}): PageProps {
   return {
     state: { ...emptyState, synced: true },
@@ -18,7 +17,6 @@ export function pageProps(over: Partial<PageProps> = {}): PageProps {
   };
 }
 
-/** Renders `ui` inside a query client and a router that knows the app's routes, so links resolve, starting at `path`. Gives back the query client too. */
 export async function renderApp(ui: ReactNode, path = "/") {
   const root = createRootRoute({ component: () => <>{ui}</> });
   const index = createRoute({ getParentRoute: () => root, path: "/" });
@@ -47,10 +45,6 @@ export async function renderApp(ui: ReactNode, path = "/") {
 
 export type Call = { url: string; method: string; body: unknown };
 
-/**
- * Fails unless `element` is built from the shared button's shape, and holds one set of colours:
- * the shared ones, or its own tone and none of the shared ones.
- */
 export function expectButtonShape(element: HTMLElement) {
   const classes = element.className.split(" ");
   expect(classes).toEqual(expect.arrayContaining(buttonShape.split(" ")));
@@ -60,20 +54,12 @@ export function expectButtonShape(element: HTMLElement) {
   expect(hovers.length, element.className).toBeLessThanOrEqual(1);
 }
 
-/** Fails unless `element` is built from the shared field look, so it keeps its focus border and the browser's focus ring. */
 export function expectFieldLook(element: HTMLElement) {
   const classes = element.className.split(" ");
   expect(classes).toEqual(expect.arrayContaining(fieldLook.split(" ")));
   expect(classes).not.toContain("focus:outline-none");
 }
 
-/**
- * Stubs `fetch` to give `answers` in order, and returns the requests it was sent. The layout's reads
- * of session briefs, the attention list and the waiting list get none, a read of where a workspace's branch
- * stands gets a branch never pushed with nothing to push (so no line shows), and the task box's
- * read of the machines gets this machine alone; all are left out, so a test sees only the
- * requests it makes.
- */
 export function mockFetch(...answers: Response[]): Call[] {
   const calls: Call[] = [];
   vi.stubGlobal(
@@ -96,7 +82,6 @@ export function mockFetch(...answers: Response[]): Call[] {
 export const json = (status: number, body: unknown) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
-/** A WebSocket the test drives: it records what the code sends and opens, delivers and closes on demand. */
 export class FakeSocket {
   static all: FakeSocket[] = [];
   static readonly CONNECTING = 0;
@@ -134,7 +119,6 @@ export class FakeSocket {
     this.onmessage?.({ data });
   }
 
-  /** The server or the network ends the socket with `code`. */
   end(code: number, reason = "") {
     this.readyState = FakeSocket.CLOSED;
     this.onclose?.({ code, reason });

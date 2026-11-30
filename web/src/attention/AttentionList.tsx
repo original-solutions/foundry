@@ -6,12 +6,10 @@ import { pollEvery, RETRY_EVERY } from "../poll";
 import { Ticks } from "../Ticks";
 import { attentionItems, byTodo, closable, collapsed, dismissable, heading, settle, type AttentionGroup, type AttentionItem, type AttentionKind } from "./attention";
 
-/** How often the list is read, so an item shows within 5 seconds of what raised it. */
 export const ATTENTION_EVERY = 2000;
 
 const key = ["attention"];
 
-/** The one read of the list, shared by everything that mounts it: same key, so one fetch. */
 const useAttention = () =>
   useQuery({
     queryKey: key,
@@ -20,40 +18,26 @@ const useAttention = () =>
     retry: false,
   });
 
-/** The fleet's "factory idle" items, from the same read: the Factory view shows each on its project (`useFleetAlerts` leaves them out). */
 export function useFactoryIdle(): AttentionItem[] {
   const { data } = useAttention();
   return (data ?? []).filter((item) => item.kind === "factory_idle");
 }
 
-/** The kinds the Factory view and the waiting list hold, so the fleet's alerts leave them out. */
 const elsewhere: ReadonlySet<string> = new Set<AttentionKind>(["run_stuck", "run_needs_info", "factory_idle", "placement_waiting"]);
 
-/**
- * What needs a person across the fleet and is not a session's question, stall or failure (the board's
- * Needs you section and `NextUp` lead to those), a held-up run or an idle factory (the Factory view
- * holds those) or a create waiting for a machine (`WaitingList`): the read items, and the error of the
- * read when none ever came, so a failed read is not taken for "nothing".
- */
 export function useFleetAlerts(): { items: AttentionItem[]; error: Error | null; present: boolean } {
   const { data, error } = useAttention();
   const items = (data ?? []).filter((item) => !elsewhere.has(item.kind));
   const failed = data ? null : error;
-  // The one rule for "there are alerts": an item, or a first read that failed, which is never taken for "nothing".
   return { items, error: failed, present: items.length > 0 || failed !== null };
 }
 
-/** What the top bar's dot and the "N alerts" chip say of the fleet's alerts: how many, whether the first read failed, and whether there is either. */
 export interface FleetAlertsSummary {
   count: number;
   failed: boolean;
   present: boolean;
 }
 
-/**
- * A section's heading row as the board draws it: its icon, the title, a count pill (left out when `count` is) and a rule to
- * the edge. The board's lanes (`LaneSection`) and the Fleet alerts group under Needs you share it, so the two stay alike.
- */
 export function SectionHead({ id, level: Heading = "h2", title, tone = "text-neutral-400", icon, count, hint }: { id: string; level?: "h2" | "h3"; title: string; tone?: string; icon?: ReactNode; count?: number; hint?: string }) {
   return (
     <div className="flex items-center gap-2 px-1" title={hint}>
@@ -67,12 +51,9 @@ export function SectionHead({ id, level: Heading = "h2", title, tone = "text-neu
   );
 }
 
-/** The kinds that read as one line: what happened and the machine, with where to go. */
 const oneLine: ReadonlySet<string> = new Set<AttentionKind>(["machine_offline", "disk_low", "gateway_unhealthy", "update_refused", "setting_overwritten", "setup_failed"]);
 
-/** Where a one-line kind sends a person, if anywhere. */
 function Where({ item }: { item: AttentionItem }) {
-  // The gateway's keys are set on its machine's page (Settings → Machines → it), so that is where its alert goes.
   if (item.kind === "gateway_unhealthy")
     return (
       <Link to="/settings/machines/$machine" params={{ machine: item.machine }} className="text-sky-400 hover:text-sky-300">
@@ -94,15 +75,6 @@ function Where({ item }: { item: AttentionItem }) {
   return null;
 }
 
-/**
- * The fleet's alerts as a group under the board's Needs you section, headed with its own count (the
- * items, not added to the section's): machine offline, disk low, gateway unhealthy, update refused,
- * setting overwritten and setup failed as one line each (what happened, the machine, then
- * its link and buttons: a "setting overwritten" item is dismissed here, and a "setup failed" item
- * clears by closing its exited terminal here), every other kind as a card of its own
- * (`byTodo`: items of one kind that say the same thing to do share one). Nothing while there are
- * none and no read failed; a failed first read says so inside the group.
- */
 export function FleetAlerts({ items, error, present }: { items: AttentionItem[]; error: Error | null; present: boolean }) {
   if (!present) return null;
   return <Alerts items={items} error={error} />;
@@ -132,7 +104,6 @@ function Alerts({ items, error }: { items: AttentionItem[]; error: Error | null 
   );
 }
 
-/** The one mutation behind every item's button. A button's result shows under its own item (`Outcome`), and the list is read again after it. */
 function useActing(): Acting {
   const client = useQueryClient();
   const settling = useMutation({
@@ -144,12 +115,10 @@ function useActing(): Acting {
 
 type Settling = UseMutationResult<void, Error, AttentionItem>;
 
-/** The group's one mutation, for every item's button. */
 interface Acting {
   settling: Settling;
 }
 
-/** The only item of its kind and todo: what happened, what to do and its machine, in full. */
 function Single({ item, acting }: { item: AttentionItem; acting: Acting }) {
   return (
     <li className="space-y-1 px-3 py-2">
@@ -173,7 +142,6 @@ function Single({ item, acting }: { item: AttentionItem; acting: Acting }) {
   );
 }
 
-/** Several items of one kind and todo: counted once, their todo and shared machine said once, one line each. */
 function Group({ group, acting }: { group: AttentionGroup; acting: Acting }) {
   const id = useId();
   return (
@@ -198,18 +166,11 @@ function Group({ group, acting }: { group: AttentionGroup; acting: Acting }) {
   );
 }
 
-/**
- * One item on one line: what happened (`collapsed`; the whole, then `todo`, in its title), its `machine` and `where` to go
- * when given, then its links and buttons. By click or keyboard it opens to all of what happened and `todo`, so a command
- * such as `foundryd secret set …` is there on a phone too. A group's line leaves out what the group says once (its machine,
- * its todo); a one-line alert (`oneLine`) gives both, and its link.
- */
 function Line({ item, machine, todo, where, acting, className }: { item: AttentionItem; machine: string | null; todo: string | null; where?: ReactNode; acting: Acting; className?: string }) {
   const [open, setOpen] = useState(false);
   return (
     <li className={className}>
       <div className="flex items-baseline gap-2">
-        {/* w-0: a line is one unwrapped line, and without it the longest one sets the card's width (900 px on a 390 px phone); flex-1 gives it what is left. */}
         <button
           type="button"
           aria-expanded={open}
@@ -220,7 +181,6 @@ function Line({ item, machine, todo, where, acting, className }: { item: Attenti
           <span aria-hidden="true" className="text-neutral-500">
             {open ? "▾" : "▸"}
           </span>
-          {/* Open, it wraps, so a phone shows the whole line. */}
           <span className={open ? "" : "truncate"}>
             <Ticks text={collapsed(item.what)} />
           </span>
@@ -235,7 +195,6 @@ function Line({ item, machine, todo, where, acting, className }: { item: Attenti
       </div>
       {open && (
         <div className="space-y-1 py-1 pl-4">
-          {/* The whole of what happened, when the line above is not all of it already. */}
           {item.what !== collapsed(item.what) && (
             <p className="whitespace-pre-line text-neutral-300">
               <Ticks text={item.what} />
@@ -253,7 +212,6 @@ function Line({ item, machine, todo, where, acting, className }: { item: Attenti
   );
 }
 
-/** Whether the item has a link or terminal to open or a button of its own. */
 const acts = (item: AttentionItem) =>
   item.issue_url !== null || item.pr_url !== null || item.terminal !== null || dismissable(item) || closable(item);
 
@@ -290,7 +248,6 @@ function Actions({ item, acting }: { item: AttentionItem; acting: Acting }) {
   );
 }
 
-/** Under the item: why its last button press failed. */
 function Outcome({ item, acting: { settling } }: { item: AttentionItem; acting: Acting }) {
   return settling.isError && settling.variables?.id === item.id ? (
     <p role="alert" className="text-red-400">

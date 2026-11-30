@@ -8,7 +8,6 @@ import { TerminalPane } from "./TerminalPane";
 import type { Glyph } from "./labels";
 import { expectFieldLook, FakeSocket, json } from "./test-utils";
 
-// jsdom cannot run xterm.js, so a stand-in records what the pane does to its screen.
 const screenOps = vi.hoisted(() => ({
   ops: [] as string[],
   typed: null as ((data: string) => void) | null,
@@ -18,9 +17,7 @@ const screenOps = vi.hoisted(() => ({
   focused: false,
   provider: null as ILinkProvider | null,
   rows: [] as string[],
-  /** What the screen is drawn with: `webgl` once its add-on is loaded, `dom` until then and after it is disposed. */
   drawnWith: "dom" as "dom" | "webgl",
-  /** Whether this browser can draw with WebGL. */
   webgl: true,
   contextLost: null as (() => void) | null,
 }));
@@ -33,7 +30,6 @@ vi.mock("@xterm/xterm", () => ({
       screenOps.term = this;
       screenOps.options = options;
     }
-    // As xterm does: an add-on starts on the terminal it is loaded into, and its error is the load's.
     loadAddon(addon: { activate?: () => void }) {
       addon.activate?.();
     }
@@ -42,7 +38,6 @@ vi.mock("@xterm/xterm", () => ({
       screenOps.provider = provider;
       return { dispose() {} };
     }
-    // Rows of one-cell characters, none wrapped.
     buffer = {
       active: {
         getLine: (y: number) => {
@@ -69,7 +64,6 @@ vi.mock("@xterm/xterm", () => ({
       return { dispose() {} };
     }
     modes = { applicationCursorKeysMode: false, bracketedPasteMode: true };
-    // As xterm does: a paste is typed data, wrapped when the program asked for bracketed paste.
     paste(data: string) {
       screenOps.typed?.(`\x1b[200~${data}\x1b[201~`);
     }
@@ -80,8 +74,6 @@ vi.mock("@xterm/xterm", () => ({
   },
 }));
 vi.mock("@xterm/addon-fit", () => ({ FitAddon: class { fit() {} } }));
-// As the WebGL add-on does: it takes over drawing once loaded, cannot start where the browser has
-// no WebGL2, and hands drawing back to the DOM when disposed.
 vi.mock("@xterm/addon-webgl", () => ({
   WebglAddon: class {
     activate() {
@@ -127,7 +119,6 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-// An options object, not a defaulted parameter: a default would turn an explicit `undefined` into `true`.
 function mount(id = "t1", { running, glyph, here = true }: { running: boolean | undefined; glyph?: Glyph; here?: boolean } = { running: true }) {
   const client = new QueryClient();
   const view = render(<TerminalPane id={id} running={running} name="opus" glyph={glyph} here={here} />, {
@@ -271,7 +262,6 @@ describe("TerminalPane", () => {
     act(() => socket.open());
     act(() => socket.end(1006));
 
-    // The daemon is down for a minute: every attach fails before it opens.
     for (let second = 0; second < 60; second += 5) {
       act(() => vi.advanceTimersByTime(5_000));
       act(() => FakeSocket.last().end(1006));
@@ -342,7 +332,6 @@ describe("TerminalPane", () => {
 
   it("attaches once the daemon is back, however long it was down, while its terminal is listed as running", () => {
     mount();
-    // The daemon restarts for two minutes: every attach fails before it opens.
     for (let i = 0; i < 24; i++) {
       act(() => FakeSocket.last().end(1006));
       act(() => vi.advanceTimersByTime(5_000));
@@ -368,7 +357,6 @@ describe("TerminalPane", () => {
 
   it("backs off a client the holder cuts off again and again", () => {
     mount();
-    // Each attach opens, gets the kept screen, and is cut off with 1013 at once.
     for (let step = 0; step < 100; step++) {
       const socket = FakeSocket.last();
       if (socket.readyState === FakeSocket.CONNECTING) {
@@ -379,14 +367,12 @@ describe("TerminalPane", () => {
       act(() => vi.advanceTimersByTime(100));
     }
 
-    // Ten seconds at a fixed 200 ms would be about 50 attaches.
     expect(FakeSocket.all.length).toBeLessThan(10);
   });
 
   it("reattaches quickly after a drop that ends a long, steady connection", () => {
     const { socket } = mount();
     act(() => socket.open());
-    // Two quick drops grow the wait.
     for (let i = 0; i < 2; i++) {
       act(() => FakeSocket.last().end(1006));
       act(() => vi.advanceTimersByTime(5_000));
@@ -410,7 +396,6 @@ describe("TerminalPane", () => {
     const next = FakeSocket.last();
     expect(next.url).toMatch(/\/api\/terminals\/t2$/);
     act(() => next.open());
-    // FakeSocket.close() fires nothing, so fire the close a browser would send after the cleanup's close().
     act(() => old.end(1005));
     act(() => vi.advanceTimersByTime(60_000));
 
@@ -647,7 +632,6 @@ describe("TerminalPane", () => {
       commits: [],
       files: [{ path: "src/version.ts", from: null, status: "modified", added: 1, removed: 1, uncommitted: true, patch }],
     };
-    /** The links the pane finds on screen row `y` (0-based), as xterm asks for them. */
     const linksOn = (y: number) =>
       new Promise<ILink[] | undefined>((done) => {
         screenOps.provider!.provideLinks(y + 1, done);

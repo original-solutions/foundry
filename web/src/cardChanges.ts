@@ -6,7 +6,6 @@ import type { Card } from "./lanes";
 import { BOARD_BUSY_EVERY, gone, pollEvery } from "./poll";
 import { shippingQuery } from "./Shipping";
 
-/** Whether the element is on screen, or near it; always true where the browser cannot tell. */
 export function useOnScreen<T extends Element>() {
   const ref = useRef<T>(null);
   const [onScreen, setOnScreen] = useState(() => typeof IntersectionObserver === "undefined");
@@ -20,15 +19,6 @@ export function useOnScreen<T extends Element>() {
   return [ref, onScreen] as const;
 }
 
-/**
- * What a board card's workspace changed since its base, read as the sheet reads it, but only while
- * the card is on screen: when it comes on screen, whenever one of its terminals changes state (so
- * the end of a turn shows what the turn wrote), and every `BOARD_BUSY_EVERY` while an agent in it
- * works. A state change off screen is read when the card comes back. A failed read is tried again
- * on the timer; a workspace whose read was answered 404 or 400 (see `gone`) is not asked again, on
- * a timer or when a terminal changes state. Once its workspace is being archived, nothing is read. A card of this
- * machine's workspace and a line of the list read the same way.
- */
 export function useCardChanges(card: Card, onScreen: boolean) {
   const busy = card.rows.some((r) => r.glyph === "working");
   const workspace = card.workspace.id;
@@ -47,13 +37,10 @@ export function useCardChanges(card: Card, onScreen: boolean) {
     if (last.current === states) return;
     last.current = states;
     if (leaving) return;
-    // A read last answered 404 or 400 is not asked again: asking again would not change the answer (`gone`).
     const stale = (queryKey: readonly unknown[]) => {
       if (!gone(client.getQueryState(queryKey)?.error)) void client.invalidateQueries({ queryKey, exact: true });
     };
-    // Read now if on screen; otherwise marked out of date, and read when it comes on screen.
     stale(changesQuery(workspace).queryKey);
-    // A turn that ends may have pushed or opened a pull request.
     stale(shippingQuery(workspace).queryKey);
   }, [states, client, workspace, leaving]);
   return { data, error, leaving };

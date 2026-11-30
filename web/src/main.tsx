@@ -6,7 +6,6 @@ import { router } from "./App";
 import "./index.css";
 import { applyTheme, storedTheme } from "./theme";
 
-// Before the first paint, so a light page never flashes dark.
 applyTheme(storedTheme());
 
 const queryClient = new QueryClient();

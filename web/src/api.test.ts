@@ -176,7 +176,6 @@ describe("post", () => {
   });
 
   it("fails with the abort when its signal aborts while the body is still arriving", async () => {
-    // A body that never ends, and errors once the request's signal aborts, as a browser's fetch does.
     vi.stubGlobal(
       "fetch",
       vi.fn(

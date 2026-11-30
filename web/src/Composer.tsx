@@ -13,15 +13,8 @@ import { BranchIcon, leftOver, PlannedList, SplitButton, useStartEach, type Plan
 import { ITEM, listOf } from "./tasks";
 import { ProjectFace } from "./ProjectFace";
 
-/**
- * Makes a workspace, then starts a session in it (`makeWorkspace`), saying which `step` it is on
- * and the `name` it is sent or was made under: the first of the input's names the daemon does not
- * refuse as taken. `made` is true once the workspace exists, even when its session then failed to
- * start, since a second try would only find its name taken.
- */
 export function useCreateWorkspace() {
   const [step, setStep] = useState<"branch" | "session">("branch");
-  /** The name the create of `input` is on now. A create that waits offline has not set it yet. */
   const [trying, setTrying] = useState<{ input: CreateInput; name: string } | null>(null);
   const client = useQueryClient();
   const create = useMutation({
@@ -35,27 +28,17 @@ export function useCreateWorkspace() {
   return { create, step, made, name };
 }
 
-/** A create in hand: the mutation, its step and whether the workspace exists yet. */
 export type Launch = ReturnType<typeof useCreateWorkspace>;
 
-/** A name made from a task takes this many words at most, and this many characters. */
 const NAME_WORDS = 5;
 const NAME_AT_MOST = 40;
 
-/** A GitHub pull request or issue link, with whatever path, query, fragment or full stop follows it. */
 const githubLink = /^https?:\/\/(?:www\.)?github\.com\/[^/]+\/[^/]+\/(pull|issues)\/(\d+)(?:[/?#]\S*)?$/;
-/** `pr#12` or `issue#12`, and the `#12` of `pr #12`. */
 const reference = /^(pr|issue)#(\d+)$/;
 const number = /^#(\d+)$/;
 
-/** `word` without the brackets around it or the punctuation that closes a sentence after it. */
 const bare = (word: string) => word.replace(/^[(<[]+/, "").replace(/[)>\].!?,;:…]+$/u, "");
 
-/**
- * The words of a task's first line a name is made of: a GitHub pull request or issue link is
- * `pr <n>` or `issue <n>`, so are `PR#<n>` and `issue #<n>`, any other link is dropped, and a first
- * word that is a slash command loses its slash.
- */
 function nameWords(line: string): string[] {
   const words = line.trim().toLowerCase().split(/\s+/);
   if (words[0]?.startsWith("/")) words[0] = words[0].slice(1);
@@ -75,11 +58,6 @@ function nameWords(line: string): string[] {
   return kept;
 }
 
-/**
- * The workspace name a task gives: the first words of its first line (`nameWords`), in lower
- * case, cut at a word to 40 characters, without the punctuation that closes a sentence. Empty for
- * a blank task.
- */
 export function taskName(task: string): string {
   const line = task.split("\n").find((l) => l.trim() !== "") ?? "";
   let name = "";
@@ -91,20 +69,13 @@ export function taskName(task: string): string {
   return name.replace(/[.!?,;:…]+$/u, "");
 }
 
-/** The workspace of `project` already on the branch `name` makes, if there is one. */
 function holder(name: string, project: Project | undefined, workspaces: WorkspaceView[]) {
   const branch = safeBranch(name);
   return project ? workspaces.find((w) => w.project === project.name && sameBranch(w.branch, branch)) : undefined;
 }
 
-/** How many names a create made from a task tries before it gives up. */
 const NAME_TRIES = 20;
 
-/**
- * The names to try for `name`, in turn: `name`, then `name 2`, `name 3`…, 20 at most, skipping
- * those the project already has a workspace on the branch of and those whose branch an earlier
- * one has (a long name's branch is cut before its number). Empty for an empty name.
- */
 function freeNames(name: string, project: Project | undefined, workspaces: WorkspaceView[]): string[] {
   if (!name) return [];
   const names: string[] = [];
@@ -119,11 +90,6 @@ function freeNames(name: string, project: Project | undefined, workspaces: Works
   return names;
 }
 
-/**
- * The workspace each item of a split task makes, named from its item and numbered past the
- * project's workspaces and the items before it, with the names to try in turn when the daemon
- * refuses one as taken, as a single task's suggested name has.
- */
 function planOf(items: string[], project: Project | undefined, workspaces: WorkspaceView[]): Planned[] {
   const plan: Planned[] = [];
   for (const prompt of items) {
@@ -134,32 +100,6 @@ function planOf(items: string[], project: Project | undefined, workspaces: Works
   return plan;
 }
 
-/**
- * The box a task is given to Claude in: the task names the workspace and its branch as it is
- * typed (numbered when that branch is taken in the project's repo), the project, base and model
- * sit under it, and Start (or Cmd+Enter) makes the workspace and starts Claude Code on the task,
- * handing the session to `onCreated` so the layout lands in it. The workspace is made on this
- * machine, or on another listed one when the fleet has one and it is picked, or on the one
- * Foundry picks when it is let choose; an offline machine is shown but cannot be picked. When
- * the machine list cannot be read, only this machine is offered.
- *
- * On the first-run page and in the New task dialog (`page`) it is open and big. At the top of
- * the board (`bar`) it is one line beside a way to jump until it is used, so starting the next
- * task is a click away from everything already running. It is the one way a workspace is made.
- *
- * A task written as a list offers to split: each item then makes its own workspace and session
- * with the same project, base, model and machine, one after another, and none is landed in.
- *
- * What is written (task, name, base, model, project and machine) is a draft kept outside the box
- * (`useComposerDraft`, by `id`), so it survives the box leaving the screen (a trip to Settings)
- * and the box comes back as it was left. A task starting clears the whole draft (task, name,
- * project, base, model and machine) when the box goes away: a session started, the page's
- * `onDone` took it away, or the box left while a start was in flight or after its workspace was
- * made. A box that stays and resets in place clears only its task and name,
- * keeping its project, base, model and machine. A box in a dialog passes `keep={false}`: each
- * opening starts from what it is given. The Projects chip and "Add a project" open the Projects
- * dialog, and a project added there is the one chosen.
- */
 export function Composer({
   mode,
   id,
@@ -175,45 +115,25 @@ export function Composer({
   initialMachine = "",
 }: {
   mode: "page" | "bar";
-  /** The task box's id, so a heading elsewhere can label it. */
   id: string;
   projects: Project[];
-  /** The workspaces open now, so a name a project already has is never sent. */
   workspaces: WorkspaceView[];
   launch: Launch;
-  /** Called with the new session, and the daemon's words when the workspace's setup did not start. */
   onCreated: (session: string, warning: string | null) => void;
-  /** Opens the jump palette, from the bar. */
   onJump?: () => void;
-  /** The button shown once a workspace was made but went wrong: its session or its setup did not start. */
   doneLabel: string;
-  /** What that button does; by default it clears the box for the next task. */
   onDone?: () => void;
-  /** Whether the draft is kept while the box is gone; false starts each mount from what it is given. */
   keep?: boolean;
-  /** The task the box opens with. */
   initialTask?: string;
-  /** The machine the box opens set to: empty for this machine, `"choose"`, or another machine's id. */
   initialMachine?: string;
 }) {
   const [draft, change] = useComposerDraft(id, { task: initialTask, machine: initialMachine }, keep);
   const { task, name, base, model, projectId, machine } = draft;
   const setTask = (value: string) => change({ task: value });
-  /**
-   * Whether the bar is in use: focus came into the box and has not gone out of it by a press
-   * outside the box, a blur that no press inside the box began, or Escape.
-   */
   const [focused, setFocused] = useState(false);
   const form = useRef<HTMLFormElement>(null);
-  /**
-   * Whether a press inside the box is under way. iOS Safari does not focus a tapped label, radio or
-   * button, so a tap on a project chip or on Projects blurs the task box to nothing; the bar must
-   * stay open for that tap's click to land.
-   */
   const pressing = useRef(false);
-  /** Whether the Projects dialog is open. */
   const [managing, setManaging] = useState(false);
-  /** Whether a task written as a list makes a workspace per item. */
   const [split, setSplit] = useState(false);
   const each = useStartEach();
   const project = projects.find((p) => p.id === projectId) ?? projects[0];
@@ -221,35 +141,26 @@ export function Composer({
   const suggestions = freeNames(taskName(task), project, workspaces);
   const suggested = suggestions[0] ?? "";
   const chosen = name.trim() || suggested;
-  // A suggested name is taken only when no number frees it: its branch is cut before the number.
   const unfree = !suggested && taskName(task) ? taskName(task) : "";
   const taken = name.trim() ? holder(name.trim(), project, workspaces) : unfree ? holder(unfree, project, workspaces) : undefined;
   const { create, step, made } = launch;
   const warning = create.data?.warning ?? null;
   const models = [...new Set(["opus", "sonnet", ...workspaces.flatMap((w) => w.sessions.map((s) => s.model))])];
-  // Once sent, the name is the one sent: the new workspace arriving must not renumber it.
-  // A suggested name the daemon refused as taken is shown numbered as it was made.
   const shown = (create.isPending || made) && launch.name ? launch.name : chosen;
   const branch = safeBranch(shown);
   const items = listOf(task);
-  // While a split start runs, the plan is the one sent, so workspaces arriving do not renumber it.
   const sent = each.run.isPending ? each.run.variables : undefined;
   const plan = sent ? sent.map((input) => ({ name: input.name, then: input.then, prompt: input.prompt ?? "" })) : split && items ? planOf(items, project, workspaces) : undefined;
   const busy = create.isPending || each.run.isPending;
   const ready = plan
     ? Boolean(project && model.trim()) && plan.every((p) => p.name) && !busy
     : Boolean(project && chosen && model.trim()) && !taken && !busy && !made;
-  // Why Start is off, on its tooltip, for the gaps the box does not already point at (a taken name has its amber line, and no project its own).
   const startOff = ready || busy || made || !project ? undefined : !plan && !chosen ? "Write a task, or name the workspace, to start" : !model.trim() ? "Name the model to run" : undefined;
   const bar = mode === "bar";
   const open = !bar || focused || managing || task !== "" || name !== "" || busy || create.isError || each.run.isSuccess;
   const ended = each.run.data;
   const trouble = ended && (ended.missed.length > 0 || ended.warned.length > 0) ? ended : undefined;
-  // Read only once the box is open: the board's closed bar shows no machine.
   const listed = useQuery({ queryKey: ["machines"], queryFn: listMachines, retry: false, enabled: open });
-  // A box that goes away with a start in flight, or with a workspace made, forgets its draft if it
-  // still holds exactly what was sent: a start's own callbacks do not run once the box is gone, and
-  // the box that comes back must not send it again. A draft changed since (a new task typed) is kept.
   const sentDraft = useRef<Draft | null>(null);
   const spent = useRef(false);
   useEffect(() => {
@@ -261,11 +172,6 @@ export function Composer({
     },
     [id],
   );
-  // While the bar is in use, a press inside the box marks the blur it brings as its own, and a press
-  // outside closes it once focus is already gone from the box (a tapped chip took it to nothing).
-  // With focus still in the box, a press that moves it out blurs the box, and one that leaves it
-  // there (a scroll of the Board) keeps the bar open. A press never outlives the listeners that
-  // track it: one cut short by focus leaving the box must not spare a later blur.
   useEffect(() => {
     if (!bar || !focused) return;
     const down = (event: PointerEvent) => {
@@ -295,7 +201,6 @@ export function Composer({
     if (plan) {
       const inputs = plan.map((p) => ({ project: project.id, base: base.trim(), name: p.name, then: p.then, machine: machine || undefined, model: model.trim(), prompt: p.prompt }));
       each.run.mutate(inputs, {
-        // Each one shows up on the board as it starts, so nothing is landed in; what did not start stays in the box.
         onSuccess: ({ missed, warned }) => (missed.length > 0 || warned.length > 0 ? change({ task: leftOver(missed) }) : done()),
       });
       return;
@@ -311,7 +216,6 @@ export function Composer({
         then: name.trim() ? undefined : suggestions.slice(1),
       },
       {
-        // A request that waits is shown in the waiting list; the box is done with it.
         onSuccess: ({ session, warning }) => {
           if (session) {
             clearComposerDraft(id);
@@ -321,11 +225,6 @@ export function Composer({
       },
     );
   };
-  /**
-   * A task is through. The page's `onDone` takes the box away, so the whole draft goes; without
-   * it the box stays and resets in place, clearing the task and name and keeping its project,
-   * base, model and machine.
-   */
   const done = () => {
     if (onDone) {
       clearComposerDraft(id);
@@ -349,7 +248,6 @@ export function Composer({
         onFocus={() => setFocused(true)}
         onBlur={(event) => {
           if (event.currentTarget.contains(event.relatedTarget)) return;
-          // A press inside the box took focus to nothing (iOS Safari): its click is still to land.
           if (event.relatedTarget === null && pressing.current) return;
           setFocused(false);
         }}
@@ -530,7 +428,6 @@ export function Composer({
               <p>
                 Started {trouble.of - trouble.missed.length} of {trouble.of}.
               </p>
-              {/* Items that failed for one reason share a line, so a reason they all hit reads once. */}
               {byWhy(trouble.missed).map(({ names, why }) => (
                 <p key={why}>
                   {names.join(", ")}: {why}
@@ -551,7 +448,6 @@ export function Composer({
         {(create.isError || warning) && (
           <div role={create.isError ? "alert" : "status"} className={`flex flex-wrap items-center gap-2 px-1 text-sm ${create.isError ? "text-red-400" : "text-amber-300"}`}>
             <span className="min-w-0 flex-1">{create.isError ? create.error?.message : warning}</span>
-            {/* A repo git cannot fetch is the project's address or access, which the task cannot fix: say so, with Projects beside it. */}
             {create.isError && !made && project && cannotFetch(create.error) && (
               <div className="basis-full">
                 <Unfetched project={project} onProjects={() => setManaging(true)} />
@@ -570,7 +466,6 @@ export function Composer({
   );
 }
 
-/** Items that failed, one entry per reason, in the order each reason first came. */
 function byWhy(missed: { name: string; why: string }[]): { names: string[]; why: string }[] {
   const groups: { names: string[]; why: string }[] = [];
   for (const m of missed) {
@@ -581,7 +476,6 @@ function byWhy(missed: { name: string; why: string }[]): { names: string[]; why:
   return groups;
 }
 
-/** What a repo git cannot fetch means: the project's address or access, which no task can fix, with Projects one click away. */
 function Unfetched({ project, onProjects }: { project: Project; onProjects: () => void }) {
   return (
     <p className="text-neutral-300">

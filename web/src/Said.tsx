@@ -2,7 +2,6 @@ import { useState } from "react";
 import { fieldLook } from "./Modal";
 import { reply } from "./reply";
 
-/** A reply being written to the session in `terminal`: its draft, and `send`, which types it in and calls `onSent`. */
 export function useReply(terminal: string, onSent: () => void) {
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
@@ -25,13 +24,8 @@ export function useReply(terminal: string, onSent: () => void) {
   return { draft, setDraft, sending, trouble, setTrouble, send };
 }
 
-/** What a reply that could not reach session `name` says. */
 export const unreached = (name: string) => `Could not reach ${name}. Open its terminal to reply.`;
 
-/**
- * The box a reply to session `name` is written in and its send button, for a form whose submit
- * calls `reply.send`. Escape calls `onEscape` and goes no further.
- */
 export function ReplyBox({ reply, name, autoFocus, onEscape }: { reply: ReturnType<typeof useReply>; name: string; autoFocus?: boolean; onEscape?: () => void }) {
   return (
     <>
@@ -64,11 +58,6 @@ export function ReplyBox({ reply, name, autoFocus, onEscape }: { reply: ReturnTy
   );
 }
 
-/**
- * What Claude said at the end of its last turn, under the session's row: three lines until it is
- * opened, then all of it, with a box to answer it. A reply goes into the session's terminal as if
- * typed there, so the next turn starts without leaving the board.
- */
 export function Said({ said, name, terminal, canReply }: { said: string; name: string; terminal: string; canReply: boolean }) {
   const [open, setOpen] = useState(false);
   const answer = useReply(terminal, () => close());

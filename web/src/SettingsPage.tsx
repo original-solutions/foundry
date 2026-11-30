@@ -15,7 +15,6 @@ import { SettingsProjects } from "./SettingsProjects";
 import { categoryOf, navEntries, type Category, type NavEntry } from "./settingsNav";
 import { useTheme } from "./theme";
 
-/** What every settings page is given: the fleet, the machines as the board shows them, the machine serving the page, and the notification choices. */
 export interface PageProps {
   state: FleetState;
   machines: MachineView[];
@@ -23,7 +22,6 @@ export interface PageProps {
   notify: { notify: Notify; desktop: DesktopStatus; onChoose: (change: Partial<Notify>) => void };
 }
 
-/** A page of settings: its title over its rows. */
 export function Page({ title, children }: { title: string; children: ReactNode }) {
   return (
     <section aria-label={title}>
@@ -33,11 +31,6 @@ export function Page({ title, children }: { title: string; children: ReactNode }
   );
 }
 
-/**
- * One setting: its label and help on the left, its control on the right. A row being edited is
- * `changed`, marked until saved or discarded; one whose value changed elsewhere since it was edited
- * is `stale`. `note` is what is said under the control, such as a refusal.
- */
 export function Row({
   label,
   help,
@@ -136,17 +129,10 @@ function Entry({ entry, active, machine, integration }: { entry: NavEntry; activ
   );
 }
 
-/**
- * The Settings page (`/settings`): categories on the left in two groups, Fleet and This browser,
- * each with a line of its current values, and the page of the chosen category on the right. Below
- * 720px the nav is one row of categories that scrolls sideways above the page, with no values and
- * no machine or integration entries. An unknown category shows Factory.
- */
 export function SettingsPage({ notify, machines, here, state }: PageProps) {
   const { category: named, machine, integration } = useParams({ strict: false });
   const category: Category = machine !== undefined ? "machines" : integration !== undefined ? "integrations" : categoryOf(named);
   const theme = useTheme();
-  // The overview follows the events socket, as the Factory view's does: read again when the settings or a status change.
   const { data: overview } = useFactoryOverview(state.factory, state.settings.seq);
 
   const groups = navEntries({
@@ -155,12 +141,10 @@ export function SettingsPage({ notify, machines, here, state }: PageProps) {
     projectFactory: state.settings.project_factory ?? {},
     machines,
     host: state.settings.host,
-    // Desktop alerts count as on only where the browser allows them, as their switch does.
     notify: { ...notify.notify, desktop: notify.notify.desktop && notify.desktop === "allowed" },
     theme,
   });
   const props: PageProps = { state, machines, here, notify };
-  // A phone shows the categories as one row that scrolls, which cuts the last ones off: the open one is scrolled into sight.
   const nav = useRef<HTMLElement>(null);
   useEffect(() => {
     const open = nav.current?.querySelectorAll('[aria-current="page"]');

@@ -157,7 +157,6 @@ describe("fleet", () => {
 
   describe("the serving machine, when the machine list does not hold it", () => {
     const X = "machine-x";
-    // The list holds OTHER alone: ME, the machine serving the page, was removed or has not reached it yet.
     const listed = settings({ machines: [{ id: OTHER, name: "laptop", address: "" }] });
     const mine = [workspace(ME, "w1", "mine"), terminal(ME, "t1", "w1"), session(ME, "s1", "w1", "t1"), terminal(ME, "sh1", "w1")];
     const records = [
@@ -198,7 +197,6 @@ describe("fleet", () => {
         [ME, 0],
         [X, 0],
       ]);
-      // Before its first sample it has no card at all.
       expect(card(fleet(mine, listed), ME)).toBeUndefined();
     });
 
@@ -345,7 +343,6 @@ describe("fleet", () => {
       terminal(ME, "t1", "w1", "running", { version: 2 }),
       session(ME, "s2", "w1", "t2", "idle", { version: 6 }),
       terminal(ME, "sh1", "w1", "running", { version: 3 }),
-      // s1 changed state last, so a fresh state sends it last; its terminal opened first.
       session(ME, "s1", "w1", "t1", "working", { version: 9 }),
     ];
     const [w] = fleet(records, settings())[0].workspaces;
@@ -543,7 +540,6 @@ describe("the coordinator order", () => {
   it("orders the listed machines by the priority, then the rest by id, and ranks no unlisted machine", () => {
     expect(coordinatorOrder([C], [A, B, C])).toEqual([C, A, B]);
     expect(coordinatorOrder([], [B, A])).toEqual([A, B]);
-    // An id the machine list does not hold is skipped, and an id listed twice counts once.
     expect(coordinatorOrder(["gone", B, B], [A, B, C])).toEqual([B, A, C]);
   });
 
@@ -629,7 +625,6 @@ describe("a factory run's stage", () => {
       ["sh3", short],
     ]);
     expect(rows(workspaceIn(statuses))[0].fullLabel).toBe(`Stuck · ${reason}`);
-    // A failed one keeps its own state in its uncut words, for a screen reader and the tooltip.
     expect(rows(workspaceIn(statuses))[5].fullLabel).toBe(`Failed · exit 2 — Stuck · ${reason}`);
     expect(rows(workspaceIn(statuses))[1].fullLabel).toBe("Working");
   });
@@ -655,17 +650,13 @@ describe("a factory run's stage", () => {
 
   it("says a live run's step in words, with the gate attempt it is on while it builds", () => {
     expect(runStage({ run, step: "building" })?.label).toBe("Building");
-    // Two gate tries closed, failed or passed alike: it builds towards the third.
     expect(runStage({ run, step: "building", gateTries: 2 })?.label).toBe("Building · gate attempt 3");
-    // At its gate it says so, with the attempt the gate is on when it is not the first.
     expect(runStage({ run, step: "building", gating: true })?.label).toBe("Gate");
     expect(runStage({ run, step: "building", gating: true, gateTries: 1 })?.label).toBe("Gate · attempt 2");
-    // Past building the count says nothing about the gate: a run whose gate passed first time has one.
     expect(runStage({ run, step: "pr-open", gateTries: 1 })?.label).toBe("Ready for review");
     expect(runStage({ run, step: "pr-open" })?.label).toBe("Ready for review");
     expect(runStage({ run, step: "claimed" })?.label).toBe("Claimed");
     expect(runStage({ run, step: "triage" })?.label).toBe("Triage");
-    // A step a newer daemon sends is said as it is named.
     expect(runStage({ run, step: "merge-queue" })?.label).toBe("Merge queue");
     expect(runStage({ run })).toBeUndefined();
   });
@@ -675,7 +666,6 @@ describe("a factory run's stage", () => {
     statuses.p1.runs[0].gate_retries_used = 1;
     expect(workspaceIn(statuses).factory).toMatchObject({ step: "building", gateTries: 1 });
     const building = "Building · gate attempt 2";
-    // A ready session or an open shell reads the stage too, with its own state first in its uncut words.
     const has = (stage: string) => ` — ${stage}. The factory runs this session and archives its workspace when the run moves on.`;
     const shellHas = (stage: string) => ` — ${stage}. The factory archives this workspace, and this shell with it, when the run moves on.`;
     expect(labels(statuses).map(([, label]) => label)).toEqual([building, "Working", "Needs you", building, building, building, building]);
@@ -688,7 +678,6 @@ describe("a factory run's stage", () => {
       `Failed · exit 2 — ${building}`,
       `Open${shellHas(building)}`,
     ]);
-    // Nothing else changes for them: the glyph stays ready, and they do not need you.
     expect(rows(workspaceIn(statuses)).map((r) => r.glyph)).toEqual(["done", "working", "waiting", "ready", "done", "failed", "ready"]);
     expect(needingRows(workspaceIn(statuses))).toEqual([]);
   });

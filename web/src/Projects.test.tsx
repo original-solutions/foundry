@@ -8,13 +8,11 @@ import { json, mockFetch, renderApp } from "./test-utils";
 
 afterEach(() => vi.unstubAllGlobals());
 
-/** As `/api/events` sends them: a repo's password is already hidden. */
 const projects = [
   { id: "p1", name: "demo", repo: "/tmp/demo.git" },
   { id: "p2", name: "foundry", repo: "https://***@github.com/o/foundry.git" },
 ];
 
-/** The dialog with a button that opens it again, as the composer holds it. */
 function Closable() {
   const [open, setOpen] = useState(true);
   return (
@@ -38,7 +36,6 @@ const addButton = () => within(dialog()).getByRole("button", { name: "Add" }) as
 const row = (name: string) => within(dialog()).getByRole("listitem", { name });
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
-/** Clicks Remove on `name`'s row, then confirms it. */
 function removeAndConfirm(name: string) {
   fireEvent.click(within(row(name)).getByRole("button", { name: `Remove ${name}` }));
   fireEvent.click(within(row(name)).getByRole("button", { name: "Remove from every machine" }));

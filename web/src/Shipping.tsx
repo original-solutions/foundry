@@ -5,31 +5,17 @@ import { plural, words } from "./labels";
 import { buttonShape } from "./Modal";
 import { pollEvery } from "./poll";
 
-/** The read every place that shows where a branch stands shares, one cache entry per workspace. */
 export const shippingQuery = (workspace: string) => ({ queryKey: ["pr", workspace], queryFn: () => workspaceShipping(workspace) });
 
-/** How often a pull request whose checks still run is read again while it is shown. */
 export const CHECKS_EVERY = 60_000;
 
-/** How long a read of where a branch stands is fresh: each read runs git and asks GitHub on the owner. */
 export const SHIPPING_STALE = 30_000;
 
-/** Whether `s` has an open pull request whose checks still run, so it is worth reading again on `CHECKS_EVERY`. */
 export const checksPending = (s: Shipping | undefined) => s?.pr?.state === "open" && s.pr.checks === "pending";
 
-/**
- * Reads `workspace`'s shared entry once after each change of `change` (its terminals' glyphs: a turn
- * that ends may have pushed or opened a pull request). A board card marks the same entry out of date
- * on the same change, before or after this caller (`useCardChanges` in cardChanges.ts, outside the
- * files #311 owns, so the two are not merged into one owner). Waiting a tick lets its read start (or
- * land) first, so the change is read once. A read that was out before the change may have asked
- * before a push, so it does not count: once it lands, the entry is read again unless another read
- * has started since.
- */
 export function useReadOnChange(workspace: string, change: string) {
   const client = useQueryClient();
   const last = useRef(change);
-  // Before any passive effect of this commit: what read, if any, was out when the change came.
   useLayoutEffect(() => {
     if (last.current === change) return;
     last.current = change;
@@ -63,14 +49,11 @@ interface Note {
   tone: Tone;
 }
 
-/** What a line says about where a branch stands: its lead words, notes after them, and its link. */
 export interface Line {
   lead: string;
   tone: Tone;
   notes: Note[];
-  /** The pull request on GitHub. */
   pr?: PullRequest;
-  /** Its pull request merged and nothing came after: the workspace has done its job. */
   done: boolean;
 }
 
@@ -88,11 +71,6 @@ const review: Record<PullRequest["review"], Note | undefined> = {
   changes_requested: { text: "Changes requested", tone: "warn" },
 };
 
-/**
- * Where a branch stands in words, or nothing for a branch that never left this machine and has
- * nothing to leave with. An open pull request takes the tone of its worst note, so a failing
- * check reads red from across the board.
- */
 export function shipLine(s: Shipping): Line | undefined {
   const unpushed: Note[] = s.unpushed > 0 ? [{ text: `${plural(s.unpushed, "commit")} not pushed`, tone: "warn" }] : [];
   const { pr } = s;
@@ -111,21 +89,12 @@ export function shipLine(s: Shipping): Line | undefined {
   return { lead: "Pushed", tone: "quiet", notes: [{ text: "No PR yet", tone: "quiet" }, ...unpushed], done: false };
 }
 
-/** Where a workspace's work stands, in the few words a list row has room for. */
 export interface Standing {
   text: string;
   tone: Tone;
-  /** Its pull request on GitHub, when it has one. */
   pr?: PullRequest;
 }
 
-/**
- * Where a workspace's work stands in a few words, or nothing when there is nothing to say: its pull
- * request by the one thing that holds it up (failing checks, then a requested change, then checks
- * still running), else whether it is ready; without one, `Building` while `working` (any of its
- * terminals starting or working), else whether the branch reached GitHub. The first rule that
- * matches wins.
- */
 export function standing(s: Shipping, working: boolean): Standing | undefined {
   const { pr } = s;
   if (pr?.state === "merged") return { text: `PR #${pr.number} merged`, tone: "merged", pr };
@@ -146,7 +115,6 @@ export function standing(s: Shipping, working: boolean): Standing | undefined {
   return undefined;
 }
 
-/** The text colour of each tone. */
 export const toneText: Record<Tone, string> = {
   quiet: "text-neutral-400",
   warn: "text-amber-300",
@@ -157,14 +125,6 @@ export const toneText: Record<Tone, string> = {
 
 const PR_ICON = "M4 5.5v5M12 10.5V7a2.5 2.5 0 0 0-2.5-2.5H7m1.5-1.5L7 4.5 8.5 6";
 
-/**
- * Where a workspace's branch stands past this machine, in one line: what is only here, whether
- * GitHub has it, and its pull request with checks and review, linked to GitHub. A merged pull
- * request with nothing after it offers to archive the workspace, where `onArchive` is given (this
- * machine's workspaces). Read when `enabled` turns on and when a caller marks `shippingQuery` out of date; again every
- * `CHECKS_EVERY` only while checks run, or every `every` when given. Shows nothing until there
- * is something to say, so a fresh workspace's card stays as it was.
- */
 export function ShipLine({
   workspace,
   name,

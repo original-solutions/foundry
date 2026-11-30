@@ -6,10 +6,8 @@ import { busy, plural } from "./labels";
 import { reply } from "./reply";
 import { StateGlyph } from "./StateGlyph";
 
-/** What a comment's row, box and buttons are called: the line it is on, and whether that line was removed. */
 export const lineName = (note: Pick<Note, "side" | "line">) => (note.side === "old" ? `removed line ${note.line}` : `line ${note.line}`);
 
-/** The box a comment is written in, under its line. Cmd or Ctrl+Enter adds it; Escape (handled by the sheet) drops it. */
 export function NoteBox({ name, initial, onSave, onCancel }: { name: string; initial: string; onSave: (body: string) => void; onCancel: () => void }) {
   const [body, setBody] = useState(initial);
   const save = () => body.trim() && onSave(body.trim());
@@ -45,7 +43,6 @@ export function NoteBox({ name, initial, onSave, onCancel }: { name: string; ini
   );
 }
 
-/** A comment waiting to be sent, under its line: click it to change it. `moved` says its line has since changed. */
 export function NoteRow({ note, moved, onEdit, onDelete }: { note: Note; moved?: boolean; onEdit: () => void; onDelete: () => void }) {
   const name = lineName(note);
   return (
@@ -67,14 +64,8 @@ export function NoteRow({ note, moved, onEdit, onDelete }: { note: Note; moved?:
   );
 }
 
-/** How long "Sent" stays at the foot of the sheet once the session that took the comments is not busy. */
 const SENT_FOR = 8000;
 
-/**
- * The foot of the sheet while there are comments: how many, which session takes them, and Send,
- * which types them into that session as one message and presses Enter. Only an idle session can
- * take them, so a turn in progress or a question on screen is never answered by accident.
- */
 export function SendBar({ notes, sessions, factory, onSent }: { notes: Note[]; sessions: SessionView[]; factory?: FactoryRun; onSent: () => void }) {
   const list = takers(sessions, factory);
   const [picked, setPicked] = useState<string>();

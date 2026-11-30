@@ -7,16 +7,13 @@ import { diff, type Field, type Refusal } from "./reviewDiff";
 import { ReviewBar, useLeaveGuard, useReviewDraft } from "./ReviewBar";
 import { Page, Row, type PageProps } from "./SettingsPage";
 
-/** The owners typed in a text field: split on commas, trimmed, blanks dropped, in order. */
 export const parseOwners = (text: string): string[] => text.split(",").map((o) => o.trim()).filter((o) => o !== "");
 
-/** The form's fields as text, so a half-typed number is kept as typed. */
 function texts(v: VimsHost) {
   return { owners: v.owners.join(", "), login: v.login, vcpu_limit: String(v.vcpu_limit) };
 }
 type Texts = ReturnType<typeof texts>;
 
-/** The values as the bar compares them: owners as the list they parse to, so spacing does not count as an edit. */
 const normal = (t: Texts): Texts => ({ owners: parseOwners(t.owners).join(", "), login: t.login.trim(), vcpu_limit: t.vcpu_limit.trim() });
 
 const defs: (Field<Texts> & { name: string; help: string })[] = [
@@ -25,17 +22,10 @@ const defs: (Field<Texts> & { name: string; help: string })[] = [
   { key: "vcpu_limit", label: "Vims vCPU limit", name: "vCPU limit", help: "The vCPU the lease holder counts its running Vims workspaces against." },
 ];
 
-/** The field a refusal names, from the key the daemon sends (`ApiError.field`): owners, login or the vCPU limit, none otherwise. Never from the refusal's words. */
 export function refusalKey(field: string | undefined): keyof Texts | undefined {
   return field === "owners" || field === "login" || field === "vcpu_limit" ? field : undefined;
 }
 
-/**
- * Settings → Integrations: at `/settings/integrations` the list of integrations, each linking to
- * its page (what the nav shows below 720px, where it has no sub-entries); at
- * `/settings/integrations/$integration` that integration's page. An integration that is not
- * listed says so, with the way back to the list.
- */
 export const SettingsIntegrations: FC<PageProps & { integration?: string }> = ({ state, integration }) => {
   if (integration === undefined) {
     return (
@@ -72,15 +62,9 @@ export const SettingsIntegrations: FC<PageProps & { integration?: string }> = ({
   );
 };
 
-/**
- * The `host:vims` settings in the review bar, as Settings → Factory holds the fleet's factory
- * settings: edits collect as old → new, one Save sends the whole object, and a field being edited
- * that changes elsewhere says so and makes Save ask for a look first.
- */
 function VimsForm({ state }: { state: PageProps["state"] }) {
   const id = useId();
   const [refusals, setRefusals] = useState<Refusal[]>([]);
-  // What the daemon answered to the last accepted save, and the settings' seq it was answered under: it holds until the settings change.
   const [answered, setAnswered] = useState<{ value: VimsHost; seq: number }>();
   const saved = answered && answered.seq === state.settings.seq ? answered.value : vimsSettings(state.settings.host);
   const now = texts(saved);
@@ -169,9 +153,4 @@ function VimsForm({ state }: { state: PageProps["state"] }) {
   );
 }
 
-/**
- * The page of each integration, by id. It is kept here, not on the entry, because a page imports
- * `integrations`, and the entry importing the page would be a cycle. `IntegrationId` is the ids
- * the list holds, so an entry with no page here does not compile.
- */
 const pages: Record<IntegrationId, FC<{ state: PageProps["state"] }>> = { vims: VimsForm };

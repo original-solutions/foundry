@@ -1,6 +1,5 @@
 import type { Changes } from "./api";
 
-/** The whole change in numbers: files, lines added and removed, and files with uncommitted work. */
 export function totals(changes: Changes) {
   let added = 0;
   let removed = 0;
@@ -18,11 +17,6 @@ export type DiffLine =
   | { kind: "removed"; text: string; old: number }
   | { kind: "added"; text: string; new: number };
 
-/**
- * The start of `lines` that holds its first `count` lines other than notes, carried on to the end
- * of the change it stops inside, so each removed line it holds still meets the added lines it pairs
- * with. What a peek paints, rather than the whole patch.
- */
 export function leading(lines: DiffLine[], count: number): DiffLine[] {
   let end = 0;
   for (let shown = 0; end < lines.length && shown < count; end++) if (lines[end].kind !== "note") shown++;
@@ -31,7 +25,6 @@ export function leading(lines: DiffLine[], count: number): DiffLine[] {
   return lines.slice(0, end);
 }
 
-/** A file's hunks as lines to show, each numbered on the side or sides it is on. */
 export function diffLines(patch: string): DiffLine[] {
   const lines: DiffLine[] = [];
   let old = 0;
@@ -50,7 +43,6 @@ export function diffLines(patch: string): DiffLine[] {
   return lines;
 }
 
-/** A path's folder, with its trailing slash, and its file name. */
 export function splitPath(path: string) {
   const at = path.lastIndexOf("/") + 1;
   return { dir: path.slice(0, at), name: path.slice(at) };

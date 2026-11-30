@@ -1,18 +1,6 @@
 import { useEffect, useRef } from "react";
 import { fieldLook } from "./Modal";
 
-/**
- * A name edited in place, a machine's or a session's: it opens on its text with all of it
- * selected. Enter calls `onSave`, Escape `onCancel`, and leaving the field `onLeave` when given.
- * Every key stays in the field, so a list's own keys (the sidebar's arrows and type-ahead) never
- * move away from it. While the name is on its way the field is busy and takes no edits. A refusal
- * shows under the field, or beside it when `inline`, where there is no room under it, and the
- * text stays. `className` sizes the field's text to the name it stands in for.
- *
- * A terminal opened with the field (Rename on one that was not open) takes the keyboard as it
- * shows, after the field did. The field takes it back once the page settles, and a leave before
- * then is not the person's, so it calls nothing.
- */
 export function NameField({
   label,
   text,

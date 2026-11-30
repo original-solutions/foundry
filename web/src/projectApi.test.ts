@@ -121,7 +121,6 @@ describe("hostRefusalField", () => {
     expect(hostRefusalField("")).toBeUndefined();
     expect(hostRefusalField("owners")).toBeUndefined();
     expect(hostRefusalField("kind")).toBeUndefined();
-    // Words are never read.
     expect(hostRefusalField("cannot have vims on with a blank template")).toBeUndefined();
   });
 });

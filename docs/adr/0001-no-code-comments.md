@@ -30,7 +30,7 @@ Exempt, because a tool reads them:
 The existing comments go away over several passes, so the check only tightens:
 
 - Rust: `crates/foundryd/tests/no_comments.rs` counts comment lines in every `.rs` file under `crates/` and compares each file to `crates/foundryd/tests/comment_baseline.txt`. A file over its count fails. A file under its count also fails until the baseline is lowered with `FOUNDRY_COMMENT_BASELINE=write cargo test -p foundryd --test no_comments`, so a deleted comment cannot come back.
-- TypeScript: the `foundry/no-comments` rule in `web/eslint/no-comments.js`, with ESLint's bulk suppressions in `web/eslint-suppressions.json` holding the existing ones per file. A new comment fails `npm --prefix web run check`. A suppression nothing uses also fails it, until `npx eslint . --prune-suppressions` (run in `web/`) lowers the count.
+- TypeScript: `web/` holds no comments, so the `foundry/no-comments` rule in `web/eslint/no-comments.js` fails `npm --prefix web run check` on any new one. `no-empty` allows an empty `catch`, which would otherwise need a comment to pass.
 
 Both run inside the gate, so no gate command changed.
 

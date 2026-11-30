@@ -14,24 +14,17 @@ import { branchOf } from "./fleet";
 import { FactoryMark, RunPr } from "./FactoryMark";
 import { PEEKS, peekOnClick, usePeeking } from "./BoardPeek";
 
-/** Whether the board draws its workspaces as cards or as a list of one line each, kept for this browser. */
 export type Layout = "cards" | "list";
 const LAYOUT_KEY = "foundry.layout";
 export function loadLayout(): Layout {
   return readStored(LAYOUT_KEY) === "list" ? "list" : "cards";
 }
-/** Keeps `layout` for next time; when not kept, the board still changes. */
 export function saveLayout(layout: Layout) {
   store(LAYOUT_KEY, layout);
 }
 
-/** A line has room for this many terminals' glyphs; with more, it shows one fewer and says how many more. */
 const GLYPHS_ROOM = 3;
 
-/**
- * The switch between cards and the list, at the right of the board's grouping. The list fits a
- * fleet of dozens of workspaces on one screen, and many more on a phone than cards do.
- */
 export function LayoutSwitch({ layout, onPick }: { layout: Layout; onPick: (layout: Layout) => void }) {
   return (
     <div role="group" aria-label="Show workspaces as" className="ml-auto flex shrink-0 items-center gap-1.5 text-xs">
@@ -57,14 +50,6 @@ export function LayoutSwitch({ layout, onPick }: { layout: Layout; onPick: (layo
   );
 }
 
-/**
- * A workspace on one line of the board's list: a glyph for each terminal, which opens it; the
- * workspace's name, which opens its most urgent terminal, over its project and branch; what that
- * terminal is doing (the question it asks, the tool it runs, or the first line Claude said); and
- * what the workspace changed, which opens the changes sheet. Its changes are read as a card's are,
- * so only a line of this machine's workspace has them. On a phone, what the terminal is doing and
- * the changes take a second line, so the name has the first.
- */
 export function WorkspaceLine({ card, showMachine, onChanges, arrived = false }: { card: Card; showMachine: boolean; onChanges: (workspace: string) => void; arrived?: boolean }) {
   const id = useId();
   const [ref, onScreen] = useOnScreen<HTMLElement>();
@@ -72,11 +57,9 @@ export function WorkspaceLine({ card, showMachine, onChanges, arrived = false }:
   const here = useTerminalActions()?.here === machine.id;
   const changes = useCardChanges(card, here && onScreen);
   const peeking = usePeeking();
-  // A phone gives the line's second row to what its terminal is doing when there is nothing to count, or no peer's archive to show.
   const none = here ? !changes.leaving && !changes.error && changes.data !== undefined && changes.data.files.length === 0 && changes.data.commits.length === 0 : !changes.leaving;
   const shown = rows.slice(0, rows.length > GLYPHS_ROOM ? GLYPHS_ROOM - 1 : GLYPHS_ROOM);
   const run = workspace.factory;
-  // A factory run's line is headed by its project, as its card is: its workspace's name repeats its issue.
   const title = run ? workspace.project : workspace.name;
   return (
     <article
@@ -123,7 +106,6 @@ export function WorkspaceLine({ card, showMachine, onChanges, arrived = false }:
           )}
         </span>
         {run ? (
-          // Under the project, as on its card: its issue, its pull request and the machine it runs on.
           <span className="flex min-w-0 items-center gap-1.5 text-[11px] text-neutral-500">
             <ProjectFace project={workspace.project} className="size-3.5 text-[7px]" />
             <FactoryMark run={run} compact />
@@ -152,14 +134,12 @@ export function WorkspaceLine({ card, showMachine, onChanges, arrived = false }:
       {here ? (
         <LineChanges name={workspace.name} changes={changes} none={none} onOpen={() => onChanges(workspace.id)} />
       ) : (
-        // Another machine's workspace: nothing of it is read from here, but its archive shows.
         changes.leaving && <span className="col-start-3 row-start-2 justify-self-end px-2 text-xs text-neutral-500 md:col-start-4 md:row-start-1">Archiving…</span>
       )}
     </article>
   );
 }
 
-/** What the line's terminal is doing, in one line: its current step, or the first line of what Claude said. */
 function Doing({ row }: { row: Card["rows"][number] }) {
   if (row.now) return <Now step={row.now} className="min-w-0 flex-1" />;
   if (row.said) {
@@ -173,7 +153,6 @@ function Doing({ row }: { row: Card["rows"][number] }) {
   return null;
 }
 
-/** The line's changes, counted in a few characters; it opens the changes sheet. On a phone, nothing to count shows nothing. */
 function LineChanges({ name, changes, none, onOpen }: { name: string; changes: ReturnType<typeof useCardChanges>; none: boolean; onOpen: () => void }) {
   const { data, error, leaving } = changes;
   let body: React.ReactNode;

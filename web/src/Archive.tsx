@@ -11,44 +11,26 @@ import { button, dangerButton, Modal, primaryButton } from "./Modal";
 import { Named } from "./Now";
 import { glyphText, StateGlyph, StateLabel } from "./StateGlyph";
 
-/** The commits shown before the older ones are counted. */
 const SHOWN = 5;
 
-/** What stopping a terminal in this state cuts short. */
 const cut: Partial<Record<Glyph, string>> = {
   working: "stops mid-turn",
   starting: "stops before it starts",
   waiting: "stops without your answer",
 };
 
-/**
- * What the run does once its build workspace is archived (factory/runs/resume.rs and gating.rs).
- * Its session gone before it reported its pull request is an interruption: resumed in a new
- * workspace from the open pull request's head, else the run's branch when it is on origin, else
- * a new branch from the base (resume.rs), or stuck once the run's resumes are used. Gone after,
- * while the gate or the checks run (the stage reads Gate), the gate goes stuck with
- * `session-gone` wherever it would next need the session, which a recorded pass whose checks
- * then pass does not.
- */
 const RUN_NEXT =
   "Archiving ends the factory's session. While the session is still at work, before it has reported its pull request, the factory resumes the run in a new workspace from its open pull request, or from its branch once that is pushed, and otherwise starts it again from the base; once it has used its resumes, it sends the run stuck instead. After the session has reported its pull request, as while the gate or the checks run, the run goes stuck and waits for you, since no session is left to send a failure back to; only a gate that has already passed still marks the pull request ready when its checks pass.";
 
-/** Archiving `workspace`: one mutation per workspace, so every view can see it under way or done. */
 export const archiveOf = (workspace: string) => ({
   mutationKey: ["archive", workspace],
   mutationFn: (force: boolean) => archiveWorkspace(workspace, force),
 });
 
-/**
- * Starts archiving a workspace apart from any view, under `archiveOf`'s key, so the dialog that
- * asked can close at once and every view sees the archive under way (`useLeaving`). Answers what
- * the daemon held it up for, or null once archived; `archiving(workspace)` says whether one runs.
- */
 export function useArchive() {
   const client = useQueryClient();
   return {
     start: (workspace: string, force: boolean): Promise<Blockers | null> => {
-      // An observer of its own, let go once answered, so the mutation is collected as one with no view.
       const observer = new MutationObserver(client, archiveOf(workspace));
       return observer.mutate(force).finally(() => observer.reset());
     },
@@ -56,10 +38,6 @@ export function useArchive() {
   };
 }
 
-/**
- * Whether `workspace` is being archived from this page, or was. Its worktree is going or gone,
- * so its changes are not read or shown: a read mid-archive would see its files as deleted.
- */
 export function useLeaving(workspace: string): boolean {
   const leaving = useMutationState({
     filters: { mutationKey: archiveOf(workspace).mutationKey, predicate: (m) => m.state.status === "pending" || (m.state.status === "success" && m.state.data === null) },
@@ -67,33 +45,6 @@ export function useLeaving(workspace: string): boolean {
   return leaving.length > 0;
 }
 
-/**
- * Asks before archiving `workspace`, and shows what archiving it means before anything is sent:
- * the commits that stay on its branch, the uncommitted files that go with the worktree, and every
- * terminal that stops, with a turn it would cut short. Its changes are read once, as the changes
- * sheet reads them, or the daemon's reason they cannot be. Confirming asks `onArchive` to archive,
- * which runs apart from the dialog. The daemon still decides: when it held the last archive up,
- * the dialog is shown again with what would be lost (`held`), with a folder that is no longer a git
- * worktree said so, and a factory build that runs there said so too, and Archive anyway forces it;
- * when the last archive failed, it says why (`failed`).
- *
- * For a workspace a live factory run builds in (`builtByFactory`), the dialog first says, above
- * everything else, that the factory archives it itself, naming the run's issue and stage. Its
- * footer button is Leave it running, which has the keyboard and closes it; the run can be stopped
- * there as the Factory view stops one (`Stop`); and Archive anyway…, a link-like text button,
- * shows what the run does next (`RUN_NEXT`) and End the run and archive, which asks for the
- * unforced archive. A dialog that has asked keeps its shape while open, so no button under the
- * pointer turns into Archive: a run stopped, held up or gone meanwhile is said to be no longer
- * live, with its new stage, and Leave it running becomes Close; while its status is not known
- * (`statusUnknown`), the run stays as last seen. One opened as today's asks once a
- * live run shows up, as when the factory status arrives late. Once the daemon held that archive
- * up, or it failed, the dialog is today's.
- *
- * For a workspace on another machine than `here`, the one serving the UI, its changes are not read:
- * that read answers only for this machine's workspaces. The dialog says so, still lists the
- * terminals that stop, and relies on the owning machine, which the daemon carries the archive to,
- * to refuse when work would be lost. While `here` is not known, the changes are read as for this machine.
- */
 export function ArchiveDialog({
   workspace,
   machine,
@@ -104,16 +55,11 @@ export function ArchiveDialog({
   onArchive,
 }: {
   workspace: WorkspaceView;
-  /** The machine that owns the workspace. */
   machine: Pick<MachineView, "id" | "name">;
-  /** The machine serving the UI, once known. */
   here?: string;
-  /** What the daemon held the last archive up for. */
   held?: Blockers;
-  /** Why the last archive failed. */
   failed?: unknown;
   onClose: () => void;
-  /** Archives the workspace, forced once the daemon held it up. */
   onArchive: (force: boolean) => void;
 }) {
   const leaving = useLeaving(workspace.id);
@@ -124,15 +70,10 @@ export function ArchiveDialog({
   const terminals = rows(workspace);
   const cuts = terminals.some((r) => cut[r.glyph]);
   const risky = lost.length > 0 || cuts || blockers !== null;
-  // The run as the last known status showed it. A status not known (a resend of the fleet drops
-  // every status until they follow, and one no longer believed stays so) is no news: the run
-  // stays as last seen, as alerts.ts keeps such a session tended.
   const [seen, setSeen] = useState(workspace.factory);
   if (!workspace.statusUnknown && workspace.factory !== seen) setSeen(workspace.factory);
   const known = workspace.statusUnknown ? seen : workspace.factory;
   const tended = builtByFactory(known) ? known : undefined;
-  // A live run's workspace asks first whether to leave it to the factory, until an archive was sent.
-  // Once asked, it asks while open (only ever toward asking), so its buttons do not change under the pointer.
   const [asked, setAsked] = useState(tended);
   if (tended && !asked) setAsked(tended);
   const asking = asked !== undefined && held === undefined && failed === undefined;
@@ -155,7 +96,6 @@ export function ArchiveDialog({
         <Part
           title={
             <>
-              {/* The heading is set in capitals; a branch name is not, as git knows it by its case. */}
               Kept on <span className="font-mono tracking-normal normal-case">{workspace.branch}</span>
             </>
           }
@@ -167,8 +107,6 @@ export function ArchiveDialog({
               {words.unreadable}. {machine.name} lists any work that would be lost before it archives.
             </p>
           ) : changes.isError ? (
-            // The daemon says why it could not read them, as for a folder that is no longer a git worktree.
-            // #323: any refusal's message (a 500's too) shows in place of words.unreadable.
             <p className="text-xs text-neutral-500">{changes.error instanceof ApiError ? changes.error.message.trim().replace(/\.$/, "") : words.unreadable}.</p>
           ) : !changes.data ? (
             <p className="text-xs text-neutral-600">Reading what it changed…</p>
@@ -253,20 +191,12 @@ export function ArchiveDialog({
   );
 }
 
-/**
- * The factory part of a live run's archive dialog: the run's issue and stage, that the factory
- * archives the workspace itself, Stop the run instead, and Archive anyway…, which shows what the
- * run does next and End the run and archive (`onArchive`). The line takes the keyboard as it
- * shows, since the text button that showed it is gone. A run no longer `live` (stopped, held up or
- * gone while the dialog is open) is said to be so, with no Stop and no archive here.
- */
 function FactoryPart({ run, live, onArchive }: { run: FactoryRun; live: boolean; onArchive: () => void }) {
   const [ending, setEnding] = useState(false);
   const next = useRef<HTMLParagraphElement>(null);
   useEffect(() => {
     if (ending) next.current?.focus();
   }, [ending]);
-  // A run gone from the view has no stage now; the one it had when the dialog asked is stale.
   const stage = live || run.held ? runStage(run) : undefined;
   return (
     <Part title="Factory run" tone="text-sky-300" icon="M2.5 13.5v-7l3.5 2.5V6.5l3.5 2.5V3h4v10.5z">
@@ -315,12 +245,10 @@ function FactoryPart({ run, live, onArchive }: { run: FactoryRun; live: boolean;
   );
 }
 
-/** A branch's name, as code. */
 function Branch({ name }: { name: string }) {
   return <code className="rounded bg-neutral-800 px-1 font-mono text-xs text-neutral-200">{name}</code>;
 }
 
-/** One part of the dialog: a small heading with its icon, then what it says. */
 function Part({ title, tone, icon, warn, children }: { title: ReactNode; tone: string; icon: string; warn?: boolean; children: ReactNode }) {
   const id = useId();
   return (

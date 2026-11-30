@@ -23,7 +23,6 @@ function freePort(): Promise<number> {
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** An error `until` gives up on at once, rather than taking it for "not up yet". */
 class Fatal extends Error {}
 
 async function until<T>(what: string, check: () => Promise<T | undefined | false>, ms = 60_000): Promise<T> {
@@ -34,7 +33,6 @@ async function until<T>(what: string, check: () => Promise<T | undefined | false
       if (found) return found;
     } catch (error) {
       if (error instanceof Fatal) throw error;
-      // Not up yet.
     }
     if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
     await sleep(100);
@@ -62,12 +60,10 @@ async function stop(child: ChildProcess | undefined) {
   await Promise.race([exited(child), sleep(10_000)]);
 }
 
-/** Builds the daemon, starts it with the fake agent as `claude`, seeds a project, and starts the UI. */
 export default async function globalSetup() {
   execFileSync("cargo", ["build", "--locked", "-p", "foundryd", "-p", "foundry-holder", "-p", "foundry-fake-agent"], { cwd: root, stdio: "inherit" });
   execFileSync(path.join(web, "node_modules/.bin/vite"), ["build"], { cwd: web, stdio: "inherit" });
 
-  // The data directory holds Unix sockets, so its path has to stay short.
   const data = mkdtempSync("/tmp/fde2e");
   chmodSync(data, 0o700);
   const home = mkdtempSync(path.join(tmpdir(), "fde2e-home-"));
@@ -77,14 +73,12 @@ export default async function globalSetup() {
 
   const teardown = async () => {
     if (apiPort) {
-      // Closing each terminal stops its holder cleanly.
       try {
         const state = (await (await fetch(`http://127.0.0.1:${apiPort}/api/state`)).json()) as { records: { kind: string; deleted: boolean; body: { id: string } }[] };
         for (const r of state.records) {
           if (r.kind === "terminal" && !r.deleted) await fetch(`http://127.0.0.1:${apiPort}/api/terminals/${r.body.id}/close`, { method: "POST" });
         }
       } catch {
-        // The daemon is already down.
       }
     }
     for (const child of children.reverse()) await stop(child);
@@ -97,7 +91,6 @@ export default async function globalSetup() {
     const binDir = path.join(home, "bin");
     mkdirSync(binDir);
     const script = path.join(home, "agent.yaml");
-    // The session takes the task as its first prompt, as Claude Code's input box does, and ends its turn.
     writeFileSync(
       script,
       ["- hook: {event: SessionStart}", '- print: "fake agent ready"', "- wait_prompt", "- hook: {event: Stop}", ...Array(50).fill("- wait_input")].join("\n") + "\n",
@@ -119,7 +112,6 @@ export default async function globalSetup() {
 
     execFileSync(bin("foundryd"), ["secret", "set", "gateway"], { env, input: "sk-e2e-not-a-real-key\n", stdio: ["pipe", "pipe", "pipe"] });
 
-    // A project: a local bare repo with one commit on main.
     const remote = path.join(home, "remote");
     mkdirSync(remote);
     git(remote, "init", "-q", "--bare", "remote.git");
@@ -141,7 +133,6 @@ export default async function globalSetup() {
       return child;
     };
 
-    // The first run makes the store and this machine's id; settings are seeded while it is down.
     const first = await startDaemon();
     const me = await until("this machine's sample", async () => {
       const response = await fetch(`http://127.0.0.1:${apiPort}/api/state`);
@@ -157,9 +148,6 @@ export default async function globalSetup() {
       projects: [{ id: randomUUID(), name: "demo", repo: path.join(remote, "remote.git") }],
       limits: {},
     };
-    // No API sets projects yet (the coordinator owns shared settings), so the row is written
-    // straight into the store while the daemon is down. The schema belongs to
-    // crates/foundryd/src/store/mod.rs; change this with it, or use the settings API once one exists.
     const db = new DatabaseSync(path.join(data, "store.sqlite"));
     db.prepare("INSERT INTO settings (only, seq, settings) VALUES (1, 1, ?) ON CONFLICT (only) DO UPDATE SET seq = excluded.seq, settings = excluded.settings").run(JSON.stringify(settings));
     db.close();
@@ -181,7 +169,6 @@ export default async function globalSetup() {
     try {
       tail = readFileSync(log, "utf8").split("\n").slice(-40).join("\n");
     } catch {
-      // No log yet.
     }
     await teardown();
     throw new Error(`${error instanceof Error ? error.message : error}\n--- daemon log tail ---\n${tail}`, { cause: error });

@@ -1,4 +1,3 @@
-/** What a terminal pane shows while files are dragged over it: where they go, or why they cannot. */
 export function DropOverlay({ name, count, refusal }: { name: string; count: number; refusal: string | null }) {
   const what = count > 1 ? `these ${count} files` : "this file";
   return (
@@ -21,7 +20,6 @@ export function DropOverlay({ name, count, refusal }: { name: string; count: num
   );
 }
 
-/** A sheet with its corner folded, dropping into a prompt; crossed out when the drop is refused. */
 function FileGlyph({ refused }: { refused: boolean }) {
   return (
     <svg viewBox="0 0 48 48" className={`size-14 ${refused ? "text-neutral-500" : "text-sky-400"}`} aria-hidden="true">
@@ -37,7 +35,6 @@ function FileGlyph({ refused }: { refused: boolean }) {
   );
 }
 
-/** The chip in a pane's corner while its files are on their way. */
 export function SendingChip({ names }: { names: string[] }) {
   return (
     <div role="status" className="absolute right-4 bottom-4 z-20 flex items-center gap-2 rounded-full border border-sky-500/40 bg-neutral-900/95 px-3 py-1.5 text-xs text-neutral-200 shadow-lg shadow-black/40">

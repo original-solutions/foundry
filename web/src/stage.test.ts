@@ -19,14 +19,12 @@ describe("stageOf", () => {
   it("is here for edits or commits GitHub does not have", () => {
     expect(stageOf(changes(0, 2), shipping())).toBe("here");
     expect(stageOf(changes(2, 2), shipping({ unpushed: 2 }))).toBe("here");
-    // Where the branch stands is not known yet: its own edits are still only here.
     expect(stageOf(changes(1, 1))).toBe("here");
   });
 
   it("is pushed once GitHub has the branch's own commits, even with more to push", () => {
     expect(stageOf(changes(2, 2), shipping({ pushed: true }))).toBe("pushed");
     expect(stageOf(changes(3, 2), shipping({ pushed: true, unpushed: 1 }))).toBe("pushed");
-    // A branch pushed with no commits of its own has nothing on GitHub to show.
     expect(stageOf(changes(0, 1), shipping({ pushed: true }))).toBe("here");
   });
 

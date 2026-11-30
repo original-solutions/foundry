@@ -3,7 +3,6 @@ import type { FactorySettings } from "./api";
 import { settingsLine, type Tally } from "./factory";
 import { plural } from "./labels";
 
-/** The line's stations in the order an issue moves along them, each with the colour it shows in when something stands there. */
 export const STATIONS: { key: keyof Tally; label: string; text: string; dot: string }[] = [
   { key: "ready", label: "Ready", text: "text-neutral-100", dot: "bg-neutral-300" },
   { key: "building", label: "Building", text: "text-sky-300", dot: "bg-sky-400" },
@@ -11,11 +10,6 @@ export const STATIONS: { key: keyof Tally; label: string; text: string; dot: str
   { key: "finished", label: "Finished", text: "text-emerald-300", dot: "bg-emerald-400" },
 ];
 
-/**
- * The factory as a line an issue moves along, from ready to finished, with how many stand at each
- * station: big at the head of the view for every project that is on, small beside one project's
- * name. A station with nothing at it is greyed, and the building one pulses while a run builds.
- */
 export function Line({ tally, label, small = false }: { tally: Tally; label: string; small?: boolean }) {
   if (small) {
     return (
@@ -30,7 +24,6 @@ export function Line({ tally, label, small = false }: { tally: Tally; label: str
   }
   return (
     <div className="relative">
-      {/* The rail the stations sit on, from the first dot to the last. */}
       <span aria-hidden className="absolute top-[0.3125rem] right-[12.5%] left-[12.5%] h-px bg-gradient-to-r from-neutral-600 via-sky-400/40 to-emerald-400/40" />
       <ol aria-label={label} className="relative grid grid-cols-4">
         {STATIONS.map((s) => {
@@ -48,11 +41,6 @@ export function Line({ tally, label, small = false }: { tally: Tally; label: str
   );
 }
 
-/**
- * The fleet's factory settings as one line: the summary of them all, then a **Factory settings**
- * link to Settings → Factory, where they are changed. The line is not a control and folds nothing;
- * settings change seldom, and what the factory is doing is what the view leads with.
- */
 export function SettingsFold({ settings }: { settings: FactorySettings }) {
   return (
     <p className="flex w-full flex-wrap items-baseline gap-x-3 gap-y-0.5 rounded-lg border border-neutral-800 px-3 py-2 text-xs">
@@ -64,7 +52,6 @@ export function SettingsFold({ settings }: { settings: FactorySettings }) {
   );
 }
 
-/** What the head says under the line: how many projects it counts, and whether claims are paused for all of them. */
 export function LineNote({ on, total, paused }: { on: number; total: number; paused: boolean }) {
   return (
     <p className="mt-3 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-xs text-neutral-500">
@@ -74,7 +61,6 @@ export function LineNote({ on, total, paused }: { on: number; total: number; pau
   );
 }
 
-/** What the head says under an empty line when no project has its factory on: what the factory does, what it needs, and where to turn it on. */
 export function Intro({ paused }: { paused: boolean }) {
   return (
     <div className="mt-4 text-center">

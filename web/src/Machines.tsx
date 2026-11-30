@@ -8,13 +8,11 @@ import { heardAgo, scaled, span, spanWords, type History, type Point } from "./s
 import { rooms, type Room } from "./room";
 import { glyphFill, glyphText, StateGlyph } from "./StateGlyph";
 import { useNow } from "./StepsPanel";
-// The extension is spelled out: on a case-insensitive disk (macOS) "./Usage" finds usage.ts first.
 import { Usage } from "./Usage.tsx";
 
 const statusText = { online: "text-neutral-400", offline: "text-red-400", unknown: "text-neutral-400" };
 const statusDot = { online: "bg-emerald-400", offline: "bg-red-400", unknown: "bg-neutral-500" };
 
-/** A count of terminals in a state, in words. */
 const stateWord: Record<Glyph, string> = {
   waiting: "needs you",
   stuck: "stuck",
@@ -26,48 +24,25 @@ const stateWord: Record<Glyph, string> = {
   away: "unreachable",
 };
 
-/** Load per core: grey with room, amber near full, red past one per core. */
 const loadTone = (load: number) => (load >= 1 ? "text-red-400" : load >= 0.7 ? "text-amber-400" : "text-neutral-200");
 const gb = (bytes: number) => `${(bytes / 1e9).toFixed(1)} GB`;
 
 interface Props {
   machines: MachineView[];
-  /** Each machine's samples since this page opened. */
   history: History;
-  /** The machine whose daemon serves this page. */
   here?: string;
   connected: boolean;
-  /** Opens the task box set to a machine: `""` for this one, or another machine's id. A card's New task here calls it. */
   onCreate?: (machine: string) => void;
 }
 
-/**
- * Every machine in the fleet as a card: online or offline and when this page last heard from it,
- * its load per core drawn over the last ten minutes (or since the page opened), its free memory and disk, its terminals
- * counted by state and one link, "N workspaces · M sessions", to the board showing only that
- * machine's workspaces. An offline machine
- * keeps its card, greyed, with its last known numbers; nothing of it is hidden. Cards run in the
- * order machines take the coordinator role, the one holding it marked. Each card links to its
- * machine's settings page, where its name, limits, update and removal are; the order and adding a
- * machine are in Settings → Machines. The home's third view, under the head it shares with the
- * board and the timeline.
- *
- * With another machine listed, the view is headed by where a task Foundry chooses the machine for
- * would go now (`rooms`), and each card says whether it is that pick, has room or is full and by
- * which limits. An online card starts a task on its machine; the head only says where Foundry would place one.
- */
 export function Machines({ machines, history, here, connected, onCreate }: Props) {
-  // Moved on every second, for "heard 4 s ago" and the lines' sliding window.
   const now = useNow(1000);
-  // Listed machines in the order they take the coordinator role, then the rest as given.
   const ranked = machines.filter((m) => m.rank !== undefined).sort((a, b) => a.rank! - b.rank!);
   const sorted = [...ranked, ...machines.filter((m) => m.rank === undefined)];
   const order = ranked.map((m) => m.id);
   const next = rooms(machines);
-  // Foundry chooses only among several: the task box offers it once another machine is listed.
   const several = machines.some((m) => m.listed && m.id !== here);
   const roomy = [...next.room.values()].filter((r) => r.kind === "pick" || r.kind === "room").length;
-  // A task goes to this machine, or to another listed one by id, and never to one offline.
   const createOn = (machine: MachineView) =>
     onCreate && machine.status === "online" && (machine.id === here || (machine.listed && here !== undefined)) ? () => onCreate(machine.id === here ? "" : machine.id) : undefined;
   return (
@@ -136,7 +111,6 @@ function MachineCard({
   const ago = away ? undefined : heardAgo(heard, now);
   const loads = points.map((p) => p.load);
   const memories = points.map((p) => p.memory);
-  // An offline machine's lines stop where it was last heard.
   const end = away ? (points.at(-1)?.at ?? now) : now;
   const covers = span(points, end);
   return (
@@ -250,7 +224,6 @@ function MachineCard({
   );
 }
 
-/** The machine's terminals counted by state, most urgent first, over a bar of the same shares. */
 function States({ glyphs }: { glyphs: Glyph[] }) {
   if (glyphs.length === 0) return null;
   const counts = urgency.map((glyph) => ({ glyph, n: glyphs.filter((g) => g === glyph).length })).filter((c) => c.n > 0);
@@ -273,10 +246,6 @@ function States({ glyphs }: { glyphs: Glyph[] }) {
   );
 }
 
-/**
- * A line of one number over the last `covers` milliseconds, ending at `now` on the right, with the area
- * under it shaded and a dot on the newest point. `guide` draws a dashed line at that value.
- */
 function Spark({
   points,
   value,
@@ -332,13 +301,8 @@ function Spark({
   );
 }
 
-/** How often an offline card asks why the machine cannot be reached. */
 const WHY_EVERY = 5_000;
 
-/**
- * Why this machine last failed to reach an offline one, and a button that dials it now. The
- * daemon already dials every second; Check now gives a fresh answer on request.
- */
 function OfflineWhy({ id, name, now }: { id: string; name: string; now: number }) {
   const client = useQueryClient();
   const key = ["machine-link", id];

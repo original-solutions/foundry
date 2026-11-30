@@ -2,7 +2,6 @@ import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-libra
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FactoryOverview, FactorySettings, FactoryStatus, FinishedRun, ProjectFactory } from "./api";
-// The extension is spelled out: on a case-insensitive disk (macOS) "./Factory" finds factory.ts first.
 import { Factory } from "./Factory.tsx";
 import { fleet } from "./fleet";
 import type { AnyRecord } from "./api";
@@ -12,7 +11,6 @@ import { json, mockFetch, renderApp } from "./test-utils";
 
 afterEach(() => vi.unstubAllGlobals());
 
-/** What the daemon puts in place of each string of an answer when its secret store cannot be read (`secrets::HIDDEN_UNREADABLE`). */
 const HIDDEN = "[hidden: the secret store could not be read]";
 
 const RUN = "acme__foundry__12__1";
@@ -102,7 +100,6 @@ describe("Factory", () => {
     const { project } = await show(overview(), { p1: holding });
     const p = within(project);
     expect(screen.getByRole("heading", { name: "Factory" })).toBeDefined();
-    // The top bar carries the Board and Machines links now; the page does not.
     expect(screen.queryByRole("link", { name: "Board" })).toBeNull();
     expect(screen.queryByRole("link", { name: "Machines" })).toBeNull();
     expect(p.getByText(/Holds the lease at generation 7, on studio/)).toBeDefined();
@@ -248,7 +245,6 @@ describe("Factory", () => {
     };
     const heldBy = { p1: status({ holds: false, generation: 4, not_holding: { kind: "held_by", machine: OTHER, generation: 4 } }) };
 
-    /** `show`, with the attention list answering `items`. */
     async function showWith(items: unknown[], entry: Parameters<typeof overview>[0], statuses?: Record<string, FactoryStatus>) {
       const calls = mockFetch(json(200, overview(entry)));
       const inner = globalThis.fetch;
@@ -378,7 +374,6 @@ describe("Factory", () => {
       function Quiet() {
         const [, setN] = useState(0);
         bump = () => setN((x) => x + 1);
-        // A fresh machines array and settings object on every render, with the same statuses and seq.
         return <Factory statuses={same} settings={{ ...shared, seq: 1 }} machines={[...machines]} onChanges={() => {}} records={[]} synced={false} />;
       }
       await renderApp(<Quiet />);
@@ -450,7 +445,6 @@ describe("Factory", () => {
       const { calls, project } = await show(overview({ factory: off, status: null }), { p1: holding });
       expect(stations("The line")).toEqual(["0 Ready", "0 Building", "0 Held up", "0 Finished"]);
       expect(screen.getByText(/builds the GitHub issues labelled/)).toBeDefined();
-      // It says what the machine needs, and where a token is added.
       expect(screen.getByText(/builds the GitHub issues labelled/).textContent).toContain("needs a GitHub token for the project's login");
       expect(screen.getByRole("link", { name: "Settings → Machines" }).getAttribute("href")).toBe("/settings/machines");
       expect(screen.queryByText(/^across/)).toBeNull();
@@ -716,13 +710,11 @@ describe("Factory", () => {
       let release: (r: Response) => void = () => {};
       const first = new Promise<Response>((resolve) => (release = resolve));
       const { calls, slots } = await showSlots(runs, records, [first as unknown as Response, json(404, { error: "no such run" }), answer(2)]);
-      // Only building rows carry a Stop.
       expect(within(slots).getAllByRole("button", { name: /^Stop #/ }).map((b) => b.getAttribute("aria-label"))).toEqual(["Stop #1", "Stop #2", "Stop #4", "Stop #5"]);
       fireEvent.click(within(slots).getByRole("button", { name: "Stop 2 dead runs" }));
       expect(stops(calls)).toHaveLength(0);
       fireEvent.click(within(slots).getByRole("button", { name: "Stop the dead runs" }));
       await waitFor(() => expect(stops(calls)).toHaveLength(1));
-      // The second stop waits for the first's answer.
       await act(async () => {
         await new Promise((r) => setTimeout(r, 20));
       });
@@ -801,7 +793,6 @@ describe("Factory", () => {
       fireEvent.click(within(slots).getByRole("button", { name: "Stop 2 dead runs" }));
       fireEvent.click(within(slots).getByRole("button", { name: "Stop the dead runs" }));
       await waitFor(() => expect(stops(calls)).toHaveLength(1));
-      // While #1's stop is answered, a new status says the factory is relaunching #2.
       act(() => set({ statuses: { p1: status({ pass: 2, runs: [held(1), held(2, { relaunching: true })] }) }, records: [dead(1), dead(2)] }));
       release(json(200, { stopped: true, already: false, message: "Stop recorded for #1." }));
       expect(await within(slots).findByText("foundry #2: not stopped, it is no longer dead")).toBeDefined();
@@ -817,7 +808,6 @@ describe("Factory", () => {
         vi.stubGlobal("fetch", (url: string, init: RequestInit = {}) => {
           if (init.method !== "POST") return read(url, init);
           posts.push(url);
-          // The first stop hangs until it is aborted; the second is answered.
           if (posts.length === 1) return new Promise((_, reject) => init.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError"))));
           return Promise.resolve(json(200, { stopped: true, already: false, message: "Stop recorded for #2." }));
         });

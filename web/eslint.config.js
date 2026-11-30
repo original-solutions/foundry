@@ -11,7 +11,7 @@ export default defineConfig([
     files: ["**/*.{ts,tsx}"],
     extends: [js.configs.recommended, tseslint.configs.recommended, reactHooks.configs.flat.recommended],
     plugins: { foundry: { rules: { "no-comments": noComments } } },
-    rules: { "foundry/no-comments": "error" },
+    rules: { "foundry/no-comments": "error", "no-empty": ["error", { allowEmptyCatch: true }] },
     languageOptions: {
       globals: globals.browser,
     },

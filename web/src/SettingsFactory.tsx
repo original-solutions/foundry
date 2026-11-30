@@ -8,7 +8,6 @@ import { diff, type Field, type Refusal } from "./reviewDiff";
 import { ReviewBar, useLeaveGuard, useReviewDraft } from "./ReviewBar";
 import { Page, Row, type PageProps } from "./SettingsPage";
 
-/** The form's fields as text, so a half-typed number is kept as typed. */
 function texts(s: FactorySettings) {
   return {
     paused: s.paused,
@@ -22,12 +21,9 @@ function texts(s: FactorySettings) {
 }
 type Texts = ReturnType<typeof texts>;
 
-/** A number as typed; blank or not a number is `NaN`, which the check refuses. */
 const num = (text: string) => (text.trim() === "" ? NaN : Number(text));
 
-/** What each row shows: the label the review bar names it by, and the label today's form gave its control. */
 interface Def extends Field<Texts> {
-  /** What the control is named for a screen reader, when not its row's label. */
   name?: string;
   help: string;
   kind: "switch" | "word" | "number";
@@ -42,13 +38,6 @@ const defs: Def[] = [
   { key: "feedback_seconds", label: "Feedback interval", name: "Feedback seconds", help: "How long it waits between looks for feedback on a pull request, in seconds.", kind: "number" },
 ];
 
-/**
- * Settings → Factory: the fleet's factory settings, as the Factory view's fold used to hold them.
- * Edits collect in the review bar, each as old → new, and one Save checks every field against
- * its allowed range first and then sends one whole object built from the newest overview plus the
- * edits. Fields not being edited follow the overview as it changes; when it changes a field that
- * is being edited, the row says so and Save asks for a fresh look first.
- */
 export const SettingsFactory: FC<PageProps> = () => {
   const { data: overview, error } = useQuery({ queryKey: factoryKey, queryFn: factoryOverview, retry: false });
   return (
@@ -68,9 +57,7 @@ function Form({ saved: overview }: { saved: FactorySettings }) {
   const client = useQueryClient();
   const id = useId();
   const [refusals, setRefusals] = useState<Refusal[]>([]);
-  // A model or effort the daemon could not show (its secret store is unreadable) is kept as last read or sent.
   const [known, setKnown] = useState({ model: overview.model === HIDDEN ? "" : overview.model, effort: overview.effort === HIDDEN ? "" : overview.effort });
-  // Adopted when the overview changes, not on every render, so a word just sent is not put back by the overview it replaces.
   const [seen, setSeen] = useState({ model: overview.model, effort: overview.effort });
   if (overview.model !== seen.model || overview.effort !== seen.effort) {
     setSeen({ model: overview.model, effort: overview.effort });
@@ -79,7 +66,6 @@ function Form({ saved: overview }: { saved: FactorySettings }) {
   const saved: FactorySettings = { ...overview, model: overview.model === HIDDEN ? known.model : overview.model, effort: overview.effort === HIDDEN ? known.effort : overview.effort };
 
   const now = texts(saved);
-  // A number typed as another form of the saved one ("03" for 3) is the saved value, so it follows the overview again.
   const draft = useReviewDraft(now, (a, b) => diff(a, b, defs), (key, value) => diff(now, { ...now, [key]: value }, defs).length === 0);
   const { values } = draft;
   const changes = diff(now, values, defs);
@@ -113,20 +99,16 @@ function Form({ saved: overview }: { saved: FactorySettings }) {
     const wrong = checkSettings(next);
     if (wrong !== null) {
       const def = defs.find((d) => d.key === wrong.key);
-      // Said with the row's label ("Poll interval must…"), not the setting's key ("poll_seconds must…").
       return refuse([{ key: wrong.key, message: `${def?.label ?? wrong.key} ${wrong.rest}` }]);
     }
     const sent = Object.keys(draft.edits) as (keyof Texts)[];
     const settle = draft.send(sent);
     try {
       const answer = await saveFactorySettings(next);
-      // A word the daemon could not show is kept as it was sent.
       const settings = { ...answer, model: answer.model === HIDDEN ? next.model : answer.model, effort: answer.effort === HIDDEN ? next.effort : answer.effort };
-      // Set here too: a re-read that hides the word can land before the overview shows the one just sent.
       setKnown({ model: settings.model, effort: settings.effort });
       client.setQueryData<FactoryOverview>(factoryKey, (old) => old && { ...old, settings });
       const answered = texts(settings);
-      // Typing since the send is kept, and is measured from what the save made the overview.
       settle(Object.fromEntries(sent.map((key) => [key, answered[key]])) as Partial<Texts>);
       void client.invalidateQueries({ queryKey: factoryKey });
       return refuse([]);

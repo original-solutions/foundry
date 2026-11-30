@@ -33,7 +33,6 @@ const records: AnyRecord[] = [
 
 let trails: Record<string, Mark[] | undefined> = {};
 let reads: string[] = [];
-/** What the daemon answers a trail read with, when not the trail. */
 let refuse: Record<string, number> = {};
 
 beforeEach(() => {
@@ -65,7 +64,6 @@ afterEach(() => {
 
 const traced = new Set(["s1", "s2", "s3"]);
 
-/** Both machines the records are on are listed, since a machine the list does not hold shows nothing. */
 const listed = () => settings({ machines: [{ id: ME, name: "studio", address: "" }, { id: OTHER, name: "laptop", address: "" }] });
 
 function show(onSteps = vi.fn(), all = records) {
@@ -77,10 +75,8 @@ function show(onSteps = vi.fn(), all = records) {
   return onSteps;
 }
 
-/** `records` with session s1 in `state`. */
 const withS1 = (state: SessionState) => records.map((r) => (r.kind === "session" && r.body.id === "s1" ? { ...r, body: { ...r.body, state } } : r));
 
-/** The timeline on a fake clock with s1 in `state`; `move` puts s1 in another state, as a hook would. */
 async function watch(state: SessionState) {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   const client = new QueryClient();
@@ -98,7 +94,6 @@ const readsOf = (id: string) => reads.filter((url) => url.includes(`/${id}/`)).l
 const wait = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
 
 const lane = (name: RegExp) => screen.getByRole("group", { name });
-/** The bars of a lane: one button per turn. */
 const barsOf = (name: RegExp) => within(lane(name)).getAllByRole("button", { name: / ago\b|running for/ });
 
 describe("Timeline", () => {
@@ -110,7 +105,6 @@ describe("Timeline", () => {
       "“add the login form”, 1 command, took 5m 0s, 40m ago",
       "“now check the session”, 1 edit, running for 3m 0s",
     ]);
-    // The sonnet session's only turn was 2½ hours ago; the third only a reminder; the peer's are kept on its machine.
     expect(screen.getByText("3 more sessions took no turns in the last hour")).toBeDefined();
     expect(reads.some((url) => url.includes("/s4/"))).toBe(false);
   });
@@ -150,13 +144,10 @@ describe("Timeline", () => {
     expect(screen.getByText("1 turn · 10m 0s of agent work · 20m 0s waiting on you · 1 tool call · 1 question")).toBeDefined();
     expect(barsOf(/opus · fix login/)[0].getAttribute("aria-label")).toBe("“migrate the theme”, 1 command · 1 question, running for 30m 0s, waiting on you for 20m 0s");
     expect(lane(/opus · fix login/).textContent).toContain("Needs you for 20m");
-    // In a narrow name column the workspace's name gives way, never the wait it is there to show.
     const wait = within(lane(/opus · fix login/)).getByText(/for 20m/).parentElement!;
     const workspace = within(lane(/opus · fix login/)).getByText("fix login", { selector: ".truncate" });
     expect(workspace.classList.contains("shrink-[100]")).toBe(true);
     expect(wait.classList.contains("shrink-[100]")).toBe(false);
-    // The state and its wait never give way while the name has room to (flex shrink is weighted by width, so a shrinking
-    // state lost its last letters, "Rea…", beside a name already cut); cut only when they alone are wider than the row.
     expect(wait.classList.contains("shrink-0")).toBe(true);
     expect(wait.classList.contains("max-w-[calc(100%-0.75rem)]")).toBe(true);
 
@@ -172,7 +163,6 @@ describe("Timeline", () => {
     await waitFor(() => expect(screen.getByText(/1 turn/)).toBeDefined());
     expect(screen.getByText("1 turn · 7m 0s of agent work · 8m 0s waiting on you · 1 tool call · 1 question")).toBeDefined();
     expect(barsOf(/opus · fix login/)[0].getAttribute("aria-label")).toBe("“migrate the theme”, 1 question · 1 command, took 15m 0s, 40m ago, waited on you 8m 0s");
-    // Nobody waits now, so the row only tells.
     const you = lane(/^Time waited$/);
     expect(you.textContent).toContain("8m 0s in the last hour");
     expect(within(you).queryByRole("button")).toBeNull();

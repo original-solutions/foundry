@@ -82,7 +82,6 @@ describe("fetchUsage", () => {
   });
 
   describe("with no answer", () => {
-    /** A fetch that never answers, and fails as fetch does once its signal aborts. */
     const silent = () =>
       vi.fn(
         (_path: string, init: RequestInit) =>

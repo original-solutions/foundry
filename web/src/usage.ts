@@ -1,14 +1,9 @@
-// A machine's CPU and memory utilisation over 1, 7, 30 or 90 days, and the pure sums the Utilisation section shows.
-
 import { post, refused } from "./api";
 
-/** The days a range can cover. */
 export type Days = 1 | 7 | 30 | 90;
 
-/** One bucket of a machine's utilisation, as percentages. `at` is the bucket's start in seconds since the epoch. */
 export interface UsagePoint {
   at: number;
-  /** How many minutes of samples the bucket holds. */
   minutes: number;
   cpu_mean: number;
   cpu_max: number;
@@ -16,7 +11,6 @@ export interface UsagePoint {
   memory_max: number;
 }
 
-/** The answer of `POST /api/machines/{id}/usage`: buckets lowest `at` first, with none for a bucket without samples. */
 export interface UsageAnswer {
   bucket_seconds: number;
   from: number;
@@ -24,22 +18,12 @@ export interface UsageAnswer {
   points: UsagePoint[];
 }
 
-/** What the daemon answers (400) when a call is carried to an owner that does not know the route; see `crates/foundryd/src/sync/call.rs`. */
 export const NOT_CARRIED = "a carried call names a route that is not carried";
 
-/**
- * How long a machine's usage read may go without an answer. A linked peer whose daemon stalls would
- * otherwise hold the carried call open until the daemon's own limit, 15 minutes.
- */
 export const USAGE_WAIT_MS = 30_000;
 
-/** The error of a read that got no answer within `USAGE_WAIT_MS`, as the machine's row shows it. */
 export const NO_ANSWER = `no answer in ${USAGE_WAIT_MS / 1000} s`;
 
-/**
- * Reads `machine`'s utilisation over the last `days`, with `points` empty when the body has none, or throws the daemon's refusal as an `ApiError`.
- * With no answer within `USAGE_WAIT_MS` it throws an `Error` saying so (`NO_ANSWER`). When `signal` (the caller's) aborts first, it throws that abort instead.
- */
 export async function fetchUsage(machine: string, days: Days, signal?: AbortSignal): Promise<UsageAnswer> {
   signal?.throwIfAborted();
   const stop = new AbortController();
@@ -66,12 +50,10 @@ export async function fetchUsage(machine: string, days: Days, signal?: AbortSign
   return { ...json, points } as unknown as UsageAnswer;
 }
 
-/** Whether a refusal says the machine runs a Foundry too old to answer. */
 export function isOlder(status: number | undefined, message: string): boolean {
   return status === 404 || (status === 400 && message === NOT_CARRIED);
 }
 
-/** A whole-number percentage, rounded half up. */
 export function percent(n: number): string {
   return String(Math.floor(n + 0.5));
 }
@@ -81,7 +63,6 @@ function weighted(points: UsagePoint[], value: (p: UsagePoint) => number): numbe
   return minutes > 0 ? points.reduce((sum, p) => sum + value(p) * p.minutes, 0) / minutes : undefined;
 }
 
-/** A machine's average CPU and memory over the range, weighted by minutes, and its highest CPU peak. */
 export function machineSummary(points: UsagePoint[]): { cpu: number; peak: number; memory: number } | undefined {
   const cpu = weighted(points, (p) => p.cpu_mean);
   const memory = weighted(points, (p) => p.memory_mean);
@@ -89,7 +70,6 @@ export function machineSummary(points: UsagePoint[]): { cpu: number; peak: numbe
   return { cpu, peak: Math.max(...points.map((p) => p.cpu_max)), memory };
 }
 
-/** The fleet's line: for each bucket, the mean of the machines that have a point in it, lowest `at` first. */
 export function fleetLine(usages: UsageAnswer[]): { at: number; cpu: number; memory: number }[] {
   const buckets = new Map<number, UsagePoint[]>();
   for (const u of usages) for (const p of u.points) buckets.set(p.at, [...(buckets.get(p.at) ?? []), p]);
@@ -99,7 +79,6 @@ export function fleetLine(usages: UsageAnswer[]): { at: number; cpu: number; mem
     .map(([at, ps]) => ({ at, cpu: mean(ps, (p) => p.cpu_mean), memory: mean(ps, (p) => p.memory_mean) }));
 }
 
-/** The fleet's average CPU and memory, weighted by minutes over every machine's points, and its busiest bucket's CPU. */
 export function fleetSummary(usages: UsageAnswer[]): { cpu: number; busiest: number; memory: number } | undefined {
   const all = usages.flatMap((u) => u.points);
   const cpu = weighted(all, (p) => p.cpu_mean);
@@ -108,7 +87,6 @@ export function fleetSummary(usages: UsageAnswer[]): { cpu: number; busiest: num
   return { cpu, busiest: Math.max(...fleetLine(usages).map((p) => p.cpu)), memory };
 }
 
-/** Splits `points` into runs of consecutive buckets, a new run after any gap. */
 export function runs<T extends { at: number }>(points: T[], bucketSeconds: number): T[][] {
   const out: T[][] = [];
   for (const p of points) {

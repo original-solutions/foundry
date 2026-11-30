@@ -59,7 +59,6 @@ describe("ChangesPanel", () => {
     expect(added.map((r) => r.textContent)).toEqual(["5+const b = 3;", "6+const c = 4;"]);
     expect(within(file).getByRole("row", { name: /^removed/ }).textContent).toBe("5-const b = 2;");
     expect(file.textContent).toContain("Uncommitted");
-    // On a phone too: the head counts "1 uncommitted", and this is where it says which file.
     expect(within(file).getByText("Uncommitted").className).not.toContain("hidden");
 
     const binary = within(panel).getByRole("region", { name: "logo.png" });
@@ -98,7 +97,6 @@ describe("ChangesPanel", () => {
     const { panel } = await opened(json(404, { error: "workspace w1 is not a live workspace of this machine" }));
     const alert = await within(panel).findByRole("alert");
     expect(alert.textContent).toBe("Could not read the changes: workspace w1 is not a live workspace of this machine.");
-    // Nothing updates while the read fails, so the header does not claim it does.
     expect(panel.textContent).not.toContain("Updates live");
   });
 

@@ -32,28 +32,20 @@ import { ProjectFace } from "./ProjectFace";
 import { FleetAlerts, SectionHead, useFleetAlerts } from "./attention/AttentionList";
 import { WaitingList } from "./placement/WaitingList";
 
-/**
- * How the board is read, and where: the lanes by what each workspace needs (`/`), the same cards
- * grouped by how far their work has shipped (`/shipping`), or the timeline of every session's turns
- * (`/timeline`). The route is the only place it is kept, so a reload or a shared link lands on it.
- */
 export type Lens = "lanes" | "shipping" | "timeline";
 
-/** The board's paths, one per lens: the one place they are named. */
 const lenses = [
   { lens: "lanes", name: "Lanes", to: "/" },
   { lens: "shipping", name: "Shipping", to: "/shipping" },
   { lens: "timeline", name: "Timeline", to: "/timeline" },
 ] as const;
 
-/** The lens a path shows: the board's own paths (`/`, `/shipping`, `/timeline`) name one; any other path is not the board. */
 export function lensOf(path: string): Lens | undefined {
   return lenses.find((l) => l.to === path)?.lens;
 }
 
 export { BOARD_BUSY_EVERY };
 
-/** A card shows this many terminals, then says how many more. */
 const ROWS_SHOWN = 4;
 
 const laneTitle: Record<Lane, string> = { needs: "Needs you", triage: "Triage", building: "Building", gate: "Gate", review: "Ready for review", working: "Working", quiet: "Quiet" };
@@ -77,36 +69,6 @@ const laneTone: Record<Lane, string> = {
 };
 const laneGlyph: Record<Lane, Glyph> = { needs: "waiting", triage: "starting", building: "working", gate: "working", review: "ready", working: "working", quiet: "ready" };
 
-/**
- * The view with nothing open: every workspace in the fleet as a card, in lanes by what it needs
- * (you; a live factory run's by its run's step, Triage, Building, Gate or Ready for review; its
- * agents, or nothing; a held-up factory run's with nothing to answer is on the Factory view
- * instead), each with its terminals' live states and what it has changed since its base. A run
- * ready for review whose build has left the board has a card of its own from its status
- * (`openPrs`, `PrRun`). The Needs-you section shows while a terminal needs you or the fleet has an
- * alert, and counts the terminals; under its cards sits the Fleet alerts group (`FleetAlerts`),
- * counted on its own. A plain click on a card's terminal or its title peeks at that terminal
- * in a panel over the board's right side (`BoardPeek`); a click with a modifier opens it. Its changes open the changes
- * sheet. A fleet with no workspaces yet opens on the first-run page instead (`Launchpad`).
- *
- * At the top, a one-line box gives Claude its next task (`Composer`), beside the way to jump; under
- * it, the creates waiting for a machine (`WaitingList`), on every lens.
- * An optional `machine` search param narrows every lens, and its counts, to that machine's
- * workspaces. A chip beside the lens links names the machine, and its remove button drops the
- * param; an id the fleet does not hold shows the whole fleet. The task box's workspace list, the
- * fleet alerts and whether cards name their machine stay fleet-wide.
- * The Quiet lane's header carries the board's one sweep, across every machine it shows: Clear N
- * ended clears every terminal that ended, and Archive N empty archives every workspace left with no
- * terminals (`Tidy`). The lane shows, with no cards if it has none, while either has something to do.
- * Three links beside the counts choose the lens (`Lens`): the lanes, the shipping grouping or the
- * timeline. The lenses share this head, kept mounted, so it never moves and a task half typed
- * survives a change of lens. In the shipping grouping the cards are grouped by how far each
- * workspace's work has gone on its way to main (`useStaged`), counted and summed; either way an idle session of this
- * machine is offered the step that takes its work further, under it on its card. Beside the
- * grouping, the cards can be drawn as a list instead, one line per workspace (`WorkspaceLine`).
- *
- * On a phone a line above the task box says what needs you, what works and what rests.
- */
 export function Board({
   machines: fleetWide,
   projects,
@@ -119,24 +81,17 @@ export function Board({
   stale = false,
 }: {
   machines: MachineView[];
-  /** The fleet's projects, which a new task is started in. */
   projects: Project[];
-  /** Each project's factory status, for the runs whose pull request is open and whose build has left the board. */
   factory?: Record<string, FactoryStatus>;
   onJump: () => void;
-  /** Called with the session a new task started, so the layout lands in it, and the daemon's warning about its create, if any. */
   onCreated: (session: string, warning: string | null) => void;
   onChanges: (workspace: string) => void;
-  /** Opens a terminal with its steps column. */
   onSteps: (terminal: string) => void;
-  /** The sessions this machine keeps steps for, which the timeline reads. */
   traced: Set<string>;
-  /** Whether the fleet shown is not the daemon's live word (remembered, or the link is lost): the sweep waits for it. */
   stale?: boolean;
 }) {
   const lens = useRouterState({ select: (s) => lensOf(s.location.pathname) ?? "lanes" });
   const search = useRouterState({ select: (s) => s.location.search }) as { machine?: unknown };
-  // The route's JSON-parsing search reads `?machine=123` as a number, so the id is compared as text.
   const only = search.machine === undefined ? undefined : fleetWide.find((m) => m.id === String(search.machine));
   const machines = only ? [only] : fleetWide;
   const workspaces = machines.flatMap((m) => m.workspaces);
@@ -145,21 +100,15 @@ export function Board({
   const offline = machines.filter((m) => m.status === "offline").length;
   const counts = [plural(sessions, "session"), plural(shells, "shell"), plural(workspaces.length, "workspace"), plural(machines.length, "machine"), ...(offline ? [`${offline} offline`] : [])].join(" · ");
   const launch = useCreateWorkspace();
-  // Every card once, sorted once: the lanes, the needs-you count and the shipping grouping all read it.
   const all = cards(machines);
-  // A run whose pull request is open has had its build archived: it shows in Ready for review by its run. Filtered to
-  // one machine, a run's workspace can be on another, so every machine's cards say which runs still have one.
   const prs = openPrs(factory, only ? cards(fleetWide) : all, projects).filter((pr) => !only || pr.machine === only.id);
   const board = lanes(machines, all, prs);
   const needs = board.find((l) => l.lane === "needs")?.cards.length ?? 0;
   const waiting = needing(machines, board).length;
   const alerts = useFleetAlerts();
-  // `lanes` leaves out an empty lane; the Needs-you section stays while the fleet has an alert, or a read of the alerts failed.
   const withAlerts = alerts.present && !board.some((l) => l.lane === "needs") ? [{ lane: "needs" as const, cards: [] as Card[], runs: [] }, ...board] : board;
-  // The sweep is in the Quiet lane's header, so the lane stays while it has something to do, though no card is quiet.
   const over = workspaces.flatMap(ended);
   const sweep = useSweep();
-  // A workspace already being archived (`archiveOf`'s key), by the sweep or from its card, is not offered again.
   const archiving = new Set(useMutationState({ filters: { mutationKey: ["archive"], status: "pending" }, select: (m) => String(m.options.mutationKey?.[1]) }));
   const empty = workspaces.filter((w) => rowsOf(w).length === 0 && factoryLetsGo(w) && !archiving.has(w.id)).map((w) => w.id);
   const shown = (over.length > 0 || empty.length > 0) && !withAlerts.some((l) => l.lane === "quiet") ? [...withAlerts, { lane: "quiet" as const, cards: [] as Card[], runs: [] }] : withAlerts;
@@ -184,10 +133,8 @@ export function Board({
   );
 
   const several = fleetWide.length > 1;
-  // The terminal peeked at from a card, if any: the board stays behind it.
   const [peeked, setPeeked] = useState<string>();
   const closePeek = useCallback(() => setPeeked(undefined), []);
-  // On a narrow screen the peek covers the board: the cards behind it take no keyboard or reader.
   const wide = useMediaQuery(MD, true);
   const covered = !wide && peeked !== undefined && locate(fleetWide, peeked) !== undefined;
   return (
@@ -202,7 +149,6 @@ export function Board({
             </p>
             <Composer mode="bar" id="board-task" projects={projects} workspaces={fleetWide.flatMap((m) => m.workspaces)} launch={launch} onCreated={(session, warning) => onCreated(session, warning)} onJump={onJump} doneLabel="Clear" />
             <WaitingList />
-            {/* The counts need room; the lens links, which the phone bar does not carry, show at every width. */}
             <div className="flex items-center gap-3 px-1">
               <p className="hidden min-w-0 flex-1 text-xs text-neutral-500 md:block">{counts}</p>
               {only && <MachineChip machine={only} lens={lens} />}
@@ -253,19 +199,11 @@ export function Board({
   );
 }
 
-/**
- * A factory run whose pull request is open, from its status: its build workspace is archived, so
- * there is no terminal to open. Its issue title, its project, the machine it built on and the
- * minutes it took; its title and `PR #N` open its pull request, when its status names one, and its
- * mark opens its issue. A card, or a line in the list.
- */
 function PrRun({ pr, machine, list }: { pr: OpenPr; machine?: string; list: boolean }) {
   const id = useId();
-  // Marked as every factory card is: the run's issue and its pull request.
   const run: FactoryRun = { run: pr.run, issue: pr.issue, url: pr.url, step: "pr-open", ...(pr.pr && { prUrl: pr.pr.url }) };
   const issue = <FactoryMark run={run} compact />;
   const name = pr.title || `Issue ${pr.issue}`;
-  // The pull request is the factory's finished work: its title opens it, and so does its number.
   const title = pr.pr ? (
     <a href={pr.pr.url} target="_blank" rel="noreferrer" className="hover:underline hover:decoration-neutral-600 hover:underline-offset-4">
       {name}
@@ -310,7 +248,6 @@ function PrRun({ pr, machine, list }: { pr: OpenPr; machine?: string; list: bool
         </h3>
         {issue}
       </div>
-      {/* The project on a line of its own, so the pull request, the minutes and the machine never cut it short. */}
       <span className="flex min-w-0 flex-col gap-0.5 text-xs text-neutral-500">
         {project}
         <span className="flex min-w-0 items-center gap-1.5">{facts}</span>
@@ -319,13 +256,8 @@ function PrRun({ pr, machine, list }: { pr: OpenPr; machine?: string; list: bool
   );
 }
 
-/**
- * Above the board's lanes: while grouped by shipping, the work on its way to main summed, and the
- * switch between the cards and a list of lines.
- */
 function GroupBar({ shipping, staged, layout, onLayout }: { shipping: boolean; staged: ReturnType<typeof useStaged>; layout: Layout; onLayout: (layout: Layout) => void }) {
   const { sum, reading } = staged;
-  // The work on its way to main, counted stage by stage as a scoreboard, then summed.
   return (
     <div className="-mb-3 flex flex-wrap items-center gap-x-3 gap-y-1.5 px-1">
       {shipping && (
@@ -363,7 +295,6 @@ function GroupBar({ shipping, staged, layout, onLayout }: { shipping: boolean; s
   );
 }
 
-/** A shipping lane's mark: a short bar in its colour, solid once the work left the machine. */
 function StageMark({ lane }: { lane: ShipLane }) {
   const outline = lane === "here" || lane === "none" || lane === "unread";
   return <span aria-hidden="true" className={`block h-2.5 w-2.5 rounded-sm border-2 border-current ${outline ? "" : "bg-current"}`} />;
@@ -385,11 +316,8 @@ function LaneSection({
   tone: string;
   icon: React.ReactNode;
   count: number;
-  /** Whether its workspaces are lines of one list rather than cards in a grid. */
   list?: boolean;
-  /** Under its cards, in the section. */
   after?: React.ReactNode;
-  /** In its header, after its name and count. */
   actions?: React.ReactNode;
   children: React.ReactNode;
 }) {
@@ -419,10 +347,8 @@ function LaneSection({
   );
 }
 
-/** The sweep's key: one sweep at a time, whichever view started it. */
 const SWEEP = ["sweep"];
 
-/** What a sweep did: of how many, how many the daemon kept, how many failed and the first failure. */
 interface Swept {
   of: number;
   kept: number;
@@ -430,11 +356,6 @@ interface Swept {
   why: unknown;
 }
 
-/**
- * Archiving every empty workspace in one go, under `SWEEP`'s key, so its state outlives the lane
- * that started it: leaving the lanes or the board mid-sweep and coming back still finds it under
- * way (`pending`, of `count`), then what it kept and could not archive (`said`).
- */
 function useSweep() {
   const one = useArchive();
   const archive = useMutation({
@@ -449,19 +370,9 @@ function useSweep() {
   return { start: archive.mutate, pending: last?.status === "pending", count: last?.variables?.length ?? 0, said: last?.status === "success" ? last.data : undefined };
 }
 
-/**
- * The board's sweep, in the Quiet lane's header: clear every terminal that ended (`over`), and
- * archive every workspace left with no terminals (`empty`), on every machine the board shows.
- * Archiving is not forced, so the daemon keeps any workspace with work it would lose, and the line
- * says how many it kept. Each archive runs as a single one does (`useArchive`), so every view sees
- * it under way; one that fails leaves the others to finish, and the line says how many could not
- * be archived and why. While the fleet shown is not the daemon's live word (`stale`), both wait:
- * what it lists as ended or empty may not be.
- */
 function Tidy({ over, empty, stale, sweep }: { over: string[]; empty: string[]; stale: boolean; sweep: ReturnType<typeof useSweep> }) {
   const terminals = useTerminalActions();
   const action = "rounded px-1.5 py-0.5 text-xs text-neutral-400 hover:bg-neutral-800 hover:text-neutral-200 disabled:opacity-50";
-  // What was kept or could not be archived is still empty, so the line stays until those go too.
   const { kept = 0, failed = 0, of = 0, why = undefined } = sweep.said ?? {};
   const said = [
     kept > 0 && `${kept} kept: ${kept === 1 ? "it has" : "they have"} work archiving would lose. Archive ${kept === 1 ? "it from its card" : "them from their cards"}.`,
@@ -475,7 +386,6 @@ function Tidy({ over, empty, stale, sweep }: { over: string[]; empty: string[]; 
         </button>
       )}
       {(empty.length > 0 || sweep.pending) && (
-        // One click and no confirm: the archive is never forced, so the daemon keeps any workspace with work to lose, and branches stay.
         <button
           type="button"
           onClick={() => sweep.start(empty)}
@@ -502,11 +412,9 @@ function WorkspaceCard({ card, showMachine, onChanges, arrived = false }: { card
   const shown = rows.slice(0, ROWS_SHOWN);
   const terminals = useTerminalActions();
   const leaving = useLeaving(workspace.id);
-  // The session offered the next step: the first idle one, on this machine, which can type into it.
   const idle = terminals?.here === machine.id && !leaving ? rows.find((r) => r.session && r.glyph === "ready") : undefined;
   const peeking = usePeeking();
   const run = workspace.factory;
-  // What opens the card's most urgent terminal in a peek: its head's name.
   const opener = (text: string) =>
     lead ? (
       <Link to="/terminals/$terminalId" params={{ terminalId: lead.terminal }} {...PEEKS} onClick={peekOnClick(peeking, lead.terminal)} className="hover:underline hover:decoration-neutral-600 hover:underline-offset-4">
@@ -531,8 +439,6 @@ function WorkspaceCard({ card, showMachine, onChanges, arrived = false }: { card
   return (
     <article
       ref={ref}
-      // A factory run's card shows no workspace name (`fac/<issue>-<attempt>` repeats its issue), but
-      // it is still its accessible name, so a run's gate card and build card are told apart.
       {...(run ? { "aria-label": workspace.name } : { "aria-labelledby": id })}
       data-arrived={arrived || undefined}
       className={`group/card relative flex flex-col overflow-hidden rounded-xl border border-neutral-800 bg-neutral-900/60 transition-colors hover:border-neutral-700 ${arrived ? "motion-safe:animate-arrive" : ""}`}
@@ -609,7 +515,6 @@ function WorkspaceCard({ card, showMachine, onChanges, arrived = false }: { card
         {rows.length === 0 && (
           <li className="flex flex-wrap items-baseline gap-x-3 px-2 py-1 text-xs text-neutral-500">
             No terminals
-            {/* An empty workspace of this machine says what can start in it, as its menu does, until it is archiving. */}
             {terminals?.here === machine.id && !leaving && (
               <>
                 <button type="button" aria-label={`New session in ${workspace.name}`} onClick={() => terminals.onNewSession(workspace.id, workspace.name)} className="text-sky-400 hover:text-sky-300">
@@ -635,18 +540,12 @@ function WorkspaceCard({ card, showMachine, onChanges, arrived = false }: { card
           />
         </>
       ) : (
-        // Another machine's workspace: nothing of it is read from here, but its archive shows.
         leaving && <p className="mt-auto border-t border-neutral-800 bg-neutral-950/40 px-4 py-2.5 text-xs text-neutral-500">Archiving…</p>
       )}
     </article>
   );
 }
 
-/**
- * The step that takes the workspace's work further (commit, push and open a pull request, fix
- * failing checks, answer a review), offered to its idle session `row` and typed into its terminal.
- * Drawn from the reads the card's footer and pull request line already made; it asks for nothing.
- */
 function CardSteps({ workspace, row }: { workspace: string; row: Card["rows"][number] }) {
   const { data: changes } = useQuery({ ...changesQuery(workspace), enabled: false });
   const { data: shipping } = useQuery({ ...shippingQuery(workspace), enabled: false });
@@ -659,10 +558,6 @@ function CardSteps({ workspace, row }: { workspace: string; row: Card["rows"][nu
   );
 }
 
-/**
- * What the workspace changed since its base, at the foot of its card, read as `useCardChanges` says.
- * Only a card of this machine's workspace has one.
- */
 function ChangesFooter({ card, onScreen, onOpen }: { card: Card; onScreen: boolean; onOpen: () => void }) {
   const { data, error, leaving } = useCardChanges(card, onScreen);
 
@@ -717,7 +612,6 @@ function ChangesFooter({ card, onScreen, onOpen }: { card: Card; onScreen: boole
   );
 }
 
-/** The machine the board is filtered to, named, with the button that shows every machine again. */
 function MachineChip({ machine, lens }: { machine: MachineView; lens: Lens }) {
   const navigate = useNavigate();
   const to = lenses.find((l) => l.lens === lens)!.to;
@@ -736,7 +630,6 @@ function MachineChip({ machine, lens }: { machine: MachineView; lens: Lens }) {
   );
 }
 
-/** The three links that choose how the board is read: its lanes, its shipping grouping and its timeline. */
 function LensLinks({ lens }: { lens: Lens }) {
   return (
     <nav aria-label="View" className="ml-auto flex shrink-0 gap-0.5 rounded-lg border border-neutral-800 bg-neutral-900 p-0.5 text-xs">

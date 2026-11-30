@@ -12,66 +12,36 @@ import { StateGlyph, StateLabel } from "./StateGlyph";
 
 interface Actions {
   machines: MachineView[];
-  /** Whether the fleet shown is not the daemon's live word (remembered, or the link is lost): what it shows as ended may not be, so Archive asks first. */
   stale: boolean;
-  /** The terminal with the keyboard. */
   current?: string;
   onOpen: (id: string) => void;
-  /** Shows terminal `id` beside the one with the keyboard. */
   onBeside: (id: string) => void;
-  /** Opens terminal `id` with its steps column. */
   onSteps: (id: string) => void;
   onChanges: (workspace: string) => void;
-  /** Opens the find bar over the terminal with the keyboard. */
   onFind: () => void;
-  /** Asks for a new session in `workspace`, named `name`. */
   onNewSession: (workspace: string, name: string) => void;
 }
 
-/** Where a session's name is edited in place: its sidebar row or its tab. */
 export type Place = "row" | "tab";
 
 export interface Context extends Actions {
-  /** The machine serving the UI, once known: only its workspaces get new terminals from here. */
   here?: string;
-  /** The session name being edited, by its terminal, and where. */
   renaming?: { terminal: string; place: Place };
-  /**
-   * Edits the name of the session in terminal `id` at `place`; with no place, in its tab, opening
-   * the terminal first when it is not the one with the keyboard.
-   */
   rename: (id: string, place?: Place) => void;
-  /** Closes the name being edited. */
   stopRenaming: () => void;
-  /** Ends terminal `id`: at once when it already ended, else after asking. */
   end: (id: string) => void;
-  /** Removes ended terminals `ids`. */
   clear: (ids: string[]) => void;
-  /** Starts a shell in `workspace` and opens it. */
   shell: (workspace: string) => void;
-  /** Archives `workspace` at once when nothing in it runs, else asks, showing what stays, what is lost and what stops. */
   archive: (workspace: string) => void;
 }
 
-/** How long the line saying a workspace was archived stays. */
 export const ARCHIVED_FOR = 6000;
 
 const Terminals = createContext<Context | undefined>(undefined);
 
-/**
- * Gives every terminal row inside it (sidebar, tabs, board) a menu of what can be done with that
- * terminal: right-click it, or press and hold on a touch screen. It holds the ending of
- * terminals too: one that still runs is ended after asking, one that already ended is cleared at
- * once, and a request the daemon refuses says why at the foot of the screen. The daemon carries
- * an ending to the machine that owns the terminal, so any reachable machine's terminals are ended
- * from here, and so is archiving a workspace. Only the machine serving the UI is offered new
- * terminals in its workspaces.
- */
 export function TerminalActions({ children, ...actions }: Actions & { children: ReactNode }) {
   const [asking, setAsking] = useState<string>();
   const [failed, setFailed] = useState<string>();
-  // The archive dialogs to show, one at a time and first first, each workspace once: one opened
-  // here, or one an archive's answer opens again, with what held it up or why it failed.
   const [asks, setAsks] = useState<{ workspace: string; held?: Blockers; failed?: unknown }[]>([]);
   const ask = (next: (typeof asks)[number]) => setAsks((list) => [...list.filter((a) => a.workspace !== next.workspace), next]);
   const done = (workspace: string) => setAsks((list) => list.filter((a) => a.workspace !== workspace));
@@ -83,7 +53,6 @@ export function TerminalActions({ children, ...actions }: Actions & { children: 
     const timer = setTimeout(() => setArchived(undefined), ARCHIVED_FOR);
     return () => clearTimeout(timer);
   }, [archived]);
-  // Every terminal is tried, one that fails stopping none of the rest; the answer is the failures.
   const clearing = useMutation({
     mutationFn: async (ids: string[]) =>
       (await Promise.allSettled(ids.map(closeTerminal))).flatMap((result): unknown[] => (result.status === "rejected" ? [result.reason] : [])),
@@ -122,13 +91,11 @@ export function TerminalActions({ children, ...actions }: Actions & { children: 
     stopRenaming: () => setRenaming(undefined),
   };
   const target = asking ? locate(actions.machines, asking) : undefined;
-  // The first dialog whose workspace is still shown; one whose workspace went is passed over.
   const shown = asks.flatMap((a) => {
     const owner = actions.machines.find((m) => m.workspaces.some((w) => w.id === a.workspace));
     const leaving = owner?.workspaces.find((w) => w.id === a.workspace);
     return owner && leaving ? [{ ...a, owner, leaving }] : [];
   })[0];
-  // The dialog closes as the archive starts; the workspace's rows say it is archiving until it is gone.
   const start = ({ id, name, branch }: WorkspaceView, force: boolean) => {
     done(id);
     archive.start(id, force).then(
@@ -183,7 +150,6 @@ export function TerminalActions({ children, ...actions }: Actions & { children: 
   );
 }
 
-/** Whether the screen is wide: room for a second terminal beside the first, and for Find in the header. */
 function wide(): boolean {
   return matches(MD, true);
 }
@@ -200,10 +166,6 @@ interface Kit {
 const contextKit: Kit = { Item: ContextMenu.Item, Separator: ContextMenu.Separator, Label: ContextMenu.Label };
 const dropdownKit: Kit = { Item: DropdownMenu.Item, Separator: DropdownMenu.Separator, Label: DropdownMenu.Label };
 
-/**
- * The content's focus handlers: closed by Escape, the keyboard goes back to what opened the menu;
- * closed by a pick, it stays where the pick put it (the find box, a dialog, the terminal).
- */
 function useReturnFocus() {
   const escaped = useRef(false);
   return {
@@ -217,35 +179,19 @@ function useReturnFocus() {
   };
 }
 
-/**
- * Props for an item that ends or clears: picked only by a click (a press and a release on it) or
- * the keyboard. Radix also picks an item on a release it never saw pressed, so the release of the
- * right-click or long press that opened the menu under the pointer would pick whatever lies there.
- */
 const deliberate = { onPointerUp: (event: PointerEvent) => event.preventDefault() };
 
-/** A box with its lid: archiving a workspace. */
 export const ARCHIVE_ICON = "M2.5 3.5h11v3h-11zM3.5 6.5v6h9v-6M6.5 9h3";
 
-/** One thing that can be done with a terminal, as its menu and the jump palette list it. */
 export interface Act {
   key: string;
   label: string;
-  /** The icon's SVG path, on a 16 by 16 box. */
   icon: string;
   run: () => void;
-  /** Acts after a group of them start a new group in a menu. */
   group: "go" | "new" | "end";
-  /** Ends a child that still runs. */
   danger?: boolean;
 }
 
-/**
- * What can be done with terminal `id` from here, in menu order: going to it or to what belongs to
- * it, and renaming a session, starting something new beside it, and ending it. Any reachable
- * machine's terminals can be ended, its sessions renamed and its workspaces archived; only this
- * machine's workspaces get new terminals.
- */
 export function actsFor(id: string, at: Context, found: Located, roomy = wide()): Act[] {
   const mine = found.machine.id === at.here;
   const kind = endOf(found.glyph);
@@ -276,13 +222,11 @@ export function actsFor(id: string, at: Context, found: Located, roomy = wide())
       run: () => at.clear(rest),
       group: "end",
     },
-    // The ellipsis says a dialog comes first; with nothing to stop there is none.
     { key: "archive", label: `Archive ${name}${archivesAtOnce(found.workspace, at.stale) ? "" : "…"}`, icon: ARCHIVE_ICON, run: () => at.archive(workspace), group: "end" },
   ];
   return acts.filter((act): act is Act => !!act);
 }
 
-/** The menu's entries for terminal `id`, as a right-click menu or a button's menu draws them. */
 function Entries({ kit: { Item, Separator, Label }, id, at, found }: { kit: Kit; id: string; at: Context; found: Located }) {
   const acts = actsFor(id, at, found);
   return (
@@ -318,16 +262,10 @@ export function Icon({ d }: { d: string }) {
   );
 }
 
-/** `at` with its rename editing at `place`, the row the menu was opened from, when there is one. */
 function renamingAt(at: Context, place: Place | undefined): Context {
   return place ? { ...at, rename: (id) => at.rename(id, place) } : at;
 }
 
-/**
- * Terminal `id`'s row, which opens its menu on a right-click or a long press. Outside
- * `TerminalActions`, or for a terminal no longer listed, the row is shown as it is. A row that
- * shows a session's name says which `place` it is, so the menu's Rename edits it there.
- */
 export function TerminalMenu({ id, place, children }: { id: string; place?: Place; children: ReactElement }) {
   const terminals = useContext(Terminals);
   const at = terminals && renamingAt(terminals, place);
@@ -348,10 +286,6 @@ export function TerminalMenu({ id, place, children }: { id: string; place?: Plac
   );
 }
 
-/**
- * The same menu from a button, for the terminal's header: the way in on a touch screen. Its Rename
- * edits the name in the open tab.
- */
 export function TerminalMenuButton({ id }: { id: string }) {
   const terminals = useContext(Terminals);
   const at = terminals && renamingAt(terminals, "tab");
@@ -380,12 +314,10 @@ export function TerminalMenuButton({ id }: { id: string }) {
   );
 }
 
-/** What can be done with terminals, inside `TerminalActions`. */
 export function useTerminalActions(): Context | undefined {
   return useContext(Terminals);
 }
 
-/** Asks before ending a terminal whose child still runs, saying what is lost. */
 function EndDialog({ id, found, onDone }: { id: string; found: Located; onDone: () => void }) {
   const end = useMutation({ mutationFn: () => closeTerminal(id), onSuccess: onDone });
   const what = !found.session

@@ -47,7 +47,6 @@ const noSecret = (client: { getMutationCache(): { getAll(): { state: unknown }[]
 };
 const UNCONFIRMED = "Save could not be confirmed. Check laptop's page once it reports again.";
 
-/** Renders the section with protocols the test can change, as the events socket changes them. */
 async function showLockable() {
   let setProtocols: (p: Record<string, number>) => void = () => {};
   function Harness() {
@@ -392,7 +391,6 @@ describe("MachineKept", () => {
       expect(within(row()).getByText("Set")).toBeTruthy();
       expect(screen.getByLabelText("New gateway key")).toBeTruthy();
       expect(screen.getByLabelText("Token")).toBeTruthy();
-      // The section itself is not locked.
       expect(screen.queryByRole("status")).toBeNull();
     });
 

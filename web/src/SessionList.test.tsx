@@ -111,7 +111,6 @@ function machines() {
   return fleet(records, settings({ machines: [{ id: ME, name: "studio", address: "" }, { id: OTHER, name: "laptop", address: "" }] }));
 }
 
-/** The list as the app holds it: a Sessions button, a main pane, and the list while it is open. */
 function Held({ machines, selected }: { machines: MachineView[]; selected?: string }) {
   const button = useRef<HTMLButtonElement>(null);
   const list = useSessionsList(selected, button);
@@ -145,7 +144,6 @@ describe("SessionList", () => {
     const open = within(list()!).getByRole("link", { name: "fix login / shell: Open" });
     expect(open.getAttribute("href")).toBe("/terminals/t2");
     expect(open.getAttribute("aria-current")).toBe("true");
-    // A row says which machine it is on when there is more than one.
     expect(within(list()!).getByRole("link", { name: "on the laptop / opus: Needs you" }).textContent).toMatch(/laptop/);
   });
 
@@ -213,7 +211,6 @@ describe("SessionList", () => {
 
     fireEvent.click(button());
     expect(list()).not.toBeNull();
-    // Another terminal opens, as from a row's menu: the list goes, and stays gone when the first comes back.
     fireEvent.click(screen.getByRole("button", { name: "Open another" }));
     expect(list()).toBeNull();
     expect(button().getAttribute("aria-expanded")).toBe("false");

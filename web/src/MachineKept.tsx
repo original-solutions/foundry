@@ -10,14 +10,12 @@ const SESSIONS = "Sessions started from now on use the new key. Running sessions
 
 type Result = { text: string; tone: "ok" | "refused" | "unconfirmed" } | null;
 
-/** What became of a send, in words that never hold the value sent. */
 function failure(error: unknown, name: string): Result {
   if (error instanceof Unconfirmed) return { text: `Save could not be confirmed. Check ${name}'s page once it reports again.`, tone: "unconfirmed" };
   if (error instanceof ApiError) return { text: error.message, tone: "refused" };
   return { text: "The change was not saved.", tone: "refused" };
 }
 
-/** A send's pending flag and result line. `run` clears the form's fields before it sends. */
 function useSend(name: string) {
   const [pending, setPending] = useState(false);
   const [result, setResult] = useState<Result>(null);
@@ -46,13 +44,6 @@ function Line({ result }: { result: Result }) {
   );
 }
 
-/**
- * "Kept on this machine" on a machine's page: the GitHub logins it holds, with the default marked,
- * whether each gateway key is set, and whether each integration's token (the Vims token) is set. While the machine can take a change, a token can be added,
- * a login made the default and either key set or replaced; otherwise the values show as last
- * reported under one banner that says why. A typed value is cleared when it is sent, whatever the
- * answer, and is kept in no query cache, log or storage.
- */
 export function MachineKept(props: { machine: MachineView; held?: MachineHeld; protocols: Record<string, number>; here?: string }) {
   const { machine, held, protocols, here } = props;
   const id = useId();
@@ -70,7 +61,6 @@ export function MachineKept(props: { machine: MachineView; held?: MachineHeld; p
   );
 }
 
-/** Why a section or row is locked on a machine whose link speaks an older protocol, with the update hint when one is ready. */
 const olderText = (machine: MachineView) => `Changing this from here needs a newer Foundry on ${machine.name}.${machine.sample?.update_ready ? " Install the update above." : ""}`;
 
 function Banner({ machine, reason }: { machine: MachineView; reason?: "offline" | "older" }) {
@@ -142,10 +132,6 @@ function LoginRow({ machine, login, isDefault, editable }: { machine: MachineVie
   );
 }
 
-/**
- * Always mounted, so its result line outlives the section locking while a send is out. Typed values
- * do not outlive a lock: they are cleared when the section locks.
- */
 function AddToken({ machine, editable }: { machine: MachineView; editable: boolean }) {
   const [login, setLogin] = useState("");
   const [token, setToken] = useState("");
@@ -224,13 +210,6 @@ function Keys({ machine, held, editable }: { machine: MachineView; held?: Machin
   );
 }
 
-/**
- * One token row for each integration, as `integrations` lists them. A row is locked wherever the
- * section is, and also on a machine whose link speaks below the integration's protocol, or
- * whose held record does not report the integration's token flag (a peer that speaks the
- * protocol but not the integration's name, which refuses the token), with the same reason; the
- * rest of the section does not follow it.
- */
 function HostTokens({ machine, held, protocols, here }: { machine: MachineView; held?: MachineHeld; protocols: Record<string, number>; here?: string }) {
   const section = machineAccess(machine, protocols, here).kept;
   return (
@@ -248,7 +227,6 @@ function HostTokens({ machine, held, protocols, here }: { machine: MachineView; 
               flag={typeof flag === "boolean" ? flag : undefined}
               editable={access.editable}
               proper
-              // The section's banner already says why when it is the section that is locked.
               lock={!access.editable && section.editable ? <Older machine={machine} /> : undefined}
             />
           );
@@ -269,7 +247,6 @@ function KeyRow({ machine, title, name, flag, editable, lock, proper }: { machin
   const send = useSend(machine.name);
   if (!editable && value) setValue("");
   const state = flag === undefined ? "unknown" : flag ? "Set" : "Not set";
-  // A name with a proper noun in it keeps its capital.
   const lower = proper ? title : title.toLowerCase();
   const verb = flag ? "Replace" : "Set";
   return (

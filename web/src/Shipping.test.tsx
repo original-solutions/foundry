@@ -6,7 +6,6 @@ import type { PullRequest, Shipping } from "./api";
 import { checksPending, ShipLine, shipLine, shippingQuery, standing, useReadOnChange } from "./Shipping";
 import { expectButtonShape, json, renderApp } from "./test-utils";
 
-/** Stubs `fetch` to answer each read with `answers` in order, and returns the URLs read. */
 function answer(...answers: Shipping[]): string[] {
   const urls: string[] = [];
   vi.stubGlobal(
@@ -148,7 +147,6 @@ describe("checksPending", () => {
 });
 
 describe("useReadOnChange", () => {
-  /** A reader of w1's entry that reads it again once after each change of `change`, beside an optional second reader that marks it out of date on the same change, as a board card does. */
   function Reader({ change }: { change: string }) {
     const { data } = useQuery({ ...shippingQuery("w1"), staleTime: 30_000, retry: false, refetchOnWindowFocus: false });
     useReadOnChange("w1", change);
