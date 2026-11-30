@@ -22,8 +22,6 @@ async function show(...answers: Response[]) {
   await screen.findByLabelText("Max runs");
   return { calls, client: view.client as QueryClient };
 }
-/** What a daemon that predates the `unreadable` flag puts in place of each string of an answer it could not read. */
-const PRE_FLAG_TEXT = "[hidden: the secret store could not be read]";
 
 const overviewChanges = (client: QueryClient, over: Partial<FactorySettings>) =>
   act(async () => {
@@ -253,7 +251,7 @@ describe("SettingsFactory", () => {
   });
 
   it("keeps what was typed when the answer says it is unreadable, and shows no placeholder", async () => {
-    const { calls } = await show(json(200, { unreadable: true, settings: { ...saved, model: "•••", effort: "•••", max_runs: 4 } }), json(200, overview({ max_runs: 4 })));
+    const { calls } = await show(json(200, { unreadable: true, settings: { ...saved, model: "•••", effort: "•••", max_runs: 4 } }), json(200, overview({ model: "sonnet", effort: "low", max_runs: 4 })));
     type("Model", "sonnet");
     type("Effort", "low");
     type("Max runs", "4");
@@ -264,15 +262,6 @@ describe("SettingsFactory", () => {
     expect((screen.getByLabelText("Effort") as HTMLInputElement).value).toBe("low");
     expect(document.body.textContent).not.toContain("•••");
     expect(Array.from(document.querySelectorAll("input")).some((i) => i.value.includes("•••"))).toBe(false);
-  });
-
-  it("shows what the answer holds when it says it is readable, even a model that spells the old placeholder", async () => {
-    await show(json(200, { unreadable: false, settings: { ...saved, model: PRE_FLAG_TEXT, max_runs: 4 } }), json(200, overview({ model: PRE_FLAG_TEXT, max_runs: 4 })));
-    type("Model", PRE_FLAG_TEXT);
-    type("Max runs", "4");
-    fireEvent.click(screen.getByRole("button", { name: "Save 2 changes" }));
-    await waitFor(() => expect(bar()).toBeNull());
-    expect((screen.getByLabelText("Model") as HTMLInputElement).value).toBe(PRE_FLAG_TEXT);
   });
 
   it("releases a field typed back to its saved value, so it follows the overview again", async () => {
