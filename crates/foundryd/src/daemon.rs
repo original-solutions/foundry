@@ -43,6 +43,7 @@ use crate::sync::ws::{self, WsDialer};
 use crate::tailscale::{AskError, Entry, host_names, own_entry, tailscale_ips};
 use crate::terminals::{TerminalError, Terminals};
 use crate::update;
+use crate::usage;
 use crate::workspaces::{WorkspaceError, Workspaces};
 use foundry_proto::ids::{ProjectId, SessionId, WorkspaceId};
 
@@ -402,6 +403,7 @@ async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
         "machine sampling",
         machine::run(store.clone(), me, home.clone()),
     ));
+    services.spawn(named("usage recording", usage::run(store.clone())));
     services.spawn(named("peer sync", {
         let peers = peers.clone();
         async move { peers.run().await }

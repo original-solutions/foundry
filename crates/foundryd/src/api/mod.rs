@@ -36,6 +36,8 @@
 //! - `POST /api/machines/{id}/remove`: removes a machine from the fleet, see [`machine_remove`].
 //! - `GET /api/machines/{id}/link` and `POST /api/machines/{id}/check`: why a machine is offline,
 //!   and a dial to it now, see [`machine_link`].
+//! - `POST /api/machines/{id}/usage` `{days}`: the machine's CPU and memory utilisation over the
+//!   last 1, 7, 30 or 90 days, in buckets, from any machine, see [`machine_usage`].
 //! - `POST /api/machines/{id}/update` `{tag}`: installs the machine's ready release, from any
 //!   machine, see [`machine_update`].
 //! - `POST /api/machines/{id}/secrets` `{name, value}` and `POST /api/machines/{id}/github/default`
@@ -168,6 +170,7 @@ pub mod machine_priority;
 pub mod machine_remove;
 pub mod machine_settings;
 pub mod machine_update;
+mod machine_usage;
 mod pr;
 pub mod projects;
 pub mod terminals;
@@ -227,6 +230,7 @@ pub fn router(api: Api) -> Router {
         .route("/api/machines", get(machines))
         .route("/api/machines/{id}/link", get(machine_link::link))
         .route("/api/machines/{id}/check", post(machine_link::check))
+        .route("/api/machines/{id}/usage", post(machine_usage::usage))
         .route("/api/events", get(events))
         .route("/api/terminals/{id}", get(terminals::socket))
         .route("/api/terminals/{id}/close", post(close_terminal))

@@ -14,6 +14,9 @@
 //!   secret or a default login there ([`super::machine_settings`]), and goes only on a link that
 //!   speaks [`MACHINE_SETTINGS_SINCE`](foundry_proto::messages::MACHINE_SETTINGS_SINCE) or
 //!   later. Their body is read up to [`SETTINGS_BODY_LIMIT`] bytes, a longer one `413`.
+//! - `POST /api/machines/{id}/usage` for another machine: it answers from the utilisation history
+//!   that machine keeps ([`super::machine_usage`]). An owner on a build from before it was carried
+//!   refuses it, and that answer comes back unchanged.
 //!
 //! Each goes to its owner over [`Peers::call`](crate::sync::Peers::call), its body passed as
 //! bytes, and the owner's status and body come back unchanged. A call for a machine not in the
@@ -86,7 +89,7 @@ enum Target {
     Workspace(WorkspaceId),
     Terminal(TerminalId),
     Session(SessionId),
-    /// A machine's install, secret or default login, which runs on the machine it names.
+    /// A machine's install, secret, default login or usage, which runs on the machine it names.
     Machine(MachineId),
     /// A factory worker route, which only a run carries.
     Worker(Worker),
@@ -150,6 +153,7 @@ fn target(path: &str) -> Option<Target> {
         ["sessions", id, "rename"] => Some(Target::Session(SessionId(id.parse().ok()?))),
         ["machines", id, "update"]
         | ["machines", id, "secrets"]
+        | ["machines", id, "usage"]
         | ["machines", id, "github", "default"] => {
             Some(Target::Machine(MachineId(id.parse().ok()?)))
         }

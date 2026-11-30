@@ -1,4 +1,265 @@
 //! This machine's CPU and memory utilisation, one row a minute, kept 90 days.
+//!
+//! Every [`USAGE_EVERY`] the daemon reads this machine's CPU and memory as percentages and
+//! stores one row for the minute ([`Store::record_usage`]). CPU is the busy share of all cores
+//! since the tick before, so a row is the minute's average, not a snapshot; the first good
+//! reading only primes it and writes nothing. Memory is the share in use when the tick reads
+//! it. Rows older than [`KEEP`] are deleted on the first tick and every [`FORGET_EVERY`]th.
+//!
+//! Each machine keeps only its own history. The rows are not records and never sync: a peer
+//! asks for them with `POST /api/machines/{id}/usage`, which [`buckets`] answers. Their `at`
+//! is this machine's wall clock, which a chart needs; nothing orders records by it.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use serde::Serialize;
+use sysinfo::{MemoryRefreshKind, RefreshKind, System};
+use tokio::time::MissedTickBehavior;
+
+use crate::store::{Store, UsageRow};
+
+/// How often this machine records its utilisation.
+pub const USAGE_EVERY: Duration = Duration::from_secs(60);
+
+/// How long a row is kept, in seconds: 90 days.
+pub const KEEP: i64 = 90 * 86_400;
+
+/// Rows older than [`KEEP`] are deleted on the first tick and then on every this many ticks.
+pub const FORGET_EVERY: u64 = 60;
+
+/// One reading of this machine, in percent.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Reading {
+    pub cpu: f64,
+    pub memory: f64,
+}
+
+/// What reads this machine's utilisation. Each read is one tick's: CPU is measured since the
+/// read before.
+pub trait Reader: Send {
+    fn read(&mut self) -> Result<Reading, String>;
+}
+
+/// The reader of this machine, with a `System` of its own, built on the first read.
+#[derive(Default)]
+pub struct SystemReader {
+    system: Option<System>,
+}
+
+impl Reader for SystemReader {
+    fn read(&mut self) -> Result<Reading, String> {
+        let system = match &mut self.system {
+            Some(system) => system,
+            None => self.system.insert(
+                System::new_with_specifics(RefreshKind::nothing())
+                    .map_err(|error| format!("the system could not be read: {error}"))?,
+            ),
+        };
+        system.refresh_cpu_usage();
+        system.refresh_memory_specifics(MemoryRefreshKind::nothing().with_ram());
+        let memory = memory_percent(system.total_memory(), system.available_memory())
+            .ok_or("the total memory reads as 0")?;
+        Ok(Reading {
+            cpu: f64::from(system.global_cpu_usage()),
+            memory,
+        })
+    }
+}
+
+/// The share of `total` memory in use when `available` is free, in percent. `None` when no
+/// total was read.
+fn memory_percent(total: u64, available: u64) -> Option<f64> {
+    (total > 0).then(|| total.saturating_sub(available) as f64 / total as f64 * 100.0)
+}
+
+/// Records one row a minute from `reader`, at the time `now` gives in Unix seconds.
+pub struct Recorder<R, C> {
+    reader: R,
+    now: C,
+    ticks: u64,
+    /// Whether a reading has been taken, so the next one measures CPU over a whole tick.
+    primed: bool,
+}
+
+impl<R: Reader, C: Fn() -> i64> Recorder<R, C> {
+    pub fn new(reader: R, now: C) -> Self {
+        Self {
+            reader,
+            now,
+            ticks: 0,
+            primed: false,
+        }
+    }
+
+    /// One tick: reads the machine, deletes the rows past [`KEEP`] when it is their tick, and
+    /// stores the reading for this minute. A reading that fails, or one only priming, writes
+    /// nothing. Blocks on the store.
+    pub fn tick(&mut self, store: &Mutex<Store>) {
+        let reading = self.reader.read();
+        let now = (self.now)();
+        let forget = self.ticks.is_multiple_of(FORGET_EVERY);
+        self.ticks = self.ticks.wrapping_add(1);
+        let primed = self.primed;
+        self.primed |= reading.is_ok();
+        let row = match reading {
+            Ok(Reading { cpu, memory }) if cpu.is_finite() && memory.is_finite() => {
+                primed.then(|| (cpu.clamp(0.0, 100.0), memory.clamp(0.0, 100.0)))
+            }
+            Ok(reading) => {
+                tracing::warn!(?reading, "usage not recorded: the reading is not a number");
+                None
+            }
+            Err(error) => {
+                tracing::warn!(%error, "usage not recorded");
+                None
+            }
+        };
+        if !forget && row.is_none() {
+            return;
+        }
+        // A task that panicked while holding the store leaves it consistent: SQLite rolls back
+        // what it did not commit.
+        let mut store = store.lock().unwrap_or_else(PoisonError::into_inner);
+        if forget && let Err(error) = store.forget_usage_before(now.saturating_sub(KEEP)) {
+            tracing::warn!(%error, "old usage not deleted");
+        }
+        if let Some((cpu, memory)) = row
+            && let Err(error) = store.record_usage(minute(now), cpu, memory)
+        {
+            tracing::warn!(%error, "usage not recorded");
+        }
+    }
+}
+
+/// Records this machine's utilisation every [`USAGE_EVERY`], the first tick at once, each on
+/// the blocking pool so a busy store never stalls an async worker. Never returns.
+pub async fn run(store: Arc<Mutex<Store>>) {
+    let mut every = tokio::time::interval(USAGE_EVERY);
+    every.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let recorder = Arc::new(Mutex::new(Recorder::new(SystemReader::default(), unix_now)));
+    loop {
+        every.tick().await;
+        let (store, recorder) = (store.clone(), recorder.clone());
+        if let Err(error) = tokio::task::spawn_blocking(move || {
+            recorder
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .tick(&store);
+        })
+        .await
+        {
+            tracing::warn!(%error, "usage not recorded");
+        }
+    }
+}
+
+/// Now, in Unix seconds from this machine's clock. A clock before 1970 reads as 0.
+pub fn unix_now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| {
+            i64::try_from(since.as_secs()).unwrap_or(i64::MAX)
+        })
+}
+
+/// The start of the minute `at` falls in.
+fn minute(at: i64) -> i64 {
+    at.div_euclid(60) * 60
+}
+
+/// A machine's utilisation over a range, in buckets: what `POST /api/machines/{id}/usage`
+/// answers.
+#[derive(Debug, PartialEq, Serialize)]
+pub struct Usage {
+    pub bucket_seconds: i64,
+    /// The start of the bucket the range's first second falls in.
+    pub from: i64,
+    /// Now.
+    pub to: i64,
+    /// Each bucket with at least one row, lowest `at` first.
+    pub points: Vec<Point>,
+}
+
+/// The rows of one bucket.
+#[derive(Debug, PartialEq, Serialize)]
+pub struct Point {
+    /// The bucket's start, a multiple of the bucket size since the Unix epoch.
+    pub at: i64,
+    /// How many rows the bucket holds.
+    pub minutes: u32,
+    pub cpu_mean: f64,
+    pub cpu_max: f64,
+    pub memory_mean: f64,
+    pub memory_max: f64,
+}
+
+/// The bucket size, in seconds, for a range of `days`: one of 1, 7, 30 or 90.
+pub fn bucket_seconds(days: u32) -> Option<i64> {
+    match days {
+        1 => Some(900),
+        7 => Some(3_600),
+        30 => Some(14_400),
+        90 => Some(43_200),
+        _ => None,
+    }
+}
+
+/// The first second a range of `days` ending `now` asks for, its bucket's start. `None` for
+/// a range with no bucket size.
+pub fn range_from(days: u32, now: i64) -> Option<i64> {
+    let size = bucket_seconds(days)?;
+    Some(
+        now.saturating_sub(i64::from(days) * 86_400)
+            .div_euclid(size)
+            * size,
+    )
+}
+
+/// `rows` from the range of `days` ending `now`, in that range's buckets. Rows outside the
+/// range are left out. `None` for a range with no bucket size.
+pub fn buckets(days: u32, rows: &[UsageRow], now: i64) -> Option<Usage> {
+    let size = bucket_seconds(days)?;
+    let from = range_from(days, now)?;
+    #[derive(Default)]
+    struct Sums {
+        minutes: u32,
+        cpu: f64,
+        cpu_max: f64,
+        memory: f64,
+        memory_max: f64,
+    }
+    let mut buckets: BTreeMap<i64, Sums> = BTreeMap::new();
+    for row in rows.iter().filter(|row| (from..=now).contains(&row.at)) {
+        let sums = buckets.entry(row.at.div_euclid(size) * size).or_default();
+        sums.minutes += 1;
+        sums.cpu += row.cpu;
+        sums.cpu_max = sums.cpu_max.max(row.cpu);
+        sums.memory += row.memory;
+        sums.memory_max = sums.memory_max.max(row.memory);
+    }
+    let points = buckets
+        .into_iter()
+        .map(|(at, sums)| {
+            let minutes = f64::from(sums.minutes);
+            Point {
+                at,
+                minutes: sums.minutes,
+                cpu_mean: sums.cpu / minutes,
+                cpu_max: sums.cpu_max,
+                memory_mean: sums.memory / minutes,
+                memory_max: sums.memory_max,
+            }
+        })
+        .collect();
+    Some(Usage {
+        bucket_seconds: size,
+        from,
+        to: now,
+        points,
+    })
+}
 
 #[cfg(test)]
 mod tests {
@@ -194,6 +455,16 @@ mod tests {
         assert_eq!(rows(&store)[0].at, kept);
         recorder.tick(&store);
         assert_ne!(rows(&store)[0].at, kept, "the 60th tick deletes it");
+    }
+
+    #[test]
+    fn this_machine_reads_as_percentages() {
+        let mut reader = SystemReader::default();
+        for _ in 0..2 {
+            let Reading { cpu, memory } = reader.read().unwrap();
+            assert!((0.0..=100.0).contains(&cpu), "{cpu}");
+            assert!(memory > 0.0 && memory <= 100.0, "{memory}");
+        }
     }
 
     #[test]
