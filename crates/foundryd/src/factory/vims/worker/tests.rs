@@ -4260,3 +4260,23 @@ fn a_wait_noted_after_its_repo_was_forgotten_is_let_go_by_the_next_pass_here() {
     assert_eq!(place.waits_on, None);
     assert!(place.excused.is_empty(), "{:?}", place.excused);
 }
+
+#[test]
+fn a_run_s_place_looks_a_pause_under_way_up_once_a_pass_whatever_is_sent_meanwhile() {
+    let rig = Rig::new();
+    set_up(&rig);
+    rig.on("pause", r#"{"id":"op_p1","status":"running"}"#);
+    assert!(rig.worker().rest(build_id()).is_err());
+    for _ in 0..3 {
+        rig.on("operation show", r#"{"id":"op_p1","status":"running"}"#);
+    }
+    let worker = rig.paced(100, 100);
+    let shows = || rig.calls_of("operation show").len();
+    let before = shows();
+    assert!(!rig.place(&worker).rested);
+    // A call sent and a record written in the same pass do not make the place ask again.
+    worker.sending("another key");
+    assert!(!rig.place(&worker).rested);
+    assert!(!rig.place(&worker).rested);
+    assert_eq!(shows() - before, 1);
+}

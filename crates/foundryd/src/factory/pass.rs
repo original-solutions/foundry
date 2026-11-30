@@ -2042,6 +2042,25 @@ impl<'a, 'w> Pass<'a, 'w> {
         self.results.foreign.push(claim);
     }
 
+    /// The `limits.minutes` check of a run in `triage` or `building`, with what the host left out
+    /// of its time: what the pass says when the limit ended the run, `None` when it goes on.
+    fn time_limit(&self, ctx: &RunContext<'_>, k: &Known) -> Result<Option<String>, RunError> {
+        if !matches!(k.info.state, None | Some(State::Triage | State::Building)) {
+            return Ok(None);
+        }
+        let excused = self
+            .world
+            .worker
+            .host_place(&k.info.id)
+            .map(|place| place.excused)
+            .unwrap_or_default();
+        Ok(match building::time_limit(ctx, &k.info.id, &excused)? {
+            LimitStep::Stopped { reason } => Some(format!("stuck: {reason}")),
+            step @ (LimitStep::Abandoned | LimitStep::Ended) => Some(format!("limit: {step:?}")),
+            LimitStep::Within | LimitStep::Skipped { .. } => None,
+        })
+    }
+
     /// One run through its steps, routed as each step's module says.
     fn work_run(&mut self, k: &Known, reserved: &mut Reserved<'_>) -> Result<String, RunError> {
         let world = self.world;
@@ -2055,9 +2074,16 @@ impl<'a, 'w> Pass<'a, 'w> {
         // flight, which is not read while the session may be at work, does not hide it.
         let resume_has_it = gate_holds && resume::takes_from_the_gate(&ctx, &k.events);
         if gating::gate_running(&k.events) && !resume_has_it {
+            let unmade = !gating::gate_holds_slot(&k.events);
+            // A gate at a host not yet made waits on its build workspace's pause, on room or on
+            // a gate slot, with the run's clock running: `limits.minutes` ends a wait that never
+            // ends, as it does a build.
+            if unmade && let Some(said) = self.time_limit(&ctx, k)? {
+                return Ok(said);
+            }
             // Its slot is already counted: a gate in flight is polled, not placed. A gate at a
             // host not yet made holds none, so the pass takes one for it to be made with.
-            return self.gate(&ctx, run, !gating::gate_holds_slot(&k.events));
+            return self.gate(&ctx, run, unmade);
         }
         if k.seen.stop_requested && matches!(state, Some(State::Building | State::Stuck)) {
             match stop::advance(&ctx, run)? {
@@ -2067,19 +2093,8 @@ impl<'a, 'w> Pass<'a, 'w> {
                 other => return Ok(format!("stop: {other:?}")),
             }
         }
-        if matches!(state, None | Some(State::Triage | State::Building)) {
-            let excused = world
-                .worker
-                .host_place(run)
-                .map(|place| place.excused)
-                .unwrap_or_default();
-            match building::time_limit(&ctx, run, &excused)? {
-                LimitStep::Stopped { reason } => return Ok(format!("stuck: {reason}")),
-                step @ (LimitStep::Abandoned | LimitStep::Ended) => {
-                    return Ok(format!("limit: {step:?}"));
-                }
-                LimitStep::Within | LimitStep::Skipped { .. } => {}
-            }
+        if let Some(said) = self.time_limit(&ctx, k)? {
+            return Ok(said);
         }
         if (!gate_holds || resume_has_it)
             && matches!(
@@ -8905,6 +8920,34 @@ mod tests {
                 )
                 .unwrap();
             run
+        }
+
+        /// A Vims gate that waits on its build workspace's pause, which never finishes, is ended by
+        /// `limits.minutes`: the run's clock runs until a gate is made, and the gate step that
+        /// only waits does not skip the check.
+        #[test]
+        fn a_vims_gate_that_waits_on_its_pause_past_the_time_limit_makes_the_run_stuck() {
+            use crate::factory::ledger::system_ms;
+            use crate::factory::messages::TIME_LIMIT;
+            const TWO_HOURS_MS: u64 = 2 * 60 * 60 * 1000;
+            let mut rig = on_vims();
+            rig.ledger = rig
+                .ledger
+                .at(1)
+                .with_wall(Arc::new(|| system_ms() - TWO_HOURS_MS));
+            let run = a_vims_gate_requested(&mut rig);
+            rig.ledger = rig.ledger.at(1).with_wall(Arc::new(system_ms));
+            rig.worker.inner.on_rest(Err(WorkerError::Unreachable(
+                "the build workspace's pause is under way".into(),
+            )));
+            let report = rig.pass();
+            let said: Vec<&String> = report
+                .runs
+                .iter()
+                .filter(|(r, _)| *r == run)
+                .map(|(_, said)| said)
+                .collect();
+            assert_eq!(said, [&format!("stuck: {TIME_LIMIT}")], "{:?}", report.runs);
         }
 
         /// A Vims gate that waited is made with the gate slot the pass takes for it; with the one

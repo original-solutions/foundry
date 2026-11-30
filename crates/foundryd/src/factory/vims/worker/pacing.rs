@@ -267,8 +267,8 @@ impl VimsWorker<'_> {
 
     /// Where `run` stands on this host, from the records and what this holder knows. Nothing is
     /// asked of Vims, but for a workspace whose newest pause, or the wake after it, this holder
-    /// has not seen (after a restart or a takeover): they are looked up read-only by their keys,
-    /// as the vCPU count does, remembered until the pass writes a record or sends a call.
+    /// has not seen (after a restart or a takeover, or a pause still under way): they are looked
+    /// up read-only by their keys, as the vCPU count does, once a pass.
     pub(super) fn place_of(&self, run: &RunId) -> Option<HostPlace> {
         let entries: Vec<VimsWorkspace> = self
             .snapshot()
@@ -319,8 +319,14 @@ impl VimsWorker<'_> {
                 return false;
             }
             // A pause, or the wake after it, this holder has not seen: at rest when the workspace
-            // does not run, as the lookups by key read it (P2c, "Keys").
-            self.client().is_ok_and(|vims| !self.runs_now(vims, run, w))
+            // does not run, as the lookups by key read it (P2c, "Keys"), once a pass.
+            let workspace = workspace_id(run, w.role);
+            if let Some(rested) = self.memo().rested.get(&workspace).copied() {
+                return rested;
+            }
+            let rested = self.client().is_ok_and(|vims| !self.runs_now(vims, run, w));
+            self.memo().rested.insert(workspace, rested);
+            rested
         });
         let slotless = mine().any(|w| {
             let workspace = workspace_id(run, w.role);

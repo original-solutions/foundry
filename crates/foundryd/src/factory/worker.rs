@@ -270,7 +270,8 @@ pub trait Worker: Send + Sync {
     }
 
     /// Where `run` stands on its host. `None` from the fleet, and from a host with no record of
-    /// the run.
+    /// the run. Nothing is changed on the host; it may look a workspace up read-only, at most once
+    /// a pass, to tell whether it is at rest.
     fn host_place(&self, _run: &RunId) -> Option<HostPlace> {
         None
     }

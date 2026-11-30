@@ -9777,6 +9777,41 @@ mod tests {
             assert_eq!(creates(&rig), 0);
         }
 
+        /// The same for a gate whose build workspace's pause is still under way: the slot goes
+        /// back, and no room is asked.
+        #[test]
+        fn a_gate_at_a_host_placed_this_pass_that_waits_on_its_pause_gives_its_slot_back() {
+            let (rig, run) = requested();
+            rig.worker
+                .on_rest(Err(WorkerError::Unreachable(PAUSING.into())));
+            let ctx = rig.ctx();
+            let events = rig.events(&run);
+            let seen = read_progress(&events);
+            let gate = Gate {
+                ctx: &ctx,
+                run: &run,
+                shared: &shared(),
+                issue: run.issue(),
+                pr: seen.last_pr.clone().unwrap().pr,
+                url: seen.last_pr.unwrap().url,
+                session: session_id(&seen.thread_id.unwrap()).unwrap(),
+            };
+            let req = Log::read(&events).reqs.last().cloned().unwrap();
+            let mut slots = Slots {
+                runs_free: 0,
+                gates_free: 0,
+            };
+            assert_eq!(
+                gate.read_gate(req, &mut slots, true).unwrap(),
+                GateStep::Waiting {
+                    reason: PAUSING.into()
+                }
+            );
+            assert_eq!(slots.gates_free, 1, "the slot is given back");
+            assert!(rig.worker.gate_rooms().is_empty(), "no room is asked");
+            assert_eq!(creates(&rig), 0);
+        }
+
         #[test]
         fn a_gate_at_a_host_holds_a_gate_slot_only_once_it_is_made() {
             let (rig, run) = requested();

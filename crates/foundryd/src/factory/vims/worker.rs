@@ -1010,6 +1010,10 @@ pub struct VimsWorker<'a> {
 struct Memo {
     running: HashMap<WorkspaceId, bool>,
     untaken: HashSet<String>,
+    /// Whether each workspace whose newest pause or wake this holder had not seen runs, as the
+    /// pass's one lookup found it: a call sent or a record written does not clear it, since
+    /// what this holder sends or sees is in [`VimsState`] and read before it.
+    rested: HashMap<WorkspaceId, bool>,
 }
 
 impl<'a> VimsWorker<'a> {
