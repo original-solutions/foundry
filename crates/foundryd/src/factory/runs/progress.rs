@@ -29,7 +29,6 @@ use foundry_proto::factory::{RunEvent, RunId};
 use foundry_proto::ids::{MachineId, WorkspaceId};
 use serde_json::Value;
 
-use super::resume::{CLAIM_GIVEN_UP, CLAIM_MOVED};
 use super::{RunContext, RunError, TextAnswer};
 use crate::factory::gate;
 use crate::factory::github::read::{CheckState, CheckStatus};
@@ -319,7 +318,7 @@ pub struct Seen {
     pub machine: Option<String>,
     /// The machine the claim moved to: the newest `claim-moved <id>` step since the last
     /// `workspace-requested` step, unless a `claim-moved-given-up` step of the same machine
-    /// followed it; `None` for none. The rule of `resume::moved_to`.
+    /// followed it; `None` for none. Read by `resume::moved_to`, the one rule.
     pub claim_moved: Option<String>,
     /// The name in the newest `workspace-requested` step: the build workspace was asked for.
     pub workspace_requested: Option<String>,
@@ -844,15 +843,6 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                 if let Some(name) = step.strip_prefix(WORKSPACE_REQUESTED) {
                     seen.workspace_requested = Some(name.to_owned());
                     seen.workspace = None;
-                    seen.claim_moved = None;
-                }
-                if let Some(id) = step.strip_prefix(CLAIM_MOVED) {
-                    seen.claim_moved = uuid::Uuid::parse_str(id).is_ok().then(|| id.to_owned());
-                }
-                if let Some(id) = step.strip_prefix(CLAIM_GIVEN_UP)
-                    && seen.claim_moved.as_deref() == Some(id)
-                {
-                    seen.claim_moved = None;
                 }
                 if let Some(id) = step.strip_prefix(WORKSPACE_CREATED) {
                     seen.workspace = Some(id.to_owned());
@@ -1457,6 +1447,9 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
     };
     seen.worked_ms = worked.ms;
     seen.working_since = worked.since;
+    seen.claim_moved = super::resume::moved_to(events)
+        .0
+        .map(|machine| machine.to_string());
     seen
 }
 

@@ -503,7 +503,8 @@ pub struct Progress {
     pub thread_id: Option<String>,
     /// The id of the build workspace, once the worker answered its create.
     pub worktree: Option<String>,
-    /// The machine the run was claimed on, as its `claimed` line names it.
+    /// The machine of the run's newest workspace as the ledger writes it ([`pass::run_machine`]),
+    /// which the status comment names; a relaunch sets it to its target.
     pub machine: Option<String>,
     /// The run's newest pull request, for the status comment; none when absent.
     pub pr: Option<u64>,

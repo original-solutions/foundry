@@ -667,8 +667,10 @@ fn factory_items(
                             "The factory's run of {} on {} is stuck",
                             issue(&held.run),
                             // A machine id, or the kind of a host as the ledger writes it.
-                            uuid::Uuid::parse_str(machine)
-                                .map_or_else(|_| machine.clone(), |id| fleet.name(MachineId(id)))
+                            crate::factory::messages::machine_name(
+                                machine,
+                                &fleet.settings.machines
+                            )
                         ),
                         None => format!("The factory's run of {} is stuck", issue(&held.run)),
                     },

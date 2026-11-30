@@ -777,7 +777,7 @@ pub(super) fn read_round(events: &[RunEvent]) -> Option<Round> {
 
 /// The machine a claim moved to since its workspace was last asked for, and the machines it
 /// was moved to and given up.
-fn moved_to(events: &[RunEvent]) -> (Option<MachineId>, Vec<MachineId>) {
+pub(super) fn moved_to(events: &[RunEvent]) -> (Option<MachineId>, Vec<MachineId>) {
     let (mut moved, mut gave_up) = (None, Vec::new());
     for step in events.iter().filter_map(step_text) {
         if step.starts_with(WORKSPACE_REQUESTED) {

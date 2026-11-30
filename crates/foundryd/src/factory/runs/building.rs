@@ -1364,8 +1364,6 @@ mod tests {
         assert_eq!(rig.sim.writes(), Vec::<String>::new());
     }
 
-    /// The run went stuck under `code`, as the stuck path of every step records it.
-    #[track_caller]
     /// The machine a stuck comment of `run` names: its last session's, as the settings name it.
     fn stuck_machine(rig: &Rig, run: &RunId) -> Option<String> {
         let seen = rig.ctx().seen(run).unwrap();
@@ -1373,6 +1371,8 @@ mod tests {
             .map(|machine| rig.ctx().machine_name(machine))
     }
 
+    /// The run went stuck under `code`, as the stuck path of every step records it.
+    #[track_caller]
     fn assert_stuck(
         rig: &Rig,
         run: &RunId,
