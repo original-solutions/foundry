@@ -1,6 +1,6 @@
-# The board and the sidebar
+# The board and the Sessions list
 
-The board is the home of Foundry once any workspace exists. It shows every workspace as a card, with what each session is doing and what the workspace has changed. The sidebar beside it lists the same workspaces and terminals, and stays with you when you open a terminal.
+The board is the home of Foundry once any workspace exists. It shows every workspace as a card, with what each session is doing and what the workspace has changed. The **Sessions** list lists every terminal, and can stay beside the page when you open one.
 
 ![The board grouped by attention: the task line, the counts, a workspace card under Needs you with the Fleet alerts group beneath it, and workspace cards under Working](images/board-attention.png)
 
@@ -8,7 +8,7 @@ To get back to the board from anywhere, click **Foundry** or **Board** in the ba
 
 ## Project faces
 
-Every project has a face: two letters from its name on a small coloured tile, such as **ST** for storefront and **BA** for billing-api. Its workspaces carry it wherever they show: on a board card and a list line, in the sidebar, and beside the workspace name in a terminal's bar. The task box shows it on each project button. So in a long list you can tell which project a workspace belongs to without reading it. Point at a face to see the project's name.
+Every project has a face: two letters from its name on a small coloured tile, such as **ST** for storefront and **BA** for billing-api. Its workspaces carry it wherever they show: on a board card and a list line, and beside the workspace name in a terminal's bar. The task box shows it on each project button. So in a long list you can tell which project a workspace belongs to without reading it. Point at a face to see the project's name.
 
 The colours keep clear of the state colours, so a face never reads as a state. Each project keeps its colour when another is added, and every machine shows the same one. With more than six projects, colours repeat, and the letters tell them apart.
 
@@ -17,7 +17,7 @@ The colours keep clear of the state colours, so a face never reads as a state. E
 Each workspace is one card. The coloured bar on its left edge takes the colour of its most urgent terminal.
 
 - **Title.** The workspace name. Click it to open its most urgent terminal. Below it, the project and the branch, led by the project's face. A workspace that sits on a commit, with no branch, shows the first 7 characters of that commit instead, such as `demo · fedcba9`.
-- **Factory mark.** A workspace the factory builds in has a violet **factory #N** after its name, where N is the issue it builds. Click it to open the issue on GitHub. Its line in the board's list has the same mark. In the sidebar the mark is short, **#N**, since the workspace's name already says it is a factory task.
+- **Factory mark.** A workspace the factory builds in has a violet **factory #N** after its name, where N is the issue it builds. Click it to open the issue on GitHub. Its line in the board's list has the same mark. In the Sessions list the mark is short, **#N**, since the workspace's name already says it is a factory task.
 - **Machine name.** Shown at the right of the title when the fleet has more than one machine.
 - **Terminals.** One row per session or shell, most urgent first. A row has its state glyph, its name, and its state label. For a session on this machine, the row also has the title it took from its first prompt, and underneath what it is doing right now, such as "Edit src/auth/redirect.ts" or the question it asked you. Click a row to open that terminal. A card shows four rows, then "+N more". A workspace with none says "No terminals", and on this machine offers **New session** and **New shell** beside it.
 - **What Claude said.** When a session on this machine is **Ready** or **Ended**, what Claude said at the end of its last turn shows under its row, three lines at a time. Click it to read it all.
@@ -115,73 +115,46 @@ The timeline answers "what has each agent been doing". Each session on this mach
 
 The timeline only has turns from after this machine's daemon started.
 
-## The sidebar
+## The Sessions list
 
-The sidebar is the same fleet as a list. It sits at the left on a wide screen. From the top:
+The board is the directory of workspaces. The **Sessions** list is the one list of terminals: every session and shell of the fleet, grouped by state.
 
-- **Foundry** goes to the board.
-- The header has **Collapse sidebar**, on a wide screen only, and a close button when the sidebar is a drawer. The places, **Jump to**, **New task** and **Settings** are in the top bar. `Cmd+,` (`Ctrl+,` on Windows and Linux) opens Settings too, except in a text field or a terminal.
-- Each machine has a status dot, its name, and its status. Click the name to open the machine's page in [Settings](settings.md), with its name, limits, waiting release and [what it keeps](settings.md#what-a-machine-keeps), such as its GitHub tokens. Under it, a load bar and one line of numbers, such as "2.88/core · 8.1 GB mem · 59.8 GB disk · 4 sessions". Point at the line for fuller numbers. The bar turns amber at 0.7 load per core and red at 1.
-- Under the numbers, when there is something to sweep, the machine's sweep line. **Clear N ended** clears every terminal that ended in any of its workspaces, as each workspace's own **Clear N ended** does. **Archive N empty** archives every workspace with no terminals left, except one a live factory run still builds in (a held-up run's, stuck or needing answers on its issue, is swept once its build session has ended: its next attempt starts a new workspace from what is on `origin`, its pull request, its branch or the base, never from the old worktree), and, until the factory's status has arrived, any of a project whose factory is on. It does not ask first, and it never forces: a workspace with uncommitted or unpushed work is kept, and so is one a factory session still runs in, a held-up run's included, even with no terminals shown ([Archive a workspace](sessions.md#archive-a-workspace)). The line says how many were kept. The button reads **Archiving N…** while it runs, and each card being archived says so too. Branches stay. While the page shows the fleet this browser remembered, or the link to the daemon is lost, both buttons wait for the daemon's word.
-- Under a machine, its workspaces. **Fold all** at the right of the machine line folds every workspace, and then reads **Unfold all**.
-- **Keyboard** at the bottom lists every key the app answers. `?` opens it too.
+Press **Sessions** in the top bar, or `Cmd+B` (`Ctrl+B` on Windows and Linux, outside a terminal), to open it, and again to close it. The button shows the key.
 
-### Folding
+Rows are grouped **Needs you**, **Working**, **Ready**, **Ended** and **Unreachable**, with empty groups left out. **Needs you** holds exactly what the board's Needs you lane holds. Each row shows its state, its workspace, the factory issue as **#N** when it is a factory run's, the terminal's name with what it is doing or its title, and its machine when there is more than one. A row is a link to its terminal. **Ended** has a **Clear N** button that clears the terminals in it.
 
-A folded workspace shows its project's face, its name and a strip of state glyphs, most urgent first. The strip shows six, then "+N". Click a glyph to open that terminal. Click the face or the name to unfold.
+### Docked or floating
 
-Under its name, a folded workspace shows its project, then where its work stands, such as "Draft PR #307 · Checks running", "Building", "Pushed · No PR yet" or "PR #9 merged", the pull request a link to it on GitHub. An unfolded workspace ends that line with its branch, or its commit when it has no branch, unless the branch is the workspace's own name, as a factory task's is. Under that line come its terminals, one line each: the state glyph, the name, then what the session is doing right now, such as "Edit src/auth/redirect.ts" or the question it asks you, or, with nothing in flight, its title (the name you gave it, or its first prompt), and last the state label. While the step shows, point at the row to read the title.
+The list floats over the page at the left. Picking a session, opening a terminal from elsewhere, `Esc` or a click in the main pane closes it. **Dock beside the page** keeps it open as a column instead, and picking a session leaves it open; **Undock** floats it again. Whether it is docked is kept in this browser. A docked list is open when the page loads.
 
-A thin bar hangs from each workspace's face to its bottom, folded or not, so you can see where one workspace ends and the next begins. It takes the colour of the workspace's most urgent terminal, the same colour as the bar on its board card.
-
-The workspace you are in unfolds by itself and folds again when you leave. One you unfolded yourself stays open. Which are open is kept in this browser.
-
-![The sidebar: the header's button, the machine line, two workspaces unfolded with the actions of one shown, and two folded](images/board-sidebar.png)
-
-### A workspace's actions
-
-Point at an unfolded workspace and a row of buttons shows on its name's line, after the name and before any factory mark. On a touch screen they are always shown.
-
-- **Changes.** Opens the changes sheet.
-- **New session.** Asks for a model and a first prompt, then starts Claude Code in this workspace.
-- **New shell.** Opens a shell in this workspace. It shows in the list, where you can open it.
-- **Clear N ended.** Only when some terminals have ended.
-- **Archive.** Shows for a workspace on any machine.
-
-[End, clear and archive](sessions.md#end-clear-and-archive) says what the last two do.
-
-Right-click a terminal anywhere it is listed, or press and hold it on a touch screen, for its menu. That is in the sidebar, on a board card, in the rail's Sessions list, or in a tab. [The terminal's menu](sessions.md#the-terminals-menu) lists what it offers.
+Opened by you, the list starts on the terminal you are in, or on its first row. It is one Tab stop, docked or not.
 
 ### Using the keyboard
 
-The workspace list is one Tab stop. Once inside:
-
-- `Up` and `Down` move between workspaces and terminals.
-- `Right` unfolds a workspace or goes into it. `Left` folds it, or from a terminal goes up to its workspace.
+- `Up` and `Down` move between rows.
 - `Home` and `End` go to the first and last.
-- Typing letters goes to the next entry whose name starts with them.
-- `Enter` opens a terminal, or folds and unfolds a workspace.
+- `Enter` opens the terminal.
 
-## The rail
+Right-click a row, or press and hold it on a touch screen, for the terminal's menu. The same menu is on a board card and in a tab. [The terminal's menu](sessions.md#the-terminals-menu) lists what it offers. Its **Rename** renames the session, not the workspace: it opens the terminal and edits the name in its tab ([Rename a session](sessions.md#rename-a-session)).
 
-The rail is the sidebar squeezed to a strip as narrow as a button. It gives a terminal more room. It holds only buttons; **Sessions** lists every terminal when you want them.
+### A workspace's actions
 
-![The rail with its Sessions list open beside it, grouped Needs you, Working, Ready and Ended](images/board-rail.png)
+A workspace's own actions are on its terminal's menu, on its tab strip and on its Board card.
 
-Press the **Collapse sidebar** button in the sidebar header, or `Cmd+B` (`Ctrl+B` on Windows and Linux, outside a terminal). **Expand sidebar** on the rail, or the same key, brings the list back.
+- **Changes** opens the changes sheet. It is in the terminal's bar, on the menu and on the Board card.
+- **New session** and **New shell** start another terminal in the workspace. They are behind the **+** in the tab strip, on the menu, and on the card of a workspace with no terminals.
+- **Archive** is the box button on the Board card, and is on the menu too.
 
-On the rail, from the top:
+[End, clear and archive](sessions.md#end-clear-and-archive) says what clear and archive do.
 
-- **Sessions**, with a badge counting the terminals that need you, when any do.
-- At the bottom, **Expand sidebar**. The places, **Jump to**, **New task** and **Settings** stay in the top bar above the rail.
+### Tidy the fleet
 
-**Sessions** opens every session and shell of the fleet as one list, grouped **Needs you**, **Working**, **Ready**, **Ended** and **Unreachable**, with empty groups left out. **Needs you** holds exactly what the board's Needs you lane holds. Each row shows its state, its workspace, the factory issue when it is a factory run's, the terminal's name with what it is doing or its title, and its machine when there is more than one. A row is a link to its terminal, and right-clicking it opens the terminal's menu, whose **Rename** opens the terminal and edits the name in its tab. **Ended** has a **Clear N** button that clears the terminals in it.
+The header of the Board's **Quiet** lane has two buttons for the whole fleet, or for the one machine when the board is filtered to it. The lane shows, with no cards, whenever either button has something to do.
 
-The list floats over the terminal. Picking a session or opening one from a row's menu, `Esc`, or a click in the main pane closes it. **Dock beside the rail** keeps it open as a column instead, and picking a session leaves it open; **Undock** floats it again. Whether it is docked is kept in this browser.
+- **Clear N ended** clears every terminal that ended, in any workspace. It does not ask first.
+- **Archive N empty** archives every workspace with no terminals left, except one a live factory run still builds in (a held-up run's, stuck or needing answers on its issue, is swept once its build session has ended: its next attempt starts a new workspace from what is on `origin`, its pull request, its branch or the base, never from the old worktree), and, until the factory's status has arrived, any of a project whose factory is on. It does not ask first, and it never forces: a workspace with uncommitted or unpushed work is kept, and so is one a factory session still runs in, a held-up run's included, even with no terminals shown ([Archive a workspace](sessions.md#archive-a-workspace)). A line says how many were kept. Branches stay.
 
-Opened from its button, the list starts on the terminal you are in, or on its first row. It is one Tab stop, docked or not, and `Up`, `Down`, `Home` and `End` move through it.
-
-The choice of rail or list is kept in this browser. With none kept, a window narrower than 1024 pixels starts on the rail.
+While the page shows the fleet this browser remembered, or the link to the daemon is lost, both buttons wait for the daemon's word.
 
 ## Jump to anything
 
@@ -196,7 +169,7 @@ Type a few words. A row matches when it holds every word, in any of its workspac
 - `Tab` lists what you can do with the picked terminal, as its right-click menu does. Type to narrow that list and press `Enter` to do the picked one. `Esc`, `Shift+Tab` or `Backspace` in an empty box goes back.
 - On a wide screen, a preview beside the list shows what the highlighted session was asked, its last turn, what Claude said and what its workspace changed. For a session on another machine it says which machine keeps them.
 - With nothing typed, the views sit in a row over the list: **Board**, **Shipping**, **Timeline**, **Machines**, **Factory** and **Settings**, the one you are on marked **Here**. Pick one to go there, from a terminal or a phone too.
-- **Do** lists the app's actions, each with the key that does it from anywhere: **New task**, **Next that needs you** (with how many need you), **Changes in** the open terminal's workspace while a terminal is open, **Collapse sidebar** or **Expand sidebar** on a wide screen, **Switch to light theme** or **Switch to dark theme**, and **Keyboard shortcuts**. After them, **Settings: Factory**, **Settings: Notifications** and the like open each page of Settings. They come after the sessions and shells.
+- **Do** lists the app's actions, each with the key that does it from anywhere: **New task**, **Next that needs you** (with how many need you), **Changes in** the open terminal's workspace while a terminal is open, **Sessions**, which opens or closes the Sessions list, **Switch to light theme** or **Switch to dark theme**, and **Keyboard shortcuts**. After them, **Settings: Factory**, **Settings: Notifications** and the like open each page of Settings. They come after the sessions and shells.
 - After the actions come **New shell in** each workspace. Pick one to open a shell there.
 - Once you type, the views and actions that match come first, so `mach` then `Enter` opens the machines view and `keys` the list of keys.
 - The last row, **New task "your words"**, opens the New task dialog with what you typed. If nothing matches, the palette says "Nothing matches" and that `Enter` makes it a task for Claude.
@@ -269,13 +242,13 @@ If the page has never heard from the daemon and remembers nothing, it fills with
 
 ## On a narrow screen
 
-On a phone, the board is the home and the sidebar is a drawer.
+On a phone, the board is the home and the Sessions list is a page.
 
 ![The board on a phone: a one-line summary, the task box, two cards under Needs you with the Fleet alerts group beneath them, and the bottom bar](images/board-narrow.png)
 
 - A line above the task box sums the fleet, such as "2 need you · 2 working · 1 quiet": the terminals that need you, the same count as the **Board** badge, then the workspaces working and quiet.
-- A bar at the bottom has **Board**, **Factory**, **Machines** and **Workspaces**. The first three are the top bar's links, and the page you are on is marked. **Board** carries a badge with how many terminals need you, the same count as the top bar's **Board**, **Factory** one with how many runs are held up, and **Machines** a red dot while a machine is offline. The lens links, **Lanes**, **Shipping** and **Timeline**, sit in the board's head. **Workspaces** opens the sidebar as a drawer, and the close button or `Esc` shuts it.
+- A bar at the bottom has **Board**, **Factory**, **Machines** and **Sessions**. The first three are the top bar's links, and the page you are on is marked. **Board** carries a badge with how many terminals need you, the same count as the top bar's **Board**, **Factory** one with how many runs are held up, and **Machines** a red dot while a machine is offline. The lens links, **Lanes**, **Shipping** and **Timeline**, sit in the board's head. **Sessions** shows the Sessions list as a page in place of the board, with the bar still under it and the tab marked as the page you are on. Pick a session to open it, or tap another tab to leave. It has no close button.
 - The bar across the top shows the mark, **Jump to**, **New task** and **Settings**.
 - The strip to what needs you sits at the top of every page but the Lanes lens, as on a wide screen, with the **N alerts** chip beside it while the fleet has alerts. The tasks waiting for a machine sit under the task box, and the fleet's alerts in the **Needs you** section.
 - Toasts appear at the top.
-- Open a terminal and its header opens the drawer too. See [On a phone](sessions.md#on-a-phone).
+- Open a terminal and its header has a **Sessions** button that shows the list too. See [On a phone](sessions.md#on-a-phone).

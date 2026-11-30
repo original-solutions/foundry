@@ -72,8 +72,9 @@
 //!   no gate while the run is this step's: [`gating::interrupted`] applies the gate's own rules
 //!   (a gate on a machine that is not gone archived by force first, holding its slot until it
 //!   is archived or left, which is [`Wait::Gate`] while an "unreachable" answer is waited out),
-//!   and a fifth failure to run is the gate's stuck, with no interruption recorded. A session
-//!   at rest when last seen stays the gate's (#294).
+//!   and a fifth failure to run is the gate's stuck, with no interruption recorded (or, if its
+//!   stuck path finds the issue closed, the run's abandonment or end). A session at rest when
+//!   last seen stays the gate's (#294).
 //!
 //! Where it differs from the runner:
 //!
@@ -929,6 +930,8 @@ fn pass(ctx: &RunContext<'_>, run: &RunId, placed: Option<Target>) -> Result<Res
                     Interrupted::Clear => {}
                     Interrupted::Waiting => return Ok(ResumeStep::Waiting(Wait::Gate)),
                     Interrupted::Stuck { reason } => return Ok(ResumeStep::Stuck { reason }),
+                    Interrupted::Abandoned => return Ok(ResumeStep::Abandoned),
+                    Interrupted::Ended => return Ok(ResumeStep::Ended),
                 }
             }
             decide(ctx, run, &events, &seen, &mut at, &ended)
@@ -8038,6 +8041,65 @@ mod tests {
             assert!(interruptions(&rig, &run).is_empty());
             assert_eq!(rig.ctx().seen(&run).unwrap().state, Some(State::Stuck));
             assert!(create_calls(&rig).is_empty());
+        }
+
+        /// The pass snapshot holds the issue open, and the gate's stuck path's own live read
+        /// finds it closed.
+        fn closed_behind_the_snapshot(rig: &mut Rig) {
+            rig.view = at_work(UNREACHABLE_FOR);
+            rig.sim.set_closed(true);
+            rig.snapshot = Some(snapshot_holding(&["factory:building"], &[LOGIN], UPDATED));
+        }
+
+        /// The run is finished by the step and nothing else: no interruption recorded, no
+        /// resume spent, no gate asked for.
+        fn finished_and_nothing_spent(rig: &Rig, run: &RunId) {
+            assert!(rig.finished(run));
+            assert!(interruptions(rig, run).is_empty());
+            assert!(create_calls(rig).is_empty());
+            assert!(rig.sim.writes().is_empty(), "{:?}", rig.sim.writes());
+        }
+
+        /// A gate in flight whose cut-off failure is the attempt's fifth, on an issue a person
+        /// closed: the gate's stuck path finds the run abandoned, and so does the step.
+        #[test]
+        fn a_fifth_failure_to_run_on_an_issue_a_person_closed_abandons_the_run() {
+            let (mut rig, run) = reported();
+            fifth_in_flight(&rig, &run);
+            closed_behind_the_snapshot(&mut rig);
+            assert_eq!(pass(&rig, &run), ResumeStep::Abandoned);
+            finished_and_nothing_spent(&rig, &run);
+        }
+
+        /// As above, on an issue the run's own merged pull request closed.
+        #[test]
+        fn a_fifth_failure_to_run_on_an_issue_the_runs_own_merge_closed_ends_the_run() {
+            let (mut rig, run) = reported();
+            fifth_in_flight(&rig, &run);
+            closed_behind_the_snapshot(&mut rig);
+            rig.sim.set_pull(
+                12,
+                SimPull {
+                    state: "MERGED",
+                    ..pr_on(PR_BRANCH, false)
+                },
+            );
+            assert_eq!(pass(&rig, &run), ResumeStep::Ended);
+            finished_and_nothing_spent(&rig, &run);
+        }
+
+        /// A fifth failure to run with no stuck path begun, on an issue a person closed.
+        #[test]
+        fn a_fifth_failure_to_run_with_no_stuck_path_begun_on_a_closed_issue_abandons_the_run() {
+            let (mut rig, run) = reported();
+            fifth_in_flight(&rig, &run);
+            rig.step(&run, "gate-archiving 5");
+            rig.step(&run, "gate-archived 5");
+            rig.step(&run, &format!("{GATE_COULD_NOT_RUN}1 5 5 - {GATE_CUT_OFF}"));
+            closed_behind_the_snapshot(&mut rig);
+            assert!(takes_from_the_gate(&rig.ctx(), &rig.events(&run)));
+            assert_eq!(pass(&rig, &run), ResumeStep::Abandoned);
+            finished_and_nothing_spent(&rig, &run);
         }
 
         /// A gate whose create is not answered and that the fleet does not show yet may still

@@ -13,9 +13,9 @@ export const keyGroups: { where: string; keys: [string[], string][] }[] = [
       [[mod, "J"], "Go to the next terminal that needs you"],
       [[mod, "F"], "Find in the open terminal"],
       [[mod, "\\"], "Open a terminal beside this one, or close the split"],
-      [[mod, "B"], "Collapse the workspaces list to a rail, or expand it"],
+      [[mod, "B"], "Open or close the Sessions list"],
       [[mod, ","], "Settings"],
-      [["Esc"], "Close what is on top: a dialog, sheet, drawer or card"],
+      [["Esc"], "Close what is on top: a dialog, sheet or card"],
       [["?"], "This list"],
     ],
   },
@@ -27,14 +27,9 @@ export const keyGroups: { where: string; keys: [string[], string][] }[] = [
     ],
   },
   {
-    where: "The workspaces list",
+    where: "The Sessions list",
     keys: [
-      [["↑", "↓"], "Move between workspaces and terminals"],
-      [["→", "←"], "Unfold or fold a workspace; ← from a terminal goes to its workspace"],
-      [["Home", "End"], "The first or the last"],
-      [["a–z"], "The next one whose name starts with what you type"],
-      [["Enter"], "Open the terminal, or fold the workspace"],
-      [["↑", "↓"], "Move through the rail's Sessions list"],
+      [["↑", "↓"], "Move through the Sessions list"],
       [["Home", "End"], "The first or the last in the Sessions list"],
     ],
   },
@@ -128,7 +123,7 @@ export function KeyList() {
   );
 }
 
-/** The list of every key the app answers, opened by ? or the sidebar's Keyboard button. */
+/** The list of every key the app answers, opened by ? or the palette's Keyboard shortcuts. */
 export function KeySheet({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
   return (
     <Modal open={open} onOpenChange={onOpenChange} wide title="Keyboard" description="Every key Foundry answers, by where it works. Esc closes this.">

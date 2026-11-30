@@ -25,12 +25,13 @@ const calm = [sample(ME, 1), sample(OTHER, 1)];
 const asking: AnyRecord[] = [...calm, workspace(ME, "w1", "fix login"), terminal(ME, "t1", "w1"), session(ME, "s1", "w1", "t1", "waiting_for_you")];
 const askingTwice: AnyRecord[] = [...calm, workspace(ME, "w1", "fix login"), terminal(ME, "t1", "w1"), terminal(ME, "t2", "w1"), session(ME, "s1", "w1", "t1", "waiting_for_you"), session(ME, "s2", "w1", "t2", "waiting_for_you")];
 
-async function show(records: AnyRecord[], over: { online?: string[]; factory?: ReturnType<typeof factoryStatuses>; path?: string; alerts?: FleetAlertsSummary } = {}) {
+async function show(records: AnyRecord[], over: { online?: string[]; factory?: ReturnType<typeof factoryStatuses>; path?: string; alerts?: FleetAlertsSummary; sessionsOpen?: boolean } = {}) {
   const onJump = vi.fn();
+  const onSessions = vi.fn();
   const onCreate = vi.fn();
   const machines = fleet(records, two, {}, over.online);
-  await renderApp(<TopBar machines={machines} factory={over.factory} alerts={over.alerts ?? { count: 0, failed: false, present: false }} onJump={onJump} onCreate={onCreate} />, over.path);
-  return { onJump, onCreate };
+  await renderApp(<TopBar machines={machines} factory={over.factory} alerts={over.alerts ?? { count: 0, failed: false, present: false }} sessionsOpen={over.sessionsOpen ?? false} onSessions={onSessions} onJump={onJump} onCreate={onCreate} />, over.path);
+  return { onJump, onCreate, onSessions };
 }
 
 describe("TopBar", () => {
@@ -49,6 +50,26 @@ describe("TopBar", () => {
     expect(onJump).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole("button", { name: "New task" }));
     expect(onCreate).toHaveBeenCalledTimes(1);
+  });
+
+  it("has a Sessions button showing the key, which toggles the list, and says whether it shows", async () => {
+    const { onSessions } = await show(calm);
+    const button = screen.getByRole("button", { name: "Sessions" });
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+    expect(button.querySelector("kbd")!.textContent).toMatch(/^(⌘B|Ctrl B)$/);
+    expect(button.querySelector("kbd")!.getAttribute("aria-hidden")).toBe("true");
+    fireEvent.click(button);
+    expect(onSessions).toHaveBeenCalledTimes(1);
+  });
+
+  it("marks the Sessions button expanded while the list shows", async () => {
+    await show(calm, { sessionsOpen: true });
+    expect(screen.getByRole("button", { name: "Sessions" }).getAttribute("aria-expanded")).toBe("true");
+  });
+
+  it("hides the Sessions button below md, where the bottom bar's Sessions tab is", async () => {
+    await show(calm);
+    expect(screen.getByRole("button", { name: "Sessions" }).className.split(" ")).toEqual(expect.arrayContaining(["hidden", "md:flex"]));
   });
 
   it("hides the destinations below md and keeps the mark, Jump to, New task and Settings", async () => {
