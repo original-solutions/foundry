@@ -2225,6 +2225,32 @@ async fn a_factory_catch_up_from_zero_that_ran_to_its_end_asks_from_the_cursor_a
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_factory_catch_up_from_zero_sent_in_several_messages_ends_with_the_one_holding_the_end() {
+    let peer = MachineId::random();
+    let fleet = Fleet::start_with(1, &[peer]);
+    let a = &fleet.daemons[0];
+    let theirs = events_of(peer, 6);
+
+    // A first message short of the end the peer's hello named does not end the catch-up.
+    let (mut conn, hello) = link_as(a, peer, 6).await;
+    assert_eq!(asked_above(&hello, peer), 0, "{hello}");
+    send_factory(&mut conn, &theirs[..3]).await;
+    drop(conn);
+    let (mut conn, hello) = link_as(a, peer, 6).await;
+    assert_eq!(asked_above(&hello, peer), 0, "{hello}");
+
+    // On one link, that message and then a second that holds the record at the end, with
+    // another of the peer's after it, end it.
+    send_factory(&mut conn, &theirs[..3]).await;
+    let (end, after) = (theirs[5].clone(), theirs[4].clone());
+    send_factory(&mut conn, &[theirs[3].clone(), end, after]).await;
+    drop(conn);
+    assert_eq!(lock(&a.store).factory_versions().unwrap()[&peer], 6);
+    let (_conn, hello) = link_as(a, peer, 6).await;
+    assert_eq!(asked_above(&hello, peer), 6, "{hello}");
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_peer_whose_hello_names_no_factory_record_of_its_own_is_asked_from_zero_again() {
     let peer = MachineId::random();
     let fleet = Fleet::start_with(1, &[peer]);
