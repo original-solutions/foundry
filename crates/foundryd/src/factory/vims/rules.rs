@@ -2,8 +2,10 @@
 //! login its runs act as, and whether the templates exist and check out the project's repo.
 //!
 //! The acting coordinator checks the cheap rules from the settings it holds, then asks Vims once
-//! ([`ask_vims`]) when all of them pass. Every reason here is a fixed phrase that reads
-//! after a machine's id and names the rule; none carries a setting value, and none carries what
+//! ([`ask_vims`]) when all of them pass, for a turn-on and for a change of the templates of a
+//! project Vims stays on for. A turn-on asks about the login too; a change asks about the
+//! templates only. Every reason here is a fixed phrase that reads
+//! after a machine's id and names the rule and the edit that was made; none carries a setting value, and none carries what
 //! Vims said, which can quote output.
 
 use std::sync::Arc;
@@ -34,27 +36,52 @@ pub const NO_TOKEN: &str =
 pub const OWNER_IN_USE: &str =
     "cannot take an owner out of host:vims.owners while a project of that owner has vims on";
 
-/// The reason for a turn-on on a coordinator that has no Vims client to ask.
-pub const NO_CLIENT: &str = "has no Vims client to ask, so it cannot turn vims on";
+/// The reason for an ask on a coordinator that has no Vims client, for `ask`.
+pub fn no_client(ask: &VimsAsk) -> String {
+    format!("has no Vims client to ask, so it {}", ask.lead())
+}
 
-/// The reason for a turn-on whose project changed while Vims was asked too many times.
-pub const CHANGED_WHILE_ASKED: &str =
-    "cannot turn vims on: the project changed while Vims was asked; try again";
+/// The reason for an ask whose project changed while Vims was asked too many times, for `ask`.
+pub fn changed_while_asked(ask: &VimsAsk) -> String {
+    format!(
+        "{}: the project changed while Vims was asked; try again",
+        ask.lead()
+    )
+}
 
-/// What a turn-on asks of Vims: the repo's owner and repo, the login the project would act as
-/// and the templates it names.
+/// What the coordinator asks of Vims before it numbers an edit that turns Vims on, or that
+/// changes the templates of a project Vims stays on for: the repo's owner and repo, the login
+/// when a turn-on asks for it, and the templates named.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TurnOn {
+pub struct VimsAsk {
     /// The owner of the repo, as its URL spells it.
     pub owner: String,
     /// The repo as `owner/name`.
     pub repo: String,
-    /// `host:vims.login`, the login the project would act as.
-    pub login: String,
+    /// `host:vims.login`, the login the project would act as, which Vims must name for the
+    /// owner. `Some` only at turn-on: a change of templates asks nothing of the login.
+    pub login: Option<String>,
     /// The build template.
     pub template: String,
     /// The gate template, when one is named.
     pub gate_template: Option<String>,
+}
+
+impl VimsAsk {
+    /// How a reason for this ask begins: it names the edit that was made.
+    pub fn lead(&self) -> &'static str {
+        lead(self.login.is_some())
+    }
+}
+
+/// How a reason for an edit begins: a turn-on, or a change of the templates of a project Vims
+/// stays on for.
+pub fn lead(turning_on: bool) -> &'static str {
+    if turning_on {
+        "cannot turn vims on"
+    } else {
+        "cannot change the vims templates"
+    }
 }
 
 /// Vims's fleet settings as `held` has them, or the defaults when it has none.
@@ -95,78 +122,90 @@ pub fn allowed(held: &SharedSettings, url: &str) -> bool {
     owner_of(url).is_some_and(|owner| owner_listed(&owners(held), &owner))
 }
 
-/// The reason for a turn-on whose Vims calls did not all end by the deadline.
-pub const NOT_IN_TIME: &str = "cannot turn vims on: Vims did not answer in time; try again";
+/// The reason for an ask whose Vims calls did not all end by the deadline, led by `lead`.
+fn not_in_time(lead: &str) -> String {
+    format!("{lead}: Vims did not answer in time; try again")
+}
 
-/// The reason for a turn-on whose Vims call gave no answer to decide on, which leaves out the
-/// error's text: it can quote output.
-pub const COULD_NOT_ASK: &str = "cannot turn vims on: Vims could not be asked, so its login and \
-                                 templates are not known; try again";
+/// The reason for an ask whose Vims call gave no answer to decide on, led by `lead`. It leaves
+/// out the error's text: it can quote output.
+fn could_not_ask(lead: &str) -> String {
+    format!("{lead}: Vims could not be asked, so what it has is not known; try again")
+}
 
-/// The reason for a turn-on whose template name starts with `-`, which `vims` would read as a
-/// flag.
-pub const TEMPLATE_DASH: &str = "cannot turn vims on with a template name that starts with `-`";
+/// The reason for a template name that starts with `-`, which `vims` would read as a flag, led
+/// by `lead`.
+pub fn template_dash(lead: &str) -> String {
+    format!("{lead}: a template name starts with `-`")
+}
 
-/// Asks Vims whether `ask` may go ahead: `vims github` must name `ask.login` for the owner, and
-/// each template named must exist, not be retired and have the project's repo as a source. Its
-/// calls (the logins, the template and the gate template) run together, each on a blocking thread, and all
-/// ended by `until`: past it the turn-on is refused as not answered in time. A call still
-/// running then is left to end on its own, within the 30 seconds one call has.
+/// Asks Vims whether `ask` may go ahead: when it has a login, `vims github` must name it for the
+/// owner; and each template named must exist, not be retired and have the project's repo as a
+/// source. Its calls (the logins, the template and the gate template) run together, each on a
+/// blocking thread, and all ended by `until`: past it the ask is refused as not answered in
+/// time. A call still running then is left to end on its own, within the 30 seconds one call
+/// has. Each reason begins with [`VimsAsk::lead`].
 pub async fn ask_vims(
     vims: Arc<dyn Vims>,
-    ask: TurnOn,
+    ask: VimsAsk,
     until: tokio::time::Instant,
 ) -> Result<(), String> {
+    let lead = ask.lead();
     let together = async {
-        let login = {
-            let (vims, ask) = (vims.clone(), ask.clone());
-            tokio::task::spawn_blocking(move || check_login(&*vims, &ask))
-        };
+        let login = ask.login.clone().map(|login| {
+            let (vims, owner) = (vims.clone(), ask.owner.clone());
+            tokio::task::spawn_blocking(move || check_login(&*vims, &owner, &login))
+        });
         let template = {
             let (vims, ask) = (vims.clone(), ask.clone());
             tokio::task::spawn_blocking(move || {
-                check_template(&*vims, &ask.template, &ask.repo, "the template")
+                check_template(&*vims, &ask, &ask.template, "the template")
             })
         };
         let gate = ask.gate_template.clone().map(|name| {
-            let (vims, repo) = (vims.clone(), ask.repo.clone());
+            let (vims, ask) = (vims.clone(), ask.clone());
             tokio::task::spawn_blocking(move || {
-                check_template(&*vims, &name, &repo, "the gate template")
+                check_template(&*vims, &ask, &name, "the gate template")
             })
         });
-        let mut answers = vec![login.await, template.await];
+        let mut answers = Vec::new();
+        if let Some(login) = login {
+            answers.push(login.await);
+        }
+        answers.push(template.await);
         if let Some(gate) = gate {
             answers.push(gate.await);
         }
         for answer in answers {
-            answer.unwrap_or_else(|_| Err(COULD_NOT_ASK.to_owned()))?;
+            answer.unwrap_or_else(|_| Err(could_not_ask(lead)))?;
         }
         Ok(())
     };
     tokio::time::timeout_at(until, together)
         .await
-        .unwrap_or_else(|_| Err(NOT_IN_TIME.to_owned()))
+        .unwrap_or_else(|_| Err(not_in_time(lead)))
 }
 
-/// Checks that `vims github` names `ask.login` for the owner, without case.
-fn check_login(vims: &dyn Vims, ask: &TurnOn) -> Result<(), String> {
-    let links = vims.github().map_err(|_| COULD_NOT_ASK.to_owned())?;
+/// Checks that `vims github` names `login` for `owner`, without case.
+fn check_login(vims: &dyn Vims, owner: &str, login: &str) -> Result<(), String> {
+    let lead = lead(true);
+    let links = vims.github().map_err(|_| could_not_ask(lead))?;
     let named = links
-        .login_for(&ask.owner)
-        .is_some_and(|login| login.eq_ignore_ascii_case(&ask.login));
+        .login_for(owner)
+        .is_some_and(|named| named.eq_ignore_ascii_case(login));
     if named {
         Ok(())
     } else {
-        Err(
-            "cannot turn vims on until Vims names host:vims.login for the repo's organisation"
-                .into(),
-        )
+        Err(format!(
+            "{lead} until Vims names host:vims.login for the repo's organisation"
+        ))
     }
 }
 
-/// Checks that Vims has `name`, that it is not retired and that `repo` is one of its sources;
-/// `which` says in a reason whether it is the build or the gate template.
-fn check_template(vims: &dyn Vims, name: &str, repo: &str, which: &str) -> Result<(), String> {
+/// Checks that Vims has the template `name`, that it is not retired and that the repo of `ask`
+/// is one of its sources; `which` says in a reason whether it is the build or the gate template.
+fn check_template(vims: &dyn Vims, ask: &VimsAsk, name: &str, which: &str) -> Result<(), String> {
+    let lead = ask.lead();
     let template = match vims.template(name) {
         Ok(template) => template,
         Err(error)
@@ -174,25 +213,23 @@ fn check_template(vims: &dyn Vims, name: &str, repo: &str, which: &str) -> Resul
                 .refusal()
                 .is_some_and(|refusal| refusal.code == "NOT_FOUND") =>
         {
-            return Err(format!(
-                "cannot turn vims on: {which} does not exist on Vims"
-            ));
+            return Err(format!("{lead}: {which} does not exist on Vims"));
         }
-        Err(_) => return Err(COULD_NOT_ASK.to_owned()),
+        Err(_) => return Err(could_not_ask(lead)),
     };
     if template.retired {
-        return Err(format!("cannot turn vims on: {which} is retired"));
+        return Err(format!("{lead}: {which} is retired"));
     }
     let sourced = template.sources.iter().any(|source| {
         source
             .repo
             .as_deref()
             .and_then(source_repo)
-            .is_some_and(|source| source.eq_ignore_ascii_case(repo))
+            .is_some_and(|source| source.eq_ignore_ascii_case(&ask.repo))
     });
     if !sourced {
         return Err(format!(
-            "cannot turn vims on: {which} does not have the project's repo as its source"
+            "{lead}: {which} does not have the project's repo as its source"
         ));
     }
     Ok(())

@@ -98,7 +98,7 @@ use tokio::time::Instant;
 use crate::factory::github_repo;
 use crate::factory::ledger::events::names::FINISHED;
 use crate::factory::vims::Vims;
-use crate::factory::vims::rules::{self, TurnOn};
+use crate::factory::vims::rules::{self, VimsAsk};
 use crate::store::{Store, StoreError};
 use crate::sync::{OFFLINE_AFTER, Peers, Unsent, lock, on_store};
 
@@ -442,7 +442,7 @@ impl Coordinator {
         let mut broke_logged = false;
         // What Vims said of this edit's turn-on, kept across the rounds so a refusal held back
         // does not ask Vims again every step.
-        let mut asked: Option<(TurnOn, Result<(), String>)> = None;
+        let mut asked: Option<(VimsAsk, Result<(), String>)> = None;
         loop {
             let answered = self.known().get(&id).and_then(|known| known.answer.clone());
             if let Some(Outcome::Numbered { stamp }) = answered {
@@ -755,7 +755,7 @@ impl Coordinator {
         &self,
         id: Option<EditId>,
         edit: &Edit,
-        answer: &mut Option<(TurnOn, Result<(), String>)>,
+        answer: &mut Option<(VimsAsk, Result<(), String>)>,
     ) -> Result<Stamp, Unnumbered> {
         let me = self.me;
         let mut protocols = lock(&self.speaks).clone();
@@ -800,10 +800,10 @@ impl Coordinator {
                 Numbering::Ask(turn_on) => turn_on,
             };
             let Some(vims) = self.vims.clone() else {
-                return Err(Unnumbered::Breaks(rules::NO_CLIENT.to_owned()));
+                return Err(Unnumbered::Breaks(rules::no_client(&turn_on)));
             };
             if asks == ASKS {
-                return Err(Unnumbered::Breaks(rules::CHANGED_WHILE_ASKED.to_owned()));
+                return Err(Unnumbered::Breaks(rules::changed_while_asked(&turn_on)));
             }
             asks += 1;
             let result = rules::ask_vims(vims, turn_on.clone(), until).await;
@@ -1088,8 +1088,9 @@ impl Unnumbered {
 enum Numbering {
     /// The edit holds the stamp.
     Numbered(Stamp),
-    /// The edit is a turn-on that waits on Vims's answer to this.
-    Ask(TurnOn),
+    /// The edit is a turn-on, or a change of templates with Vims on, that waits on Vims's answer
+    /// to this.
+    Ask(VimsAsk),
 }
 
 /// What [`breaks`] found of an edit.
@@ -1098,9 +1099,9 @@ enum Verdict {
     Holds(Edit),
     /// A rule is broken, for this fixed phrase.
     Breaks(String),
-    /// Every rule that reads this machine's copy and store holds, and the edit is a turn-on that
-    /// Vims has still to answer.
-    Ask(TurnOn),
+    /// Every rule that reads this machine's copy and store holds, and the edit is a turn-on, or a
+    /// change of templates with Vims on, that Vims has still to answer.
+    Ask(VimsAsk),
 }
 
 /// What [`breaks`] knows beside the copy and the store.
@@ -1110,9 +1111,9 @@ struct Facts {
     /// The protocol each machine speaks, as far as this machine knows: the newest of its open
     /// links, else that of its last copy of the settings.
     protocols: BTreeMap<MachineId, u16>,
-    /// What Vims answered for a turn-on, with what it was asked. It is used only for the turn-on
-    /// the copy asks now.
-    vims: Option<(TurnOn, Result<(), String>)>,
+    /// What Vims answered for an ask, with what it was asked. It is used only for the ask the
+    /// copy makes now.
+    vims: Option<(VimsAsk, Result<(), String>)>,
 }
 
 /// The project rule `edit` breaks in `held` and the workspaces `store` holds, as a fixed phrase
@@ -1277,9 +1278,11 @@ fn left_on_host(store: &Store, project: ProjectId) -> Result<bool, StoreError> {
 
 /// The verdict on setting one project's host setting to `new`, against `held` and `store`.
 ///
-/// A host's owner, and login, rules come first, then those of turning on, which ask Vims last.
-/// The edit that holds carries the login the coordinator writes: at turn-on, the one the fleet
-/// names; otherwise the one the project had.
+/// A host's owner, and login, rules come first, then those of turning on, and Vims is asked last.
+/// Vims is asked at turn-on, about the login and the templates, and when the edit leaves Vims on
+/// with other templates, about the templates only: the login is checked at turn-on alone. The
+/// edit that holds carries the login the coordinator writes: at turn-on, the one the fleet names;
+/// otherwise the one the project had.
 fn project_host(
     store: &Store,
     held: &SharedSettings,
@@ -1355,7 +1358,7 @@ fn project_host(
     }
     let dashed = |name: Option<&str>| name.is_some_and(|name| name.starts_with('-'));
     if dashed(options.template()) || dashed(options.gate_template()) {
-        return breaks(rules::TEMPLATE_DASH.to_owned());
+        return breaks(rules::template_dash(rules::lead(turning_on)));
     }
     if turning_on {
         if fleet_login.is_empty() {
@@ -1396,10 +1399,10 @@ fn project_host(
     let (Some(owner), Some(repo)) = (rules::owner_of(&entry.repo), github_repo(&entry.repo)) else {
         return breaks(rules::OWNER_NOT_LISTED.to_owned());
     };
-    let ask = TurnOn {
+    let ask = VimsAsk {
         owner,
         repo,
-        login: written,
+        login: turning_on.then_some(written),
         template: options.template().unwrap_or_default().to_owned(),
         gate_template: options.gate_template().map(str::to_owned),
     };
