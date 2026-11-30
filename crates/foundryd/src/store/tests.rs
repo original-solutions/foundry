@@ -947,7 +947,9 @@ fn since_fails_on_a_known_kind_with_a_state_this_build_does_not_know() {
 }
 
 /// Review focus 3: clocks on two machines can disagree by minutes, so nothing in the
-/// schema holds a time a query could order by. Records order only by their version.
+/// schema holds a time a query could order by. Records order only by their version. The one
+/// exception is the `usage` table, whose `at` is this machine's own clock: its rows are this
+/// machine's utilisation, not records, and never sync (`crate::usage`).
 #[test]
 fn no_column_in_the_schema_holds_a_time() {
     let (_dir, store) = open();
@@ -961,7 +963,8 @@ fn no_column_in_the_schema_holds_a_time() {
         .collect::<Result<_, _>>()
         .unwrap();
     assert!(!tables.is_empty());
-    for table in tables {
+    assert!(tables.iter().any(|table| table == "usage"));
+    for table in tables.into_iter().filter(|table| table != "usage") {
         let mut columns = store
             .conn
             .prepare(&format!(
@@ -976,6 +979,10 @@ fn no_column_in_the_schema_holds_a_time() {
         for (name, kind) in columns {
             let name = name.to_lowercase();
             let kind = kind.to_lowercase();
+            assert!(
+                !["at", "ts"].contains(&name.as_str()),
+                "{table}.{name} looks like a time"
+            );
             for word in ["time", "date", "_at", "created", "updated", "clock"] {
                 assert!(!name.contains(word), "{table}.{name} looks like a time");
                 assert!(!kind.contains(word), "{table}.{name} is typed {kind}");
