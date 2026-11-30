@@ -450,9 +450,32 @@ impl VimsState {
         wait.refused = Some((limit, now));
     }
 
-    /// Forgets what this holder kept of `repo`'s runs, whose lease another holder has: their
-    /// waits, their spans and the lease it held them under.
-    fn drop_repo(&self, repo: &str) {
+    /// Notes a wait for room of `run`'s build workspace, for the service's tests.
+    #[cfg(test)]
+    pub(crate) fn wait_for_test(&self, run: &RunId) {
+        self.hold(
+            workspace_id(run, Role::Build),
+            run,
+            "room",
+            Duration::ZERO,
+            0,
+            true,
+        );
+    }
+
+    /// Whether this holder keeps a wait of one of `repo`'s runs, for the service's tests.
+    #[cfg(test)]
+    pub(crate) fn keeps_waits_of(&self, repo: &str) -> bool {
+        self.lock()
+            .waits
+            .values()
+            .any(|wait| of_repo(&wait.run, repo))
+    }
+
+    /// Forgets what this holder kept of `repo`'s runs: their waits, their spans and the lease it
+    /// held them under. Called when another holder has the project's lease, and when this
+    /// service stops running the project.
+    pub fn forget_repo(&self, repo: &str) {
         let mut inner = self.lock();
         inner.waits.retain(|_, wait| !of_repo(&wait.run, repo));
         inner.spans.retain(|run, _| !of_repo(run, repo));
@@ -1027,7 +1050,7 @@ impl<'a> VimsWorker<'a> {
         match self.guard.check() {
             Ok(generation) => self.state.held_under(repo, generation, now_ms),
             // Another holder has the project: what this one kept of its waits is no longer its.
-            Err(_) => self.state.drop_repo(repo),
+            Err(_) => self.state.forget_repo(repo),
         }
         if room.ready.is_ok() {
             self.state.excuse_again(repo, now_ms);

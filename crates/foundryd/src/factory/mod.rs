@@ -748,6 +748,7 @@ impl<H: Host> Factory<H> {
             mark,
             state,
             leases: self.leases.clone(),
+            vims: self.vims.clone(),
             _tasks: tasks,
         }
     }
@@ -763,12 +764,16 @@ struct Running {
     /// What the lease's newest tick said.
     state: Arc<Mutex<Option<LeaseState>>>,
     leases: Arc<Leases>,
+    /// The daemon's Vims state, which forgets the project's waits when it stops.
+    vims: Arc<VimsState>,
     _tasks: tokio::task::JoinSet<()>,
 }
 
 impl Drop for Running {
     fn drop(&mut self) {
         self.leases.clear(self.watched.project, &self.lease);
+        // What this daemon kept of the project's Vims waits is no longer its to keep.
+        self.vims.forget_repo(&self.watched.repo);
     }
 }
 
@@ -3467,6 +3472,11 @@ mod tests {
         let clock = Arc::new(FakeClock::new());
         let freshness = Arc::new(Freshness::new(clock.clone()));
         let service = Factory::new(store.clone(), me(), host.clone(), freshness, clock.clone());
+        // A Vims wait of each project's, which the daemon keeps for the life of the service.
+        let vims = service.vims.clone();
+        for repo in ["rawphp/softfac", "rawphp/softfac2"] {
+            vims.wait_for_test(&foundry_proto::factory::RunId::new(repo, 5, 1).unwrap());
+        }
         let running = tokio::spawn(service.serve());
         let host2 = host.clone();
         tokio::task::spawn_blocking(move || {
@@ -3494,6 +3504,9 @@ mod tests {
         assert!(!leases[&project(1)].released.load(Ordering::SeqCst));
         drop(leases);
         assert_eq!(host.made.lock().unwrap().len(), 2, "no lease was remade");
+        // The daemon forgets the waits of the project it stopped, and keeps the other's.
+        assert!(!vims.keeps_waits_of("rawphp/softfac2"));
+        assert!(vims.keeps_waits_of("rawphp/softfac"));
         running.abort();
     }
 

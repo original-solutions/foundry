@@ -4192,3 +4192,31 @@ fn a_holder_whose_project_s_lease_is_gone_forgets_its_waits_and_spans() {
     assert_eq!(place.waits_on, None);
     assert!(place.excused.is_empty());
 }
+
+#[test]
+fn a_repo_forgotten_leaves_another_repo_s_waits_alone() {
+    let rig = Rig::new();
+    rig.on("templates show", TEMPLATE);
+    rig.fake.on(
+        "new",
+        Reply::refused("QUOTA_EXCEEDED", "the quota is spent"),
+    );
+    rig.paced(100, 100)
+        .create(VIMS, new_branch("fac/7-1", "main"))
+        .unwrap();
+    let other = RunId::new("acme/gadgets", 3, 1).unwrap();
+    rig.state.refuse(
+        workspace_id(&other, Role::Build),
+        &other,
+        "QUOTA_EXCEEDED: the quota is spent",
+        Limit::Quota,
+        Duration::from_secs(100),
+        100_000,
+    );
+    rig.state.forget_repo("acme/widgets");
+    rig.wall.store(200_000, Ordering::SeqCst);
+    let place = rig.place(&rig.worker());
+    assert_eq!(place.waits_on, None);
+    assert!(place.excused.is_empty());
+    assert_eq!(rig.state.excused(&other, 200_000), [(100_000, 200_000)]);
+}
