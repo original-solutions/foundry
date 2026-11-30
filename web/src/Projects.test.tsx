@@ -2,6 +2,7 @@ import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { useState, type ComponentProps } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FactoryContext } from "./factory";
+import { Modal } from "./Modal";
 import { Projects } from "./Projects";
 import { json, mockFetch, renderApp } from "./test-utils";
 
@@ -61,6 +62,23 @@ describe("Projects", () => {
   it("opens with the keyboard in the Add form's Name, not on a project's Remove", async () => {
     await show();
 
+    await waitFor(() => expect(document.activeElement).toBe(nameField()));
+  });
+
+  it("starts the keyboard in Name when it opens over another dialog, as it does over New task", async () => {
+    function Over() {
+      const [open, setOpen] = useState(false);
+      return (
+        <Modal open onOpenChange={() => {}} title="New task" description="Under Projects">
+          <button type="button" onClick={() => setOpen(true)}>
+            Projects
+          </button>
+          <Projects open={open} onOpenChange={setOpen} projects={projects} onAdded={() => {}} />
+        </Modal>
+      );
+    }
+    await renderApp(<Over />);
+    fireEvent.click(await screen.findByRole("button", { name: "Projects" }));
     await waitFor(() => expect(document.activeElement).toBe(nameField()));
   });
 

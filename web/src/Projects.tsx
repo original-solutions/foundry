@@ -1,3 +1,4 @@
+import { useRef } from "react";
 import type { Project } from "./api";
 import { FACTORY_OFF, useProjectFactory } from "./factory";
 import { ProjectFactoryControls } from "./FactorySettings";
@@ -30,6 +31,7 @@ export function Projects({
 }) {
   const factories = useProjectFactory();
   const removal = useRemoval();
+  const name = useRef<HTMLInputElement>(null);
 
   // The Add form is inside the dialog's content, so closing it clears what was typed and its refusal.
   const change = (next: boolean) => {
@@ -45,12 +47,12 @@ export function Projects({
       open={open}
       onOpenChange={change}
       wide
-      // The keyboard starts in the Add form's Name: left to the dialog, it lands on the first project's Remove.
+      // The keyboard starts in the Add form's Name: left to the dialog, it lands on the first project's Remove. An
+      // autoFocus on the field loses to the dialog's own focus when Projects opens over New task, so it is placed here.
       onOpenAutoFocus={(event) => {
-        const name = (event.currentTarget as HTMLElement | null)?.querySelector<HTMLInputElement>('input[name="name"]');
-        if (!name) return;
+        if (!name.current) return;
         event.preventDefault();
-        name.focus();
+        name.current.focus();
       }}
       title="Projects"
       description="A project is a repo and a name, shared by every machine. A machine clones it the first time it hosts a workspace for it."
@@ -82,7 +84,7 @@ export function Projects({
         </ul>
       )}
 
-      <AddProjectForm onAdded={onAdded} className="mt-5">
+      <AddProjectForm onAdded={onAdded} className="mt-5" nameRef={name}>
         <button type="button" onClick={() => change(false)} className={button}>
           Close
         </button>
