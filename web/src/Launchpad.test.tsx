@@ -113,7 +113,7 @@ describe("Launchpad", () => {
     fireEvent.keyDown(promptBox(), { key: "Enter", metaKey: true });
 
     await waitFor(() => expect(calls).toHaveLength(2));
-    expect(calls[0]).toEqual({ url: "/api/workspaces", method: "POST", body: { project: "p2", base: "main", name: "fix the login redirect" } });
+    expect(calls[0]).toEqual({ url: "/api/workspaces", method: "POST", body: { project: "p2", base: "", name: "fix the login redirect" } });
     expect(calls[1]).toEqual({ url: "/api/workspaces/w1/sessions", method: "POST", body: { model: "opus", prompt: "Fix the login redirect.\nKeep it small." } });
     await waitFor(() => expect(created).toHaveBeenCalledWith("s1", null));
   });
@@ -154,7 +154,7 @@ describe("Launchpad", () => {
     fireEvent.change(promptBox(), { target: { value: "Fix it" } });
     fireEvent.click(start());
 
-    expect(await screen.findByText("Making fix-it from main…")).toBeDefined();
+    expect(await screen.findByText("Making fix-it from the default branch…")).toBeDefined();
     expect(start().disabled).toBe(true);
   });
 
@@ -216,7 +216,7 @@ describe("Launchpad", () => {
     fireEvent.click(start());
 
     await screen.findByRole("alert");
-    const sent = { project: "p1", base: "main", machine, ...session };
+    const sent = { project: "p1", base: "", machine, ...session };
     expect(calls.map((c) => c.body)).toEqual([
       { ...sent, name: "fix it" },
       { ...sent, name: "fix it 2" },
@@ -235,7 +235,7 @@ describe("Launchpad", () => {
     onlineManager.setOnline(false);
     try {
       fireEvent.click(start());
-      expect(await screen.findByText("Making fix-it from main…")).toBeDefined();
+      expect(await screen.findByText("Making fix-it from the default branch…")).toBeDefined();
       expect(screen.getByLabelText("Branch").textContent).toBe("fix-it");
     } finally {
       onlineManager.setOnline(true);

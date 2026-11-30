@@ -92,7 +92,7 @@ A sample from a peer on an older release has neither. The UI shows its version a
 
 `POST /api/machines/{id}/update` with `{"tag":"v0.9.1"}`.
 
-- The carry layer sends it to machine `{id}`. A machine not in the list is `404`. One that is offline, whose link is down or whose link is below protocol 6 is `503` and names it, and nothing was sent to it. One whose link went down after the call was sent is `504`, as for every carried route, and the install may have happened.
+- The carry layer sends it to machine `{id}`. A machine that is not in the list, is offline, whose link is down or whose link is below protocol 6 is `503` and names the cause, and nothing was sent to it. One whose link went down after the call was sent is `504`, as for every carried route, and the install may have happened.
 - On the machine, the handler acts only when `{id}` is its own id. It takes the updater's lock and re-reads the state. It answers `409` with `{"error": "...", "ready": "v0.9.2"}`, or `"ready": null`, and changes nothing apart from clearing a trial `current` does not name, when any of these holds: the tag is not the ready tag (as counted above), the tag is not above the running version, the tag is the refused one, the daemon does not run from `<home>/current`, `current` does not name the running version, or a trial is on (as defined above). `ready` in the body is the tag `update_ready` would report, or `null`.
 - Otherwise, in this order: it saves the trial with the running version as `previous`, clears the ready tag in the same write, and clears `refused` only when the installed tag is above the refused one. Then it points `current` at the new version. This is the order `commit_version` uses today, so a crash between the two writes never starts a version with no trial.
 - If pointing `current` fails, it writes the state back as it was before, answers `500` with the error, and the daemon keeps running.
@@ -112,7 +112,7 @@ Each row keeps its machine, its tag and its call's answer until the checklist is
 | Running the tag | Its `version` matches the tag. This can still turn into Refused until the trial has stayed up, which can take up to three starts |
 | Restarting | The call answered `202` |
 | Sent, outcome unknown | The call answered `504`, or the connection dropped after it was sent. The row follows the records from here, and nothing is sent again on its own |
-| Not sent | The call answered `503` or `404`, with the reason given |
+| Not sent | The call answered `503`, with the reason given |
 | Already changed | The call answered `409`. The row shows the error text and the tag now ready, if any |
 | Failed | Any other answer, with its error text |
 
