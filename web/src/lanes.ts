@@ -5,7 +5,7 @@ import { addsSteps, needsYou, urgency, type Glyph } from "./labels";
 
 /**
  * Where a workspace sits on the board: it needs a person; a live factory run's, by its run's step
- * (triage, building, at its gate, in review); or by hand, busy or with nothing happening.
+ * (triage, building, at its gate, ready for review); or by hand, busy or with nothing happening.
  */
 export type Lane = "needs" | "triage" | "building" | "gate" | "review" | "working" | "quiet";
 
@@ -113,6 +113,8 @@ export interface OpenPr {
   run: string;
   issue: number;
   url: string;
+  /** Its pull request, when its status names it (absent from an older daemon). */
+  pr?: { number: number; url: string };
   title: string;
   /** Its project's name. */
   project: string;
@@ -134,7 +136,9 @@ export function openPrs(statuses: Record<string, FactoryStatus> | undefined, all
       const parts = parseRun(r.run);
       if (r.step !== "pr-open" || !parts || r.workspaces.some((w) => shown.has(`${status.project}/${w}`))) return [];
       const project = projects.find((p) => p.id === status.project)?.name ?? status.project;
-      return [{ run: r.run, issue: parts.issue, url: issueUrl(parts), title: r.title, project, machine: r.machine, minutes: r.minutes_used }];
+      const number = Number(/\/pull\/(\d+)/.exec(r.pr_url ?? "")?.[1]);
+      const pr = r.pr_url && number ? { pr: { number, url: r.pr_url } } : {};
+      return [{ run: r.run, issue: parts.issue, url: issueUrl(parts), ...pr, title: r.title, project, machine: r.machine, minutes: r.minutes_used }];
     }),
   );
 }

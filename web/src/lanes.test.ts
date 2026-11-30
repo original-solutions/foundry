@@ -234,9 +234,10 @@ describe("openPrs", () => {
   it("lists the runs whose pull request is open and that have no workspace on the board, with their project's name", () => {
     const statuses = factoryStatus("p1", { "o__r__162__1": ["gone"], "o__r__163__1": ["w1"], "o__r__164__1": [] });
     statuses.p1.runs[0].step = "pr-open";
+    statuses.p1.runs[0].pr_url = "https://github.com/o/r/pull/12";
     statuses.p1.runs[1].step = "pr-open";
     const board = fleet([sample(ME, 1), workspace(ME, "w1", "fac/163-1"), terminal(ME, "t1", "w1")], settings({ machines: [] }));
     const prs = openPrs(statuses, cards(withFactory(board, statuses)), [{ id: "p1", name: "demo" }]);
-    expect(prs.map((p) => [p.issue, p.project, p.url])).toEqual([[162, "demo", "https://github.com/o/r/issues/162"]]);
+    expect(prs.map((p) => [p.issue, p.project, p.url, p.pr])).toEqual([[162, "demo", "https://github.com/o/r/issues/162", { number: 12, url: "https://github.com/o/r/pull/12" }]]);
   });
 });

@@ -854,15 +854,19 @@ describe("Board and the factory", () => {
     expect(within(screen.getByRole("region", { name: "Building" })).getByText("1")).toBeDefined();
   });
 
-  it("keeps a run whose pull request is open in In review by its issue, once its build workspace has left the board", async () => {
+  it("keeps a run whose pull request is open in Ready for review by its issue, once its build workspace has left the board", async () => {
     const statuses = factoryStatus("p1", { "original-solutions__foundry__175__1": ["archived"] });
     statuses.p1.runs[0].step = "pr-open";
     statuses.p1.runs[0].title = "feat: the clock";
+    statuses.p1.runs[0].pr_url = "https://github.com/original-solutions/foundry/pull/12";
     await show(fleet(factoryRecords(), settings()), vi.fn(), { factory: statuses });
-    const prs = screen.getByRole("region", { name: "In review" });
+    const prs = screen.getByRole("region", { name: "Ready for review" });
     const run = within(prs).getByRole("article", { name: "feat: the clock" });
     expect(within(run).getByRole("link", { name: "factory #175" }).getAttribute("href")).toBe("https://github.com/original-solutions/foundry/issues/175");
     expect(within(run).getByText("demo")).toBeDefined();
+    // Its pull request is done on the factory's side: the title and its number open it.
+    expect(within(run).getByRole("link", { name: "feat: the clock" }).getAttribute("href")).toBe("https://github.com/original-solutions/foundry/pull/12");
+    expect(within(run).getByRole("link", { name: "PR #12" }).getAttribute("href")).toBe("https://github.com/original-solutions/foundry/pull/12");
   });
 
   it("marks a factory run's line and shows a commit's line by its commit in the list too", async () => {

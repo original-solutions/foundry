@@ -54,13 +54,13 @@ export { BOARD_BUSY_EVERY };
 /** A card shows this many terminals, then says how many more. */
 const ROWS_SHOWN = 4;
 
-const laneTitle: Record<Lane, string> = { needs: "Needs you", triage: "Triage", building: "Building", gate: "Gate", review: "In review", working: "Working", quiet: "Quiet" };
+const laneTitle: Record<Lane, string> = { needs: "Needs you", triage: "Triage", building: "Building", gate: "Gate", review: "Ready for review", working: "Working", quiet: "Quiet" };
 const laneHint: Record<Lane, string> = {
   needs: "Asked you something, stuck or failed",
   triage: "The factory claimed the issue and is setting up its workspace",
   building: "An agent builds the issue, or fixes what the gate or a review sent back",
   gate: "The draft pull request is being gated, or waits on its required checks",
-  review: "The gate passed and the pull request is ready for review. A review comment sends it back to Building",
+  review: "Done on the factory's side: gate and checks passed, out of draft. An instructor's comment sends it back to Building",
   working: "An agent is working or starting",
   quiet: "Nothing is happening",
 };
@@ -141,7 +141,7 @@ export function Board({
   const launch = useCreateWorkspace();
   // Every card once, sorted once: the lanes, the needs-you count and the shipping grouping all read it.
   const all = cards(machines);
-  // A run whose pull request is open has had its build archived: it shows in In review by its run.
+  // A run whose pull request is open has had its build archived: it shows in Ready for review by its run.
   const prs = openPrs(factory, cards(fleetWide), projects).filter((pr) => !only || pr.machine === only.id);
   const workspaceLanes = lanes(machines, all);
   const board = prs.length > 0 && !workspaceLanes.some((l) => l.lane === "review") ? withLane(workspaceLanes, "review") : workspaceLanes;
@@ -255,10 +255,27 @@ function PrRun({ pr, machine, list }: { pr: OpenPr; machine?: string; list: bool
       #{pr.issue}
     </a>
   );
+  const name = pr.title || `Issue ${pr.issue}`;
+  // The pull request is the factory's finished work: its title opens it, and so does its number.
+  const title = pr.pr ? (
+    <a href={pr.pr.url} target="_blank" rel="noreferrer" className="hover:underline hover:decoration-neutral-600 hover:underline-offset-4">
+      {name}
+    </a>
+  ) : (
+    name
+  );
   const where = (
     <span className="flex min-w-0 items-center gap-1.5 text-xs text-neutral-500">
       <ProjectFace project={pr.project} />
       <span className="truncate">{pr.project}</span>
+      {pr.pr && (
+        <>
+          <span className="text-neutral-600">·</span>
+          <a href={pr.pr.url} target="_blank" rel="noreferrer" className="shrink-0 font-medium text-emerald-300 hover:underline">
+            PR #{pr.pr.number}
+          </a>
+        </>
+      )}
       <span className="text-neutral-600">·</span>
       <span className="shrink-0">{plural(pr.minutes, "min")}</span>
       {machine && <span className="shrink-0">· {machine}</span>}
@@ -268,7 +285,7 @@ function PrRun({ pr, machine, list }: { pr: OpenPr; machine?: string; list: bool
     return (
       <article aria-labelledby={id} className="flex items-center gap-3 px-4 py-2.5">
         <h3 id={id} className="min-w-0 flex-1 truncate text-sm font-medium text-neutral-100" title={pr.title}>
-          {pr.title || `Issue ${pr.issue}`}
+          {title}
         </h3>
         {issue}
         <span className="hidden min-w-0 sm:flex">{where}</span>
@@ -279,7 +296,7 @@ function PrRun({ pr, machine, list }: { pr: OpenPr; machine?: string; list: bool
       <span aria-hidden="true" className="absolute inset-y-0 left-0 w-1 bg-emerald-500/70" />
       <div className="flex items-baseline gap-2">
         <h3 id={id} className="line-clamp-2 min-w-0 flex-1 text-[15px] font-semibold text-neutral-100" title={pr.title}>
-          {pr.title || `Issue ${pr.issue}`}
+          {title}
         </h3>
         {issue}
       </div>

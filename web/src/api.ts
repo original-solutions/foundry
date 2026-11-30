@@ -172,6 +172,8 @@ export interface LiveRun {
   host?: RunHost | null;
   /** Whether a `building` run's pull request waits on its gate or its required checks. Absent from an older daemon, and when false. */
   gating?: boolean;
+  /** The pull request its session reported, once it has. Absent from an older daemon. */
+  pr_url?: string | null;
 }
 /** A run on Vims: its workspace there, whether Vims could not be reached, and what the run waits on. */
 export interface RunHost {

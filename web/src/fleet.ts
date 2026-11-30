@@ -517,12 +517,12 @@ function cut(text: string, room: number): string {
 }
 
 /** A live run's steps as the daemon names them (its issue's `factory:` label, or `claimed`), in words. */
-const stepWords: Record<string, string> = { "pr-open": "In review" };
+const stepWords: Record<string, string> = { "pr-open": "Ready for review" };
 
 /**
  * Where factory run `run` stands, in the words every view shows on its workspace's terminals at
  * rest (`rows`): "Stuck · gate red: make check fails on main", "Needs info · …", "Building",
- * "Building · gate attempt 2", "Gate · attempt 2", "In review". A held-up run's label carries its reason's first line, cut
+ * "Building · gate attempt 2", "Gate · attempt 2", "Ready for review". A held-up run's label carries its reason's first line, cut
  * to fit `LABEL_ROOM`; `full` has all of it. Nothing for a run whose stage is not known.
  */
 export function runStage(run: FactoryRun): { label: string; full: string } | undefined {
