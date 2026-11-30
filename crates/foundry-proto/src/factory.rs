@@ -528,6 +528,15 @@ impl HostRunBody {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VimsRun {
     pub workspaces: Vec<VimsWorkspace>,
+    /// The spans (start, end), in Unix epoch milliseconds on the writing holder's ledger wall
+    /// clock, in which the run waited in waits that `limits.minutes` leaves out (P2c,
+    /// "Claiming"). They are merged: sorted, with no two overlapping or touching. They are kept
+    /// so that a holder that restarts, or takes the lease over, counts them too. A build from
+    /// before this field ignores it when it reads (nothing in a host run denies unknown fields)
+    /// and drops it from a record it writes itself, so its runs count the whole wait, as they
+    /// did. A record written before the field reads with none. The protocol is not bumped.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub excused: Vec<(u64, u64)>,
 }
 
 /// One Vims workspace of a run, and what its calls were made with.
@@ -1474,6 +1483,7 @@ pub(crate) mod tests {
                         sleep_starts: BTreeSet::new(),
                     },
                 ],
+                excused: Vec::new(),
             }),
         }
     }
@@ -1514,6 +1524,21 @@ pub(crate) mod tests {
         let text = serde_json::to_string(&launch).unwrap();
         assert_eq!(serde_json::from_str::<VimsLaunch>(&text).unwrap(), launch);
         assert!(!text.contains("body"), "{text}");
+    }
+
+    #[test]
+    fn a_vims_run_keeps_the_spans_it_waited_in_and_reads_an_older_record() {
+        let mut held = host_run();
+        let HostRunBody::Vims(vims) = &mut held.body;
+        vims.excused = vec![(1_000, 5_000), (9_000, 12_000)];
+        let json = serde_json::to_string(&held).unwrap();
+        assert_eq!(serde_json::from_str::<HostRun>(&json).unwrap(), held);
+        // A run with none writes no key, and a record written before the field reads with none.
+        let plain = serde_json::to_value(host_run()).unwrap();
+        assert!(!plain.to_string().contains("\"excused\""), "{plain}");
+        let read: HostRun = serde_json::from_value(plain).unwrap();
+        let HostRunBody::Vims(vims) = read.body;
+        assert!(vims.excused.is_empty());
     }
 
     #[test]
@@ -2232,6 +2257,7 @@ pub(crate) mod tests {
                                 sleep_starts: BTreeSet::new(),
                             },
                         ],
+                        excused: Vec::new(),
                     }),
                 }),
             }

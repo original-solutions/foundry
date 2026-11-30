@@ -5578,6 +5578,7 @@ mod tests {
                         generation: 3,
                         body: HostRunBody::Vims(VimsRun {
                             workspaces: vec![workspace; workspaces],
+                            excused: Vec::new(),
                         }),
                     }),
                 },

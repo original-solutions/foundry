@@ -2059,6 +2059,7 @@ fn host_run(run: &RunId) -> FactoryBody {
                 launch: None,
                 sleep_starts: Default::default(),
             }],
+            excused: Vec::new(),
         }),
     })
 }
