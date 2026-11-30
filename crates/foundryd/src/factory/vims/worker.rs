@@ -1642,7 +1642,7 @@ impl<'a> VimsWorker<'a> {
         let Checkout::Commit { sha } = &request.checkout else {
             return refuse("a gate workspace is made at a commit");
         };
-        if !vims_gate::is_commit(sha) {
+        if !text::is_commit_id(sha) {
             return refuse("a gate workspace is made at a full commit id");
         }
         let Setup::Commands {
@@ -1781,7 +1781,11 @@ impl<'a> VimsWorker<'a> {
                 workspace,
                 role,
                 step,
-                "Vims answered with the workspace, which does not say the grant is gone",
+                if *step == Step::Grant {
+                    "Vims answered with the workspace, which does not say the grant was made"
+                } else {
+                    "Vims answered with the workspace, which does not say the grant is gone"
+                },
             ),
             Err(VimsError::Refused { refusal, .. }) => self.cannot(
                 workspace,

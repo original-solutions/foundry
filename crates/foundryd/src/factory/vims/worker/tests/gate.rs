@@ -1047,3 +1047,118 @@ fn a_restart_mid_gate_runs_the_rest_at_the_path_recorded_with_the_gate_key() {
         assert_eq!(argv[at + 1], "workspace/gated", "{argv:?}");
     }
 }
+
+#[test]
+fn a_grant_or_its_removal_answered_with_the_workspace_could_not_run_and_says_which() {
+    for (step, command, says, not) in [
+        (
+            "grant",
+            "workspace turn-grant put",
+            "does not say the grant was made",
+            "gone",
+        ),
+        (
+            "ungrant",
+            "workspace turn-grant rm",
+            "does not say the grant is gone",
+            "made",
+        ),
+    ] {
+        let rig = Rig::new();
+        round(&rig);
+        // Scripted before the rest of the gate's replies, since the first reply of a key's queue
+        // answers.
+        rig.fake.when(
+            command,
+            &key_of(1, step),
+            Reply::ok(r#"{"workspace":{"id":"wsp_g1","status":"running"}}"#),
+        );
+        script_gate(&rig, 1, &[]);
+        rig.worker()
+            .create(VIMS, gate_request(1, HEAD, commands()))
+            .unwrap();
+        let SetupState::CouldNotRun { reason } = settle(&rig, 1, 8) else {
+            panic!("{step}: a gate that could not run");
+        };
+        assert!(reason.contains(says), "{step}: {reason}");
+        assert!(!reason.contains(not), "{step}: {reason}");
+        assert!(!gate_steps(&rig, 1).contains(&"exec checkout".to_owned()));
+    }
+}
+
+/// Gate 1 advanced until `step` has been sent, its operation scripted to run until told
+/// otherwise as `op_live`.
+fn gate_running_at(rig: &Rig, step: &str) {
+    round(rig);
+    // Scripted before the rest of the gate's replies, since the first reply of a key's queue
+    // answers. Nothing answers a read of `op_live` until the test scripts one.
+    rig.fake
+        .when("exec", &key_of(1, step), Reply::ok(running("op_live")));
+    script_gate(rig, 1, &[]);
+    rig.worker()
+        .create(VIMS, gate_request(1, HEAD, commands()))
+        .unwrap();
+    let sent = format!("exec {step}");
+    for _ in 0..10 {
+        if gate_steps(rig, 1).contains(&sent) {
+            break;
+        }
+        rig.worker().advance(gate_id(1)).unwrap();
+    }
+    assert!(
+        gate_steps(rig, 1).contains(&sent),
+        "{:?}",
+        gate_steps(rig, 1)
+    );
+    assert_eq!(rig.state.setup(gate_id(1)), SetupState::Running);
+}
+
+/// The gate's workspace removed while `op_live` runs in it, as a stopped run's workspaces are
+/// archived (`runs::stop`): what runs is cancelled under the gate's own key, the removal waits
+/// until it has ended, and no other step of the gate is sent, even once `op_live` has ended.
+fn end_the_running_gate(rig: &Rig) {
+    rig.fake
+        .when("operation show", "op_live", Reply::ok(running("op_live")));
+    rig.on("operation cancel", r#"{"id":"op_c","status":"running"}"#);
+    rig.worker().archive(gate_id(1)).unwrap();
+    let cancels = rig.calls_of("operation cancel");
+    assert_eq!(cancels.len(), 1);
+    assert_eq!(cancels[0].argv()[2], "op_live");
+    assert_eq!(cancels[0].key(), Some(&*key_of(1, "cancel:op_live")));
+    assert!(rig.calls_of("remove").is_empty(), "the removal waits");
+    let sent = gate_steps(rig, 1);
+    // The command ends as the stop comes: a pass on the ending gate sends none of its steps.
+    rig.fake
+        .when("operation show", "op_live", Reply::ok(exited("op_live", 0)));
+    for _ in 0..3 {
+        let _ = rig.worker().advance(gate_id(1));
+    }
+    assert_eq!(gate_steps(rig, 1), sent);
+    rig.on("remove", "{}");
+    tidy(&rig.worker());
+    assert_eq!(gate_steps(rig, 1)[sent.len()..], ["remove remove"]);
+    assert_eq!(rig.calls_of("remove")[0].argv()[1], "wsp_g1");
+    assert!(rig.record().iter().all(|w| w.role == Role::Build));
+    assert!(rig.calls_of("start").is_empty());
+}
+
+#[test]
+fn a_gate_ended_while_a_command_of_the_pull_request_runs_cancels_it_then_removes_its_workspace() {
+    let rig = Rig::new();
+    gate_running_at(&rig, "gate:1");
+    end_the_running_gate(&rig);
+}
+
+#[test]
+fn a_gate_ended_while_its_fetch_runs_under_the_grant_checks_nothing_out_and_runs_no_command() {
+    let rig = Rig::new();
+    gate_running_at(&rig, "fetch");
+    end_the_running_gate(&rig);
+    let steps = gate_steps(&rig, 1);
+    assert!(
+        !steps
+            .iter()
+            .any(|s| s == "exec checkout" || s.contains("provision") || s.contains("gate:")),
+        "{steps:?}"
+    );
+}

@@ -43,15 +43,6 @@ pub fn github_connection(list: &[Connection]) -> Option<&Connection> {
     })
 }
 
-/// Whether `text` is a full commit id: 40 (SHA-1) or 64 (SHA-256) lower-case hex digits, so no
-/// name, option or abbreviation reaches a git command as a commit.
-pub fn is_commit(text: &str) -> bool {
-    matches!(text.len(), 40 | 64)
-        && text
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-
 /// Fetches the commit `sha` from `origin`, with hooks off and the id after `--`.
 pub fn fetch_command(sha: &str) -> String {
     format!("{GIT} fetch --quiet --no-tags -- origin {}", quote(sha))
@@ -172,22 +163,6 @@ mod tests {
         assert_eq!(github_connection(&list).unwrap().id, "conn_gh");
         assert!(github_connection(&list[..2]).is_none());
         assert!(github_connection(&[]).is_none());
-    }
-
-    #[test]
-    fn only_a_full_commit_id_is_a_commit() {
-        assert!(is_commit(&"a".repeat(40)));
-        assert!(is_commit(&"0".repeat(64)));
-        for bad in [
-            "main",
-            "",
-            &"a".repeat(39),
-            &"A".repeat(40),
-            &"g".repeat(40),
-            &format!("-{}", "a".repeat(39)),
-        ] {
-            assert!(!is_commit(bad), "{bad:?}");
-        }
     }
 
     #[test]
