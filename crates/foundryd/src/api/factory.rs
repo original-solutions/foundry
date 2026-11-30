@@ -92,7 +92,21 @@
 //!   numbered in between, such as a turn-on naming a login, is not seen. Checking them as the
 //!   edit is numbered is the coordinator's to do.
 //!
-//! Both edits are values sent whole, as P1's edits are, so an edit never merges a field with a
+//! - `POST /api/factory/hosts/vims` `{owners, login, vcpu_limit}`, every field sent: the
+//!   fleet's `host:vims` setting, sent through the coordinator, `200 {settings}` with the
+//!   settings as written, `{kind: "vims", owners, login, vcpu_limit}`. A field left out or one
+//!   it does not have, a login that is not one (`login` is [`secrets::LOGIN_RULE`]) or a
+//!   `vcpu_limit` under 1 is `422`. Owners are trimmed, blank ones dropped, and duplicates,
+//!   compared without case, keep the first.
+//! - `POST /api/projects/{id}/host` `{kind, on, paused, template, gate_template}` and an
+//!   optional `login`: the project's host setting for the host `kind` (`vims`; any other is
+//!   `422`), sent through the coordinator, `200 {host}` with the setting as the coordinator
+//!   wrote it. The templates are trimmed. A field left out or one it does not have is `422`, a
+//!   project not held is `404`, and an edit that breaks a project rule (a blank template while
+//!   on, an owner not listed, a host turned on beside the fleet switch, and so on) is `409`
+//!   with that rule's reason in the coordinator's words.
+//!
+//! All the edits above are values sent whole, as P1's edits are, so an edit never merges a field with a
 //! copy that may be older: the last one numbered wins, as with any shared setting.
 //!
 //! Every answer is `503` when the secret store cannot be read, since its strings must have the
@@ -113,7 +127,10 @@ use axum::http::{HeaderMap, StatusCode, Uri, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use foundry_proto::factory::{FactorySettings, FactoryStatus, Priority, ProjectFactory, RunId};
+use foundry_proto::factory::{
+    FactorySettings, FactoryStatus, HostKind, HostOptions, HostSettings, Priority, ProjectFactory,
+    ProjectHost, RunId, VimsOptions, VimsSettings,
+};
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::settings::{Edit, SharedSettings};
 use serde::Deserialize;
@@ -616,6 +633,8 @@ pub fn view_router(view: View) -> Router {
         .route("/api/factory/runs/{id}/stop", post(stop_run))
         .route("/api/factory/settings", post(fleet_settings))
         .route("/api/projects/{id}/factory", post(project_factory))
+        .route("/api/factory/hosts/vims", post(vims_settings))
+        .route("/api/projects/{id}/host", post(project_host))
         .with_state(Arc::new(view))
 }
 
@@ -1199,6 +1218,114 @@ async fn project_factory(
     })
     .await?;
     view.answer_made(serde_json::json!({ "factory": to_json(&factory)? }))
+        .await
+}
+
+/// `host:vims` as an edit sends it: every field, whole.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VimsEdit {
+    owners: Vec<String>,
+    login: String,
+    vcpu_limit: u32,
+}
+
+async fn vims_settings(State(view): State<Arc<View>>, body: Bytes) -> Result<Response, ApiError> {
+    let sent: VimsEdit = read(&body)?;
+    let mut owners: Vec<String> = Vec::new();
+    for owner in sent.owners.iter().map(|owner| owner.trim()) {
+        if !owner.is_empty() && !owners.iter().any(|kept| kept.eq_ignore_ascii_case(owner)) {
+            owners.push(owner.to_owned());
+        }
+    }
+    // The login is never echoed: it may be a token pasted in its place.
+    let login = sent.login.trim();
+    if !secrets::is_login(login) {
+        return Err(unprocessable(format!(
+            "the login of host:vims is a GitHub login, which is {}",
+            secrets::LOGIN_RULE
+        )));
+    }
+    if sent.vcpu_limit < 1 {
+        return Err(unprocessable(
+            "the vCPU limit of host:vims is at least 1".to_owned(),
+        ));
+    }
+    let settings = VimsSettings {
+        owners,
+        login: login.to_owned(),
+        vcpu_limit: sent.vcpu_limit,
+    };
+    view.readable().await?;
+    view.edit(Edit::SetHost {
+        settings: HostSettings::Vims(settings.clone()),
+    })
+    .await?;
+    view.answer_made(serde_json::json!({ "settings": to_json(&HostSettings::Vims(settings))? }))
+        .await
+}
+
+/// A project's host setting as an edit sends it: whole, but for a login it may leave out.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProjectHostEdit {
+    kind: String,
+    on: bool,
+    paused: bool,
+    template: String,
+    gate_template: String,
+    /// Absent names none; the coordinator writes the login, and refuses one it would not write.
+    #[serde(default)]
+    login: Option<String>,
+}
+
+async fn project_host(
+    State(view): State<Arc<View>>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let project = parse_id(&id, "project", ProjectId)?;
+    let sent: ProjectHostEdit = read(&body)?;
+    let Ok(kind) = sent.kind.parse::<HostKind>() else {
+        return Err(unprocessable(
+            "the kind is not a host kind this build knows".to_owned(),
+        ));
+    };
+    let settings = on_store(&view.store, |store| store.settings()).await?;
+    if !settings.projects.iter().any(|p| p.id == project) {
+        return Err(ApiError::NotFound(format!("no project {project} here")));
+    }
+    let template = sent.template.trim().to_owned();
+    let gate_template = sent.gate_template.trim().to_owned();
+    let options = match kind {
+        HostKind::Vims => HostOptions::Vims(VimsOptions {
+            template,
+            gate_template,
+        }),
+    };
+    let host = ProjectHost {
+        on: sent.on,
+        paused: sent.paused,
+        login: sent
+            .login
+            .map(|login| login.trim().to_owned())
+            .unwrap_or_default(),
+        options,
+    };
+    view.readable().await?;
+    view.edit(Edit::SetProjectHost {
+        project,
+        host: host.clone(),
+    })
+    .await?;
+    // The coordinator writes the login, so the answer is the setting as it was stored; the one
+    // sent when the store cannot say.
+    let stored = on_store(&view.store, |store| store.settings())
+        .await
+        .ok()
+        .and_then(|settings| settings.project_host.get(&project).cloned())
+        .unwrap_or(host);
+    view.answer_made(serde_json::json!({ "host": to_json(&stored)? }))
         .await
 }
 
@@ -3057,12 +3184,15 @@ mod view_tests {
             .post(&host_path(), Some(host_body(false, true, "t", "")))
             .await;
         assert_eq!(status, 409, "{answer}");
-        assert_eq!(
-            answer["error"],
-            format!(
-                "the edit breaks a project rule: {}",
-                crate::factory::vims::rules::OWNER_NOT_LISTED
-            )
+        // The coordinator that refuses it may name itself between the lead and the reason.
+        let said = answer["error"].as_str().unwrap();
+        assert!(
+            said.starts_with("the edit breaks a project rule: "),
+            "{said}"
+        );
+        assert!(
+            said.ends_with(crate::factory::vims::rules::OWNER_NOT_LISTED),
+            "{said}"
         );
         assert_eq!(host_of(coordinator), None);
 
@@ -3081,9 +3211,14 @@ mod view_tests {
                 .post(&host_path(), Some(host_body(true, false, template, "")))
                 .await;
             assert_eq!(status, 409, "{answer}");
-            assert_eq!(
-                answer["error"],
-                "the edit breaks a project rule: cannot have vims on with a blank template"
+            let said = answer["error"].as_str().unwrap();
+            assert!(
+                said.starts_with("the edit breaks a project rule: "),
+                "{said}"
+            );
+            assert!(
+                said.ends_with("cannot have vims on with a blank template"),
+                "{said}"
             );
         }
         assert_eq!(host_of(coordinator), None);
