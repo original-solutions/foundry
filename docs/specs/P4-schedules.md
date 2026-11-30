@@ -130,7 +130,7 @@ If `numbered` is ever handed a raw `PauseSchedule` or `ScheduleFired`, it leaves
 - When both copies hold the same schedule, the merged `fired` is the later of the two. A stale pause can never roll back a fired slot. `merge` already gives a new `seq` to a result that differs from both copies (`coordinator.rs:1741-1754`), so the later `fired` spreads.
 - A removed schedule stays removed, whatever the stamps, as a machine removal does (`coordinator.rs:1682-1685`). An edit numbered on the far side of a split cannot bring a deleted schedule back.
 
-Other fields follow the higher stamp. Across a split, a pause on one side can lose to a fire on the other. The overwritten item then shows both values (see Risks).
+Other fields, including `armed` and `paused`, follow the higher stamp. When both copies hold the schedule, `merge` ignores `fired` and `armed` when deciding whether to raise an overwritten item: a split whose only difference is a fired slot or a rearm raises none, since those fields are not shown and the one item slot per setting would otherwise go to the later fire. A removal against a concurrent live edit raises one under the existing conflict rules. An item stores both values as they are. Across a split, a pause on one side can lose to a fire on the other. The item then shows both values. A later split where the two live copies differ only in `fired` or `armed` raises nothing, so it leaves that item and its stamp in place (see Risks).
 
 **Protocol 9.** `PROTOCOL` becomes 9, and `SCHEDULES_SINCE = 9` is added beside `HOSTS_SINCE`, which stays 8. `SettingKey` gains `is_schedule()`, and `since()` returns 9 for it. The family copies #499's host pattern at each site:
 

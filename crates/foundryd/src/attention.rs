@@ -560,17 +560,6 @@ pub fn fleet_items(fleet: &Fleet, factory: &FactoryFleet<'_>) -> Vec<Item> {
     }
 
     for (key, overwritten) in &fleet.settings.overwritten {
-        // An item about a schedule is stored without the fields it does not show; two values
-        // that are then equal read the same, so there is nothing to check. A removal shows.
-        if matches!(key, SettingKey::Schedule(_))
-            && matches!(
-                (&overwritten.kept, &overwritten.lost),
-                (Some(SettingValue::Schedule(kept)), Some(SettingValue::Schedule(lost)))
-                    if kept == lost
-            )
-        {
-            continue;
-        }
         let machine = overwritten.lost_stamp.by;
         let setting = match key {
             SettingKey::Machine(id) => format!("the machine {}", fleet.name(*id)),

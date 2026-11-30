@@ -1875,8 +1875,9 @@ fn keep_stamps_and_items(
 /// A schedule is the exception to "the higher stamp's value holds" twice: when both copies hold
 /// it, the merged `fired` is the later of the two, so a stale pause never rolls a fired slot
 /// back; and one either copy shows removed stays removed, whatever the stamps, as a machine does.
-/// Otherwise it is merged as every setting is; an item about one stores its values as [`shown`]
-/// reads them.
+/// Otherwise it is merged as every setting is. When both copies hold it, a difference only in
+/// `fired` or `armed` raises no item, since no item shows them; a removal against a live edit
+/// raises one as for any setting. An item stores both values as they are.
 ///
 /// The result's `seq` is the higher of the two, plus one unless the result is the settings of
 /// every copy that holds that `seq`, each copy's factory `seen` read as [`factory_seen`] reads
@@ -1930,27 +1931,37 @@ pub fn merge(a: &SharedSettings, b: &SharedSettings) -> SharedSettings {
         } else {
             (vb, va, sb, sa)
         };
-        // A schedule both copies hold keeps the later fired slot of the two.
-        let held = match (held, &lost) {
+        // A schedule both copies hold keeps the later fired slot of the two, and the two are
+        // alike when they differ in nothing but `fired` and `armed`: no item shows those.
+        let (held, alike) = match (held, &lost) {
             (
                 Some(Value::Setting(SettingValue::Schedule(mut kept))),
                 Some(Value::Setting(SettingValue::Schedule(other))),
             ) => {
                 kept.fired = kept.fired.max(other.fired);
-                Some(Value::Setting(SettingValue::Schedule(kept)))
+                let alike = kept
+                    == Schedule {
+                        fired: kept.fired,
+                        armed: kept.armed,
+                        ..other.clone()
+                    };
+                (Some(Value::Setting(SettingValue::Schedule(kept))), alike)
             }
-            (held, _) => held,
+            (held, lost) => {
+                let alike = held == *lost;
+                (held, alike)
+            }
         };
         // Two sides that set one value raise nothing: no value was lost.
         let (seen_a, seen_b) = seen(key.setting());
         if let StampKey::Setting(setting) = key
-            && held != lost
+            && !alike
             && !covers(seen_a, sb)
             && !covers(seen_b, sa)
         {
             let item = Overwritten {
-                kept: self::setting(&held).map(shown),
-                lost: self::setting(&lost).map(shown),
+                kept: self::setting(&held),
+                lost: self::setting(&lost),
                 lost_stamp,
             };
             conflicts.push((setting.clone(), item, stamp));
@@ -2095,20 +2106,6 @@ fn schedule_seen(settings: &SharedSettings) -> BTreeMap<MachineId, u64> {
         *held = (*held).max(stamp.seq);
     }
     seen
-}
-
-/// `value` as an item stores it: a schedule without the fields no item shows, `fired` and
-/// `armed`. Attention hides an item whose two values are equal under it, so two sides that
-/// differ only in those fields raise nothing to read.
-fn shown(value: SettingValue) -> SettingValue {
-    match value {
-        SettingValue::Schedule(schedule) => SettingValue::Schedule(Schedule {
-            fired: None,
-            armed: 0,
-            ..schedule
-        }),
-        other => other,
-    }
 }
 
 /// Whether `settings` shows the schedule `id` removed: a stamp, and no value.
