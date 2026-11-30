@@ -398,6 +398,25 @@ describe("ArchiveDialog", () => {
       return { dialog, swap: (next: WorkspaceView) => act(() => swap(next)) };
     }
 
+    it("shows Stop pending in place of Stop the run instead once the stop is accepted, until the run is no longer live", async () => {
+      stub(
+        () => json(200, changes),
+        () => json(200, { stopped: true, already: false, message: "Stop recorded for #524." }),
+      );
+      const { dialog, swap } = await showThen(built());
+      fireEvent.click(within(dialog).getByRole("button", { name: "Stop the run instead" }));
+      fireEvent.click(within(dialog).getByRole("button", { name: "Stop the run" }));
+
+      expect(await within(dialog).findByText("Stop pending")).toBeDefined();
+      expect(within(dialog).queryByRole("button", { name: "Stop the run instead" })).toBeNull();
+      expect(within(dialog).queryByRole("button", { name: "Stop the run" })).toBeNull();
+
+      const stuck = withFactory(fixLoginFleet(), factoryStatus("p1", {}, { [RUN]: { kind: "stuck", workspaces: ["w1"], reason: "stopped by hand" } }))[0].workspaces[0];
+      swap(stuck);
+      expect(within(dialog).queryByText("Stop pending")).toBeNull();
+      expect(within(dialog).getByRole("region", { name: "Factory run" }).textContent).toContain("The run is no longer live");
+    });
+
     it("says so, and offers only Close in Leave it running's place, when the run is stopped, held up or gone while it is open", async () => {
       const stuck = withFactory(fixLoginFleet(), factoryStatus("p1", {}, { [RUN]: { kind: "stuck", workspaces: ["w1"], reason: "stopped by hand" } }))[0].workspaces[0];
       for (const next of [stuck, fixLogin()]) {

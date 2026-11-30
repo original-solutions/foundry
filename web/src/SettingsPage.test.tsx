@@ -1,0 +1,43 @@
+import { screen, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { emptyState } from "./fleet";
+import { SettingsPage } from "./SettingsPage";
+import { settings } from "./test-fixtures";
+import { json, mockFetch, pageProps, renderApp } from "./test-utils";
+
+afterEach(() => vi.unstubAllGlobals());
+
+const overview = { settings: { paused: false, poll_seconds: 30, feedback_seconds: 300, max_runs: 3, max_gates: 2, model: "opus", effort: "high" }, projects: [] };
+
+async function at(path: string, host?: { vims?: { kind: "vims"; owners: string[]; login: string; vcpu_limit: number } }) {
+  mockFetch(json(200, overview), json(200, overview), json(200, overview));
+  const state = { ...emptyState, synced: true, settings: settings({ ...(host && { host }) }) };
+  return renderApp(<SettingsPage {...pageProps({ state })} />, path);
+}
+const nav = () => screen.getByRole("navigation", { name: "Settings" });
+
+describe("SettingsPage integrations", () => {
+  it("lists Integrations in the Fleet group after Machines, with Vims and its summary under it", async () => {
+    await at("/settings/integrations", { vims: { kind: "vims", owners: ["Trilogy-Care"], login: "tomkaczocha", vcpu_limit: 8 } });
+    const links = within(nav()).getAllByRole("link").map((l) => l.getAttribute("href"));
+    expect(links.indexOf("/settings/integrations")).toBe(links.indexOf("/settings/machines") + 1);
+    expect(within(nav()).getByRole("link", { name: /^Integrations/ }).getAttribute("aria-current")).toBe("page");
+    const vims = within(nav()).getByRole("link", { name: /Vims/ });
+    expect(vims.getAttribute("href")).toBe("/settings/integrations/vims");
+    expect(vims.textContent).toContain("Trilogy-Care · tomkaczocha · 8 vCPU");
+  });
+
+  it("shows the Integrations list page at /settings/integrations", async () => {
+    await at("/settings/integrations");
+    expect(screen.getByRole("heading", { name: "Integrations" })).toBeDefined();
+    expect(screen.getAllByRole("link", { name: /Vims/ }).length).toBe(2);
+  });
+
+  it("shows the Vims page at /settings/integrations/vims, with its nav entry marked", async () => {
+    await at("/settings/integrations/vims");
+    expect(screen.getByRole("heading", { name: "Vims" })).toBeDefined();
+    expect(screen.getByLabelText("Owners")).toBeDefined();
+    expect(within(nav()).getByRole("link", { name: /Vims/ }).getAttribute("aria-current")).toBe("page");
+    expect(within(nav()).getByRole("link", { name: /^Integrations/ }).getAttribute("aria-current")).toBeNull();
+  });
+});

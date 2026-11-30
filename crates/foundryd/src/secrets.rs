@@ -20,6 +20,7 @@ use std::sync::Arc;
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
+use foundry_proto::factory::HostKind;
 use nix::errno::Errno;
 use nix::fcntl::{Flock, FlockArg};
 
@@ -154,6 +155,21 @@ pub const GATEWAY_MANAGEMENT: &str = "gateway-management";
 /// The secret the machine's Vims access token is held under. The factory passes it to `vims`
 /// in the child's environment only (`factory::vims`).
 pub const VIMS: &str = "vims";
+
+/// The host a secret called `name` is the access token of: `vims` is Vims's. The one place a
+/// host's token is named by its kind; the protocol it needs is [`HostKind::since`].
+pub fn host_token(name: &str) -> Option<HostKind> {
+    (name == VIMS).then_some(HostKind::Vims)
+}
+
+/// Whether `name` is a secret this machine stores: `gateway`, `gateway-management`, a host's
+/// token ([`host_token`]) or `github:<login>` with a login that [`is_login`].
+fn storable(name: &str) -> bool {
+    name == GATEWAY
+        || name == GATEWAY_MANAGEMENT
+        || host_token(name).is_some()
+        || name.strip_prefix(GITHUB_PREFIX).is_some_and(is_login)
+}
 
 /// The prefix of the secret a GitHub token is held under: `github:<login>`.
 pub const GITHUB_PREFIX: &str = "github:";
@@ -680,7 +696,7 @@ fn known_values<S: Secrets + ?Sized>(secrets: &S) -> Result<Vec<String>, Secrets
 fn is_hidden_name(name: &str) -> bool {
     name == GATEWAY
         || name == GATEWAY_MANAGEMENT
-        || name == VIMS
+        || host_token(name).is_some()
         || name.starts_with(GITHUB_PREFIX)
         || name.starts_with(GITHUB_APP_PREFIX)
 }
@@ -1044,10 +1060,10 @@ pub enum SetError {
 /// sent, which may be a token pasted in the wrong place.
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
-    /// The name is none of the three that can be stored.
+    /// The name is none of the four kinds that can be stored.
     #[error(
-        "the name is not a secret to store here; the names are {GATEWAY}, {GATEWAY_MANAGEMENT} \
-         and {GITHUB_PREFIX}<login>, where a login is {LOGIN_RULE}"
+        "the name is not a secret to store here; the names are {GATEWAY}, {GATEWAY_MANAGEMENT}, \
+         {VIMS} and {GITHUB_PREFIX}<login>, where a login is {LOGIN_RULE}"
     )]
     UnknownName,
     /// The value is empty or only white space.
@@ -1077,13 +1093,12 @@ fn check_value(value: &str) -> Result<(), StoreError> {
     }
 }
 
-/// Stores `value` as the secret `name`: one of `gateway`, `gateway-management` and
-/// `github:<login>`, with a login that [`is_login`]. A `value` that is blank, holds a line
+/// Stores `value` as the secret `name`: one of `gateway`, `gateway-management`, a host's token
+/// ([`host_token`]) and `github:<login>`, with a login that [`is_login`]. A `value` that is blank, holds a line
 /// break or holds a control character is refused, and so is any other name, and nothing is
 /// stored. No refusal holds the name or the value.
 pub fn store_value(secrets: &dyn Secrets, name: &str, value: &str) -> Result<(), StoreError> {
-    let github = name.strip_prefix(GITHUB_PREFIX).is_some_and(is_login);
-    if name != GATEWAY && name != GATEWAY_MANAGEMENT && !github {
+    if !storable(name) {
         return Err(StoreError::UnknownName);
     }
     check_value(value)?;
@@ -1114,13 +1129,11 @@ pub fn set_command(name: &str) -> ExitCode {
     }
 }
 
-/// What `secret set` prints once `name` is stored: the Vims token is read by sessions the
-/// daemon starts after a restart, the gateway's management key by the next gateway check, and
-/// every other secret, a GitHub token or App among them, at each use, so it needs no restart.
+/// What `secret set` prints once `name` is stored: the gateway's management key is read by the
+/// next gateway check, and every other secret, a GitHub token or App and the Vims token among
+/// them, at each use, so it needs no restart.
 fn stored_message(name: &str) -> String {
-    if name == VIMS {
-        format!("foundryd secret set {name}: stored; restart foundryd so new sessions use it")
-    } else if name == GATEWAY_MANAGEMENT {
+    if name == GATEWAY_MANAGEMENT {
         // The gateway reader keeps a key the gateway takes, and reads the store again while it
         // holds none or once the gateway refuses the one it holds.
         format!(
@@ -1175,8 +1188,7 @@ pub fn set_from(
     if name.starts_with(GITHUB_APP_PREFIX) {
         return set_app_from(secrets, name, input);
     }
-    let github = name.strip_prefix(GITHUB_PREFIX).is_some_and(is_login);
-    if name != GATEWAY && name != GATEWAY_MANAGEMENT && name != VIMS && !github {
+    if !storable(name) {
         return Err(SetError::UnknownName);
     }
     let mut line = String::new();
@@ -1192,10 +1204,6 @@ pub fn set_from(
         return Err(SetError::NoValue {
             name: name.to_owned(),
         });
-    }
-    if name == VIMS {
-        check_value(value)?;
-        return Ok(secrets.set(name, value)?);
     }
     store_value(secrets, name, value).map_err(|error| match error {
         // The cause names the file, its mode or the lock: the CLI shows it.
@@ -3896,17 +3904,14 @@ mod tests {
     }
 
     #[test]
-    fn storing_an_app_a_token_or_the_gateway_key_needs_no_restart_and_vims_does() {
-        for name in ["github-app:acme", "github:octocat", GATEWAY] {
+    fn storing_an_app_a_token_the_gateway_key_or_the_vims_token_needs_no_restart() {
+        // The Vims token is read from the store at each call to `vims` (`factory::vims::SignedIn`).
+        for name in ["github-app:acme", "github:octocat", GATEWAY, VIMS] {
             assert_eq!(
                 stored_message(name),
                 format!("foundryd secret set {name}: stored; no restart is needed")
             );
         }
-        assert_eq!(
-            stored_message(VIMS),
-            "foundryd secret set vims: stored; restart foundryd so new sessions use it"
-        );
         assert!(
             stored_message(GATEWAY_MANAGEMENT).contains("checks the gateway with it next"),
             "{}",
@@ -3922,19 +3927,29 @@ mod tests {
     }
 
     #[test]
-    fn store_value_stores_the_three_names_and_refuses_the_rest_with_no_value_in_the_text() {
+    fn host_token_names_the_host_a_secret_is_the_token_of() {
+        assert_eq!(host_token(VIMS), Some(HostKind::Vims));
+        assert_eq!(host_token("vims"), Some(HostKind::Vims));
+        for other in [
+            "",
+            "Vims",
+            "vims ",
+            GATEWAY,
+            GATEWAY_MANAGEMENT,
+            "github:vims",
+        ] {
+            assert_eq!(host_token(other), None, "{other:?}");
+        }
+    }
+
+    #[test]
+    fn store_value_stores_the_four_names_and_refuses_the_rest_with_no_value_in_the_text() {
         let secrets = MemorySecrets::default();
-        for name in [GATEWAY, GATEWAY_MANAGEMENT, "github:octocat"] {
+        for name in [GATEWAY, GATEWAY_MANAGEMENT, "github:octocat", VIMS] {
             store_value(&secrets, name, "sk-ok").unwrap();
             assert_eq!(secrets.get(name).unwrap().as_deref(), Some("sk-ok"));
         }
-        let bad_names = [
-            "machine",
-            VIMS,
-            GITHUB_DEFAULT,
-            "github:ghp_x",
-            "github:a_b",
-        ];
+        let bad_names = ["machine", GITHUB_DEFAULT, "github:ghp_x", "github:a_b"];
         let bad_values = ["", "  ", "a\nb", "a\tb", "a\0b", "a\rb"];
         for name in bad_names {
             let error = store_value(&secrets, name, "tok-secret-7").unwrap_err();
@@ -3956,6 +3971,9 @@ mod tests {
             );
             assert_eq!(secrets.get("github:new").unwrap(), None, "{value:?}");
         }
+        let error = store_value(&secrets, VIMS, "a\nb").unwrap_err();
+        assert!(matches!(error, StoreError::LineBreak));
+        assert_eq!(secrets.get(VIMS).unwrap().as_deref(), Some("sk-ok"));
         let error = store_value(&secrets, "github:ghp_x", "a\nb").unwrap_err();
         assert!(!error.to_string().contains("ghp_x"));
     }

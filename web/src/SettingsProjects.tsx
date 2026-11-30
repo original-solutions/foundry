@@ -1,18 +1,22 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { Fragment, useId, useRef, useState, type FC, type FormEvent, type ReactNode, type Ref } from "react";
-import type { Priority, Project, ProjectFactory } from "./api";
+import type { Priority, Project, ProjectFactory, ProjectHost } from "./api";
 import { setComposerProject } from "./composerDraft";
 import { coverage } from "./coverage";
 import { FACTORY_OFF, factoryKey, keepAnswer, stillKept, useProjectFactory, type KeptAnswer } from "./factory";
 import type { MachineView } from "./fleet";
 import { button, dangerButton, field, primaryButton } from "./Modal";
-import { addProject, newId, parseLogins, saveProjectFactory, showLogins, useRemoval, type Removal } from "./projectApi";
+import { vimsSettings, repoOwner } from "./integrations";
+import { addProject, hostRefusalField, newId, parseLogins, projectHost, saveProjectFactory, saveProjectHost, showLogins, useRemoval, type Removal } from "./projectApi";
 import { diff, type Field, type Refusal } from "./reviewDiff";
 import { ReviewBar, useLeaveGuard } from "./ReviewBar";
 import { Page, Row, type PageProps } from "./SettingsPage";
 
-/** What each project's rows hold, as `{id}:on`, `{id}:logins` (the logins as one text field), `{id}:paused` and `{id}:priority`, so edits and changes are keyed alike. */
+/**
+ * What each project's rows hold, as `{id}:on`, `{id}:logins` (the logins as one text field), `{id}:paused` and `{id}:priority`,
+ * and for a project that may run on Vims `{id}:vims`, `{id}:vpause`, `{id}:template` and `{id}:gate`, so edits and changes are keyed alike.
+ */
 type Values = Record<string, boolean | string>;
 type Edits = Partial<Values>;
 
@@ -20,6 +24,25 @@ const keyOn = (id: string) => `${id}:on`;
 const keyLogins = (id: string) => `${id}:logins`;
 const keyPaused = (id: string) => `${id}:paused`;
 const keyPriority = (id: string) => `${id}:priority`;
+const keyVims = (id: string) => `${id}:vims`;
+const keyVPause = (id: string) => `${id}:vpause`;
+const keyTemplate = (id: string) => `${id}:template`;
+const keyGate = (id: string) => `${id}:gate`;
+/** Not a value: the key a refusal naming the Vims login is shown by. */
+const keyVLogin = (id: string) => `${id}:vlogin`;
+
+const factoryKeys = (id: string) => [keyOn(id), keyLogins(id), keyPaused(id), keyPriority(id)];
+const hostKeys = (id: string) => [keyVims(id), keyVPause(id), keyTemplate(id), keyGate(id)];
+
+/** A project's Vims setting with its absent fields read as off, not paused and blank. */
+interface HostView {
+  on: boolean;
+  paused: boolean;
+  login: string;
+  template: string;
+  gate_template: string;
+}
+const hostView = (h: ProjectHost | undefined): HostView => ({ on: h?.on === true, paused: h?.paused === true, login: h?.login ?? "", template: h?.template ?? "", gate_template: h?.gate_template ?? "" });
 
 const PRIORITIES: { value: Priority; label: string }[] = [
   { value: "high", label: "High" },
@@ -32,14 +55,27 @@ function flat(id: string, f: ProjectFactory): Values {
   return { [keyOn(id)]: f.on, [keyLogins(id)]: showLogins(f.logins), [keyPaused(id)]: f.paused, [keyPriority(id)]: f.priority ?? "normal" };
 }
 
-/** The fields the bar lists for `projects`: each project's switch, logins, pause and priority. */
-function fieldsOf(projects: Project[]): Field<Values>[] {
+/** One project's Vims setting as the flat values the bar compares. */
+function flatHost(id: string, h: HostView): Values {
+  return { [keyVims(id)]: h.on, [keyVPause(id)]: h.paused, [keyTemplate(id)]: h.template, [keyGate(id)]: h.gate_template };
+}
+
+/** The fields the bar lists for `projects`: each project's switch, logins, pause and priority, and for those in `vimsIds` its Vims switch, pause and templates. */
+function fieldsOf(projects: Project[], vimsIds: Set<string>): Field<Values>[] {
   const onOff = (v: boolean | string) => (v ? "on" : "off");
   return projects.flatMap((p) => [
     { key: keyOn(p.id), label: `${p.name} factory`, show: onOff },
     { key: keyLogins(p.id), label: `${p.name} logins`, show: (v: boolean | string) => (v === "" ? "(none)" : String(v)) },
     { key: keyPaused(p.id), label: `${p.name} pause claims`, show: onOff },
     { key: keyPriority(p.id), label: `${p.name} priority`, show: (v: boolean | string) => PRIORITIES.find((o) => o.value === v)?.label ?? String(v) },
+    ...(vimsIds.has(p.id)
+      ? [
+          { key: keyVims(p.id), label: `${p.name} vims`, show: onOff },
+          { key: keyVPause(p.id), label: `${p.name} vims pause claims`, show: onOff },
+          { key: keyTemplate(p.id), label: `${p.name} vims template`, show: (v: boolean | string) => (v === "" ? "(none)" : String(v)) },
+          { key: keyGate(p.id), label: `${p.name} vims gate template`, show: (v: boolean | string) => (v === "" ? "(none)" : String(v)) },
+        ]
+      : []),
   ]);
 }
 
@@ -136,7 +172,17 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
    * the new one is on its way over the events socket.
    */
   const [answered, setAnswered] = useState<Record<string, KeptAnswer>>({});
+  /** The Vims setting the coordinator answered to a project's last accepted save, and the settings' seq it was answered under: it holds until the settings change. */
+  const [answeredHost, setAnsweredHost] = useState<Record<string, { value: HostView; seq: number }>>({});
   const removal = useRemoval();
+  const owners = vimsSettings(state.settings.host).owners.map((o) => o.toLowerCase());
+  /** The projects whose repo owner is in `host:vims.owners`, in any case. */
+  const vimsIds = new Set(projects.filter((p) => owners.includes(repoOwner(p.repo)?.toLowerCase() ?? "\0")).map((p) => p.id));
+  const hostOf = (projectId: string): HostView | undefined => {
+    if (!vimsIds.has(projectId)) return undefined;
+    const kept = answeredHost[projectId];
+    return kept && kept.seq === state.settings.seq ? kept.value : hostView(state.settings.project_host?.[projectId]);
+  };
 
   if (context && Object.entries(answered).some(([pid, a]) => !stillKept(a, context[pid] ?? FACTORY_OFF))) {
     setAnswered((a) => Object.fromEntries(Object.entries(a).filter(([pid, kept]) => stillKept(kept, context[pid] ?? FACTORY_OFF))));
@@ -150,11 +196,13 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
     return kept && stillKept(kept, held) ? kept.value : held;
   };
 
-  const fields = fieldsOf(projects);
+  const fields = fieldsOf(projects, vimsIds);
   const now: Values = {};
   for (const p of projects) {
     const saved = savedOf(p.id);
     if (saved) Object.assign(now, flat(p.id, saved));
+    const savedHost = hostOf(p.id);
+    if (saved && savedHost) Object.assign(now, flatHost(p.id, savedHost));
   }
   const values = { ...now, ...edits } as Values;
   // A logins field is compared as its parsed list, so spacing and separators do not count as an edit.
@@ -182,35 +230,79 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
   const save = async (): Promise<Refusal[]> => {
     const changed = projects.filter((p) => changes.some((c) => c.key.startsWith(`${p.id}:`)));
     const sent = { ...edits };
-    const results = await Promise.allSettled(
-      changed.map((p) =>
-        saveProjectFactory(
-          p.id,
-          { on: Boolean(values[keyOn(p.id)]), paused: Boolean(values[keyPaused(p.id)]), logins: parseLogins(String(values[keyLogins(p.id)])) },
-          // Only a priority that differs from the saved one is sent; otherwise the stored one stays.
-          changes.some((c) => c.key === keyPriority(p.id)) ? (String(values[keyPriority(p.id)]) as Priority) : undefined,
-        ),
-      ),
-    );
+    type Outcome = { factory?: ProjectFactory; host?: HostView; refusal?: { key: string; message: string } };
+    /** One project's saves: its factory setting and its Vims setting, each only when something of it changed. A refusal stops the project's next save. */
+    const saveOne = async (p: Project): Promise<Outcome> => {
+      const touched = (keys: string[]) => changes.some((c) => keys.includes(c.key));
+      const factoryChanged = touched(factoryKeys(p.id));
+      const hostChanged = touched(hostKeys(p.id));
+      const outcome: Outcome = {};
+      const sendFactory = async (): Promise<boolean> => {
+        try {
+          outcome.factory = await saveProjectFactory(
+            p.id,
+            { on: Boolean(values[keyOn(p.id)]), paused: Boolean(values[keyPaused(p.id)]), logins: parseLogins(String(values[keyLogins(p.id)])) },
+            // Only a priority that differs from the saved one is sent; otherwise the stored one stays.
+            changes.some((c) => c.key === keyPriority(p.id)) ? (String(values[keyPriority(p.id)]) as Priority) : undefined,
+          );
+          return true;
+        } catch (e) {
+          // The daemon names no field; the logins are what a factory is most often refused for.
+          const edited = factoryKeys(p.id).filter((key) => key in sent);
+          const key = edited.includes(keyLogins(p.id)) ? keyLogins(p.id) : (edited[0] ?? keyOn(p.id));
+          outcome.refusal = { key, message: e instanceof Error ? e.message : "The factory setting was not saved." };
+          return false;
+        }
+      };
+      const sendHost = async (): Promise<boolean> => {
+        try {
+          const answer = hostView(
+            await saveProjectHost(p.id, { on: Boolean(values[keyVims(p.id)]), paused: Boolean(values[keyVPause(p.id)]), template: String(values[keyTemplate(p.id)]), gate_template: String(values[keyGate(p.id)]) }),
+          );
+          // The login is the coordinator's, written at turn-on; an answer that leaves it out leaves it as it was.
+          outcome.host = { ...answer, login: answer.login || (hostOf(p.id)?.login ?? "") };
+          return true;
+        } catch (e) {
+          const message = e instanceof Error ? e.message : "The Vims setting was not saved.";
+          const field = hostRefusalField(message, {
+            changed: { vims: touched([keyVims(p.id)]), template: touched([keyTemplate(p.id)]), gate: touched([keyGate(p.id)]) },
+            template: String(values[keyTemplate(p.id)]).trim(),
+            gate_template: String(values[keyGate(p.id)]).trim(),
+          });
+          const key = { gate: keyGate, template: keyTemplate, fleet: keyOn, login: keyVLogin, vims: keyVims }[field](p.id);
+          outcome.refusal = { key, message };
+          return false;
+        }
+      };
+      // Turning Vims off goes first, so the fleet switch can be turned on after it; every other order is the fleet's first, so Vims can be turned on after it is turned off.
+      const vimsOff = hostChanged && now[keyVims(p.id)] === true && values[keyVims(p.id)] === false;
+      const steps = [factoryChanged && sendFactory, hostChanged && sendHost].filter((step): step is () => Promise<boolean> => step !== false);
+      if (vimsOff) steps.reverse();
+      for (const step of steps) if (!(await step())) break;
+      return outcome;
+    };
+    const results = await Promise.all(changed.map(saveOne));
     const refusals: Refusal[] = [];
     const nextRefused: Record<string, { key: string; message: string }> = {};
     const kept: Record<string, ProjectFactory> = {};
+    const keptHost: Record<string, HostView> = {};
     let gone: Edits = {};
     results.forEach((result, i) => {
       const p = changed[i];
-      const keys = [keyOn(p.id), keyLogins(p.id), keyPaused(p.id), keyPriority(p.id)];
-      if (result.status === "rejected") {
-        // The daemon names no field; the logins are what a factory is most often refused for.
-        const edited = keys.filter((key) => key in sent);
-        const key = edited.includes(keyLogins(p.id)) ? keyLogins(p.id) : (edited[0] ?? keyOn(p.id));
-        const message = result.reason instanceof Error ? result.reason.message : "The factory setting was not saved.";
-        nextRefused[p.id] = { key, message };
-        refusals.push({ key, message });
-        return;
+      if (result.refusal) {
+        nextRefused[p.id] = result.refusal;
+        refusals.push(result.refusal);
       }
-      kept[p.id] = result.value;
-      gone = { ...gone, ...Object.fromEntries(keys.filter((key) => key in sent).map((key) => [key, sent[key]])) };
+      if (result.factory) {
+        kept[p.id] = result.factory;
+        gone = { ...gone, ...Object.fromEntries(factoryKeys(p.id).filter((key) => key in sent).map((key) => [key, sent[key]])) };
+      }
+      if (result.host) {
+        keptHost[p.id] = result.host;
+        gone = { ...gone, ...Object.fromEntries(hostKeys(p.id).filter((key) => key in sent).map((key) => [key, sent[key]])) };
+      }
     });
+    setAnsweredHost((a) => ({ ...a, ...Object.fromEntries(Object.entries(keptHost).map(([pid, value]) => [pid, { value, seq: state.settings.seq }])) }));
     // Each answer is kept after the one kept when the save was sent, from the settings it was sent from.
     const prior = answered;
     setAnswered((a) => ({ ...a, ...Object.fromEntries(Object.entries(kept).map(([pid, value]) => [pid, keepAnswer(prior[pid], value, context?.[pid] ?? FACTORY_OFF)])) }));
@@ -225,8 +317,8 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
           delete nextFrom[key];
         } else {
           const owner = key.slice(0, key.lastIndexOf(":"));
-          const value = kept[owner];
-          if (value) nextFrom[key] = flat(owner, value)[key];
+          const landed = { ...(kept[owner] && flat(owner, kept[owner])), ...(keptHost[owner] && flatHost(owner, keptHost[owner])) };
+          if (key in landed) nextFrom[key] = landed[key];
         }
       }
       return { edits: nextEdits, from: nextFrom };
@@ -239,6 +331,7 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
     <>
       {projects.map((p) => {
         const saved = savedOf(p.id);
+        const savedHost = hostOf(p.id);
         const note = refused[p.id];
         const isChanged = (key: string) => changes.some((c) => c.key === key);
         const isStale = (key: string) => stale.includes(key);
@@ -331,6 +424,71 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
                     ))}
                   </select>
                 </Row>
+                {savedHost && (
+                  <div data-testid="vims-block" className="mt-3 border-t border-neutral-800 pt-3">
+                    <h4 className="text-xs font-semibold tracking-wide text-neutral-400 uppercase">Vims</h4>
+                    <Row label="Host" help="Where this project's runs build, read from the two switches: the fleet's, and Vims's.">
+                      <span data-testid="host" className="text-sm text-neutral-100">
+                        {projectHost(saved.on, savedHost.on)}
+                      </span>
+                      {saved.on && savedHost.on && (
+                        <p className="mt-1 text-xs text-amber-300">
+                          {state.factory?.[p.id]?.idle ? `Idle: ${state.factory[p.id].idle}` : "Both switches are on, so the project is idle until one is turned off. Turn one off."}
+                        </p>
+                      )}
+                    </Row>
+                    <Row label="Vims" help="Build this project's labelled issues on Vims. The fleet switch above must be off." htmlFor={`${id}-${p.id}-vims`} changed={isChanged(keyVims(p.id))} stale={isStale(keyVims(p.id))} note={noteFor(keyVims(p.id))}>
+                      <button
+                        id={`${id}-${p.id}-vims`}
+                        type="button"
+                        role="switch"
+                        aria-checked={Boolean(values[keyVims(p.id)])}
+                        aria-label={`Vims for ${p.name}`}
+                        onClick={() => set(p.id, keyVims(p.id), !values[keyVims(p.id)])}
+                        className={`${button} ${values[keyVims(p.id)] ? "border-emerald-400/50 text-emerald-200" : ""}`}
+                      >
+                        {values[keyVims(p.id)] ? "Vims on" : "Vims off"}
+                      </button>
+                    </Row>
+                    <Row label="Vims pause claims" help="Stop this project from claiming new issues on Vims. Runs already going carry on." htmlFor={`${id}-${p.id}-vpause`} changed={isChanged(keyVPause(p.id))} stale={isStale(keyVPause(p.id))} note={noteFor(keyVPause(p.id))}>
+                      <input
+                        id={`${id}-${p.id}-vpause`}
+                        type="checkbox"
+                        aria-label={`Vims pause claims for ${p.name}`}
+                        checked={Boolean(values[keyVPause(p.id)])}
+                        onChange={(e) => set(p.id, keyVPause(p.id), e.target.checked)}
+                      />
+                    </Row>
+                    <Row label="Vims template" help="The Vims template a run's workspace is made from. Turning Vims on needs one." htmlFor={`${id}-${p.id}-template`} changed={isChanged(keyTemplate(p.id))} stale={isStale(keyTemplate(p.id))} note={noteFor(keyTemplate(p.id))}>
+                      <input
+                        id={`${id}-${p.id}-template`}
+                        aria-label={`Vims template for ${p.name}`}
+                        autoComplete="off"
+                        spellCheck={false}
+                        value={String(values[keyTemplate(p.id)])}
+                        onChange={(e) => set(p.id, keyTemplate(p.id), e.target.value)}
+                        className={`${field} font-mono`}
+                      />
+                    </Row>
+                    <Row label="Vims gate template" help="The Vims template the gate runs in." htmlFor={`${id}-${p.id}-gate`} changed={isChanged(keyGate(p.id))} stale={isStale(keyGate(p.id))} note={noteFor(keyGate(p.id))}>
+                      <input
+                        id={`${id}-${p.id}-gate`}
+                        aria-label={`Vims gate template for ${p.name}`}
+                        autoComplete="off"
+                        spellCheck={false}
+                        value={String(values[keyGate(p.id)])}
+                        onChange={(e) => set(p.id, keyGate(p.id), e.target.value)}
+                        className={`${field} font-mono`}
+                      />
+                    </Row>
+                    <Row label="Vims login" help="The login Vims runs act as, written when Vims is turned on from the Vims integration's login. It is not edited here." note={noteFor(keyVLogin(p.id))}>
+                      <span data-testid="vims-login" className="font-mono text-sm text-neutral-300">
+                        {savedHost.login}
+                      </span>
+                      {savedHost.login === "" && <span className="text-xs text-neutral-500">written when Vims is turned on</span>}
+                    </Row>
+                  </div>
+                )}
               </div>
             ) : (
               // Before the settings arrive the factory setting is unknown: a change built from a guess would overwrite it.

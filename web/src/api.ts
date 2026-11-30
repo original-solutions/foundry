@@ -61,6 +61,27 @@ export interface SharedSettings {
   factory?: FactorySettings;
   /** Each project's factory setting by project id; a project not listed has its factory off. */
   project_factory?: Record<string, ProjectFactory>;
+  /** The fleet settings of each host, by host kind. Absent from an older daemon; an unset host holds its defaults. */
+  host?: { vims?: VimsHost };
+  /** Each project's host setting by project id. Its fields may be absent: absent reads as off, not paused and blank. */
+  project_host?: Record<string, ProjectHost>;
+}
+/** The `host:vims` fleet settings: the repo owners whose projects may run on Vims, the login Vims runs act as, and the vCPU the lease holder counts against. */
+export interface VimsHost {
+  kind: "vims";
+  owners: string[];
+  login: string;
+  vcpu_limit: number;
+}
+/** One project's host setting (`host:<project>`) as the settings carry it. */
+export interface ProjectHost {
+  kind: "vims";
+  on?: boolean;
+  paused?: boolean;
+  /** The login written at turn-on from `host:vims.login`. */
+  login?: string;
+  template?: string;
+  gate_template?: string;
 }
 /** What placement keeps a machine under. `min_free_disk` is bytes. */
 export interface Limits {
@@ -87,6 +108,8 @@ export interface MachineHeld {
   default?: string | null;
   /** Missing or null from a peer built before it was reported. */
   gateway?: GatewayKeys | null;
+  /** Whether the Vims token is set. Missing or null from a peer built before it was reported. */
+  vims?: boolean | null;
 }
 
 export type UiMessage =
@@ -145,6 +168,15 @@ export interface LiveRun {
   minutes_used: number;
   workspaces: string[];
   sessions: string[];
+  /** Where a run on a host other than the fleet is: absent for a fleet run, whose `machine` is where it builds. For a Vims run `machine` is the lease holder. */
+  host?: RunHost | null;
+}
+/** A run on Vims: its workspace there, whether Vims could not be reached, and what the run waits on. */
+export interface RunHost {
+  kind: "vims";
+  workspace: string;
+  unreachable: boolean;
+  waits_on?: string | null;
 }
 /** A run that stopped and waits for a person. */
 export interface HeldUp {
@@ -189,6 +221,14 @@ export interface FactoryStatus {
   foreign: ForeignClaim[];
   /** The GitHub credential the writer's newest pass acted with; absent in a status from an older daemon. */
   credential?: ActingAs | null;
+  /** The workspaces of the project still to be removed from a host. Absent from an older daemon. */
+  to_remove?: ToRemove[];
+}
+/** A workspace on a host that is still to be removed. */
+export interface ToRemove {
+  kind: "vims";
+  run: string;
+  name: string;
 }
 /** What `GET /api/factory` answers: the settings, and each project with the status believed of it. */
 export interface FactoryOverview {
@@ -599,4 +639,26 @@ export async function setProjectFactory(project: string, factory: { on: boolean;
   // A coordinator on the previous release answers a blank turn-on with `login` alone: that is the one login.
   const answer = json.factory as Omit<ProjectFactory, "logins"> & { logins?: string[] };
   return { ...answer, logins: answer.logins ?? (answer.login ? [answer.login] : []) };
+}
+
+/** Saves the `host:vims` fleet settings, whole; the settings as the daemon holds them. */
+export async function saveVimsHost(host: { owners: string[]; login: string; vcpu_limit: number }): Promise<VimsHost> {
+  const { status, json } = await post("/api/factory/hosts/vims", host);
+  if (status !== 200) throw refused(status, json);
+  return { kind: "vims", ...(json.settings as Omit<VimsHost, "kind">) };
+}
+
+/** What a save of a project's Vims setting sends: the whole of it, with no login (the coordinator writes it at turn-on and refuses an edited one). */
+export interface ProjectHostEdit {
+  on: boolean;
+  paused: boolean;
+  template: string;
+  gate_template: string;
+}
+
+/** Saves a project's host setting, whole; the setting as the coordinator holds it. A refusal of a project rule is an `ApiError` with the coordinator's reason. */
+export async function setProjectHost(project: string, host: ProjectHostEdit): Promise<ProjectHost> {
+  const { status, json } = await post(`/api/projects/${project}/host`, { kind: "vims", ...host });
+  if (status !== 200) throw refused(status, json);
+  return { kind: "vims", ...(json.host as Omit<ProjectHost, "kind">) };
 }
