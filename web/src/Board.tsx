@@ -271,20 +271,19 @@ function PrRun({ pr, machine, list }: { pr: OpenPr; machine?: string; list: bool
   ) : (
     name
   );
-  const where = (
-    <span className="flex min-w-0 items-center gap-1.5 text-xs text-neutral-500">
+  const project = (
+    <span className="flex min-w-0 items-center gap-1.5">
       <ProjectFace project={pr.project} />
       <span className="truncate">{pr.project}</span>
-      {pr.pr && (
-        <>
-          <span className="text-neutral-600">·</span>
-          <RunPr run={run} />
-        </>
-      )}
-      <span className="text-neutral-600">·</span>
+    </span>
+  );
+  const facts = (
+    <>
+      {pr.pr && <RunPr run={run} />}
+      {pr.pr && <span className="text-neutral-600">·</span>}
       <span className="shrink-0">{plural(pr.minutes, "min")}</span>
       {machine && <span className="shrink-0">· {machine}</span>}
-    </span>
+    </>
   );
   if (list)
     return (
@@ -293,7 +292,11 @@ function PrRun({ pr, machine, list }: { pr: OpenPr; machine?: string; list: bool
           {title}
         </h3>
         {issue}
-        <span className="hidden min-w-0 sm:flex">{where}</span>
+        <span className="hidden min-w-0 items-center gap-1.5 text-xs text-neutral-500 sm:flex">
+          {project}
+          <span className="text-neutral-600">·</span>
+          {facts}
+        </span>
       </article>
     );
   return (
@@ -305,7 +308,11 @@ function PrRun({ pr, machine, list }: { pr: OpenPr; machine?: string; list: bool
         </h3>
         {issue}
       </div>
-      {where}
+      {/* The project on a line of its own, so the pull request, the minutes and the machine never cut it short. */}
+      <span className="flex min-w-0 flex-col gap-0.5 text-xs text-neutral-500">
+        {project}
+        <span className="flex min-w-0 items-center gap-1.5">{facts}</span>
+      </span>
     </article>
   );
 }

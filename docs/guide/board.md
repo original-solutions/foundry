@@ -27,7 +27,7 @@ Each workspace is one card. The coloured bar on its left edge takes the colour o
 
 ### Peek at a session
 
-Clicking a session or shell on a card, or a card's title, opens a panel at the right of the board instead of leaving it. It shows the terminal's state and workspace, what its session was asked, what it is doing now, its last turn's steps, what Claude said and what the workspace changed, live as the board is. The cards stay in view beside it: click another session to peek at that one instead. **Open terminal** opens the full terminal. `Esc`, the **✕** button, or a click anywhere outside the panel closes it. On a phone it covers the board.
+Clicking a session or shell on a card, or a card's title, opens a panel over the right side of the board instead of leaving it. It shows the terminal's state and workspace, what its session was asked, what it is doing now, its last turn's steps, what Claude said and what the workspace changed, live as the board is. The board stays behind it: click a session on a card the panel does not cover to peek at that one instead. **Open terminal** opens the full terminal. `Esc`, the **✕** button, or a click anywhere outside the panel closes it. On a phone it covers the board.
 
 The steps and the changes are read only for terminals on this machine. For one on another machine the panel says where it runs, and **Open terminal** shows its screen.
 
@@ -79,7 +79,7 @@ Above the cards, a line counts each stage and sums the work, for example "3 only
 A card shows everything above. The list puts each workspace on one line, so a fleet of dozens fits on a screen, in the same groups and order:
 
 - **Glyphs.** One per terminal, in the same order as a card's rows. Click one to peek at that terminal, `⌘`-click it to open it, or right-click it for its menu. With more than three terminals, the line shows two and "+N".
-- **Name.** Click it to peek at the most urgent terminal. Below it, the project and the branch. A factory run's line is named by its project, with its **#N**, **PR #N** and machine beside it, as its card is.
+- **Name.** Click it to peek at the most urgent terminal. Below it, the project and the branch. A factory run's line is named by its project, with its **#N**, **PR #N** and machine below it, as its card is.
 - **What it is doing.** The most urgent terminal's state, then the question it asks you, the tool it runs, or the first line of what Claude said last. Point at that line to read all of it.
 - **Changes.** Lines added and removed and how many files are uncommitted, or "No changes". Click it to open the changes sheet. It is read the same way as a card's changes line, so a line for another machine's workspace has no changes, and says "Archiving…" there while that workspace is being archived. A failed read says "Not read".
 

@@ -116,18 +116,28 @@ export function WorkspaceLine({ card, showMachine, onChanges, arrived = false }:
               title
             )}
           </h3>
-          {run && <FactoryMark run={run} compact />}
-          {run && <RunPr run={run} />}
-          {(showMachine || run) && (
+          {showMachine && !run && (
             <span className="shrink-0 text-[11px] text-neutral-500" title={`Runs on ${machine.id}`}>
               {machine.name}
             </span>
           )}
         </span>
-        <span className="flex min-w-0 items-center gap-1.5 font-mono text-[11px] text-neutral-500">
-          <ProjectFace project={workspace.project} className="size-3.5 text-[7px]" />
-          <span className="truncate">{run ? workspace.project : `${workspace.project} · ${branchOf(workspace)}`}</span>
-        </span>
+        {run ? (
+          // Under the project, as on its card: its issue, its pull request and the machine it runs on.
+          <span className="flex min-w-0 items-center gap-1.5 text-[11px] text-neutral-500">
+            <ProjectFace project={workspace.project} className="size-3.5 text-[7px]" />
+            <FactoryMark run={run} compact />
+            <RunPr run={run} />
+            <span className="truncate" title={`Runs on ${machine.id}`}>
+              {machine.name}
+            </span>
+          </span>
+        ) : (
+          <span className="flex min-w-0 items-center gap-1.5 font-mono text-[11px] text-neutral-500">
+            <ProjectFace project={workspace.project} className="size-3.5 text-[7px]" />
+            <span className="truncate">{`${workspace.project} · ${branchOf(workspace)}`}</span>
+          </span>
+        )}
       </span>
       <span className={`col-start-2 row-start-2 flex min-w-0 items-baseline gap-2 text-xs md:col-span-1 md:col-start-3 md:row-start-1 ${none ? "col-span-2" : ""}`}>
         {lead ? (

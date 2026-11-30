@@ -982,6 +982,9 @@ describe("Board and the factory", () => {
     expect(within(prs).getByText("2")).toBeDefined();
     expect(screen.getByText(/· 2 ready for review/)).toBeDefined();
     expect(within(run).getByRole("link", { name: "factory #175" }).getAttribute("title")).toBe("Factory run, Ready for review: open its issue");
+    // Its project has a line of its own, so the pull request, minutes and machine do not cut it short.
+    const project = within(run).getByText("demo");
+    expect(project.parentElement?.contains(within(run).getByRole("link", { name: "PR #12" }))).toBe(false);
     expect(within(run).getByRole("link", { name: "PR #12" }).getAttribute("title")).toBe("Open its pull request");
   });
 
@@ -1011,6 +1014,9 @@ describe("Board and the factory", () => {
     localStorage.setItem("foundry.layout", "list");
     await show(withFactory(fleet(factoryRecords(), settings()), factoryStatuses()));
     expect(within(card("fac 162")).getByRole("link", { name: "factory #162" }).getAttribute("href")).toBe("https://github.com/original-solutions/foundry/issues/162");
+    // Named by its project once, as its card is: its issue, pull request and machine under it.
+    expect(within(card("fac 162")).getByRole("heading").textContent).toBe("demo");
+    expect(card("fac 162").textContent?.match(/demo/g)).toHaveLength(1);
     expect(within(card("far away")).queryByRole("link", { name: /^factory/ })).toBeNull();
     expect(within(card("far away")).getByText("demo · fedcba9")).toBeDefined();
   });
