@@ -4082,6 +4082,51 @@ mod tests {
                 assert_eq!(pass(&rig, &run), StartStep::Started { session: session() });
             }
 
+            /// On a host, a setup that exited with no code is an outcome that stays unknown:
+            /// the stuck reason is that outcome itself, in one line, and the code is the same.
+            /// A machine's setup keeps the fixed reason.
+            #[test]
+            fn on_a_host_that_stays_unknown_makes_the_run_stuck_with_that_as_its_reason() {
+                let host = Target::Host(foundry_proto::factory::HostKind::Vims);
+                let rig = Rig::new();
+                let run = match claim(&rig.ctx(), ISSUE, host).unwrap() {
+                    ClaimOutcome::Claimed { run } => run,
+                    other => panic!("{other:?}"),
+                };
+                let view_owner = elsewhere();
+                let mut rig = rig;
+                rig.view = StoreView::builder()
+                    .online(view_owner)
+                    .workspace(workspace_record(
+                        view_owner,
+                        "fac/8-1",
+                        Some(setup_terminal()),
+                    ))
+                    .terminal(terminal_record(view_owner, TerminalState::Exited, None))
+                    .build();
+                rig.worker.on_tail(Ok(
+                    "the fetch step of the build workspace ended without an exit code\nmore".into(),
+                ));
+                let step = pass(&rig, &run);
+                let StartStep::Stuck { reason } = step else {
+                    panic!("stuck: {step:?}");
+                };
+                assert_eq!(
+                    reason,
+                    "the build workspace's setup failed: the fetch step of the build workspace ended without an exit code"
+                );
+                assert!(!reason.contains('\n'));
+                let comment = stuck_comment(&rig);
+                assert!(comment.contains(&format!("Reason: {reason}")), "{comment}");
+                assert!(
+                    rig.events(&run)
+                        .iter()
+                        .any(|e| e.data.to_string().contains("setup-failed")
+                            || e.event.contains("setup-failed")),
+                    "the same code"
+                );
+            }
+
             /// The spec: a failed setup makes the run stuck, with the tail of the setup
             /// terminal in the comment. The session is ended and the workspace kept.
             #[test]
