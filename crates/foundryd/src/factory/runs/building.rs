@@ -1394,7 +1394,7 @@ mod tests {
             .find(|comment| comment.contains("could not finish"))
             .expect("a stuck comment");
         assert!(
-            comment.starts_with(&messages::stuck(public, prepared.as_deref(), None)),
+            comment.starts_with(&messages::stuck(public, prepared.as_deref(), None, None)),
             "{comment}"
         );
         let events = rig.events(run);
@@ -3983,7 +3983,8 @@ mod tests {
                         branch: BRANCH.into(),
                         commits_ahead: None,
                         base: "main".into()
-                    })
+                    }),
+                    None
                 )),
                 "{comment}"
             );
@@ -4281,6 +4282,7 @@ mod tests {
                     commits_ahead: None,
                     base: "main".into(),
                 }),
+                None,
             );
             assert!(comment.starts_with(&expected), "{comment}\n{expected}");
             assert!(!comment.contains("x@octocat"), "{comment}");

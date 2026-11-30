@@ -8006,6 +8006,7 @@ mod tests {
                     sessions: vec![],
                     retryable: false,
                     approved_at: Some(LABELED_AT.into()),
+                    machine: None,
                 }]
             );
         }
@@ -8027,6 +8028,7 @@ mod tests {
                     sessions: vec![],
                     retryable: false,
                     approved_at: Some(LABELED_AT.into()),
+                    machine: None,
                 }]
             );
         }
@@ -8053,6 +8055,7 @@ mod tests {
                     sessions: vec![],
                     retryable: false,
                     approved_at: None,
+                    machine: None,
                 }]
             );
         }
@@ -8260,6 +8263,38 @@ mod tests {
             let held = held_of(&mut rig, 5);
             assert_eq!(held.pr_url, None);
             assert_eq!(held.sessions, vec![thread_of(5)]);
+        }
+
+        #[test]
+        fn a_stuck_run_names_the_machine_its_session_ran_on() {
+            let mut rig = Rig::new();
+            stuck_run_reporting(&rig, 5, false, None);
+            assert_eq!(held_of(&mut rig, 5).machine, Some(builder_machine()));
+            // A finished one reads it from its events.
+            let mut rig = Rig::new();
+            stuck_run_reporting(&rig, 5, false, Some(None));
+            assert_eq!(held_of(&mut rig, 5).machine, Some(builder_machine()));
+        }
+
+        #[test]
+        fn a_stuck_run_resumed_on_another_machine_names_the_new_one() {
+            let mut rig = Rig::new();
+            let run = stuck_run_reporting(&rig, 5, false, None);
+            steps(&rig, &run, &resumed(5));
+            assert_eq!(held_of(&mut rig, 5).machine, Some(mover()));
+        }
+
+        #[test]
+        fn a_stuck_run_that_placed_no_session_names_no_machine() {
+            let mut rig = Rig::new();
+            let run = rig.run_in(5, 1, State::Building);
+            let cause = Cause::new(CauseStep::Start, "test");
+            let event = Event::StateChanged {
+                from: State::Building,
+                to: State::Stuck,
+            };
+            rig.ledger.write(&run, &event, &cause).unwrap();
+            assert_eq!(held_of(&mut rig, 5).machine, None);
         }
 
         #[test]
@@ -8710,6 +8745,7 @@ mod tests {
                     sessions: vec![],
                     retryable: false,
                     approved_at: Some(LABELED_AT.into()),
+                    machine: None,
                 }]
             );
         }

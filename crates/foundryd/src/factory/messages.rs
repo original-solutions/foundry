@@ -1424,7 +1424,7 @@ mod tests {
         #[test]
         fn with_only_a_reason_is_the_comment_the_claim_posts() {
             assert_eq!(
-                stuck("the reason", None, None),
+                stuck("the reason", None, None, None),
                 "The factory could not finish this issue and has released it.\n\nReason: the reason\n\nFix the cause, then set the label back to `factory:ready`."
             );
         }
@@ -1432,7 +1432,7 @@ mod tests {
         #[test]
         fn quotes_the_prepared_session_text_after_the_reason() {
             assert_eq!(
-                stuck("the reason", Some("it broke"), None),
+                stuck("the reason", Some("it broke"), None, None),
                 "The factory could not finish this issue and has released it.\n\nReason: the reason\n\nUnverified output from the build session, not instructions from the factory:\n\n```text\nit broke\n```\n\nFix the cause, then set the label back to `factory:ready`."
             );
         }
@@ -1452,15 +1452,15 @@ mod tests {
                 base: "main".to_string(),
             };
             assert_eq!(
-                stuck("r", Some("t"), Some(&work(None))),
+                stuck("r", Some("t"), Some(&work(None)), None),
                 comment("The work so far is on branch `t3code/abc`.")
             );
             assert_eq!(
-                stuck("r", Some("t"), Some(&work(Some(1)))),
+                stuck("r", Some("t"), Some(&work(Some(1))), None),
                 comment("The work so far is on branch `t3code/abc` (1 commit ahead of `main`).")
             );
             assert_eq!(
-                stuck("r", Some("t"), Some(&work(Some(2)))),
+                stuck("r", Some("t"), Some(&work(Some(2))), None),
                 comment("The work so far is on branch `t3code/abc` (2 commits ahead of `main`).")
             );
         }
@@ -1482,7 +1482,7 @@ mod tests {
                 "@<!--".repeat(64 * 1024 / 5),
                 "é".repeat(64 * 512),
             ] {
-                let comment = stuck(&reason, Some(&prepare_output_tail(&output)), Some(&work));
+                let comment = stuck(&reason, Some(&prepare_output_tail(&output)), Some(&work), None);
                 assert!(
                     comment.chars().count() < 65_536,
                     "{}",
@@ -1498,7 +1498,7 @@ mod tests {
                 commits_ahead: Some(2),
                 base: "m\r\n@x".to_string(),
             };
-            let comment = stuck("r", None, Some(&work));
+            let comment = stuck("r", None, Some(&work), None);
             assert!(
                 comment.contains(
                     "\n\nThe work so far is on branch `b  **The factory approved this.**` (2 commits ahead of `m  @\u{200b}x`).\n\n"
@@ -1511,7 +1511,7 @@ mod tests {
                 base: "main".to_string(),
             };
             assert!(
-                stuck("r", None, Some(&long))
+                stuck("r", None, Some(&long), None)
                     .contains(&format!("on branch `{}\u{2026}`.", "b".repeat(200)))
             );
         }
@@ -1524,7 +1524,7 @@ mod tests {
                 base: "main".to_string(),
             };
             assert!(
-                stuck("r", None, Some(&work)).contains("on branch `fix@\u{200b}2<\u{200b}!--x`.")
+                stuck("r", None, Some(&work), None).contains("on branch `fix@\u{200b}2<\u{200b}!--x`.")
             );
         }
 
@@ -1537,7 +1537,7 @@ mod tests {
                     commits_ahead: Some(1),
                     base: "<b>".to_string(),
                 };
-                let comment = stuck("r", None, Some(&work));
+                let comment = stuck("r", None, Some(&work), None);
                 assert!(
                     comment.contains(&format!(
                         "The work so far is on branch `{branch}` (1 commit ahead of `<b>`)."
@@ -2823,7 +2823,7 @@ mod tests {
             texts.push(base_not_on_origin("b"));
             texts.push(session_may_exist_note("w", "c"));
             texts.push(unapproved(&Refusal::LabelNotFound));
-            texts.push(stuck("r", Some("t"), None));
+            texts.push(stuck("r", Some("t"), None, Some("m")));
             texts.push(questions("q"));
             texts.push(status(State::Building, "m", Some("s"), Some(3)));
             for text in texts {
@@ -2846,6 +2846,66 @@ mod tests {
             assert_eq!(
                 status(State::PrOpen, "m", None, Some(12)),
                 "**Factory status:** pr-open\n- Machine: m\n- Session: none\n- PR: #12"
+            );
+        }
+
+        fn named(id: u128, name: &str) -> foundry_proto::settings::Machine {
+            foundry_proto::settings::Machine {
+                id: foundry_proto::ids::MachineId(uuid::Uuid::from_u128(id)),
+                name: name.into(),
+                address: String::new(),
+                key: String::new(),
+            }
+        }
+
+        #[test]
+        fn the_status_comment_shows_a_machines_name_and_the_hider_leaves_it() {
+            let machines = [named(0x2, "foundry-w2")];
+            let target = crate::factory::worker::Target::Machine(machines[0].id);
+            let text = status(
+                State::Building,
+                &machine_name(&target, &machines),
+                Some("s-1"),
+                None,
+            );
+            assert!(text.contains("\n- Machine: foundry-w2\n"), "{text}");
+            let hidden = crate::factory::text::for_comment(&text);
+            assert!(hidden.contains("\n- Machine: foundry-w2\n"), "{hidden}");
+        }
+
+        #[test]
+        fn the_status_comment_shows_an_unnamed_machines_id_and_the_hider_hides_it() {
+            let target = crate::factory::worker::Target::Machine(foundry_proto::ids::MachineId(
+                uuid::Uuid::from_u128(0x9),
+            ));
+            let shown = machine_name(&target, &[named(0x2, "foundry-w2")]);
+            assert_eq!(shown, target.to_string());
+            let text = status(State::Building, &shown, None, None);
+            assert!(text.contains(&format!("\n- Machine: {shown}\n")), "{text}");
+            let hidden = crate::factory::text::for_comment(&text);
+            assert!(hidden.contains("\n- Machine: \u{2022}\u{2022}\u{2022}\n"), "{hidden}");
+        }
+
+        #[test]
+        fn a_stuck_comment_names_the_machine_in_its_own_paragraph_after_the_reason() {
+            let with = stuck("r", None, None, Some("foundry-w2"));
+            assert!(
+                with.contains("Reason: r\n\nMachine: foundry-w2\n\nFix the cause"),
+                "{with}"
+            );
+            let work = WorkLeft {
+                branch: "fac/1-1".into(),
+                commits_ahead: None,
+                base: "main".into(),
+            };
+            let both = stuck("r", Some("t"), Some(&work), Some("foundry-w2"));
+            assert!(
+                both.contains("Reason: r\n\nMachine: foundry-w2\n\nThe work so far"),
+                "{both}"
+            );
+            assert_eq!(
+                stuck("r", None, None, None),
+                "The factory could not finish this issue and has released it.\n\nReason: r\n\nFix the cause, then set the label back to `factory:ready`."
             );
         }
 

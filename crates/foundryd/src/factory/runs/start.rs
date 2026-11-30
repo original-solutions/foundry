@@ -1818,6 +1818,26 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_claim_names_the_machine_in_the_status_comment_by_its_name() {
+        let mut rig = Rig::new();
+        rig.settings.machines = vec![foundry_proto::settings::Machine {
+            id: rig.machine,
+            name: "foundry-w2".into(),
+            address: String::new(),
+            key: String::new(),
+        }];
+        claimed(&rig);
+        assert!(
+            rig.sim
+                .comments()
+                .iter()
+                .any(|c| c.contains("- Machine: foundry-w2\n")),
+            "{:?}",
+            rig.sim.comments()
+        );
+    }
+
     fn claim_it(rig: &Rig) -> Result<ClaimOutcome, RunError> {
         claim(&rig.ctx(), ISSUE, Target::Machine(rig.machine))
     }

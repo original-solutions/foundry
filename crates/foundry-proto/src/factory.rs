@@ -1269,6 +1269,7 @@ pub(crate) mod tests {
                     sessions: vec![],
                     retryable: true,
                     approved_at: Some("2026-11-20T10:00:00Z".into()),
+                    machine: None,
                 },
                 HeldUp {
                     run: id.clone(),
@@ -1279,6 +1280,7 @@ pub(crate) mod tests {
                     sessions: vec![],
                     retryable: false,
                     approved_at: None,
+                    machine: None,
                 },
             ],
             gate_infra: vec![other.clone()],
@@ -1850,6 +1852,16 @@ pub(crate) mod tests {
                 .iter()
                 .all(|held| held.pr_url.is_none() && held.sessions.is_empty())
         );
+    }
+
+    #[test]
+    fn a_held_up_run_from_a_peer_before_it_named_its_machine_reads_none() {
+        let json = format!(
+            r#"{{"run":{},"kind":"stuck","reason":"r"}}"#,
+            serde_json::to_string(&new_run("o/r", 1, 1)).unwrap()
+        );
+        let held: HeldUp = serde_json::from_str(&json).expect(&json);
+        assert_eq!(held.machine, None);
     }
 
     #[test]

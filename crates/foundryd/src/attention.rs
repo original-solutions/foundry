@@ -2182,6 +2182,7 @@ mod tests {
             sessions: vec![],
             retryable: true,
             approved_at: Some(APPROVED.into()),
+            machine: None,
         }
     }
 
@@ -2218,6 +2219,46 @@ mod tests {
         );
         assert!(!item.todo.is_empty());
         assert!(world.of(Kind::RunNeedsInfo).is_empty());
+    }
+
+    #[test]
+    fn a_stuck_run_names_the_machine_its_last_session_ran_on() {
+        let mut world = World::new();
+        let project = world.factory_project(true);
+        let mut status = holding(project, 3, 7);
+        status.held_up.push(HeldUp {
+            machine: Some(world.peer),
+            ..held_up(12, HeldUpKind::Stuck, "the gate failed 3 times")
+        });
+        world.status(world.peer, status);
+        let items = world.of(Kind::RunStuck);
+        assert_eq!(items.len(), 1, "{items:?}");
+        assert!(
+            items[0]
+                .what
+                .contains("The factory's run of o/foundry#12 on trilogy-mac is stuck: "),
+            "{}",
+            items[0].what
+        );
+    }
+
+    #[test]
+    fn a_stuck_run_from_a_peer_that_names_no_machine_raises_the_item_as_before() {
+        let mut world = World::new();
+        let project = world.factory_project(true);
+        let mut status = holding(project, 3, 7);
+        status
+            .held_up
+            .push(held_up(12, HeldUpKind::Stuck, "the gate failed 3 times"));
+        world.status(world.peer, status);
+        let items = world.of(Kind::RunStuck);
+        assert!(
+            items[0]
+                .what
+                .starts_with("The factory's run of o/foundry#12 is stuck: "),
+            "{}",
+            items[0].what
+        );
     }
 
     /// The todo of the run-stuck item a run of issue 12 stuck for `reason` raises.
@@ -2279,6 +2320,7 @@ mod tests {
      {
         let unapproved = HeldUp {
             approved_at: None,
+            machine: None,
             ..held_up(12, HeldUpKind::Stuck, "no")
         };
         for (held, retryable) in [
@@ -4266,6 +4308,7 @@ mod tests {
         let retrier = FakeRetrier::new(Some(tracker.clone()));
         let unapproved = HeldUp {
             approved_at: None,
+            machine: None,
             ..held_up(12, HeldUpKind::Stuck, "no")
         };
         let (served, id) = served_holding(Some(retrier.clone()), unapproved, |_, _| {}).await;

@@ -3537,13 +3537,86 @@ mod tests {
             assert!(intent < stuck);
         }
 
+        /// A machine of the fleet as the shared settings name it.
+        fn named(id: MachineId, name: &str) -> foundry_proto::settings::Machine {
+            foundry_proto::settings::Machine {
+                id,
+                name: name.into(),
+                address: String::new(),
+                key: String::new(),
+            }
+        }
+
+        #[test]
+        fn a_stuck_comment_names_the_machine_the_runs_session_ran_on() {
+            let mut rig = Rig::new();
+            rig.settings.machines = vec![named(machine(), "foundry-w2")];
+            let run = run_id(1);
+            building(&rig, &run);
+            let mut at = progress(&rig, &run, State::Building);
+            go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
+            let comments = rig.sim.comments();
+            let comment = comments
+                .iter()
+                .find(|c| c.contains("could not finish"))
+                .expect("a stuck comment");
+            assert!(
+                comment.contains("Reason: the session said stuck\n\nMachine: foundry-w2\n\n"),
+                "{comment}"
+            );
+        }
+
+        #[test]
+        fn a_stuck_comment_of_a_run_that_placed_no_session_names_no_machine() {
+            let mut rig = Rig::new();
+            rig.settings.machines = vec![named(machine(), "foundry-w2")];
+            let run = run_id(1);
+            rig.step(&run, &format!("approved {LABELED_AT}"));
+            rig.write(
+                &run,
+                Event::Claimed {
+                    machine: machine().to_string(),
+                    github_user: LOGIN.into(),
+                },
+            );
+            rig.moved(&run, State::Ready, State::Triage);
+            let mut at = progress(&rig, &run, State::Triage);
+            go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
+            let comments = rig.sim.comments();
+            let comment = comments
+                .iter()
+                .find(|c| c.contains("could not finish"))
+                .expect("a stuck comment");
+            assert!(!comment.contains("Machine:"), "{comment}");
+        }
+
+        #[test]
+        fn the_status_comment_the_runner_updates_names_the_machine() {
+            let mut rig = Rig::new();
+            rig.settings.machines = vec![named(machine(), "foundry-w2")];
+            let run = run_id(1);
+            building(&rig, &run);
+            let mut at = progress(&rig, &run, State::Building);
+            let cause = Cause::new(CauseStep::Start, "test");
+            let actions = [Action::UpdateStatusComment];
+            apply_actions(&rig.ctx(), ISSUE, &mut at, &actions, &cause, &ActionPayload::default()).unwrap();
+            assert!(
+                rig.sim
+                    .comments()
+                    .iter()
+                    .any(|c| c.contains("- Machine: foundry-w2\n")),
+                "{:?}",
+                rig.sim.comments()
+            );
+        }
+
         #[test]
         fn a_stuck_comment_intended_and_already_the_newest_is_not_posted_again() {
             let rig = Rig::new();
             let run = run_id(1);
             building(&rig, &run);
             rig.step(&run, "stuck-commenting");
-            let said = messages::stuck(&stuck_stop().reason, None, None);
+            let said = messages::stuck(&stuck_stop().reason, None, None, None);
             rig.tracker.post_comment(REPO, ISSUE, &said).unwrap();
             let before = rig.sim.comments().len();
             let mut at = progress(&rig, &run, State::Building);
@@ -3644,7 +3717,7 @@ mod tests {
             let rig = Rig::new();
             let run = run_id(1);
             building(&rig, &run);
-            let said = messages::stuck(&stuck_stop().reason, None, None);
+            let said = messages::stuck(&stuck_stop().reason, None, None, None);
             rig.tracker.post_comment(REPO, ISSUE, &said).unwrap();
             let id = rig
                 .ctx()
@@ -3772,7 +3845,7 @@ mod tests {
                 .filter(|c| c.contains("which one?"))
                 .count();
             assert_eq!(asked, 2, "mallory's and the factory's");
-            let stuck = messages::stuck(&stuck_stop().reason, None, None);
+            let stuck = messages::stuck(&stuck_stop().reason, None, None, None);
             rig.sim.fail("issue comment", 1);
             let mut at = progress(&rig, &run, State::Building);
             assert!(go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).is_err());
