@@ -8,7 +8,7 @@ To get back to the board from anywhere, click **Foundry** or **Board** in the ba
 
 ## Project faces
 
-Every project has a face: two letters from its name on a small coloured tile, such as **ST** for storefront and **BA** for billing-api. Its workspaces carry it wherever they show: on a board card and a list line, in the Sessions list, and beside the workspace name in a terminal's bar. The task box shows it on each project button. So in a long list you can tell which project a workspace belongs to without reading it. Point at a face to see the project's name.
+Every project has a face: two letters from its name on a small coloured tile, such as **ST** for storefront and **BA** for billing-api. Its workspaces carry it wherever they show: on a board card and a list line, and beside the workspace name in a terminal's bar. The task box shows it on each project button. So in a long list you can tell which project a workspace belongs to without reading it. Point at a face to see the project's name.
 
 The colours keep clear of the state colours, so a face never reads as a state. Each project keeps its colour when another is added, and every machine shows the same one. With more than six projects, colours repeat, and the letters tell them apart.
 
@@ -135,13 +135,12 @@ Opened by you, the list starts on the terminal you are in, or on its first row. 
 - `Home` and `End` go to the first and last.
 - `Enter` opens the terminal.
 
-Right-click a row, or press and hold it on a touch screen, for the terminal's menu. The same menu is on a board card and in a tab. [The terminal's menu](sessions.md#the-terminals-menu) lists what it offers. Its **Rename** opens the terminal and edits the name in its tab.
+Right-click a row, or press and hold it on a touch screen, for the terminal's menu. The same menu is on a board card and in a tab. [The terminal's menu](sessions.md#the-terminals-menu) lists what it offers. Its **Rename** renames the session, not the workspace: it opens the terminal and edits the name in its tab ([Rename a session](sessions.md#rename-a-session)).
 
 ### A workspace's actions
 
 A workspace's own actions are on its terminal's menu, on its tab strip and on its Board card.
 
-- **Rename** is on the terminal's menu and in the tab.
 - **Changes** opens the changes sheet. It is in the terminal's bar, on the menu and on the Board card.
 - **New session** and **New shell** start another terminal in the workspace. They are behind the **+** in the tab strip, on the menu, and on the card of a workspace with no terminals.
 - **Archive** is the box button on the Board card, and is on the menu too.
