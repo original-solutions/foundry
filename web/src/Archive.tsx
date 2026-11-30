@@ -4,8 +4,7 @@ import { Dialog } from "radix-ui";
 import { ApiError, archiveWorkspace, type Blockers, type FileChange } from "./api";
 import { changesQuery } from "./ChangesPanel";
 import { splitPath } from "./changes";
-// The extension is spelled out: on a case-insensitive disk (macOS) "./Factory" finds factory.ts first.
-import { Stop } from "./Factory.tsx";
+import { Stop } from "./FactoryStop";
 import { rows, runStage, tendedByFactory, type FactoryRun, type MachineView, type WorkspaceView } from "./fleet";
 import { couldNot, plural, words, type Glyph } from "./labels";
 import { button, dangerButton, Modal, primaryButton } from "./Modal";
