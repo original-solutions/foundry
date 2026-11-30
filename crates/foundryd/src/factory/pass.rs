@@ -10126,7 +10126,7 @@ mod tests {
         /// The builder's sample at `version` shows `sessions`, and, with `ready`, the
         /// workspace of issue 5 is set up, so a run of 5 starts its session in its claim's
         /// own advance.
-        fn builder_at(version: u64, sessions: u32, ready: bool) -> StoreView {
+        pub(super) fn builder_at(version: u64, sessions: u32, ready: bool) -> StoreView {
             builder_of(version, sessions, ready).build()
         }
 
@@ -10184,13 +10184,13 @@ mod tests {
         }
 
         /// The session a run of issue 5 starts, in the workspace `builder_at` sets up.
-        fn session_5() -> SessionId {
+        pub(super) fn session_5() -> SessionId {
             SessionId(uuid::Uuid::from_u128(0x79))
         }
 
         /// As `builder_at`, and the record of `session_5` on the builder at `session_at`: the
         /// builder's samples newer than it count the session.
-        fn builder_showing(version: u64, sessions: u32, session_at: u64) -> StoreView {
+        pub(super) fn builder_showing(version: u64, sessions: u32, session_at: u64) -> StoreView {
             builder_of(version, sessions, false)
                 .session(Record {
                     owner: builder_machine(),
@@ -10739,6 +10739,195 @@ mod tests {
             y.hub.ready(7);
             let theirs = y.pass();
             assert_eq!(y.claimed_issues(), vec![7], "{theirs:?}");
+        }
+    }
+
+    /// #503: one project's own passes, run one after another before the builder samples again,
+    /// place no more runs on it than its `max_sessions` leaves room for.
+    mod one_project_s_passes_and_a_machine_s_session_limit {
+        use super::*;
+
+        /// The six issues the tests make ready or place.
+        const READY: [u64; 6] = [11, 12, 13, 14, 15, 16];
+
+        /// One project whose only machine is the builder, which takes four sessions and whose
+        /// newest sample shows none, with the fleet's run slots not the limit.
+        fn one_project() -> Rig {
+            let mut rig = Rig::new();
+            rig.fleet_settings(|f| f.max_runs = 20);
+            rig.shared.limits.insert(builder_machine(), limits(4));
+            rig
+        }
+
+        /// The issues of `issues` claimed on the builder, as the ledger records them.
+        fn placed_on_the_builder(rig: &Rig, issues: &[u64]) -> Vec<u64> {
+            issues
+                .iter()
+                .copied()
+                .filter(|issue| {
+                    rig.ledger
+                        .read(&RunId::new(REPO, *issue, 1).unwrap())
+                        .is_ok_and(|events| {
+                            events.iter().any(|e| {
+                                e.event == "claimed"
+                                    && e.data["machine"].as_str()
+                                        == Some(&builder_machine().to_string())
+                            })
+                        })
+                })
+                .collect()
+        }
+
+        /// The ready issues the passes left waiting, each with "no machine can take it now".
+        fn waiting_for_a_machine(report: &PassReport, issues: &[u64]) -> Vec<u64> {
+            issues
+                .iter()
+                .copied()
+                .filter(|issue| {
+                    waiting_reason(report, *issue)
+                        .is_some_and(|reason| reason.starts_with("no machine can take it now"))
+                })
+                .collect()
+        }
+
+        /// Six issues made ready two at a time, a pass after each two, then two passes more, all
+        /// before the builder's next sample: each pass's claims count the runs the passes before
+        /// it placed. Four runs are placed on the builder, and the other two wait for a machine.
+        #[test]
+        fn several_passes_before_the_next_sample_place_four_runs_on_a_machine_of_four() {
+            let mut rig = one_project();
+            let mut last = None;
+            for pass in 0..5 {
+                for issue in READY.chunks(2).nth(pass).unwrap_or_default() {
+                    rig.hub.ready(*issue);
+                }
+                let report = rig.pass();
+                assert_eq!(report.failed, None, "{report:?}");
+                last = Some(report);
+            }
+            let last = last.unwrap();
+            let placed = placed_on_the_builder(&rig, &READY);
+            assert_eq!(placed.len(), 4, "{placed:?}: {last:?}");
+            assert_eq!(rig.claimed_issues().len(), 4, "{last:?}");
+            let left: Vec<u64> = READY.into_iter().filter(|i| !placed.contains(i)).collect();
+            assert_eq!(waiting_for_a_machine(&last, &left), left, "{last:?}");
+        }
+
+        /// A run of `issue` placed on the builder with its events as the coordinator's store
+        /// held them on 2026-11-29: approved, claimed on the builder, `ready→triage`, its
+        /// workspace asked for and made, and no session launched. Its issue is in `triage`,
+        /// assigned to the login.
+        fn placed_as_on_the_day(rig: &Rig, issue: u64) {
+            let run = RunId::new(REPO, issue, 1).unwrap();
+            let cause = Cause::new(CauseStep::Start, "test");
+            let step = |step: String| Event::StepChanged { step };
+            let workspace = uuid::Uuid::from_u128(0x5030_0000 + u128::from(issue));
+            for event in [
+                step(format!("approved {LABELED_AT}")),
+                Event::Claimed {
+                    machine: builder_machine().to_string(),
+                    github_user: LOGIN.into(),
+                },
+                Event::StateChanged {
+                    from: State::Ready,
+                    to: State::Triage,
+                },
+                step(format!("workspace-requested fac/{issue}-1")),
+                step(format!("workspace-created {workspace}")),
+            ] {
+                rig.ledger.write(&run, &event, &cause).unwrap();
+            }
+            rig.hub.issue(issue, &["factory:triage"]);
+            rig.hub
+                .edit(issue, |issue| issue.assignees = vec![LOGIN.into()]);
+        }
+
+        /// Two runs of the six are placed on the builder as on the day, and the other four are
+        /// ready. The book is new and has never held the two runs. With `restarted`, it is
+        /// seeded from the ledger as the service seeds it when the daemon starts, and already
+        /// counts them on the builder before any pass; without, the first pass's own read of
+        /// the ledger is what counts them. Several passes before the builder's next sample place
+        /// two more runs on it, four in all, and the last two wait for a machine.
+        fn placed_runs_as_on_the_day_and_several_passes(restarted: bool) {
+            let mut rig = one_project();
+            let (earlier, ready) = READY.split_at(2);
+            for issue in earlier {
+                placed_as_on_the_day(&rig, *issue);
+            }
+            for issue in ready {
+                rig.hub.ready(*issue);
+            }
+            if restarted {
+                seed(&rig.book, &rig.ledger, project_id(), REPO).unwrap();
+                assert_eq!(
+                    rig.book.lock().counted(&rig.view).get(&builder_machine()),
+                    Some(&2),
+                    "the seeded book holds the two runs on the builder"
+                );
+            }
+            let mut last = None;
+            for _ in 0..5 {
+                let report = rig.pass();
+                assert_eq!(report.failed, None, "{report:?}");
+                last = Some(report);
+            }
+            let last = last.unwrap();
+            for issue in earlier {
+                let events = rig
+                    .ledger
+                    .read(&RunId::new(REPO, *issue, 1).unwrap())
+                    .unwrap();
+                assert!(
+                    events.iter().all(|e| e.event != "session_launched"),
+                    "no session of {issue} launched: {events:?}"
+                );
+            }
+            let placed = placed_on_the_builder(&rig, &READY);
+            assert_eq!(placed.len(), 4, "{placed:?}: {last:?}");
+            assert_eq!(rig.claimed_issues().len(), 2, "{last:?}");
+            let left: Vec<u64> = READY.into_iter().filter(|i| !placed.contains(i)).collect();
+            assert_eq!(left.len(), 2, "{left:?}");
+            assert_eq!(waiting_for_a_machine(&last, &left), left, "{last:?}");
+        }
+
+        #[test]
+        fn runs_placed_as_on_the_day_count_toward_the_limit_in_a_book_that_never_held_them() {
+            placed_runs_as_on_the_day_and_several_passes(false);
+        }
+
+        #[test]
+        fn runs_placed_as_on_the_day_count_toward_the_limit_after_a_restart() {
+            placed_runs_as_on_the_day_and_several_passes(true);
+        }
+
+        /// One project's run whose session the builder's samples show is counted once, by the
+        /// samples: with two sessions allowed and one running, this project's next pass places
+        /// one more run, and no third.
+        #[test]
+        fn a_placed_run_whose_session_the_samples_show_is_not_counted_twice() {
+            use super::one_machine_s_session_limit_across_projects::{
+                builder_at, builder_showing, session_5,
+            };
+            let mut rig = one_project();
+            rig.shared.limits.insert(builder_machine(), limits(2));
+            rig.worker.inner.on_start_session(Ok(session_5()));
+            rig.view = builder_at(3, 0, true);
+            rig.hub.ready(5);
+            let report = rig.pass();
+            assert!(
+                report
+                    .runs
+                    .iter()
+                    .any(|(run, said)| run.issue() == 5 && said.contains("session started")),
+                "{report:?}"
+            );
+            rig.view = builder_showing(5, 1, 4);
+            rig.hub.ready(7);
+            rig.hub.ready(9);
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            assert_eq!(rig.claimed_issues(), vec![5, 7], "{report:?}");
+            assert_eq!(waiting_for_a_machine(&report, &[9]), vec![9], "{report:?}");
         }
     }
 

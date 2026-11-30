@@ -73,8 +73,12 @@ function WorkspaceLink({ workspaces, sessions = [], machines, missing }: { works
   );
 }
 
-/** A Stop button that asks once more before it sends, then says what the daemon answered. */
-function Stop({ run, issue }: { run: string; issue: number }) {
+/**
+ * A Stop button that asks once more before it sends, then says what the daemon answered. `label`
+ * names the button where "Stop" alone would not say what it stops, as in the archive dialog's
+ * "Stop the run instead".
+ */
+export function Stop({ run, issue, label }: { run: string; issue: number; label?: string }) {
   const [asking, setAsking] = useState(false);
   const stop = useMutation({
     mutationFn: stopRun,
@@ -95,14 +99,14 @@ function Stop({ run, issue }: { run: string; issue: number }) {
       ) : (
         <button
           type="button"
-          aria-label={`Stop #${issue}`}
+          aria-label={label === undefined ? `Stop #${issue}` : undefined}
           onClick={() => {
             stop.reset();
             setAsking(true);
           }}
           className={button}
         >
-          Stop
+          {label ?? "Stop"}
         </button>
       )}
       {stop.isSuccess && <span className="text-xs text-emerald-300">{stop.data}</span>}
