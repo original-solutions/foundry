@@ -472,8 +472,11 @@ impl Store {
     /// (`owner/name`, in any case), from whichever machine wrote it, in run order. A repo that
     /// is not a legal one has none. A record is keyed `<run>/<generation>`, so the rows are
     /// found by the same key range as [`Store::runs_of`], and the repo of each run is still
-    /// checked. A row this build cannot read is an error, never skipped: the record is the
-    /// only note of what was sent to the host.
+    /// checked. Only the newest generation's rows of each run are decoded, picked by their
+    /// keys: an older generation is never read again. A row so picked that this build cannot
+    /// read is an error, never skipped: the record is the only note of what was sent to the
+    /// host. Every run of the repo is read each pass, ended ones too, as the fleet's own view
+    /// reads every record of the store each pass.
     pub fn host_runs(&self, repo: &str) -> Result<Vec<HostRun>, StoreError> {
         let Some((repo, from, to)) = run_key_range(repo) else {
             return Ok(Vec::new());
@@ -486,9 +489,29 @@ impl Store {
         let rows = query.query_map(params![from, to], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
         })?;
-        let mut newest: BTreeMap<RunId, HostRun> = BTreeMap::new();
+        // The rows of each run's highest generation, by key, still undecoded, each as its id
+        // and record. A key whose generation is not a number counts as the highest, so its
+        // decode names it.
+        let mut picked: BTreeMap<String, (u64, Vec<[String; 2]>)> = BTreeMap::new();
         for row in rows {
             let (id, json) = row?;
+            let (run, generation) = id
+                .rsplit_once('/')
+                .map_or((id.as_str(), u64::MAX), |(run, generation)| {
+                    (run, generation.parse().unwrap_or(u64::MAX))
+                });
+            let held = picked
+                .entry(run.to_owned())
+                .or_insert((generation, Vec::new()));
+            if generation > held.0 {
+                *held = (generation, Vec::new());
+            }
+            if generation == held.0 {
+                held.1.push([id, json]);
+            }
+        }
+        let mut newest: BTreeMap<RunId, HostRun> = BTreeMap::new();
+        for [id, json] in picked.into_values().flat_map(|(_, rows)| rows) {
             let host = match decode_row("host_run", &id, &json)? {
                 FactoryBody::HostRun(host) => host,
                 other => return Err(wrong_kind_of("host_run", &id, &other)),

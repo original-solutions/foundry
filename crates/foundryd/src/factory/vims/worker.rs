@@ -245,7 +245,9 @@ fn fetch_command(branch: &str) -> String {
 }
 
 /// Makes `branch` at `commit`, which `fetch_command` brought in, and switches to it. An existing
-/// branch is moved to the commit. Every name is after `--`.
+/// branch is moved to the commit. Every name is after `--`: `git switch` drops the `--` before
+/// it reads its one branch (git keeps it only for `checkout`, which takes paths too), on every
+/// git that has `switch`.
 fn checkout_command(branch: &str, commit: &str, existing: bool) -> String {
     let force = if existing { " --force" } else { "" };
     let (branch, commit) = (quote(branch), quote(commit));
@@ -475,52 +477,53 @@ impl<'a> VimsWorker<'a> {
         self.runs.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Every workspace the newest record of each run holds, with its run.
-    fn held(&self) -> Vec<(RunId, VimsWorkspace)> {
-        self.snapshot()
-            .iter()
-            .flat_map(|host| {
-                let HostRunBody::Vims(vims) = &host.body;
-                vims.workspaces
-                    .iter()
-                    .map(|w| (host.run.clone(), w.clone()))
-                    .collect::<Vec<_>>()
-            })
-            .collect()
+    /// The first workspace the newest record of each run holds, with its run, that `pick`
+    /// matches. Only the match is copied out of the snapshot.
+    fn find_held(
+        &self,
+        pick: impl Fn(&RunId, &VimsWorkspace) -> bool,
+    ) -> Option<(RunId, VimsWorkspace)> {
+        self.snapshot().iter().find_map(|host| {
+            let HostRunBody::Vims(vims) = &host.body;
+            vims.workspaces
+                .iter()
+                .find(|w| pick(&host.run, w))
+                .map(|w| (host.run.clone(), w.clone()))
+        })
+    }
+
+    /// Whether the newest record of any run holds a workspace that `pick` matches.
+    fn any_held(&self, pick: impl Fn(&RunId, &VimsWorkspace) -> bool) -> bool {
+        self.snapshot().iter().any(|host| {
+            let HostRunBody::Vims(vims) = &host.body;
+            vims.workspaces.iter().any(|w| pick(&host.run, w))
+        })
     }
 
     /// The workspace of `role` of `run`, in the newest record.
     fn entry(&self, run: &RunId, role: Role) -> Option<VimsWorkspace> {
-        self.held()
-            .into_iter()
-            .find(|(held, w)| held == run && w.role == role)
+        self.find_held(|held, w| held == run && w.role == role)
             .map(|(_, w)| w)
     }
 
     /// The run and workspace entry whose Foundry id is `id`.
     fn located(&self, id: WorkspaceId) -> Option<(RunId, VimsWorkspace)> {
-        self.held()
-            .into_iter()
-            .find(|(run, w)| workspace_id(run, w.role) == id)
+        self.find_held(|run, w| workspace_id(run, w.role) == id)
     }
 
     /// Whether `id` is a workspace this worker holds.
     pub fn owns_workspace(&self, id: WorkspaceId) -> bool {
-        self.located(id).is_some()
+        self.any_held(|run, w| workspace_id(run, w.role) == id)
     }
 
     /// Whether `id` is the setup terminal of a workspace this worker holds.
     pub fn owns_terminal(&self, id: TerminalId) -> bool {
-        self.held()
-            .iter()
-            .any(|(run, w)| setup_terminal(run, w.role) == id)
+        self.any_held(|run, w| setup_terminal(run, w.role) == id)
     }
 
     /// Whether `id` is the session of a workspace this worker holds.
     pub fn owns_session(&self, id: SessionId) -> bool {
-        self.held()
-            .iter()
-            .any(|(run, w)| session_id(run, w.role) == id)
+        self.any_held(|run, w| session_id(run, w.role) == id)
     }
 
     /// Writes the record of `run` after `change`, as this machine at its next factory version,
@@ -739,6 +742,10 @@ impl<'a> VimsWorker<'a> {
     ) -> Result<Sent, WorkerError> {
         let key = key(run, entry.role, step, attempt);
         if *step == Step::Create {
+            // Open on purpose: a build workspace (a new branch, an existing branch, a resume)
+            // runs the run's own Claude Code session, which needs the network, and P2c's
+            // "How a run maps" makes it with `vims new <source key>` and no egress flag. Only
+            // the gate's workspace is closed (V6), and that create is #363's.
             return Ok(Sent::Answer(vims.new_workspace(
                 &entry.source,
                 Egress::Open,
@@ -1109,16 +1116,13 @@ impl Worker for VimsWorker<'_> {
     /// The output of a failed setup, which went through P2's comment rule when it was read, or
     /// the reason an unknown outcome is unknown.
     fn tail(&self, terminal: TerminalId) -> Result<String, WorkerError> {
-        let held = self.held();
-        let Some((run, w)) = held
-            .iter()
-            .find(|(run, w)| setup_terminal(run, w.role) == terminal)
+        let Some((run, w)) = self.find_held(|run, w| setup_terminal(run, w.role) == terminal)
         else {
             return Err(WorkerError::Failed(
                 "the Vims worker holds no such terminal".into(),
             ));
         };
-        Ok(match self.state.setup(workspace_id(run, w.role)) {
+        Ok(match self.state.setup(workspace_id(&run, w.role)) {
             SetupState::Failed { output, .. } => output,
             SetupState::Unknown { reason } => text::for_comment(&reason),
             SetupState::Running | SetupState::Done => String::new(),
@@ -1130,7 +1134,9 @@ impl Worker for VimsWorker<'_> {
         Ok(())
     }
 
-    /// Removing a Vims workspace is #361's: nothing is done yet.
+    /// Removing a Vims workspace is #361's: nothing is done yet, so until #361 lands a Vims
+    /// run that ends leaves its workspace running in Vims. No project's host switch is to be
+    /// turned on before #361 and #362 (turns) are in.
     fn archive(&self, _workspace: WorkspaceId) -> Result<(), WorkerError> {
         Ok(())
     }
@@ -1196,7 +1202,9 @@ pub struct VimsView {
 impl VimsView {
     /// Reads Vims once, with `vims github`: `vims` answers when it gives an answer or a refusal,
     /// and does not when it times out, cannot run, gives nothing readable, or this machine
-    /// holds no token (`vims` is `None`). `now` is the sleep-counting clock; `state` keeps since
+    /// holds no token (`vims` is `None`). A refusal, an unusable token's included, is an answer,
+    /// as P2c's `FleetView` has it; whether the sign-in works is a condition of "Claiming",
+    /// which #364 builds. `now` is the sleep-counting clock; `state` keeps since
     /// when `vims` has not answered. The workspaces are those of the newest `host_run` record
     /// of each run of `repo`, owned by `me`, so a run finds them by name as it finds a fleet
     /// workspace; a workspace's setup is read from `state`.

@@ -2243,6 +2243,8 @@ mod tests {
         worker: Arc<FakeWorker>,
         /// The App bot held for each owner; an owner not here has none.
         bots: Mutex<BTreeMap<String, String>>,
+        /// The Vims the machine's token signs in to; `None` when it holds none.
+        vims: Mutex<Option<Arc<crate::factory::vims::FakeVims>>>,
     }
 
     impl Host for FakeHost {
@@ -2297,6 +2299,10 @@ mod tests {
         }
         fn worker(&self) -> Arc<dyn Worker> {
             self.worker.clone()
+        }
+        fn vims(&self) -> Option<Arc<dyn Vims>> {
+            let vims = self.vims.lock().unwrap().clone()?;
+            Some(vims)
         }
         fn online(&self) -> BTreeSet<MachineId> {
             [me()].into_iter().collect()
@@ -2507,6 +2513,7 @@ mod tests {
             leases: Mutex::new(BTreeMap::new()),
             worker: Arc::new(FakeWorker::new()),
             bots: Mutex::new(BTreeMap::new()),
+            vims: Mutex::new(None),
         });
         host.trackers.lock().unwrap().insert(
             "slow-bot".into(),
@@ -2584,6 +2591,7 @@ mod tests {
             leases: Mutex::new(BTreeMap::new()),
             worker: Arc::new(FakeWorker::new()),
             bots: Mutex::new(BTreeMap::new()),
+            vims: Mutex::new(None),
         });
         let clock = Arc::new(FakeClock::new());
         let freshness = Arc::new(Freshness::new(clock.clone()));
@@ -2700,6 +2708,7 @@ mod tests {
             leases: Mutex::new(BTreeMap::new()),
             worker: Arc::new(FakeWorker::new()),
             bots: Mutex::new(BTreeMap::new()),
+            vims: Mutex::new(None),
         });
         host.trackers
             .lock()
@@ -2743,6 +2752,7 @@ mod tests {
             leases: Mutex::new(BTreeMap::new()),
             worker: Arc::new(FakeWorker::new()),
             bots: Mutex::new(BTreeMap::new()),
+            vims: Mutex::new(None),
         })
     }
 
@@ -4402,6 +4412,54 @@ mod tests {
         let said = said.expect("three passes that could not read the fleet leave it idle");
         assert!(said.contains("3 passes in a row failed"), "{said}");
         assert!(said.contains("the fleet could not be read"), "{said}");
+    }
+
+    /// A project on Vims whose `host_run` records include one this build cannot read: every
+    /// pass fails before Vims is called, saying so, and the third in a row makes the status
+    /// idle. The record is the only note of what was sent to Vims, so no pass goes on without it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn passes_of_a_vims_project_that_cannot_read_its_host_runs_fail_and_call_no_vims() {
+        let (dir, store) = open_store();
+        let mut settings = settings_with(&[(1, LOGIN)]);
+        settings.project_factory.get_mut(&project(1)).unwrap().on = false;
+        settings.project_host.insert(project(1), vims_host(LOGIN));
+        store.lock().unwrap().apply_settings(settings).unwrap();
+        let run = foundry_proto::factory::RunId::new("rawphp/softfac", 8, 1).unwrap();
+        rusqlite::Connection::open(dir.path().join("foundry.db"))
+            .unwrap()
+            .execute(
+                "INSERT INTO factory_records (kind, id, owner, version, record)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                rusqlite::params![
+                    "host_run",
+                    format!("{run}/1"),
+                    me().to_string(),
+                    1,
+                    r#"{"kind":"host_run"}"#
+                ],
+            )
+            .unwrap();
+        let host = fake_host();
+        host.trackers
+            .lock()
+            .unwrap()
+            .insert(LOGIN.into(), Arc::new(Hiding::new(Hub::new(), shown())));
+        let vims = Arc::new(crate::factory::vims::FakeVims::new());
+        *host.vims.lock().unwrap() = Some(vims.clone());
+        let clock = Arc::new(FakeClock::new());
+        let freshness = Arc::new(Freshness::new(clock.clone()));
+        let service = Factory::new(store.clone(), me(), host, freshness, clock.clone());
+        let running = tokio::spawn(service.serve());
+        let said = idle_said(&store, &clock).await;
+        running.abort();
+        let said = said.expect("three passes that could not read the host runs leave it idle");
+        assert!(said.contains("3 passes in a row failed"), "{said}");
+        assert!(
+            said.contains("the Vims host runs could not be read"),
+            "{said}"
+        );
+        assert!(said.contains(&format!("{run}/1")), "{said}");
+        assert_eq!(vims.calls(), vec![]);
     }
 
     /// Every pass dies outside `pass::run`: each is a failed pass, and the third in a row makes

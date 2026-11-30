@@ -1887,7 +1887,9 @@ impl<'a, 'w> Pass<'a, 'w> {
         };
         match claim {
             // A claim at a host is the project's own when the project is on that kind of host,
-            // and another factory's otherwise.
+            // and another factory's otherwise. A project on a host whose own claim names a
+            // machine has a fleet run from before the host was turned on, which the coordinator
+            // refuses while such a run has not ended (#555): it is carried on at that machine.
             Some(Claim::Foundry {
                 target: Target::Host(kind),
                 ..
@@ -4397,6 +4399,43 @@ mod tests {
             let report = rig.pass();
             assert_eq!(report.failed, None, "{report:?}");
             assert_eq!(report.foreign, vec![], "{report:?}");
+        }
+
+        /// On a project now on Vims, its own claim at a fleet machine is a fleet run from
+        /// before Vims was turned on (#555 refuses the turn-on while one has not ended). It is
+        /// the project's own, not foreign, and its workspace is asked of that machine.
+        #[test]
+        fn a_vims_projects_own_claim_at_a_machine_is_its_own_and_carried_on_there() {
+            let mut rig = Rig::new();
+            rig.project.host = Some(foundry_proto::factory::HostKind::Vims);
+            rig.host_online = Some(true);
+            let run = RunId::new(REPO, 5, 1).unwrap();
+            rig.hub.issue(5, &["factory:triage"]);
+            rig.hub
+                .edit(5, |issue| issue.assignees = vec![LOGIN.into()]);
+            rig.hub.comment_as(
+                5,
+                LOGIN,
+                &crate::factory::github::claim_comment(&run, &Target::Machine(builder_machine())),
+            );
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            assert_eq!(report.foreign, vec![], "{report:?}");
+            let targets: Vec<Target> = rig
+                .worker
+                .inner
+                .calls()
+                .into_iter()
+                .filter_map(|call| match call {
+                    Call::Create { target, .. } => Some(target),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                targets,
+                vec![Target::Machine(builder_machine())],
+                "{report:?}"
+            );
         }
 
         /// A claim at another kind of host than the project's own is still another factory's.

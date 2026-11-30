@@ -876,7 +876,9 @@ fn takeover(ctx: &RunContext<'_>, run: &RunId) -> Result<Option<StartStep>, RunE
     let comments = ctx.tracker.issue_comments(repo, issue)?;
     let target = match newest_claim(&comments, &ctx.project.login, ctx.project.bot.as_deref()) {
         // A claim at a host is the project's own when it is on that kind of host, and another
-        // factory's otherwise, as the pass reads it (`found_claim`).
+        // factory's otherwise, as the pass reads it (`found_claim`). Its own claim at a machine
+        // is a fleet run from before the host was turned on (#555 refuses that turn-on while
+        // one has not ended), carried on at that machine.
         Some(Claim::Foreign { .. }) => {
             return skipped("the issue's newest claim is another factory's".into());
         }
@@ -1429,6 +1431,7 @@ fn build(
                 //
                 // On a host, a setup that exited with no code is an outcome that stays
                 // unknown: its reason is that outcome itself, the first line of the tail.
+                // #362 reworks this path for turns and gives the outcome a type of its own.
                 let unknown = matches!(target, Target::Host(_))
                     && matches!(ctx.view.terminal(terminal), Some((_, None)));
                 let stop = match ctx.tail(terminal) {
@@ -3467,6 +3470,28 @@ mod tests {
                     !matches!(&step, Ok(StartStep::Skipped { reason }) if reason.contains("another factory's")),
                     "{step:?}"
                 );
+            }
+
+            /// On a project now on Vims, its own claim of this run at a fleet machine is a fleet
+            /// run from before Vims was turned on (#555 refuses the turn-on while one has not
+            /// ended). It is carried on where it was claimed: the takeover records that machine
+            /// and the workspace is asked of it, not of the host.
+            #[test]
+            fn a_vims_projects_own_claim_at_a_machine_is_carried_on_at_that_machine() {
+                let mut rig = Rig::new();
+                rig.project.host = Some(foundry_proto::factory::HostKind::Vims);
+                rig.worker.on_create(Ok(ws_id()));
+                let run = taken_over(&rig, elsewhere());
+                assert_eq!(pass(&rig, &run), StartStep::Waiting(Wait::Workspace));
+                let events = rig.events(&run);
+                let claimed = events.iter().find(|e| e.event == "claimed").unwrap();
+                assert_eq!(claimed.data["machine"], elsewhere().to_string());
+                match &creates(&rig)[..] {
+                    [Call::Create { target, .. }] => {
+                        assert_eq!(*target, Target::Machine(elsewhere()));
+                    }
+                    other => panic!("one create at the machine: {other:?}"),
+                }
             }
 
             /// The runner's case "never claims an issue put back to ready: that is the claim
