@@ -668,13 +668,15 @@ mod tests {
         assert!(!served.settings().machines.iter().any(|m| m.id == served.me));
     }
 
+    /// The tests that wait it out run on tokio's paused clock, which [`Listing`] reads, so a
+    /// loaded host cannot stretch a step past it.
     const SETTLE: Duration = Duration::from_millis(400);
 
     /// Looks are this far apart while Tailscale answers, as the daemon's rescans are well
     /// inside its settle time.
     const STEP: Duration = Duration::from_millis(250);
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn the_first_look_waits_the_settle_time_however_long_after_the_start_it_comes() {
         let served = Served::new(|_, _| {}).await;
         let seq = served.settings().seq;
@@ -700,7 +702,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn an_address_that_moves_between_two_close_looks_waits_the_settle_time() {
         let served = Served::new(|me, settings| {
             settings.machines.push(own(me, "Tom's desk", "100.64.0.9"));
@@ -736,7 +738,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_look_that_finds_nothing_to_send_starts_the_wait_over() {
         let served = Served::new(|me, settings| {
             settings.machines.push(own(me, "Tom's desk", "100.64.0.9"));
@@ -758,7 +760,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_wait_found_before_tailscale_went_away_starts_over_when_it_answers_again() {
         let served = Served::new(|me, settings| {
             settings.machines.push(own(me, "Tom's desk", "100.64.0.9"));
@@ -795,7 +797,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_send_the_coordinator_refused_is_sent_again_on_the_very_next_look() {
         let peer = MachineId::random();
         let served = Served::new(|me, settings| {
@@ -888,7 +890,7 @@ mod tests {
         )));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn after_a_send_the_next_look_waits_for_the_copy_that_holds_it() {
         let served = Served::new(|_, _| {}).await;
         let mut listing = served.listing_after(SETTLE);
@@ -934,7 +936,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn once_the_settle_time_has_run_a_failed_look_is_followed_at_once_by_one_that_sends() {
         let served = Served::new(|_, _| {}).await;
         let mut listing = served.listing_after(SETTLE);
