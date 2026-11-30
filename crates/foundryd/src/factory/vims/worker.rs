@@ -64,6 +64,9 @@ pub const HOST_COMMAND_TIMEOUT: &str = "HOST_COMMAND_TIMEOUT";
 /// Why a gate with no GitHub connection to grant could not run.
 const NO_CONNECTION: &str = "Vims gives no GitHub connection to grant";
 
+/// Why a gate whose record names no connection could not run its grant or its removal.
+const NO_RECORDED_CONNECTION: &str = "the record names no GitHub connection for the gate's grant";
+
 /// How long a setup command may run, in seconds.
 pub const COMMAND_SECONDS: u64 = 1800;
 
@@ -810,15 +813,6 @@ impl<'a> VimsWorker<'a> {
         self.chosen(vims, name)
     }
 
-    /// The template the project's gates are made from: the gate template when the project names
-    /// one, else the build template.
-    fn gate_template(&self, vims: &dyn Vims) -> Result<Chosen, WorkerError> {
-        match self.scope.options.gate_template() {
-            Some(name) => self.chosen(vims, name),
-            None => self.template(vims),
-        }
-    }
-
     /// The template `name`: its source key and the path of the checkout of the project's repo.
     fn chosen(&self, vims: &dyn Vims, name: &str) -> Result<Chosen, WorkerError> {
         let template = vims
@@ -974,12 +968,17 @@ impl<'a> VimsWorker<'a> {
             ))
         })?;
         let id = workspace_id(run, entry.role);
-        let cwd = match self.checkout_path(vims, id, entry.role)? {
-            Ok(cwd) => cwd,
-            Err(why) => {
-                self.cannot(id, entry.role, step, &text::for_comment(&why));
-                return Ok(Sent::Settled);
-            }
+        // A gate's path is the one recorded with its key; a record with none is read from the
+        // template, as a build's is.
+        let cwd = match entry.gate_path.clone().filter(|_| is_gate(entry.role)) {
+            Some(path) => path,
+            None => match self.checkout_path(vims, id, entry.role)? {
+                Ok(cwd) => cwd,
+                Err(why) => {
+                    self.cannot(id, entry.role, step, &text::for_comment(&why));
+                    return Ok(Sent::Settled);
+                }
+            },
         };
         let exec = Exec {
             cwd: Some(cwd),
@@ -1118,8 +1117,9 @@ impl<'a> VimsWorker<'a> {
         if *limit_secs != COMMAND_SECONDS {
             return refuse("a gate's commands are stopped after the limit the Vims worker holds");
         }
-        // The newest round's own key: none on an entry a takeover adopted from `vims show`.
-        let source = self
+        // The newest round's own key and path: no key on an entry a takeover adopted from `vims
+        // show`, and no path on a record written before paths were kept.
+        let round = self
             .snapshot()
             .iter()
             .find(|host| host.run == *run)
@@ -1129,9 +1129,9 @@ impl<'a> VimsWorker<'a> {
                     .iter()
                     .rev()
                     .find(|w| !is_gate(w.role))
-                    .and_then(|w| w.gate_source.clone())
+                    .map(|w| (w.gate_source.clone(), w.gate_path.clone()))
             });
-        let Some(source) = source else {
+        let Some((Some(source), path)) = round else {
             return refuse("the round holds no source key for its gate");
         };
         let vims = self.client()?;
@@ -1153,10 +1153,11 @@ impl<'a> VimsWorker<'a> {
         let connections = vims
             .connections()
             .map_err(|e| from_vims("reading the Vims connections", &e))?;
-        if vims_gate::github_connection(&connections).is_none() {
-            return refuse("the gate could not run: Vims gives no GitHub connection to grant");
-        }
-        let path = self.gate_template(vims)?.path;
+        // Chosen once: the grant and its removal both name this connection, whatever the list
+        // says later.
+        let Some(connection) = vims_gate::github_connection(&connections) else {
+            return refuse(&format!("the gate could not run: {NO_CONNECTION}"));
+        };
         let mut setup = vec![
             vims_gate::fetch_command(sha),
             vims_gate::checkout_command(sha),
@@ -1176,10 +1177,14 @@ impl<'a> VimsWorker<'a> {
             sleep_starts: Default::default(),
             gate_source: None,
             provisions: Some(provisions),
+            gate_path: path.clone(),
+            grant_connection: Some(connection.id.clone()),
         };
         let id = workspace_id(run, role);
         self.write(run, |vims| vims.workspaces.push(entry.clone()))?;
-        self.state.keep_checkout(id, &path);
+        if let Some(path) = &path {
+            self.state.keep_checkout(id, path);
+        }
         let sent = self.send_step(vims, run, &entry, &Step::Create, 1)?;
         self.sent(run, &entry, &Step::Create, 1, sent)?;
         Ok(id)
@@ -1201,19 +1206,17 @@ impl<'a> VimsWorker<'a> {
                 "the record of {run} holds no Vims id for step {step}"
             ))
         })?;
-        let connections = match vims.connections() {
-            Ok(connections) => connections,
-            Err(error) => return Ok(Sent::Change(Err(error))),
-        };
-        let Some(connection) = vims_gate::github_connection(&connections) else {
-            self.cannot(id, entry.role, step, NO_CONNECTION);
+        // The connection the gate's create recorded, never one looked for afresh: with none, the
+        // gate could not run, and nothing is checked out.
+        let Some(connection) = entry.grant_connection.as_deref() else {
+            self.cannot(id, entry.role, step, NO_RECORDED_CONNECTION);
             return Ok(Sent::Settled);
         };
         let turn = vims_gate::GRANT_TURN;
         Ok(Sent::Change(if *step == Step::Grant {
-            vims.grant(workspace, turn, &connection.id, vims_gate::GRANT_FOR, key)
+            vims.grant(workspace, turn, connection, vims_gate::GRANT_FOR, key)
         } else {
-            vims.ungrant(workspace, turn, &connection.id, key)
+            vims.ungrant(workspace, turn, connection, key)
         }))
     }
 
@@ -1567,9 +1570,12 @@ impl Worker for VimsWorker<'_> {
         let chosen = self.template(vims)?;
         // The key the round's gates are made from, kept with the round's first create: the gate
         // template's, or the build template's own when the project names none.
-        let gate_source = match self.scope.options.gate_template() {
-            Some(name) => self.chosen(vims, name)?.source,
-            None => chosen.source.clone(),
+        let gate = match self.scope.options.gate_template() {
+            Some(name) => self.chosen(vims, name)?,
+            None => Chosen {
+                source: chosen.source.clone(),
+                path: chosen.path.clone(),
+            },
         };
         let (commit, setup) = self.setup(&shape)?;
         let entry = VimsWorkspace {
@@ -1584,8 +1590,10 @@ impl Worker for VimsWorker<'_> {
             effort: None,
             launch: None,
             sleep_starts: Default::default(),
-            gate_source: Some(gate_source),
+            gate_source: Some(gate.source),
             provisions: None,
+            gate_path: Some(gate.path),
+            grant_connection: None,
         };
         self.write(&run, |vims| vims.workspaces.push(entry.clone()))?;
         self.state.keep_checkout(id, &chosen.path);

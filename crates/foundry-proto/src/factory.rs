@@ -569,6 +569,16 @@ pub struct VimsWorkspace {
     /// commands: the rest are `gate` commands. Only a gate's entry holds it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provisions: Option<u32>,
+    /// The checkout path of the repo in the template the round's gates are made from, written
+    /// with `gate_source` before the round's first create, and copied to each gate's entry, so
+    /// the path always goes with the key it was read beside.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gate_path: Option<String>,
+    /// The connection a gate's read-only grant is put on and taken away from, chosen when the
+    /// gate's workspace is made and written before its create is sent. Only a gate's entry holds
+    /// it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grant_connection: Option<String>,
 }
 
 /// One turn's launch as it was asked of Vims.
