@@ -242,7 +242,10 @@ export async function post(path: string, body?: unknown, { signal }: { signal?: 
     body: body === undefined ? undefined : JSON.stringify(body),
     signal,
   });
-  return answered(response);
+  const answer = await answered(response);
+  // `answered` reads an aborted body as an empty one; an abort is the caller's to see.
+  signal?.throwIfAborted();
+  return answer;
 }
 
 /** A response's status and JSON body; `{}` for a body that is empty or not JSON. */
