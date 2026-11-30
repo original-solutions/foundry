@@ -90,9 +90,9 @@ function overview(entry: { status?: FactoryStatus | null; factory?: ProjectFacto
   };
 }
 
-async function show(over: FactoryOverview, statuses?: Record<string, FactoryStatus>, extra: Response[] = [], onChanges: (workspace: string) => void = () => {}) {
+async function show(over: FactoryOverview, statuses?: Record<string, FactoryStatus>, extra: Response[] = [], onChanges: (workspace: string) => void = () => {}, given: SharedSettings = shared) {
   const calls = mockFetch(json(200, over), ...extra);
-  await renderApp(<Factory statuses={statuses} settings={shared} machines={machines} onChanges={onChanges} />);
+  await renderApp(<Factory statuses={statuses} settings={given} machines={machines} onChanges={onChanges} />);
   return { calls, project: await screen.findByRole("region", { name: "foundry" }) };
 }
 
@@ -536,6 +536,72 @@ describe("Factory", () => {
       fireEvent.click(within(project).getByRole("button", { name: "Stop #12" }));
       fireEvent.click(within(project).getByRole("button", { name: "Stop the run" }));
       expect((await within(project).findByRole("alert")).textContent).toContain("this machine does not hold the lease");
+    });
+  });
+
+  describe("a Vims run", () => {
+    const onVims: SharedSettings = { ...shared, project_host: { p1: { kind: "vims", on: true, paused: false, login: "tomkaczocha", template: "t", gate_template: "g" } } };
+    const off: ProjectFactory = { on: false, logins: [], login: "", paused: false, priority: "normal" };
+    const vimsRun = (host: Partial<NonNullable<FactoryStatus["runs"][number]["host"]>> = {}): FactoryStatus =>
+      status({
+        runs: [{ ...holding.runs[0], workspaces: [], sessions: [], host: { kind: "vims", workspace: "vims-ws-12", unreachable: false, waits_on: "the gate", ...host } }],
+      });
+    const showVims = (s: FactoryStatus, extra: Response[] = []) => show(overview({ status: s, factory: off }), { p1: s }, extra, () => {}, onVims);
+
+    it("shows Vims and its workspace name in place of the machine and the workspace link, with what it waits on", async () => {
+      const { project } = await showVims(vimsRun());
+      const live = within(within(project).getByRole("list", { name: "Live runs" })).getByRole("listitem");
+      expect(live.textContent).toContain("Vims");
+      expect(live.textContent).toContain("vims-ws-12");
+      expect(live.textContent).toContain("vims shell vims-ws-12");
+      expect(live.textContent).toContain("waits on the gate");
+      expect(live.textContent).not.toContain("studio");
+      expect(live.textContent).not.toContain("workspace not here yet");
+      expect(within(live).queryByRole("link", { name: "vims-ws-12" })).toBeNull();
+      expect(within(live).queryByRole("link", { name: "fac/12-1" })).toBeNull();
+      expect(within(live).getByRole("button", { name: "Stop #12" })).toBeDefined();
+    });
+
+    it("says nothing of waiting when it waits on nothing, and says when Vims cannot be reached", async () => {
+      const { project } = await showVims(vimsRun({ waits_on: null }));
+      const live = within(within(project).getByRole("list", { name: "Live runs" })).getByRole("listitem");
+      expect(live.textContent).not.toContain("waits on");
+      expect(live.textContent).not.toContain("cannot be reached");
+      cleanup();
+      const again = await showVims(vimsRun({ unreachable: true }));
+      expect(within(again.project).getByText("Vims cannot be reached")).toBeDefined();
+    });
+
+    it("lists the workspaces still to be removed under the project", async () => {
+      const s = status({ to_remove: [{ kind: "vims", run: RUN, name: "vims-ws-old" }, { kind: "vims", run: "acme__foundry__13__1", name: "vims-ws-older" }] });
+      const { project } = await showVims(s);
+      const list = within(project).getByRole("list", { name: "Workspaces still to be removed" });
+      expect(within(list).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["vims-ws-old", "vims-ws-older"]);
+    });
+
+    it("shows no such list while none is to be removed", async () => {
+      const { project } = await showVims(vimsRun());
+      expect(within(project).queryByRole("list", { name: "Workspaces still to be removed" })).toBeNull();
+    });
+
+    it("shows Stop pending in place of Stop once the stop is accepted, until the run leaves the list", async () => {
+      const s = vimsRun();
+      const { project } = await showVims(s, [json(200, { stopped: true, already: false, message: "Stop recorded for #12." })]);
+      fireEvent.click(within(project).getByRole("button", { name: "Stop #12" }));
+      fireEvent.click(within(project).getByRole("button", { name: "Stop the run" }));
+      expect(await within(project).findByText("Stop pending")).toBeDefined();
+      expect(within(project).queryByRole("button", { name: "Stop #12" })).toBeNull();
+      expect(within(project).queryByRole("button", { name: "Stop the run" })).toBeNull();
+    });
+
+    it("shows Stop pending for a fleet run too, and Stop again once the stop was refused", async () => {
+      const live = status({ runs: holding.runs });
+      const { project } = await show(overview({ status: live }), { p1: live }, [json(409, { error: "this machine does not hold the lease" })]);
+      fireEvent.click(within(project).getByRole("button", { name: "Stop #12" }));
+      fireEvent.click(within(project).getByRole("button", { name: "Stop the run" }));
+      await within(project).findByRole("alert");
+      expect(within(project).queryByText("Stop pending")).toBeNull();
+      expect(within(project).getByRole("button", { name: "Stop #12" })).toBeDefined();
     });
   });
 });
