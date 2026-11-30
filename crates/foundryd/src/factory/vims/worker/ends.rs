@@ -28,6 +28,9 @@ use super::*;
 /// What a rest waits on while its pause has been taken and has not finished.
 const PAUSE_UNDER_WAY: &str = "the build workspace's pause is under way";
 
+/// How many times a pause that Vims refused or that failed is sent before the rest stops waiting.
+const PAUSE_TRIES: u32 = 3;
+
 /// What a create that was refused waits on for a run slot.
 const NO_SLOT: &str = "no run slot is free to send the create again";
 
@@ -320,14 +323,26 @@ impl VimsWorker<'_> {
                 entry.role,
                 text::for_comment(&what)
             );
-            let resting = entry.vims_id.as_deref().is_some_and(|vims_id| {
-                vims.show(vims_id)
-                    .is_ok_and(|shown| reached(&step, &shown.state))
-            });
-            if resting {
-                if let Some(key) = key_at(&run, &entry, &step) {
-                    self.state.mark_done(workspace, &key);
+            let shown = entry.vims_id.as_deref().map(|vims_id| vims.show(vims_id));
+            match shown {
+                Some(Ok(shown)) if reached(&step, &shown.state) => {
+                    if let Some(key) = key_at(&run, &entry, &step) {
+                        self.state.mark_done(workspace, &key);
+                    }
+                    return Ok(());
                 }
+                // No answer says nothing of the workspace: wait, and spend no attempt.
+                Some(Err(error)) if !matches!(error, VimsError::Refused { .. }) => {
+                    return Err(WorkerError::Unreachable(format!(
+                        "putting the workspace at rest: {}",
+                        said(&error)
+                    )));
+                }
+                _ => {}
+            }
+            // Sent three times and still not resting: the gate goes on, and its own room check
+            // decides, with the workspace counted as running.
+            if entry.attempts.get(&step.to_string()).copied().unwrap_or(1) >= PAUSE_TRIES {
                 return Ok(());
             }
             self.again(&run, &entry, &step)?;
@@ -453,6 +468,7 @@ impl VimsWorker<'_> {
         self.owe(&run, entry, step)?;
         // A workspace that is ending waits on no start or create.
         self.state.clear_wait(workspace);
+        self.state.set_unanswered(workspace, false);
         self.end(&run, role)
     }
 
@@ -711,8 +727,14 @@ impl VimsWorker<'_> {
             return Made::Nothing;
         };
         let operation = match self.op_for(vims, workspace, &key) {
-            Ok(Some(operation)) => operation,
-            Ok(None) => return Made::Nothing,
+            Ok(Some(operation)) => {
+                self.state.set_unanswered(workspace, false);
+                operation
+            }
+            Ok(None) => {
+                self.state.set_unanswered(workspace, false);
+                return Made::Nothing;
+            }
             Err(error) => return Made::NoAnswer(said(&error)),
         };
         match vims.operation(&operation) {
@@ -817,7 +839,7 @@ impl VimsWorker<'_> {
     /// [`runs_now`](Self::runs_now) as Vims answers it, asked afresh.
     fn runs_now_asked(&self, vims: &dyn Vims, run: &RunId, entry: &VimsWorkspace) -> bool {
         let workspace = workspace_id(run, entry.role);
-        if self.state.is_unanswered(workspace)
+        if (entry.vims_id.is_none() && !ending(entry) && self.state.is_unanswered(workspace))
             || self
                 .unanswered
                 .lock()

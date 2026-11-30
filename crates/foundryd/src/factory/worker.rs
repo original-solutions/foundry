@@ -922,6 +922,8 @@ struct FakeState {
     grants: Vec<RunId>,
     /// What `host_place` answers for a run from the call of `grant` for it on.
     after_grant: BTreeMap<RunId, HostPlace>,
+    /// What `host_state` answers once a workspace has been created.
+    after_create: Option<HostState>,
 }
 
 impl FakeState {
@@ -1056,6 +1058,12 @@ impl FakeWorker {
         self
     }
 
+    /// What [`Worker::host_state`] answers once a workspace has been created.
+    pub fn on_host_state_after_create(&self, state: HostState) -> &Self {
+        self.lock().after_create = Some(state);
+        self
+    }
+
     /// The `gate` argument of every call of [`Worker::room`], in order.
     pub fn rooms(&self) -> Vec<bool> {
         self.lock().rooms.clone()
@@ -1093,6 +1101,9 @@ impl Worker for FakeWorker {
             target,
             request: request.clone(),
         });
+        if let Some(after) = state.after_create.take() {
+            state.host_state = Some(after);
+        }
         fleet_machine(target)?;
         if let Some(answer) = state.create.pop_front() {
             return answer;

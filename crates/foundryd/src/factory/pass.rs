@@ -2667,8 +2667,15 @@ impl<'a, 'w> Pass<'a, 'w> {
                 _ if k.info.unreadable || !k.info.confirmed => {}
                 state => {
                     let machine = live_machine_of(&k.seen).unwrap_or(world.me);
+                    let place = world
+                        .project
+                        .host
+                        .and_then(|_| world.worker.host_place(&run));
+                    let excused = place
+                        .as_ref()
+                        .map_or(0, |place| building::excused_in(&k.seen, &place.excused, 0));
                     let host = world.project.host.map(|kind| {
-                        let place = world.worker.host_place(&run);
+                        let place = place.clone();
                         RunOnHost {
                             kind,
                             workspace: place.as_ref().map_or_else(
@@ -2689,7 +2696,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                             .to_owned(),
                         machine,
                         gate_retries_used: used,
-                        minutes_used: k.seen.worked_ms / 60_000,
+                        minutes_used: k.seen.worked_ms.saturating_sub(excused) / 60_000,
                         workspaces: workspaces_of(&k.seen),
                         sessions: sessions_of(&k.seen),
                         host,
@@ -8337,6 +8344,47 @@ mod tests {
             rig.worker.inner.on_place_after_grant(&first, place(None));
             rig.pass();
             assert_eq!(rig.worker.inner.grants(), [first]);
+        }
+
+        /// The host state is read again after a claim: its create refused for quota, the next
+        /// ready issue waits with that reason and gets no claim.
+        #[test]
+        fn a_claim_whose_create_is_refused_stops_the_next_claim_of_the_pass() {
+            let mut rig = on_vims();
+            rig.hub.ready(5);
+            rig.hub.ready(6);
+            rig.worker.inner.on_host_state_after_create(HostState {
+                refused: None,
+                waits: Some(QUOTA.into()),
+            });
+            let report = rig.pass();
+            assert_eq!(report.claimed.len(), 1, "{report:?}");
+            let reason = waiting_reason(&report, 6).expect("the second waits");
+            assert!(reason.contains(QUOTA), "{reason}");
+            assert_eq!(rig.claimed_issues(), vec![5]);
+        }
+
+        /// A feedback round's retry that stays held gives its slot back for a claim of the same
+        /// pass; one that was sent keeps it.
+        #[test]
+        fn a_feedback_retry_gives_its_slot_to_a_claim_unless_it_was_sent() {
+            let mut rig = on_vims();
+            rig.fleet_settings(|f| f.max_runs = 1);
+            let run = live(&rig, 5, State::PrOpen);
+            let mut slotless = place(Some(QUOTA));
+            slotless.slotless = true;
+            rig.worker.inner.on_host_place(&run, slotless.clone());
+            rig.hub.ready(6);
+            let report = rig.pass();
+            assert_eq!(rig.claimed_issues(), vec![6], "{report:?}");
+            let mut rig = on_vims();
+            rig.fleet_settings(|f| f.max_runs = 1);
+            let run = live(&rig, 5, State::PrOpen);
+            rig.worker.inner.on_host_place(&run, slotless);
+            rig.worker.inner.on_place_after_grant(&run, place(None));
+            rig.hub.ready(6);
+            rig.pass();
+            assert!(rig.claimed_issues().is_empty());
         }
 
         /// A feedback round's create the host refused is sent again once the pass gives it a

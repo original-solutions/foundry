@@ -315,8 +315,20 @@ impl VimsState {
             wait.excused = true;
             wait.since_ms = crate::factory::ledger::system_ms();
         }
+        // A hold that is not for room, on a wait no refusal began, ends the excused span.
+        let closed = (!excuse && wait.excused && wait.refused.is_none()).then(|| {
+            wait.excused = false;
+            (
+                wait.since_ms,
+                crate::factory::ledger::system_ms(),
+                wait.run.clone(),
+            )
+        });
         if wait.refused.is_none() {
             reason.clone_into(&mut wait.reason);
+        }
+        if let Some((from, to, run)) = closed {
+            inner.spans.entry(run).or_default().push((from, to));
         }
     }
 
@@ -1302,6 +1314,7 @@ impl<'a> VimsWorker<'a> {
             if step == Step::Create {
                 // The lookup settles a create sent with no answer: Vims never took it.
                 self.state.set_unanswered(workspace, false);
+                self.memo().running.remove(&workspace);
                 // After a restart nothing is known of the refusal that moved the create on to
                 // this attempt: it is recorded as one, and sent from the next pass, with a slot.
                 if attempt > 1 && self.paced.is_some() && !self.state.has_refusal(workspace) {

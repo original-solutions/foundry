@@ -3281,3 +3281,76 @@ fn a_view_read_with_the_project_asked_makes_one_read_of_github_and_says_if_the_p
     let plain = read_at(&rig, Some(Reply::ok(r#"{"login":"tom"}"#)), 1);
     assert_eq!(plain.readiness(), None);
 }
+
+#[test]
+fn a_room_hold_then_an_unasked_pass_ends_the_excused_span_at_the_outage() {
+    let rig = Rig::new();
+    rig.running(8);
+    rig.running(9);
+    let worker = rig.paced(8, 100);
+    assert!(worker.create(VIMS, new_branch("fac/7-1", "main")).is_err());
+    let [(_, open_end)] = rig.place(&worker).excused[..] else {
+        panic!("one open span");
+    };
+    let mut room = paced_room(8, 101);
+    room.ready = Err(NotReady::Unasked("Vims could not be asked".into()));
+    let outage = rig.worker().paced(room);
+    assert!(outage.create(VIMS, new_branch("fac/7-1", "main")).is_err());
+    let after = rig.place(&outage).excused;
+    assert_eq!(after.len(), 1, "{after:?}");
+    assert!(after[0].1 >= open_end);
+    // The span is closed: it does not grow while Vims is out.
+    std::thread::sleep(Duration::from_millis(5));
+    assert_eq!(rig.place(&outage).excused, after);
+}
+
+#[test]
+fn a_create_with_no_answer_then_a_kept_workspace_counts_nothing() {
+    let rig = Rig::new();
+    rig.on("templates show", TEMPLATE);
+    rig.fake.on("new", Reply::timeout());
+    let id = {
+        let worker = rig.worker();
+        worker.create(VIMS, request_of(&run_of(8))).unwrap()
+    };
+    rig.on("stop", "{}");
+    rig.worker().keep(id).unwrap();
+    assert_eq!(Worker::room(&rig.paced(4, 100), false), Ok(()));
+}
+
+#[test]
+fn a_pause_refused_on_three_passes_does_not_leave_the_gate_waiting_forever() {
+    let rig = Rig::new();
+    set_up(&rig);
+    rig.on("show", r#"{"id":"wsp_1","status":"running"}"#);
+    for _ in 0..3 {
+        rig.fake
+            .on("pause", Reply::refused("PRECONDITION_FAILED", "busy"));
+        rig.on("show", r#"{"id":"wsp_1","status":"running"}"#);
+    }
+    assert!(rig.worker().rest(build_id()).is_err());
+    assert!(rig.worker().rest(build_id()).is_err());
+    assert_eq!(rig.worker().rest(build_id()), Ok(()));
+    assert_eq!(rig.calls_of("pause").len(), 3);
+    // A show with no answer waits and spends no attempt.
+    let rig = Rig::new();
+    set_up(&rig);
+    rig.fake
+        .on("pause", Reply::refused("PRECONDITION_FAILED", "busy"));
+    rig.fake.on("show", Reply::timeout());
+    assert!(rig.worker().rest(build_id()).is_err());
+    assert_eq!(rig.entry().attempts.get("pause:1"), Some(&1));
+}
+
+#[test]
+fn a_refused_pause_shown_paused_counts_nothing() {
+    let rig = Rig::new();
+    set_up(&rig);
+    rig.fake.on(
+        "pause",
+        Reply::refused("PRECONDITION_FAILED", "already paused"),
+    );
+    rig.on("show", r#"{"id":"wsp_1","status":"paused"}"#);
+    rig.worker().rest(build_id()).unwrap();
+    assert_eq!(Worker::room(&rig.paced(4, 100), false), Ok(()));
+}

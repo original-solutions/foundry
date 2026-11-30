@@ -977,6 +977,21 @@ pub fn time_limit_excusing(
     time_limit_excusing_at(ctx, run, crate::factory::ledger::system_ms(), excused)
 }
 
+/// How much of the time a run counts as worked, the periods it has closed and the stint that is
+/// running up to `now_ms`, falls in `spans`, each part once. A wait before the run's last return
+/// to building, or in `pr-open`, excuses nothing.
+pub(crate) fn excused_in(seen: &Seen, spans: &[(u64, u64)], now_ms: u64) -> u64 {
+    let closed: u64 = seen
+        .worked_periods
+        .iter()
+        .map(|(from, to)| overlap_ms(spans, *from, *to))
+        .sum();
+    closed
+        + seen
+            .working_since
+            .map_or(0, |since| overlap_ms(spans, since, now_ms))
+}
+
 /// How much of `spans` falls in `from..to`, each part counted once however the spans overlap.
 fn overlap_ms(spans: &[(u64, u64)], from: u64, to: u64) -> u64 {
     let mut clipped: Vec<(u64, u64)> = spans
@@ -1093,10 +1108,10 @@ fn time_limit_excusing_at(
     if seen.thread_id.is_none() && seen.launch_sent {
         return skipped("has a launch that was sent and no session recorded");
     }
-    let worked = seen.worked_ms
-        + seen.working_since.map_or(0, |since| {
-            elapsed_ms(since, now_ms).saturating_sub(overlap_ms(excused, since, now_ms))
-        });
+    let open = seen
+        .working_since
+        .map_or(0, |since| elapsed_ms(since, now_ms));
+    let worked = (seen.worked_ms + open).saturating_sub(excused_in(&seen, excused, now_ms));
     if worked <= ctx.config.limits.minutes.saturating_mul(60_000) {
         return Ok(LimitStep::Within);
     }
@@ -4010,6 +4025,28 @@ mod tests {
 
         /// A wait on a host that overlaps the running stint is kept out of the worked time; one
         /// that ended before the stint began is not.
+        /// A wait in a stint that has closed stays excused, and a wait outside every counted
+        /// period (in `pr-open`, or before the last return to building) excuses nothing.
+        #[test]
+        fn leaves_out_a_wait_of_a_stint_that_has_closed_and_none_outside_the_counted_periods() {
+            let seen = Seen {
+                worked_periods: vec![(1_000, 4_000), (5_000, 8_000)],
+                worked_ms: 6_000,
+                working_since: Some(10_000),
+                ..Seen::default()
+            };
+            // Inside the first closed period, across both, and in the open stint.
+            assert_eq!(excused_in(&seen, &[(2_000, 3_000)], 12_000), 1_000);
+            assert_eq!(excused_in(&seen, &[(3_000, 6_000)], 12_000), 2_000);
+            assert_eq!(excused_in(&seen, &[(11_000, 20_000)], 12_000), 1_000);
+            // In the gap (a gate ran), before everything, and overlapping spans count once.
+            assert_eq!(excused_in(&seen, &[(4_000, 5_000), (0, 900)], 12_000), 0);
+            assert_eq!(
+                excused_in(&seen, &[(1_000, 3_000), (2_000, 4_000)], 12_000),
+                3_000
+            );
+        }
+
         #[test]
         fn leaves_out_only_the_waits_that_overlap_the_open_stint() {
             // Each case is a run of its own: a run stopped is finished.
