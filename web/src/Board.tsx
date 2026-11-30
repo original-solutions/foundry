@@ -528,7 +528,7 @@ function CardSteps({ workspace, row }: { workspace: string; row: Card["rows"][nu
 
 /**
  * What the workspace changed since its base, at the foot of its card, read as `useCardChanges` says.
- * Only a card of this machine's workspace has one: the daemon serving the UI reads no other machine's.
+ * Only a card of this machine's workspace has one.
  */
 function ChangesFooter({ card, onScreen, onOpen }: { card: Card; onScreen: boolean; onOpen: () => void }) {
   const { data, error, leaving } = useCardChanges(card, onScreen);

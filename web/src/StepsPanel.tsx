@@ -120,8 +120,10 @@ function Trail({ session, lens, onFile }: { session: Extract<StepsOf, { kind: "s
   }, [count, session.id]);
 
   if (error) {
-    const elsewhere = error instanceof ApiError && error.status === 404;
-    return <Note>{elsewhere ? "Steps are kept by the machine that runs it, and that is not this one, or its daemon restarted since it started." : error.message}</Note>;
+    const status = error instanceof ApiError ? error.status : undefined;
+    if (status === 404) return <Note>This session's steps are gone: it ended, or its machine's daemon restarted since it started.</Note>;
+    if (status === 400) return <Note>The machine that runs this session runs an older Foundry, which cannot send its steps here.</Note>;
+    return <Note>{error.message}</Note>;
   }
   if (isPending) return <Note>Reading steps…</Note>;
   if (lens === "files" && data.length > 0) return <StepsFiles trail={data} workspace={session.workspace} glyph={session.glyph} onFile={onFile} />;
