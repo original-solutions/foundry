@@ -27,7 +27,12 @@
 //! ([`Queue::wait`](crate::placement::Queue::wait)), which makes the workspace and starts its
 //! session on whichever machine has room. A refused edit, or one with no answer, places nothing,
 //! and the next tick looks at the slot again. The slot is recorded before the run is placed, so
-//! a coordinator that stops between the two loses that run: at most once, on purpose.
+//! a coordinator that stops between the two loses that run, a trade made on purpose. A slot runs at most once
+//! except in the two cases the spec's Risks accept: two sides of a split that cannot reach each
+//! other each act and each fire it, and a handoff repeats it when the new acting machine has not
+//! merged the other's `fired` by the end of its hold (the old coordinator died after placing the
+//! run, or the copy took longer than the hold). When the sides meet, `fired` merges to the later
+//! slot, so no slot runs a third time.
 //!
 //! **The hold.** The loop fires only once this machine has acted on every tick for the last
 //! [`HOLD`] of tokio time, and no two ticks were more than [`GAP`] apart by [`crate::clock`],
@@ -35,7 +40,10 @@
 //! restarts the hold, and a tick whose acting state cannot be read fires nothing. A pass that
 //! finds, before a schedule or after its fired edit, that the clock moved more than [`GAP`] past
 //! tokio time since its tick slept on the way: it stops there and places nothing more, so a slot
-//! recorded in that edit is not run (at most once). A pass that is only slow is not a sleep.
+//! recorded in that edit is not run. A pass that is only slow is not a sleep, and places every
+//! run it records. When it took more than [`GAP`], though, the tick after it comes more than
+//! [`GAP`] after the last by [`crate::clock`], so that tick restarts the hold, as the tick rule
+//! above says.
 //!
 //! A Mac first in priority wakes believing it acts, on a copy from before it slept, because
 //! [`Peers::online`](crate::sync::Peers::online) ages peers on tokio time; the hold gives the
@@ -764,6 +772,8 @@ mod firing {
         refused: Mutex<BTreeSet<ScheduleId>>,
         /// When set, the next settings read sleeps the machine for ten minutes mid-pass.
         doze: AtomicBool,
+        /// When set, the next settings read fails.
+        unreadable: AtomicBool,
         /// When set, the next fired edit sleeps the machine for ten minutes before it answers.
         doze_in_edit: AtomicBool,
         /// The schedule of each fired edit sent, in order.
@@ -792,6 +802,12 @@ mod firing {
         }
 
         async fn settings(&self) -> Result<SharedSettings, StoreError> {
+            if self.unreadable.swap(false, Ordering::SeqCst) {
+                return Err(StoreError::TooLarge {
+                    what: "a test's settings read",
+                    value: 0,
+                });
+            }
             let settings = self.live.settings().await;
             if self.doze.swap(false, Ordering::SeqCst) {
                 self.sleep.advance(Duration::from_secs(600));
@@ -876,6 +892,7 @@ mod firing {
                 refuse: AtomicBool::new(false),
                 refused: Mutex::new(BTreeSet::new()),
                 doze: AtomicBool::new(false),
+                unreadable: AtomicBool::new(false),
                 doze_in_edit: AtomicBool::new(false),
                 sent: Mutex::new(Vec::new()),
                 slow_edit: AtomicBool::new(false),
@@ -1126,6 +1143,23 @@ mod firing {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_tick_whose_settings_cannot_be_read_fires_nothing_and_the_next_places_the_slot() {
+        // Past the hold, with nothing due yet.
+        let rig = Rig::start(&[daily(1, 1, "nightly-deps")], ms(SLOT) - 60 * 60_000);
+        pass(PAST_THE_HOLD + TICK).await;
+        // The slot is due, and the next tick cannot read the settings.
+        rig.here.unreadable.store(true, Ordering::SeqCst);
+        rig.wall.set(ms(SLOT) + 30_000);
+        pass(TICK).await;
+        assert!(rig.here.sent.lock().unwrap().is_empty());
+        assert!(rig.placed().is_empty());
+        assert_eq!(rig.fired(1), None);
+        // The tick after it reads them and fires: a failed read does not restart the hold.
+        pass(TICK).await;
+        assert_eq!(rig.placed(), ["nightly-deps-261201-0900"]);
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_machine_that_sleeps_during_a_pass_fires_nothing_until_the_hold_passes_again() {
         // Past the hold, with nothing due yet.
         let rig = Rig::start(&[daily(1, 1, "nightly-deps")], ms(SLOT) - 60 * 60_000);
@@ -1179,6 +1213,27 @@ mod firing {
         rig.wall.set(ms(SLOT) + 30_000);
         pass(TICK + Duration::from_secs(40)).await;
         assert_eq!(rig.placed(), ["first-261201-0900", "second-261201-0900"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_tick_after_a_pass_slowed_past_the_gap_restarts_the_hold() {
+        let rig = Rig::start(&[daily(1, 1, "nightly-deps")], ms(SLOT) - 60 * 60_000);
+        pass(PAST_THE_HOLD + TICK).await;
+        // The pass at the slot takes 40 s awake and places its run.
+        rig.here.slow_edit.store(true, Ordering::SeqCst);
+        rig.wall.set(ms(SLOT) + 30_000);
+        pass(TICK + Duration::from_secs(40)).await;
+        assert_eq!(rig.placed(), ["nightly-deps-261201-0900"]);
+        // The next tick is 40 s after the last by the sleep-counting clock, more than the gap,
+        // so it restarts the hold, as the issue's tick rule says: the next day's slot waits 30 s.
+        rig.wall.set(ms("2026-12-02T09:00:00+10:00") + 30_000);
+        pass(TICK).await;
+        assert_eq!(rig.placed(), ["nightly-deps-261201-0900"]);
+        pass(TICK * 2).await;
+        assert_eq!(
+            rig.placed(),
+            ["nightly-deps-261201-0900", "nightly-deps-261202-0900"]
+        );
     }
 
     #[tokio::test(start_paused = true)]
