@@ -148,9 +148,8 @@ impl VimsWorker<'_> {
         }
     }
 
-    /// `step`, which Vims answered with the workspace, as `vims show` gives the workspace now: a
-    /// removal is done once Vims no longer has it, and any other change once the workspace is in
-    /// the change's end state.
+    /// `step`, which Vims answered with the workspace, as `vims show` gives the workspace now:
+    /// done once the workspace is in the change's end state.
     fn by_show(
         &self,
         vims: &dyn Vims,
@@ -168,12 +167,8 @@ impl VimsWorker<'_> {
                 Came::Done
             }
             Ok(_) => Came::Pending,
-            Err(VimsError::Refused { refusal, .. })
-                if refusal.code == "NOT_FOUND" && matches!(step, Step::Remove | Step::Stop) =>
-            {
-                self.state.mark_done(workspace, key);
-                Came::Done
-            }
+            // A workspace Vims no longer has is a refusal `end` settles: a removal is done, and
+            // a stop is seen done by `stopped`.
             Err(VimsError::Refused { refusal, .. }) => Came::Refused(refusal),
             Err(error) => Came::NoAnswer(said(&error)),
         }

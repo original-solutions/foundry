@@ -1276,8 +1276,8 @@ impl Worker for VimsWorker<'_> {
     }
 
     /// The workspaces that are ending, from the records as this worker has written them.
-    fn to_remove(&self) -> Vec<HostWorkspace> {
-        VimsWorker::to_remove(self)
+    fn to_remove(&self) -> Option<Vec<HostWorkspace>> {
+        Some(VimsWorker::to_remove(self))
     }
 }
 

@@ -169,9 +169,11 @@ pub trait Worker: Send + Sync {
     fn tidy(&self) {}
 
     /// The workspaces on a host whose stop or removal was asked and that the host has not yet
-    /// said have gone, each with what is still owed on it, as they stand now. None on the fleet.
-    fn to_remove(&self) -> Vec<HostWorkspace> {
-        Vec::new()
+    /// said have gone, each with what is still owed on it, as the host's records stand now.
+    /// `None` from a worker that reads no host's records: the fleet's, and one that never read
+    /// them.
+    fn to_remove(&self) -> Option<Vec<HostWorkspace>> {
+        None
     }
 }
 
@@ -641,8 +643,8 @@ impl Worker for Routed<'_> {
         }
     }
 
-    fn to_remove(&self) -> Vec<HostWorkspace> {
-        self.host.map(Worker::to_remove).unwrap_or_default()
+    fn to_remove(&self) -> Option<Vec<HostWorkspace>> {
+        self.host.and_then(Worker::to_remove)
     }
 }
 
@@ -822,7 +824,7 @@ struct FakeState {
     /// The workspace each started session belongs to.
     homes: BTreeMap<SessionId, WorkspaceId>,
     /// What `to_remove` answers.
-    to_remove: Vec<HostWorkspace>,
+    to_remove: Option<Vec<HostWorkspace>>,
 }
 
 impl FakeState {
@@ -922,7 +924,7 @@ impl FakeWorker {
 
     /// Queues an answer for [`Worker::keep`].
     /// What [`Worker::to_remove`] answers from now on.
-    pub fn on_to_remove(&self, left: Vec<HostWorkspace>) -> &Self {
+    pub fn on_to_remove(&self, left: Option<Vec<HostWorkspace>>) -> &Self {
         self.lock().to_remove = left;
         self
     }
@@ -1092,7 +1094,7 @@ impl Worker for FakeWorker {
         let _ = self.host_call(HostCall::Tidy);
     }
 
-    fn to_remove(&self) -> Vec<HostWorkspace> {
+    fn to_remove(&self) -> Option<Vec<HostWorkspace>> {
         self.lock().to_remove.clone()
     }
 }
@@ -2541,7 +2543,7 @@ mod tests {
         fn tidy(&self) {
             self.worker.tidy();
         }
-        fn to_remove(&self) -> Vec<HostWorkspace> {
+        fn to_remove(&self) -> Option<Vec<HostWorkspace>> {
             self.worker.to_remove()
         }
     }

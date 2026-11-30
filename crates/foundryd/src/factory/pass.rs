@@ -1170,7 +1170,7 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
             results.pass = pass;
             results.generation = generation;
             results.idle = Some(world.tracker.hide(&idle));
-            results.to_remove = world.worker.to_remove();
+            results.to_remove = world.worker.to_remove().unwrap_or_default();
             memo.last = Some(results.clone());
             write(world, &mut report, status::build(results));
             return report;
@@ -1223,7 +1223,7 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
             } = one;
             // The host's workspaces as they stand once the pass has acted. A pass that fails
             // repeats these, as it repeats the rest of the last good results.
-            results.to_remove = world.worker.to_remove();
+            results.to_remove = world.worker.to_remove().unwrap_or_default();
             memo.failures = 0;
             memo.failed = None;
             memo.last = Some(results.clone());
@@ -1366,11 +1366,9 @@ fn failed(
         .unwrap_or_else(|| PassResults::new(world.project.id));
     results.pass = pass;
     results.generation = generation;
-    // The host's workspaces as the worker's records hold them, which needs no read of GitHub
-    // or the host; a worker that answers none may not have read them at all, so the last good
-    // list stands.
-    let listed = world.worker.to_remove();
-    if !listed.is_empty() {
+    // The host's workspaces as the worker's records hold them now, which needs no read of
+    // GitHub or the host; only a worker that read no records leaves the last good list.
+    if let Some(listed) = world.worker.to_remove() {
         results.to_remove = listed;
     }
     if memo.failures >= IDLE_AFTER_FAILURES {
@@ -3413,7 +3411,7 @@ mod tests {
             self.note("tidy");
             self.inner.tidy();
         }
-        fn to_remove(&self) -> Vec<HostWorkspace> {
+        fn to_remove(&self) -> Option<Vec<HostWorkspace>> {
             self.inner.to_remove()
         }
     }
