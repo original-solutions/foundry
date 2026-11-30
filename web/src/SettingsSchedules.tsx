@@ -69,6 +69,8 @@ function Row({
   const busy = pause.isPending || remove.isPending;
   const error = pause.error ?? remove.error;
   const name = firstLine(s.prompt);
+  // Settings mounts only once the fleet's state is synced (App.tsx renders it under `state.synced`), so the projects
+  // looked in are the fleet's, not an empty list still loading: a project missing from them was removed.
   const orphan = project === undefined;
   return (
     <li aria-label={name} className="border-b border-neutral-800 py-3.5">
@@ -104,6 +106,7 @@ function Row({
                     pause.mutate(!s.paused);
                   }}
                   disabled={busy}
+                  aria-label={`${s.paused ? "Resume" : "Pause"} ${name}`}
                   className={button}
                 >
                   {s.paused ? "Resume" : "Pause"}
@@ -117,6 +120,7 @@ function Row({
                   setConfirming(true);
                 }}
                 disabled={busy}
+                aria-label={`Remove ${name}`}
                 className={button}
               >
                 Remove

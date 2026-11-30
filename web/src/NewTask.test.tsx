@@ -616,20 +616,6 @@ describe("NewTask repeat", () => {
     expect(within(dialog).queryByRole("alert")).toBeNull();
     expect(calls).toHaveLength(2);
   });
-});
-
-describe("NewTask repeat, more", () => {
-  afterEach(() => vi.restoreAllMocks());
-
-  const TUE_9AM_BRISBANE = Date.UTC(2026, 10, 30, 23, 0);
-  const choose = (dialog: HTMLElement, value: string) => fireEvent.change(within(dialog).getByLabelText("Repeat"), { target: { value } });
-  const button = (dialog: HTMLElement, name: string) => within(dialog).getByRole("button", { name }) as HTMLButtonElement;
-  const inZone = (timeZone: string) => {
-    const real = Intl.DateTimeFormat.prototype.resolvedOptions;
-    vi.spyOn(Intl.DateTimeFormat.prototype, "resolvedOptions").mockImplementation(function (this: Intl.DateTimeFormat) {
-      return { ...real.call(this), timeZone };
-    });
-  };
 
   it("names the zone the time is in, the browser's own", async () => {
     inZone("Australia/Brisbane");
@@ -681,6 +667,39 @@ describe("NewTask repeat, more", () => {
     fireEvent.change(within(dialog).getByLabelText("Workspace name"), { target: { value: "nightly build" } });
     expect(button(dialog, "Schedule").disabled).toBe(false);
     expect(calls).toEqual([]);
+  });
+
+  it("schedules another once anything that was sent is changed, and keeps Schedule off on what was sent", async () => {
+    inZone("Australia/Brisbane");
+    const calls = mockFetch(json(201, { id: "s9", next: TUE_9AM_BRISBANE }), json(201, { id: "s10", next: TUE_9AM_BRISBANE }));
+    await renderApp(<Harness />);
+    const dialog = await show();
+    fireEvent.change(taskBox(dialog), { target: { value: "Bump the deps" } });
+    choose(dialog, "week");
+    fireEvent.change(within(dialog).getByLabelText("Day"), { target: { value: "tue" } });
+    fireEvent.click(button(dialog, "Schedule"));
+    expect((await within(dialog).findByRole("status")).textContent).toContain("Scheduled. Next run Tue 1 Dec, 09:00.");
+    expect(button(dialog, "Schedule").disabled).toBe(true);
+    expect(button(dialog, "Schedule").title).toBe("");
+
+    for (const [label, value, back] of [
+      ["What should Claude work on?", "Bump the deps again", "Bump the deps"],
+      ["Workspace name", "deps again", ""],
+      ["Time", "10:30", "09:00"],
+      ["Day", "wed", "tue"],
+    ]) {
+      fireEvent.change(within(dialog).getByLabelText(label), { target: { value } });
+      expect(button(dialog, "Schedule").disabled, label).toBe(false);
+      expect(within(dialog).queryByRole("status"), label).toBeNull();
+      fireEvent.change(within(dialog).getByLabelText(label), { target: { value: back } });
+      expect(button(dialog, "Schedule").disabled, label).toBe(true);
+    }
+
+    fireEvent.change(within(dialog).getByLabelText("Time"), { target: { value: "10:30" } });
+    fireEvent.click(button(dialog, "Schedule"));
+    await waitFor(() => expect(calls).toHaveLength(2));
+    expect((calls[1].body as { when: unknown }).when).toEqual({ every: "week", day: "tue", hour: 10, minute: 30 });
+    await waitFor(() => expect(button(dialog, "Schedule").disabled).toBe(true));
   });
 
   it("says only Scheduled when the daemon gives no next run", async () => {

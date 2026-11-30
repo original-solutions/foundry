@@ -166,7 +166,8 @@ function planOf(items: string[], project: Project | undefined, workspaces: Works
  * machine with room, it is one task (no split), and its name is a stem each run adds its date to,
  * so it is sent as the task names it, with no check against the open workspaces. Schedule sends it
  * to `POST /api/schedules` in the browser's zone, and the box stays to say its next run, with the
- * `doneLabel` button, or the daemon's refusal.
+ * `doneLabel` button, or the daemon's refusal. A change to anything it was sent with makes Schedule
+ * send a new one.
  */
 export function Composer({
   mode,
@@ -259,14 +260,19 @@ export function Composer({
   const busy = create.isPending || each.run.isPending || schedule.isPending;
   /** When a schedule runs, from the Repeat, time and day chosen; undefined with no repeat or no time. */
   const when = repeating ? whenOf(repeat, time, day) : undefined;
+  /** The schedule Schedule would send now; undefined while something it needs is missing. */
+  const sending: NewSchedule | undefined =
+    project && prompt && chosen && model.trim() && when ? { project: project.id, base: base.trim(), name: chosen, model: model.trim(), prompt, when, zone: browserZone() } : undefined;
+  // What was scheduled stays scheduled, with Schedule off and the line saying so, until anything it was sent with is changed.
+  const scheduled = repeating && schedule.isSuccess && sending !== undefined && JSON.stringify(schedule.variables) === JSON.stringify(sending);
   const ready = repeating
-    ? Boolean(project && prompt && chosen && model.trim() && when) && !busy && !schedule.isSuccess
+    ? sending !== undefined && !busy && !scheduled
     : plan
       ? Boolean(project && model.trim()) && plan.every((p) => p.name) && !busy
       : Boolean(project && chosen && model.trim()) && !taken && !busy && !made;
   // Why Start is off, on its tooltip, for the gaps the box does not already point at (a taken name has its amber line, and no project its own).
   const startOff =
-    ready || busy || made || !project || schedule.isSuccess
+    ready || busy || made || !project || scheduled
       ? undefined
       : repeating
         ? !prompt
@@ -274,10 +280,10 @@ export function Composer({
           : !chosen
             ? "Name the workspace to schedule it"
             : !model.trim()
-            ? "Name the model to run"
-            : !when
-              ? "Set the time it runs at"
-              : undefined
+              ? "Name the model to run"
+              : !when
+                ? "Set the time it runs at"
+                : undefined
         : !plan && !chosen
           ? "Write a task, or name the workspace, to start"
           : !model.trim()
@@ -333,9 +339,7 @@ export function Composer({
   const submit = () => {
     if (!ready || !project) return;
     if (repeating) {
-      if (!prompt || !when) return;
-      const sending: NewSchedule = { project: project.id, base: base.trim(), name: chosen, model: model.trim(), prompt, when, zone: browserZone() };
-      schedule.mutate(sending);
+      if (sending) schedule.mutate(sending);
       return;
     }
     sentDraft.current = draft;
@@ -658,7 +662,7 @@ export function Composer({
             )}
           </div>
         )}
-        {repeating && schedule.isSuccess && (
+        {scheduled && schedule.data && (
           <div role="status" className="flex flex-wrap items-center gap-2 px-1 text-sm text-emerald-300">
             <span className="min-w-0 flex-1">{schedule.data.next === null ? "Scheduled." : `Scheduled. Next run ${slotText(schedule.data.next, schedule.variables?.zone ?? browserZone())}.`}</span>
             <button type="button" onClick={done} className="text-neutral-300 underline decoration-neutral-600 underline-offset-4 hover:text-neutral-100">
