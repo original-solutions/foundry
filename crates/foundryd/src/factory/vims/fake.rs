@@ -473,4 +473,82 @@ mod tests {
         assert_eq!(vims.show("wsp_1").unwrap().id, "wsp_1");
         assert_eq!(fake.calls().len(), 1);
     }
+
+    #[test]
+    fn a_reply_for_a_needle_answers_the_call_that_holds_it_in_an_argument_or_on_stdin() {
+        let fake = FakeVims::new();
+        fake.on("exec", Reply::ok(r#"{"id":"op_any","status":"running"}"#))
+            .when(
+                "exec",
+                "foundry:probe",
+                Reply::ok(r#"{"id":"op_probe","status":"running"}"#),
+            )
+            .when(
+                "exec",
+                "the secret body",
+                Reply::ok(r#"{"id":"op_body","status":"running"}"#),
+            );
+        assert_eq!(
+            fake.exec("wsp_1", &exec(&["bash", "-lc", "# foundry:probe\ntrue"], b""), "k1")
+                .unwrap()
+                .id,
+            "op_probe"
+        );
+        assert_eq!(
+            fake.exec("wsp_1", &exec(&["cat"], b"the secret body"), "k2")
+                .unwrap()
+                .id,
+            "op_body"
+        );
+        // A call neither needle matches is answered by the command's own script.
+        assert_eq!(
+            fake.exec("wsp_1", &exec(&["true"], b""), "k3").unwrap().id,
+            "op_any"
+        );
+    }
+
+    #[test]
+    fn replies_for_one_needle_come_in_order_and_each_needle_has_its_own_queue() {
+        let fake = FakeVims::new();
+        fake.when("exec", "a", Reply::ok(r#"{"id":"op_a1"}"#))
+            .when("exec", "a", Reply::ok(r#"{"id":"op_a2"}"#))
+            .when("exec", "b", Reply::ok(r#"{"id":"op_b1"}"#));
+        let id = |what: &str, key: &str| fake.exec("wsp_1", &exec(&[what], b""), key).unwrap().id;
+        assert_eq!(id("b", "k1"), "op_b1");
+        assert_eq!(id("a", "k2"), "op_a1");
+        assert_eq!(id("a", "k3"), "op_a2");
+        // Each reply is spent once: the queue for `a` is empty, so nothing answers.
+        assert!(
+            fake.exec("wsp_1", &exec(&["a"], b""), "k4").is_err(),
+            "a spent needle answers nothing"
+        );
+    }
+
+    #[test]
+    fn a_keyed_call_answered_for_a_needle_is_kept_by_its_key_and_a_repeat_spends_nothing() {
+        let fake = FakeVims::new();
+        fake.when("exec", "a", Reply::ok(r#"{"id":"op_a1","status":"running"}"#));
+        fake.exec("wsp_1", &exec(&["a"], b""), "k1").unwrap();
+        assert_eq!(
+            fake.exec("wsp_1", &exec(&["a"], b""), "k1").unwrap().id,
+            "op_a1"
+        );
+        assert_eq!(fake.operations_by_key("k1").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_run_is_an_exec_with_no_key_and_a_needle_can_answer_it() {
+        let fake = FakeVims::new();
+        fake.when(
+            "exec",
+            "foundry:read",
+            Reply::ok(r#"{"id":"op_read","status":"running"}"#),
+        );
+        let operation = fake
+            .run("wsp_1", &exec(&["bash", "-lc", "# foundry:read"], b""))
+            .unwrap();
+        assert_eq!(operation.id, "op_read");
+        assert_eq!(fake.calls()[0].key(), None);
+        assert_eq!(fake.calls()[0].command(), "exec");
+    }
 }

@@ -19,6 +19,7 @@ pub mod fake;
 pub mod ids;
 pub mod keys;
 pub mod rules;
+pub mod turns;
 pub mod worker;
 
 use std::fmt;
@@ -677,6 +678,42 @@ mod tests {
                 "true"
             ])
         );
+    }
+
+    #[test]
+    fn run_is_an_exec_with_no_key_and_the_same_argv() {
+        let fake = FakeVims::new();
+        fake.on("exec", Reply::ok(r#"{"id":"op_1"}"#))
+            .on("exec", Reply::ok(r#"{"id":"op_2"}"#));
+        let exec = Exec {
+            cwd: Some("/workspace/widgets".into()),
+            timeout_seconds: Some(60),
+            no_wait: true,
+            argv: strings(&["bash", "-lc", "cat result"]),
+            stdin: Vec::new(),
+        };
+        assert_eq!(fake.run("wsp_1", &exec).unwrap().id, "op_1");
+        let plain = fake.calls()[0].argv();
+        assert_eq!(
+            plain,
+            strings(&[
+                "exec",
+                "wsp_1",
+                "--no-wait",
+                "--cwd",
+                "workspace/widgets",
+                "--timeout",
+                "60",
+                "--json",
+                "--",
+                "bash",
+                "-lc",
+                "cat result",
+            ])
+        );
+        assert_eq!(fake.calls()[0].key(), None);
+        // A read is safe to repeat: the same call again is a new call, and is answered afresh.
+        assert_eq!(fake.run("wsp_1", &exec).unwrap().id, "op_2");
     }
 
     #[test]

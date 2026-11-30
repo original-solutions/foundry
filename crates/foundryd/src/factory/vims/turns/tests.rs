@@ -1,0 +1,612 @@
+//! The scripts a turn runs through `vims exec`, run for real with `bash` against a folder in a
+//! temporary directory and a `claude` that is a script, and the parsers of what they print.
+
+use foundry_proto::ids::SessionId;
+
+use super::*;
+
+#[test]
+fn the_scripts_hold_no_claude_flag_so_the_arguments_after_them_are_the_only_flags() {
+    for script in [LAUNCH_SCRIPT, BODY_SCRIPT, PROBE_SCRIPT, READ_SCRIPT, END_SCRIPT] {
+        for flag in ["--resume", "--model", "--effort"] {
+            assert!(!script.contains(flag), "{flag} is in a script");
+        }
+    }
+    for (script, marker) in [
+        (BODY_SCRIPT, "# foundry:body"),
+        (LAUNCH_SCRIPT, "# foundry:turn"),
+        (PROBE_SCRIPT, "# foundry:probe"),
+        (READ_SCRIPT, "# foundry:read"),
+        (END_SCRIPT, "# foundry:end-turn"),
+    ] {
+        assert_eq!(script.lines().next(), Some(marker));
+    }
+}
+
+// The builders.
+
+fn session() -> SessionId {
+    SessionId(uuid::Uuid::from_u128(0x5e55))
+}
+
+#[test]
+fn the_body_and_the_session_folder_are_outside_the_checkout_and_named_by_the_session() {
+    let dir = session_dir(session());
+    assert_eq!(dir, format!("/workspace/.foundry/{}", session()));
+    assert_eq!(body_path(session(), 2), format!("{dir}/body-2.md"));
+}
+
+#[test]
+fn the_body_goes_on_standard_input_and_in_no_argument() {
+    let exec = body_exec("/workspace/.foundry/s", 1, "secret body text");
+    assert_eq!(
+        exec.argv,
+        [
+            "bash",
+            "-lc",
+            BODY_SCRIPT,
+            "foundry-body",
+            "/workspace/.foundry/s",
+            "1"
+        ]
+    );
+    assert_eq!(exec.stdin, b"secret body text");
+    assert!(exec.no_wait);
+    assert!(exec.argv.iter().all(|arg| !arg.contains("secret body")));
+}
+
+#[test]
+fn the_launch_carries_the_model_and_effort_and_resume_only_from_turn_2_and_the_line_on_stdin() {
+    let one = launch_exec(
+        "/workspace/.foundry/s",
+        1,
+        "/workspace/widgets",
+        "opus",
+        "high",
+        None,
+        "/factory-build acme/widgets#7 /workspace/.foundry/s/body-1.md",
+    );
+    assert_eq!(
+        one.argv,
+        [
+            "bash",
+            "-lc",
+            LAUNCH_SCRIPT,
+            "foundry-turn",
+            "/workspace/.foundry/s",
+            "1",
+            "--model",
+            "opus",
+            "--effort",
+            "high"
+        ]
+    );
+    assert_eq!(one.cwd.as_deref(), Some("/workspace/widgets"));
+    assert!(one.no_wait);
+    assert_eq!(
+        one.stdin,
+        b"/factory-build acme/widgets#7 /workspace/.foundry/s/body-1.md\n"
+    );
+    let two = launch_exec(
+        "/workspace/.foundry/s",
+        2,
+        "/workspace/widgets",
+        "opus",
+        "high",
+        Some("abc-123"),
+        "Read the file",
+    );
+    assert_eq!(
+        &two.argv[4..],
+        [
+            "/workspace/.foundry/s",
+            "2",
+            "--model",
+            "opus",
+            "--effort",
+            "high",
+            "--resume",
+            "abc-123"
+        ]
+    );
+    // The line is in no argument of either.
+    assert!(two.argv.iter().all(|arg| !arg.contains("Read the file")));
+    assert!(one.argv.iter().all(|arg| !arg.contains("factory-build")));
+}
+
+#[test]
+fn the_probe_the_read_and_the_end_name_the_folder_and_the_turn() {
+    for (exec, script, name) in [
+        (probe_exec("/d", 3), PROBE_SCRIPT, "foundry-probe"),
+        (read_exec("/d", 3), READ_SCRIPT, "foundry-read"),
+        (end_exec("/d", 3), END_SCRIPT, "foundry-end-turn"),
+    ] {
+        assert_eq!(exec.argv, ["bash", "-lc", script, name, "/d", "3"]);
+        assert!(exec.no_wait);
+        assert!(exec.stdin.is_empty());
+    }
+}
+
+// The parsers.
+
+#[test]
+fn a_probe_answer_is_read_from_its_first_word() {
+    assert_eq!(Probe::read("nofolder\n"), Some(Probe::NoFolder));
+    assert_eq!(Probe::read("nopid\n"), Some(Probe::NoPid));
+    assert_eq!(Probe::read("alive\n"), Some(Probe::Alive));
+    assert_eq!(
+        Probe::read("gone none\n"),
+        Some(Probe::Gone { result: None })
+    );
+    assert_eq!(
+        Probe::read("gone published\n{\"result\":\"hi\"}\n"),
+        Some(Probe::Gone {
+            result: Some("{\"result\":\"hi\"}\n".into())
+        })
+    );
+    assert_eq!(Probe::read(""), None);
+    assert_eq!(Probe::read("bash: oops\n"), None);
+}
+
+#[test]
+fn a_result_is_read_from_the_whole_text_or_its_last_line() {
+    let whole = r#"{"type":"result","subtype":"success","is_error":false,"result":"done\nFACTORY-DONE","session_id":"abc"}"#;
+    let read = TurnResult::read(whole).unwrap();
+    assert_eq!(read.result, "done\nFACTORY-DONE");
+    assert_eq!(read.session.as_deref(), Some("abc"));
+    assert!(!read.error);
+    assert!(read.denied.is_empty());
+    let noticed = format!("Waiting for your agent profile\n{whole}\n");
+    assert_eq!(TurnResult::read(&noticed), Some(read));
+    assert_eq!(TurnResult::read("not json"), None);
+    assert_eq!(TurnResult::read(""), None);
+    assert_eq!(TurnResult::read("[1,2]"), None);
+}
+
+#[test]
+fn a_result_says_it_ended_in_an_error_by_its_flag_or_its_subtype() {
+    let flagged = TurnResult::read(r#"{"is_error":true,"result":"x"}"#).unwrap();
+    assert!(flagged.error);
+    let subtype = TurnResult::read(r#"{"subtype":"error_during_execution"}"#).unwrap();
+    assert!(subtype.error);
+    assert_eq!(subtype.result, "");
+    let good = TurnResult::read(r#"{"subtype":"success","is_error":false}"#).unwrap();
+    assert!(!good.error);
+}
+
+#[test]
+fn a_denied_permission_is_one_short_line_naming_the_tool() {
+    let text = r#"{"result":"","permission_denials":[{"tool_name":"Bash","tool_use_id":"t1","tool_input":{"command":"rm -rf /\nand more"}},{"tool_name":"Edit","tool_input":{"file_path":"/a/b.rs"}}]}"#;
+    let read = TurnResult::read(text).unwrap();
+    assert_eq!(read.denied.len(), 2);
+    assert!(read.denied[0].starts_with("Bash"), "{:?}", read.denied);
+    assert!(read.denied[0].contains("rm -rf /"));
+    assert!(!read.denied[0].contains('\n'));
+    assert!(read.denied[1].starts_with("Edit"));
+    assert!(read.denied[1].contains("/a/b.rs"));
+    let none = TurnResult::read(r#"{"permission_denials":[]}"#).unwrap();
+    assert!(none.denied.is_empty());
+}
+
+#[test]
+fn a_result_in_an_array_of_messages_is_the_last_result_message() {
+    let text = r#"[{"type":"system"},{"type":"result","result":"fin","session_id":"s9"}]"#;
+    let read = TurnResult::read(text).unwrap();
+    assert_eq!(read.result, "fin");
+    assert_eq!(read.session.as_deref(), Some("s9"));
+}
+
+// The scripts, run for real.
+
+#[cfg(target_os = "linux")]
+mod scripts {
+    use std::fs;
+    use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::{Path, PathBuf};
+    use std::process::{Command, Output, Stdio};
+    use std::time::{Duration, Instant};
+
+    use super::super::*;
+
+    /// The command line of the `sleep`s the tests start, so only they are ever stopped.
+    const SLEEP: &str = "7.123";
+    const CHILD_SLEEP: &str = "7.321";
+    const HELD_SLEEP: &str = "7.456";
+
+    /// A fake `claude` that records its argv and its standard input, and then does what
+    /// `FAKE_MODE` says.
+    const FAKE_CLAUDE: &str = r#"#!/bin/bash
+out="$FAKE_OUT"
+printf '%s\n' "$@" > "$out/argv"
+cat > "$out/stdin"
+echo x >> "$out/runs"
+case "$FAKE_MODE" in
+  ok)
+    printf '{"type":"result","subtype":"success","is_error":false,"result":"said","session_id":"claude-1"}\n'
+    ;;
+  notice)
+    printf 'Waiting for your agent profile\n{"type":"result","result":"said","session_id":"claude-1"}\n'
+    ;;
+  empty) ;;
+  garbage) echo 'this is not json' ;;
+  sleep)
+    echo started > "$out/started"
+    exec sleep 7.123
+    ;;
+  child)
+    setsid sleep 7.321 &
+    echo $! > "$out/child.pid"
+    echo started > "$out/started"
+    sleep 7.123 &
+    echo $! > "$out/sleep.pid"
+    wait
+    ;;
+esac
+"#;
+
+    struct Rig {
+        root: tempfile::TempDir,
+        pids: std::cell::RefCell<Vec<u32>>,
+    }
+
+    impl Rig {
+        fn new() -> Self {
+            let root = tempfile::tempdir().unwrap();
+            fs::create_dir(root.path().join("bin")).unwrap();
+            fs::create_dir(root.path().join("fake")).unwrap();
+            let claude = root.path().join("bin/claude");
+            fs::write(&claude, FAKE_CLAUDE).unwrap();
+            fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
+            Self {
+                root,
+                pids: Default::default(),
+            }
+        }
+
+        fn dir(&self) -> PathBuf {
+            self.root.path().join("session")
+        }
+
+        fn dir_text(&self) -> String {
+            self.dir().to_string_lossy().into_owned()
+        }
+
+        fn fake(&self, name: &str) -> PathBuf {
+            self.root.path().join("fake").join(name)
+        }
+
+        fn turn(&self, n: u32) -> PathBuf {
+            self.dir().join(format!("turn-{n}"))
+        }
+
+        /// Runs `script` as `vims exec` would, with `args` and `stdin`.
+        fn run(&self, script: &str, name: &str, args: &[&str], stdin: &[u8], mode: &str) -> Output {
+            let path = format!(
+                "{}:{}",
+                self.root.path().join("bin").display(),
+                std::env::var("PATH").unwrap()
+            );
+            let mut child = Command::new("bash")
+                .arg("-c")
+                .arg(script)
+                .arg(name)
+                .args(args)
+                .env("PATH", path)
+                .env("FAKE_OUT", self.root.path().join("fake"))
+                .env("FAKE_MODE", mode)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            child.stdin.take().unwrap().write_all(stdin).unwrap();
+            child.wait_with_output().unwrap()
+        }
+
+        fn launch(&self, n: u32, extra: &[&str], line: &str, mode: &str) -> Output {
+            let dir = self.dir_text();
+            let n = n.to_string();
+            let mut args = vec![dir.as_str(), n.as_str()];
+            args.extend_from_slice(extra);
+            let out = self.run(
+                LAUNCH_SCRIPT,
+                "foundry-turn",
+                &args,
+                format!("{line}\n").as_bytes(),
+                mode,
+            );
+            self.note_pid(&self.turn(n.parse().unwrap()).join("pid"));
+            out
+        }
+
+        fn note_pid(&self, file: &Path) {
+            if let Some(pid) = fs::read_to_string(file)
+                .ok()
+                .and_then(|text| text.trim().parse().ok())
+            {
+                self.pids.borrow_mut().push(pid);
+            }
+        }
+
+        fn script(&self, script: &str, name: &str, n: u32) -> Output {
+            let dir = self.dir_text();
+            self.run(script, name, &[&dir, &n.to_string()], b"", "ok")
+        }
+
+        fn probe(&self, n: u32) -> String {
+            let out = self.script(PROBE_SCRIPT, "foundry-probe", n);
+            assert!(out.status.success(), "{out:?}");
+            String::from_utf8(out.stdout).unwrap()
+        }
+
+        fn end(&self, n: u32) -> Output {
+            self.script(END_SCRIPT, "foundry-end-turn", n)
+        }
+
+        /// Waits until `done` holds, for a few seconds.
+        fn wait(&self, what: &str, done: impl Fn() -> bool) {
+            let until = Instant::now() + Duration::from_secs(15);
+            while !done() {
+                assert!(Instant::now() < until, "timed out waiting for {what}");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+
+        fn wait_gone(&self, n: u32) {
+            self.wait("the supervisor to go", || {
+                self.probe(n).starts_with("gone")
+            });
+        }
+    }
+
+    /// Whether a process other than a zombie has `pid`.
+    fn lives(pid: u32) -> bool {
+        match fs::read_to_string(format!("/proc/{pid}/stat")) {
+            Ok(stat) => stat
+                .rsplit_once(") ")
+                .is_some_and(|(_, rest)| !rest.starts_with('Z')),
+            Err(_) => false,
+        }
+    }
+
+    fn cmdline(pid: u32) -> String {
+        fs::read(format!("/proc/{pid}/cmdline"))
+            .map(|bytes| String::from_utf8_lossy(&bytes).replace('\0', " "))
+            .unwrap_or_default()
+    }
+
+    impl Drop for Rig {
+        /// Stops only what the test started: a process whose command line holds one of the
+        /// markers this module gives its own `sleep`s and its supervisors.
+        fn drop(&mut self) {
+            let mut pids = self.pids.borrow().clone();
+            for name in ["child.pid", "sleep.pid", "held.pid"] {
+                if let Some(pid) = fs::read_to_string(self.fake(name))
+                    .ok()
+                    .and_then(|text| text.trim().parse().ok())
+                {
+                    pids.push(pid);
+                }
+            }
+            for pid in pids {
+                let line = cmdline(pid);
+                if [SLEEP, CHILD_SLEEP, HELD_SLEEP, "foundry-supervisor", "claude"]
+                    .iter()
+                    .any(|marker| line.contains(marker))
+                {
+                    let _ = Command::new("kill").arg(pid.to_string()).status();
+                }
+            }
+        }
+    }
+
+    fn read(path: &Path) -> String {
+        fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+    }
+
+    #[test]
+    fn a_launch_runs_claude_in_its_folder_with_the_line_on_stdin_and_the_flags_in_argv() {
+        let rig = Rig::new();
+        let out = rig.launch(
+            1,
+            &["--model", "opus", "--effort", "high"],
+            "/factory-build acme/widgets#7 /body",
+            "ok",
+        );
+        assert!(out.status.success(), "{out:?}");
+        rig.wait_gone(1);
+        let argv = read(&rig.fake("argv"));
+        let argv: Vec<&str> = argv.lines().collect();
+        assert_eq!(
+            argv,
+            [
+                "-p",
+                "--output-format",
+                "json",
+                "--dangerously-skip-permissions",
+                "--model",
+                "opus",
+                "--effort",
+                "high"
+            ]
+        );
+        assert_eq!(read(&rig.fake("stdin")), "/factory-build acme/widgets#7 /body\n");
+        let turn = rig.turn(1);
+        assert_eq!(read(&turn.join("line")), "/factory-build acme/widgets#7 /body\n");
+        let pid: u32 = read(&turn.join("pid")).trim().parse().unwrap();
+        assert!(pid > 1);
+        assert!(read(&turn.join("start")).trim().parse::<u64>().unwrap() > 0);
+        // The supervisor is its own session leader.
+        assert!(read(&turn.join("result.json")).contains("\"said\""));
+    }
+
+    #[test]
+    fn a_second_launch_of_the_same_turn_fails_and_leaves_the_folder_as_it_was() {
+        let rig = Rig::new();
+        assert!(rig.launch(1, &[], "first line", "ok").status.success());
+        rig.wait_gone(1);
+        let before = read(&rig.turn(1).join("result.json"));
+        let again = rig.launch(1, &[], "second line", "ok");
+        assert_eq!(again.status.code(), Some(4), "{again:?}");
+        assert!(
+            String::from_utf8_lossy(&again.stdout).contains("launched already"),
+            "{again:?}"
+        );
+        assert_eq!(read(&rig.turn(1).join("line")), "first line\n");
+        assert_eq!(read(&rig.turn(1).join("result.json")), before);
+        assert_eq!(read(&rig.fake("runs")).lines().count(), 1);
+    }
+
+    #[test]
+    fn a_turn_after_the_first_is_refused_until_the_turn_before_has_a_result_and_no_process() {
+        let rig = Rig::new();
+        // Turn 1 runs and has no result.
+        assert!(rig.launch(1, &[], "one", "sleep").status.success());
+        rig.wait("claude to start", || rig.fake("started").exists());
+        let refused = rig.launch(2, &["--resume", "x"], "two", "ok");
+        assert_eq!(refused.status.code(), Some(3), "{refused:?}");
+        assert!(!rig.turn(2).exists());
+        // A result is published and the supervisor lives: still refused.
+        let held = Command::new("sleep")
+            .arg(HELD_SLEEP)
+            .stdin(Stdio::null())
+            .spawn()
+            .unwrap();
+        let pid = held.id();
+        fs::write(rig.fake("held.pid"), pid.to_string()).unwrap();
+        let stat = read(Path::new(&format!("/proc/{pid}/stat")));
+        let start = stat
+            .rsplit_once(") ")
+            .unwrap()
+            .1
+            .split(' ')
+            .nth(19)
+            .unwrap()
+            .to_owned();
+        let one = rig.turn(1);
+        fs::write(one.join("pid"), pid.to_string()).unwrap();
+        fs::write(one.join("start"), &start).unwrap();
+        fs::write(one.join("result.json"), "{\"result\":\"x\"}").unwrap();
+        let refused = rig.launch(2, &[], "two", "ok");
+        assert_eq!(refused.status.code(), Some(3), "{refused:?}");
+        assert!(!rig.turn(2).exists());
+        // The process ends, and the turn is launched.
+        let _ = Command::new("kill").arg(pid.to_string()).status();
+        let mut held = held;
+        held.wait().unwrap();
+        let sent = rig.launch(2, &["--resume", "claude-1"], "two", "ok");
+        assert!(sent.status.success(), "{sent:?}");
+        rig.wait_gone(2);
+        assert!(read(&rig.fake("argv")).contains("--resume\nclaude-1"));
+    }
+
+    #[test]
+    fn a_result_is_published_only_once_claude_has_exited_and_only_as_json() {
+        let rig = Rig::new();
+        assert!(rig.launch(1, &[], "one", "sleep").status.success());
+        rig.wait("claude to start", || rig.fake("started").exists());
+        assert_eq!(rig.probe(1), "alive\n");
+        assert!(!rig.turn(1).join("result.json").exists());
+        assert!(rig.end(1).status.success());
+        rig.wait_gone(1);
+        assert_eq!(rig.probe(1), "gone none\n");
+
+        for (n, mode, published) in [(2, "empty", false), (3, "garbage", false), (4, "notice", true)] {
+            let sub = Rig::new();
+            assert!(sub.launch(1, &[], "x", mode).status.success());
+            sub.wait_gone(1);
+            let result = sub.turn(1).join("result.json");
+            assert_eq!(result.exists(), published, "{n} {mode}");
+            if published {
+                assert!(read(&result).contains("Waiting for your agent profile"));
+            }
+        }
+    }
+
+    #[test]
+    fn the_probe_tells_a_missing_folder_a_missing_pid_a_live_supervisor_and_a_gone_one() {
+        let rig = Rig::new();
+        assert_eq!(rig.probe(1), "nofolder\n");
+        fs::create_dir_all(rig.turn(1)).unwrap();
+        assert_eq!(rig.probe(1), "nopid\n");
+        fs::remove_dir(rig.turn(1)).unwrap();
+        assert!(rig.launch(1, &[], "one", "ok").status.success());
+        rig.wait_gone(1);
+        let probed = rig.probe(1);
+        let (first, rest) = probed.split_once('\n').unwrap();
+        assert_eq!(first, "gone published");
+        assert!(rest.contains("\"claude-1\""), "{probed}");
+        assert_eq!(
+            Probe::read(&probed),
+            Some(Probe::Gone {
+                result: Some(rest.to_owned())
+            })
+        );
+    }
+
+    #[test]
+    fn the_read_gives_the_result_and_fails_without_one() {
+        let rig = Rig::new();
+        let none = rig.script(READ_SCRIPT, "foundry-read", 1);
+        assert_eq!(none.status.code(), Some(1));
+        assert!(rig.launch(1, &[], "one", "ok").status.success());
+        rig.wait_gone(1);
+        let got = rig.script(READ_SCRIPT, "foundry-read", 1);
+        assert!(got.status.success());
+        assert!(String::from_utf8_lossy(&got.stdout).contains("\"said\""));
+    }
+
+    #[test]
+    fn the_body_is_written_from_stdin_to_a_file_and_a_folder_only_its_user_can_read() {
+        let rig = Rig::new();
+        let dir = rig.dir_text();
+        let out = rig.run(
+            BODY_SCRIPT,
+            "foundry-body",
+            &[&dir, "1"],
+            b"the body\nsecond line",
+            "ok",
+        );
+        assert!(out.status.success(), "{out:?}");
+        let file = rig.dir().join("body-1.md");
+        assert_eq!(read(&file), "the body\nsecond line");
+        assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(
+            fs::metadata(rig.dir()).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        let left: Vec<_> = fs::read_dir(rig.dir())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(left, ["body-1.md"]);
+        // A second body is a second file.
+        rig.run(BODY_SCRIPT, "foundry-body", &[&dir, "2"], b"two", "ok");
+        assert_eq!(read(&rig.dir().join("body-2.md")), "two");
+    }
+
+    #[test]
+    fn the_end_stops_the_supervisor_its_descendants_and_a_command_in_a_session_of_its_own() {
+        let rig = Rig::new();
+        assert!(rig.launch(1, &[], "one", "child").status.success());
+        rig.wait("the children to start", || {
+            rig.fake("started").exists() && rig.fake("sleep.pid").exists()
+        });
+        let supervisor: u32 = read(&rig.turn(1).join("pid")).trim().parse().unwrap();
+        let child: u32 = read(&rig.fake("child.pid")).trim().parse().unwrap();
+        let sleeper: u32 = read(&rig.fake("sleep.pid")).trim().parse().unwrap();
+        assert!(cmdline(child).contains(CHILD_SLEEP), "{}", cmdline(child));
+        assert!(lives(supervisor) && lives(child) && lives(sleeper));
+        let out = rig.end(1);
+        assert!(out.status.success(), "{out:?}");
+        assert!(!lives(supervisor), "the supervisor lives");
+        assert!(!lives(child), "the command in its own session lives");
+        assert!(!lives(sleeper), "a descendant lives");
+        assert_eq!(rig.probe(1), "gone none\n");
+        // Ending a turn that has nothing left is no failure, and a turn with no folder is
+        // nothing to end.
+        assert!(rig.end(1).status.success());
+        assert!(rig.end(2).status.success());
+    }
+}
