@@ -4539,6 +4539,58 @@ mod tests {
         assert!(h.vims.calls().is_empty());
     }
 
+    /// Opens a link from machine `n` to the coordinator's peers that says hello in `protocol`,
+    /// and waits until the peers count it. The link stays open while the returned end lives.
+    async fn link_from(h: &Hosted, n: u128, protocol: u16) -> Conn {
+        let (here, there) = Conn::pair();
+        let peers = h.coordinator.peers.clone();
+        tokio::spawn(async move { peers.accept(here).await });
+        let hello = foundry_proto::messages::PeerMessage::Hello {
+            protocol,
+            machine: id(n),
+            versions: BTreeMap::new(),
+            factory_versions: BTreeMap::new(),
+        };
+        there
+            .send
+            .send(serde_json::to_string(&hello).unwrap())
+            .await
+            .unwrap();
+        let until = Instant::now() + Duration::from_secs(5);
+        while h.coordinator.peers.protocols().get(&id(n)) != Some(&protocol) {
+            assert!(
+                Instant::now() < until,
+                "the link from machine {n} never opened"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        there
+    }
+
+    #[tokio::test]
+    async fn turning_vims_on_is_refused_while_a_listed_machines_open_link_speaks_below_8() {
+        let h = hosted(|held| held.machines = vec![machine(5)]);
+        // Its last copy of the settings came in protocol 8, but its open link speaks 7.
+        lock(&h.coordinator.speaks).insert(id(5), HOSTS_SINCE);
+        let _link = link_from(&h, 5, HOSTS_SINCE - 1).await;
+        linked(&h.vims, "tomkaczocha");
+        let why = refused(&h, &turn_on("portal")).await;
+        assert!(why.contains(&id(5).to_string()), "{why}");
+        assert!(why.contains("protocol 7"), "{why}");
+        assert!(h.vims.calls().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_listed_machines_open_link_in_protocol_8_lets_a_turn_on_go_on_over_an_older_copy() {
+        let h = hosted(|held| held.machines = vec![machine(5)]);
+        // Its last copy of the settings came in protocol 7, but its open link speaks 8.
+        lock(&h.coordinator.speaks).insert(id(5), HOSTS_SINCE - 1);
+        let _link = link_from(&h, 5, HOSTS_SINCE).await;
+        linked(&h.vims, "tomkaczocha");
+        numbered_ok(&h, &turn_on("portal")).await;
+        assert!(stored_host(&h).await.unwrap().on);
+    }
+
     #[tokio::test]
     async fn turning_vims_on_with_a_blank_template_is_refused() {
         let h = hosted(|_| {});
