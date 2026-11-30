@@ -52,6 +52,16 @@ describe("saveProjectFactory", () => {
     expect(await saveProjectFactory("p1", { on: true, logins: ["tomkaczocha", "rawphp"], paused: false })).toEqual({ on: true, logins: ["tomkaczocha", "rawphp"], login: "tomkaczocha", paused: false });
   });
 
+  it("gives the priority sent in place of the daemon's placeholder when the answer is unreadable", async () => {
+    mockFetch(json(200, { unreadable: true, factory: { on: true, logins: ["•••"], login: "•••", paused: false, priority: "•••" } }));
+    expect((await saveProjectFactory("p1", { on: true, logins: ["bot"], paused: false }, "high", "low")).priority).toBe("high");
+  });
+
+  it("gives the priority the caller holds when the answer is unreadable and none was sent", async () => {
+    mockFetch(json(200, { unreadable: true, factory: { on: true, logins: ["•••"], login: "•••", paused: false, priority: "•••" } }));
+    expect((await saveProjectFactory("p1", { on: true, logins: ["bot"], paused: false }, undefined, "low")).priority).toBe("low");
+  });
+
   it("sends a priority when the caller gives one", async () => {
     const calls = mockFetch(json(200, { factory: { on: true, logins: ["bot"], login: "bot", paused: false, priority: "high" } }));
     await saveProjectFactory("p1", { on: true, logins: ["bot"], paused: false }, "high");
