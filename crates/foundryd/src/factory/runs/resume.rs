@@ -1258,6 +1258,8 @@ fn finish_own_stuck(
         && let Some(thread) = &seen.thread_id
     {
         let session = session_id(thread)?;
+        // Keyed on the decision's stored words, by choice (#617's review): a reword between a
+        // cut-short decision and its finish only drops the text read again from the comment.
         if stop.reason == first_turn_unshown(&session) {
             ctx.held()?;
             if let Ok(said) = ctx.worker.turn(session, 1) {
@@ -7225,6 +7227,57 @@ mod tests {
             assert_eq!(records(&rig, &run), [waiting(1, 0), shown()]);
             assert_eq!(interruptions(&rig, &run).len(), 1);
             assert_eq!(rig.worker.calls()[..2], [probe(1), probe(1)]);
+        }
+
+        /// Every shape of a session that never got going is bounded the same way: one that
+        /// finished or failed, with no turn record or with turn 0 and no prompt. Each waits at 14
+        /// minutes and goes stuck at 15, saying how it ended.
+        #[test]
+        fn every_shape_that_never_got_going_waits_at_14_minutes_and_goes_stuck_at_15() {
+            for state in [SessionState::Failed, SessionState::Finished] {
+                let what = if state == SessionState::Failed {
+                    "failed"
+                } else {
+                    "finished"
+                };
+                for turn in [None, Some(turn_of(session(), old(), 0, 0))] {
+                    let case = format!("{state:?} {turn:?}");
+                    let mut rig = Rig::new();
+                    let run = run_id(1);
+                    building(&rig, &run);
+                    let view = fleet(Some(state));
+                    rig.view = match turn {
+                        Some(turn) => view.turn(turn),
+                        None => view,
+                    }
+                    .build();
+                    waits(&rig, &run);
+                    minutes(&rig, 14);
+                    waits(&rig, &run);
+                    assert_eq!(records(&rig, &run), [waiting(1, 0)], "{case}");
+                    minutes(&rig, 1);
+                    goes_stuck(&rig, &run);
+                    let stuck = rig
+                        .events(&run)
+                        .into_iter()
+                        .find(|e| e.event == "stuck")
+                        .unwrap();
+                    let recorded = stuck.data["reason"].as_str().unwrap();
+                    assert!(
+                        recorded.contains(&format!("ended as {what}")),
+                        "{case}: {recorded}"
+                    );
+                    assert!(
+                        recorded.contains("its turn record did not show for 15 minutes"),
+                        "{case}: {recorded}"
+                    );
+                    assert_eq!(
+                        rig.worker.calls(),
+                        vec![probe(1), probe(1), probe(1)],
+                        "{case}"
+                    );
+                }
+            }
         }
 
         /// The wait is cleared once: a turn record that goes from the view again later is
