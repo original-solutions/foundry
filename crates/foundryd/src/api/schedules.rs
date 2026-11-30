@@ -282,7 +282,6 @@ mod tests {
     use crate::schedule;
     use crate::store::Store;
     use crate::sync::{Conn, Dialer, Peers};
-    use crate::workspaces::safe_branch;
 
     struct NoDial;
 
