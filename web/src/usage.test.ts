@@ -103,6 +103,21 @@ describe("fetchUsage", () => {
       expect((failed as Error).message).toBe("no answer in 30 s");
     });
 
+    it("fails after 30 seconds saying no answer came when the body is still arriving", async () => {
+      vi.useFakeTimers();
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(
+          async (_path: string, init: RequestInit) =>
+            new Response(new ReadableStream({ start: (body) => init.signal?.addEventListener("abort", () => body.error(new DOMException("aborted", "AbortError"))) }), { status: 200 }),
+        ),
+      );
+      let failed: unknown;
+      void fetchUsage("m1", 7).catch((error: unknown) => (failed = error));
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect((failed as Error | undefined)?.message).toBe("no answer in 30 s");
+    });
+
     it("stops when the caller's signal aborts, with the abort and not the 30-second message", async () => {
       vi.useFakeTimers();
       vi.stubGlobal("fetch", silent());

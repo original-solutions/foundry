@@ -175,6 +175,22 @@ describe("post", () => {
     expect(init.signal).toBe(stop.signal);
   });
 
+  it("fails with the abort when its signal aborts while the body is still arriving", async () => {
+    // A body that never ends, and errors once the request's signal aborts, as a browser's fetch does.
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async (_path: string, init: RequestInit) =>
+          new Response(new ReadableStream({ start: (body) => init.signal?.addEventListener("abort", () => body.error(new DOMException("aborted", "AbortError"))) }), { status: 200 }),
+      ),
+    );
+    const stop = new AbortController();
+    const sent = post("/api/x", undefined, { signal: stop.signal });
+    await new Promise((settle) => setTimeout(settle, 0));
+    stop.abort();
+    await expect(sent).rejects.toMatchObject({ name: "AbortError" });
+  });
+
   it("sends no signal when the caller gives none", async () => {
     const fetch = vi.fn(async () => json(200, {}));
     vi.stubGlobal("fetch", fetch);
