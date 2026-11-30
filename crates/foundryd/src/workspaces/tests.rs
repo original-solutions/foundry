@@ -669,6 +669,62 @@ async fn a_base_the_remote_does_not_have_is_refused_and_makes_no_workspace() {
     assert!(records.is_empty(), "{records:?}");
 }
 
+/// Pushes `trunk` with `TRUNK.md` to `remote` and makes it the remote's default branch, so `main`
+/// is there and is not the default.
+fn default_trunk(remote: &Remote) {
+    remote.push("trunk", &[("TRUNK.md", "trunk\n")]);
+    git(&remote.bare, &["symbolic-ref", "HEAD", "refs/heads/trunk"]);
+}
+
+#[tokio::test]
+async fn an_empty_base_starts_from_the_remotes_default_branch() {
+    let setup = Setup::new();
+    let remote = setup.project(&[("README.md", "hello\n")]);
+    default_trunk(&remote);
+    let id = setup.create(&remote, "", "x").await;
+    assert_eq!(setup.record(id).unwrap().body.base, "trunk");
+    let worktree = setup.workspaces.worktree(id).await.unwrap();
+    assert!(worktree.join("TRUNK.md").exists());
+}
+
+#[tokio::test]
+async fn an_empty_base_of_a_project_with_a_token_starts_from_the_default_branch_and_only_the_fetch_repo_sees_the_token()
+ {
+    let setup = Setup::with_git_log(Some(secrets_with_token()));
+    let remote = setup.project(&[("README.md", "hello\n")]);
+    default_trunk(&remote);
+    setup.factory_on(remote.project, "rawphp");
+    let id = setup.create(&remote, "", "x").await;
+    assert_eq!(setup.record(id).unwrap().body.base, "trunk");
+    assert!(!fetch_repo_of(&setup, remote.project).exists());
+    let data = std::fs::canonicalize(setup.data.path()).unwrap();
+    let calls = setup.git_calls();
+    assert!(
+        calls
+            .iter()
+            .filter(|(token, ..)| *token)
+            .all(
+                |(_, dir, args, ..)| dir.starts_with(data.join("fetches")) && !args.contains(TOKEN)
+            ),
+        "{calls:#?}"
+    );
+}
+
+#[tokio::test]
+async fn an_empty_base_on_a_remote_with_no_default_branch_is_refused_and_makes_no_workspace() {
+    let setup = Setup::new();
+    let remote = setup.project(&[("README.md", "hello\n")]);
+    git(&remote.bare, &["symbolic-ref", "HEAD", "refs/heads/gone"]);
+    let err = setup
+        .workspaces
+        .create(remote.project, "", "x")
+        .await
+        .unwrap_err();
+    assert!(matches!(err, WorkspaceError::NoDefaultBase), "{err}");
+    assert!(setup.folders(remote.project).is_empty());
+    assert!(setup.workspace_records().is_empty());
+}
+
 #[tokio::test]
 async fn setup_commands_run_in_a_terminal_in_the_worktree() {
     let setup = Setup::new();

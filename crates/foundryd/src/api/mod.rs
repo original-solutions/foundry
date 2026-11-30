@@ -490,6 +490,7 @@ impl IntoResponse for ApiError {
                     | WorkspaceError::Detached(_) => StatusCode::NOT_FOUND,
                     WorkspaceError::UnknownProject(_)
                     | WorkspaceError::UnknownBase(_)
+                    | WorkspaceError::NoDefaultBase
                     | WorkspaceError::BranchRefused(_)
                     | WorkspaceError::NotACommitId(_)
                     | WorkspaceError::UnknownCommitId(_) => StatusCode::UNPROCESSABLE_ENTITY,

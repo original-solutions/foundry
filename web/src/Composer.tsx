@@ -237,10 +237,10 @@ export function Composer({
   const plan = sent ? sent.map((input) => ({ name: input.name, then: input.then, prompt: input.prompt ?? "" })) : split && items ? planOf(items, project, workspaces) : undefined;
   const busy = create.isPending || each.run.isPending;
   const ready = plan
-    ? Boolean(project && base.trim() && model.trim()) && plan.every((p) => p.name) && !busy
-    : Boolean(project && chosen && base.trim() && model.trim()) && !taken && !busy && !made;
+    ? Boolean(project && model.trim()) && plan.every((p) => p.name) && !busy
+    : Boolean(project && chosen && model.trim()) && !taken && !busy && !made;
   // Why Start is off, on its tooltip, for the gaps the box does not already point at (a taken name has its amber line, and no project its own).
-  const startOff = ready || busy || made || !project ? undefined : !plan && !chosen ? "Write a task, or name the workspace, to start" : !base.trim() ? "Name the branch to start from" : !model.trim() ? "Name the model to run" : undefined;
+  const startOff = ready || busy || made || !project ? undefined : !plan && !chosen ? "Write a task, or name the workspace, to start" : !model.trim() ? "Name the model to run" : undefined;
   const bar = mode === "bar";
   const open = !bar || focused || managing || task !== "" || name !== "" || busy || create.isError || each.run.isSuccess;
   const ended = each.run.data;
@@ -427,7 +427,7 @@ export function Composer({
               </button>
               <label className="flex items-center gap-1.5">
                 from
-                <input name="base" aria-label="Base" value={base} onChange={(e) => change({ base: e.target.value })} style={{ width: `${Math.max(base.length, 4) + 2.5}ch` }} className={inlineField} />
+                <input name="base" aria-label="Base" value={base} placeholder="default branch" onChange={(e) => change({ base: e.target.value })} style={{ width: `${Math.max(base.length || 14, 4) + 2.5}ch` }} className={inlineField} />
               </label>
               <label className="flex items-center gap-1.5">
                 with
@@ -521,7 +521,7 @@ export function Composer({
           </p>
         )}
         <p aria-live="polite" className={`px-1 text-xs text-neutral-400 ${bar ? "empty:hidden" : "min-h-4"}`}>
-          {create.isPending && (step === "branch" ? `Making ${branch} from ${base.trim()}…` : prompt ? `Starting ${model.trim()} on your task…` : `Starting ${model.trim()}…`)}
+          {create.isPending && (step === "branch" ? `Making ${branch} from ${base.trim() || "the default branch"}…` : prompt ? `Starting ${model.trim()} on your task…` : `Starting ${model.trim()}…`)}
           {sent && `Starting ${each.at + 1} of ${sent.length}: ${sent[each.at]?.name}…`}
         </p>
         {trouble && (

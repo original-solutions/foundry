@@ -260,6 +260,9 @@ pub enum WorkspaceError {
     BranchExists(String),
     #[error("the project's remote has no branch {0}")]
     UnknownBase(String),
+    /// No base was named, and the remote names no default branch to take instead.
+    #[error("the project's remote names no default branch; name the branch to start from")]
+    NoDefaultBase,
     #[error("commit {0} is not on this workspace's branch")]
     UnknownCommit(String),
     #[error(transparent)]
@@ -936,6 +939,15 @@ impl Inner {
         };
         let clone = self.clone_for(project, &repo).await?;
         self.fetch(project, &repo, &clone, auth.as_ref()).await?;
+        let checkout = match checkout {
+            Checkout::NewBranch { base, branch } if base.trim().is_empty() => {
+                let base = self
+                    .default_branch(project, &repo, &clone, auth.as_ref())
+                    .await?;
+                Checkout::NewBranch { base, branch }
+            }
+            checkout => checkout,
+        };
         let plan = self.plan(project, &clone, &folder, name, &checkout).await?;
         let mut branched = None;
         let made = async {
@@ -1391,6 +1403,52 @@ impl Inner {
     /// A new fetch repo for `project`, `<data dir>/fetches/<project>.git`: whatever is at that
     /// path, a folder, a file or a link, is removed first, and a bare repo is made there with no
     /// template, so no hook, info file or config comes with it. Called under the project's lock.
+    /// The branch the project's remote names as its default (its `HEAD`), asked of the remote
+    /// itself. With a token the question goes through a new fetch repo, as the fetch does, and
+    /// that repo is removed after.
+    async fn default_branch(
+        &self,
+        project: ProjectId,
+        repo: &str,
+        clone: &Path,
+        auth: Option<&GitAuth>,
+    ) -> Result<String, WorkspaceError> {
+        let listed = match auth {
+            None => {
+                self.git(clone, "ls-remote", ["--symref", "origin", "HEAD"])
+                    .await?
+            }
+            Some(auth) => {
+                let fetches = self.fetch_repo(project).await?;
+                let listed = self
+                    .git_with(
+                        &fetches,
+                        auth,
+                        repo,
+                        "ls-remote",
+                        ["--symref", "--", repo, "HEAD"],
+                    )
+                    .await;
+                if let Err(e) = remove_any(&fetches).await {
+                    tracing::warn!(
+                        path = %fetches.display(),
+                        error = %e,
+                        "a fetch repo could not be removed; the next fetch removes it first"
+                    );
+                }
+                listed?
+            }
+        };
+        listed
+            .lines()
+            .find_map(|line| {
+                line.strip_prefix("ref: refs/heads/")?
+                    .strip_suffix("\tHEAD")
+            })
+            .map(str::to_owned)
+            .ok_or(WorkspaceError::NoDefaultBase)
+    }
+
     async fn fetch_repo(&self, project: ProjectId) -> Result<PathBuf, WorkspaceError> {
         let parent = self.data.join("fetches");
         let bare = parent.join(format!("{project}.git"));

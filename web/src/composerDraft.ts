@@ -19,7 +19,7 @@ export interface Draft {
  */
 let added = "";
 
-const fresh = (): Draft => ({ task: "", name: "", base: "main", model: "opus", projectId: "", machine: "" });
+const fresh = (): Draft => ({ task: "", name: "", base: "", model: "opus", projectId: "", machine: "" });
 
 /** The drafts kept, by the task box's id. A draft is replaced, never changed, so a snapshot is stable until it changes. */
 const drafts = new Map<string, Draft>();
