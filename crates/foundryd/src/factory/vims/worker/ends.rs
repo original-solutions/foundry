@@ -15,8 +15,10 @@
 //! nothing runs in the workspace, and the record lets the workspace go only when Vims says it
 //! has gone: a remove that timed out, or one answered with the workspace still there, is no
 //! success, and a remove Vims refused is sent again under the next attempt, each pass, without
-//! making the run stuck. Ending a turn is #362's, and the room a create or a start needs is
-//! #364's.
+//! making the run stuck. Ending the sessions also ends the newest turn (`end-turn:<n>`): the
+//! end is recorded first, which stops any later launch, and the supervisor's processes are
+//! ended by one command, or the workspace's one `stop` is owed when no supervisor id was
+//! written. The room a create or a start needs is #364's.
 
 use super::turns::{newest, probe_turn};
 use super::*;
