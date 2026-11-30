@@ -83,8 +83,8 @@
 //!
 //! Scheduled tasks ([`SettingKey::is_schedule`]) follow the same pattern from
 //! [`SCHEDULES_SINCE`]: [`keep_schedules`], [`schedule_seen`] and a refusal to pass an edit of
-//! one to an acting machine before it. [`breaks`] judges their four edits against the wall
-//! clock the coordinator was given ([`WallClock`]) and rewrites each accepted one to a
+//! one to an acting machine before it. [`breaks`] judges their four edits, and reads the wall
+//! clock the coordinator was given ([`WallClock`]) for a create and a resume, and rewrites each accepted one to a
 //! [`Edit::CreateSchedule`] with the whole value, and [`merge`] keeps the later `fired` of two
 //! copies and never brings a removed schedule back.
 
@@ -148,8 +148,8 @@ pub enum CoordinatorError {
     NotLinked(MachineId),
     /// The acting machine's link speaks a protocol older than the edit needs: one before
     /// [`ANSWERS_SINCE`] answers no edit, one before [`FACTORY_SINCE`] carries no factory
-    /// setting and one before [`HOSTS_SINCE`] no host setting, which are the only edits
-    /// [`ANSWERS_SINCE`] or later refuses this way.
+    /// setting, one before [`HOSTS_SINCE`] no host setting and one before [`SCHEDULES_SINCE`] no
+    /// schedule, which are the only edits [`ANSWERS_SINCE`] or later refuses this way.
     #[error("{acting}, the acting coordinator, speaks protocol {speaks}, {}", older(*speaks))]
     Older { acting: MachineId, speaks: u16 },
     #[error("the edit was refused: {reason}")]
@@ -199,22 +199,19 @@ fn older(speaks: u16) -> String {
 }
 
 /// The wall clock a coordinator reads when it judges a schedule edit. It feeds only the due rule
-/// (`armed` and `fired`); nothing is ordered by it.
+/// (`armed` and `fired`); nothing is ordered by it. It is a trait, not the ledger's `WallClock`
+/// alias, because the firing loop of a later issue shares this one seam with the coordinator.
 pub trait WallClock: Send + Sync {
     /// Milliseconds since the Unix epoch.
     fn now(&self) -> u64;
 }
 
 /// The system's wall clock, which [`Coordinator::new`] reads.
-pub struct SystemClock;
+pub struct SystemWall;
 
-impl WallClock for SystemClock {
+impl WallClock for SystemWall {
     fn now(&self) -> u64 {
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |since| {
-                u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
-            })
+        crate::factory::ledger::system_ms()
     }
 }
 
@@ -281,7 +278,7 @@ impl Coordinator {
             known: Mutex::new(BTreeMap::new()),
             vims: None,
             ask_limit: ASK_LIMIT,
-            wall: Arc::new(SystemClock),
+            wall: Arc::new(SystemWall),
         }
     }
 
@@ -888,8 +885,8 @@ impl Coordinator {
     }
 
     /// The protocol `acting` speaks when it is older than [`FACTORY_SINCE`] and `edit` changes a
-    /// factory setting, or older than [`HOSTS_SINCE`] and `edit` changes a host setting, which
-    /// such a machine cannot read: the edit is not sent to it. `None` when the edit may go, and
+    /// factory setting, older than [`HOSTS_SINCE`] and `edit` changes a host setting, or older
+    /// than [`SCHEDULES_SINCE`] and `edit` changes a schedule, which such a machine cannot read: the edit is not sent to it. `None` when the edit may go, and
     /// when this machine has taken no copy from `acting` yet.
     ///
     /// This reads the protocol of `acting`'s last copy ([`Coordinator::speaks`]), not of the link
@@ -899,7 +896,7 @@ impl Coordinator {
     /// one now on protocol 4. Deciding on the chosen link needs a change to `send_edit`.
     fn uncarried(&self, acting: MachineId, edit: &Edit) -> Option<u16> {
         // A plain setting needs only a link that answers edits, which `send_edit` checks; a
-        // factory or host setting needs the protocol that first carries it.
+        // factory, host or schedule setting needs the protocol that first carries it.
         let needs = edit.key().setting().since();
         if needs <= ANSWERS_SINCE {
             return None;
@@ -1677,8 +1674,13 @@ pub fn numbered(held: &SharedSettings, edit: &Edit, me: MachineId) -> SharedSett
     let key = edit.key();
     let value = match edit {
         // These two carry no value: the coordinator turns an accepted one into a create. Handed
-        // one raw, the schedule held stays as it is, and is never removed.
-        Edit::PauseSchedule { .. } | Edit::ScheduleFired { .. } => get(held, &key),
+        // one raw, the schedule held stays as it is, and is never removed; for one not held
+        // there is nothing to stamp (a stamp with no value reads as removed), so the copy comes
+        // back as it was, with no new number.
+        Edit::PauseSchedule { .. } | Edit::ScheduleFired { .. } => match get(held, &key) {
+            Some(value) => Some(value),
+            None => return held.clone(),
+        },
         _ => edit.value().map(Value::Setting),
     };
     put(&mut next, &key, value, Stamp { seq, by: me });
@@ -1853,7 +1855,8 @@ fn keep_stamps_and_items(
 ///
 /// The result's `seq` is the higher of the two, plus one unless the result is the settings of
 /// every copy that holds that `seq`, each copy's factory `seen` read as [`factory_seen`] reads
-/// it and its host `seen` as [`host_seen`] does. That is one more case than "differs from both": a result that is only the lower copy's
+/// it, its host `seen` as [`host_seen`] does and its schedule `seen` as [`schedule_seen`] does.
+/// That is one more case than "differs from both": a result that is only the lower copy's
 /// settings also takes a new number. A store takes a copy only with a higher `seq` than it
 /// holds, so a store holding the top copy would refuse such a result if it kept the top `seq`,
 /// and the lower copy's edits would never reach it.
@@ -1913,10 +1916,21 @@ pub fn merge(a: &SharedSettings, b: &SharedSettings) -> SharedSettings {
             }
             (held, _) => held,
         };
-        // Two sides that set one value raise nothing: no value was lost.
+        // Two sides that set one value raise nothing: no value was lost. Two schedules that
+        // differ only in `fired` are one value, whose `fired` is the later of the two.
+        let lost_as_held = match (&held, &lost) {
+            (
+                Some(Value::Setting(SettingValue::Schedule(kept))),
+                Some(Value::Setting(SettingValue::Schedule(other))),
+            ) => Some(Value::Setting(SettingValue::Schedule(Schedule {
+                fired: kept.fired,
+                ..other.clone()
+            }))),
+            _ => lost.clone(),
+        };
         let (seen_a, seen_b) = seen(key.setting());
         if let StampKey::Setting(setting) = key
-            && held != lost
+            && held != lost_as_held
             && !covers(seen_a, sb)
             && !covers(seen_b, sa)
         {
