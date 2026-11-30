@@ -8,8 +8,9 @@
 //!
 //! Each machine keeps only its own history, so a call naming another machine is carried there
 //! ([`carry`](super::carry)) and answered from its store. On the machine itself, an id that is
-//! not this machine's, which only a carried call reaches, is `404`; any other N, or a body
-//! that is not `{"days": N}`, is `400`.
+//! not this machine's, which only a carried call reaches, is `404`; a body with no `days` of
+//! 1, 7, 30 or 90 is `400`. A machine on a build from before this route answers a call carried
+//! to it `400` too, saying the route is not carried.
 
 use axum::Json;
 use axum::body::Bytes;

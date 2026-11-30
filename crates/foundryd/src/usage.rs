@@ -136,9 +136,18 @@ impl<R: Reader, C: Fn() -> i64> Recorder<R, C> {
 /// Records this machine's utilisation every [`USAGE_EVERY`], the first tick at once, each on
 /// the blocking pool so a busy store never stalls an async worker. Never returns.
 pub async fn run(store: Arc<Mutex<Store>>) {
+    run_with(store, Recorder::new(SystemReader::default(), unix_now)).await;
+}
+
+/// [`run`] with `recorder`, kept from tick to tick.
+async fn run_with<R, C>(store: Arc<Mutex<Store>>, recorder: Recorder<R, C>)
+where
+    R: Reader + 'static,
+    C: Fn() -> i64 + Send + 'static,
+{
     let mut every = tokio::time::interval(USAGE_EVERY);
     every.set_missed_tick_behavior(MissedTickBehavior::Delay);
-    let recorder = Arc::new(Mutex::new(Recorder::new(SystemReader::default(), unix_now)));
+    let recorder = Arc::new(Mutex::new(recorder));
     loop {
         every.tick().await;
         let (store, recorder) = (store.clone(), recorder.clone());

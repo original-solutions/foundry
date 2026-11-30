@@ -16,7 +16,8 @@
 //!   later. Their body is read up to [`SETTINGS_BODY_LIMIT`] bytes, a longer one `413`.
 //! - `POST /api/machines/{id}/usage` for another machine: it answers from the utilisation history
 //!   that machine keeps ([`super::machine_usage`]). An owner on a build from before it was carried
-//!   refuses it, and that answer comes back unchanged.
+//!   answers it `400`, as it answers any route it does not carry, and that answer comes back
+//!   unchanged.
 //!
 //! Each goes to its owner over [`Peers::call`](crate::sync::Peers::call), its body passed as
 //! bytes, and the owner's status and body come back unchanged. A call for a machine not in the
