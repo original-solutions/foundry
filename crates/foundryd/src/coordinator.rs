@@ -1295,7 +1295,11 @@ fn project_host(
     let Some(entry) = held.projects.iter().find(|p| p.id == project) else {
         return breaks("holds no project for that host setting".to_owned());
     };
+    // Vims is the only host: a second `HostOptions` variant stops this compiling, and that is
+    // where the per-host rules split.
     let HostOptions::Vims(options) = &new.options;
+    // Any host setting, turning off included: the owner is matched "in any case" (#359, P2c
+    // "Settings and sync"). These rules never leave a project on for an owner not listed.
     if !rules::allowed(held, &entry.repo) {
         return breaks(rules::OWNER_NOT_LISTED.to_owned());
     }
