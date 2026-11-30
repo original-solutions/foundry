@@ -193,13 +193,42 @@ describe("Board", () => {
     expect(screen.queryByText("gone-model")).toBeNull();
   });
 
-  it("lists a card's terminals with their states, each opening its terminal", async () => {
+  it("lists a card's terminals with their states, each peeked at from the board and opened from its peek", async () => {
     const { router } = await show(fleet(records(), settings()));
     const login = card("fix login");
     expect(within(login).getByText("Working")).toBeDefined();
     expect(within(login).getByText("Open")).toBeDefined();
     fireEvent.click(within(login).getByRole("link", { name: /^shell/ }));
+    const peek = await screen.findByRole("complementary", { name: "Peek at shell in fix login" });
+    expect(router.state.location.pathname).toBe("/");
+    // The row stays a link to its terminal, so a modified click or a new tab still opens it.
+    expect(within(login).getByRole("link", { name: /^shell/ }).getAttribute("href")).toBe("/terminals/t2");
+    fireEvent.click(within(peek).getByRole("link", { name: "Open terminal" }));
     await waitFor(() => expect(router.state.location.pathname).toBe("/terminals/t2"));
+  });
+
+  it("closes a peek with Esc, its close button or a click outside it, and moves it to another session clicked", async () => {
+    await show(fleet(records(), settings()));
+    const login = card("fix login");
+    const peekAt = (name: string) => screen.queryByRole("complementary", { name });
+    fireEvent.click(within(login).getByRole("link", { name: /^shell/ }));
+    expect(await screen.findByRole("complementary", { name: "Peek at shell in fix login" })).toBeDefined();
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => expect(peekAt("Peek at shell in fix login")).toBeNull());
+
+    fireEvent.click(within(login).getByRole("link", { name: /^shell/ }));
+    fireEvent.click(within(screen.getByRole("complementary", { name: "Peek at shell in fix login" })).getByRole("button", { name: "Close peek" }));
+    await waitFor(() => expect(peekAt("Peek at shell in fix login")).toBeNull());
+
+    fireEvent.click(within(login).getByRole("link", { name: /^shell/ }));
+    fireEvent.pointerDown(document.body);
+    await waitFor(() => expect(peekAt("Peek at shell in fix login")).toBeNull());
+
+    // Another session clicked while one is peeked at takes its place.
+    fireEvent.click(within(login).getByRole("link", { name: /^shell/ }));
+    fireEvent.click(within(login).getByRole("link", { name: /^opus/ }));
+    expect(await screen.findByRole("complementary", { name: "Peek at opus in fix login" })).toBeDefined();
+    expect(peekAt("Peek at shell in fix login")).toBeNull();
   });
 
   it("shows under an idle session what Claude said at the end of its turn, and nothing under a working one", async () => {
@@ -452,6 +481,7 @@ describe("As a list", () => {
     asList();
     const login = card("fix login");
     fireEvent.click(within(login).getByRole("link", { name: "shell Open" }));
+    fireEvent.click(within(await screen.findByRole("complementary", { name: "Peek at shell in fix login" })).getByRole("link", { name: "Open terminal" }));
     await waitFor(() => expect(router.state.location.pathname).toBe("/terminals/t2"));
     await waitFor(() => expect(within(login).getByText("+34")).toBeDefined());
     expect(within(login).getByText("−5")).toBeDefined();
@@ -852,6 +882,32 @@ describe("Board and the factory", () => {
     expect(within(needs).getByRole("article", { name: "fac 170" })).toBeDefined();
     expect(within(needs).getByText("2")).toBeDefined();
     expect(within(screen.getByRole("region", { name: "Building" })).getByText("1")).toBeDefined();
+  });
+
+  it("heads a factory run's card with its project, issue, pull request and machine, and never its workspace's name", async () => {
+    const statuses = factoryStatuses();
+    statuses.p1.runs[0].pr_url = "https://github.com/original-solutions/foundry/pull/12";
+    await show(withFactory(fleet(factoryRecords(), settings()), statuses));
+    // Its workspace's name stays its accessible name, so a run's gate card and build card stay apart.
+    const run = card("fac 162");
+    const head = within(run).getByRole("heading");
+    expect(head.textContent).toContain("demo");
+    expect(run.textContent).not.toContain("fac 162");
+    expect(run.textContent).not.toContain("fac-162");
+    expect(within(run).getByRole("link", { name: "factory #162" }).textContent).toBe("#162");
+    expect(within(run).getByRole("link", { name: "PR #12" })).toBeDefined();
+    expect(within(run).getByText("studio")).toBeDefined();
+    // Where the run stands is its lane's name, and its sessions say what they are doing: the head repeats neither.
+    expect(within(run).queryByText("Building")).toBeNull();
+  });
+
+  it("links a factory run's card to the pull request its run names, beside its issue", async () => {
+    const statuses = factoryStatuses();
+    statuses.p1.runs[0].pr_url = "https://github.com/original-solutions/foundry/pull/12";
+    await show(withFactory(fleet(factoryRecords(), settings()), statuses));
+    const run = card("fac 162");
+    expect(within(run).getByRole("link", { name: "factory #162" })).toBeDefined();
+    expect(within(run).getByRole("link", { name: "PR #12" }).getAttribute("href")).toBe("https://github.com/original-solutions/foundry/pull/12");
   });
 
   it("keeps a run whose pull request is open in Ready for review by its issue, once its build workspace has left the board", async () => {

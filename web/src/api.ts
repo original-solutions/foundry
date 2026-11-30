@@ -189,6 +189,8 @@ export interface HeldUp {
   reason: string;
   /** The run's current workspaces. Missing in a status from a peer built before held-up runs named them. */
   workspaces?: string[];
+  /** The pull request it reported, if it got that far. */
+  pr_url?: string | null;
 }
 /** A run that ended. */
 export interface FinishedRun {

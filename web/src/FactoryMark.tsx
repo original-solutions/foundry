@@ -27,6 +27,17 @@ export function FactoryMark({ run, compact = false }: { run: FactoryRun; compact
   );
 }
 
+/** A link to the pull request factory run `run` reported, as `PR #12`; nothing before it has one. */
+export function RunPr({ run }: { run: FactoryRun }) {
+  const number = /\/pull\/(\d+)/.exec(run.prUrl ?? "")?.[1];
+  if (!run.prUrl || !number) return null;
+  return (
+    <a href={run.prUrl} target="_blank" rel="noreferrer" title="Open its pull request" className="shrink-0 text-xs font-medium text-emerald-300 hover:underline">
+      PR #{number}
+    </a>
+  );
+}
+
 /** A factory's roofline: the factory view. */
 export function FactoryIcon({ className }: { className?: string }) {
   return (

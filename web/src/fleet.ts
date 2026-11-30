@@ -318,6 +318,8 @@ export interface FactoryRun {
   gateTries?: number;
   /** A `building` run whose pull request waits on its gate: its status says so, or a gate workspace of it is on the board. */
   gating?: boolean;
+  /** The pull request its session reported, when its status names it. */
+  prUrl?: string;
 }
 
 /**
@@ -335,8 +337,8 @@ export function factoryRuns(statuses: Record<string, FactoryStatus> | undefined)
   const gates = new Map<string, FactoryRun>();
   for (const status of Object.values(statuses ?? {})) {
     const runs: { workspaces: string[]; stands: Omit<FactoryRun, "issue" | "url"> }[] = [
-      ...status.runs.map((r) => ({ workspaces: r.workspaces, stands: { run: r.run, step: r.step, ...(r.gate_retries_used > 0 && { gateTries: r.gate_retries_used }), ...(r.gating && { gating: true }) } })),
-      ...status.held_up.map((h) => ({ workspaces: h.workspaces ?? [], stands: { run: h.run, held: h.kind, reason: h.reason } })),
+      ...status.runs.map((r) => ({ workspaces: r.workspaces, stands: { run: r.run, step: r.step, ...(r.gate_retries_used > 0 && { gateTries: r.gate_retries_used }), ...(r.gating && { gating: true }), ...(r.pr_url && { prUrl: r.pr_url }) } })),
+      ...status.held_up.map((h) => ({ workspaces: h.workspaces ?? [], stands: { run: h.run, held: h.kind, reason: h.reason, ...(h.pr_url && { prUrl: h.pr_url }) } })),
     ];
     for (const { workspaces, stands } of runs) {
       const parts = parseRun(stands.run);

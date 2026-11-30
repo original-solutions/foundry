@@ -1,7 +1,7 @@
 import { useMutation, useMutationState, useQuery, type MutationState } from "@tanstack/react-query";
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import { ARCHIVE_ICON, TerminalMenu, useTerminalActions } from "./TerminalMenu";
-import { Children, useId, useState } from "react";
+import { Children, useCallback, useId, useState } from "react";
 import { cards, glance, laneOrder, lanes, openPrs, topFiles, type Card, type Lane, type OpenPr } from "./lanes";
 import { viewLook } from "./Modal";
 import { StepChips } from "./NextSteps";
@@ -15,7 +15,8 @@ import { ShipLine, shippingQuery } from "./Shipping";
 import { splitPath, totals } from "./changes";
 import { branchOf, factoryLetsGo, rows as rowsOf, type MachineView } from "./fleet";
 import type { FactoryStatus, Project } from "./api";
-import { FactoryMark } from "./FactoryMark";
+import { FactoryMark, RunPr } from "./FactoryMark";
+import { BoardPeek, BoardPeeking, PEEKS, peekOnClick, usePeeking } from "./BoardPeek";
 import { Composer, useCreateWorkspace } from "./Composer";
 import { couldNot, plural, words, type Glyph } from "./labels";
 import { glyphFill, glyphText, StateGlyph, StateLabel } from "./StateGlyph";
@@ -178,7 +179,11 @@ export function Board({
   );
 
   const several = fleetWide.length > 1;
+  // The terminal peeked at from a card, if any: the board stays behind it.
+  const [peeked, setPeeked] = useState<string>();
+  const closePeek = useCallback(() => setPeeked(undefined), []);
   return (
+    <BoardPeeking.Provider value={{ peeked, peek: setPeeked }}>
     <div className="absolute inset-0 flex flex-col">
       <div className="min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto flex max-w-7xl flex-col gap-7 px-4 pt-4 pb-16 md:px-6 md:pt-6">
@@ -234,7 +239,9 @@ export function Board({
           )}
         </div>
       </div>
+      {peeked && <BoardPeek terminal={peeked} machines={fleetWide} onClose={closePeek} />}
     </div>
+    </BoardPeeking.Provider>
   );
 }
 
@@ -490,52 +497,78 @@ function WorkspaceCard({ card, showMachine, onChanges, arrived = false }: { card
   const leaving = useLeaving(workspace.id);
   // The session offered the next step: the first idle one, on this machine, which can type into it.
   const idle = terminals?.here === machine.id && !leaving ? rows.find((r) => r.session && r.glyph === "ready") : undefined;
+  const peeking = usePeeking();
+  const run = workspace.factory;
+  // What opens the card's most urgent terminal in a peek: its head's name.
+  const opener = (text: string) =>
+    lead ? (
+      <Link to="/terminals/$terminalId" params={{ terminalId: lead.terminal }} {...PEEKS} onClick={peekOnClick(peeking, lead.terminal)} className="hover:underline hover:decoration-neutral-600 hover:underline-offset-4">
+        {text}
+      </Link>
+    ) : (
+      text
+    );
+  const archive = terminals && (
+    <button
+      type="button"
+      aria-label={`Archive ${workspace.name}`}
+      title={words.archive}
+      onClick={() => terminals.archive(workspace.id)}
+      className="-my-1 grid size-6 shrink-0 place-items-center self-center rounded text-neutral-500 hover:bg-neutral-800 hover:text-neutral-100 pointer-fine:opacity-0 pointer-fine:group-focus-within/card:opacity-100 pointer-fine:group-hover/card:opacity-100"
+    >
+      <svg viewBox="0 0 16 16" className="size-3.5" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d={ARCHIVE_ICON} />
+      </svg>
+    </button>
+  );
   return (
     <article
       ref={ref}
-      aria-labelledby={id}
+      // A factory run's card shows no workspace name (`fac/<issue>-<attempt>` repeats its issue), but
+      // it is still its accessible name, so a run's gate card and build card are told apart.
+      {...(run ? { "aria-label": workspace.name } : { "aria-labelledby": id })}
       data-arrived={arrived || undefined}
       className={`group/card relative flex flex-col overflow-hidden rounded-xl border border-neutral-800 bg-neutral-900/60 transition-colors hover:border-neutral-700 ${arrived ? "motion-safe:animate-arrive" : ""}`}
     >
       <span aria-hidden="true" className={`absolute inset-y-0 left-0 w-1 ${lead ? glyphFill[lead.glyph] : "bg-neutral-800"}`} />
-      <header className="flex flex-col gap-0.5 px-4 pt-3 pb-2">
-        <div className="flex items-baseline gap-2">
-          <h3 id={id} className="min-w-0 flex-1 truncate text-[15px] font-semibold text-neutral-100">
-            {lead ? (
-              <Link to="/terminals/$terminalId" params={{ terminalId: lead.terminal }} className="hover:underline hover:decoration-neutral-600 hover:underline-offset-4">
-                {workspace.name}
-              </Link>
-            ) : (
-              workspace.name
-            )}
-          </h3>
-          {workspace.factory && <FactoryMark run={workspace.factory} />}
-          {showMachine && (
-            <span className="shrink-0 text-xs text-neutral-500" title={`Runs on ${machine.id}`}>
+      {run ? (
+        <header className="flex flex-col gap-1 px-4 pt-3 pb-2">
+          <div className="flex items-center gap-2">
+            <ProjectFace project={workspace.project} />
+            <h3 id={id} className="min-w-0 flex-1 truncate text-[15px] font-semibold text-neutral-100">
+              {opener(workspace.project)}
+            </h3>
+            {archive}
+          </div>
+          <p className="flex min-w-0 items-center gap-2 text-xs text-neutral-500">
+            <FactoryMark run={run} compact />
+            <RunPr run={run} />
+            <span className="truncate" title={`Runs on ${machine.id}`}>
               {machine.name}
             </span>
-          )}
-          {terminals && (
-            <button
-              type="button"
-              aria-label={`Archive ${workspace.name}`}
-              title={words.archive}
-              onClick={() => terminals.archive(workspace.id)}
-              className="-my-1 grid size-6 shrink-0 place-items-center self-center rounded text-neutral-500 hover:bg-neutral-800 hover:text-neutral-100 pointer-fine:opacity-0 pointer-fine:group-focus-within/card:opacity-100 pointer-fine:group-hover/card:opacity-100"
-            >
-              <svg viewBox="0 0 16 16" className="size-3.5" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d={ARCHIVE_ICON} />
-              </svg>
-            </button>
-          )}
-        </div>
-        <p className="flex min-w-0 items-center gap-1.5 font-mono text-xs text-neutral-500">
-          <ProjectFace project={workspace.project} />
-          <span className="truncate">
-            {workspace.project} · {branchOf(workspace)}
-          </span>
-        </p>
-      </header>
+          </p>
+        </header>
+      ) : (
+        <header className="flex flex-col gap-0.5 px-4 pt-3 pb-2">
+          <div className="flex items-baseline gap-2">
+            <h3 id={id} className="min-w-0 flex-1 truncate text-[15px] font-semibold text-neutral-100">
+              {opener(workspace.name)}
+            </h3>
+            {showMachine && (
+              <span className="shrink-0 text-xs text-neutral-500" title={`Runs on ${machine.id}`}>
+                {machine.name}
+              </span>
+            )}
+            {archive}
+          </div>
+          <p className="flex min-w-0 items-center gap-1.5 font-mono text-xs text-neutral-500">
+            <ProjectFace project={workspace.project} />
+            <span className="truncate">
+              {workspace.project} · {branchOf(workspace)}
+            </span>
+          </p>
+        </header>
+      )}
       <ul className="flex flex-col px-2 pb-2">
         {shown.map((row) => (
           <li key={row.terminal}>
@@ -544,7 +577,10 @@ function WorkspaceCard({ card, showMachine, onChanges, arrived = false }: { card
                 to="/terminals/$terminalId"
                 params={{ terminalId: row.terminal }}
                 title={row.title ? `${row.name}: ${row.title}` : undefined}
-                className={`flex items-start gap-2.5 rounded-md px-2 py-1 text-sm hover:bg-neutral-800/80 ${row.glyph === "done" || row.glyph === "away" ? "text-neutral-500" : "text-neutral-200"}`}
+                {...PEEKS}
+                onClick={peekOnClick(peeking, row.terminal)}
+                aria-current={peeking?.peeked === row.terminal ? "true" : undefined}
+                className={`flex items-start gap-2.5 rounded-md px-2 py-1 text-sm hover:bg-neutral-800/80 ${peeking?.peeked === row.terminal ? "bg-neutral-800 shadow-[inset_2px_0_0] shadow-sky-400" : ""} ${row.glyph === "done" || row.glyph === "away" ? "text-neutral-500" : "text-neutral-200"}`}
               >
                 <span className="flex h-5 shrink-0 items-center">
                   <StateGlyph glyph={row.glyph} />
