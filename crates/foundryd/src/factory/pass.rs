@@ -2723,30 +2723,44 @@ fn workspaces_of(seen: &super::runs::progress::Seen) -> Vec<WorkspaceId> {
     listed
 }
 
-/// The machine of a run's newest workspace: the machine its newest round named, when that round's
-/// workspace is the newest listed; otherwise the claim's. `None` when neither parses.
-fn live_machine_of(seen: &super::runs::progress::Seen) -> Option<MachineId> {
+/// The machine its newest round named, when that round's workspace is the newest listed.
+fn newest_round_machine(seen: &super::runs::progress::Seen) -> Option<MachineId> {
     let newest = workspaces_of(seen).pop();
     let build = seen
         .workspace
         .as_deref()
         .and_then(|w| w.parse().ok().map(WorkspaceId));
-    let from_round = seen
-        .round_workspaces
+    seen.round_workspaces
         .iter()
         .rev()
         .find(|round| round.workspace.parse().ok().map(WorkspaceId) == newest)
         .filter(|_| build != newest)
-        .and_then(|round| round.machine.as_deref().and_then(machine_id));
-    from_round.or_else(|| seen.machine.as_deref().and_then(machine_id))
+        .and_then(|round| round.machine.as_deref().and_then(machine_id))
 }
 
-/// The machine a run's last session ran on: `None` for a run that placed no session.
-pub(crate) fn last_session_machine(seen: &super::runs::progress::Seen) -> Option<MachineId> {
+/// The machine of a run's newest workspace: the machine its newest round named, when that
+/// round's workspace is the newest listed; otherwise the claim's. `None` when neither parses.
+fn live_machine_of(seen: &super::runs::progress::Seen) -> Option<MachineId> {
+    newest_round_machine(seen).or_else(|| seen.machine.as_deref().and_then(machine_id))
+}
+
+/// The machine of a run's newest workspace, where its last session ran or was to run, as the
+/// ledger writes it (a machine id, or the kind of a host): the machine its newest round named,
+/// when that round's workspace is the newest listed; else the machine its claim moved to; else
+/// the claim's. Placement reads [`live_machine_of`], which ignores a moved claim.
+pub(crate) fn run_machine(seen: &super::runs::progress::Seen) -> Option<String> {
+    newest_round_machine(seen)
+        .map(|machine| machine.to_string())
+        .or_else(|| seen.claim_moved.clone())
+        .or_else(|| seen.machine.clone())
+}
+
+/// [`run_machine`] for a run that placed a session; `None` for one that placed none.
+pub(crate) fn last_session_machine(seen: &super::runs::progress::Seen) -> Option<String> {
     if sessions_of(seen).is_empty() {
         return None;
     }
-    live_machine_of(seen)
+    run_machine(seen)
 }
 
 /// A machine id as the ledger writes one.

@@ -1366,6 +1366,13 @@ mod tests {
 
     /// The run went stuck under `code`, as the stuck path of every step records it.
     #[track_caller]
+    /// The machine a stuck comment of `run` names: its last session's, as the settings name it.
+    fn stuck_machine(rig: &Rig, run: &RunId) -> Option<String> {
+        let seen = rig.ctx().seen(run).unwrap();
+        crate::factory::pass::last_session_machine(&seen)
+            .map(|machine| rig.ctx().machine_name(machine))
+    }
+
     fn assert_stuck(
         rig: &Rig,
         run: &RunId,
@@ -1394,7 +1401,12 @@ mod tests {
             .find(|comment| comment.contains("could not finish"))
             .expect("a stuck comment");
         assert!(
-            comment.starts_with(&messages::stuck(public, prepared.as_deref(), None, None)),
+            comment.starts_with(&messages::stuck(
+                public,
+                prepared.as_deref(),
+                None,
+                stuck_machine(rig, run).as_deref()
+            )),
             "{comment}"
         );
         let events = rig.events(run);
@@ -3984,7 +3996,7 @@ mod tests {
                         commits_ahead: None,
                         base: "main".into()
                     }),
-                    None
+                    stuck_machine(&rig, &run).as_deref()
                 )),
                 "{comment}"
             );
@@ -4282,7 +4294,7 @@ mod tests {
                     commits_ahead: None,
                     base: "main".into(),
                 }),
-                None,
+                stuck_machine(&rig, &run).as_deref(),
             );
             assert!(comment.starts_with(&expected), "{comment}\n{expected}");
             assert!(!comment.contains("x@octocat"), "{comment}");

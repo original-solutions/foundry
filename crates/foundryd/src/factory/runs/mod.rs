@@ -56,7 +56,7 @@ use super::ledger::{Ledger, LedgerError};
 use super::lifecycle::{Action, Event as LifecycleEvent, InvalidTransition, State, transition};
 use super::messages::{self, Message, WorkLeft};
 use super::text;
-use super::worker::{FleetView, Guard, LeaseLost, Target, Worker, WorkerError};
+use super::worker::{FleetView, Guard, LeaseLost, Worker, WorkerError};
 use crate::clock::Clock;
 use crate::sessions::factory::SendRefused;
 use crate::store::StoreError;
@@ -136,7 +136,8 @@ impl RunProject {
 }
 
 /// The factory settings a run reads: the fleet's (the model and effort a session starts with,
-/// whether claims are paused) and the project's (its own pause).
+/// whether claims are paused), the project's (its own pause) and the fleet's machines, whose
+/// names its comments show.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RunSettings {
     pub fleet: FactorySettings,
@@ -288,21 +289,10 @@ impl RunReads {
 }
 
 impl RunContext<'_> {
-    /// How the run's status comment names `target`: the machine's name in the shared settings,
-    /// else the target as it displays.
-    pub fn machine_name(&self, target: &Target) -> String {
+    /// How a comment names `target`, a [`Target`] or its text as the ledger writes it: see
+    /// [`messages::machine_name`], with the fleet's names from the shared settings.
+    pub fn machine_name(&self, target: impl std::fmt::Display) -> String {
         messages::machine_name(target, &self.settings.machines)
-    }
-
-    /// The name of the machine the run's last session ran on, `None` for a run that placed no
-    /// session and for a machine the shared settings do not name.
-    fn last_session_machine_name(&self, seen: &progress::Seen) -> Option<String> {
-        let id = super::pass::last_session_machine(seen)?;
-        self.settings
-            .machines
-            .iter()
-            .find(|machine| machine.id == id)
-            .map(|machine| machine.name.clone())
     }
 
     /// The issue numbered `issue` as the pass's snapshot holds it: `None` with no snapshot, or
@@ -563,7 +553,7 @@ pub fn progress_from(run: &RunId, step: CauseStep, seen: &Seen, fallback: State)
         state: seen.state.unwrap_or(fallback),
         thread_id: seen.thread_id.clone(),
         worktree: seen.worktree.clone().or_else(|| seen.workspace.clone()),
-        machine: seen.machine.clone(),
+        machine: super::pass::run_machine(seen),
         pr: seen.last_pr.as_ref().map(|pull| pull.pr),
         stop: None,
         seen: seen.clone(),
@@ -678,7 +668,8 @@ pub fn apply_actions(
                             base: ctx.config.base.clone(),
                         })
                     });
-                    let machine = ctx.last_session_machine_name(&at.seen);
+                    let machine =
+                        super::pass::last_session_machine(&at.seen).map(|m| ctx.machine_name(m));
                     let body = match &at.stop {
                         None => messages::stuck(
                             "the factory stopped this run",
@@ -809,13 +800,10 @@ pub fn apply_actions(
                 ctx.record_step(&at.run, step, cause)?;
             }
             Action::UpdateStatusComment => {
-                let machine = at.machine.as_deref().map_or_else(
-                    || "none".to_owned(),
-                    |text| match text.parse::<Target>() {
-                        Ok(target) => ctx.machine_name(&target),
-                        Err(_) => text.to_owned(),
-                    },
-                );
+                let machine = at
+                    .machine
+                    .as_deref()
+                    .map_or_else(|| "none".to_owned(), |text| ctx.machine_name(text));
                 let body = messages::status(
                     moved_to.unwrap_or(at.state),
                     &machine,

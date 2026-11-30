@@ -248,7 +248,7 @@ pub fn claim(ctx: &RunContext<'_>, issue: u64, target: Target) -> Result<ClaimOu
     )?;
     ctx.upsert_status(
         issue,
-        &messages::status(State::Triage, &ctx.machine_name(&target), None, None),
+        &messages::status(State::Triage, &ctx.machine_name(target), None, None),
     )?;
     Ok(ClaimOutcome::Claimed { run })
 }

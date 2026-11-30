@@ -227,16 +227,19 @@ fn work_left_sentence(work: &WorkLeft) -> String {
     }
 }
 
-/// How a status comment names the machine `target`: its name in `machines` (the fleet as the
-/// shared settings list it) when it has one, else the target as it displays, which for a machine
-/// is its id and which the comment's hider then hides.
-pub fn machine_name(target: &Target, machines: &[Machine]) -> String {
-    match target {
-        Target::Machine(id) => machines
+/// How a comment names the machine `target` (a [`Target`], or its text as a ledger writes it):
+/// a fleet machine by its name in `machines` (the fleet as the shared settings list it), else
+/// by its id, which the comment's hider then hides; a host as its kind displays; text that is
+/// neither as written. The one lookup of a machine's name in the factory's comments.
+pub fn machine_name(target: impl std::fmt::Display, machines: &[Machine]) -> String {
+    let text = target.to_string();
+    match text.parse::<Target>() {
+        Ok(Target::Machine(id)) => machines
             .iter()
-            .find(|machine| machine.id == *id)
-            .map_or_else(|| target.to_string(), |machine| machine.name.clone()),
-        Target::Host(_) => target.to_string(),
+            .find(|machine| machine.id == id)
+            .map_or(text, |machine| machine.name.clone()),
+        Ok(host @ Target::Host(_)) => host.to_string(),
+        Err(_) => text,
     }
 }
 
@@ -253,7 +256,7 @@ pub fn stuck(
     machine: Option<&str>,
 ) -> String {
     let on = machine.map_or(String::new(), |name| {
-        format!("Machine: {}\n\n", one_line(name, NAME_LIMIT))
+        format!("Machine: {}\n\n", name_in_prose(name))
     });
     let at = work.map_or(String::new(), |work| {
         format!("{}\n\n", work_left_sentence(work))
@@ -277,7 +280,7 @@ pub fn status(state: State, machine: &str, session: Option<&str>, pr: Option<u64
     let pr = pr.map_or("none".to_string(), |pr| format!("#{pr}"));
     format!(
         "**Factory status:** {state}\n- Machine: {}\n- Session: {}\n- PR: {pr}",
-        one_line(machine, NAME_LIMIT),
+        name_in_prose(machine),
         one_line(session.unwrap_or("none"), NAME_LIMIT)
     )
 }
@@ -2894,7 +2897,7 @@ mod tests {
             let target = crate::factory::worker::Target::Machine(machines[0].id);
             let text = status(
                 State::Building,
-                &machine_name(&target, &machines),
+                &machine_name(target, &machines),
                 Some("s-1"),
                 None,
             );
@@ -2908,7 +2911,7 @@ mod tests {
             let target = crate::factory::worker::Target::Machine(foundry_proto::ids::MachineId(
                 uuid::Uuid::from_u128(0xa1b2_c3d4_e5f6_4718_a93a_4b5c_6d7e_8f90),
             ));
-            let shown = machine_name(&target, &[named(0x2, "foundry-w2")]);
+            let shown = machine_name(target, &[named(0x2, "foundry-w2")]);
             assert_eq!(shown, target.to_string());
             let text = status(State::Building, &shown, None, None);
             assert!(text.contains(&format!("\n- Machine: {shown}\n")), "{text}");

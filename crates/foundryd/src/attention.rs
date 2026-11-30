@@ -662,11 +662,13 @@ fn factory_items(
             let (kind, what, todo) = match held.kind {
                 HeldUpKind::Stuck => (
                     Kind::RunStuck,
-                    match held.machine {
+                    match &held.machine {
                         Some(machine) => format!(
                             "The factory's run of {} on {} is stuck",
                             issue(&held.run),
-                            fleet.name(machine)
+                            // A machine id, or the kind of a host as the ledger writes it.
+                            uuid::Uuid::parse_str(machine)
+                                .map_or_else(|_| machine.clone(), |id| fleet.name(MachineId(id)))
                         ),
                         None => format!("The factory's run of {} is stuck", issue(&held.run)),
                     },
