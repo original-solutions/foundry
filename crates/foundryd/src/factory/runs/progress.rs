@@ -5041,4 +5041,77 @@ mod tests {
             assert_eq!(placement_step(""), None);
         }
     }
+
+    mod the_shared_rules {
+        use super::*;
+
+        fn interrupted(sent: bool) -> Seen {
+            Seen {
+                interruption: Some(Interruption {
+                    resumes: 1,
+                    relaunch: false,
+                    run_ordinal: Some(1),
+                    branch: Some("fac/8-1".into()),
+                    sent,
+                    rate_limited: false,
+                    model: None,
+                }),
+                ..Seen::default()
+            }
+        }
+
+        #[test]
+        fn no_resume_is_owed_without_an_interruption() {
+            assert!(!resume_owed(&Seen::default()));
+        }
+
+        #[test]
+        fn a_resume_is_owed_for_an_interruption_not_yet_sent() {
+            assert!(resume_owed(&interrupted(false)));
+        }
+
+        #[test]
+        fn no_resume_is_owed_for_an_interruption_already_sent() {
+            assert!(!resume_owed(&interrupted(true)));
+        }
+
+        #[test]
+        fn worked_ms_at_is_the_finished_stretches_with_none_under_way() {
+            let seen = Seen {
+                worked_ms: 10 * MINUTE,
+                ..Seen::default()
+            };
+            assert_eq!(worked_ms_at(&seen, T0 + 60 * MINUTE), 10 * MINUTE);
+        }
+
+        #[test]
+        fn worked_ms_at_adds_the_stretch_under_way_at_now() {
+            let seen = Seen {
+                worked_ms: 10 * MINUTE,
+                working_since: Some(T0),
+                ..Seen::default()
+            };
+            assert_eq!(worked_ms_at(&seen, T0 + 120 * MINUTE), 130 * MINUTE);
+        }
+
+        #[test]
+        fn worked_ms_at_adds_nothing_for_a_now_before_the_stretch_began() {
+            let seen = Seen {
+                worked_ms: 10 * MINUTE,
+                working_since: Some(T0),
+                ..Seen::default()
+            };
+            assert_eq!(worked_ms_at(&seen, T0 - MINUTE), 10 * MINUTE);
+        }
+
+        #[test]
+        fn worked_ms_at_saturates_rather_than_overflowing() {
+            let seen = Seen {
+                worked_ms: u64::MAX - 1,
+                working_since: Some(T0),
+                ..Seen::default()
+            };
+            assert_eq!(worked_ms_at(&seen, T0 + MINUTE), u64::MAX);
+        }
+    }
 }
