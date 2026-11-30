@@ -647,6 +647,141 @@ agent '- stop: {last_assistant_message: "Fixed the gate.\nFACTORY-DONE: https://
     );
 }
 
+/// #631: a session whose gate sent a failure back, and which then fails during the turn that
+/// failure started, before that turn is recorded, is an interruption: the run is resumed once,
+/// and the turn from before the send-back is not read as its answer, so the pull request is not
+/// reported again from it.
+#[test]
+fn a_session_that_fails_in_the_turn_after_a_send_back_is_resumed_not_read_as_done_again() {
+    isolated(
+        module_path!(),
+        "a_session_that_fails_in_the_turn_after_a_send_back_is_resumed_not_read_as_done_again",
+        || async {
+            // One retry: a second failed gate would leave the run stuck.
+            let h = Harness::start(Options {
+                config: config(&[], &["test -f fixed.txt"], 1),
+                ..Options::default()
+            })
+            .await;
+            h.github.pull(102, "fac/12-1", 12);
+            // The build reports its pull request, takes the gate's failure and dies in that turn.
+            h.script(
+                12,
+                r#"commit feature.txt 'the feature' 'add the feature'
+git push -q origin HEAD
+agent '- hook: {event: SessionStart}
+- wait_prompt
+- stop: {last_assistant_message: "Opened the pull request.\nFACTORY-DONE: https://github.com/acme/widgets/pull/102"}'
+agent '- wait_prompt'
+exit 3
+"#,
+            );
+            // The resume fixes the gate.
+            h.script(
+                12,
+                r#"commit fixed.txt 'fixed' 'make the gate pass'
+git push -q origin HEAD
+agent '- hook: {event: SessionStart}
+- wait_prompt
+- stop: {last_assistant_message: "Fixed the gate.\nFACTORY-DONE: https://github.com/acme/widgets/pull/102"}
+- wait_input'
+"#,
+            );
+            h.ready(12, "Make the widgets faster");
+
+            h.reaches(12, "factory:pr-open").await;
+
+            assert_eq!(named(&h, 12, "gate_sent_back").len(), 1);
+            assert_eq!(
+                named(&h, 12, "session_interrupted").len(),
+                1,
+                "the failed turn is one interruption"
+            );
+            assert_eq!(h.workspaces_named("fac/12-1-r1").len(), 1, "one resume");
+            // The pull request is reported by the first turn and by the resumed session: the
+            // turn from before the send-back is not read again.
+            let kinds: Vec<String> = h
+                .events(12, 1)
+                .into_iter()
+                .map(|e| e.event)
+                .filter(|e| {
+                    ["pr_opened", "gate_sent_back", "session_interrupted"].contains(&e.as_str())
+                })
+                .collect();
+            assert_eq!(
+                kinds,
+                [
+                    "pr_opened",
+                    "gate_sent_back",
+                    "session_interrupted",
+                    "pr_opened"
+                ],
+                "{kinds:?}"
+            );
+            let gates: Vec<u64> = named(&h, 12, "gate_checkout")
+                .iter()
+                .map(|d| d["attempt"].as_u64().unwrap())
+                .collect();
+            assert_eq!(
+                gates,
+                vec![1, 2],
+                "the first gate and the resumed session's"
+            );
+            super::git(&h.origin, &["cat-file", "-e", "fac/12-1:fixed.txt"]);
+            h.no_unknown_calls();
+        },
+    );
+}
+
+/// #631: a session that reports its pull request again in the turn the gate's failure started,
+/// and fails after that turn ended, has that report read as it is today: no interruption.
+#[test]
+fn a_session_that_fails_after_reporting_in_the_turn_after_a_send_back_has_that_report_read() {
+    isolated(
+        module_path!(),
+        "a_session_that_fails_after_reporting_in_the_turn_after_a_send_back_has_that_report_read",
+        || async {
+            let h = Harness::start(Options {
+                config: config(&[], &["test -f fixed.txt"], 1),
+                ..Options::default()
+            })
+            .await;
+            h.github.pull(102, "fac/12-1", 12);
+            h.script(
+                12,
+                r#"commit feature.txt 'the feature' 'add the feature'
+git push -q origin HEAD
+agent '- hook: {event: SessionStart}
+- wait_prompt
+- stop: {last_assistant_message: "Opened the pull request.\nFACTORY-DONE: https://github.com/acme/widgets/pull/102"}'
+agent '- wait_prompt'
+commit fixed.txt 'fixed' 'make the gate pass'
+git push -q origin HEAD
+agent '- stop: {last_assistant_message: "Fixed the gate.\nFACTORY-DONE: https://github.com/acme/widgets/pull/102"}'
+exit 3
+"#,
+            );
+            h.ready(12, "Make the widgets faster");
+
+            h.reaches(12, "factory:pr-open").await;
+
+            assert_eq!(named(&h, 12, "gate_sent_back").len(), 1);
+            assert!(
+                named(&h, 12, "session_interrupted").is_empty(),
+                "a report read is no interruption"
+            );
+            assert!(h.workspaces_named("fac/12-1-r1").is_empty(), "no resume");
+            assert_eq!(named(&h, 12, "pr_opened").len(), 2);
+            let gates: Vec<u64> = named(&h, 12, "gate_checkout")
+                .iter()
+                .map(|d| d["attempt"].as_u64().unwrap())
+                .collect();
+            assert_eq!(gates, vec![1, 2], "the first gate and the retry");
+            h.no_unknown_calls();
+        },
+    );
+}
+
 #[test]
 fn a_session_that_needs_info_posts_its_questions_and_ends_the_run() {
     isolated(
