@@ -1602,6 +1602,36 @@ describe("A card's pull request", () => {
     expect(prOf("w8")).toBe(1);
   });
 
+  it("does not read a card's pull request again when it scrolls off screen and back soon after, but does once the read is old", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    await show(fleet(peer(), two()), vi.fn(), {}, true);
+    await waitFor(() => expect(prOf("w8")).toBe(1));
+    scroll("on the laptop", false);
+    scroll("on the laptop", true);
+    await act(() => vi.advanceTimersByTimeAsync(50));
+    expect(prOf("w8")).toBe(1);
+    scroll("on the laptop", false);
+    await act(() => vi.advanceTimersByTimeAsync(SHIPPING_STALE + 1_000));
+    expect(prOf("w8")).toBe(1);
+    answers["/api/workspaces/w8/pr"] = () => json(200, shipping(pr(9, "open")));
+    scroll("on the laptop", true);
+    await waitFor(() => expect(prOf("w8")).toBe(2));
+    expect(await within(card("on the laptop")).findByRole("link", { name: "PR #9" })).toBeDefined();
+  });
+
+  it("reads a card's pull request when it comes back on screen after one of its terminals changed state off screen", async () => {
+    const { update } = await show(fleet(peer("waiting_for_you"), two()), vi.fn(), {}, true);
+    await waitFor(() => expect(prOf("w8")).toBe(1));
+    scroll("on the laptop", false);
+    answers["/api/workspaces/w8/pr"] = () => json(200, shipping(pr(9, "open")));
+    update(fleet(peer("failed"), two()));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+    expect(prOf("w8")).toBe(1);
+    scroll("on the laptop", true);
+    await waitFor(() => expect(prOf("w8")).toBe(2));
+    expect(await within(card("on the laptop")).findByRole("link", { name: "PR #9" })).toBeDefined();
+  });
+
   it("does not ask again a workspace answered 404 when its card comes back after a long while off the board", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     answers["/api/workspaces/w8/pr"] = () => json(404, { error: "workspace w8 is not a live workspace of this machine" });
