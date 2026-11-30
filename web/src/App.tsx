@@ -123,7 +123,7 @@ import { SettingsPage } from "./SettingsPage";
  * ("Alerts unread" when the read failed) goes to the board while the fleet has alerts (`useFleetAlerts`), which the top bar's Board link marks with a dot too; the board lists them.
  * The first-run page has no board, so there the strip holds the waiting list and the Fleet alerts group in place of the chip.
  *
- * Settings (`/settings`, `/settings/$category`, `/settings/machines/$machine`) takes the place of the
+ * Settings (`/settings`, `/settings/$category`, `/settings/machines/$machine`, `/settings/integrations/$integration`) takes the place of the
  * board: categories on the left in two groups, Fleet (Factory, Projects, Machines) and This browser
  * (Notifications, Appearance, Keyboard), each but Keyboard with a line of its current values (hidden
  * below 720px, where the nav is one row of categories), and the chosen category's page on the right. Changes to shared settings collect in a review bar and are saved
@@ -595,7 +595,8 @@ const factoryRoute = createRoute({ getParentRoute: () => rootRoute, path: "/fact
 const settingsRoute = createRoute({ getParentRoute: () => rootRoute, path: "/settings" });
 const settingsCategoryRoute = createRoute({ getParentRoute: () => rootRoute, path: "/settings/$category" });
 const settingsMachineRoute = createRoute({ getParentRoute: () => rootRoute, path: "/settings/machines/$machine" });
+const settingsIntegrationRoute = createRoute({ getParentRoute: () => rootRoute, path: "/settings/integrations/$integration" });
 
-export const routeTree = rootRoute.addChildren([indexRoute, shippingRoute, timelineRoute, terminalRoute, machinesRoute, factoryRoute, settingsRoute, settingsCategoryRoute, settingsMachineRoute]);
+export const routeTree = rootRoute.addChildren([indexRoute, shippingRoute, timelineRoute, terminalRoute, machinesRoute, factoryRoute, settingsRoute, settingsCategoryRoute, settingsMachineRoute, settingsIntegrationRoute]);
 export const router = createRouter({ routeTree });
 

@@ -6,6 +6,7 @@ import type { FleetState, MachineView } from "./fleet";
 import type { Notify } from "./notify";
 import { SettingsAppearance } from "./SettingsAppearance";
 import { SettingsFactory } from "./SettingsFactory";
+import { SettingsIntegrations } from "./SettingsIntegrations";
 import { SettingsKeyboard } from "./SettingsKeyboard";
 import { SettingsMachine } from "./SettingsMachine";
 import { SettingsMachines } from "./SettingsMachines";
@@ -77,14 +78,16 @@ export function Row({
 
 const chipTone = { offline: "border-red-400/40 text-red-300", "update ready": "border-sky-400/40 text-sky-300", coordinator: "border-emerald-400/40 text-emerald-300" };
 
-function Entry({ entry, active, machine }: { entry: NavEntry; active: boolean; machine: string | undefined }) {
+function Entry({ entry, active, machine, integration }: { entry: NavEntry; active: boolean; machine: string | undefined; integration: string | undefined }) {
+  const deeper = machine !== undefined || integration !== undefined;
   return (
     <div className="shrink-0">
       <Link
         to="/settings/$category"
         params={{ category: entry.category }}
-        aria-current={active && machine === undefined ? "page" : undefined}
-        className={`block rounded-md px-2.5 py-1.5 text-sm whitespace-nowrap min-[720px]:whitespace-normal ${active && machine === undefined ? "bg-neutral-800 text-neutral-50" : "text-neutral-300 hover:bg-neutral-900"}`}
+        activeOptions={{ exact: true }}
+        aria-current={active && !deeper ? "page" : undefined}
+        className={`block rounded-md px-2.5 py-1.5 text-sm whitespace-nowrap min-[720px]:whitespace-normal ${active && !deeper ? "bg-neutral-800 text-neutral-50" : "text-neutral-300 hover:bg-neutral-900"}`}
       >
         <span className="font-medium">{entry.label}</span>
         {entry.summary && (
@@ -110,6 +113,25 @@ function Entry({ entry, active, machine }: { entry: NavEntry; active: boolean; m
           ))}
         </ul>
       )}
+      {entry.integrations && entry.integrations.length > 0 && (
+        <ul className="mt-0.5 ml-3 hidden border-l border-neutral-800 min-[720px]:block">
+          {entry.integrations.map((i) => (
+            <li key={i.id}>
+              <Link
+                to="/settings/integrations/$integration"
+                params={{ integration: i.id }}
+                aria-current={integration === i.id ? "page" : undefined}
+                className={`block rounded-md px-2.5 py-1 text-xs ${integration === i.id ? "bg-neutral-800 text-neutral-50" : "text-neutral-400 hover:bg-neutral-900"}`}
+              >
+                <span className="block truncate">{i.name}</span>
+                <span title={i.summary} className="block truncate text-[11px] text-neutral-500">
+                  {i.summary}
+                </span>
+              </Link>
+            </li>
+          ))}
+        </ul>
+      )}
     </div>
   );
 }
@@ -118,11 +140,11 @@ function Entry({ entry, active, machine }: { entry: NavEntry; active: boolean; m
  * The Settings page (`/settings`): categories on the left in two groups, Fleet and This browser,
  * each with a line of its current values, and the page of the chosen category on the right. Below
  * 720px the nav is one row of categories that scrolls sideways above the page, with no values and
- * no machine entries. An unknown category shows Factory.
+ * no machine or integration entries. An unknown category shows Factory.
  */
 export function SettingsPage({ notify, machines, here, state }: PageProps) {
-  const { category: named, machine } = useParams({ strict: false });
-  const category: Category = machine !== undefined ? "machines" : categoryOf(named);
+  const { category: named, machine, integration } = useParams({ strict: false });
+  const category: Category = machine !== undefined ? "machines" : integration !== undefined ? "integrations" : categoryOf(named);
   const theme = useTheme();
   // The overview follows the events socket, as the Factory view's does: read again when the settings or a status change.
   const { data: overview } = useFactoryOverview(state.factory, state.settings.seq);
@@ -132,6 +154,7 @@ export function SettingsPage({ notify, machines, here, state }: PageProps) {
     projects: state.settings.projects,
     projectFactory: state.settings.project_factory ?? {},
     machines,
+    host: state.settings.host,
     // Desktop alerts count as on only where the browser allows them, as their switch does.
     notify: { ...notify.notify, desktop: notify.notify.desktop && notify.desktop === "allowed" },
     theme,
@@ -145,21 +168,21 @@ export function SettingsPage({ notify, machines, here, state }: PageProps) {
           <div key={group.title} className="flex gap-1 min-[720px]:mt-3 min-[720px]:flex-col min-[720px]:gap-0">
             <p className="hidden px-2.5 pb-1 text-[11px] font-semibold tracking-wider text-neutral-500 uppercase min-[720px]:block">{group.title}</p>
             {group.entries.map((entry) => (
-              <Entry key={entry.category} entry={entry} active={entry.category === category} machine={entry.category === "machines" ? machine : undefined} />
+              <Entry key={entry.category} entry={entry} active={entry.category === category} machine={entry.category === "machines" ? machine : undefined} integration={entry.category === "integrations" ? integration : undefined} />
             ))}
           </div>
         ))}
       </nav>
       <div className="min-h-0 min-w-0 flex-1 overflow-y-auto">
         <div className="mx-auto max-w-3xl px-6 pt-5">
-          <PageFor category={category} machine={machine} props={props} />
+          <PageFor category={category} machine={machine} integration={integration} props={props} />
         </div>
       </div>
     </div>
   );
 }
 
-function PageFor({ category, machine, props }: { category: Category; machine: string | undefined; props: PageProps }) {
+function PageFor({ category, machine, integration, props }: { category: Category; machine: string | undefined; integration: string | undefined; props: PageProps }) {
   switch (category) {
     case "factory":
       return <SettingsFactory {...props} />;
@@ -167,6 +190,8 @@ function PageFor({ category, machine, props }: { category: Category; machine: st
       return <SettingsProjects {...props} />;
     case "machines":
       return machine !== undefined ? <SettingsMachine {...props} machineId={machine} /> : <SettingsMachines {...props} />;
+    case "integrations":
+      return <SettingsIntegrations {...props} integration={integration} />;
     case "notifications":
       return <SettingsNotifications {...props} />;
     case "appearance":
