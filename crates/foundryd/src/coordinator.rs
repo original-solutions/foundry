@@ -5074,6 +5074,68 @@ mod tests {
         assert!(why.contains("still to be removed"), "{why}");
     }
 
+    /// This machine stores a `host_run` record of `portal`'s run 9 holding `workspaces` build
+    /// workspaces: none once the host has removed them all.
+    fn store_host_run(h: &Hosted, workspaces: usize) {
+        use foundry_proto::factory::{HostRun, HostRunBody, VimsRun, VimsWorkspace, WorkspaceRole};
+        let me = h.coordinator.me;
+        let mut store = lock(&h.coordinator.store);
+        let version = store.own_next_factory_version().unwrap();
+        let workspace = VimsWorkspace {
+            role: WorkspaceRole::Build,
+            source: "golden:aa".into(),
+            commit: "0123456789abcdef0123456789abcdef01234567".into(),
+            setup: vec![],
+            attempts: [("create".to_owned(), 1), ("stop".to_owned(), 1)].into(),
+            vims_id: Some("wsp_1".into()),
+            session: None,
+        };
+        store
+            .apply_factory(
+                &FactoryRecord {
+                    owner: me,
+                    version,
+                    body: FactoryBody::HostRun(HostRun {
+                        run: RunId::new("Trilogy-Care/portal", 9, 1).unwrap(),
+                        generation: 3,
+                        body: HostRunBody::Vims(VimsRun {
+                            workspaces: vec![workspace; workspaces],
+                        }),
+                    }),
+                },
+                me,
+            )
+            .unwrap();
+    }
+
+    /// The records keep a workspace until the host has said it has gone, so a status that lists
+    /// nothing (one written by a pass that could not read the host, or before a finished run's
+    /// workspace was archived) does not let Vims go off, the project go or its repo change.
+    #[tokio::test]
+    async fn a_workspace_the_host_run_records_still_hold_is_left_on_the_host_whatever_the_status_says()
+     {
+        let h = hosted(on_already);
+        run_event(&h, 9, "finished");
+        store_status(&h, h.coordinator.me, 1, true, 3, false);
+        store_host_run(&h, 1);
+        for edit in [host_edit(false, "portal", ""), host_edit(true, "other", "")] {
+            let why = refused(&h, &edit).await;
+            assert!(why.contains("still to be removed"), "{why}");
+        }
+        let h = hosted(|_| {});
+        store_host_run(&h, 1);
+        for edit in [
+            remove_project(1),
+            set_repo("https://github.com/Trilogy-Care/other"),
+        ] {
+            let why = refused(&h, &edit).await;
+            assert!(why.contains("still to be removed"), "{why}");
+        }
+        // Once the records hold none, nothing is left.
+        store_host_run(&h, 0);
+        numbered_ok(&h, &set_repo("https://github.com/Trilogy-Care/other")).await;
+    }
+
     #[tokio::test]
     async fn a_projects_repo_changes_with_vims_off_and_nothing_to_remove() {
         for off in [false, true] {

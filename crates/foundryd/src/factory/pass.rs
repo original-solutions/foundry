@@ -3814,6 +3814,13 @@ mod tests {
             // Read from the worker when the status is written, after the pass has acted.
             rig.worker.inner.on_to_remove(vec![left.clone()]);
             rig.pass();
+            assert_eq!(rig.status().to_remove, vec![left.clone()]);
+            // A pass that fails repeats the last good pass's list, as it does its other results:
+            // its worker may not have read the host at all.
+            rig.worker.inner.on_to_remove(Vec::new());
+            rig.hub.fail("git/ref/heads/main", 1);
+            rig.pass();
+            assert!(rig.status().holds);
             assert_eq!(rig.status().to_remove, vec![left]);
             // A status that does not hold the lease lists none.
             rig.lease = LeaseState::Unknown { reason: "x" };

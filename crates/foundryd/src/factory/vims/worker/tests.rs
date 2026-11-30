@@ -1651,9 +1651,15 @@ fn keys_of(rig: &Rig, command: &str) -> Vec<String> {
         .collect()
 }
 
-/// What a status written now lists as still to be removed: the worker's records as they stand.
+/// What a status written now lists as still to be removed: the worker's records as they stand,
+/// asked through the trait as the pass asks it.
 fn to_remove(rig: &Rig) -> Vec<HostWorkspace> {
-    rig.worker().to_remove()
+    Worker::to_remove(&rig.worker())
+}
+
+/// One pass's carry-on, through the trait as the pass calls it.
+fn tidy(worker: &VimsWorker<'_>) {
+    Worker::tidy(worker);
 }
 
 #[test]
@@ -1881,9 +1887,9 @@ fn a_remove_vims_refuses_is_sent_again_under_the_next_attempt_each_pass_until_it
     assert!(waits.contains("PRECONDITION_FAILED"), "{waits}");
     rig.fake
         .on("remove", Reply::refused("PRECONDITION_FAILED", "in use"));
-    rig.worker().tidy();
+    tidy(&rig.worker());
     rig.on("remove", "{}");
-    rig.worker().tidy();
+    tidy(&rig.worker());
     assert_eq!(
         keys_of(&rig, "remove"),
         [
@@ -2199,4 +2205,38 @@ fn what_is_left_to_remove_is_read_from_the_records_as_the_worker_has_just_writte
     rig.on("operation show", r#"{"id":"op_rm","status":"succeeded"}"#);
     worker.tidy();
     assert!(worker.to_remove().is_empty());
+}
+
+#[test]
+fn a_new_holder_sees_through_a_change_vims_answered_with_the_workspace_and_sends_no_new_attempt() {
+    // A stop answered "stopping", then the holder restarts.
+    let rig = Rig::new();
+    set_up(&rig);
+    rig.on("stop", r#"{"id":"wsp_1","status":"stopping"}"#);
+    rig.worker().keep(build_id()).unwrap();
+    rig.on("show", r#"{"id":"wsp_1","status":"stopped"}"#)
+        .on("show", r#"{"id":"wsp_1","status":"stopped"}"#);
+    let fresh = rig.worker_with(Arc::default());
+    tidy(&fresh);
+    tidy(&fresh);
+    assert_eq!(Worker::to_remove(&fresh)[0].waits_on, None);
+    let stops = keys_of(&rig, "stop");
+    assert!(
+        stops.iter().all(|k| *k == format!("{KEY}/stop/1")),
+        "{stops:?}"
+    );
+
+    // A start answered "starting", then the holder restarts.
+    let rig = Rig::new();
+    set_up(&rig);
+    rig.on("pause", "{}");
+    rig.worker().rest(build_id()).unwrap();
+    rig.on(
+        "start",
+        r#"{"workspace":{"id":"wsp_1","status":"starting"}}"#,
+    );
+    assert!(rig.worker().wake(build_id()).is_err());
+    rig.on("show", r#"{"id":"wsp_1","status":"running"}"#);
+    rig.worker_with(Arc::default()).wake(build_id()).unwrap();
+    assert_eq!(keys_of(&rig, "start"), [format!("{KEY}/start:1/1")]);
 }
