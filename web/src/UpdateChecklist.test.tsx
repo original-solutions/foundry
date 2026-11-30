@@ -201,14 +201,14 @@ describe("UpdateChecklist", () => {
       expect(sent.calls).toHaveLength(1);
     });
 
-    it("5. Not sent, with the error text, when the call answered 503 or 404", async () => {
+    it("5. Not sent, with the error text, when the call answered 503", async () => {
       await installed((c) => c.answer({ status: 503, json: { error: "laptop is offline" } }));
       says(/^Not sent: laptop is offline/);
     });
 
-    it("5. Not sent, for a 404", async () => {
-      await installed((c) => c.answer({ status: 404, json: { error: "no machine laptop" } }));
-      says(/^Not sent: no machine laptop/);
+    it("5. Not sent, for a 503 whose machine is not in the machine list", async () => {
+      await installed((c) => c.answer({ status: 503, json: { error: "machine m2 is not in the machine list" } }));
+      says(/^Not sent: machine m2 is not in the machine list/);
     });
 
     it("6. Already changed, with the error text and the tag now ready, when the call answered 409", async () => {
@@ -226,6 +226,11 @@ describe("UpdateChecklist", () => {
     it("7. Failed, with the error text, on any other answer", async () => {
       await installed((c) => c.answer({ status: 500, json: { error: "could not point current" } }));
       says(/^Failed: could not point current/);
+    });
+
+    it("7. Failed, not Not sent, for a 404", async () => {
+      await installed((c) => c.answer({ status: 404, json: { error: "no route" } }));
+      says(/^Failed: no route/);
     });
   });
 
