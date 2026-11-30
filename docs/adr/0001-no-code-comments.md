@@ -22,7 +22,7 @@ Source files in `crates/` and `web/` carry no comments: no `//`, no `/* */`, no 
 
 Exempt, because a tool reads them:
 
-- `// SAFETY:` on an `unsafe` block. Clippy's `undocumented_unsafe_blocks` requires it.
+- A `// SAFETY:` comment, with the `//` lines that continue it, when the line directly below it uses `unsafe`. Clippy's `undocumented_unsafe_blocks` requires it.
 - The comments ESLint reads as directives (`eslint-disable…`, `/* eslint … */`, `/* global … */`), TypeScript's `@ts-expect-error`, `@ts-ignore`, `@ts-nocheck` and `@ts-check`, `@vitest-environment` and `/// <reference>`.
 
 ## Enforcement

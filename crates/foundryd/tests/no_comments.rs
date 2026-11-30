@@ -43,11 +43,21 @@ fn a_lifetime_does_not_open_a_char() {
 }
 
 #[test]
-fn a_safety_comment_and_its_continuation_are_allowed() {
-    let source = "    // SAFETY: a\n    // b\n    unsafe {}\n";
+fn a_safety_comment_and_its_continuation_are_allowed_above_unsafe_code() {
+    let source = "    // SAFETY: a\n    // b\n    // c\n    unsafe {}\n";
     assert_eq!(comment_lines(source), 0);
-    assert_eq!(comment_lines("// SAFETY: a\n\n// b\n"), 1);
-    assert_eq!(comment_lines("// SAFETY: a\nfn a() {} // b\n"), 1);
+    assert_eq!(comment_lines("// SAFETY: a\nlet x = unsafe { f() };\n"), 0);
+    assert_eq!(comment_lines("// SAFETY: a\nunsafe {}\n\n// b\n"), 1);
+    assert_eq!(comment_lines("// SAFETY: a\nunsafe { f() } // b\n"), 1);
+}
+
+#[test]
+fn a_safety_comment_with_no_unsafe_code_after_it_counts() {
+    let prose = format!("// SAFETY: a\n{}fn a() {{}}\n", "// b\n".repeat(10));
+    assert_eq!(comment_lines(&prose), 11);
+    assert_eq!(comment_lines("// SAFETY: a\nfn unsafe_free() {}\n"), 1);
+    assert_eq!(comment_lines("// SAFETY: a\n\nunsafe {}\n"), 1);
+    assert_eq!(comment_lines("fn a() {}\n// SAFETY: a\n"), 1);
 }
 
 #[test]
@@ -187,24 +197,61 @@ fn comment_lines(source: &str) -> usize {
     let line_of = |offset: usize| starts.partition_point(|&s| s <= offset) - 1;
     let own_line = |offset: usize| source[starts[line_of(offset)]..offset].trim().is_empty();
 
+    let next_line_is_unsafe = |end: usize| {
+        let next = source
+            .get(end + 1..)
+            .and_then(|rest| rest.split('\n').next());
+        let next = next.unwrap_or("");
+        next.split(|c: char| c != '_' && !c.is_ascii_alphanumeric())
+            .any(|word| word == "unsafe")
+    };
+    let unguarded = |run: Option<SafetyRun>| {
+        run.filter(|run| !next_line_is_unsafe(run.end))
+            .map(|run| run.first..=run.last)
+            .into_iter()
+            .flatten()
+    };
+
     let mut lines = BTreeSet::new();
-    let mut safety_line = None;
+    let mut safety: Option<SafetyRun> = None;
     for comment in comments(source) {
         let first = line_of(comment.start);
         let last = line_of(comment.end.saturating_sub(1).max(comment.start));
         let text = &source[comment.start..comment.end];
         if let Some(body) = text.strip_prefix("//") {
             let plain = !body.starts_with(['/', '!']);
-            let continues = safety_line == Some(first.wrapping_sub(1)) && own_line(comment.start);
-            if plain && (body.trim_start().starts_with("SAFETY:") || continues) {
-                safety_line = Some(first);
+            let continues =
+                safety.is_some_and(|run| run.last + 1 == first) && own_line(comment.start);
+            if plain && continues {
+                safety = safety.map(|run| SafetyRun {
+                    last: first,
+                    end: comment.end,
+                    ..run
+                });
+                continue;
+            }
+            if plain && body.trim_start().starts_with("SAFETY:") {
+                lines.extend(unguarded(safety.take()));
+                safety = Some(SafetyRun {
+                    first,
+                    last: first,
+                    end: comment.end,
+                });
                 continue;
             }
         }
-        safety_line = None;
+        lines.extend(unguarded(safety.take()));
         lines.extend(first..=last);
     }
+    lines.extend(unguarded(safety));
     lines.len()
+}
+
+#[derive(Clone, Copy)]
+struct SafetyRun {
+    first: usize,
+    last: usize,
+    end: usize,
 }
 
 struct Span {
