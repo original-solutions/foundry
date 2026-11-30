@@ -1761,10 +1761,10 @@ fn a_session_is_not_started_while_the_secret_store_cannot_be_read_and_is_once_it
     let rig = Rig::new();
     set_up(&rig);
     let calls = rig.fake.calls().len();
-    let Err(WorkerError::Unreachable(said)) =
+    let Err(WorkerError::Failed(said)) =
         worker_hiding(&rig, unreadable).start_session(build_id(), start(), first())
     else {
-        panic!("the run waits for the store");
+        panic!("a session that cannot be written fails, as the fleet's does");
     };
     assert!(said.contains("secret"), "{said}");
     assert!(rig.entry().launch.is_none());

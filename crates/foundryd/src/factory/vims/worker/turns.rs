@@ -16,7 +16,7 @@ use foundry_proto::ids::ProjectId;
 use foundry_proto::record::Session;
 use foundry_proto::state::SessionState;
 
-use super::ends::{Came, Rounds, key_at, no_vims_id};
+use super::ends::{Came, Rounds, attempt_of, key_at, no_vims_id};
 use super::*;
 use crate::factory::lifecycle::result_line::{self, SessionResult, split_last_line};
 use crate::factory::messages::{host_token_sentence, token_sentence};
@@ -24,7 +24,8 @@ use crate::factory::vims::turns as scripts;
 use crate::factory::vims::turns::{Probe, TurnResult};
 use crate::sessions::factory::BODY_PATH;
 
-/// Why a session is not started while the secret store cannot be read.
+/// Why a session is not started while the secret store cannot be read, as the fleet's start
+/// fails for it.
 const UNREADABLE: &str =
     "the secret store cannot be read, so the session's first message is not written";
 
@@ -456,7 +457,7 @@ impl VimsWorker<'_> {
             .line
             .replace(BODY_PATH, &scripts::body_path(session, 1));
         let Some((line, body)) = self.hidden_launch(line, body) else {
-            return Err(WorkerError::Unreachable(UNREADABLE.into()));
+            return Err(WorkerError::Failed(UNREADABLE.into()));
         };
         let has_body = body.is_some();
         let written = self.write_entry(&run, entry.role, |e| {
@@ -551,8 +552,8 @@ impl VimsWorker<'_> {
     }
 
     /// A launch's line and body with what the machine knows to be secret hidden, as the fleet
-    /// hides a message's body: `None` when the secret store cannot be read, since then none of
-    /// the text could be shown, and nothing is written or sent.
+    /// hides a message's body: `None` when a body is there and the secret store cannot be read,
+    /// since then none of it could be shown, and nothing is written or sent.
     fn hidden_launch(
         &self,
         line: String,
@@ -562,10 +563,6 @@ impl VimsWorker<'_> {
         let unreadable = |text: &str, hidden: &str| {
             hidden == crate::secrets::HIDDEN_UNREADABLE && text != hidden
         };
-        let hidden_line = hide(&line);
-        if unreadable(&line, &hidden_line) {
-            return None;
-        }
         let hidden_body = match body {
             Some(body) => {
                 let hidden = hide(&body);
@@ -575,6 +572,14 @@ impl VimsWorker<'_> {
                 Some(hidden)
             }
             None => None,
+        };
+        // The fleet types a line as it is and hides only a body: a line is hidden when the store
+        // can be read, and a message with no body is sent as it is when it cannot.
+        let hidden_line = hide(&line);
+        let hidden_line = if unreadable(&line, &hidden_line) {
+            line
+        } else {
+            hidden_line
         };
         Some((hidden_line, hidden_body))
     }
@@ -880,10 +885,12 @@ impl VimsWorker<'_> {
                 self.state.keep_op(workspace, key, &operation.id);
                 Ok(operation.id)
             }
-            Err(VimsError::Refused { refusal, .. }) => match retry(step, &refusal) {
-                Retry::Again => Err(Held::Again),
-                Retry::Fail(why) => Err(Held::Refused(why)),
-            },
+            Err(VimsError::Refused { refusal, .. }) => {
+                match retry(step, attempt_of(entry, step), &refusal) {
+                    Retry::Again => Err(Held::Again),
+                    Retry::Fail(why) => Err(Held::Refused(why)),
+                }
+            }
             Err(error) => {
                 tracing::warn!("factory: a turn's call was not answered: {}", said(&error));
                 Err(Held::Wait)
@@ -982,15 +989,28 @@ impl VimsWorker<'_> {
             Came::Failed(_) => {
                 self.again(run, &entry, &step)?;
             }
-            Came::Refused(refusal) => match retry(&step, &refusal) {
+            Came::Refused(refusal) => match retry(&step, attempt_of(&entry, &step), &refusal) {
                 Retry::Again => {
                     self.again(run, &entry, &step)?;
                 }
+                // Refused for good: as the wake does, a start that Vims refuses stands only when
+                // the workspace does not run. If it runs, the start is done; if not, the turn
+                // cannot go on, and the run is stuck with Vims's words.
                 Retry::Fail(why) => {
-                    tracing::warn!(
-                        "factory: Vims refused to start the {} workspace of {run}: {why}",
-                        entry.role
-                    );
+                    let runs = entry.vims_id.as_deref().is_some_and(|id| {
+                        matches!(
+                            vims.show(id).map(|shown| shown.state),
+                            Ok(WorkspaceState::Running)
+                        )
+                    });
+                    if runs {
+                        if let Some(key) = key_at(run, &entry, &step) {
+                            self.state.mark_done(workspace, &key);
+                        }
+                    } else {
+                        self.state
+                            .see_turn(workspace, newest(&entry), TurnSeen::Refused(why));
+                    }
                 }
             },
         }

@@ -89,6 +89,11 @@ impl Rounds {
     }
 }
 
+/// The attempt the record holds for `step`, 1 when it holds none.
+pub(super) fn attempt_of(entry: &VimsWorkspace, step: &Step) -> u32 {
+    entry.attempts.get(&step.to_string()).copied().unwrap_or(1)
+}
+
 /// The key of `step` of the workspace of `entry` at the attempt the record holds.
 pub(super) fn key_at(run: &RunId, entry: &VimsWorkspace, step: &Step) -> Option<String> {
     let attempt = entry.attempts.get(&step.to_string())?;
@@ -401,7 +406,12 @@ impl VimsWorker<'_> {
             Came::NoAnswer(why) => Err(WorkerError::Unreachable(format!(
                 "starting the workspace: {why}"
             ))),
-            Came::Refused(refusal) if matches!(retry(&step, &refusal), Retry::Again) => {
+            Came::Refused(refusal)
+                if matches!(
+                    retry(&step, attempt_of(&entry, &step), &refusal),
+                    Retry::Again
+                ) =>
+            {
                 self.again(&run, &entry, &step)?;
                 Err(WorkerError::Unreachable(format!(
                     "the workspace's start waits: {}",

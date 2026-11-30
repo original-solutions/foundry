@@ -83,15 +83,19 @@ enum Retry {
 ///   at rest or starts one Vims put to sleep: V10 and V12;
 /// - a `body` or a `turn` refused with `PRECONDITION_FAILED` says the workspace is not running,
 ///   and says nothing of the process ("Session state"): it is sent under the next attempt once
-///   the workspace runs, a body only after the `vims start` has been taken.
+///   the workspace runs, a body only after the `vims start` has been taken. This is bounded:
+///   it is sent again only while the step's attempt is below [`PRECONDITION_ATTEMPTS`], so the
+///   third refused attempt is a refused launch.
 ///
 /// Any other refusal ends the step with the refusal through P2's comment rule: for a setup
 /// command, the setup, for a body or a turn, the launch, which is then a refused launch. A
 /// `provision` that ran and failed is a result and is never run again.
-fn retry(step: &Step, refusal: &Refusal) -> Retry {
+fn retry(step: &Step, attempt: u32, refusal: &Refusal) -> Retry {
     let again = match step {
         Step::Create | Step::Start(_) => refusal.limit.is_some(),
-        Step::Body(_) | Step::Turn(_) => refusal.code == PRECONDITION_FAILED,
+        Step::Body(_) | Step::Turn(_) => {
+            refusal.code == PRECONDITION_FAILED && attempt < PRECONDITION_ATTEMPTS
+        }
         _ => false,
     };
     if again {
@@ -100,6 +104,10 @@ fn retry(step: &Step, refusal: &Refusal) -> Retry {
         Retry::Fail(text::for_comment(&format!("Vims refused it: {refusal}")))
     }
 }
+
+/// How many attempts a body or a turn refused with `PRECONDITION_FAILED` gets before it is a
+/// refused launch.
+const PRECONDITION_ATTEMPTS: u32 = 3;
 
 /// What this holder knows of one workspace's setup.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -962,7 +970,7 @@ impl<'a> VimsWorker<'a> {
                     self.write_entry(run, entry.role, |e| e.vims_id = Some(vims_id))?;
                 }
             }
-            Err(VimsError::Refused { refusal, .. }) => match retry(step, &refusal) {
+            Err(VimsError::Refused { refusal, .. }) => match retry(step, attempt, &refusal) {
                 Retry::Again => {
                     self.next_attempt(run, entry.role, step, attempt)?;
                 }

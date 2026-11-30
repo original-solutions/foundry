@@ -126,6 +126,29 @@ fn escape_for_github(text: &str) -> String {
         .replace("<!--", "<\u{200b}!--")
 }
 
+/// The one way a command's or a host's output enters a stuck reason: `words` (the factory's
+/// own fixed line) followed by the first non-empty line of `output` as inline code, so the
+/// reason says what went wrong without the whole output. The line is cleaned and cut at 200
+/// characters like any untrusted one-line text, its `@` and `<!--` are broken as in session
+/// text so it pings no one and forges no marker, and the code span's fence is longer than any
+/// run of backticks in it, so it cannot close early. `words` alone when there is no line.
+pub fn output_reason(words: &str, output: &str) -> String {
+    let Some(line) = output.lines().find(|line| !line.trim().is_empty()) else {
+        return words.to_owned();
+    };
+    let line = one_line(line.trim(), 200)
+        .replace('@', "@\u{200b}")
+        .replace("<!--", "<\u{200b}!--");
+    let longest = line.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+    let fence = "`".repeat(longest + 1);
+    let pad = if line.starts_with('`') || line.ends_with('`') {
+        " "
+    } else {
+        ""
+    };
+    format!("{words}: {fence}{pad}{line}{pad}{fence}")
+}
+
 /// Line endings normalised and the ends trimmed.
 fn trimmed(text: &str) -> String {
     text.replace("\r\n", "\n").trim().to_string()
@@ -245,7 +268,8 @@ pub fn machine_name(target: impl std::fmt::Display, machines: &[Machine]) -> Str
 }
 
 /// The comment that says why the factory gave up on an issue. `reason` is one of the factory's
-/// own fixed one-line strings, or one of the reasons this module builds, never session text.
+/// own fixed one-line strings, or one of the reasons this module builds (or [`output_reason`]
+/// built), never session text.
 /// `prepared` comes from [`prepare_session_text`] or [`prepare_output_tail`]; without it the
 /// comment has no code block. `work`, when the session had a branch, adds a paragraph after the
 /// reason that says where the work is. `machine`, when the run placed a session, is the name of
