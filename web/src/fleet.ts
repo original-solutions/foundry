@@ -449,13 +449,14 @@ export interface Row {
 const rests: Glyph[] = ["ready", "done"];
 
 /**
- * A terminal with nothing of its own to say in factory run `run`'s workspace, so it says the run's
+ * A terminal with nothing of its own to say in a factory run's workspace, so it says the run's
  * stage instead: one that has ended, and one that waits for its next prompt too: in a held-up run
  * none comes until you act, and in a live run the factory still has the session and archives its
  * workspace when the run moves on, so "Ready" must not read as done. So "Ended" never stands for a
  * run that is stuck. A terminal that works, asks or is quiet keeps its own state.
  * A failed one shows the stage too, as decided in #394; its uncut words (`fullLabel`, which a
  * screen reader, the tooltip and the jump palette's search read) still lead with its own state.
+ * Whether the run is held up or live is `told`'s to read, in `rows`.
  */
 const atRest = (glyph: Glyph): boolean => glyph === "done" || glyph === "failed" || glyph === "ready";
 
@@ -465,7 +466,8 @@ export function rows(workspace: WorkspaceView): Row[] {
   const stage = run && runStage(run);
   const told = (label: string, glyph: Glyph): Pick<Row, "label" | "fullLabel"> => {
     if (!run || !stage || !atRest(glyph)) return { label, fullLabel: label };
-    // A ready terminal in a live run leads with its own state, then says the factory has it.
+    // A ready terminal in a live run leads with its own state, then says the factory has it. Sessions
+    // and shells share the sentence #543 gives; a shell's own wording is #559.
     const live = glyph === "ready" && run.held === undefined;
     const fullLabel = live ? `${label} — ${stage.full}. The factory runs this session and archives its workspace when the run moves on.` : glyph === "failed" ? `${label} — ${stage.full}` : stage.full;
     return { label: stage.label, fullLabel };
