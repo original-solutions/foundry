@@ -4141,3 +4141,54 @@ fn a_feedback_round_s_or_a_resume_s_create_refused_for_quota_holds_no_slot_and_i
         assert!(!rig.place(&granted).slotless, "{name}");
     }
 }
+
+#[test]
+fn a_grant_taken_back_holds_the_retry_again() {
+    let rig = Rig::new();
+    rig.on("templates show", TEMPLATE);
+    rig.fake.on(
+        "new",
+        Reply::refused("QUOTA_EXCEEDED", "the quota is spent"),
+    );
+    rig.paced(100, 100)
+        .create(VIMS, new_branch("fac/7-1", "main"))
+        .unwrap();
+    // The pass granted a slot and gave it back before this step: the retry is not sent.
+    let worker = rig.paced(100, 200);
+    Worker::grant(&worker, &run());
+    Worker::revoke(&worker, &run());
+    worker.advance(build_id()).unwrap();
+    assert_eq!(rig.calls_of("new").len(), 1);
+    assert!(rig.place(&worker).slotless);
+}
+
+#[test]
+fn a_holder_whose_project_s_lease_is_gone_forgets_its_waits_and_spans() {
+    let rig = Rig::new();
+    rig.on("templates show", TEMPLATE);
+    rig.fake.on(
+        "new",
+        Reply::refused("QUOTA_EXCEEDED", "the quota is spent"),
+    );
+    rig.paced(100, 100)
+        .create(VIMS, new_branch("fac/7-1", "main"))
+        .unwrap();
+    assert!(!rig.place(&rig.paced(100, 150)).excused.is_empty());
+    // A pass of the project on a holder that no longer has its lease.
+    rig.wall.store(200_000, Ordering::SeqCst);
+    let lost = VimsWorker::read(
+        Some(rig.spy.clone()),
+        rig.state.clone(),
+        &rig.store,
+        &Lost,
+        &rig.hub,
+        Rig::scope(),
+    )
+    .unwrap()
+    .with_wall(rig.wall())
+    .paced(paced_room(100, 200));
+    drop(lost);
+    let place = rig.place(&rig.worker());
+    assert_eq!(place.waits_on, None);
+    assert!(place.excused.is_empty());
+}

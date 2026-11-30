@@ -279,6 +279,10 @@ pub trait Worker: Send + Sync {
     /// again. The fleet does nothing.
     fn grant(&self, _run: &RunId) {}
 
+    /// The pass gave back the run slot it took for `run`: a create the host refused is not sent
+    /// again on that grant. The fleet does nothing.
+    fn revoke(&self, _run: &RunId) {}
+
     /// The pass saw `run` finished: the host forgets what it kept of the run in memory, its
     /// waits and the spans `limits.minutes` left out. The fleet keeps nothing.
     fn ended(&self, _run: &RunId) {}
@@ -786,6 +790,12 @@ impl Worker for Routed<'_> {
         }
     }
 
+    fn revoke(&self, run: &RunId) {
+        if let Some(host) = self.host {
+            host.revoke(run);
+        }
+    }
+
     fn ended(&self, run: &RunId) {
         if let Some(host) = self.host {
             host.ended(run);
@@ -1021,6 +1031,8 @@ struct FakeState {
     places: BTreeMap<RunId, HostPlace>,
     /// Every run `grant` was called for, in order.
     grants: Vec<RunId>,
+    /// Every run `revoke` was called for, in order.
+    revokes: Vec<RunId>,
     /// Every run `ended` was called for, in order.
     ended: Vec<RunId>,
     /// What `host_place` answers for a run from the call of `grant` for it on.
@@ -1180,6 +1192,11 @@ impl FakeWorker {
     /// Every run [`Worker::ended`] was called for, in order.
     pub fn ended_runs(&self) -> Vec<RunId> {
         self.lock().ended.clone()
+    }
+
+    /// Every run [`Worker::revoke`] was called for, in order.
+    pub fn revokes(&self) -> Vec<RunId> {
+        self.lock().revokes.clone()
     }
 
     /// Every run [`Worker::grant`] was called for, in order.
@@ -1380,6 +1397,10 @@ impl Worker for FakeWorker {
             state.places.insert(run.clone(), place);
         }
     }
+    fn revoke(&self, run: &RunId) {
+        self.lock().revokes.push(run.clone());
+    }
+
     fn ended(&self, run: &RunId) {
         self.lock().ended.push(run.clone());
     }
@@ -2846,6 +2867,9 @@ mod tests {
         }
         fn grant(&self, run: &RunId) {
             self.worker.grant(run);
+        }
+        fn revoke(&self, run: &RunId) {
+            self.worker.revoke(run);
         }
         fn ended(&self, run: &RunId) {
             self.worker.ended(run);

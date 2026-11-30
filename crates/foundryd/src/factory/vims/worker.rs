@@ -450,6 +450,15 @@ impl VimsState {
         wait.refused = Some((limit, now));
     }
 
+    /// Forgets what this holder kept of `repo`'s runs, whose lease another holder has: their
+    /// waits, their spans and the lease it held them under.
+    fn drop_repo(&self, repo: &str) {
+        let mut inner = self.lock();
+        inner.waits.retain(|_, wait| !of_repo(&wait.run, repo));
+        inner.spans.retain(|run, _| !of_repo(run, repo));
+        inner.leases.remove(repo);
+    }
+
     /// Forgets `run`, which has finished: its waits and its spans.
     fn drop_run(&self, run: &RunId) {
         let mut inner = self.lock();
@@ -1015,8 +1024,10 @@ impl<'a> VimsWorker<'a> {
             .and_then(|sizes| super::room::within_limit(sizes, room.vcpu_limit));
         let now_ms = self.now_ms();
         let repo = &self.scope.repo;
-        if let Ok(generation) = self.guard.check() {
-            self.state.held_under(repo, generation, now_ms);
+        match self.guard.check() {
+            Ok(generation) => self.state.held_under(repo, generation, now_ms),
+            // Another holder has the project: what this one kept of its waits is no longer its.
+            Err(_) => self.state.drop_repo(repo),
         }
         if room.ready.is_ok() {
             self.state.excuse_again(repo, now_ms);
@@ -1905,6 +1916,14 @@ impl Worker for VimsWorker<'_> {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(run.clone());
+    }
+
+    /// Takes back the grant of `run`: the pass gave its slot back.
+    fn revoke(&self, run: &RunId) {
+        self.granted
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(run);
     }
 
     /// Forgets the run's waits and spans ([`VimsState`]).

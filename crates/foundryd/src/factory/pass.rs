@@ -1851,6 +1851,8 @@ impl<'a, 'w> Pass<'a, 'w> {
         let stepped = step(self);
         if took && self.slotless(run) {
             world.book.give_run(self.ticket);
+            // The grant goes with the slot: no later step of the pass sends on it.
+            world.worker.revoke(run);
         }
         stepped
     }
@@ -3637,6 +3639,9 @@ mod tests {
         }
         fn grant(&self, run: &RunId) {
             self.inner.grant(run);
+        }
+        fn revoke(&self, run: &RunId) {
+            self.inner.revoke(run);
         }
         fn ended(&self, run: &RunId) {
             self.inner.ended(run);
@@ -8994,7 +8999,9 @@ mod tests {
                 rig.worker.inner.on_host_place(run, slotless);
             }
             rig.pass();
-            assert_eq!(rig.worker.inner.grants(), [first, second]);
+            assert_eq!(rig.worker.inner.grants(), [first.clone(), second.clone()]);
+            // Each grant whose slot went back is taken back too, so no later step sends on it.
+            assert_eq!(rig.worker.inner.revokes(), [first, second]);
         }
 
         /// A retry that was sent holds the slot it took: no later step of the pass has it.
