@@ -1178,10 +1178,14 @@ fn ending_the_sessions_lists_the_supervisor_s_descendants_before_the_workspace_i
     assert!(said.contains("removed"), "{said}");
 }
 
+/// P2c, "Keys": a call is tried again under the next attempt only where the spec says so, and
+/// it names no retry for a turn's end. An end that ran and failed, or that Vims refused, is not
+/// sent again: the workspace's one stop is owed at once, which ends what the end could not.
 #[test]
-fn an_end_that_exits_with_a_failure_is_sent_again_under_the_next_attempt() {
+fn an_end_that_exits_with_a_failure_owes_the_stop_at_once_and_the_removal_goes_once_stopped() {
     let rig = Rig::new();
     launched(&rig);
+    // The run is archived while a process of turn 1 outlives the `KILL` the end sends.
     say(&rig, "operation show", "op_turn1", TURN1_DONE);
     rig.on("show", RUNNING);
     probe(&rig, "op_probe1", "alive\n");
@@ -1191,77 +1195,23 @@ fn an_end_that_exits_with_a_failure_is_sent_again_under_the_next_attempt() {
         "foundry:end-turn",
         r#"{"id":"op_end1","status":"running"}"#,
     );
-    rig.worker().end_sessions(build_id()).unwrap();
-    // The end exited with a failure: it is asked again under the next attempt, which looks at
-    // the turn again before it is sent.
+    rig.worker().archive(build_id()).unwrap();
+    assert!(rig.calls_of("remove").is_empty());
     show_op(
         &rig,
         "op_end1",
         r#"{"id":"op_end1","status":"succeeded","exitCode":1}"#,
         1,
     );
+    rig.on("stop", r#"{"id":"op_stop","status":"running"}"#);
     rig.worker().tidy();
-    assert_eq!(rig.entry().attempts.get("end-turn:1"), Some(&2));
-    say(&rig, "operation show", "op_turn1", TURN1_DONE);
-    rig.on("show", RUNNING);
-    probe(&rig, "op_probe2", "alive\n");
-    say(
-        &rig,
-        "exec",
-        "foundry:end-turn",
-        r#"{"id":"op_end2","status":"running"}"#,
-    );
-    rig.worker().tidy();
-    let ends: Vec<_> = execs(&rig, "foundry:end-turn")
-        .iter()
-        .map(|call| call.key().unwrap().to_owned())
-        .collect();
-    assert_eq!(
-        ends,
-        [format!("{KEY}/end-turn:1/1"), format!("{KEY}/end-turn:1/2")]
-    );
-}
-
-#[test]
-fn an_end_that_fails_three_times_owes_the_workspace_s_stop_and_the_removal_goes_once_it_has_stopped()
- {
-    let rig = Rig::new();
-    launched(&rig);
-    // The run is archived while a process of turn 1 outlives every `KILL` the end sends.
-    for attempt in 1..=3 {
-        say(&rig, "operation show", "op_turn1", TURN1_DONE);
-        rig.on("show", RUNNING);
-        probe(&rig, &format!("op_probe{attempt}"), "alive\n");
-        say(
-            &rig,
-            "exec",
-            "foundry:end-turn",
-            &format!(r#"{{"id":"op_end{attempt}","status":"running"}}"#),
-        );
-        if attempt == 1 {
-            rig.worker().archive(build_id()).unwrap();
-        } else {
-            rig.worker().tidy();
-        }
-        assert_eq!(execs(&rig, "foundry:end-turn").len(), attempt);
-        show_op(
-            &rig,
-            &format!("op_end{attempt}"),
-            &format!(r#"{{"id":"op_end{attempt}","status":"succeeded","exitCode":1}}"#),
-            1,
-        );
-        if attempt == 3 {
-            rig.on("stop", r#"{"id":"op_stop","status":"running"}"#);
-        }
-        rig.worker().tidy();
-        assert!(rig.calls_of("remove").is_empty());
-    }
-    // The third failure is the last: the workspace's one stop ends what the end could not.
-    assert_eq!(rig.entry().attempts.get("end-turn:1"), Some(&3));
+    assert_eq!(rig.entry().attempts.get("end-turn:1"), Some(&1));
     assert_eq!(keys_of(&rig, "stop"), [format!("{KEY}/stop/1")]);
+    assert!(rig.calls_of("remove").is_empty());
     let waits = to_remove(&rig)[0].waits_on.clone().expect("pending");
+    assert!(waits.contains("failed"), "{waits}");
     assert!(waits.contains("stopped"), "{waits}");
-    // No fourth end is sent, and the removal goes once Vims shows the workspace stopped.
+    // No second end is sent, and the removal goes once Vims shows the workspace stopped.
     show_op(
         &rig,
         "op_stop",
@@ -1271,8 +1221,31 @@ fn an_end_that_fails_three_times_owes_the_workspace_s_stop_and_the_removal_goes_
     rig.on("show", STOPPED).on("show", STOPPED);
     rig.on("remove", r#"{"id":"op_rm","status":"running"}"#);
     rig.worker().tidy();
-    assert_eq!(execs(&rig, "foundry:end-turn").len(), 3);
+    assert_eq!(execs(&rig, "foundry:end-turn").len(), 1);
     assert_eq!(keys_of(&rig, "remove"), [format!("{KEY}/remove/1")]);
+}
+
+#[test]
+fn an_end_vims_refuses_owes_the_stop_at_once_and_is_not_sent_again() {
+    let rig = Rig::new();
+    launched(&rig);
+    say(&rig, "operation show", "op_turn1", TURN1_DONE);
+    rig.on("show", RUNNING);
+    probe(&rig, "op_probe1", "alive\n");
+    rig.fake.when(
+        "exec",
+        "foundry:end-turn",
+        Reply::refused("INVALID_ARGUMENT", "the command was not accepted"),
+    );
+    rig.on("stop", r#"{"id":"op_stop","status":"running"}"#);
+    rig.worker().end_sessions(build_id()).unwrap();
+    let waits = to_remove(&rig)[0].waits_on.clone().expect("pending");
+    assert!(waits.contains("INVALID_ARGUMENT"), "{waits}");
+    assert!(waits.contains("stopped"), "{waits}");
+    rig.worker().tidy();
+    assert_eq!(rig.entry().attempts.get("end-turn:1"), Some(&1));
+    assert_eq!(execs(&rig, "foundry:end-turn").len(), 1);
+    assert_eq!(keys_of(&rig, "stop"), [format!("{KEY}/stop/1")]);
 }
 
 #[test]
@@ -1987,40 +1960,58 @@ fn asleep_with_a_turn(rig: &Rig) {
     assert_eq!(seen(&view).0, Some(SessionState::Working));
 }
 
+/// A start of a workspace Vims put to sleep that ran and failed is a result, as the wake's is
+/// (P2c, "Keys", names no retry for it): it is not sent again, and the run is stuck with Vims's
+/// words unless the workspace runs after all.
 #[test]
-fn a_start_of_a_sleeping_workspace_that_fails_three_times_is_a_refused_turn_with_vims_s_words() {
+fn a_start_of_a_sleeping_workspace_that_ran_and_failed_is_a_refused_turn_with_vims_s_words() {
     let rig = Rig::new();
     asleep_with_a_turn(&rig);
-    for attempt in 1..=3 {
-        if attempt > 1 {
-            read(&rig, &rig.state, TURN1_DONE, ASLEEP, None);
-        }
-        let op = format!("op_s{attempt}");
-        rig.on("start", &format!(r#"{{"id":"{op}","status":"running"}}"#));
-        rig.worker().tidy();
-        assert_eq!(rig.calls_of("start").len(), attempt);
-        // Vims took the start, and its operation failed with no limit to wait on.
-        say(
-            &rig,
-            "operation show",
-            &op,
-            &format!(r#"{{"id":"{op}","status":"failed","error":"NODE_FAULT"}}"#),
-        );
-        let view = read(&rig, &rig.state, TURN1_DONE, ASLEEP, None);
-        assert_eq!(HostSource::session_refused(&view, session()), None);
-        rig.on("show", ASLEEP);
-        rig.worker().tidy();
-    }
-    assert_eq!(
-        keys_of(&rig, "start"),
-        [1, 2, 3].map(|n| format!("{KEY}/start:1/{n}"))
+    rig.on("start", r#"{"id":"op_s1","status":"running"}"#);
+    rig.worker().tidy();
+    assert_eq!(keys_of(&rig, "start"), [format!("{KEY}/start:1/1")]);
+    // Vims took the start, and its operation failed with no limit to wait on.
+    say(
+        &rig,
+        "operation show",
+        "op_s1",
+        r#"{"id":"op_s1","status":"failed","error":"NODE_FAULT"}"#,
     );
-    // The third failure is the last: the run is stuck with Vims's words, and no start follows.
+    read(&rig, &rig.state, TURN1_DONE, ASLEEP, None);
+    rig.on("show", ASLEEP);
+    rig.worker().tidy();
+    assert_eq!(rig.entry().attempts.get("start:1"), Some(&1));
     let view = read(&rig, &rig.state, TURN1_DONE, ASLEEP, None);
     let reason = HostSource::session_refused(&view, session()).expect("refused");
+    assert!(reason.contains("start failed"), "{reason}");
     assert!(reason.contains("NODE_FAULT"), "{reason}");
     rig.worker().tidy();
-    assert_eq!(rig.calls_of("start").len(), 3);
+    assert_eq!(rig.calls_of("start").len(), 1);
+
+    // It failed, and the workspace runs after all: the start is done and nothing more is sent.
+    let rig = Rig::new();
+    asleep_with_a_turn(&rig);
+    rig.on("start", r#"{"id":"op_s1","status":"running"}"#);
+    rig.worker().tidy();
+    say(
+        &rig,
+        "operation show",
+        "op_s1",
+        r#"{"id":"op_s1","status":"failed","error":"NODE_FAULT"}"#,
+    );
+    read(&rig, &rig.state, TURN1_DONE, ASLEEP, None);
+    rig.on("show", RUNNING);
+    rig.worker().tidy();
+    let view = read(
+        &rig,
+        &rig.state,
+        TURN1_DONE,
+        RUNNING,
+        Some(("op_probe1", "alive\n")),
+    );
+    assert_eq!(HostSource::session_refused(&view, session()), None);
+    rig.worker().tidy();
+    assert_eq!(rig.calls_of("start").len(), 1);
 }
 
 #[test]

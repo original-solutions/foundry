@@ -32,10 +32,6 @@ const UNREADABLE: &str =
 /// The name of the hold the holder renews while a turn runs.
 const HOLD: &str = "foundry";
 
-/// How many attempts a start of a workspace Vims put to sleep gets when its operation fails,
-/// before the turn is a refused launch.
-const SLEEP_START_ATTEMPTS: u32 = 3;
-
 /// Which of the two short keyless execs a held operation is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Slot {
@@ -1003,15 +999,11 @@ impl VimsWorker<'_> {
         let step = Step::Start(k);
         match self.drive(vims, run, &entry, &step)? {
             Came::Done | Came::Pending | Came::NoAnswer(_) => {}
-            // A start that ran and failed is sent again under the next attempt, up to
-            // [`SLEEP_START_ATTEMPTS`]; after the last it stands as Vims's refusal would.
+            // A start that ran and failed is a result, as the wake's is, and is not sent again
+            // ([`retry`]): it stands as Vims's refusal would.
             Came::Failed(why) => {
-                if attempt_of(&entry, &step) < SLEEP_START_ATTEMPTS {
-                    self.again(run, &entry, &step)?;
-                } else {
-                    let why = text::for_comment(&format!("the workspace's start failed: {why}"));
-                    self.start_stands(vims, run, &entry, &step, why);
-                }
+                let why = text::for_comment(&format!("the workspace's start failed: {why}"));
+                self.start_stands(vims, run, &entry, &step, why);
             }
             Came::Refused(refusal) => match retry(&step, attempt_of(&entry, &step), &refusal) {
                 Retry::Again => {

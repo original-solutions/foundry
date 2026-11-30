@@ -89,7 +89,14 @@ enum Retry {
 ///
 /// Any other refusal ends the step with the refusal through P2's comment rule: for a setup
 /// command, the setup, for a body or a turn, the launch, which is then a refused launch. A
-/// `provision` that ran and failed is a result and is never run again.
+/// `provision` that ran and failed is a result and is never run again. So are two steps of a
+/// turn, since P2c names no retry for them:
+///
+/// - an `end-turn:<n>` that ran and failed, or that Vims refused, owes the workspace's one
+///   `stop` instead, which ends what the end could not (P2c, `end_sessions`);
+/// - a `start` sent for a workspace Vims put to sleep that ran and failed stands as a refusal
+///   of it does, as a wake's does: done when the workspace runs after all, and otherwise a
+///   refused launch with Vims's words.
 fn retry(step: &Step, attempt: u32, refusal: &Refusal) -> Retry {
     let again = match step {
         Step::Create | Step::Start(_) => refusal.limit.is_some(),
