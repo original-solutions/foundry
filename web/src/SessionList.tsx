@@ -5,6 +5,7 @@ import type { Glyph } from "./labels";
 import { factoryBadge } from "./FactoryMark";
 import { Named } from "./Now";
 import { needing } from "./needing";
+import { ProjectFace } from "./ProjectFace";
 import { glyphText, StateGlyph, StateLabel } from "./StateGlyph";
 import { TerminalMenu, useTerminalActions } from "./TerminalMenu";
 import { readStored, store } from "./storage";
@@ -275,7 +276,13 @@ function SessionRow({
         }`}
       >
         <StateGlyph glyph={row.glyph} />
-        <span className={`truncate font-medium ${quiet ? "text-neutral-400" : ""}`}>{workspace.name}</span>
+        <span className="flex min-w-0 items-center gap-1.5">
+          <ProjectFace project={workspace.project} className="size-3.5 text-[7px]" />
+          {/* The project gives way first: the workspace's own name tells rows of one project apart. */}
+          <span className="min-w-[3ch] truncate text-neutral-400">{workspace.project}</span>
+          <span className="text-neutral-600">·</span>
+          <span className={`max-w-[75%] shrink-0 truncate font-medium ${quiet ? "text-neutral-400" : ""}`}>{workspace.name}</span>
+        </span>
         {/* The issue as text: the row is already a link, and FactoryMark is one too. */}
         {workspace.factory?.issue !== undefined ? (
           <span className={factoryBadge}>#{workspace.factory.issue}</span>

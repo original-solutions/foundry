@@ -149,6 +149,14 @@ describe("SessionList", () => {
     expect(within(list()!).getByRole("link", { name: "on the laptop / opus: Needs you" }).textContent).toMatch(/laptop/);
   });
 
+  it("says which project each session is for, as the board's card does", async () => {
+    await renderApp(<Held machines={machines()} />);
+    fireEvent.click(button());
+
+    const row = within(list()!).getByRole("link", { name: "fix login / opus: Working" });
+    expect(row.textContent).toMatch(/demo·fix login/);
+  });
+
   it("says a live factory run's stuck session is quiet, as the board does", async () => {
     const records = [sample(ME, 1), workspace(ME, "w1", "fac 162"), terminal(ME, "t1", "w1"), session(ME, "s1", "w1", "t1", "stuck")];
     const run = withFactory(fleet(records, settings()), factoryStatus("p1", { "original-solutions__foundry__162__1": ["w1"] }));
