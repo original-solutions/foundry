@@ -657,9 +657,12 @@ describe("a factory run's stage", () => {
     expect(runStage({ run, step: "building" })?.label).toBe("Building");
     // Two gate tries closed, failed or passed alike: it builds towards the third.
     expect(runStage({ run, step: "building", gateTries: 2 })?.label).toBe("Building · gate attempt 3");
+    // At its gate it says so, with the attempt the gate is on when it is not the first.
+    expect(runStage({ run, step: "building", gating: true })?.label).toBe("Gate");
+    expect(runStage({ run, step: "building", gating: true, gateTries: 1 })?.label).toBe("Gate · attempt 2");
     // Past building the count says nothing about the gate: a run whose gate passed first time has one.
-    expect(runStage({ run, step: "pr-open", gateTries: 1 })?.label).toBe("PR open");
-    expect(runStage({ run, step: "pr-open" })?.label).toBe("PR open");
+    expect(runStage({ run, step: "pr-open", gateTries: 1 })?.label).toBe("In review");
+    expect(runStage({ run, step: "pr-open" })?.label).toBe("In review");
     expect(runStage({ run, step: "claimed" })?.label).toBe("Claimed");
     expect(runStage({ run, step: "triage" })?.label).toBe("Triage");
     // A step a newer daemon sends is said as it is named.
@@ -690,14 +693,14 @@ describe("a factory run's stage", () => {
     expect(needingRows(workspaceIn(statuses))).toEqual([]);
   });
 
-  it("reads a plain Building and PR open on a live run's ready session", () => {
+  it("reads a plain Building and In review on a live run's ready session", () => {
     const building = rows(workspaceIn(factoryStatus("p1", { [run]: ["w1"] })))[3];
     expect([building.label, building.fullLabel]).toEqual(["Building", "Ready — Building. The factory runs this session and archives its workspace when the run moves on."]);
     const open = factoryStatus("p1", { [run]: ["w1"] });
     open.p1.runs[0].step = "pr-open";
     const [ready, shell] = [rows(workspaceIn(open))[3], rows(workspaceIn(open))[6]];
-    expect([ready.label, ready.fullLabel]).toEqual(["PR open", "Ready — PR open. The factory runs this session and archives its workspace when the run moves on."]);
-    expect([shell.label, shell.fullLabel]).toEqual(["PR open", "Open — PR open. The factory archives this workspace, and this shell with it, when the run moves on."]);
+    expect([ready.label, ready.fullLabel]).toEqual(["In review", "Ready — In review. The factory runs this session and archives its workspace when the run moves on."]);
+    expect([shell.label, shell.fullLabel]).toEqual(["In review", "Open — In review. The factory archives this workspace, and this shell with it, when the run moves on."]);
   });
 
   it("keeps a held-up run's ready session's reason, and a live run's working session Working", () => {

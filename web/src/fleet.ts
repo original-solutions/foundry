@@ -316,6 +316,8 @@ export interface FactoryRun {
   reason?: string;
   step?: string;
   gateTries?: number;
+  /** A `building` run whose pull request waits on its gate: its status says so, or a gate workspace of it is on the board. */
+  gating?: boolean;
 }
 
 /**
@@ -330,19 +332,30 @@ export const QUIET = "Quiet 10+ min";
  */
 export function factoryRuns(statuses: Record<string, FactoryStatus> | undefined): (workspace: WorkspaceView) => FactoryRun | undefined {
   const named = new Map<string, FactoryRun>();
+  const gates = new Map<string, FactoryRun>();
   for (const status of Object.values(statuses ?? {})) {
     const runs: { workspaces: string[]; stands: Omit<FactoryRun, "issue" | "url"> }[] = [
-      ...status.runs.map((r) => ({ workspaces: r.workspaces, stands: { run: r.run, step: r.step, ...(r.gate_retries_used > 0 && { gateTries: r.gate_retries_used }) } })),
+      ...status.runs.map((r) => ({ workspaces: r.workspaces, stands: { run: r.run, step: r.step, ...(r.gate_retries_used > 0 && { gateTries: r.gate_retries_used }), ...(r.gating && { gating: true }) } })),
       ...status.held_up.map((h) => ({ workspaces: h.workspaces ?? [], stands: { run: h.run, held: h.kind, reason: h.reason } })),
     ];
     for (const { workspaces, stands } of runs) {
       const parts = parseRun(stands.run);
       const mark: FactoryRun = { ...stands, ...(parts && { issue: parts.issue, url: issueUrl(parts) }) };
       for (const workspace of workspaces) named.set(`${status.project}/${workspace}`, mark);
+      // A status does not list a run's gate workspaces; their names do (`fac/<issue>-<attempt>-g<k>`, P2's "A run").
+      if (parts && !stands.held) gates.set(`${status.project}/fac/${parts.issue}-${parts.attempt}`, { ...mark, gating: true });
     }
   }
-  return (workspace) => named.get(`${workspace.projectId}/${workspace.id}`);
+  return (workspace) => {
+    const listed = named.get(`${workspace.projectId}/${workspace.id}`);
+    if (listed) return listed;
+    const run = GATE_NAME.exec(workspace.name)?.[1];
+    return run === undefined ? undefined : gates.get(`${workspace.projectId}/${run}`);
+  };
 }
+
+/** A gate workspace's name, with the build's name before its `-g<k>`. */
+const GATE_NAME = /^(fac\/\d+-\d+)-g\d+$/;
 
 /** Whether the factory tends a workspace: its run is live, not held up for a person, so nothing in it needs you (G14). */
 export const tendedByFactory = (run: FactoryRun | undefined): boolean => run !== undefined && !run.held;
@@ -377,7 +390,7 @@ export const needsYouIn = (glyph: Glyph, run: FactoryRun | undefined): boolean =
 export function withFactory(machines: MachineView[], statuses: Record<string, FactoryStatus> | undefined, factories: Record<string, ProjectFactory> = {}): MachineView[] {
   if (!statuses) return machines;
   const runOf = factoryRuns(statuses);
-  return machines.map((machine) => ({
+  const marked = machines.map((machine) => ({
     ...machine,
     workspaces: machine.workspaces.map((workspace) => {
       const factory = runOf(workspace);
@@ -385,6 +398,11 @@ export function withFactory(machines: MachineView[], statuses: Record<string, Fa
       return workspace.projectId in statuses || !factories[workspace.projectId]?.on ? workspace : { ...workspace, statusUnknown: true as const };
     }),
   }));
+  // A building run with a gate workspace on the board is at its gate, though an older daemon's status does not say so.
+  const gated = new Set(marked.flatMap((m) => m.workspaces).flatMap((w) => (w.factory && GATE_NAME.test(w.name) ? [w.factory.run] : [])));
+  if (gated.size === 0) return marked;
+  const atGate = (run: FactoryRun) => (run.step === "building" && !run.gating && gated.has(run.run) ? { ...run, gating: true } : run);
+  return marked.map((machine) => ({ ...machine, workspaces: machine.workspaces.map((w) => (w.factory ? { ...w, factory: atGate(w.factory) } : w)) }));
 }
 
 /** What a workspace shows as its branch: its branch, or the first 7 characters of its commit when it is on one. */
@@ -499,12 +517,12 @@ function cut(text: string, room: number): string {
 }
 
 /** A live run's steps as the daemon names them (its issue's `factory:` label, or `claimed`), in words. */
-const stepWords: Record<string, string> = { "pr-open": "PR open" };
+const stepWords: Record<string, string> = { "pr-open": "In review" };
 
 /**
  * Where factory run `run` stands, in the words every view shows on its workspace's terminals at
  * rest (`rows`): "Stuck · gate red: make check fails on main", "Needs info · …", "Building",
- * "Building · gate attempt 2", "PR open". A held-up run's label carries its reason's first line, cut
+ * "Building · gate attempt 2", "Gate · attempt 2", "In review". A held-up run's label carries its reason's first line, cut
  * to fit `LABEL_ROOM`; `full` has all of it. Nothing for a run whose stage is not known.
  */
 export function runStage(run: FactoryRun): { label: string; full: string } | undefined {
@@ -518,6 +536,10 @@ export function runStage(run: FactoryRun): { label: string; full: string } | und
   if (!run.step) return undefined;
   const step = stepWords[run.step] ?? `${run.step.charAt(0).toUpperCase()}${run.step.slice(1).replaceAll("-", " ")}`;
   // The tries closed so far, passed or sent back, so a building run is on the next; past building the count says nothing.
+  if (run.gating) {
+    const label = run.gateTries ? `Gate · attempt ${run.gateTries + 1}` : "Gate";
+    return { label, full: label };
+  }
   const label = run.gateTries && run.step === "building" ? `${step} · gate attempt ${run.gateTries + 1}` : step;
   return { label, full: label };
 }

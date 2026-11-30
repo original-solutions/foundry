@@ -1,9 +1,32 @@
-import type { Changes } from "./api";
-import { byUrgency, needsYouIn, rows, type FactoryRun, type MachineView, type Row, type WorkspaceView } from "./fleet";
+import type { Changes, FactoryStatus } from "./api";
+import { issueUrl, parseRun } from "./factory";
+import { byUrgency, needsYouIn, rows, tendedByFactory, type FactoryRun, type MachineView, type Row, type WorkspaceView } from "./fleet";
 import { addsSteps, needsYou, urgency, type Glyph } from "./labels";
 
-/** Where a workspace sits on the board: it needs a person, it is busy, or nothing is happening. */
-export type Lane = "needs" | "working" | "quiet";
+/**
+ * Where a workspace sits on the board: it needs a person; a live factory run's, by its run's step
+ * (triage, building, at its gate, in review); or by hand, busy or with nothing happening.
+ */
+export type Lane = "needs" | "triage" | "building" | "gate" | "review" | "working" | "quiet";
+
+/** The lanes in the board's order: what needs you, then a factory run's steps as it moves, then the work by hand. */
+export const laneOrder: Lane[] = ["needs", "triage", "building", "gate", "review", "working", "quiet"];
+
+/** The lane of a live run's step; none for a held-up run or a step it does not know. */
+function stepLane(run: FactoryRun | undefined): Lane | undefined {
+  if (!run || !tendedByFactory(run)) return undefined;
+  switch (run.step) {
+    case "claimed":
+    case "triage":
+      return "triage";
+    case "building":
+      return run.gating ? "gate" : "building";
+    case "pr-open":
+      return "review";
+    default:
+      return undefined;
+  }
+}
 
 export interface Card {
   workspace: WorkspaceView;
@@ -22,8 +45,10 @@ export interface Card {
  * are quiet.
  */
 const laneOf = (glyph: Glyph | undefined, run: FactoryRun | undefined): Lane => {
+  if (glyph !== undefined && needsYouIn(glyph, run)) return "needs";
+  const step = stepLane(run);
+  if (step) return step;
   if (glyph === undefined) return "quiet";
-  if (needsYouIn(glyph, run)) return "needs";
   return needsYou.includes(glyph) || addsSteps.includes(glyph) ? "working" : "quiet";
 };
 
@@ -51,7 +76,7 @@ export function lanes(machines: MachineView[], all: Card[] = cards(machines)): {
   const placed = all
     .filter((card) => !card.workspace.factory?.held || card.rows.some((r) => needsYouIn(r.glyph, card.workspace.factory)))
     .map((card) => ({ card, lane: laneOf(card.lead?.glyph, card.workspace.factory) }));
-  return (["needs", "working", "quiet"] as const)
+  return laneOrder
     .map((lane) => ({ lane, cards: placed.filter((c) => c.lane === lane).map((c) => c.card).sort((a, b) => rank(a) - rank(b)) }))
     .filter((l) => l.cards.length > 0);
 }
@@ -64,9 +89,11 @@ export function lanes(machines: MachineView[], all: Card[] = cards(machines)): {
  */
 export function glance(board: { lane: Lane; cards: Card[] }[], needs: number): string {
   const count = (lane: Lane) => board.find((l) => l.lane === lane)?.cards.length ?? 0;
+  // A factory run on its way, from triage to its gate, works too.
+  const busy = count("triage") + count("building") + count("gate") + count("working");
   return [
     needs === 0 ? "Nothing needs you" : `${needs} ${needs === 1 ? "needs" : "need"} you`,
-    ...(count("working") ? [`${count("working")} working`] : []),
+    ...(busy ? [`${busy} working`] : []),
     ...(count("quiet") ? [`${count("quiet")} quiet`] : []),
   ].join(" · ");
 }
@@ -79,4 +106,35 @@ export function topFiles(changes: Changes, count: number): { names: string[]; mo
     .slice(0, count)
     .map((f) => f.path);
   return { names, more: changes.files.length - names.length };
+}
+
+/** A factory run whose pull request is open, with no workspace left on the board: the daemon archived its build. */
+export interface OpenPr {
+  run: string;
+  issue: number;
+  url: string;
+  title: string;
+  /** Its project's name. */
+  project: string;
+  /** The machine it built on, by id. */
+  machine: string;
+  minutes: number;
+}
+
+/**
+ * The runs in `statuses` whose pull request is open (`pr-open`) and none of whose workspaces is
+ * among `all`, the board's cards: once its gate passes the daemon archives the build, so the run
+ * would leave the board while its pull request waits for review. A run with a workspace still on
+ * the board shows as that workspace's card instead. In each project's order.
+ */
+export function openPrs(statuses: Record<string, FactoryStatus> | undefined, all: Card[], projects: { id: string; name: string }[]): OpenPr[] {
+  const shown = new Set(all.map((c) => `${c.workspace.projectId}/${c.workspace.id}`));
+  return Object.values(statuses ?? {}).flatMap((status) =>
+    status.runs.flatMap((r) => {
+      const parts = parseRun(r.run);
+      if (r.step !== "pr-open" || !parts || r.workspaces.some((w) => shown.has(`${status.project}/${w}`))) return [];
+      const project = projects.find((p) => p.id === status.project)?.name ?? status.project;
+      return [{ run: r.run, issue: parts.issue, url: issueUrl(parts), title: r.title, project, machine: r.machine, minutes: r.minutes_used }];
+    }),
+  );
 }

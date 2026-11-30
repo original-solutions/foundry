@@ -812,9 +812,9 @@ describe("Board and the factory", () => {
     expect(within(run).queryByRole("link", { name: /^factory/ })).toBeNull();
   });
 
-  it("keeps a factory session P1 marks stuck under working, quiet 10+ min, and leaves a held-up run with nothing to answer off the lanes", async () => {
+  it("keeps a factory session P1 marks stuck under its run's step, quiet 10+ min, and leaves a held-up run with nothing to answer off the lanes", async () => {
     await show(withFactory(fleet(factoryRecords(), settings()), factoryStatuses()));
-    const working = screen.getByRole("region", { name: "Working" });
+    const working = screen.getByRole("region", { name: "Building" });
     expect(within(within(working).getByRole("article", { name: "fac 162" })).getByText("Quiet 10+ min")).toBeDefined();
     expect(screen.queryByRole("article", { name: "fac 170" })).toBeNull();
     expect(screen.queryByRole("region", { name: "Needs you" })).toBeNull();
@@ -851,7 +851,18 @@ describe("Board and the factory", () => {
     const needs = screen.getByRole("region", { name: "Needs you" });
     expect(within(needs).getByRole("article", { name: "fac 170" })).toBeDefined();
     expect(within(needs).getByText("2")).toBeDefined();
-    expect(within(screen.getByRole("region", { name: "Working" })).getByText("1")).toBeDefined();
+    expect(within(screen.getByRole("region", { name: "Building" })).getByText("1")).toBeDefined();
+  });
+
+  it("keeps a run whose pull request is open in In review by its issue, once its build workspace has left the board", async () => {
+    const statuses = factoryStatus("p1", { "original-solutions__foundry__175__1": ["archived"] });
+    statuses.p1.runs[0].step = "pr-open";
+    statuses.p1.runs[0].title = "feat: the clock";
+    await show(fleet(factoryRecords(), settings()), vi.fn(), { factory: statuses });
+    const prs = screen.getByRole("region", { name: "In review" });
+    const run = within(prs).getByRole("article", { name: "feat: the clock" });
+    expect(within(run).getByRole("link", { name: "factory #175" }).getAttribute("href")).toBe("https://github.com/original-solutions/foundry/issues/175");
+    expect(within(run).getByText("demo")).toBeDefined();
   });
 
   it("marks a factory run's line and shows a commit's line by its commit in the list too", async () => {

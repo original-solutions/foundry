@@ -2,7 +2,7 @@ import { useMutation, useMutationState, useQuery, type MutationState } from "@ta
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import { ARCHIVE_ICON, TerminalMenu, useTerminalActions } from "./TerminalMenu";
 import { Children, useId, useState } from "react";
-import { cards, glance, lanes, topFiles, type Card, type Lane } from "./lanes";
+import { cards, glance, laneOrder, lanes, openPrs, topFiles, type Card, type Lane, type OpenPr } from "./lanes";
 import { viewLook } from "./Modal";
 import { StepChips } from "./NextSteps";
 import { nextSteps } from "./next";
@@ -14,7 +14,7 @@ import { changesQuery } from "./ChangesPanel";
 import { ShipLine, shippingQuery } from "./Shipping";
 import { splitPath, totals } from "./changes";
 import { branchOf, factoryLetsGo, rows as rowsOf, type MachineView } from "./fleet";
-import type { Project } from "./api";
+import type { FactoryStatus, Project } from "./api";
 import { FactoryMark } from "./FactoryMark";
 import { Composer, useCreateWorkspace } from "./Composer";
 import { couldNot, plural, words, type Glyph } from "./labels";
@@ -54,10 +54,26 @@ export { BOARD_BUSY_EVERY };
 /** A card shows this many terminals, then says how many more. */
 const ROWS_SHOWN = 4;
 
-const laneTitle: Record<Lane, string> = { needs: "Needs you", working: "Working", quiet: "Quiet" };
-const laneHint: Record<Lane, string> = { needs: "Asked you something, stuck or failed", working: "An agent is working or starting", quiet: "Nothing is happening" };
-const laneTone: Record<Lane, string> = { needs: "text-amber-300", working: "text-sky-300", quiet: "text-neutral-400" };
-const laneGlyph: Record<Lane, Glyph> = { needs: "waiting", working: "working", quiet: "ready" };
+const laneTitle: Record<Lane, string> = { needs: "Needs you", triage: "Triage", building: "Building", gate: "Gate", review: "In review", working: "Working", quiet: "Quiet" };
+const laneHint: Record<Lane, string> = {
+  needs: "Asked you something, stuck or failed",
+  triage: "The factory claimed the issue and is setting up its workspace",
+  building: "An agent builds the issue, or fixes what the gate or a review sent back",
+  gate: "The draft pull request is being gated, or waits on its required checks",
+  review: "The gate passed and the pull request is ready for review. A review comment sends it back to Building",
+  working: "An agent is working or starting",
+  quiet: "Nothing is happening",
+};
+const laneTone: Record<Lane, string> = {
+  needs: "text-amber-300",
+  triage: "text-neutral-300",
+  building: "text-sky-300",
+  gate: "text-violet-300",
+  review: "text-emerald-300",
+  working: "text-sky-300",
+  quiet: "text-neutral-400",
+};
+const laneGlyph: Record<Lane, Glyph> = { needs: "waiting", triage: "starting", building: "working", gate: "working", review: "ready", working: "working", quiet: "ready" };
 
 /**
  * The view with nothing open: every workspace in the fleet as a card, in lanes by what it needs
@@ -88,6 +104,7 @@ const laneGlyph: Record<Lane, Glyph> = { needs: "waiting", working: "working", q
 export function Board({
   machines: fleetWide,
   projects,
+  factory,
   onJump,
   onChanges,
   onSteps,
@@ -98,6 +115,8 @@ export function Board({
   machines: MachineView[];
   /** The fleet's projects, which a new task is started in. */
   projects: Project[];
+  /** Each project's factory status, for the runs whose pull request is open and whose build has left the board. */
+  factory?: Record<string, FactoryStatus>;
   onJump: () => void;
   /** Called with the session a new task started, so the layout lands in it, and the daemon's warning about its create, if any. */
   onCreated: (session: string, warning: string | null) => void;
@@ -122,7 +141,10 @@ export function Board({
   const launch = useCreateWorkspace();
   // Every card once, sorted once: the lanes, the needs-you count and the shipping grouping all read it.
   const all = cards(machines);
-  const board = lanes(machines, all);
+  // A run whose pull request is open has had its build archived: it shows in In review by its run.
+  const prs = openPrs(factory, cards(fleetWide), projects).filter((pr) => !only || pr.machine === only.id);
+  const workspaceLanes = lanes(machines, all);
+  const board = prs.length > 0 && !workspaceLanes.some((l) => l.lane === "review") ? withLane(workspaceLanes, "review") : workspaceLanes;
   const needs = board.find((l) => l.lane === "needs")?.cards.length ?? 0;
   const waiting = needing(machines, board).length;
   const alerts = useFleetAlerts();
@@ -197,14 +219,15 @@ export function Board({
                       hint={laneHint[lane]}
                       tone={laneTone[lane]}
                       icon={<StateGlyph glyph={laneGlyph[lane]} still />}
-                      count={lane === "needs" ? waiting : cards.length}
+                      count={lane === "needs" ? waiting : lane === "review" ? cards.length + prs.length : cards.length}
                       list={layout === "list"}
                       after={lane === "needs" ? <FleetAlerts {...alerts} /> : undefined}
                       actions={lane === "quiet" ? <Tidy over={over} empty={empty} stale={stale} sweep={sweep} /> : undefined}
                     >
-                      {cards.map((card) => (
-                        <Shown key={card.workspace.id} card={card} showMachine={several} onChanges={onChanges} />
-                      ))}
+                      {[
+                        ...cards.map((card) => <Shown key={card.workspace.id} card={card} showMachine={several} onChanges={onChanges} />),
+                        ...(lane === "review" ? prs.map((pr) => <PrRun key={pr.run} pr={pr} machine={several ? fleetWide.find((m) => m.id === pr.machine)?.name : undefined} list={layout === "list"} />) : []),
+                      ]}
                     </LaneSection>
                   ))}
             </>
@@ -212,6 +235,56 @@ export function Board({
         </div>
       </div>
     </div>
+  );
+}
+
+/** `board` with an empty `lane` added in its place in the board's order. */
+function withLane(board: { lane: Lane; cards: Card[] }[], lane: Lane): { lane: Lane; cards: Card[] }[] {
+  return [...board, { lane, cards: [] }].sort((a, b) => laneOrder.indexOf(a.lane) - laneOrder.indexOf(b.lane));
+}
+
+/**
+ * A factory run whose pull request is open, from its status: its build workspace is archived, so
+ * there is no terminal to open. Its issue title, its project, the machine it built on and the
+ * minutes it took; the issue links to GitHub, where its pull request is. A card, or a line in the list.
+ */
+function PrRun({ pr, machine, list }: { pr: OpenPr; machine?: string; list: boolean }) {
+  const id = useId();
+  const issue = (
+    <a href={pr.url} target="_blank" rel="noreferrer" aria-label={`factory #${pr.issue}`} title="Open its issue" className="shrink-0 rounded border border-violet-500/40 px-1 text-[10px] leading-4 font-medium text-violet-300 hover:bg-violet-500/10">
+      #{pr.issue}
+    </a>
+  );
+  const where = (
+    <span className="flex min-w-0 items-center gap-1.5 text-xs text-neutral-500">
+      <ProjectFace project={pr.project} />
+      <span className="truncate">{pr.project}</span>
+      <span className="text-neutral-600">·</span>
+      <span className="shrink-0">{plural(pr.minutes, "min")}</span>
+      {machine && <span className="shrink-0">· {machine}</span>}
+    </span>
+  );
+  if (list)
+    return (
+      <article aria-labelledby={id} className="flex items-center gap-3 px-4 py-2.5">
+        <h3 id={id} className="min-w-0 flex-1 truncate text-sm font-medium text-neutral-100" title={pr.title}>
+          {pr.title || `Issue ${pr.issue}`}
+        </h3>
+        {issue}
+        <span className="hidden min-w-0 sm:flex">{where}</span>
+      </article>
+    );
+  return (
+    <article aria-labelledby={id} className="relative flex flex-col gap-1 overflow-hidden rounded-xl border border-neutral-800 bg-neutral-900/60 px-4 py-3">
+      <span aria-hidden="true" className="absolute inset-y-0 left-0 w-1 bg-emerald-500/70" />
+      <div className="flex items-baseline gap-2">
+        <h3 id={id} className="line-clamp-2 min-w-0 flex-1 text-[15px] font-semibold text-neutral-100" title={pr.title}>
+          {pr.title || `Issue ${pr.issue}`}
+        </h3>
+        {issue}
+      </div>
+      {where}
+    </article>
   );
 }
 

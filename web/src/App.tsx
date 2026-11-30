@@ -468,6 +468,7 @@ function Layout() {
                         <Board
                           machines={machines}
                           projects={state.settings.projects}
+                          factory={state.factory}
                           onJump={openJump}
                           onCreated={started}
                           onChanges={openChanges}

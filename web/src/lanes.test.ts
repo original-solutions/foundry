@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Changes, HeldUp } from "./api";
-import { cards, glance, lanes, topFiles } from "./lanes";
+import { cards, glance, lanes, openPrs, topFiles } from "./lanes";
 import { needing } from "./needing";
 import { factoryRuns, fleet, QUIET, withFactory } from "./fleet";
 import { factoryStatus, ME, OTHER, sample, session, settings, terminal, workspace } from "./test-fixtures";
@@ -126,11 +126,11 @@ describe("lanes of factory runs", () => {
     expect(of(board[0].workspaces[0])).toBeUndefined();
   });
 
-  it("keeps a factory session P1 marks stuck under working, shown as Quiet 10+ min, while a session by hand that is stuck needs you", () => {
+  it("keeps a factory session P1 marks stuck under its run's step, shown as Quiet 10+ min, while a session by hand that is stuck needs you", () => {
     const result = lanes(withFactory(board, factoryStatus("p1", { "o__r__162__1": ["w1"] })));
     expect(named(result)).toEqual([
       ["needs", ["by hand"]],
-      ["working", ["fac/162-1"]],
+      ["building", ["fac/162-1"]],
       ["quiet", ["fac/170-1"]],
     ]);
     const quiet = result[1].cards[0];
@@ -143,7 +143,7 @@ describe("lanes of factory runs", () => {
     const statuses = factoryStatus("p1", { "o__r__162__1": ["w1"] }, { "o__r__170__1": { kind: "stuck", workspaces: ["w2"] } });
     expect(named(lanes(withFactory(board, statuses)))).toEqual([
       ["needs", ["by hand"]],
-      ["working", ["fac/162-1"]],
+      ["building", ["fac/162-1"]],
     ]);
     const info = factoryStatus("p1", {}, { "o__r__170__1": { kind: "needs_info", workspaces: ["w2"] } });
     // With no live run, w1's stuck session is P1's to show, so it needs you as any other would.
@@ -171,12 +171,72 @@ describe("lanes of factory runs", () => {
 
   it("keeps a live run's session that waits for an answer out of needs you", () => {
     const asks = fleet([sample(ME, 1), workspace(ME, "w1", "fac/162-1"), terminal(ME, "t1", "w1"), session(ME, "s1", "w1", "t1", "waiting_for_you")], settings({ machines: [] }));
-    expect(named(lanes(withFactory(asks, factoryStatus("p1", { "o__r__162__1": ["w1"] }))))).toEqual([["working", ["fac/162-1"]]]);
+    expect(named(lanes(withFactory(asks, factoryStatus("p1", { "o__r__162__1": ["w1"] }))))).toEqual([["building", ["fac/162-1"]]]);
   });
 
   it("reads statuses from an older peer whose held-up runs name no workspaces", () => {
     const statuses = factoryStatus("p1", {});
     statuses.p1.held_up = [{ run: "o__r__170__1", kind: "stuck", reason: "why" } as HeldUp];
     expect(named(lanes(withFactory(board, statuses)))[0]).toEqual(["needs", ["fac/162-1", "by hand"]]);
+  });
+});
+
+describe("lanes of a factory run's stages", () => {
+  const RUN = "o__r__162__1";
+  const records = [
+    sample(ME, 1),
+    workspace(ME, "w1", "fac/162-1"),
+    terminal(ME, "t1", "w1"),
+    session(ME, "s1", "w1", "t1", "idle"),
+    workspace(ME, "w2", "by hand"),
+    terminal(ME, "t2", "w2"),
+    session(ME, "s2", "w2", "t2", "working"),
+  ];
+  const board = fleet(records, settings({ machines: [] }));
+  const at = (step: string, gating?: boolean) => {
+    const statuses = factoryStatus("p1", { [RUN]: ["w1"] });
+    statuses.p1.runs[0].step = step;
+    if (gating !== undefined) statuses.p1.runs[0].gating = gating;
+    return statuses;
+  };
+  const laneOf = (statuses: ReturnType<typeof at>, machines = board) => lanes(withFactory(machines, statuses)).find((l) => l.cards.some((c) => c.workspace.id === "w1"))?.lane;
+
+  it("puts a live run's workspace in the lane of its step, whatever its session is doing", () => {
+    expect(laneOf(at("claimed"))).toBe("triage");
+    expect(laneOf(at("triage"))).toBe("triage");
+    expect(laneOf(at("building"))).toBe("building");
+    expect(laneOf(at("building", true))).toBe("gate");
+    expect(laneOf(at("pr-open"))).toBe("review");
+  });
+
+  it("orders the lanes as a run moves, needs you first and the workspaces by hand after the factory's", () => {
+    const result = lanes(withFactory(board, at("building", true)));
+    expect(result.map((l) => l.lane)).toEqual(["gate", "working"]);
+  });
+
+  it("puts a run's gate workspace, named for the run, in the gate lane with the run's mark, and so its build workspace too", () => {
+    const withGate = fleet([...records, workspace(ME, "w9", "fac/162-1-g2"), terminal(ME, "t9", "w9")], settings({ machines: [] }));
+    // An older daemon sends no gating flag: the gate workspace alone says the run is at its gate.
+    const result = lanes(withFactory(withGate, at("building")));
+    const gate = result.find((l) => l.lane === "gate")!;
+    expect(gate.cards.map((c) => c.workspace.name).sort()).toEqual(["fac/162-1", "fac/162-1-g2"]);
+    expect(gate.cards.find((c) => c.workspace.id === "w9")?.workspace.factory?.issue).toBe(162);
+  });
+
+  it("leaves a gate workspace of another attempt or project unmarked", () => {
+    const other = fleet([...records, workspace(ME, "w9", "fac/162-2-g1"), workspace(ME, "w8", "fac/162-1-g1", { project: "p2" })], settings({ machines: [] }));
+    const marked = withFactory(other, at("building"))[0].workspaces.filter((w) => w.factory).map((w) => w.name);
+    expect(marked).toEqual(["fac/162-1"]);
+  });
+});
+
+describe("openPrs", () => {
+  it("lists the runs whose pull request is open and that have no workspace on the board, with their project's name", () => {
+    const statuses = factoryStatus("p1", { "o__r__162__1": ["gone"], "o__r__163__1": ["w1"], "o__r__164__1": [] });
+    statuses.p1.runs[0].step = "pr-open";
+    statuses.p1.runs[1].step = "pr-open";
+    const board = fleet([sample(ME, 1), workspace(ME, "w1", "fac/163-1"), terminal(ME, "t1", "w1")], settings({ machines: [] }));
+    const prs = openPrs(statuses, cards(withFactory(board, statuses)), [{ id: "p1", name: "demo" }]);
+    expect(prs.map((p) => [p.issue, p.project, p.url])).toEqual([[162, "demo", "https://github.com/o/r/issues/162"]]);
   });
 });

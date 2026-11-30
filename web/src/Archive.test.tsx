@@ -315,7 +315,7 @@ describe("ArchiveDialog", () => {
       expect(regions[0]).toBe(factory);
       const issue = within(factory).getByRole("link", { name: "#524" });
       expect(issue.getAttribute("href")).toBe("https://github.com/original-solutions/foundry/issues/524");
-      expect(factory.textContent).toContain("PR open");
+      expect(factory.textContent).toContain("In review");
       expect(factory.textContent).toContain(
         "The factory is still running this. It ends the session and archives this workspace itself when the pull request is ready for review, or when the run ends. You don't need to archive it.",
       );
