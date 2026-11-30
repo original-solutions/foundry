@@ -3004,6 +3004,7 @@ fn vims_status(project: ProjectId, holder: MachineId) -> FactoryStatus {
                 unreachable: false,
                 waits_on: Some("Vims's quota".into()),
             }),
+            gating: false,
         }],
         held_up: vec![],
         gate_infra: vec![],

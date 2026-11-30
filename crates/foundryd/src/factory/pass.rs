@@ -2511,6 +2511,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                         workspaces: workspaces_of(&k.seen),
                         sessions: sessions_of(&k.seen),
                         host: None,
+                        gating: state == Some(State::Building) && k.seen.pr_reported,
                         run,
                     });
                 }
@@ -5238,6 +5239,41 @@ mod tests {
                 said.iter().any(|s| s.contains("gate")),
                 "the gate step ran for the run: {report:?}"
             );
+        }
+
+        #[test]
+        fn a_building_run_is_gating_in_its_status_once_its_session_reports_its_pull_request() {
+            let mut rig = Rig::new();
+            let run = building_with_report(&mut rig);
+            rig.hub.lock().pulls.insert(12, "fac/5-1".into());
+            rig.worker.inner.on_turn(Ok(TurnText {
+                message: format!("Done.\nFACTORY-DONE: https://github.com/{REPO}/pull/12"),
+                question: None,
+            }));
+            rig.pass();
+            let status = rig.status();
+            let live = status.runs.iter().find(|r| r.run == run);
+            let live = live.unwrap_or_else(|| panic!("the run is live: {status:?}"));
+            assert_eq!(
+                live.step, "building",
+                "the label stays building through the gate"
+            );
+            assert!(live.gating, "{live:?}");
+        }
+
+        #[test]
+        fn a_run_still_in_triage_is_not_gating_in_its_status() {
+            let mut rig = Rig::new();
+            rig.hub.issue(3, &["factory:triage"]);
+            rig.hub
+                .edit(3, |issue| issue.assignees = vec![LOGIN.into()]);
+            let run = rig.run_in(3, 1, State::Triage);
+            rig.pass();
+            let status = rig.status();
+            let live = status.runs.iter().find(|r| r.run == run);
+            let live = live.unwrap_or_else(|| panic!("the run is live: {status:?}"));
+            assert_eq!(live.step, "triage");
+            assert!(!live.gating, "{live:?}");
         }
     }
 

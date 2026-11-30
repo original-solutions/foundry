@@ -656,6 +656,11 @@ pub struct LiveRun {
     /// before [`HOSTS_SINCE`](crate::messages::HOSTS_SINCE) reads every run as it always has.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host: Option<RunOnHost>,
+    /// Whether a `building` run's session has reported its pull request, which now waits on its
+    /// gate or its required checks. The label stays `building` until the gate passes, so the
+    /// step alone cannot say it. Not written when false, so an older peer reads the run as before.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub gating: bool,
 }
 
 /// A run's place on its host, as its lease holder sees it.
@@ -1303,6 +1308,7 @@ pub(crate) mod tests {
                 workspaces: vec![WorkspaceId::random(), WorkspaceId::random()],
                 sessions: vec![SessionId::random()],
                 host: None,
+                gating: false,
             }],
             held_up: vec![
                 HeldUp {

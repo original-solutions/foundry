@@ -677,6 +677,7 @@ mod tests {
             workspaces: vec![],
             sessions: vec![],
             host: None,
+            gating: false,
         }];
         let held_up = vec![HeldUp {
             run: run(7),

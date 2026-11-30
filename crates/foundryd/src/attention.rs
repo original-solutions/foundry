@@ -3397,6 +3397,7 @@ mod tests {
             workspaces,
             sessions,
             host: None,
+            gating: false,
         });
         status
     }
@@ -4029,6 +4030,7 @@ mod tests {
             workspaces: Vec::new(),
             sessions: vec![session],
             host: None,
+            gating: false,
         });
         let record = FactoryRecord {
             owner: served.me,
