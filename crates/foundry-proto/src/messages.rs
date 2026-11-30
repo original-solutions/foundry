@@ -449,6 +449,7 @@ mod tests {
                 online: Some(vec![MachineId::random(), MachineId::random()]),
                 held: BTreeMap::new(),
                 protocols: BTreeMap::new(),
+                capabilities: BTreeMap::new(),
             },
             UiMessage::State {
                 protocol: PROTOCOL,
@@ -457,6 +458,7 @@ mod tests {
                 online: None,
                 held: BTreeMap::new(),
                 protocols: BTreeMap::new(),
+                capabilities: BTreeMap::new(),
             },
             UiMessage::Record {
                 protocol: PROTOCOL,
@@ -502,6 +504,7 @@ mod tests {
             online: Some(vec![me]),
             held: BTreeMap::new(),
             protocols: BTreeMap::new(),
+            capabilities: BTreeMap::new(),
         };
         let json = serde_json::to_value(&state).unwrap();
         assert_eq!(json["online"], serde_json::json!([me]), "{json}");
@@ -517,6 +520,7 @@ mod tests {
                 online: None,
                 held: BTreeMap::new(),
                 protocols: BTreeMap::new(),
+                capabilities: BTreeMap::new(),
             }
         );
 
@@ -527,6 +531,7 @@ mod tests {
             online: None,
             held: BTreeMap::new(),
             protocols: BTreeMap::new(),
+            capabilities: BTreeMap::new(),
         };
         let json = serde_json::to_value(&none).unwrap();
         assert!(json.get("online").is_none(), "{json}");
@@ -542,6 +547,7 @@ mod tests {
             online: None,
             held: [(a, MachineHeld::default())].into(),
             protocols: [(a, 6), (b, 5)].into(),
+            capabilities: [(a, Capabilities::of(6)), (b, Capabilities::of(5))].into(),
         };
         assert_round_trip(&state);
         let json = serde_json::to_value(&state).unwrap();
@@ -566,9 +572,65 @@ mod tests {
             online: None,
             held: BTreeMap::new(),
             protocols: BTreeMap::new(),
+            capabilities: BTreeMap::new(),
         };
         let json = serde_json::to_value(&empty).unwrap();
         assert!(json.get("held").is_none() && json.get("protocols").is_none());
+    }
+
+    #[test]
+    fn what_a_protocol_lets_a_machine_take_is_read_from_the_protocol_it_speaks() {
+        let both = |machine_settings, hosts| Capabilities {
+            machine_settings,
+            hosts,
+        };
+        assert_eq!(Capabilities::of(6), both(false, false));
+        assert_eq!(Capabilities::of(MACHINE_SETTINGS_SINCE - 1), both(false, false));
+        assert_eq!(Capabilities::of(7), both(true, false));
+        assert_eq!(Capabilities::of(8), both(true, true));
+        assert_eq!(Capabilities::of(PROTOCOL), both(true, true));
+        assert_eq!(Capabilities::default(), both(false, false));
+    }
+
+    #[test]
+    fn a_state_carries_capabilities_and_parses_without_them() {
+        let (a, b) = (MachineId::random(), MachineId::random());
+        let state = UiMessage::State {
+            protocol: PROTOCOL,
+            records: vec![],
+            settings: SharedSettings::default(),
+            online: None,
+            held: BTreeMap::new(),
+            protocols: [(a, 7), (b, 5)].into(),
+            capabilities: [(a, Capabilities::of(7)), (b, Capabilities::of(5))].into(),
+        };
+        assert_round_trip(&state);
+        let json = serde_json::to_value(&state).unwrap();
+        assert_eq!(
+            json["capabilities"][a.to_string()],
+            serde_json::json!({"machine_settings": true, "hosts": false}),
+            "{json}"
+        );
+
+        let mut without = json.clone();
+        without.as_object_mut().unwrap().remove("capabilities");
+        let UiMessage::State { capabilities, .. } = serde_json::from_value(without).unwrap()
+        else {
+            panic!("not a state");
+        };
+        assert!(capabilities.is_empty());
+
+        let empty = UiMessage::State {
+            protocol: PROTOCOL,
+            records: vec![],
+            settings: SharedSettings::default(),
+            online: None,
+            held: BTreeMap::new(),
+            protocols: BTreeMap::new(),
+            capabilities: BTreeMap::new(),
+        };
+        let json = serde_json::to_value(&empty).unwrap();
+        assert!(json.get("capabilities").is_none(), "{json}");
     }
 
     #[test]
@@ -784,6 +846,7 @@ mod tests {
                     online: None,
                     held: BTreeMap::new(),
                     protocols: BTreeMap::new(),
+                    capabilities: BTreeMap::new(),
                 },
             ),
             (

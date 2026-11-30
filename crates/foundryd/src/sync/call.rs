@@ -1036,6 +1036,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_carried_call_to_a_route_that_is_not_carried_is_400_with_the_sentence_and_a_reason() {
+        let (me, caller) = (MachineId::random(), MachineId::random());
+        let (_dir, owner, _) = listing(me, caller);
+        let (mut near, far) = Conn::pair();
+        let accepting = owner.clone();
+        tokio::spawn(async move { accepting.accept(far).await });
+        let open = PeerMessage::Call {
+            protocol: PROTOCOL,
+            machine: caller,
+            call: Call {
+                path: "/api/nothing".to_owned(),
+                content_type: None,
+                body: hex(b""),
+            },
+        };
+        near.send
+            .send(serde_json::to_string(&open).unwrap())
+            .await
+            .unwrap();
+        let (status, body) = loop {
+            let text = near.recv.recv().await.expect("an answer");
+            if let Ok(Frame::Answer { status, body, .. }) = serde_json::from_str(&text) {
+                break (status, body);
+            }
+        };
+        assert_eq!(status, 400);
+        let json: serde_json::Value = serde_json::from_slice(&unhex(&body).unwrap()).unwrap();
+        assert_eq!(
+            json["error"], "a carried call names a route that is not carried",
+            "{json}"
+        );
+        assert_eq!(json["reason"], "not_carried", "{json}");
+    }
+
+    #[tokio::test]
     async fn a_carried_call_stops_its_owner_once_the_caller_has_the_answer_that_asked_and_only_then()
      {
         let (me, caller) = (MachineId::random(), MachineId::random());
