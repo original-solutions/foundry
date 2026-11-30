@@ -8,9 +8,10 @@
 //!   name, then id.
 //! - `POST /api/schedules` `{project, base, name, model, prompt, when, zone}`: `201 {id, next}`.
 //!   `422` for a project this machine does not hold, a prompt that is blank, holds a NUL or is
-//!   too long, a model that is not one word, a name that is blank or whose [`safe_branch`] is
-//!   over [`NAME_AT_MOST`] bytes, a zone the bundled database does not have, and an hour over 23
-//!   or a minute over 59; the message names the field. A name that folds to another schedule's
+//!   too long, a model that is not one word, a base that is not blank once trimmed and that
+//!   [`branch_refused`] refuses, a name that is blank or whose [`safe_branch`] is over
+//!   [`NAME_AT_MOST`] bytes, a zone the bundled database does not have, and an hour over 23 or a
+//!   minute over 59; the message names the field. A name that folds to another schedule's
 //!   in the same project is `409`. `base` is trimmed and the name stored is
 //!   `safe_branch(name.trim())`. `next` comes from the schedule in this machine's copy when it
 //!   has arrived, and otherwise from the request, armed at this machine's clock: on a machine
@@ -38,7 +39,7 @@ use super::{ApiError, Body, check_prompt, edit_status, on_store, parse_id, unpro
 use crate::coordinator::{Coordinator, SystemWall, WallClock as _, fold};
 use crate::schedule;
 use crate::store::Store;
-use crate::workspaces::safe_branch;
+use crate::workspaces::{branch_refused, safe_branch};
 
 /// The most bytes a schedule's stored name holds. A run's name adds `-YYMMDD-HHMM`, 12 bytes,
 /// and a branch is at most 100.
@@ -70,6 +71,7 @@ struct Entry {
 
 async fn list(State(schedules): State<Arc<Schedules>>) -> Result<Response, ApiError> {
     let settings = on_store(&schedules.store, |store| store.settings()).await?;
+    // The system clock, which the daemon's coordinator reads too: the router takes no clock (#585).
     let now = SystemWall.now();
     let mut all: Vec<&Schedule> = settings.schedules.values().collect();
     all.sort_by(|a, b| (&a.name, a.id).cmp(&(&b.name, b.id)));
@@ -119,6 +121,12 @@ async fn create(
     }
     check_prompt(Some(&create.prompt))?;
     one_word("model", &create.model)?;
+    let base = create.base.trim();
+    if !base.is_empty() && branch_refused(base) {
+        return Err(unprocessable(format!(
+            "base {base:?} is not a branch name a run can start from"
+        )));
+    }
     if schedule::zone(&create.zone).is_none() {
         return Err(unprocessable(format!(
             "zone {:?} is not a time zone this build knows",
@@ -157,7 +165,7 @@ async fn create(
     let asked = Schedule {
         id: ScheduleId::random(),
         project: create.project,
-        base: create.base.trim().to_owned(),
+        base: base.to_owned(),
         name,
         model: create.model,
         prompt: create.prompt,
@@ -296,6 +304,7 @@ mod tests {
         _data: tempfile::TempDir,
         store: Arc<Mutex<Store>>,
         peers: Peers,
+        coordinator: Arc<Coordinator>,
         addr: std::net::SocketAddr,
         _server: tokio::task::JoinHandle<()>,
     }
@@ -316,7 +325,7 @@ mod tests {
             peers.coordinate(coordinator.clone());
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
-            let app = router(coordinator, store.clone());
+            let app = router(coordinator.clone(), store.clone());
             let server = tokio::spawn(async move {
                 axum::serve(listener, app).await.unwrap();
             });
@@ -324,6 +333,7 @@ mod tests {
                 _data: data,
                 store,
                 peers,
+                coordinator,
                 addr,
                 _server: server,
             }
@@ -650,6 +660,8 @@ mod tests {
             ("prompt", with("prompt", json!("  \n"))),
             ("prompt", with("prompt", json!("a\0b"))),
             ("model", with("model", json!("two words"))),
+            ("base", with("base", json!("--upload-pack=x"))),
+            ("base", with("base", json!("a..b"))),
             ("name", with("name", json!("   "))),
             ("name", with("name", json!("n".repeat(41)))),
             ("project", with("project", json!(ProjectId::random()))),
@@ -679,6 +691,36 @@ mod tests {
         // Another project may use the same stem.
         let (status, body) = served.post("/api/schedules", Some(request(other_id))).await;
         assert_eq!(status, 201, "{body}");
+    }
+
+    #[tokio::test]
+    async fn a_create_the_coordinator_refuses_is_409_with_its_reason_and_stores_nothing() {
+        let peer = MachineId::random();
+        let p = project("foundry");
+        let id = p.id;
+        // This machine acts, and the one other machine it lists speaks protocol 8, as its last
+        // copy said, so the create is refused.
+        let served = Served::new(move |me, s| {
+            s.machines = vec![Machine {
+                id: peer,
+                name: "trilogy-mac".into(),
+                address: "100.64.0.2".into(),
+                key: String::new(),
+            }];
+            s.priority = vec![me, peer];
+            s.projects = vec![p];
+        })
+        .await;
+        let copy = served.settings();
+        served
+            .coordinator
+            .take_settings(peer, 8, copy)
+            .await
+            .unwrap();
+        let (status, body) = served.post("/api/schedules", Some(request(id))).await;
+        assert_eq!(status, 409, "{body}");
+        assert!(error_of(&body).contains("protocol 8"), "{body}");
+        assert!(served.settings().schedules.is_empty());
     }
 
     #[tokio::test]
