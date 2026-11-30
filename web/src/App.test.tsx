@@ -212,6 +212,15 @@ describe("App", () => {
   };
   /** The slot at the head of the page, in the flow, so what it holds pushes the page down rather than lying over it. */
   const slot = () => document.querySelector("main")!.firstElementChild!;
+  /** The Sessions list, which the top bar's button and ⌘B open: floating until it is docked. */
+  const list = () => screen.queryByRole("region", { name: "Sessions" });
+  /** The top bar's Sessions button, which the terminal's own phone button shares a name with. */
+  const topButton = () => within(screen.getByRole("navigation", { name: "Foundry" }).closest("header")!).getByRole("button", { name: "Sessions" });
+  /** Opens the Sessions list with ⌘B and gives its rows. */
+  const sessions = () => {
+    fireEvent.keyDown(window, { key: "b", metaKey: true });
+    return within(screen.getByRole("region", { name: "Sessions" }));
+  };
 
   const screens = [
     ["a wide screen", () => vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(min-width: 768px)" }))],
@@ -466,7 +475,7 @@ describe("App", () => {
     act(() => sockets("/api/events").at(-1)!.end(1006));
     expect(screen.getByRole("status").textContent).toContain("Lost the daemon");
     expect(unmoved()).toBe(true);
-    // The sidebar and the terminal's header are greyed; the terminal's own bytes are not.
+    // The page and the terminal's header are greyed; the terminal's own bytes are not.
     expect(screen.getByRole("button", { name: "New task" }).closest("[data-stale]")).not.toBeNull();
     expect(screen.getByLabelText("Open terminal").closest("[data-stale]")).not.toBeNull();
     expect(pane.closest("[data-stale]")).toBeNull();
@@ -497,7 +506,7 @@ describe("App", () => {
     keep({ records: live.records, settings: live.settings, synced: true, held: {}, protocols: {} }, Date.now() - 180_000);
     const events = await before("/");
 
-    // Nothing has arrived yet, and the board and sidebar are already there, frozen.
+    // Nothing has arrived yet, and the board is already there, frozen.
     expect(screen.getAllByText("fix login").length).toBeGreaterThan(0);
     expect(screen.getByRole("button", { name: "New task" })).toBeDefined();
     expect(document.querySelector("[data-stale]")).not.toBeNull();
@@ -524,15 +533,12 @@ describe("App", () => {
     expect(document.querySelector("[data-stale]")).not.toBeNull();
   });
 
-  it("keeps the machine's sweep from acting on a remembered fleet until the daemon's state arrives", async () => {
+  it("keeps the Quiet lane's sweep from acting on a remembered fleet until the daemon's state arrives", async () => {
     mockActions();
     const remembered = [...live.records, terminal(ME, "t3", "w1", "exited", { exit_code: 0 }), workspace(ME, "w2", "fix logout")];
     keep({ records: remembered, settings: live.settings, synced: true, held: {}, protocols: {} }, Date.now() - 180_000);
     const events = await before("/");
-    const sweep = () => [
-      screen.getByTitle("Clear the terminals that ended in every workspace on this machine, with their final screens"),
-      within(screen.getByRole("navigation", { name: "Workspaces" })).getByRole("button", { name: "Archive 1 empty" }),
-    ];
+    const sweep = () => [within(screen.getByRole("region", { name: "Quiet" })).getByRole("button", { name: "Clear 1 ended" }), within(screen.getByRole("region", { name: "Quiet" })).getByRole("button", { name: "Archive 1 empty" })];
     expect(sweep().map((b) => b.hasAttribute("disabled"))).toEqual([true, true]);
 
     act(() => events.open());
@@ -541,14 +547,11 @@ describe("App", () => {
     expect(sweep().map((b) => b.hasAttribute("disabled"))).toEqual([false, false]);
   });
 
-  it("keeps the machine's sweep waiting while the link to the daemon is lost, until it sends again", async () => {
+  it("keeps the Quiet lane's sweep waiting while the link to the daemon is lost, until it sends again", async () => {
     mockActions();
     const swept = { ...live, records: [...live.records, terminal(ME, "t3", "w1", "exited", { exit_code: 0 }), workspace(ME, "w2", "fix logout")] };
     await open("/", swept);
-    const sweep = () => [
-      screen.getByTitle("Clear the terminals that ended in every workspace on this machine, with their final screens"),
-      within(screen.getByRole("navigation", { name: "Workspaces" })).getByRole("button", { name: "Archive 1 empty" }),
-    ];
+    const sweep = () => [within(screen.getByRole("region", { name: "Quiet" })).getByRole("button", { name: "Clear 1 ended" }), within(screen.getByRole("region", { name: "Quiet" })).getByRole("button", { name: "Archive 1 empty" })];
     expect(sweep().map((b) => b.hasAttribute("disabled"))).toEqual([false, false]);
 
     act(() => sockets("/api/events").at(-1)!.end(1006));
@@ -581,13 +584,13 @@ describe("App", () => {
     expect(within(header).getByText("studio")).toBeDefined();
     // The tabs are in the bar, not a second row above it, and the open tab carries the state.
     expect(screen.getAllByRole("tablist")).toEqual([within(header).getByRole("tablist", { name: "Terminals in fix login" })]);
-    const open_ = within(header).getByRole("tab", { selected: true });
-    expect(open_.textContent).toMatch(/^sonnet/);
-    expect(within(open_).getByText("Working")).toBeDefined();
+    const openTab = within(header).getByRole("tab", { selected: true });
+    expect(openTab.textContent).toMatch(/^sonnet/);
+    expect(within(openTab).getByText("Working")).toBeDefined();
     // Nothing else in the bar repeats the terminal's name or state.
     expect(within(header).getAllByText("sonnet")).toHaveLength(1);
     expect(within(header).getAllByText("Working")).toHaveLength(1);
-    // The sidebar beside it already has the way to jump; a phone, without the sidebar, keeps it in the bar.
+    // The top bar above it has the way to jump; a phone, without the top bar's button, keeps it in the bar.
     expect(within(header).getByRole("button", { name: "Jump to" }).className).toMatch(/(^| )md:hidden( |$)/);
   });
 
@@ -604,15 +607,14 @@ describe("App", () => {
     expect(missing(steps, `${button} ${pressed}`)).toEqual([]);
   });
 
-  it("names the open session by its first prompt on its tab in the header and in the sidebar, and says what it is doing", async () => {
+  it("names the open session by its first prompt on its tab in the header and in the Sessions list, and says what it is doing", async () => {
     briefs = { s1: { title: "fix the login bug", now: { kind: "tool", tool: "Edit", text: "Edit src/login.ts" } } };
     mockActions();
     await open("/terminals/t1", live);
 
     const header = screen.getByLabelText("Open terminal");
     expect(await within(header).findByRole("tab", { name: /fix the login bug/, selected: true })).toBeDefined();
-    const sidebar = screen.getByRole("group", { name: "fix login" });
-    expect(within(sidebar).getByText("Edit src/login.ts")).toBeDefined();
+    expect(sessions().getByText("Edit src/login.ts")).toBeDefined();
   });
 
   it("titles the tab with the fleet's state, tells of a finished turn once, on the desktop, and its click opens the session", async () => {
@@ -647,45 +649,76 @@ describe("App", () => {
     vi.restoreAllMocks();
   });
 
-  it("opens the sidebar as a drawer from the header, and closes it on a pick or on Escape", async () => {
-    await open("/terminals/t1", live);
-    const menu = screen.getByRole("button", { name: "Workspaces" });
-    expect(menu.getAttribute("aria-expanded")).toBe("false");
+  it("opens the Sessions list from the top bar's button and from Cmd+B, floating over the page, and closes it on a pick, on Escape or on a press in the page", async () => {
+    const router = await open("/terminals/t1", live);
+    const button = topButton();
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+    expect(list()).toBeNull();
 
-    fireEvent.click(menu);
-    expect(menu.getAttribute("aria-expanded")).toBe("true");
-    fireEvent.click(screen.getByRole("link", { name: /^shell/ }));
-    await screen.findByText("shell", { selector: "header *" });
-    expect(screen.getByRole("button", { name: "Workspaces" }).getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(button);
+    expect(button.getAttribute("aria-expanded")).toBe("true");
+    expect(within(list()!).getByRole("link", { name: "fix login / sonnet: Working" }).getAttribute("aria-current")).toBe("page");
+    fireEvent.click(button);
+    expect(list()).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: "Workspaces" }));
-    fireEvent.keyDown(window, { key: "Escape" });
-    expect(screen.getByRole("button", { name: "Workspaces" }).getAttribute("aria-expanded")).toBe("false");
+    fireEvent.keyDown(window, { key: "b", metaKey: true });
+    expect(button.getAttribute("aria-expanded")).toBe("true");
+    fireEvent.click(within(list()!).getByRole("link", { name: "fix login / shell: Open" }));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/terminals/t2"));
+    expect(list()).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: "Workspaces" }));
-    fireEvent.click(screen.getByRole("button", { name: "Close workspaces" }));
-    expect(screen.getByRole("button", { name: "Workspaces" }).getAttribute("aria-expanded")).toBe("false");
+    fireEvent.keyDown(window, { key: "b", metaKey: true });
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+    expect(list()).toBeNull();
+    expect(document.activeElement).toBe(button);
+
+    fireEvent.keyDown(window, { key: "b", metaKey: true });
+    fireEvent.pointerDown(document.querySelector("main")!);
+    expect(list()).toBeNull();
+
+    fireEvent.keyDown(window, { key: "b", metaKey: true });
+    fireEvent.keyDown(window, { key: "b", metaKey: true });
+    expect(list()).toBeNull();
   });
 
-  it("collapses the sidebar to a rail with its button or Cmd+B, keeps the choice, and expands the same ways", async () => {
+  it("docks the Sessions list beside the page as the stored preference says, in the flow before the page, where a pick leaves it open", async () => {
+    localStorage.setItem("foundry.sessions", "docked");
+    const router = await open("/terminals/t1", live);
+    // A docked list shows by itself at load, without taking the keyboard.
+    expect(list()).not.toBeNull();
+    expect(document.activeElement).toBe(document.body);
+    const main = document.querySelector("main")!;
+    expect(list()!.compareDocumentPosition(main) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(list()!.parentElement!.parentElement).toBe(main.parentElement);
+    expect(list()!.parentElement!.className.split(" ")).not.toContain("absolute");
+
+    fireEvent.click(within(list()!).getByRole("link", { name: "fix login / shell: Open" }));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/terminals/t2"));
+    fireEvent.keyDown(window, { key: "Escape" });
+    fireEvent.pointerDown(main);
+    expect(list()).not.toBeNull();
+
+    fireEvent.keyDown(window, { key: "b", metaKey: true });
+    expect(list()).toBeNull();
+    fireEvent.click(topButton());
+    expect(list()).not.toBeNull();
+    fireEvent.click(within(list()!).getByRole("button", { name: "Undock" }));
+    expect(localStorage.getItem("foundry.sessions")).toBe("flyout");
+    expect(list()!.parentElement!.className.split(" ")).toContain("absolute");
+  });
+
+  it("floats the Sessions list over the page, at its left edge, so a split's terminals keep their width", async () => {
     await open("/terminals/t1", live);
-    expect(screen.getByRole("link", { name: /^sonnet/ })).toBeDefined();
+    fireEvent.click(topButton());
+    expect(list()!.parentElement!.className.split(" ")).toEqual(expect.arrayContaining(["absolute", "left-0"]));
+  });
 
-    fireEvent.click(screen.getByRole("button", { name: "Collapse sidebar" }));
-    const rail = screen.getByRole("navigation", { name: "Workspaces" });
-    expect(rail.id).not.toBe("sidebar");
-    fireEvent.click(within(rail).getByRole("button", { name: /^Sessions/ }));
-    const list = screen.getByRole("region", { name: "Sessions" });
-    expect(within(list).getByRole("link", { name: "fix login / sonnet: Working" }).getAttribute("aria-current")).toBe("page");
-    expect(localStorage.getItem("foundry.rail")).toBe("1");
-
-    fireEvent.keyDown(window, { key: "b", metaKey: true });
-    expect(screen.getByRole("navigation", { name: "Workspaces" }).id).toBe("sidebar");
-    expect(localStorage.getItem("foundry.rail")).toBe("0");
-
-    fireEvent.keyDown(window, { key: "b", metaKey: true });
-    fireEvent.click(screen.getByRole("button", { name: "Expand sidebar" }));
-    expect(screen.getByRole("navigation", { name: "Workspaces" }).id).toBe("sidebar");
+  it("has no sidebar, no rail and no drawer: no Workspaces navigation, no Collapse or Expand sidebar", async () => {
+    await open("/terminals/t1", live);
+    expect(screen.queryByRole("navigation", { name: "Workspaces" })).toBeNull();
+    expect(document.getElementById("sidebar")).toBeNull();
+    for (const name of ["Collapse sidebar", "Expand sidebar", "Close workspaces", "Workspaces"]) expect(screen.queryByRole("button", { name })).toBeNull();
+    expect(localStorage.getItem("foundry.rail")).toBeNull();
   });
 
   const asking: UiMessage & { type: "state" } = {
@@ -750,16 +783,6 @@ describe("App", () => {
         .deliver(JSON.stringify({ ...asking, records: asking.records.map((r) => (r.kind === "session" && r.body.id === "s3" ? { ...r, version: 2, body: { ...r.body, state: "idle" } } : r)) }));
     });
     expect(screen.queryByRole("link", { name: /^Next that needs you/ })).toBeNull();
-  });
-
-  it("opens collapsed in a window too narrow for the list and a terminal, while a phone's drawer still holds the whole list", async () => {
-    vi.stubGlobal("innerWidth", 900);
-    await open("/terminals/t1", live);
-    const rail = screen.getByRole("navigation", { name: "Workspaces" });
-    expect(within(rail).getByRole("button", { name: "Expand sidebar" })).toBeDefined();
-
-    fireEvent.click(screen.getByRole("button", { name: "Workspaces" }));
-    expect(screen.getAllByRole("navigation", { name: "Workspaces" }).map((n) => n.id)).toContain("sidebar");
   });
 
   it("opens the jump palette on Cmd+K, filters as you type and opens the pick with Enter", async () => {
@@ -833,29 +856,190 @@ describe("App", () => {
     expect(await screen.findByRole("dialog", { name: /changes in fix login/i })).toBeDefined();
   });
 
-  it("on a phone opens on the board, with the workspaces a drawer from its bottom bar whose title leads back home", async () => {
-    mockActions();
-    const router = await open("/terminals/t1", live);
-    const sidebar = () => document.getElementById("sidebar")!.parentElement!;
-    // Home on a phone is the board, not the sidebar: the sidebar keeps its place beside it from `md`.
-    await act(() => router.navigate({ to: "/" }));
-    expect(screen.getByRole("main").className).not.toMatch(/(^| )hidden( |$)/);
-    expect(sidebar().className).toMatch(/(^| )hidden md:flex/);
+  describe("On a phone, the Sessions page", () => {
+    const phone = () => vi.stubGlobal("matchMedia", () => ({ matches: false }));
+    const bar = () => within(screen.getByRole("navigation", { name: "Home" }));
+    const tab = () => bar().getByRole("button", { name: "Sessions" });
+    const page = () => screen.queryByRole("region", { name: "Sessions" });
 
-    fireEvent.click(within(screen.getByRole("navigation", { name: "Home" })).getByRole("button", { name: "Workspaces" }));
-    expect(sidebar().className).toMatch(/fixed inset-0/);
-    fireEvent.click(screen.getByRole("button", { name: "Close workspaces" }));
-    expect(sidebar().className).toMatch(/(^| )hidden md:flex/);
+    it("shows the Sessions list as the page between the top bar and the bottom bar, not as a sheet over the screen", async () => {
+      phone();
+      mockActions();
+      await open("/", live);
+      expect(page()).toBeNull();
 
-    // From a terminal, the drawer's title goes back to the board.
-    await act(() => router.navigate({ to: "/terminals/$terminalId", params: { terminalId: "t1" } }));
-    fireEvent.click(screen.getByRole("button", { name: "Workspaces" }));
-    fireEvent.click(within(sidebar()).getByRole("link", { name: "Foundry" }));
-    await waitFor(() => expect(router.state.location.pathname).toBe("/"));
-    expect(sidebar().className).toMatch(/(^| )hidden md:flex/);
+      fireEvent.click(tab());
+
+      const sessions = page()!;
+      const main = document.querySelector("main")!;
+      expect(main.contains(sessions)).toBe(true);
+      expect(sessions.compareDocumentPosition(screen.getByRole("navigation", { name: "Home" })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      for (let up: Element | null = sessions; up && up !== main; up = up.parentElement) expect(up.className.split(" ")).not.toEqual(expect.arrayContaining(["fixed"]));
+      expect(within(sessions).getByRole("link", { name: "fix login / sonnet: Working" })).toBeDefined();
+      // The board is not shown under it.
+      expect(screen.queryByRole("region", { name: "Working" })).toBeNull();
+    });
+
+    it("keeps the bottom bar visible with the Sessions tab as the current page, and no place tab", async () => {
+      phone();
+      mockActions();
+      await open("/", live);
+      fireEvent.click(tab());
+
+      expect(page()).not.toBeNull();
+      expect(screen.getByRole("navigation", { name: "Home" })).toBeDefined();
+      expect(tab().getAttribute("aria-current")).toBe("page");
+      for (const name of ["Board", "Factory", "Machines"]) expect(bar().getByRole("link", { name }).getAttribute("aria-current")).toBeNull();
+    });
+
+    it.each([
+      ["Board", "/", "Working"],
+      ["Factory", "/factory", "Factory"],
+      ["Machines", "/machines", "Machines"],
+    ])("shows %s in its place when its tab is tapped, from %s too", async (name, to, heading) => {
+      phone();
+      mockActions();
+      const router = await open(to, live);
+      if (name !== "Board") expect(await screen.findByRole("heading", { name: heading })).toBeDefined();
+      fireEvent.click(tab());
+      expect(page()).not.toBeNull();
+      // The place's own content is gone while the page shows.
+      if (name !== "Board") expect(screen.queryByRole("heading", { name: heading })).toBeNull();
+
+      fireEvent.click(bar().getByRole("link", { name }));
+
+      await waitFor(() => expect(page()).toBeNull());
+      expect(router.state.location.pathname).toBe(to);
+      expect(tab().getAttribute("aria-current")).toBeNull();
+      expect(bar().getByRole("link", { name }).getAttribute("aria-current")).toBe("page");
+      expect(heading === "Working" ? screen.getByRole("region", { name: heading }) : await screen.findByRole("heading", { name: heading })).toBeDefined();
+    });
+
+    it("shows each place from the Sessions page opened on another place", async () => {
+      phone();
+      mockActions();
+      const router = await open("/machines", live);
+      fireEvent.click(tab());
+      fireEvent.click(bar().getByRole("link", { name: "Board" }));
+      await waitFor(() => expect(router.state.location.pathname).toBe("/"));
+      expect(page()).toBeNull();
+      expect(await screen.findByRole("region", { name: "Working" })).toBeDefined();
+    });
+
+    it("has no close button and no Dock toggle, and Sessions again leaves the page as it is", async () => {
+      phone();
+      mockActions();
+      await open("/", live);
+      fireEvent.click(tab());
+
+      expect(within(page()!).queryByRole("button", { name: /close|dock/i })).toBeNull();
+      expect(screen.queryByRole("button", { name: /close/i })).toBeNull();
+      fireEvent.click(tab());
+      expect(page()).not.toBeNull();
+    });
+
+    it("opens the terminal of a row picked and takes the page away, the bottom bar going with the terminal", async () => {
+      phone();
+      mockActions();
+      const router = await open("/", live);
+      fireEvent.click(tab());
+
+      fireEvent.click(within(page()!).getByRole("link", { name: "fix login / shell: Open" }));
+
+      await waitFor(() => expect(router.state.location.pathname).toBe("/terminals/t2"));
+      expect(page()).toBeNull();
+    });
+
+    it("closes with any change of address, Back included, and does not come back with it", async () => {
+      phone();
+      mockActions();
+      const router = await open("/", live);
+      fireEvent.click(tab());
+      await act(() => router.navigate({ to: "/shipping" }));
+      expect(page()).toBeNull();
+      await act(() => router.navigate({ to: "/" }));
+      expect(page()).toBeNull();
+    });
+
+    it("opens from the open terminal's Sessions button, which leaves the terminal for the page with the bottom bar", async () => {
+      phone();
+      mockActions();
+      const router = await open("/terminals/t1", live);
+      expect(screen.queryByRole("navigation", { name: "Home" })).toBeNull();
+
+      fireEvent.click(within(screen.getByLabelText("Open terminal")).getByRole("button", { name: "Sessions" }));
+
+      await waitFor(() => expect(router.state.location.pathname).toBe("/"));
+      await waitFor(() => expect(page()).not.toBeNull());
+      expect(tab().getAttribute("aria-current")).toBe("page");
+      expect(screen.getByRole("navigation", { name: "Home" })).toBeDefined();
+    });
+
+    it("opens from the first-run page's menu button", async () => {
+      phone();
+      mockActions();
+      await open("/", { ...live, records: [sample(ME, 1)] });
+      // Launchpad's own button, which is not ours to rename: it opens the same page.
+      expect(screen.getByRole("heading", { name: "What should Claude work on?" })).toBeDefined();
+      fireEvent.click(screen.getByRole("button", { name: "Show the sidebar" }));
+      expect(page()).not.toBeNull();
+      expect(tab().getAttribute("aria-current")).toBe("page");
+      expect(screen.queryByRole("heading", { name: "What should Claude work on?" })).toBeNull();
+    });
+
+    it("takes Settings' own content away while the page shows", async () => {
+      phone();
+      factoryNow = { settings: { paused: false, poll_seconds: 30, feedback_seconds: 300, max_runs: 3, max_gates: 2, model: "opus", effort: "high" }, projects: [] };
+      mockActions();
+      await open("/settings", live);
+      expect(await screen.findByLabelText("Max runs")).toBeDefined();
+      fireEvent.click(tab());
+      expect(page()).not.toBeNull();
+      expect(screen.queryByLabelText("Max runs")).toBeNull();
+      expect(screen.queryByRole("navigation", { name: "Settings" })).toBeNull();
+    });
+
+    it("does not dock the list on a phone, whatever the stored preference says: the page is the only list", async () => {
+      localStorage.setItem("foundry.sessions", "docked");
+      phone();
+      mockActions();
+      await open("/", live);
+      expect(page()).toBeNull();
+      fireEvent.click(tab());
+      expect(screen.getAllByRole("region", { name: "Sessions" })).toHaveLength(1);
+    });
+
+    it("opens from Cmd+B and the palette's Sessions entry, and Cmd+B again closes it", async () => {
+      phone();
+      mockActions();
+      await open("/", live);
+      fireEvent.keyDown(window, { key: "b", metaKey: true });
+      expect(page()).not.toBeNull();
+      fireEvent.keyDown(window, { key: "b", metaKey: true });
+      expect(page()).toBeNull();
+
+      fireEvent.keyDown(window, { key: "k", metaKey: true });
+      const dialog = await screen.findByRole("dialog", { name: "Jump to" });
+      fireEvent.change(within(dialog).getByRole("combobox"), { target: { value: "sessions" } });
+      fireEvent.keyDown(within(dialog).getByRole("combobox"), { key: "Enter" });
+      await waitFor(() => expect(page()).not.toBeNull());
+    });
   });
 
-  it("opens the machines view from the top bar, its samples drawing as they arrive, and a machine's page from its name in the sidebar", async () => {
+  it("offers Sessions in the palette with its key, and toggles the list from it on a wide screen", async () => {
+    mockActions();
+    await open("/", live);
+    fireEvent.keyDown(window, { key: "k", metaKey: true });
+    const dialog = await screen.findByRole("dialog", { name: "Jump to" });
+    fireEvent.change(within(dialog).getByRole("combobox"), { target: { value: "sessions" } });
+    const option = within(dialog).getByRole("option", { name: /^Sessions/ });
+    expect(option.textContent).toMatch(/(⌘B|Ctrl B)/);
+    expect(within(dialog).queryByRole("option", { name: /sidebar/i })).toBeNull();
+    fireEvent.keyDown(within(dialog).getByRole("combobox"), { key: "Enter" });
+    await waitFor(() => expect(list()).not.toBeNull());
+  });
+
+  it("opens the machines view from the top bar, its samples drawing as they arrive", async () => {
     mockActions();
     const router = await open("/", live);
     fireEvent.click(within(screen.getByRole("navigation", { name: "Foundry" })).getByRole("link", { name: "Machines" }));
@@ -872,14 +1056,9 @@ describe("App", () => {
     fireEvent.click(within(screen.getByRole("navigation", { name: "Foundry" })).getByRole("link", { name: "Board" }));
     await waitFor(() => expect(router.state.location.pathname).toBe("/"));
     expect(await screen.findByRole("region", { name: "Working" })).toBeDefined();
-
-    const name = within(screen.getByRole("navigation", { name: "Workspaces" })).getByRole("link", { name: "studio" });
-    fireEvent.click(name);
-    await waitFor(() => expect(router.state.location.pathname).toBe(`/settings/machines/${ME}`));
-    expect(await screen.findByRole("heading", { name: "In the shared settings" })).toBeDefined();
   });
 
-  it("lists this machine's own session in the sidebar when the machine list does not hold this machine", async () => {
+  it("lists this machine's own session in the Sessions list when the machine list does not hold this machine", async () => {
     mockActions();
     await open(
       "/",
@@ -892,13 +1071,10 @@ describe("App", () => {
       "c",
     );
 
-    const sidebar = screen.getByRole("navigation", { name: "Workspaces" });
-    const group = await within(sidebar).findByRole("group", { name: "still here" });
-    fireEvent.click(within(group).getByTitle("Unfold"));
-    expect(within(group).getByText("sonnet")).toBeDefined();
+    expect(await sessions().findByRole("link", { name: "still here / sonnet: Needs you" })).toBeDefined();
   });
 
-  it("lists this machine's own session once the machine query answers after the state, with no record arriving", async () => {
+  it("lists this machine's own session in the Sessions list once the machine query answers after the state, with no record arriving", async () => {
     mockActions();
     const answered = fetch;
     let answer: (response: Response) => void = () => {};
@@ -916,15 +1092,13 @@ describe("App", () => {
       },
       null,
     );
-    const sidebar = screen.getByRole("navigation", { name: "Workspaces" });
+    const rows = sessions();
     // Until the machine query answers, c is a machine the list does not hold. Let every other read settle first.
     await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
-    expect(within(sidebar).queryByRole("group", { name: "still here" })).toBeNull();
+    expect(rows.queryByRole("link", { name: /^still here/ })).toBeNull();
 
     await act(async () => answer(json(200, { id: "c" })));
-    const group = await within(sidebar).findByRole("group", { name: "still here" });
-    fireEvent.click(within(group).getByTitle("Unfold"));
-    expect(within(group).getByText("opus")).toBeDefined();
+    expect(await rows.findByRole("link", { name: "still here / opus: Needs you" })).toBeDefined();
   });
 
   it("shows each machine online or offline by the machines the daemon hears, before any terminal", async () => {
@@ -1015,7 +1189,7 @@ describe("App", () => {
     expect(await screen.findByRole("navigation", { name: "View" })).toBeDefined();
   });
 
-  it("marks a factory run's workspace on the board and in the sidebar once its status arrives", async () => {
+  it("marks a factory run's workspace on the board and in the Sessions list once its status arrives", async () => {
     mockActions();
     await open("/", live);
     expect(await screen.findByRole("article", { name: "fix login" })).toBeDefined();
@@ -1024,7 +1198,7 @@ describe("App", () => {
     const events = sockets("/api/events").at(-1)!;
     act(() => events.deliver(JSON.stringify({ type: "factory_status", protocol: 5, status: { ...heldStatus(2), runs: [run] } })));
     expect(await within(screen.getByRole("article", { name: "fix login" })).findByRole("link", { name: "factory #162" })).toBeDefined();
-    expect(within(screen.getByRole("group", { name: "fix login" })).getByRole("link", { name: "factory #162" })).toBeDefined();
+    expect(within(sessions().getByRole("link", { name: /^fix login \/ sonnet/ })).getByText("#162")).toBeDefined();
   });
 
   it("leaves a live factory run's stuck session out of the tab's title and raises no alert for it, as the board does", async () => {
@@ -1227,7 +1401,7 @@ describe("App", () => {
 
     it("but not from the jump palette after a pick, which takes it to what was picked", async () => {
       const router = await open("/terminals/t1", live);
-      // The sidebar stays on the page as the pick opens another terminal, so it could take the keyboard back.
+      // A docked Sessions list stays on the page as the pick opens another terminal, so it could take the keyboard back.
       const before = screen.getByRole("button", { name: "New task" });
       before.focus();
       fireEvent.keyDown(window, { key: "k", metaKey: true });
@@ -1706,11 +1880,11 @@ describe("App", () => {
 
     fireEvent.click(tabs[1]);
     await waitFor(() => expect(router.state.location.pathname).toBe("/terminals/t2"));
-    fireEvent.click(within(screen.getByRole("group", { name: "add search" })).getByRole("link", { name: /^opus/ }));
+    fireEvent.click(sessions().getByRole("link", { name: /^add search \/ opus/ }));
     await waitFor(() => expect(router.state.location.pathname).toBe("/terminals/t5"));
     expect(within(screen.getByRole("tablist", { name: "Terminals in add search" })).getAllByRole("tab").map((t) => t.textContent)).toEqual([expect.stringMatching(/^opus/)]);
 
-    fireEvent.click(within(screen.getByRole("group", { name: "fix login" })).getByRole("link", { name: /^sonnet/ }));
+    fireEvent.click(sessions().getByRole("link", { name: /^fix login \/ sonnet/ }));
     await waitFor(() => expect(router.state.location.pathname).toBe("/terminals/t1"));
     expect(sockets("/api/terminals/t1")).toHaveLength(1);
     expect(sockets("/api/terminals/t1")[0].readyState).not.toBe(FakeSocket.CLOSED);
@@ -1742,7 +1916,7 @@ describe("App", () => {
     [
       "a terminal's actions",
       async () => {
-        fireEvent.contextMenu(within(screen.getByRole("group", { name: "fix login" })).getByRole("link", { name: /^shell/ }));
+        fireEvent.contextMenu(sessions().getByRole("link", { name: /^fix login \/ shell/ }));
         fireEvent.click(within(await screen.findByRole("menu")).getByRole("menuitem", { name: "New session in fix login" }));
       },
     ],
@@ -1755,7 +1929,6 @@ describe("App", () => {
         fireEvent.click(within(dialog).getByRole("option", { name: "New session in fix login" }));
       },
     ],
-    ["the sidebar", async () => fireEvent.click(within(screen.getByRole("group", { name: "fix login" })).getByRole("button", { name: "New session" }))],
   ])("starts a new session in the workspace from %s and lands in it once it starts", async (_, ask) => {
     const calls = mockActions(json(201, { id: "s9" }));
     const router = await open("/terminals/t1", live);
@@ -1802,7 +1975,7 @@ describe("App", () => {
 
   it("marks a tab in the background whose state changed since you looked, until you look", async () => {
     const router = await open("/terminals/t1", live);
-    fireEvent.click(screen.getByRole("link", { name: /^shell/ }));
+    fireEvent.click(sessions().getByRole("link", { name: /^fix login \/ shell/ }));
     await waitFor(() => expect(router.state.location.pathname).toBe("/terminals/t2"));
     const tab = () => screen.getByRole("tab", { name: /^sonnet/ });
     expect(tab().getAttribute("data-changed")).toBeNull();
@@ -1860,7 +2033,7 @@ describe("App", () => {
 
   it("drops the tab of a terminal that is gone, as when its workspace is archived", async () => {
     const router = await open("/terminals/t1", live);
-    fireEvent.click(screen.getByRole("link", { name: /^shell/ }));
+    fireEvent.click(sessions().getByRole("link", { name: /^fix login \/ shell/ }));
     await waitFor(() => expect(router.state.location.pathname).toBe("/terminals/t2"));
     fireEvent.click(screen.getByRole("tab", { name: /^sonnet/ }));
     await waitFor(() => expect(router.state.location.pathname).toBe("/terminals/t1"));
@@ -1880,9 +2053,8 @@ describe("App", () => {
   it("right-clicking a terminal lists what can be done with it, and clearing an exited shell needs no asking", async () => {
     const calls = mockActions(new Response(null, { status: 204 }));
     await open("/terminals/t1", ended);
-    const sidebar = screen.getByRole("group", { name: "fix login" });
 
-    fireEvent.contextMenu(within(sidebar).getByRole("link", { name: /^shell 2 Ended/ }));
+    fireEvent.contextMenu(sessions().getByRole("link", { name: /^fix login \/ shell 2: Ended/ }));
     const menu = await screen.findByRole("menu");
     expect(within(menu).getAllByRole("menuitem").map((item) => item.textContent)).toEqual([
       "Open",
@@ -1900,37 +2072,39 @@ describe("App", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it("clears every ended terminal of a workspace at once from its row", async () => {
+  it("clears every ended terminal of a workspace at once from a terminal's menu", async () => {
     const calls = mockActions(new Response(null, { status: 204 }), new Response(null, { status: 204 }));
     await open("/terminals/t1", ended);
-    const sidebar = screen.getByRole("group", { name: "fix login" });
 
-    fireEvent.click(within(sidebar).getByRole("button", { name: "Clear 2 ended" }));
+    fireEvent.contextMenu(sessions().getByRole("link", { name: /^fix login \/ shell 2: Ended/ }));
+    fireEvent.click(within(await screen.findByRole("menu")).getByRole("menuitem", { name: "Clear 2 ended in fix login" }));
 
     await waitFor(() => expect(calls.map((c) => c.url).sort()).toEqual(["/api/terminals/t3/close", "/api/terminals/t4/close"]));
   });
 
-  it("clears every ended terminal of every workspace on a machine at once from its heading", async () => {
+  /** The Quiet lane of the board, where the sweep is. */
+  const quiet = () => within(screen.getByRole("region", { name: "Quiet" }));
+
+  it("clears every ended terminal of every workspace at once from the Quiet lane's header", async () => {
     const calls = mockActions(...Array.from({ length: 3 }, () => new Response(null, { status: 204 })));
-    await open("/terminals/t1", {
+    await open("/", {
       ...ended,
       records: [...ended.records, workspace(ME, "w2", "fix logout"), terminal(ME, "t5", "w2", "exited", { exit_code: 0 })],
     });
-    const sidebar = screen.getByRole("navigation", { name: "Workspaces" });
 
-    fireEvent.click(within(sidebar).getByRole("button", { name: "Clear 3 ended" }));
+    fireEvent.click(quiet().getByRole("button", { name: "Clear 3 ended" }));
 
     await waitFor(() => expect(calls.map((c) => c.url).sort()).toEqual(["/api/terminals/t3/close", "/api/terminals/t4/close", "/api/terminals/t5/close"]));
   });
 
   it("counts a terminal already gone (404) as cleared, so a batch with one says nothing", async () => {
     const calls = mockActions(new Response(null, { status: 204 }), json(404, { error: "terminal t4 is not a live terminal of this machine" }), new Response(null, { status: 204 }));
-    await open("/terminals/t1", {
+    await open("/", {
       ...ended,
       records: [...ended.records, workspace(ME, "w2", "fix logout"), terminal(ME, "t5", "w2", "exited", { exit_code: 0 })],
     });
 
-    fireEvent.click(within(screen.getByRole("navigation", { name: "Workspaces" })).getByRole("button", { name: "Clear 3 ended" }));
+    fireEvent.click(quiet().getByRole("button", { name: "Clear 3 ended" }));
 
     await waitFor(() => expect(calls).toHaveLength(3));
     await act(async () => {});
@@ -1939,12 +2113,12 @@ describe("App", () => {
 
   it("tries every terminal of a batch and counts only the real failures", async () => {
     const calls = mockActions(new Response(null, { status: 204 }), json(500, { error: "the holder is gone" }), new Response(null, { status: 204 }));
-    await open("/terminals/t1", {
+    await open("/", {
       ...ended,
       records: [...ended.records, workspace(ME, "w2", "fix logout"), terminal(ME, "t5", "w2", "exited", { exit_code: 0 })],
     });
 
-    fireEvent.click(within(screen.getByRole("navigation", { name: "Workspaces" })).getByRole("button", { name: "Clear 3 ended" }));
+    fireEvent.click(quiet().getByRole("button", { name: "Clear 3 ended" }));
 
     expect((await screen.findByRole("alert")).textContent).toMatch(/^Could not clear 1 of 3 ended terminals: the holder is gone\./);
     expect(calls).toHaveLength(3);
@@ -1954,43 +2128,40 @@ describe("App", () => {
     const lost = Promise.reject(new TypeError("Failed to fetch"));
     lost.catch(() => {});
     const calls = mockActions(new Response(null, { status: 204 }), lost, json(500, { error: "the holder is gone" }));
-    await open("/terminals/t1", {
+    await open("/", {
       ...ended,
       records: [...ended.records, workspace(ME, "w2", "fix logout"), terminal(ME, "t5", "w2", "exited", { exit_code: 0 })],
     });
 
-    fireEvent.click(within(screen.getByRole("navigation", { name: "Workspaces" })).getByRole("button", { name: "Clear 3 ended" }));
+    fireEvent.click(quiet().getByRole("button", { name: "Clear 3 ended" }));
 
     expect((await screen.findByRole("alert")).textContent).toMatch(/^Could not clear 2 of 3 ended terminals: Failed to fetch\./);
     expect(calls).toHaveLength(3);
   });
 
-  it("clears the ended terminals from the rail's sessions list", async () => {
+  it("clears the ended terminals from the Sessions list", async () => {
     const calls = mockActions(new Response(null, { status: 204 }));
     await open("/terminals/t1", ended);
-    fireEvent.click(screen.getByRole("button", { name: "Collapse sidebar" }));
-    fireEvent.click(screen.getByRole("button", { name: /^Sessions/ }));
 
     // The shell that failed needs you, as on the board; only the clean exit has ended.
-    const list = screen.getByRole("region", { name: "Sessions" });
-    expect(within(within(list).getByRole("group", { name: "Needs you" })).getByRole("link").getAttribute("aria-label")).toMatch(/Failed · exit 2$/);
-    fireEvent.click(within(within(list).getByRole("group", { name: "Ended" })).getByRole("button", { name: "Clear 1" }));
+    const rows = sessions();
+    expect(within(rows.getByRole("group", { name: "Needs you" })).getByRole("link").getAttribute("aria-label")).toMatch(/Failed · exit 2$/);
+    fireEvent.click(within(rows.getByRole("group", { name: "Ended" })).getByRole("button", { name: "Clear 1" }));
 
     await waitFor(() => expect(calls.map((c) => c.url)).toEqual(["/api/terminals/t3/close"]));
   });
 
-  it("archives every workspace on a machine with no terminals left, keeping those with work to lose", async () => {
+  it("archives every workspace with no terminals left from the Quiet lane's header, keeping those with work to lose", async () => {
     let answer = () => {};
     const held = new Promise<Response>((resolve) => (answer = () => resolve(new Response(null, { status: 204 }))));
     const calls = mockActions(held, json(409, { uncommitted: ["a.txt"], unpushed: [], submodules: [], detached: false }));
-    await open("/terminals/t1", {
+    await open("/", {
       ...live,
       records: [...live.records, workspace(ME, "w2", "fix logout"), workspace(ME, "w3", "fix signup")],
     });
-    const sidebar = screen.getByRole("navigation", { name: "Workspaces" });
 
-    fireEvent.click(within(sidebar).getByRole("button", { name: "Archive 2 empty" }));
-    expect((await within(sidebar).findByRole("button", { name: "Archiving 2…" })).hasAttribute("disabled")).toBe(true);
+    fireEvent.click(quiet().getByRole("button", { name: "Archive 2 empty" }));
+    expect((await quiet().findByRole("button", { name: "Archiving 2…" })).hasAttribute("disabled")).toBe(true);
     answer();
 
     await waitFor(() =>
@@ -1999,32 +2170,31 @@ describe("App", () => {
         { url: "/api/workspaces/w3/archive", method: "POST", body: { force: false } },
       ]),
     );
-    expect((await within(sidebar).findByRole("status")).textContent).toBe("1 kept: it has work archiving would lose. Archive it from its row.");
+    expect((await quiet().findByRole("status")).textContent).toBe("1 kept: it has work archiving would lose. Archive it from its card.");
   });
 
-  it("counts a workspace the machine's sweep finds a factory build running in as kept", async () => {
+  it("counts a workspace the Quiet lane's sweep finds a factory build running in as kept", async () => {
     mockActions(
       new Response(null, { status: 204 }),
       json(409, { error: "archive refused: a factory session runs here", uncommitted: [], unpushed: [], submodules: [], detached: false, factory_sessions: ["s9"] }),
     );
-    await open("/terminals/t1", {
+    await open("/", {
       ...live,
       records: [...live.records, workspace(ME, "w2", "fix logout"), workspace(ME, "w3", "fix signup")],
     });
-    const sidebar = screen.getByRole("navigation", { name: "Workspaces" });
 
-    fireEvent.click(within(sidebar).getByRole("button", { name: "Archive 2 empty" }));
+    fireEvent.click(quiet().getByRole("button", { name: "Archive 2 empty" }));
 
-    expect((await within(sidebar).findByRole("status")).textContent).toBe("1 kept: it has work archiving would lose. Archive it from its row.");
+    expect((await quiet().findByRole("status")).textContent).toBe("1 kept: it has work archiving would lose. Archive it from its card.");
   });
 
-  it("says on the board that each workspace the machine's sweep archives is archiving, as a single archive does", async () => {
+  it("says on the board that each workspace the Quiet lane's sweep archives is archiving, as a single archive does", async () => {
     const calls = mockActions(new Promise<Response>(() => {}), new Promise<Response>(() => {}));
     await open("/", { ...live, records: [...live.records, workspace(ME, "w2", "fix logout"), workspace(ME, "w3", "fix signup")] });
     const card = (name: string) => screen.getByRole("article", { name });
     expect(within(card("fix logout")).queryByText("Archiving…")).toBeNull();
 
-    fireEvent.click(within(screen.getByRole("navigation", { name: "Workspaces" })).getByRole("button", { name: "Archive 2 empty" }));
+    fireEvent.click(quiet().getByRole("button", { name: "Archive 2 empty" }));
 
     await waitFor(() => expect(within(card("fix logout")).getByText("Archiving…")).toBeDefined());
     expect(within(card("fix signup")).getByText("Archiving…")).toBeDefined();
@@ -2034,30 +2204,28 @@ describe("App", () => {
 
   it("says what the sweep archived, kept and could not archive when one archive of several fails", async () => {
     mockActions(new Response(null, { status: 204 }), json(409, { uncommitted: ["a.txt"], unpushed: [], submodules: [], detached: false }), json(500, { error: "disk full" }));
-    await open("/terminals/t1", {
+    await open("/", {
       ...live,
       records: [...live.records, workspace(ME, "w2", "fix logout"), workspace(ME, "w3", "fix signup"), workspace(ME, "w4", "fix search")],
     });
-    const sidebar = screen.getByRole("navigation", { name: "Workspaces" });
 
-    fireEvent.click(within(sidebar).getByRole("button", { name: "Archive 3 empty" }));
+    fireEvent.click(quiet().getByRole("button", { name: "Archive 3 empty" }));
 
-    expect((await within(sidebar).findByRole("status")).textContent).toBe(
-      "1 kept: it has work archiving would lose. Archive it from its row. Could not archive 1 of the 3 empty workspaces: disk full.",
+    expect((await quiet().findByRole("status")).textContent).toBe(
+      "1 kept: it has work archiving would lose. Archive it from its card. Could not archive 1 of the 3 empty workspaces: disk full.",
     );
   });
 
-  it("leaves a live factory run's workspace with no terminals out of the machine's sweep, and sweeps a held-up run's", async () => {
+  it("leaves a live factory run's workspace with no terminals out of the Quiet lane's sweep, and sweeps a held-up run's", async () => {
     const calls = mockActions(new Response(null, { status: 204 }), new Response(null, { status: 204 }));
-    await open("/terminals/t1", {
+    await open("/", {
       ...live,
       records: [...live.records, workspace(ME, "w2", "fac 162"), workspace(ME, "w3", "fac 170"), workspace(ME, "w4", "fix signup")],
     });
     const status = factoryStatus("p1", { "original-solutions__foundry__162__1": ["w2"] }, { "original-solutions__foundry__170__1": { kind: "stuck", workspaces: ["w3"] } }).p1;
     act(() => sockets("/api/events").at(-1)!.deliver(JSON.stringify({ type: "factory_status", protocol: 5, status })));
-    const sidebar = screen.getByRole("navigation", { name: "Workspaces" });
 
-    fireEvent.click(await within(sidebar).findByRole("button", { name: "Archive 2 empty" }));
+    fireEvent.click(await quiet().findByRole("button", { name: "Archive 2 empty" }));
 
     await waitFor(() => expect(calls.map((c) => c.url).sort()).toEqual(["/api/workspaces/w3/archive", "/api/workspaces/w4/archive"]));
     expect(calls.map((c) => c.body)).toEqual([{ force: false }, { force: false }]);
@@ -2065,7 +2233,7 @@ describe("App", () => {
 
   it("leaves a workspace of a project whose factory is on out of the sweep until the project's factory status is known", async () => {
     const calls = mockActions(new Response(null, { status: 204 }), new Response(null, { status: 204 }));
-    await open("/terminals/t1", {
+    await open("/", {
       ...live,
       records: [...live.records, workspace(ME, "w2", "fac 162"), workspace(ME, "w3", "fix signup", { project: "p2" })],
       settings: settings({
@@ -2076,19 +2244,18 @@ describe("App", () => {
         project_factory: { p1: { on: true, logins: ["bot"], login: "bot", paused: false, priority: "normal" } },
       }),
     });
-    const sidebar = screen.getByRole("navigation", { name: "Workspaces" });
-    expect(within(sidebar).getByRole("button", { name: "Archive 1 empty" })).toBeDefined();
+    expect(quiet().getByRole("button", { name: "Archive 1 empty" })).toBeDefined();
 
     // Once p1's status says no run holds w2, it is empty like any other.
     act(() => sockets("/api/events").at(-1)!.deliver(JSON.stringify({ type: "factory_status", protocol: 5, status: factoryStatus("p1", {}).p1 })));
-    expect(await within(sidebar).findByRole("button", { name: "Archive 2 empty" })).toBeDefined();
-    fireEvent.click(within(sidebar).getByRole("button", { name: "Archive 2 empty" }));
+    expect(await quiet().findByRole("button", { name: "Archive 2 empty" })).toBeDefined();
+    fireEvent.click(quiet().getByRole("button", { name: "Archive 2 empty" }));
     await waitFor(() => expect(calls.map((c) => c.url).sort()).toEqual(["/api/workspaces/w2/archive", "/api/workspaces/w3/archive"]));
   });
 
-  it("sweeps only its own machine: another machine's ended terminals and empty workspaces stay", async () => {
-    const calls = mockActions(...Array.from({ length: 4 }, () => new Response(null, { status: 204 })));
-    await open("/terminals/t1", {
+  it("sweeps every machine the board shows from the Quiet lane's header, counting each machine's ended terminals and empty workspaces", async () => {
+    const calls = mockActions(...Array.from({ length: 6 }, () => new Response(null, { status: 204 })));
+    await open("/", {
       ...ended,
       records: [
         ...ended.records,
@@ -2102,33 +2269,21 @@ describe("App", () => {
       ],
       settings: settings({ machines: [{ id: ME, name: "studio", address: "127.0.0.1" }, { id: OTHER, name: "laptop", address: "10.0.0.2" }], priority: [ME, OTHER] }),
     });
-    const studio = screen.getByRole("region", { name: "studio" });
-    // The laptop has its own sweep, for its own terminal and workspace.
-    expect(within(screen.getByRole("region", { name: "laptop" })).getByRole("button", { name: "Archive 1 empty" })).toBeDefined();
 
-    fireEvent.click(within(studio).getByRole("button", { name: "Clear 3 ended" }));
-    fireEvent.click(within(studio).getByRole("button", { name: "Archive 1 empty" }));
+    fireEvent.click(quiet().getByRole("button", { name: "Clear 4 ended" }));
+    fireEvent.click(quiet().getByRole("button", { name: "Archive 2 empty" }));
 
     await waitFor(() =>
-      expect(calls.map((c) => c.url).sort()).toEqual(["/api/terminals/t3/close", "/api/terminals/t4/close", "/api/terminals/t8/close", "/api/workspaces/w2/archive"]),
+      expect(calls.map((c) => c.url).sort()).toEqual([
+        "/api/terminals/t3/close",
+        "/api/terminals/t4/close",
+        "/api/terminals/t8/close",
+        "/api/terminals/t9/close",
+        "/api/workspaces/w2/archive",
+        "/api/workspaces/w6/archive",
+      ]),
     );
-  });
-
-  it("closes the floating sessions list on a press in the main pane, and keeps a docked one open", async () => {
-    mockActions();
-    await open("/terminals/t1", live);
-    fireEvent.click(screen.getByRole("button", { name: "Collapse sidebar" }));
-    const main = document.querySelector("main")!;
-
-    fireEvent.click(screen.getByRole("button", { name: /^Sessions/ }));
-    expect(screen.getByRole("region", { name: "Sessions" })).toBeDefined();
-    fireEvent.pointerDown(main);
-    expect(screen.queryByRole("region", { name: "Sessions" })).toBeNull();
-
-    fireEvent.click(screen.getByRole("button", { name: /^Sessions/ }));
-    fireEvent.click(screen.getByRole("button", { name: "Dock beside the rail" }));
-    fireEvent.pointerDown(main);
-    expect(screen.getByRole("region", { name: "Sessions" })).toBeDefined();
+    expect(calls.filter((c) => c.url.endsWith("/archive")).map((c) => c.body)).toEqual([{ force: false }, { force: false }]);
   });
 
   it("asks to end a named session by its name, not its model, so two sessions on one model are told apart", async () => {
@@ -2143,7 +2298,7 @@ describe("App", () => {
   it("ends a running session from the header's menu only after asking, then moves to the next tab once it is gone", async () => {
     const calls = mockActions(new Response(null, { status: 204 }));
     const router = await open("/terminals/t1", live);
-    fireEvent.click(screen.getByRole("link", { name: /^shell/ }));
+    fireEvent.click(sessions().getByRole("link", { name: /^fix login \/ shell/ }));
     await waitFor(() => expect(router.state.location.pathname).toBe("/terminals/t2"));
     fireEvent.click(screen.getByRole("tab", { name: /^sonnet/ }));
     await waitFor(() => expect(router.state.location.pathname).toBe("/terminals/t1"));
@@ -2164,13 +2319,13 @@ describe("App", () => {
     const gone: UiMessage = { type: "record", protocol: 1, record: terminal(ME, "t1", "w1", "exited", { deleted: true, version: 2 }) };
     act(() => events.deliver(JSON.stringify(gone)));
     await waitFor(() => expect(router.state.location.pathname).toBe("/terminals/t2"));
-    expect(within(screen.getByRole("group", { name: "fix login" })).queryByRole("link", { name: /^sonnet/ })).toBeNull();
+    expect(sessions().queryByRole("link", { name: /^fix login \/ sonnet/ })).toBeNull();
   });
 
   it("says why a terminal could not be ended", async () => {
     mockActions(json(500, { error: "no such terminal" }));
     await open("/terminals/t1", ended);
-    fireEvent.contextMenu(within(screen.getByRole("group", { name: "fix login" })).getByRole("link", { name: /^shell 3 Failed · exit 2/ }));
+    fireEvent.contextMenu(sessions().getByRole("link", { name: /^fix login \/ shell 3: Failed · exit 2/ }));
     fireEvent.click(within(await screen.findByRole("menu")).getByRole("menuitem", { name: "Clear" }));
 
     expect((await screen.findByRole("alert")).textContent).toMatch(/^Could not clear the terminal: no such terminal\./);
@@ -2189,7 +2344,7 @@ describe("App", () => {
       ],
       settings: settings({ machines: [{ id: ME, name: "studio", address: "127.0.0.1" }, { id: OTHER, name: "attic", address: "10.0.0.2" }] }),
     });
-    const remote = screen.getByRole("group", { name: "remote job" });
+    const remote = sessions();
     const entries = async (row: HTMLElement) => {
       fireEvent.contextMenu(row);
       return within(await screen.findByRole("menu"))
@@ -2197,19 +2352,21 @@ describe("App", () => {
         .map((item) => item.textContent);
     };
 
-    const running = within(remote).getByRole("link", { name: /Open$/ });
-    const name = running.getAttribute("data-name");
+    const running = remote.getByRole("link", { name: /^remote job \/ shell.*: Open$/ });
+    const name = /\/ (.*): Open$/.exec(running.getAttribute("aria-label")!)![1];
     expect(await entries(running)).toEqual(["Open", "Open beside", "Changes in remote job", `End ${name}…`, "Clear 1 ended in remote job", "Archive remote job…"]);
     fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
     await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
 
-    const failed = within(remote).getByRole("link", { name: /Failed · exit 101$/ });
+    // Escape closed the menu, and the floating list with it.
+    const failed = sessions().getByRole("link", { name: /^remote job \/ .*Failed · exit 101$/ });
     expect(await entries(failed)).toEqual(["Open", "Open beside", "Changes in remote job", "Clear", "Archive remote job…"]);
     fireEvent.click(within(screen.getByRole("menu")).getByRole("menuitem", { name: "Clear" }));
     await waitFor(() => expect(calls).toEqual([{ url: "/api/terminals/t9/close", method: "POST", body: undefined }]));
 
-    fireEvent.click(within(remote).getByRole("button", { name: "remote job" }));
-    fireEvent.click(within(remote).getByRole("button", { name: "Clear 1 ended" }));
+    // The running terminal's menu clears the workspace's ended ones, which the daemon carries to the other machine too.
+    fireEvent.contextMenu(within(list()!).getByRole("link", { name: /^remote job \/ shell.*: Open$/ }));
+    fireEvent.click(within(await screen.findByRole("menu")).getByRole("menuitem", { name: "Clear 1 ended in remote job" }));
     await waitFor(() => expect(calls).toHaveLength(2));
     expect(calls[1]).toEqual({ url: "/api/terminals/t9/close", method: "POST", body: undefined });
   });
@@ -2229,7 +2386,6 @@ describe("App", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(calls).toEqual([{ url: "/api/workspaces/w1/archive", method: "POST", body: { force: false } }]);
     expect(await within(card).findAllByText("Archiving…")).not.toEqual([]);
-    expect(within(screen.getByRole("group", { name: "fix login" })).getByText("Archiving…")).toBeDefined();
     expect(screen.queryByRole("status")).toBeNull();
 
     answer(new Response(null, { status: 204 }));
@@ -2400,7 +2556,7 @@ describe("App", () => {
     mockActions();
     await open("/", { ...live, records: [...live.records, workspace(ME, "w2", "done here"), terminal(ME, "t3", "w2", "exited", { exit_code: 0 })] });
 
-    fireEvent.contextMenu(within(screen.getByRole("navigation", { name: "Workspaces" })).getByRole("link", { name: /^shell Ended/ }));
+    fireEvent.contextMenu(sessions().getByRole("link", { name: /^done here \/ shell: Ended/ }));
 
     const items = within(await screen.findByRole("menu")).getAllByRole("menuitem").map((item) => item.textContent);
     expect(items).toContain("Archive done here");
@@ -2487,22 +2643,20 @@ describe("App", () => {
       settings: settings({ machines: [{ id: ME, name: "studio", address: "127.0.0.1" }, { id: OTHER, name: "attic", address: "10.0.0.2" }] }),
     });
     expect(within(screen.getByRole("article", { name: "remote job" })).getByRole("button", { name: "Archive remote job" })).toBeDefined();
-    // On the board every sidebar workspace is one line; its actions show once it is unfolded.
-    for (const name of ["remote job", "fix login"]) fireEvent.click(within(screen.getByRole("group", { name })).getByRole("button", { name }));
-    for (const name of ["remote job", "fix login"]) expect(within(screen.getByRole("group", { name })).getByRole("button", { name: "Archive" })).toBeDefined();
+    expect(within(screen.getByRole("article", { name: "fix login" })).getByRole("button", { name: "Archive fix login" })).toBeDefined();
   });
 
   it("does not end or clear anything when the button that opened the menu is let go over that item", async () => {
     const calls = mockActions();
     await open("/terminals/t1", ended);
-    const sidebar = screen.getByRole("group", { name: "fix login" });
+    const rows = sessions();
 
     // The press opened the menu under the pointer; its release lands on an item it never pressed.
     for (const name of ["Clear", "Clear 2 ended in fix login"]) {
-      fireEvent.contextMenu(within(sidebar).getByRole("link", { name: /^shell 2 Ended/ }));
+      fireEvent.contextMenu(rows.getByRole("link", { name: /^fix login \/ shell 2: Ended/ }));
       fireEvent.pointerUp(within(await screen.findByRole("menu")).getByRole("menuitem", { name }));
     }
-    fireEvent.contextMenu(within(sidebar).getByRole("link", { name: /^sonnet/ }));
+    fireEvent.contextMenu(rows.getByRole("link", { name: /^fix login \/ sonnet/ }));
     fireEvent.pointerUp(within(await screen.findByRole("menu")).getByRole("menuitem", { name: "End sonnet…" }));
     fireEvent.keyDown(within(screen.getByLabelText("Open terminal")).getByRole("button", { name: "More" }), { key: "Enter" });
     fireEvent.pointerUp(within(await screen.findByRole("menu")).getByRole("menuitem", { name: "End sonnet…" }));
@@ -2716,24 +2870,22 @@ describe("App", () => {
     const events = sockets("/api/events").at(-1)!;
     act(() => events.deliver(JSON.stringify({ type: "record", protocol: 1, record: session(ME, "s1", "w1", "t1", "working", { model: "sonnet", version: 2, name: "login redirect" }) })));
     expect(within(tabs).getByRole("tab", { name: /^sonnet login redirect/ })).toBeDefined();
-    expect(within(screen.getByRole("group", { name: "fix login" })).getByRole("link", { name: /^sonnet login redirect/ })).toBeDefined();
+    expect(within(sessions().getByRole("link", { name: /^fix login \/ sonnet/ })).getByText("login redirect")).toBeDefined();
   });
 
-  it("offers Rename in a session's menu, which opens the field where the menu was opened, and none for a shell", async () => {
+  it("offers Rename in a session's menu, which opens the field in its tab, and none for a shell", async () => {
     const calls = mockActions();
     await open("/terminals/t1", live);
-    const sidebar = screen.getByRole("group", { name: "fix login" });
+    const rows = sessions();
     const tabs = screen.getByRole("tablist", { name: "Terminals in fix login" });
 
-    fireEvent.contextMenu(within(sidebar).getByRole("link", { name: /^sonnet/ }));
+    fireEvent.contextMenu(rows.getByRole("link", { name: /^fix login \/ sonnet/ }));
     fireEvent.click(within(await screen.findByRole("menu")).getByRole("menuitem", { name: "Rename" }));
-    const field = await within(sidebar).findByRole<HTMLInputElement>("textbox", { name: "Session name" });
-    expect(field.value).toBe("");
-    expect(within(tabs).queryByRole("textbox")).toBeNull();
-    fireEvent.keyDown(field, { key: "Escape" });
-    expect(within(sidebar).queryByRole("textbox")).toBeNull();
+    expect(await within(tabs).findByRole<HTMLInputElement>("textbox", { name: "Session name" })).toBeDefined();
+    expect(within(list() ?? document.body).queryByRole("textbox")).toBeNull();
+    fireEvent.keyDown(within(tabs).getByRole("textbox", { name: "Session name" }), { key: "Escape" });
 
-    fireEvent.contextMenu(within(sidebar).getByRole("link", { name: /^shell/ }));
+    fireEvent.contextMenu(rows.getByRole("link", { name: /^fix login \/ shell/ }));
     const menu = await screen.findByRole("menu");
     expect(within(menu).queryByRole("menuitem", { name: "Rename" })).toBeNull();
     fireEvent.keyDown(menu, { key: "Escape" });
@@ -2742,17 +2894,14 @@ describe("App", () => {
     fireEvent.keyDown(within(screen.getByLabelText("Open terminal")).getByRole("button", { name: "More" }), { key: "Enter" });
     fireEvent.click(within(await screen.findByRole("menu")).getByRole("menuitem", { name: "Rename" }));
     expect(await within(tabs).findByRole("textbox", { name: "Session name" })).toBeDefined();
-    expect(within(sidebar).queryByRole("textbox")).toBeNull();
     expect(calls).toEqual([]);
   });
 
-  it("renames a session from the rail's sessions list in its tab, the sidebar's row being hidden", async () => {
+  it("renames a session from the Sessions list in its tab", async () => {
     const calls = mockActions();
     await open("/", live);
-    fireEvent.click(screen.getByRole("button", { name: "Collapse sidebar" }));
-    fireEvent.click(screen.getByRole("button", { name: /^Sessions/ }));
 
-    fireEvent.contextMenu(within(screen.getByRole("region", { name: "Sessions" })).getByRole("link", { name: /^fix login \/ sonnet/ }));
+    fireEvent.contextMenu(sessions().getByRole("link", { name: /^fix login \/ sonnet/ }));
     fireEvent.click(within(await screen.findByRole("menu")).getByRole("menuitem", { name: "Rename" }));
 
     const tabs = await screen.findByRole("tablist", { name: "Terminals in fix login" });
@@ -2765,17 +2914,15 @@ describe("App", () => {
   it("closes the floating sessions list for good when another terminal opens from a row's menu, so coming back does not bring it up", async () => {
     mockActions();
     const router = await open("/terminals/t1", live);
-    fireEvent.click(screen.getByRole("button", { name: "Collapse sidebar" }));
-    fireEvent.click(screen.getByRole("button", { name: /^Sessions/ }));
 
-    fireEvent.contextMenu(within(screen.getByRole("region", { name: "Sessions" })).getByRole("link", { name: /^fix login \/ shell/ }));
+    fireEvent.contextMenu(sessions().getByRole("link", { name: /^fix login \/ shell/ }));
     fireEvent.click(within(await screen.findByRole("menu")).getByRole("menuitem", { name: "Open" }));
     await waitFor(() => expect(router.state.location.pathname).toBe("/terminals/t2"));
     expect(screen.queryByRole("region", { name: "Sessions" })).toBeNull();
 
     await act(() => router.navigate({ to: "/terminals/$terminalId", params: { terminalId: "t1" } }));
     expect(screen.queryByRole("region", { name: "Sessions" })).toBeNull();
-    expect(screen.getByRole("button", { name: /^Sessions/ }).getAttribute("aria-expanded")).toBe("false");
+    expect(topButton().getAttribute("aria-expanded")).toBe("false");
   });
 
   it("opens a workspace's changes at a file its terminal names, on ⌘-click", async () => {
@@ -2794,16 +2941,6 @@ describe("App", () => {
     } finally {
       xtermScreen.text = "cargo test: 1 error";
     }
-  });
-
-  it("opens a workspace's changes from its row in the sidebar", async () => {
-    mockFetch(json(200, { base: "main", commits: [], files: [] }));
-    await open("/", live);
-    const row = screen.getByRole("group", { name: "fix login" });
-    fireEvent.click(within(row).getByRole("button", { name: "fix login" }));
-    fireEvent.click(within(row).getByRole("button", { name: "Changes" }));
-    const panel = await screen.findByRole("dialog", { name: "Changes in fix login" });
-    await waitFor(() => expect(panel.textContent).toMatch(/no changes since main/i));
   });
 
   it("closes a workspace's changes when the page moves to another address, so Back does not leave them over the board", async () => {
@@ -2972,14 +3109,14 @@ describe("App", () => {
   describe("The top bar, the routes and the lenses", () => {
     const lens = () => within(screen.getByRole("navigation", { name: "View" }));
 
-    it.each(["/", "/shipping", "/timeline", "/machines", "/factory", "/settings", "/settings/machines", "/terminals/t1"])("mounts one top bar over the sidebar and the page on %s", async (path) => {
+    it.each(["/", "/shipping", "/timeline", "/machines", "/factory", "/settings", "/settings/machines", "/terminals/t1"])("mounts one top bar over the page on %s", async (path) => {
       mockActions();
       await open(path, live);
       const bars = screen.getAllByRole("navigation", { name: "Foundry" });
       expect(bars).toHaveLength(1);
       const top = bars[0].closest("header")!;
       expect(top.compareDocumentPosition(document.querySelector("main")!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-      expect(top.compareDocumentPosition(document.getElementById("sidebar")!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(within(top).getByRole("button", { name: "Sessions" })).toBeDefined();
       expect(within(top).getByRole("button", { name: "New task" })).toBeDefined();
       expect(within(top).getByRole("link", { name: "Settings" })).toBeDefined();
     });
