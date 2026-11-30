@@ -16,14 +16,20 @@ The colours keep clear of the state colours, so a face never reads as a state. E
 
 Each workspace is one card. The coloured bar on its left edge takes the colour of its most urgent terminal.
 
-- **Title.** The workspace name. Click it to open its most urgent terminal. Below it, the project and the branch, led by the project's face. A workspace that sits on a commit, with no branch, shows the first 7 characters of that commit instead, such as `demo · fedcba9`.
-- **Factory mark.** A workspace the factory builds in has a violet **factory #N** after its name, where N is the issue it builds. Click it to open the issue on GitHub. Its line in the board's list has the same mark. In the Sessions list the mark is short, **#N**, since the workspace's name already says it is a factory task.
+- **Title.** The workspace name. Click it to peek at its most urgent terminal (see [Peek at a session](#peek-at-a-session)). Below it, the project and the branch, led by the project's face. A workspace that sits on a commit, with no branch, shows the first 7 characters of that commit instead, such as `demo · fedcba9`.
+- **A factory run's card** is headed by its project instead, led by the project's face, since the workspace's name only repeats the issue. Below it are the issue as a violet **#N**, which opens the issue on GitHub, **PR #N** once the run has opened its pull request, which opens the pull request, and the machine it runs on. Where the run stands is the name of its lane, so the card does not repeat it. A screen reader still names the card by its workspace, so a run's gate card and its build card stay apart.
 - **Machine name.** Shown at the right of the title when the fleet has more than one machine.
-- **Terminals.** One row per session or shell, most urgent first. A row has its state glyph, its name, and its state label. For a session on this machine, the row also has the title it took from its first prompt, and underneath what it is doing right now, such as "Edit src/auth/redirect.ts" or the question it asked you. Click a row to open that terminal. A card shows four rows, then "+N more". A workspace with none says "No terminals", and on this machine offers **New session** and **New shell** beside it.
+- **Terminals.** One row per session or shell, most urgent first. A row has its state glyph, its name, and its state label. For a session on this machine, the row also has the title it took from its first prompt, and underneath what it is doing right now, such as "Edit src/auth/redirect.ts" or the question it asked you. Click a row to peek at that terminal; `⌘`-click it (`Ctrl`-click on Windows and Linux) to open it. A card shows four rows, then "+N more". A workspace with none says "No terminals", and on this machine offers **New session** and **New shell** beside it.
 - **What Claude said.** When a session on this machine is **Ready** or **Ended**, what Claude said at the end of its last turn shows under its row, three lines at a time. Click it to read it all.
 - **Reply.** For a **Ready** session, reading it all also opens a reply box. Type and press `Enter` to answer without leaving the board. The reply goes into the session's terminal as if you typed it there. Since what Claude said shows only for sessions on this machine, so does the box.
 - **Next step.** The first **Ready** session of a workspace on this machine also gets buttons under its row, such as **Commit 1 file**, **Push 1 commit**, **Open a PR**, **Fix failing checks** or **Address the review**. Press one and Foundry types that instruction to Claude for you. [Next steps for an idle session](sessions.md#next-steps-for-an-idle-session) lists them all.
 - **Archive.** The small box button at the top right of a card. With a mouse it shows when you point at the card. See [End, clear and archive](sessions.md#end-clear-and-archive).
+
+### Peek at a session
+
+Clicking a session or shell on a card, or a card's title, opens a panel over the right side of the board instead of leaving it. It shows the terminal's state and workspace, what its session was asked, what it is doing now, its last turn's steps, what Claude said and what the workspace changed, live as the board is. The board stays behind it: click a session on a card the panel does not cover to peek at that one instead. **Open terminal** opens the full terminal. `Esc`, the **✕** button, or a click anywhere outside the panel closes it. The keyboard moves into the panel as it opens, and back to the session you opened it from as it closes. On a phone it covers the board, and the board behind it takes no keyboard until it closes.
+
+The steps and the changes are read only for terminals on this machine. For one on another machine the panel says where it runs, and **Open terminal** shows its screen.
 
 ### The changes line
 
@@ -39,13 +45,17 @@ On cards of this machine, a line under the changes says how far the branch has t
 
 Two of the board's links sort the cards, and each has an address of its own, so a reload or a shared link keeps the grouping. See [Counts and views](#counts-and-views).
 
-**Lanes** (`/`) is the default. It sorts by what each workspace needs, and leaves out empty groups.
+**Lanes** (`/`) is the default. It sorts by what each workspace needs, and leaves out empty groups. A live factory run's workspace goes by its run's step. Every other workspace goes by its sessions.
 
 - **Needs you.** A session asked something, is stuck or failed.
+- **Triage.** The factory claimed the issue and is setting up its workspace.
+- **Building.** An agent builds the issue, or fixes what the gate or a review sent back.
+- **Gate.** The session opened a draft pull request, and the factory is gating it or waiting on its required checks. The gate's own workspace, named `fac/<issue>-<attempt>-g<k>`, sits here beside the build's. A failed gate sends the run back to **Building**, in the same session.
+- **Ready for review.** The factory's work is done. The gate and the required checks passed, and the factory took the pull request out of draft and archived the build workspace. The card comes from the run: its title opens the pull request, as does **PR #N**, and the **#N** badge opens the issue. It also shows the project, the minutes the run took and, when the fleet has more than one machine, the machine it built on. The run holds no slot or session here, and nothing stops a review, a merge or a push to the branch. An instructor's comment on the pull request or the issue starts a feedback round, which puts the pull request back in draft and the run back in **Building**, then **Gate**. The card leaves when the pull request merges or the issue closes.
 - **Working.** An agent is working or starting.
 - **Quiet.** Nothing is happening.
 
-A factory run's card follows its run, not its sessions. While the run is live, the factory tends its sessions, so the card stays under **Working** even when one of them waits or fails, and a session with ten minutes of no output reads **Quiet 10+ min** instead of **Stuck**. When the run itself is stuck or needs answers on its issue, it is held up: the Factory view lists it under **Held up**, and its card leaves the Lanes lens (Shipping still shows it) unless one of its terminals waits, is stuck or failed. Only then is the card under **Needs you**, and the tab's count and the amber strip count that terminal, not the run. While the run is held up, a stuck session in it reads **Stuck** again, and its ended terminals, its **Ready** sessions and its open shells read **Stuck** or **Needs info** with the reason the factory gave, cut to fit; hover the label to see all of it. In a live run an ended terminal, a **Ready** session and an open shell read the run's step instead, such as **Building** or **PR open**. See [Session states](sessions.md#session-states).
+A factory run's card follows its run, not its sessions. While the run is live, the factory tends its sessions, so the card stays in its step's lane even when one of them waits or fails, and a session with ten minutes of no output reads **Quiet 10+ min** instead of **Stuck**. When the run itself is stuck or needs answers on its issue, it is held up: the Factory view lists it under **Held up**, and its card leaves the Lanes lens (Shipping still shows it) unless one of its terminals waits, is stuck or failed. Only then is the card under **Needs you**, and the tab's count and the amber strip count that terminal, not the run. While the run is held up, a stuck session in it reads **Stuck** again, and its ended terminals, its **Ready** sessions and its open shells read **Stuck** or **Needs info** with the reason the factory gave, cut to fit; hover the label to see all of it. In a live run an ended terminal, a **Ready** session and an open shell read the run's step instead, such as **Building**, **Gate** or **Ready for review**. See [Session states](sessions.md#session-states).
 
 Inside a group, the most urgent card comes first. On the Lanes lens the **Needs you** section is the queue. On every other page the amber strip at the top opens the first session that needs you, and from there leads to the rest; **⌘J** (**Ctrl J**) does the same anywhere. See [Go through what needs you](sessions.md#go-through-what-needs-you).
 
@@ -68,8 +78,8 @@ Above the cards, a line counts each stage and sums the work, for example "3 only
 
 A card shows everything above. The list puts each workspace on one line, so a fleet of dozens fits on a screen, in the same groups and order:
 
-- **Glyphs.** One per terminal, in the same order as a card's rows. Click one to open that terminal, or right-click it for its menu. With more than three terminals, the line shows two and "+N".
-- **Name.** Click it to open the most urgent terminal. Below it, the project and the branch.
+- **Glyphs.** One per terminal, in the same order as a card's rows. Click one to peek at that terminal, `⌘`-click it to open it, or right-click it for its menu. With more than three terminals, the line shows two and "+N".
+- **Name.** Click it to peek at the most urgent terminal. Below it, the project and the branch. A factory run's line is named by its project, with its **#N**, **PR #N** and machine below it, as its card is.
 - **What it is doing.** The most urgent terminal's state, then the question it asks you, the tool it runs, or the first line of what Claude said last. Point at that line to read all of it.
 - **Changes.** Lines added and removed and how many files are uncommitted, or "No changes". Click it to open the changes sheet. It is read the same way as a card's changes line, so a line for another machine's workspace has no changes, and says "Archiving…" there while that workspace is being archived. A failed read says "Not read".
 
@@ -247,7 +257,7 @@ On a phone, the board is the home and the Sessions list is a page.
 
 ![The board on a phone: a one-line summary, the task box, two cards under Needs you with the Fleet alerts group beneath them, and the bottom bar](images/board-narrow.png)
 
-- A line above the task box sums the fleet, such as "2 need you · 2 working · 1 quiet": the terminals that need you, the same count as the **Board** badge, then the workspaces working and quiet.
+- A line above the task box sums the fleet, such as "2 need you · 2 working · 1 ready for review · 1 quiet": the terminals that need you, the same count as the **Board** badge, then the workspaces working (a factory run in **Triage**, **Building** or **Gate** counts as working), the factory runs ready for review, and the workspaces quiet.
 - A bar at the bottom has **Board**, **Factory**, **Machines** and **Sessions**. The first three are the top bar's links, and the page you are on is marked. **Board** carries a badge with how many terminals need you, the same count as the top bar's **Board**, **Factory** one with how many runs are held up, and **Machines** a red dot while a machine is offline. The lens links, **Lanes**, **Shipping** and **Timeline**, sit in the board's head. **Sessions** shows the Sessions list as a page in place of the board, with the bar still under it and the tab marked as the page you are on. Pick a session to open it, or tap another tab to leave. It has no close button.
 - The bar across the top shows the mark, **Jump to**, **New task** and **Settings**.
 - The strip to what needs you sits at the top of every page but the Lanes lens, as on a wide screen, with the **N alerts** chip beside it while the fleet has alerts. The tasks waiting for a machine sit under the task box, and the fleet's alerts in the **Needs you** section.

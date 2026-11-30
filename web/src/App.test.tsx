@@ -2077,7 +2077,7 @@ describe("App", () => {
 
     at("pr-open");
     expect(ended().getAttribute("data-changed")).toBe("true");
-    expect(within(ended()).getByText("PR open")).toBeDefined();
+    expect(within(ended()).getByText("Ready for review")).toBeDefined();
     fireEvent.click(ended());
     await waitFor(() => expect(router.state.location.pathname).toBe("/terminals/t3"));
     fireEvent.click(screen.getByRole("tab", { name: /^sonnet/ }));
@@ -2102,7 +2102,7 @@ describe("App", () => {
 
     at("pr-open");
     expect(idle().getAttribute("data-changed")).toBe("true");
-    expect(within(idle()).getByText("PR open")).toBeDefined();
+    expect(within(idle()).getByText("Ready for review")).toBeDefined();
     fireEvent.click(idle());
     await waitFor(() => expect(router.state.location.pathname).toBe("/terminals/t1"));
     fireEvent.click(screen.getByRole("tab", { name: /^shell/ }));
