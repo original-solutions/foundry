@@ -1115,15 +1115,26 @@ impl VimsWorker<'_> {
                     self.state.mark_done(workspace, &key);
                 }
             }
-            // Vims answered, and the workspace does not run: the turn cannot go on. It goes
-            // stuck under P2's turn-refused line with Vims's words under it; a reason of its
-            // own for a start that failed was left out of #362 in its review.
-            Ok(_) | Err(VimsError::Refused { .. }) => {
+            // Vims shows the workspace at rest in a state of its own, or no longer has it: the
+            // turn cannot go on. It goes stuck under P2's turn-refused line with Vims's words
+            // under it; a reason of its own for a start that failed was left out of #362 in its
+            // review.
+            Ok(shown)
+                if matches!(
+                    shown.state,
+                    WorkspaceState::Paused | WorkspaceState::Asleep | WorkspaceState::Stopped
+                ) =>
+            {
                 self.state
                     .see_turn(workspace, newest(entry), TurnSeen::Refused(why));
             }
-            // No answer decides nothing: the start is looked at again next pass.
-            Err(_) => {}
+            Err(VimsError::Refused { refusal, .. }) if refusal.code == "NOT_FOUND" => {
+                self.state
+                    .see_turn(workspace, newest(entry), TurnSeen::Refused(why));
+            }
+            // A state on the way to another, or no answer, decides nothing: the start is looked
+            // at again next pass.
+            Ok(_) | Err(_) => {}
         }
     }
 }
