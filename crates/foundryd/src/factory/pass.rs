@@ -199,7 +199,7 @@ use std::time::Duration;
 
 use foundry_proto::factory::{
     ActingAs, FactoryBody, FactoryRecord, FactoryStatus, FinishedRun, ForeignClaim, HeldUp,
-    HeldUpKind, LiveRun, NotHolding, Priority, RunId, RunOutcome, Waiting,
+    HeldUpKind, LiveRun, NotHolding, Priority, RunId, RunOnHost, RunOutcome, Waiting,
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 use foundry_proto::settings::SharedSettings;
@@ -229,7 +229,7 @@ use super::runs::{
     run_config,
 };
 use super::status::{self, PassResults};
-use super::worker::{FleetView, Guard, Target, Worker};
+use super::worker::{FleetView, Guard, HostPlace, Target, Turn, Worker};
 use crate::clock::Clock;
 use crate::store::{Applied, Store, StoreError};
 
@@ -304,6 +304,18 @@ pub struct World<'a> {
     pub clock: &'a dyn Clock,
 }
 
+/// Whether the host refused the run's create, so it holds no run slot while it waits to send it
+/// again (P2c, "Claiming"). `place` is where the run stands on its host: `None` for the fleet.
+fn refused_on_host(place: Option<&HostPlace>) -> bool {
+    place.is_some_and(|place| place.slotless)
+}
+
+/// Whether a run holds a run slot: its events say so, and its host has not refused its create.
+/// The book, the retry of a refused create and the Factory view all count by this.
+fn holds_run_slot(info: &RunInfo, place: Option<&HostPlace>) -> bool {
+    holds_slot(info) && !refused_on_host(place)
+}
+
 /// What one project's passes keep from one to the next.
 #[derive(Debug, Default)]
 pub struct Memo {
@@ -349,6 +361,11 @@ pub struct Memo {
     /// `updatedAt` in the snapshot is the one they were read at, for [`RUN_READS_BACKSTOP`]. An
     /// issue that leaves both listings loses its entry.
     claims: BTreeMap<u64, KeptRead<Option<Claim>>>,
+    /// Passes in a row on which a step of a project on a host waited on a refusal for quota,
+    /// credit or a member's limit.
+    waiting_passes: u32,
+    /// Passes in a row on which the project's host did not answer.
+    silent_passes: u32,
 }
 
 impl Memo {
@@ -1100,9 +1117,10 @@ pub fn run(world: &World<'_>, memo: &mut Memo) -> PassReport {
             // book is set from the ledger, as after any failed pass. A ledger that cannot be
             // read leaves it to the next pass.
             if let Ok(known) = known_of(world.ledger, &world.project.repo) {
-                world
-                    .book
-                    .finish(ticket, Pass::holding(&known, Some(world.view)));
+                world.book.finish(
+                    ticket,
+                    Pass::holding(&known, Some(world.view), Some(world.worker)),
+                );
             }
             // The panic's own text is left out: it may quote what a call answered.
             failed(
@@ -1240,9 +1258,10 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
             // is noted, so the hold ends once a sample shows it even if no pass of this project
             // begins again here.
             if let Ok(known) = one.known() {
-                world
-                    .book
-                    .finish(ticket, Pass::holding(&known, Some(world.view)));
+                world.book.finish(
+                    ticket,
+                    Pass::holding(&known, Some(world.view), Some(world.worker)),
+                );
             }
             let mut report = one.report;
             report.lease_lost = true;
@@ -1254,9 +1273,10 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
             // A step that failed may have recorded a run that holds a slot: the book is set
             // from the ledger before the next pass, so that no other project's pass claims it.
             if let Ok(known) = one.known() {
-                world
-                    .book
-                    .finish(ticket, Pass::holding(&known, Some(world.view)));
+                world.book.finish(
+                    ticket,
+                    Pass::holding(&known, Some(world.view), Some(world.worker)),
+                );
             }
             let Pass { report, memo, .. } = one;
             failed(world, memo, report, pass, error)
@@ -1540,7 +1560,7 @@ pub fn seed(
     project: ProjectId,
     repo: &str,
 ) -> Result<(), StoreError> {
-    let held = Pass::holding(&known_of(ledger, repo)?, None);
+    let held = Pass::holding(&known_of(ledger, repo)?, None, None);
     book.seed(project, held);
     Ok(())
 }
@@ -1618,7 +1638,7 @@ impl<'a, 'w> Pass<'a, 'w> {
     /// until its machine's samples count that session.
     fn recount(&mut self) -> Result<(), Ended> {
         let known = self.known()?;
-        let held = Self::holding(&known, Some(self.world.view));
+        let held = Self::holding(&known, Some(self.world.view), Some(self.world.worker));
         self.world.book.update(self.ticket, held);
         Ok(())
     }
@@ -1641,14 +1661,19 @@ impl<'a, 'w> Pass<'a, 'w> {
 
     /// What this project's runs hold of the fleet, by their events, with the records of their
     /// sessions that `view` shows.
-    fn holding(known: &[Known], view: Option<&dyn FleetView>) -> Held {
-        let infos: Vec<RunInfo> = known.iter().map(|k| k.info.clone()).collect();
+    fn holding(known: &[Known], view: Option<&dyn FleetView>, worker: Option<&dyn Worker>) -> Held {
+        let place = |k: &Known| worker.and_then(|worker| worker.host_place(&k.info.id));
         Held {
-            runs: count(infos.iter().filter(|info| holds_slot(info)).count()),
+            runs: count(
+                known
+                    .iter()
+                    .filter(|k| holds_run_slot(&k.info, place(k).as_ref()))
+                    .count(),
+            ),
             gates: count(
                 known
                     .iter()
-                    .filter(|k| gating::gate_running(&k.events))
+                    .filter(|k| gating::gate_holds_slot(&k.events))
                     .count(),
             ),
             placing: known
@@ -1680,7 +1705,7 @@ impl<'a, 'w> Pass<'a, 'w> {
         let known = self.known()?;
         // The fleet's slots: this project's runs hold what their events say, and every other
         // project's entry in the book holds theirs.
-        let held = Self::holding(&known, Some(world.view));
+        let held = Self::holding(&known, Some(world.view), Some(world.worker));
         let ticket = self.ticket;
         // Every pick of the pass, a claim's, a resume's or a feedback round's, counts what the
         // book holds of every project's runs, and is held there, under the book's lock, in the
@@ -1742,9 +1767,10 @@ impl<'a, 'w> Pass<'a, 'w> {
             self.recount()?;
         }
 
-        // 5. Every run, then the feedback steps, before the claims as the issue orders them.
+        // 5. Every run, then the feedback steps, before the claims as the issue orders them. On a
+        // host, room goes first to wakes, then gates, then resumes and feedback rounds.
         let mut later = Vec::new();
-        for k in &known {
+        for k in self.in_order(&known) {
             let run = &k.info.id;
             if k.info.unreadable {
                 self.note(
@@ -1762,7 +1788,8 @@ impl<'a, 'w> Pass<'a, 'w> {
                 continue;
             }
             let step = booking(Some(Step::of(k)));
-            let worked = self.work_run(k, &mut Reserved::sharing(&step));
+            let worked =
+                self.with_retry_slot(run, |pass| pass.work_run(k, &mut Reserved::sharing(&step)));
             let said = match worked {
                 Ok(said) => said,
                 Err(error) => ending(error)?,
@@ -1775,7 +1802,9 @@ impl<'a, 'w> Pass<'a, 'w> {
 
         for k in later {
             let step = booking(Some(Step::of(k)));
-            let fed = self.feedback(k, &mut Reserved::sharing(&step));
+            let fed = self.with_retry_slot(&k.info.id, |pass| {
+                pass.feedback(k, &mut Reserved::sharing(&step))
+            });
             let said = match fed {
                 Ok(said) => said,
                 Err(error) => ending(error)?,
@@ -1789,13 +1818,15 @@ impl<'a, 'w> Pass<'a, 'w> {
 
         // 7. The sweeps: orphans for a machine heard from again, and finished runs.
         self.sweep()?;
+        self.host_idle();
 
         // 8. What the status says. Nothing is written after its read of the ledger, so the book
         // is set from the same read.
         let after = self.results_of()?;
-        world
-            .book
-            .finish(ticket, Self::holding(&after, Some(world.view)));
+        world.book.finish(
+            ticket,
+            Self::holding(&after, Some(world.view), Some(world.worker)),
+        );
         // The pass ran to its end: the marks of the other projects are seen once more.
         world.book.passed(ticket);
         Ok(())
@@ -1803,6 +1834,110 @@ impl<'a, 'w> Pass<'a, 'w> {
 
     fn ticket(&self) -> Ticket {
         self.ticket
+    }
+
+    /// Works `run`'s step with `step`. A run or feedback round whose create the host refused
+    /// holds no slot: it takes one first, so the host may send the create again, and gives it
+    /// back in the same pass when the retry was not sent.
+    fn with_retry_slot<T>(&mut self, run: &RunId, step: impl FnOnce(&mut Self) -> T) -> T {
+        let world = self.world;
+        let took = self.slotless(run)
+            && world
+                .book
+                .take_run(self.ticket, self.settings.fleet.max_runs);
+        if took {
+            world.worker.grant(run);
+        }
+        let stepped = step(self);
+        if took && self.slotless(run) {
+            world.book.give_run(self.ticket);
+            // The grant goes with the slot: no later step of the pass sends on it.
+            world.worker.revoke(run);
+        }
+        stepped
+    }
+
+    /// Whether `run` is on a host and its create was refused, so it holds no slot.
+    fn slotless(&self, run: &RunId) -> bool {
+        let place = self
+            .world
+            .project
+            .host
+            .and_then(|_| self.world.worker.host_place(run));
+        refused_on_host(place.as_ref())
+    }
+
+    /// The runs in the order a pass works them. On a host the order is, stable: a run at rest
+    /// with no gate in flight, whose next start is a wake; a run whose gate is in flight or whose
+    /// pull request is reported; then the rest.
+    fn in_order<'k>(&self, known: &'k [Known]) -> Vec<&'k Known> {
+        let mut order: Vec<&Known> = known.iter().collect();
+        if self.world.project.host.is_some() {
+            let class = |k: &&Known| {
+                let gating = gating::gate_running(&k.events);
+                let rested = self
+                    .world
+                    .worker
+                    .host_place(&k.info.id)
+                    .is_some_and(|place| place.rested);
+                if rested && !gating {
+                    Turn::Wake
+                } else if gating || k.info.pr_reported {
+                    Turn::Gate
+                } else {
+                    Turn::Round
+                }
+            };
+            order.sort_by_cached_key(class);
+        }
+        order
+    }
+
+    /// What a project on a host says of itself once its pass has acted. A condition that fails
+    /// leaves it idle at once, as each pass checks again. A step that waits on a refusal for
+    /// quota, credit or a member's limit raises "factory idle" with the host's reason on the
+    /// third pass of the wait and not the second, and so do three passes on which the host did
+    /// not answer.
+    fn host_idle(&mut self) {
+        let world = self.world;
+        let Some(kind) = world.project.host else {
+            return;
+        };
+        let state = world.worker.host_state().unwrap_or_default();
+        let answering = world.view.online(Target::Host(kind)) && state.unasked.is_none();
+        self.memo.waiting_passes = if state.waits.is_some() {
+            self.memo.waiting_passes.saturating_add(1)
+        } else {
+            0
+        };
+        self.memo.silent_passes = if answering {
+            0
+        } else {
+            self.memo.silent_passes.saturating_add(1)
+        };
+        let idle = if let Some(why) = state.refused {
+            Some(why)
+        } else if let Some(why) = state
+            .waits
+            .filter(|_| self.memo.waiting_passes >= IDLE_AFTER_FAILURES)
+        {
+            Some(format!(
+                "a step has waited on {} for {} passes: {why}",
+                kind.display_name(),
+                self.memo.waiting_passes
+            ))
+        } else if self.memo.silent_passes >= IDLE_AFTER_FAILURES {
+            Some(format!(
+                "{} has not answered for {} passes",
+                kind.display_name(),
+                self.memo.silent_passes
+            ))
+        } else {
+            None
+        };
+        if let Some(idle) = idle {
+            self.results.idle = Some(world.tracker.hide(&idle));
+        }
     }
 
     /// Reads the project's snapshot again when there is none, when it is [`SNAPSHOT_EVERY`]
@@ -1907,6 +2042,25 @@ impl<'a, 'w> Pass<'a, 'w> {
         self.results.foreign.push(claim);
     }
 
+    /// The `limits.minutes` check of a run in `triage` or `building`, with what the host left out
+    /// of its time: what the pass says when the limit ended the run, `None` when it goes on.
+    fn time_limit(&self, ctx: &RunContext<'_>, k: &Known) -> Result<Option<String>, RunError> {
+        if !matches!(k.info.state, None | Some(State::Triage | State::Building)) {
+            return Ok(None);
+        }
+        let excused = self
+            .world
+            .worker
+            .host_place(&k.info.id)
+            .map(|place| place.excused)
+            .unwrap_or_default();
+        Ok(match building::time_limit(ctx, &k.info.id, &excused)? {
+            LimitStep::Stopped { reason } => Some(format!("stuck: {reason}")),
+            step @ (LimitStep::Abandoned | LimitStep::Ended) => Some(format!("limit: {step:?}")),
+            LimitStep::Within | LimitStep::Skipped { .. } => None,
+        })
+    }
+
     /// One run through its steps, routed as each step's module says.
     fn work_run(&mut self, k: &Known, reserved: &mut Reserved<'_>) -> Result<String, RunError> {
         let world = self.world;
@@ -1920,8 +2074,16 @@ impl<'a, 'w> Pass<'a, 'w> {
         // flight, which is not read while the session may be at work, does not hide it.
         let resume_has_it = gate_holds && resume::takes_from_the_gate(&ctx, &k.events);
         if gating::gate_running(&k.events) && !resume_has_it {
-            // Its slot is already counted: a gate in flight is polled, not placed.
-            return self.gate(&ctx, run, false);
+            let unmade = !gating::gate_holds_slot(&k.events);
+            // A gate at a host not yet made waits on its build workspace's pause, on room or on
+            // a gate slot, with the run's clock running: `limits.minutes` ends a wait that never
+            // ends, as it does a build.
+            if unmade && let Some(said) = self.time_limit(&ctx, k)? {
+                return Ok(said);
+            }
+            // Its slot is already counted: a gate in flight is polled, not placed. A gate at a
+            // host not yet made holds none, so the pass takes one for it to be made with.
+            return self.gate(&ctx, run, unmade);
         }
         if k.seen.stop_requested && matches!(state, Some(State::Building | State::Stuck)) {
             match stop::advance(&ctx, run)? {
@@ -1931,14 +2093,8 @@ impl<'a, 'w> Pass<'a, 'w> {
                 other => return Ok(format!("stop: {other:?}")),
             }
         }
-        if matches!(state, None | Some(State::Triage | State::Building)) {
-            match building::time_limit(&ctx, run)? {
-                LimitStep::Stopped { reason } => return Ok(format!("stuck: {reason}")),
-                step @ (LimitStep::Abandoned | LimitStep::Ended) => {
-                    return Ok(format!("limit: {step:?}"));
-                }
-                LimitStep::Within | LimitStep::Skipped { .. } => {}
-            }
+        if let Some(said) = self.time_limit(&ctx, k)? {
+            return Ok(said);
         }
         if (!gate_holds || resume_has_it)
             && matches!(
@@ -2122,6 +2278,9 @@ impl<'a, 'w> Pass<'a, 'w> {
         // skipped, refused, abandoned or failed does not: keeping machines back for it would
         // not help it.
         let mut left = false;
+        // What the host says of the project is read before the loop and again after a claim,
+        // which may have left a step waiting.
+        let mut host_state = world.project.host.and(world.worker.host_state());
         for issue in issues {
             let n = issue.number;
             self.titles.insert(n, issue.title.clone());
@@ -2166,6 +2325,27 @@ impl<'a, 'w> Pass<'a, 'w> {
                 );
                 continue;
             }
+            // Nor while a condition of the host fails, a step of the project waits on a refusal, or
+            // the host has no room for the machine of the build template: the issue stays in
+            // `ready`, with no comment and no workspace. These are waits and not
+            // `leave`s: keeping a machine back for the project would not help it.
+            if let Some(kind) = world.project.host {
+                let state = host_state.clone().unwrap_or_default();
+                if let Some(why) = state.refused {
+                    wait(self, why);
+                    continue;
+                }
+                if let Some(why) = state.waits {
+                    wait(
+                        self,
+                        format!(
+                            "a step waits on {}, so nothing new is claimed: {why}",
+                            kind.display_name()
+                        ),
+                    );
+                    continue;
+                }
+            }
             if stale {
                 wait(self, STALE_SNAPSHOT.into());
                 continue;
@@ -2176,6 +2356,14 @@ impl<'a, 'w> Pass<'a, 'w> {
                 .any(|l| l.eq_ignore_ascii_case(POSTPONED))
             {
                 wait(self, "labelled postponed, so it is not claimed".into());
+                continue;
+            }
+            // Room for the build template's machine is counted only for an issue that could be
+            // claimed, since each count asks Vims.
+            if world.project.host.is_some()
+                && let Err(why) = world.worker.room(false)
+            {
+                wait(self, why);
                 continue;
             }
             // The issue's own triage runs that have no session end with this claim, and leave
@@ -2336,6 +2524,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                         Err(error) => format!("claimed on {target}; {}", ending(error)?),
                     };
                     self.note(&run, said);
+                    host_state = world.project.host.and(world.worker.host_state());
                 }
                 ClaimOutcome::Skipped { reason } => {
                     book.unclaimed(ticket);
@@ -2508,6 +2697,26 @@ impl<'a, 'w> Pass<'a, 'w> {
                 _ if k.info.unreadable || !k.info.confirmed => {}
                 state => {
                     let machine = live_machine_of(&k.seen).unwrap_or(world.me);
+                    let place = world
+                        .project
+                        .host
+                        .and_then(|_| world.worker.host_place(&run));
+                    let excused = place
+                        .as_ref()
+                        .map(|place| place.excused.clone())
+                        .unwrap_or_default();
+                    let host = world.project.host.map(|kind| {
+                        let place = place.clone();
+                        RunOnHost {
+                            kind,
+                            workspace: place.as_ref().map_or_else(
+                                || super::runs::progress::build_name(&run),
+                                |place| place.workspace.clone(),
+                            ),
+                            unreachable: !world.view.online(Target::Host(kind)),
+                            waits_on: place.and_then(|place| place.waits_on),
+                        }
+                    });
                     let used = super::runs::progress::next_gate_attempt(&k.seen).saturating_sub(1);
                     self.results.live(LiveRun {
                         title: self.title(run.issue()),
@@ -2518,13 +2727,14 @@ impl<'a, 'w> Pass<'a, 'w> {
                             .to_owned(),
                         machine,
                         gate_retries_used: used,
-                        minutes_used: minutes_used(&k.seen, now_ms),
+                        minutes_used: minutes_used(&k.seen, now_ms, &excused),
                         workspaces: workspaces_of(&k.seen),
                         sessions: sessions_of(&k.seen),
-                        holds_slot: holds_slot(&k.info),
-                        holds_gate: gating::gate_running(&k.events),
+                        // A run whose create the host refused holds no slot, as `holding` counts.
+                        holds_slot: holds_run_slot(&k.info, place.as_ref()),
+                        holds_gate: gating::gate_holds_slot(&k.events),
                         relaunching: relaunching(&k.seen, &k.events),
-                        host: None,
+                        host,
                         gating: state == Some(State::Building) && k.seen.pr_reported,
                         pr_url: k.seen.last_pr.as_ref().map(|pr| pr.url.clone()),
                         run,
@@ -2656,6 +2866,8 @@ impl<'a, 'w> Pass<'a, 'w> {
             if !summary.finished {
                 continue;
             }
+            // The host forgets what it kept of the run in memory.
+            world.worker.ended(&summary.id);
             let at = finishing(
                 &world.store.lock().unwrap_or_else(PoisonError::into_inner),
                 &summary.id,
@@ -3261,10 +3473,11 @@ fn relaunching(seen: &Seen, events: &[foundry_proto::factory::RunEvent]) -> bool
         || feedback::round_pending(events)
 }
 
-/// The minutes a run has worked: its finished stretches and the one under way at `now_ms`, by
+/// The minutes a run has worked: its finished stretches and the one under way at `now_ms`, less
+/// the part of them in the `excused` spans a host left out (P2c, "Claiming"), by
 /// `progress::worked_ms_at`, the measure `building::time_limit_at` holds a run to.
-fn minutes_used(seen: &Seen, now_ms: u64) -> u64 {
-    super::runs::progress::worked_ms_at(seen, now_ms) / 60_000
+fn minutes_used(seen: &Seen, now_ms: u64, excused: &[(u64, u64)]) -> u64 {
+    super::runs::progress::worked_ms_at(seen, now_ms, excused) / 60_000
 }
 
 #[cfg(test)]
@@ -3423,6 +3636,27 @@ mod tests {
         }
         fn to_remove(&self) -> Option<Vec<HostWorkspace>> {
             self.inner.to_remove()
+        }
+        fn room(&self, gate: bool) -> Result<(), String> {
+            self.inner.room(gate)
+        }
+        fn gate_room(&self, run: &RunId, k: u32) -> Result<(), String> {
+            self.inner.gate_room(run, k)
+        }
+        fn host_state(&self) -> Option<crate::factory::worker::HostState> {
+            self.inner.host_state()
+        }
+        fn host_place(&self, run: &RunId) -> Option<crate::factory::worker::HostPlace> {
+            self.inner.host_place(run)
+        }
+        fn grant(&self, run: &RunId) {
+            self.inner.grant(run);
+        }
+        fn revoke(&self, run: &RunId) {
+            self.inner.revoke(run);
+        }
+        fn ended(&self, run: &RunId) {
+            self.inner.ended(run);
         }
     }
 
@@ -5397,19 +5631,19 @@ mod tests {
                 ..Seen::default()
             };
             let now = 1_000 + 120 * MINUTE;
-            assert_eq!(minutes_used(&seen, now), 130);
+            assert_eq!(minutes_used(&seen, now, &[]), 130);
             let idle = Seen {
                 worked_ms: 10 * MINUTE,
                 ..Seen::default()
             };
-            assert_eq!(minutes_used(&idle, now), 10);
+            assert_eq!(minutes_used(&idle, now, &[]), 10);
             let two_hours = Seen {
                 working_since: Some(5_000),
                 ..Seen::default()
             };
-            assert_eq!(minutes_used(&two_hours, 5_000 + 120 * MINUTE), 120);
+            assert_eq!(minutes_used(&two_hours, 5_000 + 120 * MINUTE, &[]), 120);
             assert_eq!(
-                minutes_used(&two_hours, 1_000),
+                minutes_used(&two_hours, 1_000, &[]),
                 0,
                 "a clock behind counts 0"
             );
@@ -8372,6 +8606,641 @@ mod tests {
                 1,
                 "the last good results are written again"
             );
+        }
+    }
+
+    /// A project on Vims claims, resumes and gates only while its host has room and its
+    /// conditions hold, and says why it does not (P2c, "Claiming"; #364).
+    mod a_project_on_a_host_that_waits {
+        use super::*;
+        use crate::factory::worker::{HostPlace, HostState};
+        use foundry_proto::factory::RunOnHost;
+
+        const REFUSED: &str = "the Vims profile does not hold the factory-build skill";
+        const QUOTA: &str = "QUOTA_EXCEEDED: the quota is spent";
+
+        fn on_vims() -> Rig {
+            let mut rig = Rig::new();
+            rig.project.host = Some(HostKind::Vims);
+            rig.host_online = Some(true);
+            rig
+        }
+
+        fn waits(why: &str) -> Option<HostState> {
+            Some(HostState {
+                waits: Some(why.into()),
+                ..HostState::default()
+            })
+        }
+
+        fn place(waits_on: Option<&str>) -> HostPlace {
+            HostPlace {
+                workspace: "fac/5-1".into(),
+                waits_on: waits_on.map(str::to_owned),
+                rested: false,
+                slotless: false,
+                excused: Vec::new(),
+            }
+        }
+
+        /// A run of `issue` in `state`, with its issue on the hub as the label says.
+        fn live(rig: &Rig, issue: u64, state: State) -> RunId {
+            let run = rig.run_in(issue, 1, state);
+            rig.hub.issue(issue, &[state.label()]);
+            rig.hub.edit(issue, |i| i.assignees = vec![LOGIN.into()]);
+            run
+        }
+
+        fn claim_writes(rig: &Rig) -> usize {
+            rig.hub
+                .writes()
+                .iter()
+                .filter(|w| w.contains("foundry:claim"))
+                .count()
+        }
+
+        #[test]
+        fn a_condition_that_fails_leaves_the_issue_in_ready_and_the_project_idle_at_once() {
+            let mut rig = on_vims();
+            rig.hub.ready(5);
+            rig.worker.inner.on_host_state(Some(HostState {
+                refused: Some(REFUSED.into()),
+                ..HostState::default()
+            }));
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            assert_eq!(claim_writes(&rig), 0);
+            assert!(rig.hub.writes().is_empty(), "{:?}", rig.hub.writes());
+            assert_eq!(waiting_reason(&report, 5).as_deref(), Some(REFUSED));
+            assert_eq!(rig.status().idle.as_deref(), Some(REFUSED));
+            assert_eq!(rig.book.waiting_pass(project_id()), None);
+        }
+
+        #[test]
+        fn a_step_that_waits_on_a_refusal_keeps_a_ready_issue_in_ready_with_no_comment() {
+            let mut rig = on_vims();
+            rig.hub.ready(5);
+            rig.worker.inner.on_host_state(waits(QUOTA));
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            assert!(rig.hub.writes().is_empty(), "{:?}", rig.hub.writes());
+            let reason = waiting_reason(&report, 5).expect("a reason");
+            assert!(
+                reason.contains("a step waits on Vims, so nothing new is claimed"),
+                "{reason}"
+            );
+            assert!(reason.contains(QUOTA), "{reason}");
+            assert_eq!(rig.book.waiting_pass(project_id()), None);
+        }
+
+        #[test]
+        fn a_claim_waits_when_the_host_has_no_room_for_its_machine() {
+            let mut rig = on_vims();
+            rig.hub.ready(5);
+            let no_room = "host:vims.vcpu_limit: 8 of 8 vCPU in use by running workspaces, and the template takes 4";
+            rig.worker.inner.on_room(Err(no_room.into()));
+            let report = rig.pass();
+            assert!(rig.hub.writes().is_empty(), "{:?}", rig.hub.writes());
+            assert_eq!(waiting_reason(&report, 5).as_deref(), Some(no_room));
+            assert_eq!(rig.worker.inner.rooms(), [false]);
+            assert_eq!(rig.book.waiting_pass(project_id()), None);
+            // The next pass has room and claims.
+            let report = rig.pass();
+            assert_eq!(report.claimed.len(), 1, "{report:?}");
+        }
+
+        #[test]
+        fn a_fleet_project_asks_its_worker_for_no_room() {
+            let mut rig = Rig::new();
+            rig.hub.ready(5);
+            rig.worker.inner.on_room(Err("no".into()));
+            let report = rig.pass();
+            assert_eq!(report.claimed.len(), 1, "{report:?}");
+            assert!(rig.worker.inner.rooms().is_empty());
+        }
+
+        #[test]
+        fn factory_idle_is_raised_with_vims_s_reason_on_the_third_pass_of_a_wait_and_not_the_second()
+         {
+            let mut rig = on_vims();
+            rig.worker.inner.on_host_state(waits(QUOTA));
+            rig.pass();
+            assert_eq!(rig.status().idle, None);
+            rig.pass();
+            assert_eq!(rig.status().idle, None);
+            rig.pass();
+            let idle = rig.status().idle.expect("idle on the third pass");
+            assert!(idle.contains(QUOTA) && idle.contains("3 passes"), "{idle}");
+            // The wait ends: the count starts again.
+            rig.worker.inner.on_host_state(None);
+            rig.pass();
+            assert_eq!(rig.status().idle, None);
+            rig.worker.inner.on_host_state(waits(QUOTA));
+            rig.pass();
+            rig.pass();
+            assert_eq!(rig.status().idle, None);
+        }
+
+        #[test]
+        fn three_passes_that_could_not_ask_vims_raise_idle_though_its_sign_in_answered() {
+            let mut rig = on_vims();
+            rig.worker.inner.on_host_state(Some(HostState {
+                unasked: Some("Vims did not answer `templates show`".into()),
+                ..HostState::default()
+            }));
+            rig.pass();
+            rig.pass();
+            assert_eq!(rig.status().idle, None);
+            rig.pass();
+            let idle = rig.status().idle.expect("idle on the third pass");
+            assert!(
+                idle.contains("Vims has not answered for 3 passes"),
+                "{idle}"
+            );
+            rig.worker.inner.on_host_state(None);
+            rig.pass();
+            assert_eq!(rig.status().idle, None);
+        }
+
+        #[test]
+        fn a_run_seen_finished_is_told_to_the_worker_once() {
+            let mut rig = on_vims();
+            let run = rig.run_in(4, 1, State::Building);
+            rig.ledger
+                .write(
+                    &run,
+                    &Event::Finished {
+                        outcome: crate::factory::ledger::events::Outcome::PrOpen,
+                        total_ms: 0,
+                        gate_attempts: 0,
+                        review_cycles: None,
+                        pr_url: None,
+                        pr_end: None,
+                    },
+                    &Cause::new(CauseStep::Start, "test"),
+                )
+                .unwrap();
+            rig.pass();
+            rig.pass();
+            assert_eq!(rig.worker.inner.ended_runs(), [run]);
+        }
+
+        #[test]
+        fn three_passes_on_which_vims_could_not_be_reached_raise_idle_and_two_do_not() {
+            let mut rig = on_vims();
+            rig.host_online = Some(false);
+            rig.pass();
+            rig.pass();
+            assert_eq!(rig.status().idle, None);
+            rig.pass();
+            let idle = rig.status().idle.expect("idle on the third pass");
+            assert!(
+                idle.contains("Vims has not answered for 3 passes"),
+                "{idle}"
+            );
+            rig.host_online = Some(true);
+            rig.pass();
+            assert_eq!(rig.status().idle, None);
+        }
+
+        #[test]
+        fn a_run_whose_create_was_refused_holds_no_slot_and_takes_one_to_send_it_again() {
+            let mut rig = on_vims();
+            rig.fleet_settings(|f| f.max_runs = 1);
+            let run = live(&rig, 5, State::Triage);
+            let mut slotless = place(Some(QUOTA));
+            slotless.slotless = true;
+            rig.worker.inner.on_host_place(&run, slotless);
+            rig.pass();
+            assert_eq!(rig.worker.inner.grants(), std::slice::from_ref(&run));
+            // The retry was not sent, so the slot taken for it is given back.
+            assert_eq!(rig.book.runs_free(1), 1);
+            // The Factory view says the same as the book: it holds no slot.
+            let status = rig.status();
+            let live = status
+                .runs
+                .iter()
+                .find(|r| r.run == run)
+                .expect("a live run");
+            assert!(!live.holds_slot, "{live:?}");
+        }
+
+        #[test]
+        fn a_slotless_run_is_not_granted_a_slot_when_none_is_free() {
+            let mut rig = on_vims();
+            rig.fleet_settings(|f| f.max_runs = 0);
+            let run = live(&rig, 5, State::Triage);
+            let mut slotless = place(Some(QUOTA));
+            slotless.slotless = true;
+            rig.worker.inner.on_host_place(&run, slotless);
+            rig.pass();
+            assert!(rig.worker.inner.grants().is_empty());
+        }
+
+        #[test]
+        fn a_run_with_a_workspace_holds_its_slot_and_is_granted_nothing() {
+            let mut rig = on_vims();
+            rig.fleet_settings(|f| f.max_runs = 1);
+            let run = live(&rig, 5, State::Building);
+            rig.worker.inner.on_host_place(&run, place(None));
+            rig.pass();
+            assert!(rig.worker.inner.grants().is_empty());
+            assert_eq!(rig.book.runs_free(1), 0);
+            let status = rig.status();
+            let live = status
+                .runs
+                .iter()
+                .find(|r| r.run == run)
+                .expect("a live run");
+            assert!(live.holds_slot, "{live:?}");
+        }
+
+        /// A Vims gate that waits for room holds no gate slot (P2c, V9), so with `max_gates`
+        /// at 1 a fleet project's gate can take the slot meanwhile.
+        #[test]
+        fn a_vims_gate_that_waits_for_room_leaves_the_gate_slot_to_a_fleet_project() {
+            use crate::factory::runs::progress::GATE_REQUESTED;
+            let mut rig = on_vims();
+            rig.fleet_settings(|f| f.max_gates = 1);
+            let run = live(&rig, 5, State::Building);
+            let sha = "1111111111111111111111111111111111111111";
+            rig.ledger
+                .write(
+                    &run,
+                    &Event::StepChanged {
+                        step: format!("{GATE_REQUESTED}1 1 {sha} {sha} vims"),
+                    },
+                    &Cause::new(CauseStep::Start, "test"),
+                )
+                .unwrap();
+            rig.worker.inner.on_host_place(&run, place(None));
+            rig.worker.inner.on_room(Err("no room".into()));
+            rig.pass();
+            let status = rig.status();
+            let live = status
+                .runs
+                .iter()
+                .find(|r| r.run == run)
+                .expect("a live run");
+            assert!(!live.holds_gate, "{live:?}");
+            let fleet = rig.book.ticket(other_project());
+            assert!(rig.book.begin(fleet, Held::default()));
+            assert!(
+                rig.book.take_gate(fleet, 1),
+                "the fleet project's gate takes the one slot"
+            );
+        }
+
+        /// A run that reported its pull request, with a gate requested at Vims and not made.
+        fn a_vims_gate_requested(rig: &mut Rig) -> RunId {
+            use crate::factory::runs::progress::GATE_REQUESTED;
+            let run = super::following_a_building_run::building_with_report(rig);
+            let sha = "1111111111111111111111111111111111111111";
+            let cause = Cause::new(CauseStep::Start, "test");
+            rig.ledger
+                .write(
+                    &run,
+                    &Event::PrOpened {
+                        pr: 12,
+                        url: format!("https://github.com/{REPO}/pull/12"),
+                    },
+                    &cause,
+                )
+                .unwrap();
+            rig.ledger
+                .write(
+                    &run,
+                    &Event::StepChanged {
+                        step: format!("{GATE_REQUESTED}1 1 {sha} {sha} vims"),
+                    },
+                    &cause,
+                )
+                .unwrap();
+            run
+        }
+
+        /// A Vims gate that waits on its build workspace's pause, which never finishes, is ended by
+        /// `limits.minutes`: the run's clock runs until a gate is made, and the gate step that
+        /// only waits does not skip the check.
+        #[test]
+        fn a_vims_gate_that_waits_on_its_pause_past_the_time_limit_makes_the_run_stuck() {
+            use crate::factory::ledger::system_ms;
+            use crate::factory::messages::TIME_LIMIT;
+            const TWO_HOURS_MS: u64 = 2 * 60 * 60 * 1000;
+            let mut rig = on_vims();
+            rig.ledger = rig
+                .ledger
+                .at(1)
+                .with_wall(Arc::new(|| system_ms() - TWO_HOURS_MS));
+            let run = a_vims_gate_requested(&mut rig);
+            rig.ledger = rig.ledger.at(1).with_wall(Arc::new(system_ms));
+            rig.worker.inner.on_rest(Err(WorkerError::Unreachable(
+                "the build workspace's pause is under way".into(),
+            )));
+            let report = rig.pass();
+            let said: Vec<&String> = report
+                .runs
+                .iter()
+                .filter(|(r, _)| *r == run)
+                .map(|(_, said)| said)
+                .collect();
+            assert_eq!(said, [&format!("stuck: {TIME_LIMIT}")], "{:?}", report.runs);
+        }
+
+        /// A Vims gate that waited is made with the gate slot the pass takes for it; with the one
+        /// slot another project's, it waits for one and nothing is made (P2c, V9). A made gate
+        /// holds its slot by `gating::gate_holds_slot`.
+        #[test]
+        fn a_vims_gate_with_room_takes_the_gate_slot_when_it_is_made_or_waits_for_one() {
+            use crate::factory::runs::gating::NO_GATE_SLOT;
+            let mut rig = on_vims();
+            rig.fleet_settings(|f| f.max_gates = 1);
+            a_vims_gate_requested(&mut rig);
+            let report = rig.pass();
+            assert_eq!(
+                rig.creates().len(),
+                1,
+                "the gate is made: {:?}",
+                report.runs
+            );
+            // The one slot is another project's: the gate waits for it, and nothing is made.
+            let mut rig = on_vims();
+            rig.fleet_settings(|f| f.max_gates = 1);
+            let run_b = a_vims_gate_requested(&mut rig);
+            let fleet = rig.book.ticket(other_project());
+            assert!(rig.book.begin(
+                fleet,
+                Held {
+                    gates: 1,
+                    ..Held::default()
+                }
+            ));
+            let report = rig.pass();
+            assert!(rig.creates().is_empty(), "{:?}", report.runs);
+            let said: Vec<&String> = report
+                .runs
+                .iter()
+                .filter(|(r, _)| *r == run_b)
+                .map(|(_, said)| said)
+                .collect();
+            assert!(said.iter().any(|s| s.contains(NO_GATE_SLOT)), "{said:?}");
+        }
+
+        #[test]
+        fn room_goes_to_a_wake_then_a_gate_then_the_rest_in_the_order_of_a_pass() {
+            let mut rig = on_vims();
+            // Issue order is the reverse of the class order. Run 1 is building (the rest), run 2
+            // reported its pull request (a gate), run 3 is at rest with no gate in flight (a
+            // wake), and run 4 is at rest too but has a gate in flight, so it is a gate's.
+            let building = live(&rig, 1, State::Building);
+            let gating = live(&rig, 2, State::Building);
+            rig.ledger
+                .write(
+                    &gating,
+                    &Event::PrOpened {
+                        pr: 12,
+                        url: "https://github.com/rawphp/softfac/pull/12".into(),
+                    },
+                    &Cause::new(CauseStep::Start, "test"),
+                )
+                .unwrap();
+            let rested = live(&rig, 3, State::Building);
+            let both = live(&rig, 4, State::Building);
+            rig.ledger
+                .write(
+                    &both,
+                    &Event::StepChanged {
+                        step: format!("gate-requested 1 1 {SHA} {SHA2} vims"),
+                    },
+                    &Cause::new(CauseStep::Gate, "test"),
+                )
+                .unwrap();
+            for run in [&rested, &both] {
+                let mut at_rest = place(None);
+                at_rest.rested = true;
+                rig.worker.inner.on_host_place(run, at_rest);
+            }
+            let report = rig.pass();
+            let order: Vec<RunId> = report.runs.iter().map(|(run, _)| run.clone()).collect();
+            assert_eq!(order, [rested, gating, both, building], "{:?}", report.runs);
+        }
+
+        /// The slot taken for a run whose retry stays held is given back, so a later step of
+        /// the pass has it.
+        #[test]
+        fn the_slot_taken_for_a_retry_that_stays_held_is_given_back_in_the_same_pass() {
+            let mut rig = on_vims();
+            rig.fleet_settings(|f| f.max_runs = 1);
+            let first = live(&rig, 5, State::Triage);
+            let second = live(&rig, 6, State::Triage);
+            for run in [&first, &second] {
+                let mut slotless = place(Some(QUOTA));
+                slotless.slotless = true;
+                rig.worker.inner.on_host_place(run, slotless);
+            }
+            rig.pass();
+            assert_eq!(rig.worker.inner.grants(), [first.clone(), second.clone()]);
+            // Each grant whose slot went back is taken back too, so no later step sends on it.
+            assert_eq!(rig.worker.inner.revokes(), [first, second]);
+        }
+
+        /// A retry that was sent holds the slot it took: no later step of the pass has it.
+        #[test]
+        fn the_slot_of_a_retry_that_was_sent_stays_taken() {
+            let mut rig = on_vims();
+            rig.fleet_settings(|f| f.max_runs = 1);
+            let first = live(&rig, 5, State::Triage);
+            let second = live(&rig, 6, State::Triage);
+            let mut slotless = place(Some(QUOTA));
+            slotless.slotless = true;
+            rig.worker.inner.on_host_place(&first, slotless.clone());
+            rig.worker.inner.on_host_place(&second, slotless);
+            // Granting the first sends its retry: it has a workspace and holds its slot.
+            rig.worker.inner.on_place_after_grant(&first, place(None));
+            rig.pass();
+            assert_eq!(rig.worker.inner.grants(), [first]);
+        }
+
+        /// The host state is read again after a claim: its create refused for quota, the next
+        /// ready issue waits with that reason and gets no claim.
+        #[test]
+        fn a_claim_whose_create_is_refused_stops_the_next_claim_of_the_pass() {
+            let mut rig = on_vims();
+            rig.hub.ready(5);
+            rig.hub.ready(6);
+            rig.worker.inner.on_host_state_after_create(HostState {
+                waits: Some(QUOTA.into()),
+                ..HostState::default()
+            });
+            let report = rig.pass();
+            assert_eq!(report.claimed.len(), 1, "{report:?}");
+            let reason = waiting_reason(&report, 6).expect("the second waits");
+            assert!(reason.contains(QUOTA), "{reason}");
+            assert_eq!(rig.claimed_issues(), vec![5]);
+        }
+
+        /// A feedback round's retry that stays held gives its slot back for a claim of the same
+        /// pass; one that was sent keeps it.
+        #[test]
+        fn a_feedback_retry_gives_its_slot_to_a_claim_unless_it_was_sent() {
+            let mut rig = on_vims();
+            rig.fleet_settings(|f| f.max_runs = 1);
+            let run = live(&rig, 5, State::PrOpen);
+            let mut slotless = place(Some(QUOTA));
+            slotless.slotless = true;
+            rig.worker.inner.on_host_place(&run, slotless.clone());
+            rig.hub.ready(6);
+            let report = rig.pass();
+            assert_eq!(rig.claimed_issues(), vec![6], "{report:?}");
+            let mut rig = on_vims();
+            rig.fleet_settings(|f| f.max_runs = 1);
+            let run = live(&rig, 5, State::PrOpen);
+            rig.worker.inner.on_host_place(&run, slotless);
+            rig.worker.inner.on_place_after_grant(&run, place(None));
+            rig.hub.ready(6);
+            rig.pass();
+            assert!(rig.claimed_issues().is_empty());
+        }
+
+        /// A feedback round's create the host refused is sent again once the pass gives it a
+        /// slot, as a run's is.
+        #[test]
+        fn a_feedback_round_whose_create_was_refused_is_granted_a_slot_to_send_it_again() {
+            let mut rig = on_vims();
+            rig.fleet_settings(|f| f.max_runs = 1);
+            let run = live(&rig, 5, State::PrOpen);
+            let mut slotless = place(Some(QUOTA));
+            slotless.slotless = true;
+            rig.worker.inner.on_host_place(&run, slotless);
+            rig.pass();
+            assert_eq!(rig.worker.inner.grants(), std::slice::from_ref(&run));
+            assert_eq!(
+                rig.book.runs_free(1),
+                1,
+                "the unsent retry gave its slot back"
+            );
+            // With no slot free it is not granted.
+            let mut rig = on_vims();
+            rig.fleet_settings(|f| f.max_runs = 0);
+            let run = live(&rig, 5, State::PrOpen);
+            let mut slotless = place(Some(QUOTA));
+            slotless.slotless = true;
+            rig.worker.inner.on_host_place(&run, slotless);
+            rig.pass();
+            assert!(rig.worker.inner.grants().is_empty());
+        }
+
+        #[test]
+        fn a_vims_run_shows_where_it_is_and_what_it_waits_on() {
+            let mut rig = on_vims();
+            let run = live(&rig, 5, State::Building);
+            rig.worker.inner.on_host_place(&run, place(Some(QUOTA)));
+            rig.pass();
+            let status = rig.status();
+            let live = status
+                .runs
+                .iter()
+                .find(|r| r.run == run)
+                .expect("a live run");
+            assert_eq!(
+                live.host,
+                Some(RunOnHost {
+                    kind: HostKind::Vims,
+                    workspace: "fac/5-1".into(),
+                    unreachable: false,
+                    waits_on: Some(QUOTA.into()),
+                })
+            );
+            rig.host_online = Some(false);
+            rig.pass();
+            let status = rig.status();
+            let live = status
+                .runs
+                .iter()
+                .find(|r| r.run == run)
+                .expect("a live run");
+            assert!(live.host.as_ref().is_some_and(|host| host.unreachable));
+        }
+
+        /// A building run whose session launched two hours ago, past `limits.minutes` of 90.
+        fn two_hours_in(rig: &mut Rig) -> RunId {
+            use crate::factory::ledger::system_ms;
+            const TWO_HOURS_MS: u64 = 2 * 60 * 60 * 1000;
+            rig.ledger = rig
+                .ledger
+                .at(1)
+                .with_wall(Arc::new(|| system_ms() - TWO_HOURS_MS));
+            let run = super::following_a_building_run::building_with_report(rig);
+            rig.ledger = rig.ledger.at(1).with_wall(Arc::new(system_ms));
+            run
+        }
+
+        /// The pass hands the host's excused spans to the `limits.minutes` check and to the
+        /// Factory view's `minutes_used`: an hour the run waited on Vims's refusal brings two
+        /// hours worked back under the 90-minute limit and shows as about an hour used, and the
+        /// same run with no such wait is stopped by the limit.
+        #[test]
+        fn a_wait_the_host_excuses_is_left_out_of_the_time_limit() {
+            use crate::factory::ledger::system_ms;
+            use crate::factory::messages::TIME_LIMIT;
+            const HOUR_MS: u64 = 60 * 60 * 1000;
+            let said = |report: &PassReport, run: &RunId| -> Vec<String> {
+                report
+                    .runs
+                    .iter()
+                    .filter(|(r, _)| r == run)
+                    .map(|(_, said)| said.clone())
+                    .collect()
+            };
+            let mut rig = on_vims();
+            let run = two_hours_in(&mut rig);
+            let mut waited = place(Some(QUOTA));
+            let now = system_ms();
+            waited.excused = vec![(now - HOUR_MS, now)];
+            rig.worker.inner.on_host_place(&run, waited);
+            // The session's turn ended with no result line: it is sent its one reminder.
+            rig.worker.inner.on_turn(Ok(TurnText {
+                message: "Still at it.".into(),
+                question: None,
+            }));
+            rig.worker.inner.on_send(Ok(2));
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            let within = said(&report, &run);
+            assert!(
+                !within.is_empty() && within.iter().all(|s| !s.contains(TIME_LIMIT)),
+                "{report:?}"
+            );
+            let runs = rig.status().runs;
+            assert_eq!(runs.len(), 1, "{runs:?} {report:?}");
+            assert!(
+                (59..=61).contains(&runs[0].minutes_used),
+                "{}",
+                runs[0].minutes_used
+            );
+            let mut rig = on_vims();
+            let run = two_hours_in(&mut rig);
+            rig.worker.inner.on_host_place(&run, place(Some(QUOTA)));
+            let report = rig.pass();
+            assert_eq!(
+                said(&report, &run),
+                [format!("stuck: {TIME_LIMIT}")],
+                "{report:?}"
+            );
+        }
+
+        #[test]
+        fn a_fleet_run_has_no_place_on_a_host() {
+            let mut rig = Rig::new();
+            let run = live(&rig, 5, State::Building);
+            rig.pass();
+            let status = rig.status();
+            let live = status
+                .runs
+                .iter()
+                .find(|r| r.run == run)
+                .expect("a live run");
+            assert_eq!(live.host, None);
         }
     }
 

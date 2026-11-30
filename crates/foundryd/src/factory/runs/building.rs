@@ -981,8 +981,18 @@ impl Step<'_, '_> {
 /// (spec, `limits.minutes`), so the running stint ends at the wall clock, not at the
 /// sleep-counting clock of [`RunContext::clock`], whose readings are never compared with a
 /// stored record. See [`time_limit_at`].
-pub fn time_limit(ctx: &RunContext<'_>, run: &RunId) -> Result<LimitStep, RunError> {
-    time_limit_at(ctx, run, crate::factory::ledger::system_ms())
+///
+/// The part of `excused` that falls in the periods the run counts is left out of the time
+/// worked ([`progress::worked_ms_at`]). Each span is (start, end) in milliseconds on the ledger's stamping
+/// base: a time a run on a host waited on a refusal for quota, credit or a member's limit, or for
+/// room (P2c, "Claiming"), which does not count toward `limits.minutes`. A wait before the run's
+/// last return to building, or in `pr-open`, excuses nothing. A fleet run gives none.
+pub fn time_limit(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    excused: &[(u64, u64)],
+) -> Result<LimitStep, RunError> {
+    time_limit_at(ctx, run, crate::factory::ledger::system_ms(), excused)
 }
 
 /// Whether `turn` ended and was not read yet, `read` being the newest turn read since the last
@@ -1021,16 +1031,21 @@ fn advance_can_finish_questions(ctx: &RunContext<'_>, seen: &Seen) -> bool {
     seen.questions_intent_since_launch
 }
 
-/// [`time_limit`] with "now" given, in Unix epoch milliseconds on the ledger's stamping base: what
-/// the running stint's start (`working_since`) is on. A "now" before the start adds no time
-/// ([`progress::worked_ms_at`]), as a wall clock that stepped back would give. Skips a finished
-/// run, a relaunch decided, a run that is not working, one stuck or asked to stop, one whose stuck
-/// path the advance step began, one whose questions comment it began while it can still finish it
-/// (an idle session with its newest turn unread since the launch; it finishes them with the words
-/// it decided on), and a launch sent with no session recorded. A pull request that was reported
-/// does not skip the run (spec, `limits.minutes`): the time a gate ran and the checks were waited
-/// for are already left out of [`Seen::worked_ms`].
-fn time_limit_at(ctx: &RunContext<'_>, run: &RunId, now_ms: u64) -> Result<LimitStep, RunError> {
+/// [`time_limit`] with "now" given, in Unix epoch milliseconds on the ledger's stamping base:
+/// what the running stint's start (`working_since`) is on. A "now" before the start adds no
+/// time ([`progress::worked_ms_at`]), as a wall clock that stepped back would give. Skips a finished run, a
+/// relaunch decided, a run that is not working, one stuck or asked to stop, one whose stuck
+/// path the advance step began, one whose questions comment it began while it can still finish
+/// it (an idle session with its newest turn unread since the launch; it finishes them with
+/// the words it decided on), and a launch sent with no session recorded. A pull request that was reported
+/// does not skip the run (spec, `limits.minutes`): the time a gate ran and the checks were
+/// waited for are already left out of [`Seen::worked_ms`].
+fn time_limit_at(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    now_ms: u64,
+    excused: &[(u64, u64)],
+) -> Result<LimitStep, RunError> {
     let events = ctx.ledger.read(run)?;
     let seen = read_progress(&events);
     let skipped = |why: &str| {
@@ -1070,7 +1085,7 @@ fn time_limit_at(ctx: &RunContext<'_>, run: &RunId, now_ms: u64) -> Result<Limit
     if seen.thread_id.is_none() && seen.launch_sent {
         return skipped("has a launch that was sent and no session recorded");
     }
-    let worked = progress::worked_ms_at(&seen, now_ms);
+    let worked = progress::worked_ms_at(&seen, now_ms, excused);
     if worked <= ctx.config.limits.minutes.saturating_mul(60_000) {
         return Ok(LimitStep::Within);
     }
@@ -1106,7 +1121,7 @@ mod tests {
     use foundry_proto::record::{Record, Session};
     use foundry_proto::state::SessionState;
 
-    use super::super::progress::LAUNCH_RESENDING;
+    use super::super::progress::{LAUNCH_RESENDING, excused_in};
     use super::super::start::{LAUNCH_RESENT, LAUNCH_TAKEN};
     use super::super::testing::*;
     use super::*;
@@ -3955,7 +3970,7 @@ mod tests {
     }
 
     fn try_limit(rig: &Rig, run: &RunId, cell: &AtomicU64) -> Result<LimitStep, RunError> {
-        time_limit_at(&rig.ctx(), run, cell.load(Ordering::SeqCst))
+        time_limit_at(&rig.ctx(), run, cell.load(Ordering::SeqCst), &[])
     }
 
     /// A run building since [`T0`], with its pull request #12 an open draft and its session
@@ -3981,6 +3996,59 @@ mod tests {
 
     mod time_limit {
         use super::*;
+
+        /// A wait on a host that overlaps the running stint is kept out of the worked time; one
+        /// that ended before the stint began is not.
+        /// A wait in a stint that has closed stays excused, and a wait outside every counted
+        /// period (in `pr-open`, or before the last return to building) excuses nothing.
+        #[test]
+        fn leaves_out_a_wait_of_a_stint_that_has_closed_and_none_outside_the_counted_periods() {
+            let seen = Seen {
+                worked_periods: vec![(1_000, 4_000), (5_000, 8_000)],
+                worked_ms: 6_000,
+                working_since: Some(10_000),
+                ..Seen::default()
+            };
+            // Inside the first closed period, across both, and in the open stint.
+            assert_eq!(excused_in(&seen, &[(2_000, 3_000)], 12_000), 1_000);
+            assert_eq!(excused_in(&seen, &[(3_000, 6_000)], 12_000), 2_000);
+            assert_eq!(excused_in(&seen, &[(11_000, 20_000)], 12_000), 1_000);
+            // In the gap (a gate ran), before everything, and overlapping spans count once.
+            assert_eq!(excused_in(&seen, &[(4_000, 5_000), (0, 900)], 12_000), 0);
+            assert_eq!(
+                excused_in(&seen, &[(1_000, 3_000), (2_000, 4_000)], 12_000),
+                3_000
+            );
+        }
+
+        #[test]
+        fn leaves_out_only_the_waits_that_overlap_the_open_stint() {
+            // Each case is a run of its own: a run stopped is finished.
+            let cases: [(&[(u64, u64)], bool); 5] = [
+                // A span of 5 s inside the stint is excused.
+                (&[(T0 + 1_000, T0 + 6_000)], true),
+                // One that ended before the stint began is not.
+                (&[(T0 - 9_000, T0 - 1_000)], false),
+                // One that overlaps it in part is excused for the overlap.
+                (&[(T0 - 9_000, T0 + 5_000)], true),
+                // A shorter wait no longer covers the overrun.
+                (&[(T0 + 1_000, T0 + 4_000)], false),
+                // Spans that overlap each other are excused once.
+                (&[(T0 + 1_000, T0 + 4_000), (T0 + 2_000, T0 + 5_000)], false),
+            ];
+            for (spans, within) in cases {
+                let (rig, run, cell) = timed_built();
+                clock_to(&cell, LIMIT_MS + 5_000);
+                let step =
+                    time_limit_at(&rig.ctx(), &run, cell.load(Ordering::SeqCst), spans).unwrap();
+                let want = if within {
+                    LimitStep::Within
+                } else {
+                    stopped(TIME_LIMIT)
+                };
+                assert_eq!(step, want, "{spans:?}");
+            }
+        }
 
         #[test]
         fn is_within_the_limit_up_to_and_including_the_last_millisecond_of_it() {
@@ -4250,6 +4318,29 @@ mod tests {
             );
         }
 
+        /// A gate asked for at a host that waits for the build workspace's pause, which may
+        /// never finish, is no gate that runs: the clock goes on until the gate's checkout, so
+        /// `limits.minutes` ends the wait (P2c, "Claiming": a gate is made only once the pause
+        /// is seen to finish).
+        #[test]
+        fn charges_a_gate_asked_for_at_a_host_until_its_checkout() {
+            let (rig, run, cell) = timed_built();
+            stamp(&cell, 20 * MINUTE);
+            rig.write(
+                &run,
+                Event::PrOpened {
+                    pr: 12,
+                    url: URL12.into(),
+                },
+            );
+            let requested = crate::factory::runs::progress::GATE_REQUESTED;
+            rig.step(&run, &format!("{requested}1 1 {SHA} {SHA} vims"));
+            clock_to(&cell, LIMIT_MS);
+            assert_eq!(limit(&rig, &run, &cell), LimitStep::Within);
+            clock_to(&cell, LIMIT_MS + 1);
+            assert_eq!(limit(&rig, &run, &cell), stopped(TIME_LIMIT));
+        }
+
         #[test]
         fn does_not_charge_the_factorys_gate_to_a_run_it_sent_back() {
             let (rig, run, cell) = timed_built();
@@ -4366,7 +4457,7 @@ mod tests {
                 let run = run_id(1);
                 building(&rig, &run);
                 start_the_session(&rig);
-                let step = time_limit(&rig.ctx(), &run).unwrap();
+                let step = time_limit(&rig.ctx(), &run, &[]).unwrap();
                 if stops {
                     assert_eq!(step, stopped(TIME_LIMIT));
                 } else {

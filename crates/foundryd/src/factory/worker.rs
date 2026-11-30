@@ -12,7 +12,7 @@ use std::str::FromStr;
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
-use foundry_proto::factory::{HostKind, HostWorkspace, MachineHeld, SessionTurn};
+use foundry_proto::factory::{HostKind, HostWorkspace, MachineHeld, RunId, SessionTurn};
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::record::{AnyRecord, MachineSample, Record, Session, Terminal, Workspace};
 use foundry_proto::state::{SessionState, TerminalState};
@@ -44,7 +44,9 @@ pub struct CreateWorkspace {
 /// Why a call to a worker did not do its work. A reason never holds a secret.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum WorkerError {
-    /// The machine could not be reached, or did not answer in time.
+    /// The call could not be done now, and the caller waits and spends nothing: the machine
+    /// could not be reached or did not answer in time, or the host held the step back (no room,
+    /// a condition that fails, a pause still under way, a refusal waited out).
     #[error("the machine is unreachable: {0}")]
     Unreachable(String),
     /// The machine answered, and the call failed.
@@ -54,6 +56,15 @@ pub enum WorkerError {
     /// [`Worker::turn`] answers it.
     #[error("the turn will not be written: {0}")]
     NotWritten(String),
+}
+
+impl WorkerError {
+    /// The reason alone, whatever kind of failure it is.
+    pub fn into_reason(self) -> String {
+        match self {
+            Self::Unreachable(why) | Self::Failed(why) | Self::NotWritten(why) => why,
+        }
+    }
 }
 
 /// Where a run's workspace goes: a machine of the fleet, or a host.
@@ -112,6 +123,53 @@ pub fn fleet_machine(target: Target) -> Result<MachineId, WorkerError> {
             "the fleet worker makes no workspace on host {kind}"
         ))),
     }
+}
+
+/// What a pass reads of a host project's standing: why it may not start anything (a condition of
+/// "Claiming" that fails), and what some step of it waits on.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HostState {
+    /// Why a condition of the host fails (the sign-in, the login, a template, the profile's
+    /// skill): the project is left idle with it, and each pass checks again.
+    pub refused: Option<String>,
+    /// The host's reason for a refusal for quota, credit or a member's limit that some step of
+    /// the project waits on.
+    pub waits: Option<String>,
+    /// Why the host could not be asked this pass, though it may have answered its sign-in: a
+    /// pass like this counts toward "factory idle" as one on which the host did not answer.
+    pub unasked: Option<String>,
+}
+
+/// The order a pass gives room in on a host (P2c, "Claiming"): wakes, then gates, then resumes,
+/// feedback rounds and the retries of refused creates, then claims. The pass works its runs in
+/// this order, and a host's step held back for room keeps the steps of later turns back for the
+/// rest of the pass.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Turn {
+    Wake = 0,
+    Gate = 1,
+    Round = 2,
+    Claim = 3,
+}
+
+/// A run's place on its host, as its worker knows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HostPlace {
+    /// The name of the run's active workspace on the host: its newest workspace that is not
+    /// a gate's and not ending, else its build workspace's.
+    pub workspace: String,
+    /// What the run waits on, when it waits on the host.
+    pub waits_on: Option<String>,
+    /// Whether a workspace of the run is at rest: its newest pause is done, and no start has
+    /// been taken since. Its next start is a wake.
+    pub rested: bool,
+    /// Whether its create was refused for a limit and the next attempt is not yet taken: the
+    /// run has no workspace and holds no slot.
+    pub slotless: bool,
+    /// The spans, in milliseconds on the ledger's wall clock (start, end), in which the run
+    /// waited on a refusal for a limit or for room, closed waits and the open one. `limits.minutes`
+    /// leaves out the part of them that falls in the run's running stint.
+    pub excused: Vec<(u64, u64)>,
 }
 
 /// What a run asks of the fleet. Every call is made after [`Guard::check`] passes.
@@ -187,6 +245,48 @@ pub trait Worker: Send + Sync {
     fn to_remove(&self) -> Option<Vec<HostWorkspace>> {
         None
     }
+
+    /// Whether the host has room for one more step that starts a workspace: the conditions of
+    /// "Claiming" hold, and the vCPU in use leaves room for the machine of the gate's template
+    /// when `gate`, else the build template's. `Err` says why not. Nothing is changed on the
+    /// host: it may look its workspaces up read-only to count what runs, and remembers what it
+    /// found until the pass writes a record or sends a call, after which it may ask again. The
+    /// fleet always has room.
+    fn room(&self, _gate: bool) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// [`room`](Worker::room) for gate `k` of `run`, at the gate template's machine. A host keeps
+    /// a gate held back as a wait of the run, which the Factory view shows and, when it is for
+    /// room, `limits.minutes` leaves out, until a pass finds the room.
+    fn gate_room(&self, run: &RunId, k: u32) -> Result<(), String> {
+        let _ = (run, k);
+        self.room(true)
+    }
+
+    /// What the host says of the project as a whole, this pass. `None` from the fleet.
+    fn host_state(&self) -> Option<HostState> {
+        None
+    }
+
+    /// Where `run` stands on its host. `None` from the fleet, and from a host with no record of
+    /// the run. Nothing is changed on the host; it may look a workspace up read-only, at most once
+    /// a pass, to tell whether it is at rest.
+    fn host_place(&self, _run: &RunId) -> Option<HostPlace> {
+        None
+    }
+
+    /// The pass took a run slot for `run` this pass, so a create the host refused may be sent
+    /// again. The fleet does nothing.
+    fn grant(&self, _run: &RunId) {}
+
+    /// The pass gave back the run slot it took for `run`: a create the host refused is not sent
+    /// again on that grant. The fleet does nothing.
+    fn revoke(&self, _run: &RunId) {}
+
+    /// The pass saw `run` finished: the host forgets what it kept of the run in memory, its
+    /// waits and the spans `limits.minutes` left out. The fleet keeps nothing.
+    fn ended(&self, _run: &RunId) {}
 }
 
 /// Why the factory may no longer act.
@@ -668,6 +768,40 @@ impl Worker for Routed<'_> {
     fn to_remove(&self) -> Option<Vec<HostWorkspace>> {
         self.host.and_then(Worker::to_remove)
     }
+
+    fn room(&self, gate: bool) -> Result<(), String> {
+        self.host.map_or(Ok(()), |host| host.room(gate))
+    }
+
+    fn gate_room(&self, run: &RunId, k: u32) -> Result<(), String> {
+        self.host.map_or(Ok(()), |host| host.gate_room(run, k))
+    }
+
+    fn host_state(&self) -> Option<HostState> {
+        self.host.and_then(Worker::host_state)
+    }
+
+    fn host_place(&self, run: &RunId) -> Option<HostPlace> {
+        self.host.and_then(|host| host.host_place(run))
+    }
+
+    fn grant(&self, run: &RunId) {
+        if let Some(host) = self.host {
+            host.grant(run);
+        }
+    }
+
+    fn revoke(&self, run: &RunId) {
+        if let Some(host) = self.host {
+            host.revoke(run);
+        }
+    }
+
+    fn ended(&self, run: &RunId) {
+        if let Some(host) = self.host {
+            host.ended(run);
+        }
+    }
 }
 
 /// What a pass read of a host, once: the host's side of a [`HostedView`].
@@ -886,6 +1020,26 @@ struct FakeState {
     homes: BTreeMap<SessionId, WorkspaceId>,
     /// What `to_remove` answers.
     to_remove: Option<Vec<HostWorkspace>>,
+    /// The answers of `room`, one a call; `Ok` when none is left.
+    room: VecDeque<Result<(), String>>,
+    /// Every call of `room`, with its `gate` argument; a `gate_room` is a `room` for a gate.
+    rooms: Vec<bool>,
+    /// The run and the gate of every call of `gate_room`.
+    gate_rooms: Vec<(RunId, u32)>,
+    /// What `host_state` answers.
+    host_state: Option<HostState>,
+    /// What `host_place` answers for each run.
+    places: BTreeMap<RunId, HostPlace>,
+    /// Every run `grant` was called for, in order.
+    grants: Vec<RunId>,
+    /// Every run `revoke` was called for, in order.
+    revokes: Vec<RunId>,
+    /// Every run `ended` was called for, in order.
+    ended: Vec<RunId>,
+    /// What `host_place` answers for a run from the call of `grant` for it on.
+    after_grant: BTreeMap<RunId, HostPlace>,
+    /// What `host_state` answers once a workspace has been created.
+    after_create: Option<HostState>,
 }
 
 impl FakeState {
@@ -995,6 +1149,62 @@ impl FakeWorker {
         self
     }
 
+    /// Queues an answer for [`Worker::room`]; once none is left it answers `Ok`.
+    pub fn on_room(&self, answer: Result<(), String>) -> &Self {
+        self.lock().room.push_back(answer);
+        self
+    }
+
+    /// What [`Worker::host_state`] answers from now on.
+    pub fn on_host_state(&self, state: Option<HostState>) -> &Self {
+        self.lock().host_state = state;
+        self
+    }
+
+    /// What [`Worker::host_place`] answers for `run` from now on.
+    pub fn on_host_place(&self, run: &RunId, place: HostPlace) -> &Self {
+        self.lock().places.insert(run.clone(), place);
+        self
+    }
+
+    /// What [`Worker::host_place`] answers for `run` once [`Worker::grant`] was called for it:
+    /// a retry that was sent.
+    pub fn on_place_after_grant(&self, run: &RunId, place: HostPlace) -> &Self {
+        self.lock().after_grant.insert(run.clone(), place);
+        self
+    }
+
+    /// What [`Worker::host_state`] answers once a workspace has been created.
+    pub fn on_host_state_after_create(&self, state: HostState) -> &Self {
+        self.lock().after_create = Some(state);
+        self
+    }
+
+    /// The `gate` argument of every call of [`Worker::room`], in order.
+    pub fn rooms(&self) -> Vec<bool> {
+        self.lock().rooms.clone()
+    }
+
+    /// The run and the gate of every call of [`Worker::gate_room`], in order.
+    pub fn gate_rooms(&self) -> Vec<(RunId, u32)> {
+        self.lock().gate_rooms.clone()
+    }
+
+    /// Every run [`Worker::ended`] was called for, in order.
+    pub fn ended_runs(&self) -> Vec<RunId> {
+        self.lock().ended.clone()
+    }
+
+    /// Every run [`Worker::revoke`] was called for, in order.
+    pub fn revokes(&self) -> Vec<RunId> {
+        self.lock().revokes.clone()
+    }
+
+    /// Every run [`Worker::grant`] was called for, in order.
+    pub fn grants(&self) -> Vec<RunId> {
+        self.lock().grants.clone()
+    }
+
     /// Records `call` and answers from its own queue, `Ok` when that is empty.
     fn host_call(&self, call: HostCall) -> Result<(), WorkerError> {
         let mut state = self.lock();
@@ -1022,6 +1232,9 @@ impl Worker for FakeWorker {
             target,
             request: request.clone(),
         });
+        if let Some(after) = state.after_create.take() {
+            state.host_state = Some(after);
+        }
         fleet_machine(target)?;
         if let Some(answer) = state.create.pop_front() {
             return answer;
@@ -1157,6 +1370,40 @@ impl Worker for FakeWorker {
 
     fn to_remove(&self) -> Option<Vec<HostWorkspace>> {
         self.lock().to_remove.clone()
+    }
+
+    fn room(&self, gate: bool) -> Result<(), String> {
+        let mut state = self.lock();
+        state.rooms.push(gate);
+        state.room.pop_front().unwrap_or(Ok(()))
+    }
+
+    fn gate_room(&self, run: &RunId, k: u32) -> Result<(), String> {
+        self.lock().gate_rooms.push((run.clone(), k));
+        self.room(true)
+    }
+
+    fn host_state(&self) -> Option<HostState> {
+        self.lock().host_state.clone()
+    }
+
+    fn host_place(&self, run: &RunId) -> Option<HostPlace> {
+        self.lock().places.get(run).cloned()
+    }
+
+    fn grant(&self, run: &RunId) {
+        let mut state = self.lock();
+        state.grants.push(run.clone());
+        if let Some(place) = state.after_grant.remove(run) {
+            state.places.insert(run.clone(), place);
+        }
+    }
+    fn revoke(&self, run: &RunId) {
+        self.lock().revokes.push(run.clone());
+    }
+
+    fn ended(&self, run: &RunId) {
+        self.lock().ended.push(run.clone());
     }
 }
 
@@ -2607,6 +2854,27 @@ mod tests {
         fn to_remove(&self) -> Option<Vec<HostWorkspace>> {
             self.worker.to_remove()
         }
+        fn room(&self, gate: bool) -> Result<(), String> {
+            self.worker.room(gate)
+        }
+        fn gate_room(&self, run: &RunId, k: u32) -> Result<(), String> {
+            self.worker.gate_room(run, k)
+        }
+        fn host_state(&self) -> Option<HostState> {
+            self.worker.host_state()
+        }
+        fn host_place(&self, run: &RunId) -> Option<HostPlace> {
+            self.worker.host_place(run)
+        }
+        fn grant(&self, run: &RunId) {
+            self.worker.grant(run);
+        }
+        fn revoke(&self, run: &RunId) {
+            self.worker.revoke(run);
+        }
+        fn ended(&self, run: &RunId) {
+            self.worker.ended(run);
+        }
     }
 
     impl HostWorker for HostFake {
@@ -2631,6 +2899,64 @@ mod tests {
             sessions: vec![SessionId(id(12))],
             ..HostFake::default()
         }
+    }
+
+    fn a_run() -> RunId {
+        RunId::new("acme/widgets", 7, 1).unwrap()
+    }
+
+    #[test]
+    fn a_routed_room_state_place_and_grant_reach_the_host_and_the_fleet_has_none() {
+        let (fleet, host) = (FakeWorker::new(), the_host());
+        let place = HostPlace {
+            workspace: "fac/7-1".into(),
+            waits_on: Some("the quota".into()),
+            rested: true,
+            slotless: false,
+            excused: vec![(1_000, 4_000)],
+        };
+        let state = HostState {
+            waits: Some("the quota".into()),
+            ..HostState::default()
+        };
+        host.worker.on_room(Err("no room".into()));
+        host.worker.on_host_state(Some(state.clone()));
+        host.worker.on_host_place(&a_run(), place.clone());
+        let routed = Routed {
+            fleet: &fleet,
+            host: Some(&host),
+        };
+        assert_eq!(routed.room(true), Err("no room".to_owned()));
+        assert_eq!(routed.room(false), Ok(()));
+        assert_eq!(host.worker.rooms(), [true, false]);
+        host.worker.on_room(Err("no room for the gate".into()));
+        assert_eq!(
+            routed.gate_room(&a_run(), 2),
+            Err("no room for the gate".to_owned())
+        );
+        assert_eq!(host.worker.gate_rooms(), [(a_run(), 2)]);
+        assert_eq!(routed.host_state(), Some(state));
+        assert_eq!(routed.host_place(&a_run()), Some(place));
+        routed.grant(&a_run());
+        assert_eq!(host.worker.grants(), [a_run()]);
+        routed.revoke(&a_run());
+        assert_eq!(host.worker.revokes(), [a_run()]);
+        routed.ended(&a_run());
+        assert_eq!(host.worker.ended_runs(), [a_run()]);
+        // A fleet project has no host: there is always room, and nothing to say or grant.
+        let none = Routed {
+            fleet: &fleet,
+            host: None,
+        };
+        assert_eq!(none.room(true), Ok(()));
+        assert_eq!(none.gate_room(&a_run(), 1), Ok(()));
+        assert!(fleet.gate_rooms().is_empty());
+        assert_eq!(none.host_state(), None);
+        assert_eq!(none.host_place(&a_run()), None);
+        none.grant(&a_run());
+        assert!(fleet.grants().is_empty());
+        none.revoke(&a_run());
+        assert!(fleet.revokes().is_empty());
     }
 
     #[test]

@@ -1,0 +1,766 @@
+//! Creates, lists, pauses and removes scheduled tasks, through the acting coordinator as every
+//! shared-settings change goes, so a schedule made on one machine shows on every machine. Nothing
+//! here fires a schedule; the timing is [`crate::schedule`].
+//!
+//! - `GET /api/schedules`: `200 {"schedules": [...]}` from this machine's copy of the settings.
+//!   Each entry has the schedule's fields and `next`, in milliseconds, or `null` when the
+//!   schedule is paused, its project is gone or its zone does not load. Entries are sorted by
+//!   name, then id.
+//! - `POST /api/schedules` `{project, base, name, model, prompt, when, zone}`: `201 {id, next}`.
+//!   `422` for a project this machine does not hold, a prompt that is blank, holds a NUL or is
+//!   too long, a model that is not one word, a base that is not blank once trimmed and that
+//!   [`branch_refused`] refuses, a name that is blank or whose [`safe_branch`] is over
+//!   [`NAME_AT_MOST`] bytes, a zone the bundled database does not have, and an hour over 23 or a
+//!   minute over 59; the message names the field. A name that folds to another schedule's
+//!   in the same project is `409`. `base` is trimmed and the name stored is
+//!   `safe_branch(name.trim())`. `next` comes from the schedule in this machine's copy when it
+//!   has arrived, and otherwise from the request, armed at this machine's clock: on a machine
+//!   that is not acting, the stamp can arrive before the copy.
+//! - `POST /api/schedules/{id}/pause` `{"paused": bool}`: `204`.
+//! - `POST /api/schedules/{id}/remove`: `204`.
+//!
+//! An id this machine's copy does not hold is `404`. Any other edit the coordinator could not
+//! make answers as an attention dismissal does, through the shared [`edit_status`]; the
+//! coordinator checks the name again as it numbers the edit, so two machines racing still make
+//! one schedule.
+
+use std::sync::{Arc, Mutex};
+
+use axum::extract::{Path, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use foundry_proto::ids::{ProjectId, ScheduleId};
+use foundry_proto::settings::{Edit, Schedule, When};
+use serde::{Deserialize, Serialize};
+
+use super::{ApiError, Body, check_prompt, edit_status, on_store, parse_id, unprocessable};
+use crate::coordinator::{Coordinator, SystemWall, WallClock as _, fold};
+use crate::schedule;
+use crate::store::Store;
+use crate::workspaces::{branch_refused, safe_branch};
+
+/// The most bytes a schedule's stored name holds. A run's name adds `-YYMMDD-HHMM`, 12 bytes,
+/// and a branch is at most 100.
+pub const NAME_AT_MOST: usize = 40;
+
+/// What the schedule routes act on: the coordinator that sends each edit and the store whose
+/// settings say whether to send it.
+struct Schedules {
+    coordinator: Arc<Coordinator>,
+    store: Arc<Mutex<Store>>,
+}
+
+/// The schedule routes. The caller guards them as it guards the rest of the API.
+pub fn router(coordinator: Arc<Coordinator>, store: Arc<Mutex<Store>>) -> Router {
+    Router::new()
+        .route("/api/schedules", get(list).post(create))
+        .route("/api/schedules/{id}/pause", post(pause))
+        .route("/api/schedules/{id}/remove", post(remove))
+        .with_state(Arc::new(Schedules { coordinator, store }))
+}
+
+/// A schedule as `GET /api/schedules` lists it.
+#[derive(Serialize)]
+struct Entry {
+    #[serde(flatten)]
+    schedule: Schedule,
+    next: Option<u64>,
+}
+
+async fn list(State(schedules): State<Arc<Schedules>>) -> Result<Response, ApiError> {
+    let settings = on_store(&schedules.store, |store| store.settings()).await?;
+    // The system clock, which the daemon's coordinator reads too: the router takes no clock (#585).
+    let now = SystemWall.now();
+    let mut all: Vec<&Schedule> = settings.schedules.values().collect();
+    all.sort_by(|a, b| (&a.name, a.id).cmp(&(&b.name, b.id)));
+    let entries: Vec<Entry> = all
+        .into_iter()
+        .map(|s| Entry {
+            next: settings
+                .projects
+                .iter()
+                .any(|p| p.id == s.project)
+                .then(|| schedule::next(s, now))
+                .flatten(),
+            schedule: s.clone(),
+        })
+        .collect();
+    Ok(Json(serde_json::json!({ "schedules": entries })).into_response())
+}
+
+#[derive(Deserialize)]
+struct Create {
+    project: ProjectId,
+    #[serde(default)]
+    base: String,
+    name: String,
+    model: String,
+    prompt: String,
+    when: When,
+    zone: String,
+}
+
+async fn create(
+    State(schedules): State<Arc<Schedules>>,
+    Body(create): Body<Create>,
+) -> Result<Response, ApiError> {
+    let name = create.name.trim();
+    if name.is_empty() {
+        return Err(unprocessable("a schedule needs a name".to_owned()));
+    }
+    let name = safe_branch(name);
+    if name.len() > NAME_AT_MOST {
+        return Err(unprocessable(format!(
+            "a schedule's name is at most {NAME_AT_MOST} bytes once made safe for a branch"
+        )));
+    }
+    if create.prompt.trim().is_empty() {
+        return Err(unprocessable("a schedule needs a prompt".to_owned()));
+    }
+    check_prompt(Some(&create.prompt))?;
+    one_word("model", &create.model)?;
+    let base = create.base.trim();
+    if !base.is_empty() && branch_refused(base) {
+        return Err(unprocessable(format!(
+            "base {base:?} is not a branch name a run can start from"
+        )));
+    }
+    if schedule::zone(&create.zone).is_none() {
+        return Err(unprocessable(format!(
+            "zone {:?} is not a time zone this build knows",
+            create.zone
+        )));
+    }
+    let (hour, minute) = match create.when {
+        When::Day { hour, minute }
+        | When::Weekday { hour, minute }
+        | When::Week { hour, minute, .. } => (hour, minute),
+    };
+    if hour > 23 {
+        return Err(unprocessable("hour is 0 to 23".to_owned()));
+    }
+    if minute > 59 {
+        return Err(unprocessable("minute is 0 to 59".to_owned()));
+    }
+    let settings = on_store(&schedules.store, |store| store.settings()).await?;
+    if !settings.projects.iter().any(|p| p.id == create.project) {
+        return Err(unprocessable(format!(
+            "project: no project {} here",
+            create.project
+        )));
+    }
+    let folded = fold(&name);
+    if let Some(held) = settings
+        .schedules
+        .values()
+        .find(|s| s.project == create.project && fold(&s.name) == folded)
+    {
+        return Err(conflict(format!(
+            "a schedule named {:?} already exists in this project",
+            held.name
+        )));
+    }
+    let asked = Schedule {
+        id: ScheduleId::random(),
+        project: create.project,
+        base: base.to_owned(),
+        name,
+        model: create.model,
+        prompt: create.prompt,
+        when: create.when,
+        zone: create.zone,
+        paused: false,
+        armed: SystemWall.now(),
+        fired: None,
+    };
+    let id = asked.id;
+    edit(
+        &schedules,
+        Edit::CreateSchedule {
+            schedule: asked.clone(),
+        },
+    )
+    .await?;
+    // The schedule is made, so a failed read is not an error: it falls back as an unarrived
+    // copy does.
+    let held = on_store(&schedules.store, |store| store.settings())
+        .await
+        .ok();
+    // The copy the coordinator armed, when it has arrived; else the request as it was sent.
+    let made = held
+        .as_ref()
+        .and_then(|h| h.schedules.get(&id))
+        .unwrap_or(&asked);
+    let next = schedule::next(made, made.armed);
+    Ok((
+        StatusCode::CREATED,
+        Json(serde_json::json!({ "id": id.to_string(), "next": next })),
+    )
+        .into_response())
+}
+
+#[derive(Deserialize)]
+struct Pause {
+    paused: bool,
+}
+
+async fn pause(
+    State(schedules): State<Arc<Schedules>>,
+    Path(id): Path<String>,
+    Body(pause): Body<Pause>,
+) -> Result<Response, ApiError> {
+    let id = known(&schedules, &id).await?;
+    edit(
+        &schedules,
+        Edit::PauseSchedule {
+            id,
+            paused: pause.paused,
+        },
+    )
+    .await?;
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+async fn remove(
+    State(schedules): State<Arc<Schedules>>,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    let id = known(&schedules, &id).await?;
+    edit(&schedules, Edit::RemoveSchedule { id }).await?;
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+/// The schedule `text` names, `404` when this machine's copy does not hold it.
+async fn known(schedules: &Schedules, text: &str) -> Result<ScheduleId, ApiError> {
+    let id = parse_id(text, "schedule", ScheduleId)?;
+    let settings = on_store(&schedules.store, |store| store.settings()).await?;
+    if settings.schedules.contains_key(&id) {
+        Ok(id)
+    } else {
+        Err(ApiError::NotFound(format!("no schedule {id} here")))
+    }
+}
+
+/// Sends `edit` through the coordinator, answering a failure as a dismissal's is answered.
+async fn edit(schedules: &Schedules, edit: Edit) -> Result<(), ApiError> {
+    match schedules.coordinator.edit(edit).await {
+        Ok(_) => Ok(()),
+        Err(e) => Err(ApiError::Rejected(edit_status(&e), e.to_string())),
+    }
+}
+
+fn conflict(message: String) -> ApiError {
+    ApiError::Rejected(StatusCode::CONFLICT, message)
+}
+
+/// A copy of `api::factory`'s `one_word`, which is private there. A word Claude Code takes as an
+/// option's value: not blank, no white space or control character, and not starting with `-`, so
+/// it is never read as an option of its own.
+fn one_word(what: &str, text: &str) -> Result<(), ApiError> {
+    if text.is_empty()
+        || text.starts_with('-')
+        || text.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err(unprocessable(format!(
+            "{what} is one word that does not start with \"-\""
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use foundry_proto::ids::{MachineId, ProjectId, ScheduleId};
+    use foundry_proto::messages::{PROTOCOL, PeerMessage};
+    use foundry_proto::settings::{
+        Machine, Outcome, Project, Schedule, SharedSettings, Stamp, When,
+    };
+    use futures::future::BoxFuture;
+    use serde_json::{Value, json};
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    use super::*;
+    use crate::coordinator::{Coordinator, SystemWall};
+    use crate::schedule;
+    use crate::store::Store;
+    use crate::sync::{Conn, Dialer, Peers};
+
+    struct NoDial;
+
+    impl Dialer for NoDial {
+        fn dial(&self, _: &Machine) -> BoxFuture<'static, std::io::Result<Conn>> {
+            Box::pin(async { Err(std::io::Error::other("no peers in these tests")) })
+        }
+    }
+
+    /// The schedule routes of one machine, served on a loopback port.
+    struct Served {
+        _data: tempfile::TempDir,
+        store: Arc<Mutex<Store>>,
+        peers: Peers,
+        coordinator: Arc<Coordinator>,
+        addr: std::net::SocketAddr,
+        _server: tokio::task::JoinHandle<()>,
+    }
+
+    impl Served {
+        /// A machine that acts alone, holding the settings `settings` makes.
+        async fn new(settings: impl FnOnce(MachineId, &mut SharedSettings)) -> Self {
+            let data = tempfile::tempdir().unwrap();
+            let me = MachineId::random();
+            let mut store = Store::open(data.path().join("foundry.db")).unwrap();
+            let mut held = store.settings().unwrap();
+            held.seq += 1;
+            settings(me, &mut held);
+            store.apply_settings(held).unwrap();
+            let store = Arc::new(Mutex::new(store));
+            let peers = Peers::new(me, store.clone(), Arc::new(NoDial));
+            let coordinator = Arc::new(Coordinator::new(me, store.clone(), peers.clone()));
+            peers.coordinate(coordinator.clone());
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let app = router(coordinator.clone(), store.clone());
+            let server = tokio::spawn(async move {
+                axum::serve(listener, app).await.unwrap();
+            });
+            Self {
+                _data: data,
+                store,
+                peers,
+                coordinator,
+                addr,
+                _server: server,
+            }
+        }
+
+        /// `(status, body)` of `method path`, with `body` as JSON when there is one.
+        async fn send(&self, method: &str, path: &str, body: Option<Value>) -> (u16, String) {
+            let mut stream = tokio::net::TcpStream::connect(self.addr).await.unwrap();
+            let body = body.map(|b| b.to_string()).unwrap_or_default();
+            let request = format!(
+                "{method} {path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\
+                 Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                self.addr,
+                body.len()
+            );
+            stream.write_all(request.as_bytes()).await.unwrap();
+            let mut response = Vec::new();
+            tokio::time::timeout(Duration::from_secs(20), stream.read_to_end(&mut response))
+                .await
+                .expect("the routes answer in time")
+                .unwrap();
+            let response = String::from_utf8(response).unwrap();
+            let (head, body) = response.split_once("\r\n\r\n").unwrap();
+            (
+                head.split(' ').nth(1).unwrap().parse().unwrap(),
+                body.to_owned(),
+            )
+        }
+
+        async fn get(&self, path: &str) -> (u16, String) {
+            self.send("GET", path, None).await
+        }
+
+        async fn post(&self, path: &str, body: Option<Value>) -> (u16, String) {
+            self.send("POST", path, body).await
+        }
+
+        fn settings(&self) -> SharedSettings {
+            self.store.lock().unwrap().settings().unwrap()
+        }
+
+        /// `peer` links, stays linked, and answers every edit sent to it as numbered, as an
+        /// acting coordinator would, without this machine's copy changing.
+        async fn numbering(&self, peer: MachineId) {
+            let (ours, theirs) = Conn::pair();
+            tokio::spawn({
+                let peers = self.peers.clone();
+                async move { peers.accept(ours).await }
+            });
+            let Conn { send, mut recv } = theirs;
+            let hello = PeerMessage::Hello {
+                protocol: PROTOCOL,
+                machine: peer,
+                versions: BTreeMap::new(),
+                factory_versions: BTreeMap::new(),
+            };
+            let nothing = PeerMessage::Records {
+                protocol: PROTOCOL,
+                records: Vec::new(),
+            };
+            for message in [hello, nothing] {
+                send.send(serde_json::to_string(&message).unwrap())
+                    .await
+                    .unwrap();
+            }
+            tokio::spawn(async move {
+                while let Some(text) = recv.recv().await {
+                    let Ok(PeerMessage::Edit { id: Some(id), .. }) = serde_json::from_str(&text)
+                    else {
+                        continue;
+                    };
+                    let answer = PeerMessage::Answer {
+                        protocol: PROTOCOL,
+                        id,
+                        outcome: Outcome::Numbered {
+                            stamp: Stamp { seq: 1, by: peer },
+                        },
+                    };
+                    let text = serde_json::to_string(&answer).unwrap();
+                    if send.send(text).await.is_err() {
+                        return;
+                    }
+                }
+            });
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+            while !self.peers.online().contains(&peer) {
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "the peer was not heard"
+                );
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+    }
+
+    fn project(name: &str) -> Project {
+        Project {
+            id: ProjectId::random(),
+            name: name.into(),
+            repo: "https://github.com/o/foundry.git".into(),
+        }
+    }
+
+    fn held(project: ProjectId, name: &str, paused: bool) -> Schedule {
+        Schedule {
+            id: ScheduleId::random(),
+            project,
+            base: String::new(),
+            name: name.into(),
+            model: "sonnet".into(),
+            prompt: "update the dependencies".into(),
+            when: When::Day { hour: 9, minute: 0 },
+            zone: "Australia/Brisbane".into(),
+            paused,
+            armed: 1,
+            fired: None,
+        }
+    }
+
+    fn request(project: ProjectId) -> Value {
+        json!({
+            "project": project,
+            "base": " main ",
+            "name": "  Nightly deps ",
+            "model": "sonnet",
+            "prompt": "update the dependencies",
+            "when": { "every": "weekday", "hour": 9, "minute": 30 },
+            "zone": "Australia/Brisbane",
+        })
+    }
+
+    fn id_of(body: &str) -> ScheduleId {
+        let json: Value = serde_json::from_str(body).unwrap();
+        ScheduleId(json["id"].as_str().unwrap().parse().unwrap())
+    }
+
+    fn error_of(body: &str) -> String {
+        let json: Value = serde_json::from_str(body).unwrap();
+        json["error"].as_str().unwrap().to_owned()
+    }
+
+    #[tokio::test]
+    async fn create_answers_201_with_the_id_and_the_next_slot_and_stores_the_schedule() {
+        let p = project("foundry");
+        let id = p.id;
+        let served = Served::new(move |_, s| s.projects = vec![p]).await;
+        // The edges the route accepts: a name of the most bytes, and the last minute of the day.
+        let mut asked_body = request(id);
+        // 41 bytes trimmed, which safe_branch maps to 40: the bound is on the stored name.
+        asked_body["name"] = json!(format!("  {}  {}  ", "n".repeat(20), "n".repeat(19)));
+        asked_body["when"] = json!({ "every": "weekday", "hour": 23, "minute": 59 });
+        let (status, body) = served.post("/api/schedules", Some(asked_body)).await;
+        assert_eq!(status, 201, "{body}");
+        let stored = served.settings().schedules[&id_of(&body)].clone();
+        assert_eq!(
+            stored.name,
+            format!("{}-{}", "n".repeat(20), "n".repeat(19))
+        );
+        assert_eq!(stored.base, "main");
+        assert_eq!(stored.project, id);
+        assert_eq!(stored.prompt, "update the dependencies");
+        assert_eq!(stored.model, "sonnet");
+        assert_eq!(
+            stored.when,
+            When::Weekday {
+                hour: 23,
+                minute: 59
+            }
+        );
+        assert_eq!(stored.zone, "Australia/Brisbane");
+        assert!(!stored.paused);
+        let mut asked = held(id, &format!("{}-{}", "n".repeat(20), "n".repeat(19)), false);
+        asked.when = When::Weekday {
+            hour: 23,
+            minute: 59,
+        };
+        asked.armed = stored.armed;
+        let json: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(
+            json["next"].as_u64(),
+            schedule::next(&asked, asked.armed),
+            "{body}"
+        );
+        assert!(json["next"].as_u64().is_some());
+    }
+
+    #[test]
+    fn a_model_that_could_be_read_as_an_option_is_refused() {
+        for good in ["sonnet", "claude-opus-5-5"] {
+            assert!(one_word("model", good).is_ok(), "{good}");
+        }
+        for bad in [
+            "",
+            "-x",
+            "--dangerously",
+            "two words",
+            "tab\there",
+            "nl\n",
+            "a\u{7}b",
+        ] {
+            assert!(one_word("model", bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn list_answers_every_schedule_with_its_next_sorted_by_name_then_id() {
+        let p = project("foundry");
+        let gone = ProjectId::random();
+        let mut schedules = vec![
+            held(p.id, "b", false),
+            held(p.id, "a", false),
+            held(p.id, "a", true),
+            held(gone, "c", false),
+        ];
+        schedules[1].id = ScheduleId(uuid::Uuid::from_u128(2));
+        schedules[2].id = ScheduleId(uuid::Uuid::from_u128(1));
+        let all = schedules.clone();
+        let served = Served::new(move |_, s| {
+            s.projects = vec![p];
+            for schedule in all {
+                s.schedules.insert(schedule.id, schedule);
+            }
+        })
+        .await;
+        let before = SystemWall.now();
+        let (status, body) = served.get("/api/schedules").await;
+        let after = SystemWall.now();
+        assert_eq!(status, 200, "{body}");
+        let json: Value = serde_json::from_str(&body).unwrap();
+        let rows = json["schedules"].as_array().unwrap();
+        let order: Vec<(&str, &str)> = rows
+            .iter()
+            .map(|r| (r["name"].as_str().unwrap(), r["id"].as_str().unwrap()))
+            .collect();
+        let (first, second) = (schedules[2].id.to_string(), schedules[1].id.to_string());
+        assert_eq!(
+            order,
+            [
+                ("a", first.as_str()),
+                ("a", second.as_str()),
+                ("b", schedules[0].id.to_string().as_str()),
+                ("c", schedules[3].id.to_string().as_str()),
+            ]
+        );
+        assert_eq!(rows[0]["paused"], true);
+        assert!(rows[0]["next"].is_null(), "paused: {body}");
+        for (row, fixture) in [(&rows[1], &schedules[1]), (&rows[2], &schedules[0])] {
+            let next = row["next"].as_u64();
+            assert!(
+                next >= schedule::next(fixture, before) && next <= schedule::next(fixture, after),
+                "{body}"
+            );
+        }
+        assert!(rows[3]["next"].is_null(), "project gone: {body}");
+        assert_eq!(rows[3]["project"], gone.to_string());
+        assert_eq!(
+            rows[1]["when"],
+            json!({ "every": "day", "hour": 9, "minute": 0 })
+        );
+    }
+
+    #[tokio::test]
+    async fn pause_and_resume_answer_204_and_an_unknown_id_is_404() {
+        let p = project("foundry");
+        let mine = held(p.id, "nightly", false);
+        let id = mine.id;
+        let served = Served::new(move |_, s| {
+            s.projects = vec![p];
+            s.schedules.insert(mine.id, mine);
+        })
+        .await;
+        let path = format!("/api/schedules/{id}/pause");
+        let (status, body) = served.post(&path, Some(json!({ "paused": true }))).await;
+        assert_eq!(status, 204, "{body}");
+        assert!(served.settings().schedules[&id].paused);
+        let (status, body) = served.post(&path, Some(json!({ "paused": false }))).await;
+        assert_eq!(status, 204, "{body}");
+        assert!(!served.settings().schedules[&id].paused);
+        let unknown = format!("/api/schedules/{}/pause", ScheduleId::random());
+        let (status, _) = served.post(&unknown, Some(json!({ "paused": true }))).await;
+        assert_eq!(status, 404);
+    }
+
+    #[tokio::test]
+    async fn remove_answers_204_and_the_schedule_is_gone_and_an_unknown_id_is_404() {
+        let p = project("foundry");
+        let mine = held(p.id, "nightly", false);
+        let id = mine.id;
+        let served = Served::new(move |_, s| {
+            s.projects = vec![p];
+            s.schedules.insert(mine.id, mine);
+        })
+        .await;
+        let path = format!("/api/schedules/{id}/remove");
+        let (status, body) = served.post(&path, None).await;
+        assert_eq!(status, 204, "{body}");
+        assert!(served.settings().schedules.is_empty());
+        let (status, _) = served.post(&path, None).await;
+        assert_eq!(status, 404);
+        let (status, _) = served.post("/api/schedules/nonsense/remove", None).await;
+        assert_eq!(status, 404);
+    }
+
+    #[tokio::test]
+    async fn a_request_the_schedule_cannot_hold_is_422_naming_the_field() {
+        let p = project("foundry");
+        let id = p.id;
+        let served = Served::new(move |_, s| s.projects = vec![p]).await;
+        let with = |field: &str, value: Value| {
+            let mut body = request(id);
+            body[field] = value;
+            body
+        };
+        let cases = [
+            ("zone", with("zone", json!("Mars/Olympus_Mons"))),
+            (
+                "hour",
+                with("when", json!({ "every": "day", "hour": 24, "minute": 0 })),
+            ),
+            (
+                "minute",
+                with("when", json!({ "every": "day", "hour": 9, "minute": 60 })),
+            ),
+            ("prompt", with("prompt", json!("  \n"))),
+            ("prompt", with("prompt", json!("a\0b"))),
+            ("model", with("model", json!("two words"))),
+            ("base", with("base", json!("--upload-pack=x"))),
+            ("base", with("base", json!("a..b"))),
+            ("name", with("name", json!("   "))),
+            ("name", with("name", json!("n".repeat(41)))),
+            ("project", with("project", json!(ProjectId::random()))),
+        ];
+        for (field, body) in cases {
+            let (status, text) = served.post("/api/schedules", Some(body)).await;
+            assert_eq!(status, 422, "{field}: {text}");
+            assert!(error_of(&text).contains(field), "{field}: {text}");
+        }
+        assert!(served.settings().schedules.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_name_that_folds_to_another_schedules_in_the_project_is_409() {
+        let p = project("foundry");
+        let other = project("other");
+        let (id, other_id) = (p.id, other.id);
+        let mine = held(id, "NIGHTLY-DEPS", false);
+        let served = Served::new(move |_, s| {
+            s.projects = vec![p, other];
+            s.schedules.insert(mine.id, mine);
+        })
+        .await;
+        let (status, body) = served.post("/api/schedules", Some(request(id))).await;
+        assert_eq!(status, 409, "{body}");
+        assert_eq!(served.settings().schedules.len(), 1);
+        // Another project may use the same stem.
+        let (status, body) = served.post("/api/schedules", Some(request(other_id))).await;
+        assert_eq!(status, 201, "{body}");
+    }
+
+    #[tokio::test]
+    async fn a_create_the_coordinator_refuses_is_409_with_its_reason_and_stores_nothing() {
+        let peer = MachineId::random();
+        let p = project("foundry");
+        let id = p.id;
+        // This machine acts, and the one other machine it lists speaks protocol 8, as its last
+        // copy said, so the create is refused.
+        let served = Served::new(move |me, s| {
+            s.machines = vec![Machine {
+                id: peer,
+                name: "trilogy-mac".into(),
+                address: "100.64.0.2".into(),
+                key: String::new(),
+            }];
+            s.priority = vec![me, peer];
+            s.projects = vec![p];
+        })
+        .await;
+        let copy = served.settings();
+        served
+            .coordinator
+            .take_settings(peer, 8, copy)
+            .await
+            .unwrap();
+        let (status, body) = served.post("/api/schedules", Some(request(id))).await;
+        assert_eq!(status, 409, "{body}");
+        assert!(error_of(&body).contains("protocol 8"), "{body}");
+        assert!(served.settings().schedules.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_create_before_its_copy_arrives_takes_next_from_the_request_and_this_clock() {
+        let peer = MachineId::random();
+        let p = project("foundry");
+        let id = p.id;
+        let served = Served::new(move |me, s| {
+            s.machines = vec![Machine {
+                id: peer,
+                name: "trilogy-mac".into(),
+                address: "100.64.0.2".into(),
+                key: String::new(),
+            }];
+            s.priority = vec![peer, me];
+            s.projects = vec![p];
+        })
+        .await;
+        served.numbering(peer).await;
+        let before = SystemWall.now();
+        let (status, body) = served.post("/api/schedules", Some(request(id))).await;
+        let after = SystemWall.now();
+        assert_eq!(status, 201, "{body}");
+        assert!(
+            !served.settings().schedules.contains_key(&id_of(&body)),
+            "the copy has not arrived"
+        );
+        let mut asked = held(id, "nightly-deps", false);
+        asked.when = When::Weekday {
+            hour: 9,
+            minute: 30,
+        };
+        let (low, high) = {
+            asked.armed = before;
+            let low = schedule::next(&asked, before);
+            asked.armed = after;
+            (low, schedule::next(&asked, after))
+        };
+        let json: Value = serde_json::from_str(&body).unwrap();
+        let next = json["next"].as_u64();
+        assert!(next.is_some() && next >= low && next <= high, "{body}");
+    }
+}

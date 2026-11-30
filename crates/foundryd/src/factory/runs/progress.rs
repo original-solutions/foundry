@@ -453,6 +453,9 @@ pub struct Seen {
     /// Milliseconds spent in `triage` and `building` in stints that have ended, less the time a
     /// gate ran and the time the required checks were waited for.
     pub worked_ms: u64,
+    /// The periods `worked_ms` is made of since the last time a pull request came back to
+    /// building, as (start, end) in milliseconds.
+    pub worked_periods: Vec<(u64, u64)>,
     /// When the stint that is running began; `None` when the run is not working, or a gate or a
     /// wait for checks is running.
     pub working_since: Option<u64>,
@@ -716,14 +719,52 @@ pub(crate) fn resume_owed(seen: &Seen) -> bool {
 }
 
 /// How long a run has worked at `now_ms`, in milliseconds: its finished stretches
-/// ([`Seen::worked_ms`]) and the one under way since [`Seen::working_since`]. A `now_ms` before
-/// that start adds nothing ([`elapsed_ms`]), and the sum saturates. The time limit and the Factory
-/// view's minutes both read it.
-pub(crate) fn worked_ms_at(seen: &Seen, now_ms: u64) -> u64 {
+/// ([`Seen::worked_ms`]) and the one under way since [`Seen::working_since`], less the part of
+/// them in `excused` ([`excused_in`]). A `now_ms` before that start adds nothing
+/// ([`elapsed_ms`]), and the sum saturates. What `limits.minutes` is held to, and what the
+/// Factory view shows as `minutes_used`.
+pub(crate) fn worked_ms_at(seen: &Seen, now_ms: u64, excused: &[(u64, u64)]) -> u64 {
     let under_way = seen
         .working_since
         .map_or(0, |since| elapsed_ms(since, now_ms));
-    seen.worked_ms.saturating_add(under_way)
+    seen.worked_ms
+        .saturating_add(under_way)
+        .saturating_sub(excused_in(seen, excused, now_ms))
+}
+
+/// How much of the time a run counts as worked, the periods it has closed and the stint that is
+/// running up to `now_ms`, falls in `spans`, each part once. A wait before the run's last return
+/// to building, or in `pr-open`, excuses nothing.
+pub(crate) fn excused_in(seen: &Seen, spans: &[(u64, u64)], now_ms: u64) -> u64 {
+    let closed: u64 = seen
+        .worked_periods
+        .iter()
+        .map(|(from, to)| overlap_ms(spans, *from, *to))
+        .sum();
+    closed
+        + seen
+            .working_since
+            .map_or(0, |since| overlap_ms(spans, since, now_ms))
+}
+
+/// How much of `spans` falls in `from..to`, each part counted once however the spans overlap.
+fn overlap_ms(spans: &[(u64, u64)], from: u64, to: u64) -> u64 {
+    let mut clipped: Vec<(u64, u64)> = spans
+        .iter()
+        .map(|(start, end)| ((*start).max(from), (*end).min(to)))
+        .filter(|(start, end)| start < end)
+        .collect();
+    clipped.sort_unstable();
+    let mut total = 0;
+    let mut reached = from;
+    for (start, end) in clipped {
+        let start = start.max(reached);
+        if end > start {
+            total += end - start;
+            reached = end;
+        }
+    }
+    total
 }
 
 /// A relaunch that was decided and whose session the ledger does not name: the launch may have
@@ -771,13 +812,19 @@ impl Waits {
 struct Worked {
     ms: u64,
     since: Option<u64>,
+    /// The periods `ms` was added from since the last reset, as (start, end).
+    periods: Vec<(u64, u64)>,
 }
 
 impl Worked {
     /// Adds the stint that is running up to `at`, and stops counting.
     fn stop(&mut self, at: u64) {
         if let Some(since) = self.since.take() {
-            self.ms += elapsed_ms(since, at);
+            let spent = elapsed_ms(since, at);
+            if spent > 0 {
+                self.periods.push((since, since + spent));
+            }
+            self.ms += spent;
         }
     }
 
@@ -1112,6 +1159,7 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                 // the build before it was ready came within the limit and is not charged again.
                 if seen.state == Some(State::PrOpen) && to == Some(State::Building.name()) {
                     worked.ms = 0;
+                    worked.periods.clear();
                 }
                 if matches!(to, Some("triage" | "building")) {
                     worked.since = Some(ms);
@@ -1484,6 +1532,7 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
         _ => None,
     };
     seen.worked_ms = worked.ms;
+    seen.worked_periods = worked.periods;
     seen.working_since = worked.since;
     seen.claim_moved = super::resume::moved_to(events)
         .0
@@ -2602,6 +2651,26 @@ mod tests {
                 "gate_sent_back",
                 json!({"attempt": 1, "run_ordinal": 1}),
             )
+        }
+
+        #[test]
+        fn keeps_the_periods_it_counted_since_the_pull_request_last_came_back_to_building() {
+            let seen = seen_of(&[
+                line(0, "claimed", json!({})),
+                moved(0, "ready", "triage"),
+                moved(MINUTE, "triage", "building"),
+                opened(5 * MINUTE),
+                moved(6 * MINUTE, "building", "pr-open"),
+            ]);
+            assert_eq!(seen.worked_periods, [(0, MINUTE), (MINUTE, 6 * MINUTE)]);
+            let back = seen_of(&[
+                line(0, "claimed", json!({})),
+                moved(0, "ready", "triage"),
+                moved(MINUTE, "triage", "building"),
+                moved(6 * MINUTE, "building", "pr-open"),
+                moved(9 * MINUTE, "pr-open", "building"),
+            ]);
+            assert!(back.worked_periods.is_empty(), "{:?}", back.worked_periods);
         }
 
         #[test]
@@ -5102,7 +5171,7 @@ mod tests {
                 worked_ms: 10 * MINUTE,
                 ..Seen::default()
             };
-            assert_eq!(worked_ms_at(&seen, T0 + 60 * MINUTE), 10 * MINUTE);
+            assert_eq!(worked_ms_at(&seen, T0 + 60 * MINUTE, &[]), 10 * MINUTE);
         }
 
         #[test]
@@ -5112,7 +5181,7 @@ mod tests {
                 working_since: Some(T0),
                 ..Seen::default()
             };
-            assert_eq!(worked_ms_at(&seen, T0 + 120 * MINUTE), 130 * MINUTE);
+            assert_eq!(worked_ms_at(&seen, T0 + 120 * MINUTE, &[]), 130 * MINUTE);
         }
 
         #[test]
@@ -5122,7 +5191,18 @@ mod tests {
                 working_since: Some(T0),
                 ..Seen::default()
             };
-            assert_eq!(worked_ms_at(&seen, T0 - MINUTE), 10 * MINUTE);
+            assert_eq!(worked_ms_at(&seen, T0 - MINUTE, &[]), 10 * MINUTE);
+        }
+
+        #[test]
+        fn worked_ms_at_leaves_out_the_excused_part_of_the_stretch_under_way() {
+            let seen = Seen {
+                worked_ms: 10 * MINUTE,
+                working_since: Some(T0),
+                ..Seen::default()
+            };
+            let waited = [(T0 + 30 * MINUTE, T0 + 90 * MINUTE)];
+            assert_eq!(worked_ms_at(&seen, T0 + 120 * MINUTE, &waited), 70 * MINUTE);
         }
 
         #[test]
@@ -5132,7 +5212,7 @@ mod tests {
                 working_since: Some(T0),
                 ..Seen::default()
             };
-            assert_eq!(worked_ms_at(&seen, T0 + MINUTE), u64::MAX);
+            assert_eq!(worked_ms_at(&seen, T0 + MINUTE, &[]), u64::MAX);
         }
     }
 }

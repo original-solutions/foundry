@@ -285,11 +285,16 @@ async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
     let peers = Peers::new(me, store.clone(), Arc::new(dialer));
     peers.serve_terminals(terminals.clone());
     peers.serve_calls(loopback(port));
+    // One wall clock for the coordinator's schedule edits and the loop that fires them.
+    let wall: Arc<dyn crate::coordinator::WallClock> = Arc::new(crate::coordinator::SystemWall);
     // Peers hold the coordinator weakly; this binding keeps it for the daemon's life.
     let coordinator = Arc::new(
-        crate::coordinator::Coordinator::new(me, store.clone(), peers.clone()).with_vims(Arc::new(
-            crate::factory::vims::SignedIn::new(secrets.clone(), clock::system()),
-        )),
+        crate::coordinator::Coordinator::new(me, store.clone(), peers.clone())
+            .with_vims(Arc::new(crate::factory::vims::SignedIn::new(
+                secrets.clone(),
+                clock::system(),
+            )))
+            .with_wall_clock(wall.clone()),
     );
     peers.coordinate(coordinator.clone());
     // One freshness for the daemon's life: the peers tell it of each status they store, and the
@@ -333,6 +338,8 @@ async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
         .layer(middleware::from_fn_with_state(api.clone(), api::same_site));
     let project_routes = api::projects::router(coordinator.clone(), store.clone())
         .layer(middleware::from_fn_with_state(api.clone(), api::same_site));
+    let schedule_routes = api::schedules::router(coordinator.clone(), store.clone())
+        .layer(middleware::from_fn_with_state(api.clone(), api::same_site));
     let machine_name_routes = api::machine_names::router(coordinator.clone(), store.clone())
         .layer(middleware::from_fn_with_state(api.clone(), api::same_site));
     let lister = Lister::new(coordinator.clone(), store.clone());
@@ -366,6 +373,7 @@ async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
         .merge(sessions.router())
         .merge(attention_routes)
         .merge(project_routes)
+        .merge(schedule_routes)
         .merge(machine_name_routes)
         .merge(join_routes)
         .merge(machine_add_routes)
@@ -421,6 +429,10 @@ async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
     services.spawn(named("updates", update::run(home.clone())));
     services.spawn(named("gateway health", gateway_reader.run()));
     services.spawn(named("placement", placement::run(placing.clone())));
+    services.spawn(named(
+        "schedules",
+        crate::schedule::run(coordinator.clone(), placing.clone(), wall),
+    ));
     services.spawn(named(
         "the factory",
         crate::factory::Factory::run(

@@ -903,6 +903,73 @@ impl Harness {
         self.clock.now()
     }
 
+    /// Makes `edit` to the settings, laid over the newest settings any daemon holds, again
+    /// until every daemon holds settings that `edit` leaves as they are.
+    pub async fn edit_settings(&self, edit: impl Fn(&mut foundry_proto::settings::SharedSettings)) {
+        let holds = |settings: &foundry_proto::settings::SharedSettings| {
+            let mut edited = settings.clone();
+            edit(&mut edited);
+            edited == *settings
+        };
+        until(WAIT, "every daemon holds the edited settings", || {
+            let held: Vec<_> = self.fleet.daemons.iter().map(Daemon::settings).collect();
+            if held.iter().all(holds) {
+                return true;
+            }
+            let mut settings = held.into_iter().max_by_key(|s| s.seq).unwrap();
+            settings.seq += 1;
+            edit(&mut settings);
+            for daemon in &self.fleet.daemons {
+                lock(&daemon.store)
+                    .apply_settings(settings.clone())
+                    .unwrap();
+            }
+            false
+        })
+        .await;
+    }
+
+    /// Why a status the daemons hold says ready issue `issue` waits, if one does.
+    pub fn waiting(&self, issue: u64) -> Option<String> {
+        self.fleet.daemons.iter().find_map(|daemon| {
+            let store = lock(&daemon.store);
+            let settings = store.settings().ok()?;
+            settings.project_host.keys().find_map(|project| {
+                store
+                    .statuses(*project)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .find_map(|(_, status)| {
+                        status
+                            .ready
+                            .into_iter()
+                            .find(|waiting| waiting.issue == issue)
+                            .map(|waiting| waiting.reason)
+                    })
+            })
+        })
+    }
+
+    /// What the statuses of the project that the daemons hold say now: each one's pass, whether
+    /// it lists a live run, and why it says the factory is idle, if it does.
+    pub fn statuses(&self) -> Vec<(u64, bool, Option<String>)> {
+        let mut seen = Vec::new();
+        for daemon in &self.fleet.daemons {
+            let store = lock(&daemon.store);
+            let Ok(settings) = store.settings() else {
+                continue;
+            };
+            for project in settings.project_host.keys() {
+                for (_, status) in store.statuses(*project).unwrap_or_default() {
+                    seen.push((status.pass, !status.runs.is_empty(), status.idle));
+                }
+            }
+        }
+        seen.sort();
+        seen.dedup();
+        seen
+    }
+
     /// Every message the factory gave a session so far.
     pub fn sent(&self) -> Vec<Sent> {
         lock(&self.sent).clone()

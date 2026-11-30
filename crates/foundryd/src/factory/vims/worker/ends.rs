@@ -18,12 +18,21 @@
 //! making the run stuck. Ending the sessions also ends the newest turn (`end-turn:<n>`): the
 //! end is recorded first, which stops any later launch, and the supervisor's processes are
 //! ended by one command, or the workspace's one `stop` is owed when no supervisor id was
-//! written. The room a create or a start needs is #364's.
+//! written.
+//!
+//! The room a create or a start needs is counted in [`pacing`](super::pacing).
 
 use super::turns::{key_of, newest, probe_turn, turns_ending};
 use super::*;
 use crate::factory::vims::turns as scripts;
 use crate::factory::vims::turns::Probe;
+
+/// What a rest waits on while its pause has been taken and has not finished.
+const PAUSE_UNDER_WAY: &str = "the build workspace's pause is under way";
+
+/// How many times a pause that Vims refused or that failed is sent. After that nothing more is
+/// sent, and the rest waits until Vims shows the workspace at rest.
+const PAUSE_TRIES: u32 = 3;
 
 /// What a workspace that is ending says it waits on before its first carry-on in this holder's
 /// life.
@@ -255,6 +264,7 @@ impl VimsWorker<'_> {
             .check()
             .map_err(|lost| WorkerError::Failed(lost.to_string()))?;
         let workspace = workspace_id(run, entry.role);
+        self.sending(key);
         let vims_id = entry.vims_id.as_deref();
         let on = || vims_id.ok_or_else(|| no_vims_id(run, entry.role));
         let answer = match step {
@@ -301,7 +311,14 @@ impl VimsWorker<'_> {
                 Came::Done
             }
             Err(VimsError::Refused { refusal, .. }) => Came::Refused(refusal),
-            Err(error) => Came::NoAnswer(said(&error)),
+            Err(error) => {
+                // Vims may have taken the start: this pass counts the workspace as running.
+                if matches!(step, Step::Start(_)) {
+                    self.state
+                        .unanswered(workspace, run, Unanswered::Start { pass: self.pass });
+                }
+                Came::NoAnswer(said(&error))
+            }
         })
     }
 
@@ -337,8 +354,15 @@ impl VimsWorker<'_> {
     }
 
     /// Puts the workspace at rest with `vims pause`, once for each rest after a wake. A rest
-    /// asked again of a workspace at rest sends nothing new. Only no answer from Vims waits:
-    /// whether the pause has finished is #364's, before the gate is made.
+    /// asked again of a workspace at rest sends nothing new. It answers `Ok` once the pause has
+    /// finished, so a gate is made only on a pass that has seen it finish; a pause under way, and
+    /// no answer from Vims, wait. A pause Vims refused or whose operation failed is done when
+    /// Vims shows the workspace paused, asleep or stopped; otherwise it is sent again under the
+    /// next attempt, at most [`PAUSE_TRIES`] times, and the rest waits.
+    ///
+    /// While the rest waits, the run waits on it, with the reason, so the Factory view says why
+    /// its gate is not made; the wait counts toward `limits.minutes`, which ends a pause that
+    /// never finishes. It ends once the pause has.
     pub(super) fn rest_of(&self, workspace: WorkspaceId) -> Result<(), WorkerError> {
         let Some((run, entry)) = self.located(workspace) else {
             return Ok(());
@@ -346,6 +370,25 @@ impl VimsWorker<'_> {
         if ending(&entry) || entry.vims_id.is_none() {
             return Ok(());
         }
+        let rested = self.pause(workspace, run.clone(), entry);
+        match &rested {
+            Ok(()) => self.state.clear_wait(workspace, self.now_ms()),
+            Err(WorkerError::Unreachable(why)) => {
+                self.state
+                    .hold(workspace, &run, why, self.now(), self.now_ms(), false);
+            }
+            Err(_) => {}
+        }
+        rested
+    }
+
+    /// [`rest_of`](Self::rest_of)'s pause of the workspace, which exists and is not ending.
+    fn pause(
+        &self,
+        workspace: WorkspaceId,
+        run: RunId,
+        entry: VimsWorkspace,
+    ) -> Result<(), WorkerError> {
         let vims = self.client()?;
         let rounds = Rounds::of(&entry);
         let k = if rounds.at_rest() {
@@ -355,21 +398,53 @@ impl VimsWorker<'_> {
         };
         let step = Step::Pause(k);
         let entry = self.owe(&run, entry, &step)?;
-        let failed = |what: String| {
+        let not_done = |what: String| -> Result<(), WorkerError> {
             tracing::warn!(
                 "factory: the {} workspace of {run} was not put at rest: {}",
                 entry.role,
                 text::for_comment(&what)
             );
-            Ok(())
+            let shown = entry.vims_id.as_deref().map(|vims_id| vims.show(vims_id));
+            match shown {
+                Some(Ok(shown)) if reached(&step, &shown.state) => {
+                    if let Some(key) = key_at(&run, &entry, &step) {
+                        self.state.mark_done(workspace, &key);
+                    }
+                    return Ok(());
+                }
+                // No answer says nothing of the workspace: wait, and spend no attempt.
+                Some(Err(error)) if !matches!(error, VimsError::Refused { .. }) => {
+                    return Err(WorkerError::Unreachable(format!(
+                        "putting the workspace at rest: {}",
+                        said(&error)
+                    )));
+                }
+                _ => {}
+            }
+            // Sent three times and still not resting: nothing more is sent. Later rests only
+            // look at the workspace with `vims show`, and the gate waits until Vims shows it at
+            // rest (P2c "Claiming": a gate is made only once the pause is seen to finish).
+            if entry.attempts.get(&step.to_string()).copied().unwrap_or(1) >= PAUSE_TRIES {
+                if let Some(key) = key_at(&run, &entry, &step) {
+                    self.state.mark_shown(workspace, &key);
+                }
+                return Err(WorkerError::Unreachable(format!(
+                    "Vims refused the build workspace's pause {PAUSE_TRIES} times, so the gate waits until Vims shows it at rest"
+                )));
+            }
+            self.again(&run, &entry, &step)?;
+            Err(WorkerError::Unreachable(
+                "the build workspace's pause was refused and is sent again".into(),
+            ))
         };
         match self.drive(vims, &run, &entry, &step)? {
             Came::NoAnswer(why) => Err(WorkerError::Unreachable(format!(
                 "putting the workspace at rest: {why}"
             ))),
-            Came::Refused(refusal) => failed(format!("Vims refused it: {refusal}")),
-            Came::Failed(why) => failed(why),
-            Came::Done | Came::Pending => Ok(()),
+            Came::Refused(refusal) => not_done(format!("Vims refused it: {refusal}")),
+            Came::Failed(why) => not_done(why),
+            Came::Done => Ok(()),
+            Came::Pending => Err(WorkerError::Unreachable(PAUSE_UNDER_WAY.into())),
         }
     }
 
@@ -401,11 +476,21 @@ impl VimsWorker<'_> {
             rounds.newest_wake
         });
         let entry = self.owe(&run, entry, &step)?;
+        // A start Vims never took is sent only with the conditions and the room (P2c, "Claiming").
+        self.may_start(vims, &run, &entry, &step)?;
         match self.drive(vims, &run, &entry, &step)? {
-            Came::Done => Ok(()),
-            Came::Pending => Err(WorkerError::Unreachable(
-                "the workspace's start is under way".into(),
-            )),
+            Came::Done => {
+                self.state.clear_wait(workspace, self.now_ms());
+                // The session goes on: a gate it waited for, if any, no longer waits.
+                self.state.end_gate_waits(&run, None, self.now_ms());
+                Ok(())
+            }
+            Came::Pending => {
+                self.state.clear_wait(workspace, self.now_ms());
+                Err(WorkerError::Unreachable(
+                    "the workspace's start is under way".into(),
+                ))
+            }
             Came::NoAnswer(why) => Err(WorkerError::Unreachable(format!(
                 "starting the workspace: {why}"
             ))),
@@ -416,12 +501,14 @@ impl VimsWorker<'_> {
                 ) =>
             {
                 self.again(&run, &entry, &step)?;
+                let reason = self.refusal_waits(workspace, &run, &refusal);
                 Err(WorkerError::Unreachable(format!(
-                    "the workspace's start waits: {}",
-                    text::for_comment(&format!("Vims refused it: {refusal}"))
+                    "the workspace's start waits: {reason}"
                 )))
             }
             Came::Refused(refusal) => {
+                // A refusal for no limit settles the start: it waits on Vims no more.
+                self.state.clear_wait(workspace, self.now_ms());
                 let vims_id = entry
                     .vims_id
                     .as_deref()
@@ -438,9 +525,12 @@ impl VimsWorker<'_> {
                     "Vims refused the workspace's start: {refusal}"
                 ))))
             }
-            Came::Failed(why) => Err(WorkerError::Failed(format!(
-                "the workspace's start failed: {why}"
-            ))),
+            Came::Failed(why) => {
+                self.state.clear_wait(workspace, self.now_ms());
+                Err(WorkerError::Failed(format!(
+                    "the workspace's start failed: {why}"
+                )))
+            }
         }
     }
 
@@ -480,6 +570,9 @@ impl VimsWorker<'_> {
         }
         let role = entry.role;
         self.owe(&run, entry, step)?;
+        // A workspace that is ending waits on no start or create.
+        self.state.clear_wait(workspace, self.now_ms());
+        self.state.create_settled(workspace);
         self.end(&run, role)
     }
 
@@ -550,11 +643,7 @@ impl VimsWorker<'_> {
         };
         let vims = match self.client() {
             Ok(vims) => vims,
-            Err(
-                WorkerError::Unreachable(why)
-                | WorkerError::Failed(why)
-                | WorkerError::NotWritten(why),
-            ) => return away(&why),
+            Err(error) => return away(&error.into_reason()),
         };
         if entry.vims_id.is_none() {
             match self.made(vims, run, &entry) {
@@ -917,8 +1006,14 @@ impl VimsWorker<'_> {
             return Made::Nothing;
         };
         let operation = match self.op_for(vims, workspace, &key) {
-            Ok(Some(operation)) => operation,
-            Ok(None) => return Made::Nothing,
+            Ok(Some(operation)) => {
+                self.state.create_settled(workspace);
+                operation
+            }
+            Ok(None) => {
+                self.state.create_settled(workspace);
+                return Made::Nothing;
+            }
             Err(error) => return Made::NoAnswer(said(&error)),
         };
         match vims.operation(&operation) {
@@ -942,11 +1037,65 @@ impl VimsWorker<'_> {
     }
 
     /// The workspace of `role` let go from the record: Vims has said it has gone, or that it
-    /// never made it.
+    /// never made it. The run keeps its excused spans: a resume removes the run's last workspace
+    /// before it makes the next, in the same stint. The workspace's own wait ended, its span
+    /// kept, when its end was owed ([`owe_end`](Self::owe_end)).
     fn let_go(&self, run: &RunId, role: Role) -> Result<(), WorkerError> {
         self.write(run, |vims| vims.workspaces.retain(|w| w.role != role))?;
         self.state.forget(workspace_id(run, role));
         Ok(())
+    }
+}
+
+impl VimsWorker<'_> {
+    /// Whether a pause or a stop has been done to the workspace: seen done already, or looked up
+    /// by its key and read. Nothing is sent. What cannot be told is not done.
+    pub(super) fn change_done(
+        &self,
+        vims: &dyn Vims,
+        run: &RunId,
+        entry: &VimsWorkspace,
+        step: &Step,
+    ) -> bool {
+        let Some(key) = key_at(run, entry, step) else {
+            return false;
+        };
+        let workspace = workspace_id(run, entry.role);
+        if self.state.is_done(workspace, &key) {
+            return true;
+        }
+        if self.state.is_shown(workspace, &key) {
+            return matches!(self.by_show(vims, entry, workspace, &key, step), Came::Done);
+        }
+        match self.op_for(vims, workspace, &key) {
+            Ok(Some(operation)) => vims
+                .operation(&operation)
+                .is_ok_and(|shown| matches!(self.came(workspace, &key, &shown, step), Came::Done)),
+            _ => false,
+        }
+    }
+
+    /// Whether Vims took the start `step` of the workspace: its key is known taken, or looked up
+    /// and found. A lookup that cannot be read says yes, so the caller's own read of the key
+    /// decides what to do.
+    pub(super) fn start_taken(
+        &self,
+        vims: &dyn Vims,
+        run: &RunId,
+        entry: &VimsWorkspace,
+        step: &Step,
+    ) -> bool {
+        let Some(key) = key_at(run, entry, step) else {
+            return false;
+        };
+        let workspace = workspace_id(run, entry.role);
+        if self.state.is_done(workspace, &key)
+            || self.state.is_shown(workspace, &key)
+            || self.state.op(workspace, &key).is_some()
+        {
+            return true;
+        }
+        !matches!(self.op_for(vims, workspace, &key), Ok(None))
     }
 }
 
