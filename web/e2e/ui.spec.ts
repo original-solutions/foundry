@@ -8,8 +8,11 @@ import { sessionLabel } from "../src/labels";
  */
 const idle = new RegExp(`^e2e work / opus: ${sessionLabel.idle}$`);
 
-/** The board shows once the daemon's fleet has arrived: its counts line names the machine. */
-const boardShows = (page: Page) => expect(page.getByText(/\b1 machine\b/)).toBeVisible();
+/**
+ * The page shows once the daemon's fleet has arrived: the board, whose counts line names the
+ * machine, or, while the fleet has no workspace, the first-run page's question.
+ */
+const boardShows = (page: Page) => expect(page.getByText(/\b1 machine\b/).or(page.getByRole("heading", { name: "What should Claude work on?" }))).toBeVisible();
 
 /**
  * The Sessions list, opened from the top bar. A floating list closes when a session is picked, so
@@ -34,9 +37,11 @@ test("start a task, use its workspace's shell, and see the same screen after a r
   await dialog.getByRole("radiogroup", { name: "Project" }).getByRole("radio", { name: "demo" }).check();
   await dialog.getByRole("button", { name: "Start" }).click();
 
-  // The board's card is the workspace; the Sessions list holds its terminals.
-  const card = page.getByRole("article", { name: "e2e work" });
-  await expect(card).toBeVisible();
+  // Start lands in the new session's terminal. Back on the board, its card is the workspace, and
+  // the Sessions list holds its terminals.
+  await expect(page).toHaveURL(/\/terminals\/[0-9a-f-]+$/);
+  await page.getByRole("navigation", { name: "Foundry" }).getByRole("link", { name: /^Board/ }).click();
+  await expect(page.getByRole("article", { name: "e2e work" })).toBeVisible();
   // The fake agent takes the task as its first prompt and ends its turn.
   const session = (await sessions(page)).getByRole("link", { name: idle });
   await expect(session).toBeVisible({ timeout: 60_000 });
@@ -44,16 +49,16 @@ test("start a task, use its workspace's shell, and see the same screen after a r
   await expect(page).toHaveURL(/\/terminals\/[0-9a-f-]+$/);
   await expect(page.getByTestId(`pane-${page.url().split("/").at(-1)}`).locator(".xterm-rows")).toContainText('PROMPT="e2e work"');
 
-  // The terminal's tab strip starts a shell in its workspace.
+  // The terminal's tab strip starts a shell in its workspace, and opens it. The page is on the
+  // session's terminal, so a check of the URL's shape would pass before the move to the shell:
+  // wait for the URL to leave the session's.
+  const sessionUrl = page.url();
   await page.getByRole("button", { name: "New in e2e work" }).click();
   await page.getByRole("menuitem", { name: "New shell" }).click();
-  // The page is on the session's terminal, so a check of the URL's shape would pass before the
-  // move to the shell: wait for the URL to leave the session's.
-  const sessionUrl = page.url();
-  const shell = (await sessions(page)).getByRole("link", { name: /^e2e work \/ shell/ });
-  await shell.click();
   await expect(page).not.toHaveURL(sessionUrl);
   await expect(page).toHaveURL(/\/terminals\/[0-9a-f-]+$/);
+  // The Sessions list holds the shell too; picking it closes the floating list.
+  await (await sessions(page)).getByRole("link", { name: /^e2e work \/ shell/ }).click();
   const url = page.url();
   // The session's terminal stays mounted, hidden, beside the shell's: read the shell's pane.
   const pane = page.getByTestId(`pane-${url.split("/").at(-1)}`);
