@@ -420,6 +420,20 @@ describe("ArchiveDialog", () => {
       }
     });
 
+    it("keeps the run live while its project's factory status is not known again, as after a resend of the fleet", async () => {
+      stub(() => json(200, changes));
+      const { dialog, swap } = await showThen(built());
+      swap({ ...fixLogin(), statusUnknown: true });
+
+      const factory = within(dialog).getByRole("region", { name: "Factory run" });
+      expect(factory.textContent).toContain("The factory is still running this.");
+      expect(factory.textContent).toContain("Building");
+      expect(factory.textContent).not.toMatch(/no longer live/);
+      expect(within(dialog).getByRole("button", { name: "Leave it running" })).toBeDefined();
+      expect(within(dialog).getByRole("button", { name: "Stop the run instead" })).toBeDefined();
+      expect(within(dialog).queryByRole("button", { name: "Archive" })).toBeNull();
+    });
+
     it("asks first once a live run shows up while it is open, as when the factory status arrives late", async () => {
       stub(() => json(200, changes));
       const { dialog, swap } = await showThen({ ...fixLogin(), statusUnknown: true });
