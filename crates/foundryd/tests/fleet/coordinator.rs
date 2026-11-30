@@ -3043,6 +3043,8 @@ fn vims_host_run() -> FactoryBody {
                 sleep_starts: Default::default(),
                 gate_source: None,
                 provisions: None,
+                gate_path: None,
+                grant_connection: None,
             }],
         }),
     })

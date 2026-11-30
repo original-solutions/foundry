@@ -69,9 +69,14 @@ fn round(rig: &Rig) {
 /// removal, and one operation for each step that runs a command, finished with the exit code
 /// `codes` gives that step (0 when it gives none).
 fn script_gate(rig: &Rig, k: u32, codes: &[(&str, i32)]) {
+    script_gate_with(rig, k, codes, &[CONNECTIONS; 6]);
+}
+
+/// [`script_gate`] with the answers of `connection list`, in the order they are asked.
+fn script_gate_with(rig: &Rig, k: u32, codes: &[(&str, i32)], connections: &[&str]) {
     rig.on("templates show", TEMPLATE);
-    for _ in 0..6 {
-        rig.on("connection list", CONNECTIONS);
+    for list in connections {
+        rig.on("connection list", list);
     }
     let new = format!("op_g{k}new");
     rig.fake.when(
@@ -181,11 +186,17 @@ fn a_round_s_first_create_records_the_build_template_s_key_as_its_gate_key_when_
 
 /// A worker whose project names a gate template.
 fn with_gate_template(rig: &Rig) -> VimsWorker<'_> {
+    with_gate_template_state(rig, rig.state.clone())
+}
+
+/// [`with_gate_template`] with a state of its own: a coordinator that was killed and started
+/// again.
+fn with_gate_template_state(rig: &Rig, state: Arc<VimsState>) -> VimsWorker<'_> {
     let mut scope = Rig::scope();
     scope.options.gate_template = "widgets-gate".into();
     VimsWorker::read(
         Some(rig.spy.clone()),
-        rig.state.clone(),
+        state,
         &rig.store,
         &AlwaysHeld(3),
         &rig.hub,
@@ -683,6 +694,13 @@ fn a_gate_is_made_only_at_a_commit_with_the_coordinator_s_commands_and_a_known_g
         gate_request(1, "main", commands()),
         gate_request(1, "-x", commands()),
         gate_request(1, &HEAD[..12], commands()),
+        CreateWorkspace {
+            setup: Setup::Commands {
+                commands: commands(),
+                limit_secs: 60,
+            },
+            ..gate_request(1, HEAD, commands())
+        },
     ] {
         assert!(
             matches!(worker.create(VIMS, request), Err(WorkerError::Failed(_))),
@@ -792,6 +810,8 @@ fn the_gate_s_steps_and_commands_follow_its_record() {
         sleep_starts: Default::default(),
         gate_source: None,
         provisions,
+        gate_path: None,
+        grant_connection: None,
     };
     assert_eq!(
         steps_of(&entry(Some(1), 3)),
@@ -814,4 +834,216 @@ fn the_gate_s_steps_and_commands_follow_its_record() {
     assert_eq!(command_of(&named, &Step::Gate(2)), Some("g2"));
     assert_eq!(command_of(&named, &Step::Grant), None);
     assert_eq!(vims_gate::GRANT_FOR, "10m");
+}
+
+/// What `connection list` answers once a GitHub connection has been added ahead of the one the
+/// gate was made with.
+const NEWER: &str =
+    r#"[{"id":"conn_new","provider":"github"},{"id":"conn_gh","provider":"github"}]"#;
+
+/// The connection a `turn-grant put` or `rm` call names.
+fn granted_on(call: &Call) -> String {
+    let argv = call.argv();
+    let at = argv
+        .iter()
+        .position(|a| a == "--read-only")
+        .map_or(6, |at| at + 1);
+    argv[at].clone()
+}
+
+fn grant_calls(rig: &Rig) -> Vec<Call> {
+    let mut calls = rig.calls_of("workspace turn-grant put");
+    calls.extend(rig.calls_of("workspace turn-grant rm"));
+    calls
+}
+
+#[test]
+fn the_grant_and_its_removal_name_the_connection_chosen_at_the_gate_s_create() {
+    let rig = Rig::new();
+    round(&rig);
+    // The list at the create, then one with another GitHub connection ahead of it.
+    script_gate_with(&rig, 1, &[], &[CONNECTIONS, NEWER, NEWER, NEWER]);
+    rig.worker()
+        .create(VIMS, gate_request(1, HEAD, commands()))
+        .unwrap();
+    assert_eq!(
+        gate_entry(&rig, 1).grant_connection.as_deref(),
+        Some("conn_gh")
+    );
+    assert_eq!(settle(&rig, 1, 10), SetupState::Done);
+    let calls = grant_calls(&rig);
+    assert_eq!(calls.len(), 2);
+    for call in &calls {
+        assert_eq!(granted_on(call), "conn_gh", "{:?}", call.argv());
+    }
+    assert_eq!(
+        rig.calls_of("connection list").len(),
+        1,
+        "the list is read once"
+    );
+}
+
+#[test]
+fn a_restart_mid_gate_still_names_the_recorded_connection() {
+    for first in [Reply::timeout(), Reply::ok("{}").dropped()] {
+        let rig = Rig::new();
+        round(&rig);
+        rig.fake
+            .when("workspace turn-grant rm", &key_of(1, "ungrant"), first);
+        script_gate_with(&rig, 1, &[], &[CONNECTIONS, NEWER, NEWER, NEWER]);
+        rig.worker()
+            .create(VIMS, gate_request(1, HEAD, commands()))
+            .unwrap();
+        // The create, then the grant and the fetch, then the ungrant, which gets no answer.
+        for _ in 0..2 {
+            rig.worker().advance(gate_id(1)).unwrap();
+        }
+        assert_eq!(rig.calls_of("workspace turn-grant rm").len(), 1);
+        rig.on("templates show", TEMPLATE);
+        let state: Arc<VimsState> = Arc::default();
+        for _ in 0..8 {
+            if state.setup(gate_id(1)) != SetupState::Running {
+                break;
+            }
+            rig.worker_with(state.clone()).advance(gate_id(1)).unwrap();
+        }
+        assert_eq!(state.setup(gate_id(1)), SetupState::Done);
+        // The removal was sent again before the checkout, on the connection of the grant.
+        let steps = gate_steps(&rig, 1);
+        let removed = steps
+            .iter()
+            .position(|s| s == "workspace turn-grant rm ungrant")
+            .unwrap();
+        let checked_out = steps.iter().position(|s| s == "exec checkout").unwrap();
+        assert!(removed < checked_out, "{steps:?}");
+        for call in grant_calls(&rig) {
+            assert_eq!(granted_on(&call), "conn_gh", "{:?}", call.argv());
+        }
+    }
+}
+
+#[test]
+fn a_gate_with_no_recorded_connection_when_a_grant_is_sent_could_not_run_and_checks_nothing_out() {
+    // Cleared before the grant is sent (after the create's pass) and before the ungrant is.
+    for passes in [0, 1] {
+        let rig = Rig::new();
+        round(&rig);
+        script_gate(&rig, 1, &[]);
+        rig.worker()
+            .create(VIMS, gate_request(1, HEAD, commands()))
+            .unwrap();
+        for _ in 0..passes {
+            rig.worker().advance(gate_id(1)).unwrap();
+        }
+        rig.worker()
+            .write_entry(&run(), Role::Gate(1), |e| e.grant_connection = None)
+            .unwrap();
+        let settled = settle(&rig, 1, 6);
+        assert!(
+            matches!(settled, SetupState::CouldNotRun { .. }),
+            "{passes}: {settled:?}"
+        );
+        let steps = gate_steps(&rig, 1);
+        assert!(!steps.contains(&"exec checkout".to_owned()), "{steps:?}");
+        assert!(!steps.iter().any(|s| s.contains("provision")), "{steps:?}");
+        // Nothing is granted or removed on a connection looked for afresh.
+        assert_eq!(rig.calls_of("connection list").len(), 1);
+        let rm = steps
+            .iter()
+            .filter(|s| *s == "workspace turn-grant rm ungrant")
+            .count();
+        assert_eq!(rm, 0, "{steps:?}");
+    }
+}
+
+#[test]
+fn a_removal_whose_operation_vims_no_longer_knows_is_a_gate_that_could_not_run() {
+    let rig = Rig::new();
+    round(&rig);
+    rig.fake.when(
+        "workspace turn-grant rm",
+        &key_of(1, "ungrant"),
+        Reply::ok(running("op_rm")),
+    );
+    rig.fake.when(
+        "operation show",
+        "op_rm",
+        Reply::refused("NOT_FOUND", "no such operation"),
+    );
+    script_gate(&rig, 1, &[]);
+    rig.worker()
+        .create(VIMS, gate_request(1, HEAD, commands()))
+        .unwrap();
+    let settled = settle(&rig, 1, 8);
+    assert!(
+        matches!(settled, SetupState::CouldNotRun { .. }),
+        "{settled:?}"
+    );
+    assert!(!gate_steps(&rig, 1).contains(&"exec checkout".to_owned()));
+}
+
+#[test]
+fn a_gate_template_named_after_the_round_began_changes_neither_its_key_nor_its_path() {
+    let rig = Rig::new();
+    round(&rig);
+    script_gate(&rig, 1, &[]);
+    // The worker's project names a gate template now, and Vims answers nothing for it.
+    with_gate_template(&rig)
+        .create(VIMS, gate_request(1, HEAD, commands()))
+        .unwrap();
+    assert_eq!(
+        call_keyed(&rig, &key_of(1, "create")).argv()[1],
+        "golden:abc123"
+    );
+    assert_eq!(gate_entry(&rig, 1).source, "golden:abc123");
+    for _ in 0..2 {
+        with_gate_template(&rig).advance(gate_id(1)).unwrap();
+    }
+    let fetch = call_keyed(&rig, &key_of(1, "fetch")).argv();
+    let at = fetch.iter().position(|a| a == "--cwd").unwrap();
+    assert_eq!(fetch[at + 1], "workspace/widgets");
+}
+
+#[test]
+fn a_restart_mid_gate_runs_the_rest_at_the_path_recorded_with_the_gate_key() {
+    let rig = Rig::new();
+    rig.script_build(0);
+    rig.fake
+        .when("templates show", "widgets-gate", Reply::ok(GATE_TEMPLATE));
+    with_gate_template(&rig)
+        .create(VIMS, new_branch("fac/7-1", "main"))
+        .unwrap();
+    assert_eq!(rig.entry().gate_path.as_deref(), Some("workspace/gated"));
+    script_gate(&rig, 1, &[]);
+    with_gate_template(&rig)
+        .create(VIMS, gate_request(1, HEAD, commands()))
+        .unwrap();
+    assert_eq!(
+        gate_entry(&rig, 1).gate_path.as_deref(),
+        Some("workspace/gated")
+    );
+    // Killed after the create's pass: the next holder has no state and reads no template for
+    // the path, since the record holds it (and the template could be retired by now).
+    with_gate_template(&rig).advance(gate_id(1)).unwrap();
+    let state: Arc<VimsState> = Arc::default();
+    for _ in 0..8 {
+        if state.setup(gate_id(1)) != SetupState::Running {
+            break;
+        }
+        with_gate_template_state(&rig, state.clone())
+            .advance(gate_id(1))
+            .unwrap();
+    }
+    assert_eq!(state.setup(gate_id(1)), SetupState::Done);
+    let execs: Vec<Call> = rig
+        .calls_of("exec")
+        .into_iter()
+        .filter(|c| c.key().is_some_and(|k| k.contains("/g1/")))
+        .collect();
+    assert_eq!(execs.len(), 4);
+    for exec in execs {
+        let argv = exec.argv();
+        let at = argv.iter().position(|a| a == "--cwd").unwrap();
+        assert_eq!(argv[at + 1], "workspace/gated", "{argv:?}");
+    }
 }

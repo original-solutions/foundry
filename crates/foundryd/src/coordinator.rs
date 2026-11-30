@@ -5417,6 +5417,8 @@ mod tests {
             sleep_starts: Default::default(),
             gate_source: None,
             provisions: None,
+            gate_path: None,
+            grant_connection: None,
         };
         store
             .apply_factory(

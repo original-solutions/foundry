@@ -1463,6 +1463,8 @@ pub(crate) mod tests {
                         sleep_starts: BTreeSet::new(),
                         gate_source: None,
                         provisions: None,
+                        gate_path: None,
+                        grant_connection: None,
                     },
                     VimsWorkspace {
                         role: WorkspaceRole::Gate(2),
@@ -1478,6 +1480,8 @@ pub(crate) mod tests {
                         sleep_starts: BTreeSet::new(),
                         gate_source: None,
                         provisions: None,
+                        gate_path: None,
+                        grant_connection: None,
                     },
                 ],
             }),
@@ -1529,18 +1533,22 @@ pub(crate) mod tests {
         let HostRunBody::Vims(vims) = &mut held.body;
         vims.workspaces[0].gate_source = Some("golden:gate".into());
         vims.workspaces[1].provisions = Some(2);
+        vims.workspaces[0].gate_path = Some("workspace/gated".into());
+        vims.workspaces[1].grant_connection = Some("conn_gh".into());
         let json = serde_json::to_string(&held).unwrap();
         assert_eq!(serde_json::from_str::<HostRun>(&json).unwrap(), held);
         // Absent, neither is written, and a record written before they existed reads.
         let plain = serde_json::to_value(host_run()).unwrap();
         let text = plain.to_string();
-        for field in ["gate_source", "provisions"] {
+        for field in ["gate_source", "provisions", "gate_path", "grant_connection"] {
             assert!(!text.contains(&format!("\"{field}\"")), "{field}: {text}");
         }
         let read: HostRun = serde_json::from_value(plain).unwrap();
         let HostRunBody::Vims(vims) = read.body;
         assert_eq!(vims.workspaces[0].gate_source, None);
         assert_eq!(vims.workspaces[1].provisions, None);
+        assert_eq!(vims.workspaces[0].gate_path, None);
+        assert_eq!(vims.workspaces[1].grant_connection, None);
     }
 
     #[test]
@@ -2246,6 +2254,8 @@ pub(crate) mod tests {
                                 sleep_starts: BTreeSet::new(),
                                 gate_source: None,
                                 provisions: None,
+                                gate_path: None,
+                                grant_connection: None,
                             },
                             VimsWorkspace {
                                 role: WorkspaceRole::Build,
@@ -2261,6 +2271,8 @@ pub(crate) mod tests {
                                 sleep_starts: BTreeSet::new(),
                                 gate_source: None,
                                 provisions: None,
+                                gate_path: None,
+                                grant_connection: None,
                             },
                         ],
                     }),

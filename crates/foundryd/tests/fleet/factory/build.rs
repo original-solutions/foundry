@@ -663,6 +663,11 @@ fn turn_result(text: &str) -> String {
 /// is scripted by the key of the call it answers, or by its operation, so none depends on the
 /// order of the calls.
 fn vims_gated(log: &str) -> std::sync::Arc<FakeVims> {
+    vims_gated_with(log, None)
+}
+
+/// [`vims_gated`], with `grant1` as the answer to gate 1's grant when it is not the default.
+fn vims_gated_with(log: &str, grant1: Option<Reply>) -> std::sync::Arc<FakeVims> {
     let running = |id: &str| Reply::ok(format!(r#"{{"id":"{id}","status":"running"}}"#));
     let ended = |id: &str, code: i32| {
         Reply::ok(format!(
@@ -746,7 +751,11 @@ fn vims_gated(log: &str) -> std::sync::Arc<FakeVims> {
             ("workspace turn-grant put", "grant"),
             ("workspace turn-grant rm", "ungrant"),
         ] {
-            fake.when(command, &format!("/g{k}/{step}/"), Reply::ok("{}"));
+            let reply = match (&grant1, k, step) {
+                (Some(reply), 1, "grant") => reply.clone(),
+                _ => Reply::ok("{}"),
+            };
+            fake.when(command, &format!("/g{k}/{step}/"), reply);
         }
         for step in ["fetch", "checkout", "gate:1"] {
             let op = format!("op_g{k}_{}", step.replace(':', ""));
@@ -887,6 +896,90 @@ fn a_failed_gate_is_sent_back_and_passes_on_the_retry_spending_one_of_gate_retri
             })
             .await;
             assert!(h.workspaces_named("fac/12-1").is_empty());
+            h.no_unknown_calls();
+        },
+    );
+}
+
+/// The Vims run whose gate fails with no retry to spend: the run is stuck. The gate's log reaches
+/// the run's events with the long mixed word hidden and the pull request link whole. No P2 path
+/// puts gate output in a comment, so the stuck comment says which command failed and holds
+/// neither the word nor the log.
+#[test]
+fn a_gate_that_fails_with_no_retry_left_leaves_the_run_stuck_with_its_log_hidden_on_vims() {
+    isolated(
+        module_path!(),
+        "a_gate_that_fails_with_no_retry_left_leaves_the_run_stuck_with_its_log_hidden_on_vims",
+        || async {
+            let log = format!(
+                "fixed.txt is missing; token {WORD} was read; see https://github.com/acme/widgets/pull/9 for more\n"
+            );
+            let h = Harness::start(Options {
+                vims: Some(vims_gated(&log)),
+                config: config(&[], &["test -f fixed.txt"], 0),
+                ..Options::default()
+            })
+            .await;
+            git(&h.work, &["checkout", "-q", "-b", "fac/12-1"]);
+            std::fs::write(h.work.join("feature.txt"), "the feature\n").unwrap();
+            git(&h.work, &["add", "feature.txt"]);
+            git(&h.work, &["commit", "-q", "-m", "add the feature"]);
+            git(&h.work, &["push", "-q", "origin", "fac/12-1"]);
+            h.github.pull(102, "fac/12-1", 12);
+            h.ready(12, "Make the widgets faster");
+
+            h.reaches(12, "factory:stuck").await;
+
+            let comments = h.github.comments_on(12).join("\n");
+            assert!(comments.contains("the gate failed after"), "{comments}");
+            assert!(comments.contains("test -f fixed.txt"), "{comments}");
+            assert!(!comments.contains(WORD), "{comments}");
+            let events = serde_json::to_string(&h.events(12, 1)).unwrap();
+            assert!(!events.contains(WORD), "{events}");
+            assert!(
+                events.contains("https://github.com/acme/widgets/pull/9"),
+                "{events}"
+            );
+            h.no_unknown_calls();
+        },
+    );
+}
+
+/// A gate whose grant Vims refuses could not run: the run records which Vims step failed and why,
+/// tries again, and the second gate passes.
+#[test]
+fn a_vims_gate_that_could_not_run_records_the_step_that_failed_and_is_tried_again() {
+    isolated(
+        module_path!(),
+        "a_vims_gate_that_could_not_run_records_the_step_that_failed_and_is_tried_again",
+        || async {
+            let h = Harness::start(Options {
+                vims: Some(vims_gated_with(
+                    "",
+                    Some(Reply::refused("FORBIDDEN", "the grant is not allowed")),
+                )),
+                config: config(&[], &["test -f fixed.txt"], 1),
+                ..Options::default()
+            })
+            .await;
+            git(&h.work, &["checkout", "-q", "-b", "fac/12-1"]);
+            std::fs::write(h.work.join("feature.txt"), "the feature\n").unwrap();
+            git(&h.work, &["add", "feature.txt"]);
+            git(&h.work, &["commit", "-q", "-m", "add the feature"]);
+            git(&h.work, &["push", "-q", "origin", "fac/12-1"]);
+            h.github.pull(102, "fac/12-1", 12);
+            h.ready(12, "Make the widgets faster");
+
+            h.reaches(12, "factory:pr-open").await;
+
+            let events = serde_json::to_string(&h.events(12, 1)).unwrap();
+            assert!(events.contains("gate-could-not-run"), "{events}");
+            assert!(
+                events.contains("the grant step of the g1 workspace"),
+                "the reason names the step: {events}"
+            );
+            assert!(events.contains("FORBIDDEN"), "{events}");
+            assert_eq!(named(&h, 12, "gate_sent_back").len(), 0);
             h.no_unknown_calls();
         },
     );
