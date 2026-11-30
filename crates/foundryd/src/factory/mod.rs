@@ -93,7 +93,8 @@ use lease::{Lease, LeaseState};
 use ledger::Hide;
 use status::Freshness;
 use vims::Vims;
-use vims::worker::{Scope, VimsState, VimsView, VimsWorker};
+use vims::room::Ask;
+use vims::worker::{Room, Scope, VimsState, VimsView, VimsWorker};
 use worker::{Guard, HostSource, HostWorker, HostedView, Routed, Worker};
 
 /// How often a project's lease ticks.
@@ -633,9 +634,11 @@ impl<H: Host> Factory<H> {
                         run.lease.release();
                         self.leases.clear(*project, &run.lease);
                         // A project still watched (its token changed) starts again below,
-                        // and its entry is seeded from its ledger there: its sessions go on.
+                        // and its entry is seeded from its ledger there: its sessions go on,
+                        // and so do its runs' Vims waits.
                         if !want.iter().any(|w| w.project == *project) {
                             self.book.forget(*project);
+                            self.vims.forget_repo(&run.watched.repo);
                         }
                     }
                     keep
@@ -1012,16 +1015,42 @@ fn one_pass<H: Host>(
         }
         None => Vec::new(),
     };
-    let vims_view = watched.host.as_ref().map(|_| {
-        VimsView::read(
+    // What a pass reads of Vims: `vims github`, once, which says whether Vims answers and
+    // whether the sign-in works, then `templates show` for each template and `profile show`,
+    // which with it give the conditions of P2c's "Claiming".
+    let vims_view = watched.host.as_ref().map(|host| {
+        let HostOptions::Vims(options) = &host.options;
+        let ask = Ask {
+            login: &watched.login,
+            repo: &watched.repo,
+            options,
+        };
+        VimsView::read_asked(
             vims.as_deref(),
             &shared.vims,
             &runs,
             watched.project,
             shared.me,
             shared.clock.now(),
+            &ask,
         )
     });
+    let room = vims_view
+        .as_ref()
+        .and_then(VimsView::readiness)
+        .map(|ready| Room {
+            ready,
+            vcpu_limit: vims::rules::vcpu_limit(&settings),
+            retry_after: Duration::from_secs(
+                settings
+                    .factory
+                    .as_ref()
+                    .map_or(FactorySettings::default().feedback_seconds, |f| {
+                        f.feedback_seconds
+                    }),
+            ),
+            now: shared.clock.now(),
+        });
     let view = HostedView {
         fleet: &fleet,
         host: vims_view
@@ -1030,7 +1059,7 @@ fn one_pass<H: Host>(
     };
     let vims_worker = watched.host.as_ref().map(|host| {
         let HostOptions::Vims(options) = &host.options;
-        VimsWorker::new(
+        let worker = VimsWorker::new(
             vims,
             shared.vims.clone(),
             &shared.store,
@@ -1044,7 +1073,11 @@ fn one_pass<H: Host>(
                 hide: shared.host.hide(),
             },
             runs,
-        )
+        );
+        match room {
+            Some(room) => worker.paced(room),
+            None => worker,
+        }
     });
     let worker = Routed {
         fleet: &*fleet_worker,
@@ -3436,6 +3469,11 @@ mod tests {
         let clock = Arc::new(FakeClock::new());
         let freshness = Arc::new(Freshness::new(clock.clone()));
         let service = Factory::new(store.clone(), me(), host.clone(), freshness, clock.clone());
+        // A Vims wait of each project's, which the daemon keeps for the life of the service.
+        let vims = service.vims.clone();
+        for repo in ["rawphp/softfac", "rawphp/softfac2"] {
+            vims.wait_for_test(&foundry_proto::factory::RunId::new(repo, 5, 1).unwrap());
+        }
         let running = tokio::spawn(service.serve());
         let host2 = host.clone();
         tokio::task::spawn_blocking(move || {
@@ -3463,6 +3501,57 @@ mod tests {
         assert!(!leases[&project(1)].released.load(Ordering::SeqCst));
         drop(leases);
         assert_eq!(host.made.lock().unwrap().len(), 2, "no lease was remade");
+        // The daemon forgets the waits of the project it stopped, and keeps the other's.
+        assert!(!vims.keeps_waits_of("rawphp/softfac2"));
+        assert!(vims.keeps_waits_of("rawphp/softfac"));
+        running.abort();
+    }
+
+    /// A project the service starts again at once (its logins changed) keeps its runs' Vims
+    /// waits: only a project it stops running for good is forgotten.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_project_started_again_keeps_its_vims_waits() {
+        let (_dir, store) = open_store();
+        store
+            .lock()
+            .unwrap()
+            .apply_settings(settings_with(&[(1, LOGIN)]))
+            .unwrap();
+        let host = fake_host();
+        host.trackers
+            .lock()
+            .unwrap()
+            .insert(LOGIN.into(), Arc::new(Hiding::new(Hub::new(), shown())));
+        let clock = Arc::new(FakeClock::new());
+        let freshness = Arc::new(Freshness::new(clock.clone()));
+        let service = Factory::new(store.clone(), me(), host.clone(), freshness, clock.clone());
+        let vims = service.vims.clone();
+        vims.wait_for_test(&foundry_proto::factory::RunId::new("rawphp/softfac", 5, 1).unwrap());
+        let running = tokio::spawn(service.serve());
+        let host2 = host.clone();
+        tokio::task::spawn_blocking(move || {
+            wait_for("the lease", || host2.made.lock().unwrap().len() == 1)
+        })
+        .await
+        .unwrap();
+        let mut more = settings_with(&[(1, LOGIN)]);
+        more.seq = 2;
+        more.project_factory
+            .get_mut(&project(1))
+            .unwrap()
+            .logins
+            .push("second-bot".into());
+        store.lock().unwrap().apply_settings(more).unwrap();
+        clock.advance(SCAN);
+        let host2 = host.clone();
+        tokio::task::spawn_blocking(move || {
+            wait_for("the project started again", || {
+                host2.made.lock().unwrap().len() == 2
+            })
+        })
+        .await
+        .unwrap();
+        assert!(vims.keeps_waits_of("rawphp/softfac"));
         running.abort();
     }
 

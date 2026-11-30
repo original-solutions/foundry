@@ -13,7 +13,7 @@ use std::sync::Arc;
 use foundry_proto::factory::{HostKind, HostSettings, VimsSettings};
 use foundry_proto::settings::SharedSettings;
 
-use super::Vims;
+use super::{Template, Vims, VimsError};
 use crate::factory::github_repo;
 
 /// The keys of the fields a refusal names, as the settings' JSON names them: the web places a
@@ -147,6 +147,11 @@ fn settings(held: &SharedSettings) -> VimsSettings {
         Some(HostSettings::Vims(settings)) => settings.clone(),
         None => VimsSettings::default(),
     }
+}
+
+/// The vCPU the lease holder counts its running Vims workspaces against: `host:vims.vcpu_limit`.
+pub fn vcpu_limit(held: &SharedSettings) -> u32 {
+    settings(held).vcpu_limit
 }
 
 /// The repo owners whose projects may be built on Vims: `host:vims.owners`.
@@ -297,7 +302,47 @@ fn check_template(
     named: &'static str,
 ) -> Result<(), Refusal> {
     let lead = ask.lead();
-    let refused = |why: String| Refusal::of(why, Some(named));
+    match usable_template(vims, name, &ask.repo) {
+        Ok(_) => Ok(()),
+        Err(TemplateProblem::Unread(_)) => Err(could_not_ask(ask)),
+        Err(problem) => Err(Refusal::of(
+            format!("{lead}: {which} {}", problem.says()),
+            Some(named),
+        )),
+    }
+}
+
+/// Why a template does not serve a repo: what a turn-on and every claim check alike.
+#[derive(Debug)]
+pub(super) enum TemplateProblem {
+    /// Vims has no template of that name.
+    Missing,
+    /// The template is retired.
+    Retired,
+    /// None of the template's sources is the repo.
+    NotSourced,
+    /// Vims refused to show it, or did not answer.
+    Unread(VimsError),
+}
+
+impl TemplateProblem {
+    /// What is wrong with the template, after its name in a reason.
+    pub(super) fn says(&self) -> &'static str {
+        match self {
+            Self::Missing => "does not exist on Vims",
+            Self::Retired => "is retired",
+            Self::NotSourced => "does not have the project's repo as its source",
+            Self::Unread(_) => "could not be read from Vims",
+        }
+    }
+}
+
+/// The template `name`, when Vims has it, it is not retired and `repo` is one of its sources.
+pub(super) fn usable_template(
+    vims: &dyn Vims,
+    name: &str,
+    repo: &str,
+) -> Result<Template, TemplateProblem> {
     let template = match vims.template(name) {
         Ok(template) => template,
         Err(error)
@@ -305,31 +350,33 @@ fn check_template(
                 .refusal()
                 .is_some_and(|refusal| refusal.code == "NOT_FOUND") =>
         {
-            return Err(refused(format!("{lead}: {which} does not exist on Vims")));
+            return Err(TemplateProblem::Missing);
         }
-        Err(_) => return Err(could_not_ask(ask)),
+        Err(error) => return Err(TemplateProblem::Unread(error)),
     };
     if template.retired {
-        return Err(refused(format!("{lead}: {which} is retired")));
+        return Err(TemplateProblem::Retired);
     }
-    let sourced = template.sources.iter().any(|source| {
+    if !sources_repo(&template, repo) {
+        return Err(TemplateProblem::NotSourced);
+    }
+    Ok(template)
+}
+
+/// Whether one of the template's sources is `repo`, without case.
+fn sources_repo(template: &Template, repo: &str) -> bool {
+    template.sources.iter().any(|source| {
         source
             .repo
             .as_deref()
             .and_then(source_repo)
-            .is_some_and(|source| source.eq_ignore_ascii_case(&ask.repo))
-    });
-    if !sourced {
-        return Err(refused(format!(
-            "{lead}: {which} does not have the project's repo as its source"
-        )));
-    }
-    Ok(())
+            .is_some_and(|source| source.eq_ignore_ascii_case(repo))
+    })
 }
 
 /// The `owner/name` a template source names: a GitHub URL, or `owner/name` with or without a
 /// `.git` suffix.
-fn source_repo(source: &str) -> Option<String> {
+pub(super) fn source_repo(source: &str) -> Option<String> {
     if let Some(repo) = github_repo(source) {
         return Some(repo);
     }
