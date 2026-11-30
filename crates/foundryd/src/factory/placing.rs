@@ -87,9 +87,11 @@ impl<'a> Reserved<'a> {
 
     /// A copy that counts the same sessions on each machine as this one and holds nothing: a
     /// pick made with it reserves no machine, in this one or in its [`Shares`], so it can see
-    /// whether a machine could take a run without taking it. The copy still counts its own
-    /// picks for its later picks. The feedback step's check that a round could start
-    /// (`runs::feedback`) picks with one for that reason.
+    /// whether a machine could take a run without taking it. A copy of a `Reserved` that does
+    /// not share still counts its own picks for its later picks; a copy of a sharing one counts
+    /// only what its [`Shares`] holds, so each of its picks sees none of its earlier ones. The
+    /// feedback step's check that a round could start (`runs::feedback`) makes one copy per
+    /// check and picks with it once.
     pub(crate) fn counting(&self) -> Reserved<'a> {
         Reserved {
             held: self.held.clone(),
