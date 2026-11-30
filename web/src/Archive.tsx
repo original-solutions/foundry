@@ -4,7 +4,8 @@ import { Dialog } from "radix-ui";
 import { ApiError, archiveWorkspace, type Blockers, type FileChange } from "./api";
 import { changesQuery } from "./ChangesPanel";
 import { splitPath } from "./changes";
-import { Stop } from "./Factory";
+// The extension is spelled out: on a case-insensitive disk (macOS) "./Factory" finds factory.ts first.
+import { Stop } from "./Factory.tsx";
 import { rows, runStage, tendedByFactory, type FactoryRun, type MachineView, type WorkspaceView } from "./fleet";
 import { couldNot, plural, words, type Glyph } from "./labels";
 import { button, dangerButton, Modal, primaryButton } from "./Modal";
@@ -22,13 +23,14 @@ const cut: Partial<Record<Glyph, string>> = {
 };
 
 /**
- * What the run does once its build workspace is archived (factory/runs/resume.rs and gating.rs):
- * its session gone before it reported its pull request is an interruption, resumed in a new
- * workspace; gone after, the gate goes stuck with `session-gone` wherever it would next need the
- * session, which a recorded pass whose checks then pass does not.
+ * What the run does once its build workspace is archived (factory/runs/resume.rs and gating.rs).
+ * Its session gone before it reported its pull request is an interruption: resumed in a new
+ * workspace, or stuck once the run's resumes are used. Gone after, while the gate or the checks
+ * run (the stage still reads Building), the gate goes stuck with `session-gone` wherever it would
+ * next need the session, which a recorded pass whose checks then pass does not.
  */
-export const RUN_NEXT =
-  "Archiving ends the factory's session. If the run is still building, the factory resumes it in a new workspace from its branch. Once it has reported its pull request, the run goes stuck and waits for you, since there is no session left to send a gate or check failure back to; only a gate that has already passed still marks the pull request ready when its checks pass.";
+const RUN_NEXT =
+  "Archiving ends the factory's session. While the session is still at work, before it has reported its pull request, the factory resumes the run in a new workspace from its branch, or sends it stuck once it has used its resumes. After the session has reported its pull request, as while the gate or the checks run, the run goes stuck and waits for you, since no session is left to send a failure back to; only a gate that has already passed still marks the pull request ready when its checks pass.";
 
 /** Archiving `workspace`: one mutation per workspace, so every view can see it under way or done. */
 export const archiveOf = (workspace: string) => ({
@@ -76,10 +78,12 @@ export function useLeaving(workspace: string): boolean {
  *
  * For a workspace a live factory run builds in (`tendedByFactory`), the dialog first says, above
  * everything else, that the factory archives it itself, naming the run's issue and stage. Its
- * one button is Leave it running, which has the keyboard and closes it; the run can be stopped
+ * footer button is Leave it running, which has the keyboard and closes it; the run can be stopped
  * there as the Factory view stops one (`Stop`); and Archive anyway…, a link-like text button,
  * shows what the run does next (`RUN_NEXT`) and End the run and archive, which asks for the
- * unforced archive. Once the daemon held that archive up, or it failed, the dialog is today's.
+ * unforced archive. It keeps asking while open when the run is stopped or held up meanwhile,
+ * showing the run's new stage, so no button under the pointer turns into Archive. Once the daemon
+ * held that archive up, or it failed, the dialog is today's.
  *
  * For a workspace on another machine than `here`, the one serving the UI, its changes are not read:
  * that read answers only for this machine's workspaces. The dialog says so, still lists the
@@ -116,8 +120,9 @@ export function ArchiveDialog({
   const terminals = rows(workspace);
   const cuts = terminals.some((r) => cut[r.glyph]);
   const risky = lost.length > 0 || cuts || blockers !== null;
-  // A live run's workspace asks first whether to leave it to the factory, until an archive was sent.
-  const run = tendedByFactory(workspace.factory) && held === undefined && failed === undefined ? workspace.factory : undefined;
+  // A live run's workspace, as the dialog opened, asks first whether to leave it to the factory, until an archive was sent.
+  const [asked] = useState(() => (tendedByFactory(workspace.factory) ? workspace.factory : undefined));
+  const run = asked && held === undefined && failed === undefined ? (workspace.factory ?? asked) : undefined;
 
   return (
     <Modal
