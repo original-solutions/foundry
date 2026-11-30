@@ -536,6 +536,19 @@ async fn a_factory_session_refuses_a_permission_request_and_never_waits_on_it() 
             )
         });
     assert_eq!(request["tool_name"], "Bash", "{request}");
+    // The call's `PreToolUse` comes before its request: `sessions` drops a kept request at the
+    // next `PreToolUse`, which would otherwise drop this one before a dialog could name it.
+    let asked_at = hooks[submitted..stopped]
+        .iter()
+        .position(|hook| std::ptr::eq(hook, request))
+        .unwrap();
+    assert!(
+        hooks[submitted..submitted + asked_at]
+            .iter()
+            .any(|hook| hook["hook_event_name"] == "PreToolUse" && hook["tool_name"] == "Bash"),
+        "no PreToolUse for Bash before the PermissionRequest: {:?}",
+        &hooks[submitted..=stopped]
+    );
     let asked = request["tool_input"]["command"]
         .as_str()
         .unwrap_or_default();
