@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { createRootRoute, createRoute, createRouter, Link, useNavigate, useParams, useRouterState } from "@tanstack/react-router";
-import { type ComponentProps, useEffect, useLayoutEffect, useMemo, useState } from "react";
+import { type ComponentProps, useEffect, useMemo, useRef, useState } from "react";
 import { Board, lensOf } from "./Board";
 // The extension is spelled out: on a case-insensitive disk (macOS) "./Factory" finds factory.ts first.
 import { Factory } from "./Factory.tsx";
@@ -14,7 +14,7 @@ import { useCommands } from "./commands";
 import { Launchpad } from "./Launchpad";
 import { NewSession } from "./NewSession";
 import { NewTask } from "./NewTask";
-import { Sidebar } from "./Sidebar";
+import { SessionList, useSessionsList } from "./SessionList";
 import { StepsPanel, type StepsOf } from "./StepsPanel";
 import { beside, follow, type Split } from "./split";
 import { touched, withoutTab } from "./tabs";
@@ -33,8 +33,6 @@ import { Toasts } from "./Toasts";
 import { onPlace, TopBar } from "./TopBar";
 import { PhoneNav } from "./PhoneNav";
 import { Machines } from "./Machines";
-import { Rail } from "./Rail";
-import { loadRail, saveRail } from "./collapsed";
 import { useMemory } from "./memory";
 import { MD, useMediaQuery } from "./media";
 import { FleetAlerts, useFleetAlerts, type FleetAlertsSummary } from "./attention/AttentionList";
@@ -46,17 +44,20 @@ import { SettingsPage } from "./SettingsPage";
 
 /**
  * One bar across the top of every page (`TopBar`): the app's name, the board, the factory and the
- * machines as links with what needs you, what is held up and what is offline on them, Jump to, New
- * task and Settings. Under it, the sidebar, and the page the URL names: the terminal
- * (`/terminals/$terminalId`) under its header filling the rest, or a view. On a narrow screen the
- * sidebar is a drawer: the board is the home, with a bar at the bottom (`PhoneNav`) that carries the
- * places the top bar names on a wide screen and opens the drawer, and an open terminal's header opens it too. Cmd+K (or Ctrl+K outside
- * the terminal, where the shell keeps it) opens the jump palette over everything: every terminal,
- * and every view and action of the app, so the factory and the timeline are reached from a phone too.
- *
- * On a wide screen the sidebar collapses to a rail as narrow as a button (its button, or Cmd+B),
- * which still shows every terminal's state as a column of glyphs per workspace; the choice is kept
- * in this browser, and with none a window too narrow for the list beside a terminal starts so.
+ * machines as links with what needs you, what is held up and what is offline on them, Sessions,
+ * Jump to, New task and Settings. Under it, the page the URL names: the terminal
+ * (`/terminals/$terminalId`) under its header filling the rest, or a view. The board is the
+ * directory of workspaces; the Sessions list (`SessionList`) is the one list of terminals, every
+ * one by state with its machine. On a wide screen the top bar's Sessions button, or Cmd+B, opens it
+ * docked beside the page, which keeps it open, or floating over the page, which closes it when a
+ * session is picked, on Escape or on a press in the page, as this browser's preference says
+ * (`useSessionsList`). On a narrow screen the board is the home, with a bar at the bottom
+ * (`PhoneNav`) that carries the places the top bar names on a wide screen and Sessions, a tab like
+ * them: it shows the list as the page between the two bars, and an open terminal's header opens it
+ * too (from the board, which it goes to). Any change of address takes that page away. Cmd+K (or
+ * Ctrl+K outside the terminal, where the shell keeps it) opens the jump palette over everything:
+ * every terminal, and every view and action of the app, so the factory and the timeline are
+ * reached from a phone too.
  *
  * One bar heads the terminal: its workspace, then the workspace's terminals as tabs with their
  * states, and a + that starts another session or shell in it. Short of room, it gives up what
@@ -71,9 +72,8 @@ import { SettingsPage } from "./SettingsPage";
  * lanes; a turn opens its terminal with the steps column. Each is a URL of its own, chosen by three links in the board's head.
  *
  * Every project has a face, two letters on a tile of its own hue drawn from the shared project
- * list, the same on every machine. A workspace carries it on its card and list line, its sidebar
- * row, the head of its rail column and its terminal's bar, and the task box's project buttons show
- * it, so a long list reads by project at a glance.
+ * list, the same on every machine. A workspace carries it on its card and list line and its
+ * terminal's bar, and the task box's project buttons show it, so a long list reads by project at a glance.
  *
  * A fleet with no workspaces opens on one question, what Claude should work on, and a box to
  * answer it in: the task names the workspace and its branch, Start makes it and lands in its
@@ -110,7 +110,7 @@ import { SettingsPage } from "./SettingsPage";
  *
  * Each session is named by its first prompt, and a busy one says what it is doing, from the
  * daemon's briefs of its hooks. A name you give it shows in place of the first prompt on every
- * machine: double-click its name in the sidebar or its tab, or pick Rename in its menu.
+ * machine: double-click its name in its tab, or pick Rename in its menu.
  *
  * The browser tab shows the fleet's state in its title and icon. A session you are not looking at
  * that finishes its turn or needs you is told once: as a card at the top right while you are at
@@ -131,14 +131,14 @@ import { SettingsPage } from "./SettingsPage";
  * Settings → Machines while a release waits, Cmd+, (Ctrl+, off macOS) outside a field or the terminal, and the jump palette's
  * "Settings" and "Settings: {category}" entries all open it.
  *
- * ? (outside a field or the terminal) or the sidebar's Keyboard button lists every key the app
- * answers. The sidebar's list is one Tab stop that the arrows walk.
+ * ? (outside a field or the terminal) or the palette's Keyboard shortcuts lists every key the app
+ * answers. The Sessions list is one Tab stop that the arrows walk.
  *
  * Right-clicking (or long-pressing) a terminal anywhere it is listed, the header's More button, or
  * Tab on it in the palette, lists what can be done with it: open, open beside, steps, changes, a
  * new session or shell in its workspace, and ending it. Ending a terminal that still
  * runs asks first; one that already ended is cleared at once, as are all of a workspace's ended
- * ones from its row. When the open terminal is gone, its neighbouring tab shows, or the board.
+ * ones from its menu, and every ended one in the fleet from the board's Quiet lane. When the open terminal is gone, its neighbouring tab shows, or the board.
  *
  * On a wide screen a second terminal can be shown beside the open one (the header's split button,
  * Cmd+\ or Shift+Enter in the palette), each with its own bar and tabs. The URL names the side with the
@@ -171,14 +171,10 @@ function Layout() {
     [state.records, state.settings, briefs, state.online, here, state.factory],
   );
   const projectFaces = useMemo(() => faces(state.settings.projects), [state.settings.projects]);
-  const [drawer, setDrawer] = useState(false);
-  /** Whether the sidebar is collapsed to the rail on a wide screen. */
-  const [rail, setRail] = useState(() => loadRail(window.innerWidth));
   const narrow = useNarrow();
-  const flipRail = () => {
-    saveRail(!rail);
-    setRail(!rail);
-  };
+  /** The Sessions list on a wide screen: shown, and docked or floating. */
+  const sessionsButton = useRef<HTMLButtonElement>(null);
+  const list = useSessionsList(terminalId, sessionsButton);
   /** The palette, and whether its picks open beside the open terminal. */
   const [jump, setJump] = useState<"jump" | "beside">();
   const [split, setSplit] = useState<Split>();
@@ -199,6 +195,10 @@ function Layout() {
     setChangesAt(pathname);
     if (changesOf) setChangesOf(undefined);
   }
+  /** The address the phone's Sessions page was opened at: it shows only there, so any change of address takes it away. */
+  const [pageAt, setPageAt] = useState<string>();
+  if (pageAt !== undefined && pageAt !== pathname) setPageAt(undefined);
+  const sessionsPage = narrow && pageAt === pathname;
   /** The workspace a new session is being asked for from a terminal's actions. */
   const [sessionIn, setSessionIn] = useState<{ id: string; name: string }>();
   /** The session of a workspace just made, until it shows up and is opened. */
@@ -291,50 +291,45 @@ function Layout() {
     if (id === terminalId || (event.target instanceof Element && event.target.closest("button"))) return;
     show(id);
   };
-  const close = () => setDrawer(false);
-  const openJump = () => {
-    setDrawer(false);
-    setJump("jump");
+  const openJump = () => setJump("jump");
+  const openChanges = (workspace: string, file?: string) => setChangesOf({ workspace, file });
+  const openCreate = (task = "", machine = "") => setCreate({ open: true, task, machine });
+  /** Shows the Sessions page on a phone: from a terminal, it leaves for the board and shows the page there, so the page is a place with the bottom bar. */
+  const openSessionsPage = () => {
+    if (terminalId) void navigate({ to: "/" }).then(() => setPageAt("/"));
+    else setPageAt(pathname);
   };
-  const openChanges = (workspace: string, file?: string) => {
-    setDrawer(false);
-    setChangesOf({ workspace, file });
-  };
-  const openCreate = (task = "", machine = "") => {
-    setDrawer(false);
-    setCreate({ open: true, task, machine });
+  /** Opens or closes the Sessions list on a wide screen, and the Sessions page on a phone. */
+  const toggleSessions = () => {
+    if (!narrow) list.toggle();
+    else if (sessionsPage) setPageAt(undefined);
+    else openSessionsPage();
   };
 
-  useLayoutEffect(() => {
-    if (!drawer) return;
-    const escape = (event: KeyboardEvent) => event.key === "Escape" && setDrawer(false);
-    window.addEventListener("keydown", escape);
-    return () => window.removeEventListener("keydown", escape);
-  }, [drawer]);
-
-  useShortcut("k", () => {
-    setDrawer(false);
-    setJump((open) => (open ? undefined : "jump"));
-  });
-  useShortcut("b", flipRail);
-  useSettingsKey(() => {
-    setDrawer(false);
-    void navigate({ to: "/settings" });
-  });
+  useShortcut("k", () => setJump((open) => (open ? undefined : "jump")));
+  useShortcut("b", toggleSessions);
+  useSettingsKey(() => void navigate({ to: "/settings" }));
   useShortcut("f", terminalId ? () => setFinding((n) => n + 1) : undefined);
   useShortcut("\\", terminalId ? () => (split ? setSplit(undefined) : setJump("beside")) : undefined);
   const fleetAlerts = useFleetAlerts();
   const alerts: FleetAlertsSummary = { count: fleetAlerts.items.length, failed: fleetAlerts.error !== null, present: fleetAlerts.present };
   const next = upNext(machines, terminalId);
   const standing = useOpenStanding(terminalId, located !== undefined && needsYouIn(located.glyph, located.workspace.factory));
-  useShortcut("j", next ? () => show(next.next.terminal) : undefined);
+  // With nothing to go to, Cmd+J says so for a moment rather than doing nothing (or Chrome opening Downloads).
+  const [noneNext, setNoneNext] = useState(0);
+  useEffect(() => {
+    if (!noneNext) return;
+    const timer = setTimeout(() => setNoneNext(0), 2500);
+    return () => clearTimeout(timer);
+  }, [noneNext]);
+  useShortcut("j", () => (next ? show(next.next.terminal) : setNoneNext((n) => n + 1)));
   const commands = useCommands({
     screen: terminalId ? "terminal" : onMachines ? "machines" : onFactory ? "factory" : onSettings ? "settings" : lens && lens !== "lanes" ? lens : "board",
     next,
     onNext: show,
     onCreate: () => openCreate(),
     onKeys: () => setKeysOpen(true),
-    sidebar: narrow ? undefined : { rail, flip: flipRail },
+    onSessions: toggleSessions,
     changes: terminalId && located ? { workspace: located.workspace.name, open: () => openChanges(located.workspace.id) } : undefined,
   });
 
@@ -347,14 +342,10 @@ function Layout() {
   // A fleet with no workspaces opens on the first-run page, kept while its create is under way or
   // its workspace was made but its session failed, so what happened stays on screen.
   const firstRun = !terminalId && !onMachines && !onFactory && !onSettings && state.synced && (workspaces.length === 0 || launch.create.isPending || (launch.made && launch.create.isError));
-  const board = !terminalId && !onMachines && !onFactory && !onSettings && !firstRun;
+  const board = !terminalId && !onMachines && !onFactory && !onSettings && !firstRun && !sessionsPage;
   // The strip leads to what needs you on every page but the board's lanes, where the Needs you section is that queue.
   const lanesShown = board && lens === "lanes";
 
-  // On a narrow screen the sidebar is a drawer over whatever is shown: the board, the machines view
-  // or a terminal. Collapsed to the rail, it is only the drawer, and the rail takes its place.
-  const place = rail ? "fixed inset-0 z-30 flex md:hidden" : drawer ? "fixed inset-0 z-30 flex md:static md:z-auto" : "hidden md:flex";
-  const sidebar = !rail || drawer;
   return (
     // Only the daemon's own settings: a change built from the remembered fleet could overwrite a newer one.
     <FactoryContext.Provider value={sent.synced ? (sent.settings.project_factory ?? {}) : undefined}>
@@ -364,52 +355,45 @@ function Layout() {
             machines={machines}
             stale={stale}
             current={terminalId}
-            onOpen={(id) => {
-              setDrawer(false);
-              show(id);
-            }}
+            onOpen={show}
             onBeside={openBeside}
             onSteps={(id) => {
-              setDrawer(false);
               setStepsOpen(true);
               show(id);
             }}
             onChanges={openChanges}
             onFind={() => setFinding((n) => n + 1)}
-            onNewSession={(id, name) => {
-              setDrawer(false);
-              setSessionIn({ id, name });
-            }}
+            onNewSession={(id, name) => setSessionIn({ id, name })}
           >
             <div className="flex h-dvh flex-col overflow-hidden bg-neutral-950 text-neutral-100">
               <div {...frozen} className="flex shrink-0 flex-col">
-                <TopBar machines={machines} factory={state.factory} alerts={alerts} onJump={openJump} onCreate={() => openCreate()} />
+                <TopBar
+                  machines={machines}
+                  factory={state.factory}
+                  alerts={alerts}
+                  sessionsOpen={list.open}
+                  sessionsButton={sessionsButton}
+                  onSessions={list.toggle}
+                  onJump={openJump}
+                  onCreate={() => openCreate()}
+                />
               </div>
               <div className="relative flex min-h-0 flex-1">
-                {rail && (
-                  // Raised, so the sessions list floats over the terminal even while a stale fleet dims the rail.
-                  <div {...frozen} className="relative z-30 hidden shrink-0 md:flex">
-                    <Rail machines={machines} selected={terminalId} onExpand={flipRail} />
-                  </div>
-                )}
-                {sidebar && (
-                  <div {...frozen} className={`${place} shrink-0`}>
-                    <Sidebar
-                      machines={machines}
-                      selected={terminalId}
-                      onNavigate={close}
-                      onClose={close}
-                      onChanges={openChanges}
-                      onKeys={() => setKeysOpen(true)}
-                      onRail={rail ? undefined : flipRail}
-                      stale={stale}
-                    />
+                {!narrow && list.open && (
+                  // Docked, it is a column in the flow beside the page. Floating, it lies over the page, raised so it stays over the terminal even while a stale fleet dims it.
+                  <div {...frozen} className={`${list.docked ? "" : "absolute inset-y-0 left-0 z-30"} flex shrink-0`}>
+                    <SessionList machines={machines} selected={terminalId} docked={list.docked} focus={list.asked} onDock={list.dock} onPick={list.pick} />
                   </div>
                 )}
                 <main className="flex min-w-0 flex-1 flex-col">
                   {/* In the flow, so what is below gives up the room it takes; none while all are empty, and at most half the screen. The alerts chip sits beside the strip; on the first-run page the waiting list sits there, and the Fleet alerts group takes a row of its own. */}
                   <div className="flex max-h-[50dvh] shrink-0 flex-wrap content-start gap-2 overflow-y-auto p-2 empty:hidden">
                     {!lanesShown && next && <NextUp next={next.next} others={next.others} open={standing} />}
+                    {!next && noneNext > 0 && (
+                      <p role="status" className="flex-none self-start rounded-lg border border-neutral-700 bg-neutral-900 px-3 py-2 text-sm text-neutral-300 shadow-lg shadow-black/50">
+                        {located && needsYouIn(located.glyph, located.workspace.factory) ? "Nothing else needs you" : "Nothing needs you"}
+                      </p>
+                    )}
                     {firstRun && <WaitingList />}
                     {firstRun && fleetAlerts.present && (
                       // A row of its own, so its one-line alerts have the width their text takes.
@@ -430,8 +414,7 @@ function Layout() {
                           <TerminalHeader
                             id={id}
                             located={id === terminalId ? located : locate(machines, id)}
-                            drawerOpen={drawer}
-                            onMenu={() => setDrawer(true)}
+                            onSessions={openSessionsPage}
                             onJump={openJump}
                             onChanges={openChanges}
                             onSteps={id === terminalId ? () => setStepsOpen(!stepsOpen) : undefined}
@@ -474,10 +457,12 @@ function Layout() {
                     })}
                     {/* Hidden while empty, so it never lies over a terminal. */}
                     <div {...frozen} className="absolute inset-0 empty:hidden">
-                      {firstRun && <Launchpad projects={state.settings.projects} workspaces={workspaces} launch={launch} onCreated={started} onMenu={() => setDrawer(true)} />}
-                      {!terminalId && onFactory && state.synced && <Factory statuses={state.factory} settings={state.settings} machines={machines} onChanges={openChanges} />}
-                      {!terminalId && onSettings && state.synced && <SettingsPage notify={notify} machines={machines} here={here} state={state} />}
-                      {!terminalId && onMachines && <MachinesPage machines={machines} history={samples} here={here} connected={connected} onCreate={(machine) => openCreate("", machine)} />}
+                      {/* On a phone, the Sessions page takes the place of whichever page the address names. */}
+                      {sessionsPage && <SessionList machines={machines} selected={terminalId} docked={false} page focus={false} onPick={() => setPageAt(undefined)} />}
+                      {firstRun && !sessionsPage && <Launchpad projects={state.settings.projects} workspaces={workspaces} launch={launch} onCreated={started} onMenu={openSessionsPage} />}
+                      {!terminalId && !sessionsPage && onFactory && state.synced && <Factory statuses={state.factory} settings={state.settings} machines={machines} onChanges={openChanges} />}
+                      {!terminalId && !sessionsPage && onSettings && state.synced && <SettingsPage notify={notify} machines={machines} here={here} state={state} />}
+                      {!terminalId && !sessionsPage && onMachines && <MachinesPage machines={machines} history={samples} here={here} connected={connected} onCreate={(machine) => openCreate("", machine)} />}
                       {/* The lanes, the shipping grouping and the timeline are one element, so their shared head is never remounted. */}
                       {board && state.synced && (
                         <Board
@@ -487,6 +472,7 @@ function Layout() {
                           onCreated={started}
                           onChanges={openChanges}
                           traced={traced}
+                          stale={stale}
                           onSteps={(id) => {
                             setStepsOpen(true);
                             show(id);
@@ -496,7 +482,7 @@ function Layout() {
                     </div>
                   </div>
                   {!terminalId && (
-                    <PhoneNav machines={machines} factory={state.factory} stale={stale} onMenu={() => setDrawer(true)} />
+                    <PhoneNav machines={machines} factory={state.factory} stale={stale} sessions={sessionsPage} onSessions={openSessionsPage} onPage={() => setPageAt(undefined)} />
                   )}
                 </main>
                 {stepsOpen && stepsOf && (

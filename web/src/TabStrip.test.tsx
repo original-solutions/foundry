@@ -26,7 +26,9 @@ describe("TabStrip", () => {
     expect(within(tab).getByText(/opus/).closest(".max-md\\:hidden")).not.toBeNull();
     const label = within(tab).getByText("Ready");
     expect(label.classList.contains("truncate")).toBe(true);
-    expect(label.classList.contains("shrink-0")).toBe(false);
+    // It keeps its whole width while the name has room to give, and is cut only when it alone is wider than the tab.
+    expect(label.classList.contains("shrink-0")).toBe(true);
+    expect(label.classList.contains("max-w-[calc(100%-1.3125rem)]")).toBe(true);
   });
 });
 

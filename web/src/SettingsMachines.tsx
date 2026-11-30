@@ -1,5 +1,6 @@
 import { useMutation } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
+import { Dialog } from "radix-ui";
 import { useId, useRef, useState, type FC } from "react";
 import type { MachineView } from "./fleet";
 import { addMachine, movePriority } from "./machineApi";
@@ -169,6 +170,9 @@ function AddMachine({ machines }: { machines: MachineView[] }) {
           ) : (
             <p className="text-xs text-neutral-500">Waiting for {added.name} to join…</p>
           )}
+          <div className="flex justify-end">
+            <Dialog.Close className={button}>Done</Dialog.Close>
+          </div>
         </div>
       ) : (
         <form
@@ -195,7 +199,8 @@ function AddMachine({ machines }: { machines: MachineView[] }) {
               {add.error.message}
             </p>
           )}
-          <div className="flex justify-end">
+          <div className="flex justify-end gap-2">
+            <Dialog.Close className={button}>Cancel</Dialog.Close>
             <button type="submit" className={primaryButton} disabled={!name.trim() || add.isPending}>
               Add
             </button>

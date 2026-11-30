@@ -65,7 +65,7 @@ Under the line, one line shows them all, such as `opus · high effort · 2 runs 
 - **Poll interval**. How often the factory looks for new issues, from 10 to 60 seconds.
 - **Feedback interval**. How often the factory looks for new comments on a pull request that is open.
 
-An edit is not sent at once: it waits in the bar at the foot of the page until you save it, as [Save your changes](settings.md#save-your-changes) describes. Save checks every field before it sends and says what is wrong beside the field, so a poll of 5 stops with `poll_seconds must be a whole number from 10 to 60`.
+An edit is not sent at once: it waits in the bar at the foot of the page until you save it, as [Save your changes](settings.md#save-your-changes) describes. Save checks every field before it sends and says what is wrong beside the field, so a poll of 5 stops with `Poll interval must be a whole number from 10 to 60`.
 
 ![Settings → Factory with two edits in the bar at the foot, and a poll interval of 5 refused beside its field](images/factory-settings.png)
 
@@ -109,7 +109,7 @@ On a live run, click **Stop**. The row asks `Stop run #12? It goes stuck on the 
 
 ## A run on the board
 
-A workspace the factory builds in carries a violet **factory #N** mark, a link to its issue, on its board card and its list line. The sidebar shows the same link as **#N**, and the **Sessions** list shows **#N** as plain text. Hover the mark to see where the run stands, such as "Factory run, Building: open its issue". While the run is live, its card stays under **Working**, since the factory tends its sessions. A held-up (stuck or needs-info) run's card is on **Needs you** only while one of its terminals waits, is stuck or failed; otherwise it leaves the Lanes lens (Shipping still shows it) and the run is on the Factory view, whose Held up row links to its workspace and, when the workspace is on this fleet, has a **Changes** button. Its ended terminals then read **Stuck ·** or **Needs info ·** and the reason, not **Ended**. [Reading a card](board.md#reading-a-card), [Group the board](board.md#group-the-board) and [Session states](sessions.md#session-states) have the detail.
+A workspace the factory builds in carries a violet **factory #N** mark, a link to its issue, on its board card and its list line. The **Sessions** list shows **#N** as plain text. Hover the mark to see where the run stands, such as "Factory run, Building: open its issue". While the run is live, its card stays under **Working**, since the factory tends its sessions. A held-up (stuck or needs-info) run's card is on **Needs you** only while one of its terminals waits, is stuck or failed; otherwise it leaves the Lanes lens (Shipping still shows it) and the run is on the Factory view, whose Held up row links to its workspace and, when the workspace is on this fleet, has a **Changes** button. Its ended terminals then read **Stuck ·** or **Needs info ·** and the reason, not **Ended**. [Reading a card](board.md#reading-a-card), [Group the board](board.md#group-the-board) and [Session states](sessions.md#session-states) have the detail.
 
 ## When a run needs you
 

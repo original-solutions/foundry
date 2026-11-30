@@ -28,7 +28,7 @@ The **Workspace** field under the box holds the name. Leave it empty to use the 
 
 The task is optional. With a name and no task, Foundry makes the workspace and starts Claude with nothing to do yet.
 
-Below the box, the screen explains the three states every session shows: **Working**, **Needs you** and **Ready**. The board, the sidebar, the tab icon and every notification use them. [Session states](sessions.md#session-states) says what each one means and what to do.
+Below the box, the screen explains the three states every session shows: **Working**, **Needs you** and **Ready**. The board, the Sessions list, the tab icon and every notification use them. [Session states](sessions.md#session-states) says what each one means and what to do.
 
 ### With no project yet
 
@@ -74,7 +74,7 @@ Write the tasks as a list of two or more items, one per line, each starting with
 ![The New task dialog with a list of three tasks, split: Split into 3 tasks pressed, Start 3, and the branch each item makes](images/getting-started-split.png)
 
 - Press it and the box lists the workspace and branch each item makes. **Start 3** makes them one after another, each with Claude at work on its item, in the project, base, model and machine you picked.
-- You stay where you are. The new workspaces show up on the board and in the sidebar as they start.
+- You stay where you are. The new workspaces show up on the board and in the Sessions list as they start.
 - An item's name is numbered as a single task's is, so a branch the repo already has does not stop it.
 - If one cannot be made, the others start all the same. The box keeps that item and says why.
 - If you close the box or leave the page before the last one starts and one of them did not start cleanly, the amber card at the top right says which and why, until you press **Dismiss**. When all of them started, no card shows.
@@ -98,5 +98,5 @@ Each project row also has the factory controls: a switch, the GitHub logins it a
 
 ## Where next
 
-- [The board and the sidebar](board.md): every workspace at a glance, the sidebar, notifications and the jump palette.
+- [The board and the Sessions list](board.md): every workspace at a glance, the Sessions list, notifications and the jump palette.
 - [Working in a terminal](sessions.md): working inside one session or shell.

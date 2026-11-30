@@ -4,7 +4,7 @@ import { Dialog } from "radix-ui";
 import { startSession } from "./api";
 import { couldNot } from "./labels";
 import { FirstPrompt, promptOf } from "./FirstPrompt";
-import { button, field, Modal } from "./Modal";
+import { button, field, Modal, primaryButton } from "./Modal";
 
 /**
  * "New session" for a workspace: asks for the model, then starts Claude Code in it. `trigger`
@@ -56,7 +56,8 @@ export function NewSession({
           Model
           <input name="model" className={field} defaultValue="opus" required />
         </label>
-        <FirstPrompt id={`first-prompt-${workspace}`} value={prompt} onChange={setPrompt} />
+        {/* The prompt is what the dialog is for: the keyboard starts there, not on the model, whose text a first keystroke would replace. */}
+        <FirstPrompt id={`first-prompt-${workspace}`} value={prompt} onChange={setPrompt} autoFocus />
         {start.isError && (
           <p role="alert" className="text-red-400">
             {couldNot(`start a session in ${name}`, start.error)}
@@ -64,7 +65,7 @@ export function NewSession({
         )}
         <div className="flex justify-end gap-2">
           <Dialog.Close className={button}>Cancel</Dialog.Close>
-          <button type="submit" className={button} disabled={start.isPending}>
+          <button type="submit" className={primaryButton} disabled={start.isPending}>
             Start
           </button>
         </div>

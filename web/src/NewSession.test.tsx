@@ -6,6 +6,15 @@ import { json, mockFetch, renderApp } from "./test-utils";
 afterEach(() => vi.unstubAllGlobals());
 
 describe("NewSession", () => {
+  it("opens with the keyboard in the first prompt, not on the model, and Start as the form's one action", async () => {
+    await renderApp(<NewSession workspace="w1" name="fix login" />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "New session" }));
+    const dialog = await screen.findByRole("dialog");
+    await waitFor(() => expect(document.activeElement).toBe(within(dialog).getByLabelText("First prompt")));
+    expect(within(dialog).getByRole("button", { name: "Start" }).className).toContain("bg-emerald-400");
+  });
+
   it("starts a session in the workspace with the model given, then closes", async () => {
     const calls = mockFetch(json(201, { id: "s2" }));
     await renderApp(<NewSession workspace="w1" name="fix login" />);

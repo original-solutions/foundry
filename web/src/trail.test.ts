@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Mark } from "./api";
-import { ago, kindOf, tally, took, turns } from "./trail";
+import { ago, agoText, kindOf, tally, took, turns } from "./trail";
 
 const mark = (kind: Mark["kind"], text: string, at: number): Mark => ({ kind, text, at });
 const tool = (name: string, text: string): Mark => ({ kind: "tool", tool: name, text, at: 0 });
@@ -66,6 +66,11 @@ describe("tally", () => {
 });
 
 describe("times", () => {
+  it("says a time as how long ago, so it reads apart from a duration beside it", () => {
+    expect(agoText(10_000, 10_500)).toBe("now");
+    expect(agoText(0, 5 * 60_000)).toBe("5m ago");
+  });
+
   it("says how long ago, short", () => {
     expect(ago(10_000, 10_500)).toBe("now");
     expect(ago(0, 42_000)).toBe("42s");
