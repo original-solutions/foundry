@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { FactoryOverview, FactorySettings, FactoryStatus, FinishedRun, ProjectFactory } from "./api";
+import { HIDDEN_BEFORE_FLAG, type FactoryOverview, type FactorySettings, type FactoryStatus, type FinishedRun, type ProjectFactory } from "./api";
 // The extension is spelled out: on a case-insensitive disk (macOS) "./Factory" finds factory.ts first.
 import { Factory } from "./Factory.tsx";
 import { fleet } from "./fleet";
@@ -12,8 +12,6 @@ import { json, mockFetch, renderApp } from "./test-utils";
 
 afterEach(() => vi.unstubAllGlobals());
 
-/** What the daemon puts in place of each string of an answer when its secret store cannot be read (`secrets::HIDDEN_UNREADABLE`). */
-const HIDDEN = "[hidden: the secret store could not be read]";
 
 const RUN = "acme__foundry__12__1";
 const fleetSettings: FactorySettings = { paused: false, poll_seconds: 30, feedback_seconds: 300, max_runs: 2, max_gates: 3, model: "opus", effort: "high" };
@@ -527,12 +525,19 @@ describe("Factory", () => {
       expect(stops(calls)).toHaveLength(1);
     });
 
-    it("says the stop was recorded, never the daemon's placeholder, when its answer could not be read", async () => {
-      const { project } = await show(overview({ status: live }), { p1: live }, [json(200, { stopped: true, already: false, message: HIDDEN })]);
+    it("says the stop was recorded, never the daemon's placeholder, when its answer says it is unreadable", async () => {
+      const { project } = await show(overview({ status: live }), { p1: live }, [json(200, { stopped: true, already: false, message: "•••", unreadable: true })]);
       fireEvent.click(within(project).getByRole("button", { name: "Stop #12" }));
       fireEvent.click(within(project).getByRole("button", { name: "Stop the run" }));
       expect(await within(project).findByText("Stop recorded.")).toBeDefined();
-      expect(within(project).queryByText(HIDDEN)).toBeNull();
+      expect(within(project).queryByText("•••")).toBeNull();
+    });
+
+    it("shows the message of an answer that says it is readable, even one that spells the old placeholder", async () => {
+      const { project } = await show(overview({ status: live }), { p1: live }, [json(200, { stopped: true, already: false, message: HIDDEN_BEFORE_FLAG, unreadable: false })]);
+      fireEvent.click(within(project).getByRole("button", { name: "Stop #12" }));
+      fireEvent.click(within(project).getByRole("button", { name: "Stop the run" }));
+      expect(await within(project).findByText(HIDDEN_BEFORE_FLAG)).toBeDefined();
     });
 
     it("shows the daemon's refusal", async () => {

@@ -2495,6 +2495,7 @@ mod view_tests {
         assert_eq!(status, 200, "{said}");
         assert!(!said.contains(TOKEN), "{said}");
         let answer: Value = serde_json::from_str(&said).unwrap();
+        assert_eq!(answer["unreadable"], json!(true), "{answer}");
         assert_eq!(
             answer["settings"]["model"],
             json!(crate::secrets::HIDDEN_UNREADABLE)
@@ -2515,6 +2516,7 @@ mod view_tests {
             .await;
         assert_eq!(status, 200, "{said}");
         let answer: Value = serde_json::from_str(&said).unwrap();
+        assert_eq!(answer["unreadable"], json!(true), "{answer}");
         assert_eq!(
             answer["factory"]["login"],
             json!(crate::secrets::HIDDEN_UNREADABLE)
@@ -2532,8 +2534,47 @@ mod view_tests {
         assert_eq!(status, 200, "{said}");
         let answer: Value = serde_json::from_str(&said).unwrap();
         assert_eq!(answer["stopped"], json!(true), "{answer}");
+        assert_eq!(answer["unreadable"], json!(true), "{answer}");
         assert_eq!(answer["message"], json!(crate::secrets::HIDDEN_UNREADABLE));
         assert_eq!(stops_held(alone), 1, "the stop was recorded");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_write_made_while_the_store_reads_answers_unreadable_false() {
+        let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
+        let alone = &fleet[0];
+        let (status, answer) = alone
+            .post(
+                "/api/factory/settings",
+                Some(fleet_body(|body| {
+                    body.insert("model".into(), json!("opus"));
+                })),
+            )
+            .await;
+        assert_eq!(status, 200, "{answer}");
+        assert_eq!(answer["unreadable"], json!(false), "{answer}");
+        assert_eq!(answer["settings"]["model"], json!("opus"));
+        let (status, answer) = alone
+            .post(
+                &project_path(),
+                Some(json!({ "on": true, "paused": false, "login": "softfac-bot" })),
+            )
+            .await;
+        assert_eq!(status, 200, "{answer}");
+        assert_eq!(answer["unreadable"], json!(false), "{answer}");
+        let (status, answer) = alone
+            .post(
+                "/api/factory/hosts/vims",
+                Some(json!({ "owners": ["rawphp"], "login": "softfac-bot", "vcpu_limit": 2 })),
+            )
+            .await;
+        assert_eq!(status, 200, "{answer}");
+        assert_eq!(answer["unreadable"], json!(false), "{answer}");
+        alone.hold(LeaseState::Held { generation: 1 }, Arc::new(AlwaysHeld(1)));
+        building_run(alone, 1);
+        let (status, answer) = alone.post(&stop_path(), None).await;
+        assert_eq!(status, 200, "{answer}");
+        assert_eq!(answer["unreadable"], json!(false), "{answer}");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

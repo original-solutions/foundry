@@ -22,8 +22,8 @@ async function show(...answers: Response[]) {
   await screen.findByLabelText("Max runs");
   return { calls, client: view.client as QueryClient };
 }
-/** What the daemon puts in place of each string of an answer when its secret store cannot be read. */
-const HIDDEN = "[hidden: the secret store could not be read]";
+/** What a daemon that predates the `unreadable` flag puts in place of each string of an answer it could not read. */
+const PRE_FLAG_TEXT = "[hidden: the secret store could not be read]";
 
 const overviewChanges = (client: QueryClient, over: Partial<FactorySettings>) =>
   act(async () => {
@@ -252,8 +252,8 @@ describe("SettingsFactory", () => {
     expect(screen.getByRole("button", { name: "Look again" })).toBeDefined();
   });
 
-  it("keeps what was typed when the answer hides model and effort, and shows no hidden text", async () => {
-    const { calls } = await show(json(200, { settings: { ...saved, model: HIDDEN, effort: HIDDEN, max_runs: 4 } }), json(200, overview({ model: HIDDEN, effort: HIDDEN, max_runs: 4 })));
+  it("keeps what was typed when the answer says it is unreadable, and shows no placeholder", async () => {
+    const { calls } = await show(json(200, { unreadable: true, settings: { ...saved, model: "•••", effort: "•••", max_runs: 4 } }), json(200, overview({ max_runs: 4 })));
     type("Model", "sonnet");
     type("Effort", "low");
     type("Max runs", "4");
@@ -262,8 +262,17 @@ describe("SettingsFactory", () => {
     expect(calls.find((c) => c.method === "POST")?.body).toMatchObject({ model: "sonnet", effort: "low" });
     expect((screen.getByLabelText("Model") as HTMLInputElement).value).toBe("sonnet");
     expect((screen.getByLabelText("Effort") as HTMLInputElement).value).toBe("low");
-    expect(document.body.textContent).not.toContain("[hidden");
-    expect(Array.from(document.querySelectorAll("input")).some((i) => i.value.includes("[hidden"))).toBe(false);
+    expect(document.body.textContent).not.toContain("•••");
+    expect(Array.from(document.querySelectorAll("input")).some((i) => i.value.includes("•••"))).toBe(false);
+  });
+
+  it("shows what the answer holds when it says it is readable, even a model that spells the old placeholder", async () => {
+    await show(json(200, { unreadable: false, settings: { ...saved, model: PRE_FLAG_TEXT, max_runs: 4 } }), json(200, overview({ model: PRE_FLAG_TEXT, max_runs: 4 })));
+    type("Model", PRE_FLAG_TEXT);
+    type("Max runs", "4");
+    fireEvent.click(screen.getByRole("button", { name: "Save 2 changes" }));
+    await waitFor(() => expect(bar()).toBeNull());
+    expect((screen.getByLabelText("Model") as HTMLInputElement).value).toBe(PRE_FLAG_TEXT);
   });
 
   it("releases a field typed back to its saved value, so it follows the overview again", async () => {
@@ -326,13 +335,12 @@ describe("SettingsFactory", () => {
     expect(bar()).toBeNull();
   });
 
-  it("shows no hidden text for an overview whose model the daemon could not read", async () => {
-    mockFetch(json(200, overview({ model: HIDDEN, effort: HIDDEN })));
-    await renderApp(<SettingsFactory {...pageProps()} />);
-    await screen.findByLabelText("Max runs");
-    expect(document.body.textContent).not.toContain("[hidden");
-    expect(Array.from(document.querySelectorAll("input")).some((i) => i.value.includes("[hidden"))).toBe(false);
-    expect(bar()).toBeNull();
+  it("puts the model the save answered into the overview when the answer is readable", async () => {
+    const { client } = await show(json(200, { unreadable: false, settings: { ...saved, model: "sonnet" } }), json(200, overview({ model: "sonnet" })));
+    type("Model", "sonnet");
+    fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
+    await waitFor(() => expect(bar()).toBeNull());
+    expect((client.getQueryData(factoryKey) as { settings: FactorySettings }).settings.model).toBe("sonnet");
   });
 
   it("keeps an edit typed back to the old value while its save is in flight", async () => {

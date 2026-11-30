@@ -2,7 +2,7 @@ import { Link, useRouterState } from "@tanstack/react-router";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { useEffect, useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { HIDDEN, type FactoryStatus, type MachineHeld, type ProjectFactory, type ProjectHost, type VimsHost } from "./api";
+import { type FactoryStatus, type MachineHeld, type ProjectFactory, type ProjectHost, type VimsHost } from "./api";
 import { useComposerDraft } from "./composerDraft";
 import { FactoryContext } from "./factory";
 import { emptyState, type MachineView } from "./fleet";
@@ -258,14 +258,14 @@ describe("SettingsProjects", () => {
       expect(calls[1].body).toEqual({ on: true, paused: false, logins: ["ops2"] });
     });
 
-    it("never shows or sends the daemon's placeholder for a login it could not read", async () => {
-      const calls = mockFetch(json(200, { factory: { on: true, logins: [HIDDEN], login: HIDDEN, paused: false } }), json(200, { factory: { on: true, logins: ["bot"], login: "bot", paused: true } }));
+    it("never shows or sends the placeholder of an answer that says it is unreadable", async () => {
+      const calls = mockFetch(json(200, { unreadable: true, factory: { on: true, logins: ["•••"], login: "•••", paused: false } }), json(200, { factory: { on: true, logins: ["bot"], login: "bot", paused: true } }));
       await show({ factory: { p1: { on: false, logins: ["bot"], login: "bot", paused: false, priority: "normal" } } });
       flip("demo");
       fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
       await waitFor(() => expect(bar()).toBeNull());
       expect(input("GitHub logins for demo").value).toBe("bot");
-      expect(document.body.textContent).not.toContain(HIDDEN);
+      expect(document.body.textContent).not.toContain("•••");
 
       fireEvent.click(input("Pause claims for demo"));
       fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
