@@ -374,6 +374,7 @@ impl Rig {
             max_runs: 3,
             config: options.config,
             vims: None,
+            known_secrets: Vec::new(),
         })
         .await;
         let project = h.fleet.daemons[0].settings().projects[0].id;

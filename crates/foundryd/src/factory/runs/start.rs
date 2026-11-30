@@ -1430,18 +1430,16 @@ fn build(
                 // tail gives the reason alone, which ends the run.
                 //
                 // On a host, a setup that exited with no code is an outcome that stays
-                // unknown: its reason is that outcome itself, the first line of the tail.
-                // #362 reworks this path for turns and gives the outcome a type of its own.
+                // unknown: its reason is that outcome itself, the first line of the tail,
+                // through the one helper that lets output into a reason.
                 let unknown = matches!(target, Target::Host(_))
                     && matches!(ctx.view.terminal(terminal), Some((_, None)));
                 let stop = match ctx.tail(terminal) {
                     Ok(tail) => Stop {
-                        reason: match tail.lines().find(|line| !line.trim().is_empty()) {
-                            Some(line) if unknown => {
-                                let line: String = line.trim().chars().take(200).collect();
-                                format!("{SETUP_FAILED}: {}", text::sanitize(&line, false))
-                            }
-                            _ => SETUP_FAILED.into(),
+                        reason: if unknown {
+                            messages::output_reason(SETUP_FAILED, &tail)
+                        } else {
+                            SETUP_FAILED.into()
                         },
                         session_text: Some(messages::prepare_output_tail(&tail)),
                         recorded_text: Some(text::sanitize(&tail, true)),
@@ -4201,7 +4199,7 @@ mod tests {
                 };
                 assert_eq!(
                     reason,
-                    "the build workspace's setup failed: the fetch step of the build workspace ended without an exit code"
+                    "the build workspace's setup failed: `the fetch step of the build workspace ended without an exit code`"
                 );
                 assert!(!reason.contains('\n'));
                 let comment = stuck_comment(&rig);

@@ -176,6 +176,10 @@ export interface LiveRun {
   relaunching?: boolean;
   /** Where a run on a host other than the fleet is: absent for a fleet run, whose `machine` is where it builds. For a Vims run `machine` is the lease holder. */
   host?: RunHost | null;
+  /** Whether a `building` run's pull request waits on its gate or its required checks. Absent from an older daemon, and when false. */
+  gating?: boolean;
+  /** The pull request its session reported, once it has. Absent from an older daemon. */
+  pr_url?: string | null;
 }
 /** A run on Vims: its workspace there, whether Vims could not be reached, and what the run waits on. */
 export interface RunHost {
@@ -191,6 +195,8 @@ export interface HeldUp {
   reason: string;
   /** The run's current workspaces. Missing in a status from a peer built before held-up runs named them. */
   workspaces?: string[];
+  /** The pull request it reported, if it got that far. */
+  pr_url?: string | null;
 }
 /** A run that ended. */
 export interface FinishedRun {

@@ -9,7 +9,7 @@
 //! settings under [`SettingKey::Host`](crate::settings::SettingKey::Host) and
 //! [`SettingKey::ProjectHost`](crate::settings::SettingKey::ProjectHost).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::str::FromStr;
 
@@ -545,6 +545,34 @@ pub struct VimsWorkspace {
     /// Claude Code's own session id, once turn 1 has reported it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
+    /// The model every turn of the workspace is launched with, from the factory settings of
+    /// its first turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// The effort every turn of the workspace is launched with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    /// The newest turn's launch as it was asked, so a holder that takes over sends the same
+    /// `body:<n>` and `turn:<n>` request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch: Option<VimsLaunch>,
+    /// The k of each `start:<k>` sent for a workspace Vims put to sleep while a turn ran. Such a
+    /// start is no wake after a rest of ours.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub sleep_starts: BTreeSet<u32>,
+}
+
+/// One turn's launch as it was asked of Vims.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VimsLaunch {
+    /// The turn's number.
+    pub turn: u32,
+    /// The line Claude Code is given on its standard input, with the body's path in it.
+    pub line: String,
+    /// The body still to be written for the turn, `None` once its `body:<n>` operation has
+    /// finished or when the message has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
 }
 
 /// One project's factory as one machine sees it, written by the acting coordinator each pass.
@@ -670,6 +698,15 @@ pub struct LiveRun {
     /// before [`HOSTS_SINCE`](crate::messages::HOSTS_SINCE) reads every run as it always has.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host: Option<RunOnHost>,
+    /// Whether a `building` run's session has reported its pull request, which now waits on its
+    /// gate or its required checks. The label stays `building` until the gate passes, so the
+    /// step alone cannot say it. Not written when false, so an older peer reads the run as before.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub gating: bool,
+    /// The pull request its session reported, once it has; the newest when a round reported
+    /// another. Not written before then, so an older peer reads the run as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr_url: Option<String>,
 }
 
 /// A run's place on its host, as its lease holder sees it.
@@ -1320,6 +1357,8 @@ pub(crate) mod tests {
                 holds_gate: false,
                 relaunching: false,
                 host: None,
+                gating: false,
+                pr_url: None,
             }],
             held_up: vec![
                 HeldUp {
@@ -1409,6 +1448,10 @@ pub(crate) mod tests {
                         attempts: [("create".to_owned(), 1), ("provision:1".to_owned(), 3)].into(),
                         vims_id: Some("wsp_01".into()),
                         session: Some("5f3c1c8e-claude".into()),
+                        model: None,
+                        effort: None,
+                        launch: None,
+                        sleep_starts: BTreeSet::new(),
                     },
                     VimsWorkspace {
                         role: WorkspaceRole::Gate(2),
@@ -1418,10 +1461,52 @@ pub(crate) mod tests {
                         attempts: [("create".to_owned(), 2)].into(),
                         vims_id: None,
                         session: None,
+                        model: None,
+                        effort: None,
+                        launch: None,
+                        sleep_starts: BTreeSet::new(),
                     },
                 ],
             }),
         }
+    }
+
+    #[test]
+    fn a_vims_workspace_keeps_what_its_turns_are_launched_with_and_reads_an_older_record() {
+        let mut held = host_run();
+        let HostRunBody::Vims(vims) = &mut held.body;
+        let workspace = &mut vims.workspaces[0];
+        workspace.model = Some("opus".into());
+        workspace.effort = Some("high".into());
+        workspace.launch = Some(VimsLaunch {
+            turn: 2,
+            line: "Read {body}".into(),
+            body: Some("the body".into()),
+        });
+        workspace.sleep_starts = [3, 5].into();
+        let json = serde_json::to_string(&held).unwrap();
+        assert_eq!(serde_json::from_str::<HostRun>(&json).unwrap(), held);
+        // A workspace that holds none of them writes none of them, and a record written before
+        // they existed reads with them empty.
+        let plain = serde_json::to_value(host_run()).unwrap();
+        let text = plain.to_string();
+        for field in ["model", "effort", "launch", "sleep_starts"] {
+            assert!(!text.contains(&format!("\"{field}\"")), "{field}: {text}");
+        }
+        let read: HostRun = serde_json::from_value(plain).unwrap();
+        let HostRunBody::Vims(vims) = read.body;
+        assert_eq!(vims.workspaces[0].model, None);
+        assert_eq!(vims.workspaces[0].launch, None);
+        assert!(vims.workspaces[0].sleep_starts.is_empty());
+        // The launch with no body, once its body is written.
+        let launch = VimsLaunch {
+            turn: 1,
+            line: "x".into(),
+            body: None,
+        };
+        let text = serde_json::to_string(&launch).unwrap();
+        assert_eq!(serde_json::from_str::<VimsLaunch>(&text).unwrap(), launch);
+        assert!(!text.contains("body"), "{text}");
     }
 
     #[test]
@@ -2121,6 +2206,10 @@ pub(crate) mod tests {
                                     .into(),
                                 vims_id: Some("wsp_9".into()),
                                 session: Some("s-1".into()),
+                                model: None,
+                                effort: None,
+                                launch: None,
+                                sleep_starts: BTreeSet::new(),
                             },
                             VimsWorkspace {
                                 role: WorkspaceRole::Build,
@@ -2130,6 +2219,10 @@ pub(crate) mod tests {
                                 attempts: BTreeMap::new(),
                                 vims_id: None,
                                 session: None,
+                                model: None,
+                                effort: None,
+                                launch: None,
+                                sleep_starts: BTreeSet::new(),
                             },
                         ],
                     }),

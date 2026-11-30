@@ -1593,7 +1593,16 @@ impl<'a, 'w> Pass<'a, 'w> {
     }
 
     fn title(&self, issue: u64) -> String {
-        self.titles.get(&issue).cloned().unwrap_or_default()
+        // The listings read name the runs in `ready`, `triage` and `building`; a run in
+        // `pr-open` is named from the snapshot, which holds every open issue the pass read.
+        self.titles
+            .get(&issue)
+            .cloned()
+            .or_else(|| {
+                let snapshot = self.memo.snapshot.as_ref()?;
+                snapshot.issue(issue).map(|i| i.title.clone())
+            })
+            .unwrap_or_default()
     }
 
     /// The unfinished runs of the project, each with its events.
@@ -2516,6 +2525,8 @@ impl<'a, 'w> Pass<'a, 'w> {
                         holds_gate: gating::gate_running(&k.events),
                         relaunching: relaunching(&k.seen, &k.events),
                         host: None,
+                        gating: state == Some(State::Building) && k.seen.pr_reported,
+                        pr_url: k.seen.last_pr.as_ref().map(|pr| pr.url.clone()),
                         run,
                     });
                 }
@@ -5279,6 +5290,101 @@ mod tests {
                 said.iter().any(|s| s.contains("gate")),
                 "the gate step ran for the run: {report:?}"
             );
+        }
+
+        #[test]
+        fn a_building_run_is_gating_in_its_status_once_its_session_reports_its_pull_request() {
+            let mut rig = Rig::new();
+            let run = building_with_report(&mut rig);
+            rig.hub.lock().pulls.insert(12, "fac/5-1".into());
+            rig.worker.inner.on_turn(Ok(TurnText {
+                message: format!("Done.\nFACTORY-DONE: https://github.com/{REPO}/pull/12"),
+                question: None,
+            }));
+            rig.pass();
+            let status = rig.status();
+            let live = status.runs.iter().find(|r| r.run == run);
+            let live = live.unwrap_or_else(|| panic!("the run is live: {status:?}"));
+            assert_eq!(
+                live.step, "building",
+                "the label stays building through the gate"
+            );
+            assert!(live.gating, "{live:?}");
+            assert_eq!(
+                live.pr_url.as_deref(),
+                Some(format!("https://github.com/{REPO}/pull/12").as_str()),
+                "a live run names the pull request its session reported"
+            );
+        }
+
+        #[test]
+        fn a_run_whose_gate_sent_it_back_is_no_longer_gating_and_still_names_its_pull_request() {
+            let mut rig = Rig::new();
+            let run = building_with_report(&mut rig);
+            rig.hub.lock().pulls.insert(12, "fac/5-1".into());
+            rig.worker.inner.on_turn(Ok(TurnText {
+                message: format!("Done.\nFACTORY-DONE: https://github.com/{REPO}/pull/12"),
+                question: None,
+            }));
+            rig.pass();
+            let gating = |rig: &Rig| {
+                let status = rig.status();
+                let live = status.runs.iter().find(|r| r.run == run).cloned();
+                live.unwrap_or_else(|| panic!("the run is live: {status:?}"))
+            };
+            assert!(gating(&rig).gating, "the report puts it at its gate");
+            rig.ledger
+                .write(
+                    &run,
+                    &Event::GateSentBack {
+                        attempt: 1,
+                        run_ordinal: 1,
+                    },
+                    &Cause::new(CauseStep::Gate, "test"),
+                )
+                .unwrap();
+            rig.pass();
+            let live = gating(&rig);
+            assert_eq!(live.step, "building");
+            assert!(
+                !live.gating,
+                "the session fixes what the gate sent back: {live:?}"
+            );
+            assert_eq!(
+                live.pr_url.as_deref(),
+                Some(format!("https://github.com/{REPO}/pull/12").as_str()),
+                "the pull request it reported stays named"
+            );
+        }
+
+        #[test]
+        fn a_run_whose_pull_request_is_open_carries_its_issue_title_in_its_status() {
+            let mut rig = Rig::new();
+            rig.hub.issue(7, &["factory:pr-open"]);
+            rig.hub
+                .edit(7, |issue| issue.assignees = vec![LOGIN.into()]);
+            let run = rig.run_in(7, 1, State::PrOpen);
+            rig.pass();
+            let status = rig.status();
+            let live = status.runs.iter().find(|r| r.run == run);
+            let live = live.unwrap_or_else(|| panic!("the run is live: {status:?}"));
+            assert_eq!(live.step, "pr-open");
+            assert_eq!(live.title, "Issue 7");
+        }
+
+        #[test]
+        fn a_run_still_in_triage_is_not_gating_in_its_status() {
+            let mut rig = Rig::new();
+            rig.hub.issue(3, &["factory:triage"]);
+            rig.hub
+                .edit(3, |issue| issue.assignees = vec![LOGIN.into()]);
+            let run = rig.run_in(3, 1, State::Triage);
+            rig.pass();
+            let status = rig.status();
+            let live = status.runs.iter().find(|r| r.run == run);
+            let live = live.unwrap_or_else(|| panic!("the run is live: {status:?}"));
+            assert_eq!(live.step, "triage");
+            assert!(!live.gating, "{live:?}");
         }
     }
 

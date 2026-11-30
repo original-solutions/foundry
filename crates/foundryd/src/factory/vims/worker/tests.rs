@@ -191,6 +191,7 @@ impl Rig {
                 template: "widgets".into(),
                 gate_template: String::new(),
             },
+            hide: Arc::new(|text: &str| text.replace("hunter2-known", "\u{2022}\u{2022}\u{2022}")),
         }
     }
 
@@ -1217,15 +1218,15 @@ fn the_worker_owns_the_workspace_session_and_terminal_of_each_role_in_the_record
 }
 
 #[test]
-fn what_turns_need_waits_and_a_workspace_the_records_do_not_hold_is_left_alone() {
+fn a_workspace_and_a_session_the_records_do_not_hold_are_left_alone() {
     let rig = Rig::new();
     let worker = rig.worker();
     let id = build_id();
-    let Err(WorkerError::Unreachable(said)) = worker.turn(session_id(&run(), Role::Build), 1)
-    else {
-        panic!("turns are for #362");
-    };
-    assert!(said.contains("#362"), "{said}");
+    // No workspace, no session.
+    assert!(matches!(
+        worker.turn(session_id(&run(), Role::Build), 1),
+        Err(WorkerError::Failed(_))
+    ));
     // Foundry touches only the workspaces of its own host_run records.
     for done in [
         worker.rest(id),
@@ -1695,6 +1696,43 @@ fn rest_pauses_once_under_pause_1_and_wake_starts_under_start_1_then_each_counts
     rig.worker().wake(build_id()).unwrap();
     assert_eq!(keys_of(&rig, "pause")[1], format!("{KEY}/pause:2/1"));
     assert_eq!(keys_of(&rig, "start")[1], format!("{KEY}/start:2/1"));
+}
+
+#[test]
+fn a_start_sent_for_a_workspace_vims_put_to_sleep_is_no_wake_and_the_next_rest_and_wake_count_on() {
+    let rig = Rig::new();
+    set_up(&rig);
+    // Vims put the workspace to sleep while a turn ran, and the pass started it: `start:1`,
+    // which no pause came before.
+    rig.worker()
+        .write_entry(&run(), Role::Build, |e| {
+            e.attempts.insert("start:1".into(), 1);
+            e.sleep_starts.insert(1);
+        })
+        .unwrap();
+    // A wake of a workspace that was never put at rest sends nothing.
+    rig.worker().wake(build_id()).unwrap();
+    assert!(rig.calls_of("start").is_empty());
+    // The first rest is `pause:1`: the start Vims's sleep needed is no wake that ends a rest.
+    rig.on("pause", r#"{"id":"op_p1","status":"running"}"#);
+    rig.worker().rest(build_id()).unwrap();
+    assert_eq!(keys_of(&rig, "pause"), [format!("{KEY}/pause:1/1")]);
+    // The wake after it is `start:2`, the second start of the workspace whatever caused it.
+    rig.on("operation show", r#"{"id":"op_p1","status":"succeeded"}"#);
+    rig.on("start", r#"{"id":"op_s2","status":"running"}"#);
+    assert!(rig.worker().wake(build_id()).is_err());
+    assert_eq!(keys_of(&rig, "start"), [format!("{KEY}/start:2/1")]);
+    rig.on("operation show", r#"{"id":"op_s2","status":"succeeded"}"#);
+    rig.worker().wake(build_id()).unwrap();
+    // Awake again: a wake sends nothing, and the second gate round's rest is `pause:2` and its
+    // wake `start:3`.
+    rig.worker().wake(build_id()).unwrap();
+    assert_eq!(rig.calls_of("start").len(), 1);
+    rig.on("pause", "{}").on("start", "{}");
+    rig.worker().rest(build_id()).unwrap();
+    rig.worker().wake(build_id()).unwrap();
+    assert_eq!(keys_of(&rig, "pause")[1], format!("{KEY}/pause:2/1"));
+    assert_eq!(keys_of(&rig, "start")[1], format!("{KEY}/start:3/1"));
 }
 
 #[test]
@@ -2552,3 +2590,5 @@ fn a_stop_with_no_answer_to_read_does_not_hold_back_an_owed_removal() {
     assert_eq!(rig.calls_of("stop").len(), 1);
     assert!(rig.record().is_empty());
 }
+
+mod turns;

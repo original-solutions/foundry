@@ -133,6 +133,8 @@ pub const SESSION_WAITING: &str = "the session stopped to wait for a person";
 
 /// The code of the stuck path of a session that waited for a person.
 const WAITING_CODE: &str = "session-waiting";
+/// The code of a run stuck because the host launched no turn: its launch script failed.
+const TURN_REFUSED_CODE: &str = "turn-refused";
 /// The code of the stuck path of a session that reported a pull request that is not its own.
 const NOT_BOUND_CODE: &str = "pr-not-bound";
 /// The code of the stuck path of any other stop the session reported.
@@ -262,6 +264,26 @@ pub fn advance(ctx: &RunContext<'_>, run: &RunId) -> Result<BuildStep, RunError>
         finish_building(ctx, issue, &mut at)?;
     }
     let session = session_id(&thread)?;
+    // A host that launched nothing, because the script that launches a turn ran, failed and
+    // left no trace, or that cannot start again the workspace a turn sleeps in, is a result and
+    // never run again: the run is stuck with its output, and no resume is spent (the session
+    // reads as working, so `resume` never sees an end). This
+    // covers every turn: a failed gate records no pass and a send-back clears one, so the
+    // session a gate sent a failure into is followed here, not by the gate.
+    if let Some(output) = ctx.view.session_refused(session) {
+        let reason = messages::output_reason(messages::TURN_REFUSED, &output);
+        let stop = Stop {
+            reason,
+            session_text: Some(messages::prepare_output_tail(&output)),
+            recorded_text: Some(crate::factory::text::sanitize(&output, true)),
+            ..Stop::default()
+        };
+        let reason = recorded_reason(&stop);
+        return Ok(stuck_step(
+            go_stuck(ctx, issue, &mut at, TURN_REFUSED_CODE, stop, None)?,
+            BuildStep::Stuck { reason },
+        ));
+    }
     let Some(state) = ctx.view.session_state(session) else {
         return Ok(BuildStep::Interrupted);
     };
@@ -3978,6 +4000,28 @@ mod tests {
             assert_eq!(limit(&rig, &run, &cell), stopped(TIME_LIMIT));
         }
 
+        /// P2c, "Turns": a host's turn whose folder holds no process id reads as working, and is
+        /// waited on, with no interruption and no resend, until the limit stops the run. The
+        /// fleet harness's clock is not the ledger's, so this is the run's own limit.
+        #[test]
+        fn a_session_a_host_reads_as_working_is_waited_on_until_the_limit_with_no_interruption() {
+            let (mut rig, run, cell) = timed_built();
+            show_with(&mut rig, SessionState::Working, 0, 1, false);
+            for minutes in [1, 30, 89] {
+                clock_to(&cell, minutes * MINUTE);
+                assert_eq!(pass(&rig, &run), BuildStep::Running);
+                assert_eq!(limit(&rig, &run, &cell), LimitStep::Within);
+            }
+            assert_eq!(calls(&rig), vec![]);
+            clock_to(&cell, LIMIT_MS + 1);
+            assert_eq!(limit(&rig, &run, &cell), stopped(TIME_LIMIT));
+            assert!(
+                rig.events(&run)
+                    .iter()
+                    .all(|event| event.event != "session_interrupted")
+            );
+        }
+
         #[test]
         fn stops_a_run_past_its_limit_and_names_the_branch_without_a_count_of_commits() {
             let (rig, run, cell) = timed_built();
@@ -5022,6 +5066,168 @@ mod tests {
                 .find(|comment| comment.contains("could not finish"))
                 .unwrap();
             assert!(comment.contains("Which database should I use?\n@\u{200b}octocat"));
+        }
+
+        use crate::factory::runs::RunContext;
+        use crate::factory::worker::FleetView;
+        use foundry_proto::ids::{ProjectId, TerminalId, WorkspaceId};
+        use foundry_proto::record::Session;
+        use std::time::Duration;
+
+        /// A fleet view that shows `inner` and says the host refused the session's launch.
+        struct Refusing<'a> {
+            inner: &'a StoreView,
+            reason: &'a str,
+        }
+
+        impl FleetView for Refusing<'_> {
+            fn workspaces_named(
+                &self,
+                project: ProjectId,
+                name: &str,
+            ) -> Vec<&foundry_proto::record::Record<foundry_proto::record::Workspace>> {
+                self.inner.workspaces_named(project, name)
+            }
+            fn archived(&self, workspace: WorkspaceId) -> bool {
+                self.inner.archived(workspace)
+            }
+            fn session_of(
+                &self,
+                workspace: WorkspaceId,
+            ) -> Option<foundry_proto::record::Record<Session>> {
+                self.inner.session_of(workspace)
+            }
+            fn session_state(&self, session: SessionId) -> Option<SessionState> {
+                self.inner.session_state(session)
+            }
+            fn terminal(
+                &self,
+                terminal: TerminalId,
+            ) -> Option<(foundry_proto::state::TerminalState, Option<i32>)> {
+                self.inner.terminal(terminal)
+            }
+            fn session_turn(&self, session: SessionId) -> Option<&SessionTurn> {
+                self.inner.session_turn(session)
+            }
+            fn online(&self, target: crate::factory::worker::Target) -> bool {
+                self.inner.online(target)
+            }
+            fn unreachable_for(&self, target: crate::factory::worker::Target) -> Duration {
+                self.inner.unreachable_for(target)
+            }
+            fn samples(
+                &self,
+            ) -> &[foundry_proto::record::Record<foundry_proto::record::MachineSample>]
+            {
+                self.inner.samples()
+            }
+            fn held(
+                &self,
+                target: crate::factory::worker::Target,
+            ) -> Option<&foundry_proto::factory::MachineHeld> {
+                self.inner.held(target)
+            }
+            fn session_refused(&self, _: SessionId) -> Option<String> {
+                Some(self.reason.to_owned())
+            }
+        }
+
+        #[test]
+        fn a_launch_the_host_refused_goes_stuck_at_once_with_its_reason_and_spends_no_resume() {
+            let (mut rig, run) = built();
+            // The session reads as working: the host launched nothing.
+            show_with(&mut rig, SessionState::Working, 0, 1, false);
+            let output =
+                "@someone: turn 1 was not launched: no space left on device\nmkdir: cannot create";
+            let refusing = Refusing {
+                inner: &rig.view,
+                reason: output,
+            };
+            let ctx = RunContext {
+                view: &refusing,
+                ..rig.ctx()
+            };
+            let step = advance(&ctx, &run).unwrap();
+            // The public reason is the factory's own line, as a failed setup's is; the host's
+            // output is quoted under it and recorded.
+            let BuildStep::Stuck { reason } = &step else {
+                panic!("{step:?}");
+            };
+            let first = messages::output_reason(messages::TURN_REFUSED, output);
+            assert!(reason.starts_with(&first), "{reason}");
+            let comment = rig
+                .sim
+                .comments()
+                .into_iter()
+                .find(|comment| comment.contains("could not finish"))
+                .expect("a stuck comment");
+            assert!(comment.contains(&format!("Reason: {first}")), "{comment}");
+            // A mention in the output pings no one, in the reason or under it.
+            assert!(!comment.contains("@someone"), "{comment}");
+            // The whole output is quoted in the fenced text.
+            assert!(comment.contains("mkdir: cannot create"), "{comment}");
+            let events = rig.events(&run);
+            let stuck = events.iter().find(|e| e.event == "stuck").unwrap();
+            assert!(
+                stuck.data["reason"]
+                    .as_str()
+                    .unwrap()
+                    .contains("no space left")
+            );
+            let last = events.last().unwrap();
+            assert_eq!(last.event, "finished");
+            assert_eq!(last.cause.as_ref().unwrap()["reason"], "turn-refused");
+            assert_eq!(rig.sim.labels(), ["factory:stuck"]);
+            // No interruption, so no resume.
+            assert!(
+                events
+                    .iter()
+                    .all(|event| event.event != "session_interrupted")
+            );
+            assert_eq!(turn_reads(&rig), 0);
+        }
+
+        /// A failed gate records no pass, and one sent back clears it, so `advance` follows the
+        /// session the gate sent the failure into: a later turn the host refused goes stuck as
+        /// the first does, and the gate never waits on it.
+        #[test]
+        fn a_turn_the_host_refused_after_a_gate_sent_the_run_back_goes_stuck_at_once() {
+            let (mut rig, run) = built();
+            rig.write(
+                &run,
+                Event::PrOpened {
+                    pr: 12,
+                    url: URL12.into(),
+                },
+            );
+            rig.write(
+                &run,
+                Event::GateSentBack {
+                    attempt: 1,
+                    run_ordinal: 1,
+                },
+            );
+            // Turn 1 ended; turn 2, the gate's failure, was refused, so the session reads as
+            // working on turn 1.
+            show_with(&mut rig, SessionState::Working, 1, 2, false);
+            let refusing = Refusing {
+                inner: &rig.view,
+                reason: "turn 2 was not launched: turn 1 still has a process",
+            };
+            let ctx = RunContext {
+                view: &refusing,
+                ..rig.ctx()
+            };
+            let step = advance(&ctx, &run).unwrap();
+            let BuildStep::Stuck { reason } = &step else {
+                panic!("{step:?}");
+            };
+            assert!(reason.contains("still has a process"), "{reason}");
+            let events = rig.events(&run);
+            assert_eq!(
+                events.last().unwrap().cause.as_ref().unwrap()["reason"],
+                "turn-refused"
+            );
         }
 
         #[test]

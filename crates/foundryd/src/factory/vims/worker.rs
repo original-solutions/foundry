@@ -19,29 +19,31 @@
 //!
 //! Rest, wake, keep, the end of a workspace's sessions and its removal are [`ends`]'s: each is
 //! a keyed step recorded before it is sent, and [`VimsWorker::tidy`] carries every one still
-//! owed on, each pass, until Vims has done it. Turns and the gate's workspace are other issues'
-//! (#362, #363); their calls answer as the doc of each says.
+//! owed on, each pass, until Vims has done it. A session's turns are [`turns`]'s: Claude Code
+//! launched once each by a supervisor in the workspace, and read from the result file it
+//! publishes. The gate's workspace is another issue's (#363).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use foundry_proto::factory::{
-    FactoryBody, FactoryRecord, HostKind, HostRun, HostRunBody, HostWorkspace, RunId, VimsOptions,
-    VimsRun, VimsWorkspace,
+    FactoryBody, FactoryRecord, HostKind, HostRun, HostRunBody, HostWorkspace, RunId, SessionTurn,
+    VimsOptions, VimsRun, VimsWorkspace,
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
-use foundry_proto::record::{Record, Workspace};
-use foundry_proto::state::TerminalState;
+use foundry_proto::record::{Record, Session, Workspace};
+use foundry_proto::state::{SessionState, TerminalState};
 
 use super::ids::{session_id, setup_terminal, workspace_id};
 use super::{
-    Change, Egress, Exec, OpState, Operation, Refusal, Role, Step, Template, Vims, VimsError,
-    WorkspaceState, key,
+    Change, Egress, Exec, OpState, Operation, PRECONDITION_FAILED, Refusal, Role, Step, Template,
+    Vims, VimsError, WorkspaceState, key,
 };
 use crate::factory::gate;
 use crate::factory::github::read::{is_branch_path, is_plain_ref_name};
 use crate::factory::github::{OtherKind, Tracker, TrackerError};
+use crate::factory::ledger::Hide;
 use crate::factory::messages::Message;
 use crate::factory::runs::progress::{build_name, feedback_name, resume_name};
 use crate::factory::worker::{
@@ -70,21 +72,49 @@ enum Retry {
     Fail(String),
 }
 
-/// The one rule for what is sent again, from P2c: a step is tried again under the next attempt
-/// only where P2c names a retry, and never after Vims may have taken the call. "Keys": a call
-/// Vims refused is tried again under the next attempt number "only where this spec says it is
-/// tried again"; the one place it says so for a build's setup is "Claiming" (V10): a `create`
-/// refused for quota, credit or a member's limit waits and is tried again (with no end here;
-/// #364 adds when). A refusal made nothing, so no workspace is left behind. Any other refusal
-/// of a `create`, and any refusal of an exec step even for a limit, ends the setup with the
-/// refusal through P2's comment rule: resending a key Vims answered would only return the same
-/// answer. A `provision` that ran and failed is a result and is never run again.
-fn retry(step: &Step, refusal: &Refusal) -> Retry {
-    if *step == Step::Create && refusal.limit.is_some() {
-        return Retry::Again;
+/// The one rule for what is sent again, from P2c, by step: a call Vims refused is tried again
+/// under the next attempt number only where P2c says it is ("Keys"), since resending a key
+/// Vims answered would only return the same answer. A refusal made nothing, so nothing is left
+/// behind. The places:
+///
+/// - a `create` refused for quota, credit or a member's limit waits and is tried again, with no
+///   end here (#364 adds when): "Claiming", V10;
+/// - a `start` refused for the same limits waits the same way, whether it wakes a workspace put
+///   at rest or starts one Vims put to sleep: V10 and V12;
+/// - a `body` or a `turn` refused with `PRECONDITION_FAILED` says the workspace is not running,
+///   and says nothing of the process ("Session state"): it is sent under the next attempt once
+///   the workspace runs, a body only after the `vims start` has been taken. This is bounded:
+///   it is sent again only while the step's attempt is below [`PRECONDITION_ATTEMPTS`], so the
+///   third refused attempt is a refused launch.
+///
+/// Any other refusal ends the step with the refusal through P2's comment rule: for a setup
+/// command, the setup, for a body or a turn, the launch, which is then a refused launch. A
+/// `provision` that ran and failed is a result and is never run again. So are two steps of a
+/// turn, since P2c names no retry for them:
+///
+/// - an `end-turn:<n>` that ran and failed, or that Vims refused, owes the workspace's one
+///   `stop` instead, which ends what the end could not (P2c, `end_sessions`);
+/// - a `start` sent for a workspace Vims put to sleep that ran and failed stands as a refusal
+///   of it does, as a wake's does: done when the workspace runs after all, and otherwise a
+///   refused launch with Vims's words.
+fn retry(step: &Step, attempt: u32, refusal: &Refusal) -> Retry {
+    let again = match step {
+        Step::Create | Step::Start(_) => refusal.limit.is_some(),
+        Step::Body(_) | Step::Turn(_) => {
+            refusal.code == PRECONDITION_FAILED && attempt < PRECONDITION_ATTEMPTS
+        }
+        _ => false,
+    };
+    if again {
+        Retry::Again
+    } else {
+        Retry::Fail(text::for_comment(&format!("Vims refused it: {refusal}")))
     }
-    Retry::Fail(text::for_comment(&format!("Vims refused it: {refusal}")))
 }
+
+/// How many attempts a body or a turn refused with `PRECONDITION_FAILED` gets before it is a
+/// refused launch.
+const PRECONDITION_ATTEMPTS: u32 = 3;
 
 /// What this holder knows of one workspace's setup.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -129,6 +159,8 @@ struct Known {
     /// What is still owed on a workspace that is ending, as its last carry-on found: `None`
     /// before one in this holder's life, and `Some(None)` once nothing is.
     owed: Option<Option<String>>,
+    /// What this holder knows of the workspace's turns ([`turns`]).
+    turns: turns::Turns,
 }
 
 impl VimsState {
@@ -296,7 +328,8 @@ fn is_gate(role: Role) -> bool {
 
 /// Whether the workspace is ending: its stop or its removal is recorded, by `keep` or `archive`.
 /// An ending workspace is never started again and sends no further setup step. Ending its
-/// sessions alone does not make it ending: P2 does that before it starts a session there again.
+/// sessions alone does not make it ending, though it ends its turns for good
+/// ([`turns::turns_ending`]).
 fn ending(entry: &VimsWorkspace) -> bool {
     entry.attempts.contains_key(&Step::Stop.to_string())
         || entry.attempts.contains_key(&Step::Remove.to_string())
@@ -406,7 +439,7 @@ fn source_repo(text: &str) -> String {
 }
 
 /// What the worker needs to know of the project it works for.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Scope {
     /// This machine, the writer of the record.
     pub me: MachineId,
@@ -416,6 +449,8 @@ pub struct Scope {
     pub project: ProjectId,
     /// The project's Vims options: its templates.
     pub options: VimsOptions,
+    /// Hides what the machine knows to be secret, as the fleet does for a message's body.
+    pub hide: Hide,
 }
 
 /// The template a workspace is made from, as far as the worker needs it.
@@ -471,6 +506,46 @@ impl<'a> Shape<'a> {
             }
         }
         Ok(shape)
+    }
+}
+
+/// The operation Vims took under `key`: the one `state` kept, else the first `operation list`
+/// gives for the key, kept from then on. `None` is a key Vims never took. The one rule for
+/// finding the operation of a call whose answer was lost (P2c, "Keys"), for the worker and for
+/// the view alike.
+fn op_by_key(
+    vims: &dyn Vims,
+    state: &VimsState,
+    workspace: WorkspaceId,
+    key: &str,
+) -> Result<Option<String>, VimsError> {
+    if let Some(operation) = state.op(workspace, key) {
+        return Ok(Some(operation));
+    }
+    // An entry that is a workspace (`wsp_…`) is a change Vims answered with the workspace,
+    // not an operation: it has none to read, and the key is seen through another way.
+    let found = vims
+        .operations_by_key(key)?
+        .into_iter()
+        .find(|operation| !operation.id.starts_with("wsp_"));
+    if let Some(operation) = &found {
+        state.keep_op(workspace, key, &operation.id);
+    }
+    Ok(found.map(|operation| operation.id))
+}
+
+/// What an operation printed as words for a reason: its logs through P2's comment rule, or
+/// `fallback` when it printed nothing or its logs cannot be read. Vims's output is not known to
+/// hold no secret, so nothing else reaches an event or a comment.
+fn logs_reason(vims: &dyn Vims, operation: &str, fallback: String) -> String {
+    let logs = vims
+        .operation_logs(operation)
+        .map(|logs| text::for_comment(&logs))
+        .unwrap_or_default();
+    if logs.trim().is_empty() {
+        fallback
+    } else {
+        logs
     }
 }
 
@@ -688,19 +763,7 @@ impl<'a> VimsWorker<'a> {
         workspace: WorkspaceId,
         key: &str,
     ) -> Result<Option<String>, VimsError> {
-        if let Some(operation) = self.state.op(workspace, key) {
-            return Ok(Some(operation));
-        }
-        // An entry that is a workspace (`wsp_…`) is a change Vims answered with the workspace,
-        // not an operation: it has none to read, and the key is seen through another way.
-        let found = vims
-            .operations_by_key(key)?
-            .into_iter()
-            .find(|operation| !operation.id.starts_with("wsp_"));
-        if let Some(operation) = &found {
-            self.state.keep_op(workspace, key, &operation.id);
-        }
-        Ok(found.map(|operation| operation.id))
+        op_by_key(vims, &self.state, workspace, key)
     }
 
     /// The checkout path of the project's repo in `template`: the source that names it, or the
@@ -831,7 +894,7 @@ impl<'a> VimsWorker<'a> {
 
     /// Sends `step` at `attempt` under its key, and answers what Vims said. Only a call that
     /// cannot be made at all is an error here.
-    fn send(
+    fn send_step(
         &self,
         vims: &dyn Vims,
         run: &RunId,
@@ -915,7 +978,7 @@ impl<'a> VimsWorker<'a> {
                     self.write_entry(run, entry.role, |e| e.vims_id = Some(vims_id))?;
                 }
             }
-            Err(VimsError::Refused { refusal, .. }) => match retry(step, &refusal) {
+            Err(VimsError::Refused { refusal, .. }) => match retry(step, attempt, &refusal) {
                 Retry::Again => {
                     self.next_attempt(run, entry.role, step, attempt)?;
                 }
@@ -967,7 +1030,7 @@ impl<'a> VimsWorker<'a> {
             }
             e.attempts.insert(name, 1);
         })?;
-        let sent = self.send(vims, run, &written, next, 1)?;
+        let sent = self.send_step(vims, run, &written, next, 1)?;
         self.sent(run, &written, next, 1, sent)
     }
 
@@ -983,15 +1046,11 @@ impl<'a> VimsWorker<'a> {
         operation: &str,
         code: i32,
     ) {
-        let logs = vims
-            .operation_logs(operation)
-            .map(|logs| text::for_comment(&logs))
-            .unwrap_or_default();
-        let output = if logs.trim().is_empty() {
-            format!("the {step} step of the {role} workspace ended with exit code {code}")
-        } else {
-            logs
-        };
+        let output = logs_reason(
+            vims,
+            operation,
+            format!("the {step} step of the {role} workspace ended with exit code {code}"),
+        );
         self.state.set_setup(
             workspace_id(run, role),
             SetupState::Failed {
@@ -1028,7 +1087,7 @@ impl<'a> VimsWorker<'a> {
             .map_err(|e| from_vims(&format!("looking up the {step} step"), &e))?;
         let Some(operation) = found else {
             // Vims never took it: sent now, under its key.
-            let sent = self.send(vims, run, &entry, &step, attempt)?;
+            let sent = self.send_step(vims, run, &entry, &step, attempt)?;
             return self.sent(run, &entry, &step, attempt, sent);
         };
         let shown = match vims.operation(&operation) {
@@ -1173,44 +1232,42 @@ impl Worker for VimsWorker<'_> {
             attempts: BTreeMap::from([(Step::Create.to_string(), 1)]),
             vims_id: None,
             session: None,
+            model: None,
+            effort: None,
+            launch: None,
+            sleep_starts: Default::default(),
         };
         self.write(&run, |vims| vims.workspaces.push(entry.clone()))?;
         self.state.keep_checkout(id, &chosen.path);
-        let sent = self.send(vims, &run, &entry, &Step::Create, 1)?;
+        let sent = self.send_step(vims, &run, &entry, &Step::Create, 1)?;
         self.sent(&run, &entry, &Step::Create, 1, sent)?;
         Ok(id)
     }
 
-    /// Turns are #362's: the run waits.
+    /// Writes the session's first body and starts turn 1 ([`turns`]).
     fn start_session(
         &self,
-        _workspace: WorkspaceId,
-        _start: FactoryStart,
-        _first: Message,
+        workspace: WorkspaceId,
+        start: FactoryStart,
+        first: Message,
     ) -> Result<SessionId, WorkerError> {
-        Err(WorkerError::Unreachable(
-            "the Vims worker starts no session yet (#362)".into(),
-        ))
+        self.start_session_of(workspace, start, first)
     }
 
-    /// Turns are #362's: the send could not be made.
+    /// Writes the message's body, if it has one, and starts the next turn with `--resume`, once
+    /// per ledger message ([`turns`]).
     fn send(
         &self,
-        _session: SessionId,
-        _message: Message,
-        _only_if_prompts: Option<u64>,
+        session: SessionId,
+        message: Message,
+        only_if_prompts: Option<u64>,
     ) -> Result<u64, SendRefused> {
-        Err(SendRefused::Failed {
-            reason: "the Vims worker sends no message yet (#362)".into(),
-            prompts: None,
-        })
+        self.send_of(session, message, only_if_prompts)
     }
 
-    /// Turns are #362's: the run waits.
-    fn turn(&self, _session: SessionId, _n: u64) -> Result<TurnText, WorkerError> {
-        Err(WorkerError::Unreachable(
-            "the Vims worker reads no turn yet (#362)".into(),
-        ))
+    /// Turn `n`'s final message, from what the view read of its result file ([`turns`]).
+    fn turn(&self, session: SessionId, n: u64) -> Result<TurnText, WorkerError> {
+        self.turn_of(session, n)
     }
 
     /// The output of a failed setup, which went through P2's comment rule when it was read, or
@@ -1229,8 +1286,8 @@ impl Worker for VimsWorker<'_> {
         })
     }
 
-    /// Records that the workspace's sessions are to end, then cancels what still runs in it
-    /// ([`ends`]). Ending a turn is #362's.
+    /// Records that the workspace's sessions are to end, then cancels what still runs in it and
+    /// ends its turn ([`ends`]).
     fn end_sessions(&self, workspace: WorkspaceId) -> Result<(), WorkerError> {
         self.end_sessions_of(workspace)
     }
@@ -1308,17 +1365,24 @@ pub struct VimsView {
     unreachable: Duration,
     workspaces: Vec<Record<Workspace>>,
     terminals: BTreeMap<TerminalId, (TerminalState, Option<i32>)>,
+    sessions: BTreeMap<SessionId, turns::Seen>,
+    session_by_workspace: BTreeMap<WorkspaceId, SessionId>,
 }
 
 impl VimsView {
-    /// Reads Vims once, with `vims github`: `vims` answers when it gives an answer or a refusal,
+    /// Reads Vims with `vims github`: `vims` answers when it gives an answer or a refusal,
     /// and does not when it times out, cannot run, gives nothing readable, or this machine
-    /// holds no token (`vims` is `None`). A refusal, an unusable token's included, is an answer,
-    /// as P2c's `FleetView` has it; whether the sign-in works is a condition of "Claiming",
-    /// which #364 builds. `now` is the sleep-counting clock; `state` keeps since
-    /// when `vims` has not answered. The workspaces are those of the newest `host_run` record
-    /// of each run of `repo`, owned by `me`, so a run finds them by name as it finds a fleet
-    /// workspace; a workspace's setup is read from `state`.
+    /// holds no token (`vims` is `None`). A refusal, an unusable token's included, is an
+    /// answer, as P2c's `FleetView` has it; whether the sign-in works is a condition of
+    /// "Claiming", which #364 builds. While it answers, the newest turn of each workspace that
+    /// this holder has not settled is read too ([`turns::read_session`]): its launch's
+    /// operation, `vims show`, and one short probe `vims exec`, a few calls per workspace with
+    /// a turn under way. What that read finds of a turn that runs or sleeps is left in `state`
+    /// for the same pass's tidy, which takes it, so a tidy acts on one read once. `now` is the
+    /// sleep-counting clock; `state` keeps since when `vims` has not answered. The workspaces
+    /// are those of the newest `host_run` record of each run of `repo`, owned by `me`, so a run
+    /// finds them by name as it finds a fleet workspace; a workspace's setup is read from
+    /// `state`.
     pub fn read(
         vims: Option<&dyn Vims>,
         state: &VimsState,
@@ -1332,6 +1396,10 @@ impl VimsView {
         let unreachable = state.heard(online, now);
         let mut workspaces = Vec::new();
         let mut terminals = BTreeMap::new();
+        let mut sessions = BTreeMap::new();
+        let mut session_by_workspace = BTreeMap::new();
+        // The turns are read only while Vims answers; otherwise from what this holder knows.
+        let reading = vims.filter(|_| online);
         for host in runs {
             let HostRunBody::Vims(vims) = &host.body;
             for w in &vims.workspaces {
@@ -1352,6 +1420,10 @@ impl VimsView {
                     },
                 });
                 terminals.insert(terminal, as_terminal(&state.setup(id)));
+                if let Some(seen) = turns::read_session(reading, state, host, w, project, me) {
+                    session_by_workspace.insert(id, seen.session);
+                    sessions.insert(seen.session, seen);
+                }
             }
         }
         VimsView {
@@ -1359,6 +1431,8 @@ impl VimsView {
             unreachable,
             workspaces,
             terminals,
+            sessions,
+            session_by_workspace,
         }
     }
 
@@ -1402,9 +1476,27 @@ impl HostSource for VimsView {
     fn unreachable_for(&self) -> Duration {
         VimsView::unreachable_for(self)
     }
+
+    fn session_state(&self, session: SessionId) -> Option<SessionState> {
+        self.sessions.get(&session).map(|seen| seen.state)
+    }
+
+    fn session_turn(&self, session: SessionId) -> Option<&SessionTurn> {
+        self.sessions.get(&session).map(|seen| &seen.turn)
+    }
+
+    fn session_of(&self, workspace: WorkspaceId) -> Option<Record<Session>> {
+        let session = self.session_by_workspace.get(&workspace)?;
+        self.sessions.get(session).map(|seen| seen.record.clone())
+    }
+
+    fn session_refused(&self, session: SessionId) -> Option<String> {
+        self.sessions.get(&session)?.refused.clone()
+    }
 }
 
 mod ends;
+mod turns;
 
 #[cfg(test)]
 mod tests;
