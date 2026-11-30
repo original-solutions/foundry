@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { VimsHost } from "./api";
 import { emptyState } from "./fleet";
-import { SettingsIntegrations } from "./SettingsIntegrations";
+import { refusalKey, SettingsIntegrations } from "./SettingsIntegrations";
 import { settings } from "./test-fixtures";
 import { json, mockFetch, pageProps, renderApp } from "./test-utils";
 
@@ -96,13 +96,17 @@ describe("SettingsIntegrations", () => {
       expect(calls).toHaveLength(0);
     });
 
-    it.each(["0", "-1", "1.5"])("sends nothing for a vCPU limit of %s, and says so on the vCPU row", async (text) => {
+    it.each(["0", "-1", "1.5", "5000000000"])("sends nothing for a vCPU limit of %s, and says so on the vCPU row", async (text) => {
       const calls = mockFetch();
       await show();
       type("vCPU limit", text);
       save();
       expect(await within(row("vCPU limit")).findByText(/must be a whole number, 1 or more/)).toBeDefined();
       expect(calls).toHaveLength(0);
+    });
+
+    it("puts the route's shape sentence beside the vCPU field", () => {
+      expect(refusalKey("the body is not owners, login and vcpu_limit, all of them")).toBe("vcpu_limit");
     });
 
     it("sends a vCPU limit of 1", async () => {

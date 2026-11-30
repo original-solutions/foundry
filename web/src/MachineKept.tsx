@@ -226,8 +226,10 @@ function Keys({ machine, held, editable }: { machine: MachineView; held?: Machin
 
 /**
  * One token row for each integration, as `integrations` lists them. A row is locked wherever the
- * section is, and also on a machine whose link speaks below the integration's protocol, with
- * the same reason; the rest of the section does not follow it.
+ * section is, and also on a machine whose link speaks below the integration's protocol, or
+ * whose held record does not report the integration's token flag (a peer that speaks the
+ * protocol but not the integration's name, which refuses the token), with the same reason; the
+ * rest of the section does not follow it.
  */
 function HostTokens({ machine, held, protocols, here }: { machine: MachineView; held?: MachineHeld; protocols: Record<string, number>; here?: string }) {
   const section = machineAccess(machine, protocols, here).kept;

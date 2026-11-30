@@ -25,12 +25,13 @@ const defs: (Field<Texts> & { name: string; help: string })[] = [
   { key: "vcpu_limit", label: "Vims vCPU limit", name: "vCPU limit", help: "The vCPU the lease holder counts its running Vims workspaces against." },
 ];
 
-/** The field a refusal names: owners, login or the vCPU limit when the reason mentions it, none otherwise. */
+/** The field a refusal names: the vCPU limit, owners or login when the reason mentions it, none otherwise. */
 export function refusalKey(reason: string): keyof Texts | undefined {
   const text = reason.toLowerCase();
+  // The route's shape sentence names all three; it belongs beside the vCPU field.
+  if (text.includes("vcpu")) return "vcpu_limit";
   if (text.includes("owners")) return "owners";
   if (text.includes("login")) return "login";
-  if (text.includes("vcpu")) return "vcpu_limit";
   return undefined;
 }
 
@@ -110,7 +111,7 @@ function VimsForm({ state }: { state: PageProps["state"] }) {
       return found;
     };
     const limit = values.vcpu_limit.trim() === "" ? NaN : Number(values.vcpu_limit);
-    if (!Number.isInteger(limit) || limit < 1) return refuse([{ key: "vcpu_limit", message: "The vCPU limit must be a whole number, 1 or more" }]);
+    if (!Number.isInteger(limit) || limit < 1 || limit > 4294967295) return refuse([{ key: "vcpu_limit", message: "The vCPU limit must be a whole number, 1 or more" }]);
     const sent = Object.keys(draft.edits) as (keyof Texts)[];
     const settle = draft.send(sent);
     try {
