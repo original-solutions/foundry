@@ -3319,7 +3319,7 @@ fn a_create_with_no_answer_then_a_kept_workspace_counts_nothing() {
 }
 
 #[test]
-fn a_pause_refused_on_three_passes_does_not_leave_the_gate_waiting_forever() {
+fn a_pause_refused_three_times_is_sent_no_more_and_the_gate_waits_until_vims_shows_it_at_rest() {
     let rig = Rig::new();
     set_up(&rig);
     rig.on("show", r#"{"id":"wsp_1","status":"running"}"#);
@@ -3328,8 +3328,15 @@ fn a_pause_refused_on_three_passes_does_not_leave_the_gate_waiting_forever() {
             .on("pause", Reply::refused("PRECONDITION_FAILED", "busy"));
         rig.on("show", r#"{"id":"wsp_1","status":"running"}"#);
     }
+    // Three refusals: each rest waits, and the gate is not made while the build workspace runs.
+    for _ in 0..3 {
+        assert!(rig.worker().rest(build_id()).is_err());
+    }
+    // A fourth rest sends no pause: it only looks, and still waits while Vims shows it running.
     assert!(rig.worker().rest(build_id()).is_err());
-    assert!(rig.worker().rest(build_id()).is_err());
+    assert_eq!(rig.calls_of("pause").len(), 3);
+    // Once Vims shows it at rest, the rest is done and the gate may be made.
+    rig.on("show", r#"{"id":"wsp_1","status":"paused"}"#);
     assert_eq!(rig.worker().rest(build_id()), Ok(()));
     assert_eq!(rig.calls_of("pause").len(), 3);
     // A show with no answer waits and spends no attempt.
