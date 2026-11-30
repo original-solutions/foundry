@@ -1,7 +1,8 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { focusManager } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { Usage } from "./Usage";
+// The extension is spelled out: on a case-insensitive disk (macOS) "./Usage" finds usage.ts first.
+import { Usage } from "./Usage.tsx";
 import { json, renderApp } from "./test-utils";
 import type { UsagePoint } from "./usage";
 
