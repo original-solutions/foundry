@@ -119,7 +119,7 @@ afterEach(() => {
 
 const Machines = createContext<MachineView[]>([]);
 
-async function show(machines: MachineView[], onChanges = vi.fn(), props: Partial<ComponentProps<typeof Board>> = {}, served = false, path = "/") {
+async function show(machines: MachineView[], onChanges = vi.fn(), props: Partial<ComponentProps<typeof Board>> = {}, served = false, path = "/", client = new QueryClient()) {
   function Shown() {
     const machines = useContext(Machines);
     const board = (
@@ -149,7 +149,6 @@ async function show(machines: MachineView[], onChanges = vi.fn(), props: Partial
     history: createMemoryHistory({ initialEntries: [path] }),
   });
   await router.load();
-  const client = new QueryClient();
   const tree = (list: MachineView[]) => (
     <Machines.Provider value={list}>
       <QueryClientProvider client={client}>
@@ -158,7 +157,7 @@ async function show(machines: MachineView[], onChanges = vi.fn(), props: Partial
     </Machines.Provider>
   );
   const view = render(tree(machines));
-  return { router, client, update: (next: MachineView[]) => view.rerender(tree(next)) };
+  return { router, client, update: (next: MachineView[]) => view.rerender(tree(next)), unmount: view.unmount };
 }
 
 const card = (name: string) => screen.getByRole("article", { name });
@@ -1109,6 +1108,44 @@ describe("The Quiet lane's sweep", () => {
     expect((await quiet().findByRole("status")).textContent).toBe(
       "1 kept: it has work archiving would lose. Archive it from its card. Could not archive 1 of the 2 empty workspaces: disk full.",
     );
+  });
+
+  it("keeps a sweep under way, and what it said, across leaving the lanes or the board and coming back", async () => {
+    const answer: Record<string, (r: Response) => void> = {};
+    answers["/api/workspaces/w7/archive"] = () => new Promise<Response>((done) => (answer.w7 = done));
+    answers["/api/workspaces/w9/archive"] = () => new Promise<Response>((done) => (answer.w9 = done));
+    const first = await show(fleet(swept(), two()), vi.fn(), {}, true);
+    fireEvent.click(quiet().getByRole("button", { name: "Archive 2 empty" }));
+    await quiet().findByRole("button", { name: "Archiving 2…" });
+    await act(() => first.router.navigate({ to: "/shipping" }));
+    expect(screen.queryByRole("region", { name: "Quiet" })).toBeNull();
+    await act(() => first.router.navigate({ to: "/" }));
+    expect(quiet().getByRole("button", { name: "Archiving 2…" }).hasAttribute("disabled")).toBe(true);
+    // Off the board altogether, as to a terminal, and back: a new board on the same page.
+    first.unmount();
+    const { unmount, client } = await show(fleet(swept(), two()), vi.fn(), {}, true, "/", first.client);
+    const busy = quiet().getByRole("button", { name: "Archiving 2…" });
+    expect(busy.hasAttribute("disabled")).toBe(true);
+    fireEvent.click(busy);
+    expect(archived()).toEqual(["/api/workspaces/w7/archive", "/api/workspaces/w9/archive"]);
+    unmount();
+    await act(async () => {
+      answer.w7!(json(409, { uncommitted: ["a.txt"], unpushed: [], submodules: [], detached: false }));
+      answer.w9!(json(500, { error: "disk full" }));
+    });
+    await show(fleet(swept(), two()), vi.fn(), {}, true, "/", client);
+    expect((await quiet().findByRole("status")).textContent).toBe(
+      "1 kept: it has work archiving would lose. Archive it from its card. Could not archive 1 of the 2 empty workspaces: disk full.",
+    );
+  });
+
+  it("leaves a workspace already being archived out of Archive N empty", async () => {
+    answers["/api/workspaces/w7/archive"] = () => new Promise<Response>(() => {});
+    const { client } = await show(fleet(swept(), two()), vi.fn(), {}, true);
+    act(() => void client.getMutationCache().build(client, archiveOf("w7")).execute(false));
+    fireEvent.click(await quiet().findByRole("button", { name: "Archive 1 empty" }));
+    await waitFor(() => expect(archived()).toEqual(["/api/workspaces/w7/archive", "/api/workspaces/w9/archive"]));
+    expect(archiveBodies.filter((a) => a.url.endsWith("/w7/archive"))).toHaveLength(1);
   });
 
   it("waits while the fleet shown is stale, both buttons disabled", async () => {

@@ -1,5 +1,5 @@
-import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
-import type { ReactNode } from "react";
+import { createLink, useRouterState } from "@tanstack/react-router";
+import type { AnchorHTMLAttributes, ReactNode, Ref } from "react";
 import type { FactoryStatus } from "./api";
 import { BoardIcon, MachinesIcon } from "./Board";
 import { FactoryIcon } from "./FactoryMark";
@@ -39,7 +39,7 @@ export function PhoneNav({
   return (
     <nav aria-label="Home" data-fleet data-stale={stale || undefined} className="grid shrink-0 grid-cols-4 border-t border-neutral-800 bg-neutral-900 pb-[env(safe-area-inset-bottom)] md:hidden">
       {places.map((place) => (
-        <Tab key={place.to} to={place.to} name={place.name} on={!sessions && place.current(path)} shown={sessions} icon={icons[place.to]} mark={place.mark} n={marks[place.mark]} onTap={onPage} />
+        <Tab key={place.to} to={place.to} name={place.name} on={!sessions && place.current(path)} icon={icons[place.to]} mark={place.mark} n={marks[place.mark]} onTap={onPage} />
       ))}
       <button type="button" aria-current={sessions ? "page" : undefined} onClick={onSessions} className={`${item} ${sessions ? "text-neutral-50" : "text-neutral-500 hover:text-neutral-200"}`}>
         {sessions && <Underline />}
@@ -58,15 +58,23 @@ function Underline() {
 }
 
 /**
- * One tab: a link, its page marked, with its mark (a count, or a red dot on the machines) and the words for it.
- * While the Sessions page shows (`shown`) no place is the current page, which a router link cannot say
- * of the place the address names (it marks that one itself), so the tab is a plain anchor then, that goes where the link would.
+ * The tab's anchor, which says itself whether its page is the current one (`current`). The router's
+ * Link marks the place the address names as current, but under the Sessions page no place is.
  */
-function Tab({ to, name, on, shown, icon, mark, n, onTap }: { to: PlacePath; name: string; on: boolean; shown: boolean; icon: ReactNode; mark: PlaceMark; n: number; onTap: () => void }) {
-  const navigate = useNavigate();
-  const className = `${item} ${on ? "text-neutral-50" : "text-neutral-500 hover:text-neutral-200"}`;
-  const body = (
-    <>
+function TabAnchor({ current, ref, ...props }: AnchorHTMLAttributes<HTMLAnchorElement> & { current: boolean; ref?: Ref<HTMLAnchorElement> }) {
+  return <a ref={ref} {...props} aria-current={current ? "page" : undefined} />;
+}
+
+/** A router link drawn as `TabAnchor`: the router's own click handling, with the tab's own current page. */
+const TabLink = createLink(TabAnchor);
+
+/**
+ * One tab: a link, its page marked, with its mark (a count, or a red dot on the machines) and the words for it.
+ * Tapping it also tells the bar (`onTap`), so a Sessions page that shows gives way to the place, even the one the address already is.
+ */
+function Tab({ to, name, on, icon, mark, n, onTap }: { to: PlacePath; name: string; on: boolean; icon: ReactNode; mark: PlaceMark; n: number; onTap: () => void }) {
+  return (
+    <TabLink to={to} current={on} onClick={onTap} className={`${item} ${on ? "text-neutral-50" : "text-neutral-500 hover:text-neutral-200"}`}>
       {on && <Underline />}
       <span className="relative [&>svg]:size-5">
         {icon}
@@ -81,26 +89,6 @@ function Tab({ to, name, on, shown, icon, mark, n, onTap }: { to: PlacePath; nam
         {name}
         {n > 0 && <span className="sr-only">, {markWords(mark, n)}</span>}
       </span>
-    </>
-  );
-  if (!shown)
-    return (
-      <Link to={to} aria-current={on ? "page" : undefined} onClick={onTap} className={className}>
-        {body}
-      </Link>
-    );
-  return (
-    <a
-      href={to}
-      onClick={(event) => {
-        if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
-        event.preventDefault();
-        onTap();
-        void navigate({ to });
-      }}
-      className={className}
-    >
-      {body}
-    </a>
+    </TabLink>
   );
 }

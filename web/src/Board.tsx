@@ -1,4 +1,4 @@
-import { useMutation, useMutationState, useQuery } from "@tanstack/react-query";
+import { useMutation, useMutationState, useQuery, type MutationState } from "@tanstack/react-query";
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import { ARCHIVE_ICON, TerminalMenu, useTerminalActions } from "./TerminalMenu";
 import { Children, useId, useState } from "react";
@@ -130,7 +130,10 @@ export function Board({
   const withAlerts = alerts.present && !board.some((l) => l.lane === "needs") ? [{ lane: "needs" as const, cards: [] as Card[] }, ...board] : board;
   // The sweep is in the Quiet lane's header, so the lane stays while it has something to do, though no card is quiet.
   const over = workspaces.flatMap(ended);
-  const empty = workspaces.filter((w) => rowsOf(w).length === 0 && factoryLetsGo(w)).map((w) => w.id);
+  const sweep = useSweep();
+  // A workspace already being archived (`archiveOf`'s key), by the sweep or from its card, is not offered again.
+  const archiving = new Set(useMutationState({ filters: { mutationKey: ["archive"], status: "pending" }, select: (m) => String(m.options.mutationKey?.[1]) }));
+  const empty = workspaces.filter((w) => rowsOf(w).length === 0 && factoryLetsGo(w) && !archiving.has(w.id)).map((w) => w.id);
   const shown = (over.length > 0 || empty.length > 0) && !withAlerts.some((l) => l.lane === "quiet") ? [...withAlerts, { lane: "quiet" as const, cards: [] as Card[] }] : withAlerts;
   const [layout, setLayout] = useState(loadLayout);
   const relayout = (next: Layout) => {
@@ -197,7 +200,7 @@ export function Board({
                       count={lane === "needs" ? waiting : cards.length}
                       list={layout === "list"}
                       after={lane === "needs" ? <FleetAlerts {...alerts} /> : undefined}
-                      actions={lane === "quiet" ? <Tidy over={over} empty={empty} stale={stale} /> : undefined}
+                      actions={lane === "quiet" ? <Tidy over={over} empty={empty} stale={stale} sweep={sweep} /> : undefined}
                     >
                       {cards.map((card) => (
                         <Shown key={card.workspace.id} card={card} showMachine={several} onChanges={onChanges} />
@@ -312,6 +315,36 @@ function LaneSection({
   );
 }
 
+/** The sweep's key: one sweep at a time, whichever view started it. */
+const SWEEP = ["sweep"];
+
+/** What a sweep did: of how many, how many the daemon kept, how many failed and the first failure. */
+interface Swept {
+  of: number;
+  kept: number;
+  failed: number;
+  why: unknown;
+}
+
+/**
+ * Archiving every empty workspace in one go, under `SWEEP`'s key, so its state outlives the lane
+ * that started it: leaving the lanes or the board mid-sweep and coming back still finds it under
+ * way (`pending`, of `count`), then what it kept and could not archive (`said`).
+ */
+function useSweep() {
+  const one = useArchive();
+  const archive = useMutation({
+    mutationKey: SWEEP,
+    mutationFn: async (ids: string[]): Promise<Swept> => {
+      const results = await Promise.allSettled(ids.map((id) => one.start(id, false)));
+      const failed = results.flatMap((r) => (r.status === "rejected" ? [r.reason as unknown] : []));
+      return { of: ids.length, kept: results.filter((r) => r.status === "fulfilled" && r.value !== null).length, failed: failed.length, why: failed[0] };
+    },
+  });
+  const last = useMutationState({ filters: { mutationKey: SWEEP }, select: (m) => m.state as MutationState<Swept, Error, string[]> }).at(-1);
+  return { start: archive.mutate, pending: last?.status === "pending", count: last?.variables?.length ?? 0, said: last?.status === "success" ? last.data : undefined };
+}
+
 /**
  * The board's sweep, in the Quiet lane's header: clear every terminal that ended (`over`), and
  * archive every workspace left with no terminals (`empty`), on every machine the board shows.
@@ -321,19 +354,11 @@ function LaneSection({
  * be archived and why. While the fleet shown is not the daemon's live word (`stale`), both wait:
  * what it lists as ended or empty may not be.
  */
-function Tidy({ over, empty, stale }: { over: string[]; empty: string[]; stale: boolean }) {
+function Tidy({ over, empty, stale, sweep }: { over: string[]; empty: string[]; stale: boolean; sweep: ReturnType<typeof useSweep> }) {
   const terminals = useTerminalActions();
-  const one = useArchive();
-  const archive = useMutation({
-    mutationFn: async (ids: string[]) => {
-      const results = await Promise.allSettled(ids.map((id) => one.start(id, false)));
-      const failed = results.flatMap((r) => (r.status === "rejected" ? [r.reason as unknown] : []));
-      return { of: ids.length, kept: results.filter((r) => r.status === "fulfilled" && r.value !== null).length, failed: failed.length, why: failed[0] };
-    },
-  });
   const action = "rounded px-1.5 py-0.5 text-xs text-neutral-400 hover:bg-neutral-800 hover:text-neutral-200 disabled:opacity-50";
   // What was kept or could not be archived is still empty, so the line stays until those go too.
-  const { kept = 0, failed = 0, of = 0, why = undefined } = archive.data ?? {};
+  const { kept = 0, failed = 0, of = 0, why = undefined } = sweep.said ?? {};
   const said = [
     kept > 0 && `${kept} kept: ${kept === 1 ? "it has" : "they have"} work archiving would lose. Archive ${kept === 1 ? "it from its card" : "them from their cards"}.`,
     failed > 0 && couldNot(`archive ${failed} of the ${of} empty workspaces`, why),
@@ -345,16 +370,16 @@ function Tidy({ over, empty, stale }: { over: string[]; empty: string[]; stale: 
           Clear {over.length} ended
         </button>
       )}
-      {empty.length > 0 && (
+      {(empty.length > 0 || sweep.pending) && (
         // One click and no confirm: the archive is never forced, so the daemon keeps any workspace with work to lose, and branches stay.
         <button
           type="button"
-          onClick={() => archive.mutate(empty)}
-          disabled={stale || archive.isPending}
+          onClick={() => sweep.start(empty)}
+          disabled={stale || sweep.pending}
           title="Archive every workspace on the machines the board shows with no terminals left. Their branches stay; one with work archiving would lose is kept."
           className={action}
         >
-          {archive.isPending ? `Archiving ${archive.variables.length}…` : `Archive ${empty.length} empty`}
+          {sweep.pending ? `Archiving ${sweep.count}…` : `Archive ${empty.length} empty`}
         </button>
       )}
       {empty.length > 0 && said.length > 0 && (
