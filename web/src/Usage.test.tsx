@@ -155,10 +155,10 @@ describe("the Usage module's name", () => {
     const files = Object.keys(everySource).map((path) => path.replace(/^\.\//, ""));
     const wrong: string[] = [];
     for (const [path, source] of Object.entries(everySource)) {
-      const dir = path.replace(/^\.\//, "").replace(/[^/]*$/, "");
-      for (const [, spec] of source.matchAll(/from "(\.\/[^"]+)"/g)) {
+      const dir = path.replace(/^\.\//, "").split("/").slice(0, -1);
+      for (const [, spec] of source.matchAll(/(?:from |import\()"(\.\.?\/[^"]+)"/g)) {
         if (/\.[cm]?[jt]sx?$/.test(spec)) continue;
-        const target = dir + spec.slice(2);
+        const target = spec.split("/").reduce((at, part) => (part === "." ? at : part === ".." ? at.slice(0, -1) : [...at, part]), dir).join("/");
         for (const ext of [".ts", ".tsx"]) {
           const sensitive = files.find((f) => f === target + ext);
           const insensitive = files.find((f) => f.toLowerCase() === (target + ext).toLowerCase());
