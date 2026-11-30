@@ -469,15 +469,24 @@ mod tests {
     const LINKED: &str =
         r#"{"installations":[{"account":{"login":"Trilogy-Care"},"login":"tomkaczocha"}]}"#;
 
+    const PROFILE: &str = r#"{"skills":["factory-build"]}"#;
+
     fn template(repo: &str, extra: &str) -> Reply {
         Reply::ok(format!(
-            r#"{{"template":{{"name":"t","sources":[{{"repo":"{repo}","path":"/w/portal"}}]{extra}}}}}"#
+            r#"{{"template":{{"name":"t","vcpu":4,"sources":[{{"repo":"{repo}","path":"/w/portal"}}]{extra}}}}}"#
+        ))
+    }
+
+    fn no_vcpu(repo: &str) -> Reply {
+        Reply::ok(format!(
+            r#"{{"template":{{"name":"t","sources":[{{"repo":"{repo}","path":"/w/portal"}}]}}}}"#
         ))
     }
 
     fn fake(templates: &[Reply]) -> FakeVims {
         let fake = FakeVims::new();
         fake.on("github", Reply::ok(LINKED));
+        fake.on("profile show", Reply::ok(PROFILE));
         for reply in templates {
             fake.on("templates show", reply.clone());
         }
@@ -572,9 +581,63 @@ mod tests {
         assert!(!why.contains("other"), "{why}");
     }
 
+    #[tokio::test]
+    async fn a_template_that_gives_no_vcpu_is_refused_as_a_pass_would() {
+        let (why, field) = refusal(fake(&[no_vcpu("Trilogy-Care/portal")]), &ask()).await;
+        assert_eq!(
+            why,
+            "cannot turn vims on: the template gives no vCPU, so its room cannot be counted"
+        );
+        assert_eq!(field, Some("template"));
+        let mut gated = ask();
+        gated.gate_template = Some("gate".into());
+        let (why, field) = refusal(by_template(no_vcpu("Trilogy-Care/portal")), &gated).await;
+        assert_eq!(
+            why,
+            "cannot turn vims on: the gate template gives no vCPU, so its room cannot be counted"
+        );
+        assert_eq!(field, Some("gate_template"));
+        assert_eq!(
+            TemplateProblem::NoVcpu.says(),
+            "gives no vCPU, so its room cannot be counted"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_profile_without_the_factory_build_skill_is_refused_as_a_pass_would() {
+        let fake = fake(&[template("Trilogy-Care/portal", "")]);
+        fake.on("profile show", Reply::ok(r#"{"skills":["other"]}"#));
+        let (why, field) = refusal(fake, &ask()).await;
+        assert_eq!(
+            why,
+            "cannot turn vims on: the Vims profile does not hold the factory-build skill"
+        );
+        assert_eq!(field, Some("on"));
+        assert_eq!(
+            SkillProblem::Missing.says(),
+            "the Vims profile does not hold the factory-build skill"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_profile_that_cannot_be_asked_is_refused_as_vims_not_asked() {
+        let silent = fake(&[template("Trilogy-Care/portal", "")]);
+        silent.on("profile show", Reply::timeout());
+        let (why, field) = refusal(silent, &ask()).await;
+        assert!(why.contains("Vims could not be asked"), "{why}");
+        assert_eq!(field, Some("on"));
+        let none = FakeVims::new();
+        none.on("github", Reply::ok(LINKED));
+        none.on("templates show", template("Trilogy-Care/portal", ""));
+        let (why, field) = refusal(none, &ask()).await;
+        assert!(why.contains("Vims could not be asked"), "{why}");
+        assert_eq!(field, Some("on"));
+    }
+
     fn by_template(gate: Reply) -> testing::ByTemplate {
         let github = FakeVims::new();
         github.on("github", Reply::ok(LINKED));
+        github.on("profile show", Reply::ok(PROFILE));
         let build = FakeVims::new();
         build.on("templates show", template("Trilogy-Care/portal", ""));
         let gated = FakeVims::new();
@@ -670,7 +733,8 @@ mod tests {
     async fn a_change_of_templates_asks_nothing_of_the_login_and_leads_with_the_change() {
         let mut change = ask();
         change.login = None;
-        // Vims has no logins scripted: a `github` call would fail the ask.
+        // Vims has no logins or profile scripted: a `github` or `profile show` call would fail
+        // the ask, and the calls are checked below.
         let fake = FakeVims::new();
         fake.on("templates show", template("Trilogy-Care/portal", ""));
         let vims = Arc::new(fake);
@@ -680,7 +744,7 @@ mod tests {
             vims.calls()
                 .iter()
                 .all(|call| call.command() == "templates show"),
-            "{:?}",
+            "a change asks of neither the login nor the profile: {:?}",
             vims.calls()
         );
         let retired = FakeVims::new();

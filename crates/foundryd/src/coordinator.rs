@@ -4762,11 +4762,12 @@ mod tests {
             )),
         );
         vims.on("templates show", good_template());
+        vims.on("profile show", Reply::ok(r#"{"skills":["factory-build"]}"#));
     }
 
     fn good_template() -> Reply {
         Reply::ok(
-            r#"{"template":{"name":"portal","sources":[{"repo":"Trilogy-Care/portal","path":"/w/portal"}]}}"#,
+            r#"{"template":{"name":"portal","vcpu":4,"sources":[{"repo":"Trilogy-Care/portal","path":"/w/portal"}]}}"#,
         )
     }
 
@@ -5241,6 +5242,37 @@ mod tests {
             why.contains("the gate template does not exist on Vims"),
             "{why}"
         );
+    }
+
+    #[tokio::test]
+    async fn turning_vims_on_is_refused_for_a_template_that_gives_no_vcpu() {
+        let h = hosted(|_| {});
+        linked(&h.vims, "tomkaczocha");
+        h.vims.on(
+            "templates show",
+            Reply::ok(
+                r#"{"template":{"name":"t","sources":[{"repo":"Trilogy-Care/portal","path":"/w"}]}}"#,
+            ),
+        );
+        let (why, field) = refusal(&h, &turn_on("portal")).await;
+        assert_eq!(field, Some("template"));
+        assert!(why.contains("the template gives no vCPU"), "{why}");
+        assert!(stored_host(&h).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn turning_vims_on_is_refused_for_a_profile_without_the_factory_build_skill() {
+        let h = hosted(|_| {});
+        linked(&h.vims, "tomkaczocha");
+        h.vims
+            .on("profile show", Reply::ok(r#"{"skills":["other"]}"#));
+        let (why, field) = refusal(&h, &turn_on("portal")).await;
+        assert_eq!(field, Some("on"));
+        assert!(
+            why.contains("the Vims profile does not hold the factory-build skill"),
+            "{why}"
+        );
+        assert!(stored_host(&h).await.is_none());
     }
 
     #[tokio::test]
