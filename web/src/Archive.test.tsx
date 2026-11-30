@@ -383,25 +383,52 @@ describe("ArchiveDialog", () => {
       expect(onArchive).not.toHaveBeenCalled();
     });
 
-    it("keeps asking while it is open when the run is stopped or held up meanwhile, and shows the run's new stage", async () => {
-      const onArchive = vi.fn();
-      stub(() => json(200, changes));
-      const stuck = withFactory(fixLoginFleet(), factoryStatus("p1", {}, { [RUN]: { kind: "stuck", workspaces: ["w1"], reason: "stopped by hand" } }))[0].workspaces[0];
-      let hold: () => void = () => {};
+    /** Shows the dialog for `first`, and gives back a way to show `next` in its place while it stays open. */
+    async function showThen(first: WorkspaceView, onArchive = vi.fn()) {
+      let swap: (next: WorkspaceView) => void = () => {};
       function Shown() {
-        const [view, setView] = useState(built());
-        hold = () => setView(stuck);
+        const [view, setView] = useState(first);
+        swap = setView;
         return <ArchiveDialog workspace={view} machine={studio} here={ME} onClose={vi.fn()} onArchive={onArchive} />;
       }
       await renderApp(<Shown />);
       const dialog = await screen.findByRole("dialog", { name: "Archive fix login?" });
-      act(() => hold());
+      return { dialog, swap: (next: WorkspaceView) => act(() => swap(next)) };
+    }
 
-      const factory = within(dialog).getByRole("region", { name: "Factory run" });
-      expect(factory.textContent).toContain("Stuck · stopped by hand");
+    it("says so, and offers only Close in Leave it running's place, when the run is stopped, held up or gone while it is open", async () => {
+      const stuck = withFactory(fixLoginFleet(), factoryStatus("p1", {}, { [RUN]: { kind: "stuck", workspaces: ["w1"], reason: "stopped by hand" } }))[0].workspaces[0];
+      for (const next of [stuck, fixLogin()]) {
+        const onArchive = vi.fn();
+        stub(() => json(200, changes));
+        const { dialog, swap } = await showThen(built(), onArchive);
+        fireEvent.click(within(dialog).getByRole("button", { name: "Archive anyway…" }));
+        swap(next);
+
+        const factory = within(dialog).getByRole("region", { name: "Factory run" });
+        if (next === stuck) expect(factory.textContent).toContain("Stuck · stopped by hand");
+        expect(factory.textContent).toContain("The run is no longer live, so the factory no longer looks after this workspace. Close this and archive it again to see what archiving does now.");
+        expect(factory.textContent).not.toMatch(/still running|resumes the run/);
+        expect(within(dialog).queryByRole("button", { name: "Stop the run instead" })).toBeNull();
+        expect(within(dialog).queryByRole("button", { name: "Archive anyway…" })).toBeNull();
+        expect(within(dialog).queryByRole("button", { name: "End the run and archive" })).toBeNull();
+        expect(within(dialog).queryByRole("button", { name: "Leave it running" })).toBeNull();
+        expect(within(dialog).queryByRole("button", { name: "Archive" })).toBeNull();
+        expect(within(dialog).getByRole("button", { name: "Close" }).className).toBe(primaryButton);
+        expect(onArchive).not.toHaveBeenCalled();
+        cleanup();
+      }
+    });
+
+    it("asks first once a live run shows up while it is open, as when the factory status arrives late", async () => {
+      stub(() => json(200, changes));
+      const { dialog, swap } = await showThen({ ...fixLogin(), statusUnknown: true });
+      expect(within(dialog).getByRole("button", { name: "Archive" })).toBeDefined();
+      swap(built());
+
+      expect(within(dialog).getByRole("region", { name: "Factory run" })).toBeDefined();
       expect(within(dialog).getByRole("button", { name: "Leave it running" })).toBeDefined();
       expect(within(dialog).queryByRole("button", { name: "Archive" })).toBeNull();
-      expect(onArchive).not.toHaveBeenCalled();
     });
 
     it("gives today's dialog back when the archive it sent failed, and archives again from there", async () => {
