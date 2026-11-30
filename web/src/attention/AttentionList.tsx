@@ -72,7 +72,14 @@ const oneLine: ReadonlySet<string> = new Set<AttentionKind>(["machine_offline", 
 
 /** Where a one-line kind sends a person, if anywhere. */
 function Where({ item }: { item: AttentionItem }) {
-  if (item.kind === "machine_offline" || item.kind === "disk_low" || item.kind === "gateway_unhealthy")
+  // The gateway's keys are set on its machine's page (Settings → Machines → it), so that is where its alert goes.
+  if (item.kind === "gateway_unhealthy")
+    return (
+      <Link to="/settings/machines/$machine" params={{ machine: item.machine }} className="text-sky-400 hover:text-sky-300">
+        Settings
+      </Link>
+    );
+  if (item.kind === "machine_offline" || item.kind === "disk_low")
     return (
       <Link to="/machines" className="text-sky-400 hover:text-sky-300">
         Machines
@@ -213,7 +220,8 @@ function Line({ item, machine, todo, where, acting, className }: { item: Attenti
           <span aria-hidden="true" className="text-neutral-500">
             {open ? "▾" : "▸"}
           </span>
-          <span className="truncate">
+          {/* Open, it wraps, so a phone shows the whole line. */}
+          <span className={open ? "" : "truncate"}>
             <Ticks text={collapsed(item.what)} />
           </span>
         </button>
@@ -227,9 +235,12 @@ function Line({ item, machine, todo, where, acting, className }: { item: Attenti
       </div>
       {open && (
         <div className="space-y-1 py-1 pl-4">
-          <p className="whitespace-pre-line text-neutral-300">
-            <Ticks text={item.what} />
-          </p>
+          {/* The whole of what happened, when the line above is not all of it already. */}
+          {item.what !== collapsed(item.what) && (
+            <p className="whitespace-pre-line text-neutral-300">
+              <Ticks text={item.what} />
+            </p>
+          )}
           {todo !== null && (
             <p className="text-neutral-400">
               <Ticks text={todo} />

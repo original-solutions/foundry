@@ -74,7 +74,8 @@ export function TabStrip({ workspace, machine, active, changed, apart = false }:
                   <span className={`flex min-w-0 shrink-[8] ${list.length < 2 ? "max-md:hidden" : ""} ${fresh ? "font-semibold text-neutral-100" : ""}`}>
                     <Named name={row.name} title={row.title} />
                   </span>
-                  {(current || fresh) && <StateLabel of={row} className={`min-w-0 truncate font-medium ${glyphText[row.glyph]}`} />}
+                  {/* Whole while the name has room to give (flex shrink is weighted by width, so a shrinking state lost its last letters); cut only when it alone is wider than the tab beside its glyph. */}
+                  {(current || fresh) && <StateLabel of={row} className={`max-w-[calc(100%-1.3125rem)] shrink-0 truncate font-medium ${glyphText[row.glyph]}`} />}
                 </Link>
               </TerminalMenu>
             )}

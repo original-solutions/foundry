@@ -314,7 +314,14 @@ function Layout() {
   const alerts: FleetAlertsSummary = { count: fleetAlerts.items.length, failed: fleetAlerts.error !== null, present: fleetAlerts.present };
   const next = upNext(machines, terminalId);
   const standing = useOpenStanding(terminalId, located !== undefined && needsYouIn(located.glyph, located.workspace.factory));
-  useShortcut("j", next ? () => show(next.next.terminal) : undefined);
+  // With nothing to go to, Cmd+J says so for a moment rather than doing nothing (or Chrome opening Downloads).
+  const [noneNext, setNoneNext] = useState(0);
+  useEffect(() => {
+    if (!noneNext) return;
+    const timer = setTimeout(() => setNoneNext(0), 2500);
+    return () => clearTimeout(timer);
+  }, [noneNext]);
+  useShortcut("j", () => (next ? show(next.next.terminal) : setNoneNext((n) => n + 1)));
   const commands = useCommands({
     screen: terminalId ? "terminal" : onMachines ? "machines" : onFactory ? "factory" : onSettings ? "settings" : lens && lens !== "lanes" ? lens : "board",
     next,
@@ -381,6 +388,11 @@ function Layout() {
                   {/* In the flow, so what is below gives up the room it takes; none while all are empty, and at most half the screen. The alerts chip sits beside the strip; on the first-run page the waiting list sits there, and the Fleet alerts group takes a row of its own. */}
                   <div className="flex max-h-[50dvh] shrink-0 flex-wrap content-start gap-2 overflow-y-auto p-2 empty:hidden">
                     {!lanesShown && next && <NextUp next={next.next} others={next.others} open={standing} />}
+                    {!next && noneNext > 0 && (
+                      <p role="status" className="flex-none self-start rounded-lg border border-neutral-700 bg-neutral-900 px-3 py-2 text-sm text-neutral-300 shadow-lg shadow-black/50">
+                        {located && needsYouIn(located.glyph, located.workspace.factory) ? "Nothing else needs you" : "Nothing needs you"}
+                      </p>
+                    )}
                     {firstRun && <WaitingList />}
                     {firstRun && fleetAlerts.present && (
                       // A row of its own, so its one-line alerts have the width their text takes.
