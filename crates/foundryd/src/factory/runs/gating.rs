@@ -6526,8 +6526,7 @@ mod tests {
             stop_by_hand(&rig, &run);
             closed_by_the_merge(&rig, &hub);
             assert_eq!(go(&rig, &run), GateStep::Ended);
-            assert!(rig.finished(&run));
-            assert!(rig.sim.writes().is_empty(), "{:?}", rig.sim.writes());
+            assert_finished_not_stuck(&rig, &run);
         }
 
         fn decided(rig: &Rig, run: &RunId) {
@@ -6556,7 +6555,7 @@ mod tests {
             decided(&rig, &run);
             closed_by_the_merge(&rig, &hub);
             assert_eq!(go(&rig, &run), GateStep::Ended);
-            assert!(rig.finished(&run));
+            assert_finished_not_stuck(&rig, &run);
         }
 
         fn reasoned(rig: &Rig, run: &RunId) {
@@ -6577,6 +6576,7 @@ mod tests {
             closed_by_a_person(&rig);
             assert_eq!(go(&rig, &run), GateStep::Abandoned);
             assert!(rig.finished(&run));
+            assert!(rig.sim.writes().is_empty(), "{:?}", rig.sim.writes());
         }
 
         #[test]
@@ -6586,6 +6586,7 @@ mod tests {
             closed_by_the_merge(&rig, &hub);
             assert_eq!(go(&rig, &run), GateStep::Ended);
             assert!(rig.finished(&run));
+            assert!(rig.sim.writes().is_empty(), "{:?}", rig.sim.writes());
         }
 
         #[test]
@@ -6689,7 +6690,12 @@ mod tests {
             fifth_failure(&mut rig, &run);
             let events = rig.events(&run);
             let answer = interrupted(&rig.ctx(), &run, &events).unwrap();
-            assert!(matches!(answer, Interrupted::Stuck { .. }), "{answer:?}");
+            assert_eq!(
+                answer,
+                Interrupted::Stuck {
+                    reason: "the gate could not run: disk full".into()
+                }
+            );
         }
     }
 
