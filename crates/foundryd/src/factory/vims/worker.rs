@@ -37,8 +37,8 @@ use foundry_proto::state::{SessionState, TerminalState};
 
 use super::ids::{session_id, setup_terminal, workspace_id};
 use super::{
-    Change, Egress, Exec, OpState, Operation, Refusal, Role, Step, Template, Vims, VimsError,
-    WorkspaceState, key,
+    Change, Egress, Exec, OpState, Operation, PRECONDITION_FAILED, Refusal, Role, Step, Template,
+    Vims, VimsError, WorkspaceState, key,
 };
 use crate::factory::gate;
 use crate::factory::github::read::{is_branch_path, is_plain_ref_name};
@@ -72,20 +72,33 @@ enum Retry {
     Fail(String),
 }
 
-/// The one rule for what is sent again, from P2c: a step is tried again under the next attempt
-/// only where P2c names a retry, and never after Vims may have taken the call. "Keys": a call
-/// Vims refused is tried again under the next attempt number "only where this spec says it is
-/// tried again"; the one place it says so for a build's setup is "Claiming" (V10): a `create`
-/// refused for quota, credit or a member's limit waits and is tried again (with no end here;
-/// #364 adds when). A refusal made nothing, so no workspace is left behind. Any other refusal
-/// of a `create`, and any refusal of an exec step even for a limit, ends the setup with the
-/// refusal through P2's comment rule: resending a key Vims answered would only return the same
-/// answer. A `provision` that ran and failed is a result and is never run again.
+/// The one rule for what is sent again, from P2c, by step: a call Vims refused is tried again
+/// under the next attempt number only where P2c says it is ("Keys"), since resending a key
+/// Vims answered would only return the same answer. A refusal made nothing, so nothing is left
+/// behind. The places:
+///
+/// - a `create` refused for quota, credit or a member's limit waits and is tried again, with no
+///   end here (#364 adds when): "Claiming", V10;
+/// - a `start` refused for the same limits waits the same way, whether it wakes a workspace put
+///   at rest or starts one Vims put to sleep: V10 and V12;
+/// - a `body` or a `turn` refused with `PRECONDITION_FAILED` says the workspace is not running,
+///   and says nothing of the process ("Session state"): it is sent under the next attempt once
+///   the workspace runs, a body only after the `vims start` has been taken.
+///
+/// Any other refusal ends the step with the refusal through P2's comment rule: for a setup
+/// command, the setup, for a body or a turn, the launch, which is then a refused launch. A
+/// `provision` that ran and failed is a result and is never run again.
 fn retry(step: &Step, refusal: &Refusal) -> Retry {
-    if *step == Step::Create && refusal.limit.is_some() {
-        return Retry::Again;
+    let again = match step {
+        Step::Create | Step::Start(_) => refusal.limit.is_some(),
+        Step::Body(_) | Step::Turn(_) => refusal.code == PRECONDITION_FAILED,
+        _ => false,
+    };
+    if again {
+        Retry::Again
+    } else {
+        Retry::Fail(text::for_comment(&format!("Vims refused it: {refusal}")))
     }
-    Retry::Fail(text::for_comment(&format!("Vims refused it: {refusal}")))
 }
 
 /// What this holder knows of one workspace's setup.

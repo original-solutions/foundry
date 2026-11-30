@@ -247,6 +247,10 @@ impl Refusal {
     }
 }
 
+/// The code Vims refuses a call with when the workspace is not in a state to take it, such as
+/// one that is not running.
+pub const PRECONDITION_FAILED: &str = "PRECONDITION_FAILED";
+
 /// The codes read as Vims's refusal, besides those of a [`Limit`]: each says Vims answered
 /// and took nothing. P2c saw the first two; the rest are guesses at codes that only an answer
 /// from Vims can carry. Any other code says nothing of whether Vims took the call: a server's
@@ -254,7 +258,7 @@ impl Refusal {
 /// `CONFLICT`, `ALREADY_EXISTS`).
 const REFUSALS: [&str; 10] = [
     "IDEMPOTENCY_KEY_REUSED",
-    "PRECONDITION_FAILED",
+    PRECONDITION_FAILED,
     "NOT_FOUND",
     "UNAUTHORIZED",
     "UNAUTHENTICATED",

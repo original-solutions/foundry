@@ -24,6 +24,10 @@ use crate::factory::vims::turns as scripts;
 use crate::factory::vims::turns::{Probe, TurnResult};
 use crate::sessions::factory::BODY_PATH;
 
+/// Why a session is not started while the secret store cannot be read.
+const UNREADABLE: &str =
+    "the secret store cannot be read, so the session's first message is not written";
+
 /// The name of the hold the holder renews while a turn runs.
 const HOLD: &str = "foundry";
 
@@ -135,7 +139,7 @@ fn hidden(text: &str, repo: &str) -> String {
     let Some((before, last)) = split_last_line(text) else {
         return text::for_comment(text);
     };
-    let well_formed = matches!(last, "FACTORY-STOP: needs-info" | "FACTORY-STOP: stuck")
+    let well_formed = matches!(last, result_line::NEEDS_INFO_LINE | result_line::STUCK_LINE)
         || matches!(
             result_line::read(Some(text), repo),
             SessionResult::Done { .. }
@@ -321,7 +325,8 @@ fn settle(
     let key = key_of(run, entry, &Step::Turn(n));
     let op = op_by_key(vims, state, workspace, &key).ok()??;
     // The launch was taken and the turn is not settled: its workspace is held awake, whatever
-    // else this pass cannot read, until the turn is settled or the workspace is seen asleep.
+    // else this pass cannot read, until the turn is settled or Vims shows the workspace in
+    // any state but running.
     state.set_flags(workspace, true, false);
     let launched = vims.operation(&op).ok()?;
     if matches!(launched.state, OpState::Running | OpState::Other(_)) {
@@ -330,14 +335,17 @@ fn settle(
     let vims_id = entry.vims_id.as_deref()?;
     match vims.show(vims_id).ok()?.state {
         WorkspaceState::Running => {}
-        // Put to sleep by Vims, and not by our own pause: the holder starts it again.
+        // Put to sleep by Vims, and not by our own pause: the holder starts it again. Nothing
+        // runs in it, so nothing is held awake, and one the run put at rest is left alone.
         WorkspaceState::Paused | WorkspaceState::Asleep => {
-            if !Rounds::of(entry).at_rest() && !turns_ending(entry) {
-                state.set_flags(workspace, false, true);
-            }
+            let asleep = !Rounds::of(entry).at_rest() && !turns_ending(entry);
+            state.set_flags(workspace, false, asleep);
             return None;
         }
-        _ => return None,
+        _ => {
+            state.set_flags(workspace, false, false);
+            return None;
+        }
     }
     let dir = scripts::session_dir(session_id(run, entry.role));
     match probe_turn(vims, state, workspace, vims_id, &dir, n)? {
@@ -369,15 +377,13 @@ fn settle(
     }
 }
 
-/// What the carry-on of one launch step found.
-enum Launching {
-    /// Vims has the operation of the step.
-    Op(String),
+/// Why a launch step has no operation this pass.
+enum Held {
     /// Nothing can be sent yet: tried again next pass.
     Wait,
     /// The workspace sleeps: it is started, and the step is sent on a later pass.
     Asleep,
-    /// Vims refused the step for a precondition or a limit: it goes under its next attempt.
+    /// Vims refused the step where [`retry`] sends it again: it goes under its next attempt.
     Again,
     /// Vims refused the step for good: the launch never happened.
     Refused(String),
@@ -439,20 +445,19 @@ impl VimsWorker<'_> {
                 "the first message has a body and its line names no file".into(),
             ));
         }
-        // What the machine knows to be secret is hidden before anything is written or sent.
-        let hide = &self.scope.hide;
-        let line = hide(
-            &first
-                .line
-                .replace(BODY_PATH, &scripts::body_path(session, 1)),
-        );
         let body = first.body.map(|body| {
-            hide(&body.replacen(
+            body.replacen(
                 &token_sentence(&start.login),
                 &host_token_sentence(HostKind::Vims, &start.login),
                 1,
-            ))
+            )
         });
+        let line = first
+            .line
+            .replace(BODY_PATH, &scripts::body_path(session, 1));
+        let Some((line, body)) = self.hidden_launch(line, body) else {
+            return Err(WorkerError::Unreachable(UNREADABLE.into()));
+        };
         let has_body = body.is_some();
         let written = self.write_entry(&run, entry.role, |e| {
             e.model = Some(start.model);
@@ -506,6 +511,12 @@ impl VimsWorker<'_> {
         if message.body.is_some() && !message.line.contains(BODY_PATH) {
             return Err(SendRefused::BodyWithoutPath);
         }
+        let line = message
+            .line
+            .replace(BODY_PATH, &scripts::body_path(session, last + 1));
+        let Some((line, body)) = self.hidden_launch(line, message.body) else {
+            return Err(SendRefused::SecretsUnreadable);
+        };
         let vims = self.client().map_err(|e| failed(e.to_string()))?;
         let (Some(_), Some(_)) = (&entry.model, &entry.effort) else {
             return Err(failed(
@@ -519,13 +530,6 @@ impl VimsWorker<'_> {
                 .map_err(|e| failed(e.to_string()))?,
         };
         let next = last + 1;
-        let hide = &self.scope.hide;
-        let line = hide(
-            &message
-                .line
-                .replace(BODY_PATH, &scripts::body_path(session, next)),
-        );
-        let body = message.body.map(|body| hide(&body));
         let has_body = body.is_some();
         let written = self
             .write_entry(&run, entry.role, |e| {
@@ -544,6 +548,35 @@ impl VimsWorker<'_> {
         self.carry_launch(vims, &run, &written)
             .map_err(|e| failed(e.to_string()))?;
         Ok(u64::from(last))
+    }
+
+    /// A launch's line and body with what the machine knows to be secret hidden, as the fleet
+    /// hides a message's body: `None` when the secret store cannot be read, since then none of
+    /// the text could be shown, and nothing is written or sent.
+    fn hidden_launch(
+        &self,
+        line: String,
+        body: Option<String>,
+    ) -> Option<(String, Option<String>)> {
+        let hide = &self.scope.hide;
+        let unreadable = |text: &str, hidden: &str| {
+            hidden == crate::secrets::HIDDEN_UNREADABLE && text != hidden
+        };
+        let hidden_line = hide(&line);
+        if unreadable(&line, &hidden_line) {
+            return None;
+        }
+        let hidden_body = match body {
+            Some(body) => {
+                let hidden = hide(&body);
+                if unreadable(&body, &hidden) {
+                    return None;
+                }
+                Some(hidden)
+            }
+            None => None,
+        };
+        Some((hidden_line, hidden_body))
     }
 
     /// Claude Code's own session id: turn 1's result gives it.
@@ -668,10 +701,9 @@ impl VimsWorker<'_> {
             let step = Step::Body(n);
             let key = key_of(run, entry, &step);
             let exec = scripts::body_exec(&dir, n, body);
-            let sent = self.launch_op(vims, run, entry, &ready, &key, &exec)?;
-            let op = match sent {
-                Launching::Op(op) => op,
-                other => return self.launch_stopped(vims, run, entry, &step, other),
+            let op = match self.launch_op(vims, run, entry, &ready, &step, &key, &exec)? {
+                Ok(op) => op,
+                Err(held) => return self.launch_stopped(vims, run, entry, &step, n, held),
             };
             let shown = match vims.operation(&op) {
                 Ok(shown) => shown,
@@ -692,9 +724,13 @@ impl VimsWorker<'_> {
                         }
                     })?;
                 }
-                // The body script moves a file into place, so it is safe to run again.
+                // Whether the body was written cannot be told: "Keys" makes the run stuck with
+                // that as its reason, and nothing is sent again.
                 OpState::Failed | OpState::Cancelled if shown.exit_code.is_none() => {
-                    self.again(run, entry, &step)?;
+                    let why = format!(
+                        "the outcome of writing turn {n}'s body could not be told: its command ended with no exit code"
+                    );
+                    self.state.see_turn(workspace, n, TurnSeen::Refused(why));
                     return Ok(());
                 }
                 _ => {
@@ -740,15 +776,15 @@ impl VimsWorker<'_> {
             }
         };
         let exec = scripts::launch_exec(&dir, n, &checkout, model, effort, resume, &launch.line);
-        match self.launch_op(vims, run, entry, &ready, &key, &exec)? {
-            Launching::Op(_) => Ok(()),
-            other => self.launch_stopped(vims, run, entry, &step, other),
+        match self.launch_op(vims, run, entry, &ready, &step, &key, &exec)? {
+            Ok(_) => Ok(()),
+            Err(held) => self.launch_stopped(vims, run, entry, &step, n, held),
         }
     }
 
-    /// What follows a launch step that has no operation: a workspace asleep is started and the
-    /// step sent on a later pass; a step Vims refused for a precondition or a limit is moved to
-    /// its next attempt, since the same key only returns the old refusal, and the workspace is
+    /// What follows a launch step of turn `n` that has no operation: a workspace asleep is
+    /// started and the step sent on a later pass; a step [`retry`] sends again is moved to its
+    /// next attempt, since the same key only returns the old refusal, and the workspace is
     /// started if it sleeps; any other refusal is a launch that never happened.
     fn launch_stopped(
         &self,
@@ -756,21 +792,18 @@ impl VimsWorker<'_> {
         run: &RunId,
         entry: &VimsWorkspace,
         step: &Step,
-        launching: Launching,
+        n: u32,
+        held: Held,
     ) -> Result<(), WorkerError> {
-        let workspace = workspace_id(run, entry.role);
-        match launching {
-            Launching::Op(_) | Launching::Wait => Ok(()),
-            Launching::Asleep => self.start_for_sleep(vims, run, entry.clone()),
-            Launching::Refused(why) => {
-                let n = match step {
-                    Step::Body(n) | Step::Turn(n) => *n,
-                    _ => return Ok(()),
-                };
+        match held {
+            Held::Wait => Ok(()),
+            Held::Asleep => self.start_for_sleep(vims, run, entry.clone()),
+            Held::Refused(why) => {
+                let workspace = workspace_id(run, entry.role);
                 self.state.see_turn(workspace, n, TurnSeen::Refused(why));
                 Ok(())
             }
-            Launching::Again => {
+            Held::Again => {
                 let moved = self.again(run, entry, step)?;
                 let asleep = moved.vims_id.as_deref().is_some_and(|id| {
                     matches!(
@@ -806,36 +839,38 @@ impl VimsWorker<'_> {
     }
 
     /// The operation of `key`: the one Vims took (found by the key), or the call sent now, when
-    /// the workspace runs.
+    /// the workspace runs. `Err` says why the step has none this pass.
+    #[allow(clippy::too_many_arguments)]
     fn launch_op(
         &self,
         vims: &dyn Vims,
         run: &RunId,
         entry: &VimsWorkspace,
         ready: &Cell<Option<Ready>>,
+        step: &Step,
         key: &str,
         exec: &Exec,
-    ) -> Result<Launching, WorkerError> {
+    ) -> Result<Result<String, Held>, WorkerError> {
         let workspace = workspace_id(run, entry.role);
         match op_by_key(vims, &self.state, workspace, key) {
-            Ok(Some(op)) => return Ok(Launching::Op(op)),
+            Ok(Some(op)) => return Ok(Ok(op)),
             Ok(None) => {}
             Err(error) => {
                 tracing::warn!(
                     "factory: a turn's call could not be looked up: {}",
                     said(&error)
                 );
-                return Ok(Launching::Wait);
+                return Ok(Err(Held::Wait));
             }
         }
         // Vims never took it. A workspace that does not run is not sent a call.
         match self.ready(vims, entry, ready) {
             Ready::Run => {}
-            Ready::Asleep => return Ok(Launching::Asleep),
-            Ready::Wait => return Ok(Launching::Wait),
+            Ready::Asleep => return Ok(Err(Held::Asleep)),
+            Ready::Wait => return Ok(Err(Held::Wait)),
         }
         let Some(vims_id) = entry.vims_id.as_deref() else {
-            return Ok(Launching::Wait);
+            return Ok(Err(Held::Wait));
         };
         self.guard
             .check()
@@ -843,20 +878,15 @@ impl VimsWorker<'_> {
         Ok(match vims.exec(vims_id, exec, key) {
             Ok(operation) => {
                 self.state.keep_op(workspace, key, &operation.id);
-                Launching::Op(operation.id)
+                Ok(operation.id)
             }
-            // A refusal made no operation, and the same key would only return it: for a
-            // precondition (the workspace is not running) or a limit the step is sent under its
-            // next attempt; anything else is a launch that cannot happen.
-            Err(VimsError::Refused { refusal, .. })
-                if refusal.code == "PRECONDITION_FAILED" || refusal.limit.is_some() =>
-            {
-                Launching::Again
-            }
-            Err(error @ VimsError::Refused { .. }) => Launching::Refused(said(&error)),
+            Err(VimsError::Refused { refusal, .. }) => match retry(step, &refusal) {
+                Retry::Again => Err(Held::Again),
+                Retry::Fail(why) => Err(Held::Refused(why)),
+            },
             Err(error) => {
                 tracing::warn!("factory: a turn's call was not answered: {}", said(&error));
-                Launching::Wait
+                Err(Held::Wait)
             }
         })
     }
@@ -949,19 +979,20 @@ impl VimsWorker<'_> {
         let step = Step::Start(k);
         match self.drive(vims, run, &entry, &step)? {
             Came::Done | Came::Pending | Came::NoAnswer(_) => {}
-            Came::Refused(refusal) if refusal.limit.is_some() => {
-                self.again(run, &entry, &step)?;
-            }
             Came::Failed(_) => {
                 self.again(run, &entry, &step)?;
             }
-            Came::Refused(refusal) => {
-                tracing::warn!(
-                    "factory: Vims refused to start the {} workspace of {run}: {}",
-                    entry.role,
-                    text::for_comment(&refusal.to_string())
-                );
-            }
+            Came::Refused(refusal) => match retry(&step, &refusal) {
+                Retry::Again => {
+                    self.again(run, &entry, &step)?;
+                }
+                Retry::Fail(why) => {
+                    tracing::warn!(
+                        "factory: Vims refused to start the {} workspace of {run}: {why}",
+                        entry.role
+                    );
+                }
+            },
         }
         Ok(())
     }

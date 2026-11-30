@@ -268,8 +268,20 @@ pub fn advance(ctx: &RunContext<'_>, run: &RunId) -> Result<BuildStep, RunError>
     // left no trace, is a result and never run again: the run is stuck with its output, and no
     // resume is spent (the session reads as working, so `resume` never sees an end).
     if let Some(output) = ctx.view.session_refused(session) {
+        // As a setup whose outcome is unknown says its first line: cut short, on one line.
+        let reason = match output.lines().find(|line| !line.trim().is_empty()) {
+            Some(line) => {
+                let line: String = line.trim().chars().take(200).collect();
+                format!(
+                    "{}: {}",
+                    messages::TURN_REFUSED,
+                    crate::factory::text::sanitize(&line, false)
+                )
+            }
+            None => messages::TURN_REFUSED.to_owned(),
+        };
         let stop = Stop {
-            reason: messages::TURN_REFUSED.into(),
+            reason,
             session_text: Some(messages::prepare_output_tail(&output)),
             recorded_text: Some(crate::factory::text::sanitize(&output, true)),
             ..Stop::default()

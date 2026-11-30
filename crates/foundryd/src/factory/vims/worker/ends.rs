@@ -401,7 +401,7 @@ impl VimsWorker<'_> {
             Came::NoAnswer(why) => Err(WorkerError::Unreachable(format!(
                 "starting the workspace: {why}"
             ))),
-            Came::Refused(refusal) if refusal.limit.is_some() => {
+            Came::Refused(refusal) if matches!(retry(&step, &refusal), Retry::Again) => {
                 self.again(&run, &entry, &step)?;
                 Err(WorkerError::Unreachable(format!(
                     "the workspace's start waits: {}",

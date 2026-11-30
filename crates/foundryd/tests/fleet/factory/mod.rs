@@ -800,7 +800,7 @@ impl Harness {
             let held = Held::new(i == 0 || builds);
             if i == 0 {
                 for (n, value) in options.known_secrets.iter().enumerate() {
-                    held.set(&format!("known:{n}"), value).unwrap();
+                    held.set(&format!("github:known-{n}"), value).unwrap();
                 }
             }
             let machine = Machine::start(
