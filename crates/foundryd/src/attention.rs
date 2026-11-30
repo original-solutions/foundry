@@ -86,7 +86,7 @@ use foundry_proto::factory::{
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::record::{AnyRecord, Session, Terminal};
 use foundry_proto::settings::{
-    Edit, Project, SettingKey, SettingValue, SharedSettings, Stamp, StampKey,
+    Day, Edit, Project, SettingKey, SettingValue, SharedSettings, Stamp, StampKey, When,
 };
 use foundry_proto::state::{SessionState, TerminalState};
 use serde::Serialize;
@@ -593,6 +593,21 @@ pub fn fleet_items(fleet: &Fleet, factory: &FactoryFleet<'_>) -> Vec<Item> {
                     None => "the host of a project".to_owned(),
                 }
             }
+            SettingKey::Schedule(id) => {
+                let held = fleet.settings.schedules.get(id).or_else(|| {
+                    [&overwritten.kept, &overwritten.lost]
+                        .into_iter()
+                        .flatten()
+                        .find_map(|value| match value {
+                            SettingValue::Schedule(schedule) => Some(schedule),
+                            _ => None,
+                        })
+                });
+                match held {
+                    Some(schedule) => format!("the schedule {}", schedule.name),
+                    None => "a schedule".to_owned(),
+                }
+            }
         };
         items.push(fleet.item(
             Kind::SettingOverwritten,
@@ -902,6 +917,39 @@ fn value_text(fleet: &Fleet, value: Option<&SettingValue>) -> String {
                 text.push_str(", claims paused");
             }
             text
+        }
+        Some(SettingValue::Schedule(schedule)) => {
+            let mut text = format!(
+                "{} \u{b7} {} \u{b7} {}",
+                schedule.name,
+                when_in_words(&schedule.when),
+                schedule.zone
+            );
+            if schedule.paused {
+                text.push_str(" \u{b7} paused");
+            }
+            text
+        }
+    }
+}
+
+/// When a schedule runs, in words: `Every day at 09:00`, `Weekdays at 09:00` or
+/// `Every Monday at 09:00`. The prompt is never part of it.
+fn when_in_words(when: &When) -> String {
+    match when {
+        When::Day { hour, minute } => format!("Every day at {hour:02}:{minute:02}"),
+        When::Weekday { hour, minute } => format!("Weekdays at {hour:02}:{minute:02}"),
+        When::Week { day, hour, minute } => {
+            let day = match day {
+                Day::Mon => "Monday",
+                Day::Tue => "Tuesday",
+                Day::Wed => "Wednesday",
+                Day::Thu => "Thursday",
+                Day::Fri => "Friday",
+                Day::Sat => "Saturday",
+                Day::Sun => "Sunday",
+            };
+            format!("Every {day} at {hour:02}:{minute:02}")
         }
     }
 }
@@ -2115,6 +2163,234 @@ mod tests {
             "{}",
             one.what
         );
+    }
+
+    #[test]
+    fn an_overwritten_schedule_is_labelled_by_its_name_and_shows_when_and_where() {
+        use foundry_proto::ids::ScheduleId;
+        use foundry_proto::settings::{Day, Schedule, When};
+
+        let mut world = World::new();
+        let (me, peer) = (world.me, world.peer);
+        let schedule = |name: &str, when: When, paused: bool| Schedule {
+            id: ScheduleId::random(),
+            project: ProjectId::random(),
+            base: String::new(),
+            name: name.into(),
+            model: "opus".into(),
+            prompt: "a prompt that must not be shown".into(),
+            when,
+            zone: "Australia/Brisbane".into(),
+            paused,
+            armed: 1,
+            fired: None,
+        };
+        // Held: the label is the name of the schedule the copy holds.
+        let held = schedule("triage", When::Weekday { hour: 9, minute: 0 }, false);
+        world.settings.schedules.insert(held.id, held.clone());
+        world.settings.overwritten.insert(
+            SettingKey::Schedule(held.id),
+            Overwritten {
+                // Named otherwise than the held copy: the label comes from the held copy first.
+                kept: Some(SettingValue::Schedule(Schedule {
+                    name: "kept name".into(),
+                    ..held.clone()
+                })),
+                lost: Some(SettingValue::Schedule(Schedule {
+                    name: "lost name".into(),
+                    when: When::Week {
+                        day: Day::Mon,
+                        hour: 9,
+                        minute: 5,
+                    },
+                    paused: true,
+                    ..held.clone()
+                })),
+                lost_stamp: Stamp { seq: 2, by: me },
+            },
+        );
+        // Removed here: the name comes from a value the item holds.
+        let removed = schedule(
+            "nightly",
+            When::Day {
+                hour: 23,
+                minute: 30,
+            },
+            false,
+        );
+        world.settings.overwritten.insert(
+            SettingKey::Schedule(removed.id),
+            Overwritten {
+                kept: None,
+                lost: Some(SettingValue::Schedule(removed.clone())),
+                lost_stamp: Stamp { seq: 2, by: peer },
+            },
+        );
+        // Nothing to name it by.
+        let unknown = ScheduleId::random();
+        world.settings.overwritten.insert(
+            SettingKey::Schedule(unknown),
+            Overwritten {
+                kept: None,
+                lost: None,
+                lost_stamp: Stamp { seq: 2, by: peer },
+            },
+        );
+        let items = world.of(Kind::SettingOverwritten);
+        assert_eq!(items.len(), 3, "{items:?}");
+        let find = |id: ScheduleId| {
+            items
+                .iter()
+                .find(|i| i.id.ends_with(&format!("schedule:{id}")))
+                .unwrap()
+        };
+        assert!(
+            find(held.id).what.contains(
+                "edited the schedule triage: kept kept name \u{b7} Weekdays at 09:00 \u{b7} \
+                 Australia/Brisbane; replaced lost name \u{b7} Every Monday at 09:05 \u{b7} \
+                 Australia/Brisbane \u{b7} paused"
+            ),
+            "{}",
+            find(held.id).what
+        );
+        assert!(
+            find(removed.id).what.contains(
+                "edited the schedule nightly: kept removed; replaced nightly \u{b7} Every day \
+                 at 23:30 \u{b7} Australia/Brisbane"
+            ),
+            "{}",
+            find(removed.id).what
+        );
+        assert!(
+            find(unknown)
+                .what
+                .contains("edited a schedule: kept removed; replaced removed"),
+            "{}",
+            find(unknown).what
+        );
+        for item in &items {
+            assert!(!item.what.contains("must not be shown"), "{}", item.what);
+        }
+    }
+
+    #[test]
+    fn every_stored_schedule_item_is_shown_even_when_its_two_values_read_the_same() {
+        use foundry_proto::ids::ScheduleId;
+        use foundry_proto::settings::{Schedule, When};
+
+        let mut world = World::new();
+        let me = world.me;
+        let schedule = Schedule {
+            id: ScheduleId::random(),
+            project: ProjectId::random(),
+            base: String::new(),
+            name: "triage".into(),
+            model: "opus".into(),
+            prompt: "a prompt".into(),
+            when: When::Weekday { hour: 9, minute: 0 },
+            zone: "Australia/Brisbane".into(),
+            paused: false,
+            armed: 0,
+            fired: None,
+        };
+        world
+            .settings
+            .schedules
+            .insert(schedule.id, schedule.clone());
+        let item = |kept: Option<Schedule>, lost: Option<Schedule>| Overwritten {
+            kept: kept.map(SettingValue::Schedule),
+            lost: lost.map(SettingValue::Schedule),
+            lost_stamp: Stamp { seq: 2, by: me },
+        };
+        let shown = |world: &World| {
+            let items = world.of(Kind::SettingOverwritten);
+            assert_eq!(items.len(), 1, "{items:?}");
+            items[0].what.clone()
+        };
+        // Equal, or differing only in `fired` and `armed`: shown, labelled by the name.
+        for lost in [
+            schedule.clone(),
+            Schedule {
+                fired: Some(500),
+                armed: 700,
+                ..schedule.clone()
+            },
+        ] {
+            world.settings.overwritten.insert(
+                SettingKey::Schedule(schedule.id),
+                item(Some(schedule.clone()), Some(lost)),
+            );
+            assert!(shown(&world).contains("the schedule triage"));
+        }
+        // A pause differs: shown, with the text pinned.
+        let paused = Schedule {
+            paused: true,
+            ..schedule.clone()
+        };
+        world.settings.overwritten.insert(
+            SettingKey::Schedule(schedule.id),
+            item(Some(schedule.clone()), Some(paused.clone())),
+        );
+        assert!(
+            shown(&world).contains(
+                "edited the schedule triage: kept triage \u{b7} Weekdays at 09:00 \u{b7} \
+                 Australia/Brisbane; replaced triage \u{b7} Weekdays at 09:00 \u{b7} Australia/Brisbane \u{b7} paused"
+            ),
+            "{}",
+            shown(&world)
+        );
+        // A removal is shown, on either side.
+        world.settings.overwritten.insert(
+            SettingKey::Schedule(schedule.id),
+            item(None, Some(schedule.clone())),
+        );
+        assert_eq!(world.of(Kind::SettingOverwritten).len(), 1);
+        world.settings.overwritten.insert(
+            SettingKey::Schedule(schedule.id),
+            item(Some(schedule.clone()), None),
+        );
+        assert_eq!(world.of(Kind::SettingOverwritten).len(), 1);
+    }
+
+    #[test]
+    fn a_schedule_in_words_reads_each_shape() {
+        use foundry_proto::settings::{Day, When};
+        for (when, words) in [
+            (When::Day { hour: 9, minute: 0 }, "Every day at 09:00"),
+            (When::Weekday { hour: 0, minute: 5 }, "Weekdays at 00:05"),
+            (
+                When::Week {
+                    day: Day::Mon,
+                    hour: 9,
+                    minute: 0,
+                },
+                "Every Monday at 09:00",
+            ),
+            (
+                When::Week {
+                    day: Day::Sun,
+                    hour: 23,
+                    minute: 59,
+                },
+                "Every Sunday at 23:59",
+            ),
+        ] {
+            assert_eq!(when_in_words(&when), words);
+        }
+        for (day, name) in [
+            (Day::Tue, "Tuesday"),
+            (Day::Wed, "Wednesday"),
+            (Day::Thu, "Thursday"),
+            (Day::Fri, "Friday"),
+            (Day::Sat, "Saturday"),
+        ] {
+            let when = When::Week {
+                day,
+                hour: 1,
+                minute: 2,
+            };
+            assert_eq!(when_in_words(&when), format!("Every {name} at 01:02"));
+        }
     }
 
     #[test]

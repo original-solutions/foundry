@@ -16,7 +16,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use crate::factory::{
     FactorySettings, HostKind, HostSettings, Priority, ProjectFactory, ProjectHost,
 };
-use crate::ids::{MachineId, ProjectId};
+use crate::ids::{MachineId, ProjectId, ScheduleId};
 
 /// Settings every machine shares, changed only through the acting coordinator.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -78,6 +78,19 @@ pub struct SharedSettings {
     /// before it, and not written when empty. Boxed, as the factory `seen` is.
     #[serde(default, skip_serializing_if = "is_unseen")]
     pub host_seen: Box<BTreeMap<MachineId, u64>>,
+    /// Each scheduled task, by id. Never sent to a peer before
+    /// [`SCHEDULES_SINCE`](crate::messages::SCHEDULES_SINCE), and not written when empty, so a
+    /// copy with none is written as it was before them.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub schedules: BTreeMap<ScheduleId, Schedule>,
+    /// The highest number each coordinator gave a schedule edit that this copy includes: the
+    /// schedule counterpart of `host_seen`, for the same reason. A machine before
+    /// [`SCHEDULES_SINCE`](crate::messages::SCHEDULES_SINCE) passes the other `seen` maps on
+    /// without the schedule edits they count. Raised only by numbering a schedule edit and by a
+    /// copy from a peer on [`SCHEDULES_SINCE`](crate::messages::SCHEDULES_SINCE) or later; never
+    /// sent to a peer before it, and not written when empty. Boxed, as the other `seen` maps are.
+    #[serde(default, skip_serializing_if = "is_unseen")]
+    pub schedule_seen: Box<BTreeMap<MachineId, u64>>,
 }
 
 fn is_unseen(seen: &BTreeMap<MachineId, u64>) -> bool {
@@ -107,10 +120,12 @@ impl SharedSettings {
     /// factory setting, no stamp of one or of its item, no "setting overwritten" item about one,
     /// and no factory `seen`; and a copy for one before
     /// [`HOSTS_SINCE`](crate::messages::HOSTS_SINCE) has none of those of a host setting, and no
-    /// host `seen`. Every other setting is as it is here.
+    /// host `seen`; and a copy for one before
+    /// [`SCHEDULES_SINCE`](crate::messages::SCHEDULES_SINCE) has none of those of a schedule,
+    /// and no schedule `seen`. Every other setting is as it is here.
     pub fn for_protocol(&self, protocol: u16) -> SharedSettings {
         let mut copy = self.clone();
-        // A factory or host key's stamps and items go by the protocol that first carries it,
+        // A factory, host or schedule key's stamps and items go by the protocol that first carries it,
         // and its family's values and `seen` with them. A plain key is in every copy.
         let carried = |key: &SettingKey| {
             key.since() <= protocol || key.since() <= crate::messages::EDITS_SINCE
@@ -126,6 +141,10 @@ impl SharedSettings {
             copy.host.clear();
             copy.project_host.clear();
             copy.host_seen.clear();
+        }
+        if protocol < crate::messages::SCHEDULES_SINCE {
+            copy.schedules.clear();
+            copy.schedule_seen.clear();
         }
         copy
     }
@@ -171,7 +190,7 @@ fn is_false(value: &bool) -> bool {
 }
 
 /// One first-level setting. Written as text: `machine:<id>`, `priority`, `project:<id>`,
-/// `limits:<id>`, `factory`, `factory:<project id>`, `host:<kind>` or `host:<project id>`.
+/// `limits:<id>`, `factory`, `factory:<project id>`, `host:<kind>`, `host:<project id>` or `schedule:<id>`.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum SettingKey {
     Machine(MachineId),
@@ -186,6 +205,8 @@ pub enum SettingKey {
     Host(HostKind),
     /// One project's host setting.
     ProjectHost(ProjectId),
+    /// One scheduled task.
+    Schedule(ScheduleId),
 }
 
 impl SettingKey {
@@ -201,9 +222,17 @@ impl SettingKey {
         matches!(self, Self::Host(_) | Self::ProjectHost(_))
     }
 
+    /// True for a schedule key, which a peer before
+    /// [`SCHEDULES_SINCE`](crate::messages::SCHEDULES_SINCE) cannot read.
+    pub fn is_schedule(&self) -> bool {
+        matches!(self, Self::Schedule(_))
+    }
+
     /// The first protocol whose links carry this setting.
     pub fn since(&self) -> u16 {
-        if self.is_host() {
+        if self.is_schedule() {
+            crate::messages::SCHEDULES_SINCE
+        } else if self.is_host() {
             crate::messages::HOSTS_SINCE
         } else if self.is_factory() {
             crate::messages::FACTORY_SINCE
@@ -241,6 +270,7 @@ impl fmt::Display for SettingKey {
             Self::ProjectFactory(id) => write!(f, "factory:{id}"),
             Self::Host(kind) => write!(f, "host:{kind}"),
             Self::ProjectHost(id) => write!(f, "host:{id}"),
+            Self::Schedule(id) => write!(f, "schedule:{id}"),
         }
     }
 }
@@ -262,6 +292,7 @@ impl FromStr for SettingKey {
             "project" => Ok(Self::Project(ProjectId(id(rest)?))),
             "limits" => Ok(Self::Limits(MachineId(id(rest)?))),
             "factory" => Ok(Self::ProjectFactory(ProjectId(id(rest)?))),
+            "schedule" => Ok(Self::Schedule(ScheduleId(id(rest)?))),
             // A kind's name is never a UUID, so the two cannot be mistaken for each other.
             "host" => match rest.parse::<HostKind>() {
                 Ok(kind) => Ok(Self::Host(kind)),
@@ -363,6 +394,7 @@ pub enum SettingValue {
     ProjectFactory(ProjectFactory),
     Host(HostSettings),
     ProjectHost(ProjectHost),
+    Schedule(Schedule),
 }
 
 /// Two sides of a split both edited a setting: the value that holds and the one it replaced.
@@ -425,6 +457,24 @@ pub enum Edit {
         project: ProjectId,
         host: ProjectHost,
     },
+    /// Creates a scheduled task. The acting coordinator sets its `armed`, `fired` and `paused`.
+    CreateSchedule {
+        schedule: Schedule,
+    },
+    /// Pauses or resumes a scheduled task.
+    PauseSchedule {
+        id: ScheduleId,
+        paused: bool,
+    },
+    /// Records that the slot at `slot` (ms since the epoch) was fired.
+    ScheduleFired {
+        id: ScheduleId,
+        slot: u64,
+    },
+    /// Removes a scheduled task.
+    RemoveSchedule {
+        id: ScheduleId,
+    },
 }
 
 impl Edit {
@@ -444,6 +494,10 @@ impl Edit {
             Self::SetProjectFactory { project, .. } => SettingKey::ProjectFactory(*project),
             Self::SetHost { settings } => SettingKey::Host(settings.kind()),
             Self::SetProjectHost { project, .. } => SettingKey::ProjectHost(*project),
+            Self::CreateSchedule { schedule } => SettingKey::Schedule(schedule.id),
+            Self::PauseSchedule { id, .. }
+            | Self::ScheduleFired { id, .. }
+            | Self::RemoveSchedule { id } => SettingKey::Schedule(*id),
         };
         StampKey::Setting(setting)
     }
@@ -461,12 +515,66 @@ impl Edit {
             }
             Self::SetHost { settings } => Some(SettingValue::Host(settings.clone())),
             Self::SetProjectHost { host, .. } => Some(SettingValue::ProjectHost(host.clone())),
-            Self::RemoveMachine { .. }
+            Self::CreateSchedule { schedule } => Some(SettingValue::Schedule(schedule.clone())),
+            // A pause or a fired slot has no value of its own: the coordinator turns an
+            // accepted one into a `CreateSchedule` carrying the whole schedule.
+            Self::PauseSchedule { .. }
+            | Self::ScheduleFired { .. }
+            | Self::RemoveSchedule { .. }
+            | Self::RemoveMachine { .. }
             | Self::RemoveProject { .. }
             | Self::RemoveLimits { .. }
             | Self::Dismiss { .. } => None,
         }
     }
+}
+
+/// A day of the week, written `mon` to `sun`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Day {
+    Mon,
+    Tue,
+    Wed,
+    Thu,
+    Fri,
+    Sat,
+    Sun,
+}
+
+/// When a scheduled task runs, in its schedule's zone. `hour` is `0..=23` and `minute` is
+/// `0..=59`; the route that takes a schedule checks the range, and a peer's copy is read as it
+/// is written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "every", rename_all = "lowercase")]
+pub enum When {
+    /// Every day.
+    Day { hour: u8, minute: u8 },
+    /// Monday to Friday.
+    Weekday { hour: u8, minute: u8 },
+    /// One day a week.
+    Week { day: Day, hour: u8, minute: u8 },
+}
+
+/// A scheduled task: a prompt a project runs at set times. `armed` and `fired` feed only the
+/// due rule; nothing sorts by them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Schedule {
+    pub id: ScheduleId,
+    pub project: ProjectId,
+    /// The branch to start from, trimmed; empty means the remote's default branch.
+    pub base: String,
+    pub name: String,
+    pub model: String,
+    pub prompt: String,
+    pub when: When,
+    /// An IANA zone, such as `Australia/Brisbane`.
+    pub zone: String,
+    pub paused: bool,
+    /// Milliseconds since the epoch: no slot at or before this runs.
+    pub armed: u64,
+    /// Milliseconds since the epoch of the last slot fired.
+    pub fired: Option<u64>,
 }
 
 /// A machine in the fleet.
@@ -580,6 +688,8 @@ pub(crate) mod tests {
             host: BTreeMap::new(),
             project_host: BTreeMap::new(),
             host_seen: Box::default(),
+            schedules: BTreeMap::new(),
+            schedule_seen: Box::default(),
         }
     }
 
@@ -1760,6 +1870,458 @@ pub(crate) mod tests {
         assert_eq!(read.seen, settings.seen);
         assert_eq!(read.stamps.len(), 7);
         assert_eq!(read.overwritten.len(), 3);
+    }
+
+    // Schedules (P4, protocol 9).
+
+    pub(crate) fn schedule(project: ProjectId) -> Schedule {
+        Schedule {
+            id: ScheduleId::random(),
+            project,
+            base: "main".into(),
+            name: "morning-triage".into(),
+            model: "opus".into(),
+            prompt: "Triage the new issues.".into(),
+            when: When::Weekday { hour: 9, minute: 0 },
+            zone: "Australia/Brisbane".into(),
+            paused: false,
+            armed: 1_700_000_000_000,
+            fired: Some(1_700_086_400_000),
+        }
+    }
+
+    /// [`settings_with_hosts`] with one schedule held, stamped and overwritten, and a schedule
+    /// `seen` of its own.
+    pub(crate) fn settings_with_schedules() -> SharedSettings {
+        let mut settings = settings_with_hosts();
+        let project = settings.projects[0].id;
+        let (mac, vps) = (settings.machines[0].id, settings.machines[1].id);
+        let held = schedule(project);
+        let key = SettingKey::Schedule(held.id);
+        settings.schedules.insert(held.id, held.clone());
+        settings
+            .stamps
+            .insert(StampKey::Setting(key.clone()), Stamp { seq: 52, by: mac });
+        settings.stamps.insert(
+            StampKey::Overwritten(key.clone()),
+            Stamp { seq: 53, by: mac },
+        );
+        settings.overwritten.insert(
+            key,
+            Overwritten {
+                kept: Some(SettingValue::Schedule(held.clone())),
+                lost: Some(SettingValue::Schedule(Schedule {
+                    paused: true,
+                    ..held
+                })),
+                lost_stamp: Stamp { seq: 51, by: vps },
+            },
+        );
+        *settings.schedule_seen = [(mac, 53), (vps, 51)].into();
+        settings.seq = 53;
+        settings
+    }
+
+    #[test]
+    fn a_when_has_exactly_three_json_shapes() {
+        let cases = [
+            (
+                When::Day { hour: 9, minute: 0 },
+                r#"{"every":"day","hour":9,"minute":0}"#,
+            ),
+            (
+                When::Weekday {
+                    hour: 9,
+                    minute: 30,
+                },
+                r#"{"every":"weekday","hour":9,"minute":30}"#,
+            ),
+            (
+                When::Week {
+                    day: Day::Mon,
+                    hour: 23,
+                    minute: 59,
+                },
+                r#"{"every":"week","day":"mon","hour":23,"minute":59}"#,
+            ),
+        ];
+        for (when, json) in cases {
+            assert_eq!(serde_json::to_string(&when).unwrap(), json);
+            assert_eq!(serde_json::from_str::<When>(json).unwrap(), when);
+            assert_round_trip(&when);
+        }
+    }
+
+    #[test]
+    fn a_week_day_takes_only_mon_to_sun() {
+        for (text, day) in [
+            ("mon", Day::Mon),
+            ("tue", Day::Tue),
+            ("wed", Day::Wed),
+            ("thu", Day::Thu),
+            ("fri", Day::Fri),
+            ("sat", Day::Sat),
+            ("sun", Day::Sun),
+        ] {
+            let json = format!(r#"{{"every":"week","day":"{text}","hour":1,"minute":2}}"#);
+            assert_eq!(
+                serde_json::from_str::<When>(&json).unwrap(),
+                When::Week {
+                    day,
+                    hour: 1,
+                    minute: 2
+                }
+            );
+        }
+        for bad in ["Mon", "monday", "mo", "", "7", "weekday"] {
+            parse_error::<When>(&format!(
+                r#"{{"every":"week","day":"{bad}","hour":1,"minute":2}}"#
+            ));
+        }
+        // A week needs its day, and the other shapes carry none.
+        parse_error::<When>(r#"{"every":"week","hour":1,"minute":2}"#);
+        parse_error::<When>(r#"{"every":"month","hour":1,"minute":2}"#);
+        parse_error::<When>(r#"{"every":"day","hour":-1,"minute":2}"#);
+        parse_error::<When>(r#"{"every":"day","hour":1}"#);
+    }
+
+    #[test]
+    fn a_schedule_is_written_with_the_spec_fields() {
+        let project = ProjectId::random();
+        let held = schedule(project);
+        assert_round_trip(&held);
+        let json = serde_json::to_value(&held).unwrap();
+        assert_eq!(json["id"], held.id.to_string());
+        assert_eq!(json["project"], project.to_string());
+        assert_eq!(json["base"], "main");
+        assert_eq!(json["name"], "morning-triage");
+        assert_eq!(json["model"], "opus");
+        assert_eq!(json["prompt"], "Triage the new issues.");
+        assert_eq!(json["when"]["every"], "weekday");
+        assert_eq!(json["zone"], "Australia/Brisbane");
+        assert_eq!(json["paused"], false);
+        assert_eq!(json["armed"], 1_700_000_000_000u64);
+        assert_eq!(json["fired"], 1_700_086_400_000u64);
+        let unfired = Schedule {
+            fired: None,
+            ..held
+        };
+        assert_round_trip(&unfired);
+        assert!(serde_json::to_value(&unfired).unwrap()["fired"].is_null());
+    }
+
+    #[test]
+    fn a_schedule_setting_key_is_written_as_text_and_read_back() {
+        let id = ScheduleId::random();
+        let key = SettingKey::Schedule(id);
+        let text = format!("schedule:{id}");
+        assert_eq!(key.to_string(), text);
+        assert_eq!(text.parse::<SettingKey>().unwrap(), key);
+        assert_round_trip(&key);
+        assert!(key.is_schedule());
+        assert!(!key.is_host() && !key.is_factory());
+        let stamp_key = StampKey::Setting(key.clone());
+        assert_eq!(text.parse::<StampKey>().unwrap(), stamp_key);
+        assert_round_trip(&stamp_key);
+        let item = StampKey::Overwritten(key);
+        assert_eq!(
+            format!("overwritten:{text}").parse::<StampKey>().unwrap(),
+            item
+        );
+        assert_round_trip(&item);
+        for bad in ["schedule", "schedule:", "schedule:nope", "schedules:x"] {
+            assert!(bad.parse::<SettingKey>().is_err(), "{bad}");
+        }
+        for key in [
+            SettingKey::Priority,
+            SettingKey::Project(ProjectId::random()),
+            SettingKey::Host(HostKind::Vims),
+            SettingKey::ProjectHost(ProjectId::random()),
+        ] {
+            assert!(!key.is_schedule(), "{key}");
+        }
+    }
+
+    #[test]
+    fn a_schedule_key_needs_protocol_9() {
+        assert_eq!(
+            SettingKey::Schedule(ScheduleId::random()).since(),
+            crate::messages::SCHEDULES_SINCE
+        );
+        assert_eq!(crate::messages::SCHEDULES_SINCE, 9);
+    }
+
+    #[test]
+    fn each_schedule_edit_names_its_setting_and_the_value_it_leaves() {
+        let project = ProjectId::random();
+        let held = schedule(project);
+        let id = held.id;
+        let key = StampKey::Setting(SettingKey::Schedule(id));
+        let edits = [
+            (
+                Edit::CreateSchedule {
+                    schedule: held.clone(),
+                },
+                Some(SettingValue::Schedule(held.clone())),
+            ),
+            (Edit::PauseSchedule { id, paused: true }, None),
+            (
+                Edit::ScheduleFired {
+                    id,
+                    slot: 1_700_172_800_000,
+                },
+                None,
+            ),
+            (Edit::RemoveSchedule { id }, None),
+        ];
+        for (edit, value) in edits {
+            assert_eq!(edit.key(), key, "{edit:?}");
+            assert_eq!(edit.value(), value, "{edit:?}");
+            assert_round_trip(&edit);
+        }
+        assert_eq!(
+            serde_json::from_str::<Edit>(&format!(
+                r#"{{"kind":"pause_schedule","id":"{id}","paused":true}}"#
+            ))
+            .unwrap(),
+            Edit::PauseSchedule { id, paused: true }
+        );
+        assert_eq!(
+            serde_json::from_str::<Edit>(&format!(
+                r#"{{"kind":"schedule_fired","id":"{id}","slot":5}}"#
+            ))
+            .unwrap(),
+            Edit::ScheduleFired { id, slot: 5 }
+        );
+        assert_eq!(
+            serde_json::from_str::<Edit>(&format!(r#"{{"kind":"remove_schedule","id":"{id}"}}"#))
+                .unwrap(),
+            Edit::RemoveSchedule { id }
+        );
+        assert_eq!(
+            Edit::Dismiss {
+                setting: SettingKey::Schedule(id)
+            }
+            .key(),
+            StampKey::Overwritten(SettingKey::Schedule(id))
+        );
+    }
+
+    #[test]
+    fn shared_settings_hold_the_schedules_by_id() {
+        let settings = settings_with_schedules();
+        let (id, held) = settings.schedules.iter().next().unwrap();
+        let json = serde_json::to_value(&settings).unwrap();
+        assert_eq!(json["schedules"][id.to_string()]["name"], "morning-triage");
+        assert_eq!(json["stamps"][format!("schedule:{id}")]["seq"], 52);
+        assert_eq!(
+            json["overwritten"][format!("schedule:{id}")]["kept"]["setting"],
+            "schedule"
+        );
+        assert_eq!(held.when, When::Weekday { hour: 9, minute: 0 });
+        let mac = settings.machines[0].id;
+        assert_eq!(json["schedule_seen"][mac.to_string()], 53, "{json}");
+        let read: SharedSettings = serde_json::from_value(json).unwrap();
+        assert_eq!(read, settings);
+    }
+
+    #[test]
+    fn settings_without_schedules_are_written_as_they_were_before_them() {
+        let settings = settings_with_hosts();
+        assert!(settings.schedules.is_empty() && settings.schedule_seen.is_empty());
+        let json = serde_json::to_value(&settings).unwrap();
+        for field in ["schedules", "schedule_seen"] {
+            assert!(json.get(field).is_none(), "{field}: {json}");
+        }
+        let read: SharedSettings = serde_json::from_value(json).unwrap();
+        assert_eq!(read, settings);
+    }
+
+    #[test]
+    fn a_copy_for_protocol_9_is_the_whole_copy() {
+        let settings = settings_with_schedules();
+        assert_eq!(settings.for_protocol(9), settings);
+        assert_eq!(settings.for_protocol(10), settings);
+    }
+
+    #[test]
+    fn a_copy_before_protocol_9_drops_the_schedules_their_stamps_their_items_and_their_seen() {
+        let settings = settings_with_schedules();
+        for protocol in [1, 2, 3, 4, 5, 6, 7, 8] {
+            let copy = settings.for_protocol(protocol);
+            assert!(copy.schedules.is_empty(), "protocol {protocol}");
+            assert!(copy.schedule_seen.is_empty(), "protocol {protocol}");
+            assert!(
+                copy.stamps.keys().all(|key| !key.setting().is_schedule()),
+                "protocol {protocol}"
+            );
+            assert!(
+                copy.overwritten.keys().all(|key| !key.is_schedule()),
+                "protocol {protocol}"
+            );
+        }
+        // Everything else is as it was, host keys included, on protocol 8.
+        let mut bare = settings.clone();
+        bare.schedules.clear();
+        bare.schedule_seen.clear();
+        bare.stamps.retain(|key, _| !key.setting().is_schedule());
+        bare.overwritten.retain(|key, _| !key.is_schedule());
+        assert_eq!(settings.for_protocol(8), bare);
+    }
+
+    #[test]
+    fn a_copy_for_protocol_8_parses_with_the_protocol_8_settings_parser() {
+        let settings = settings_with_schedules();
+        // The whole copy does not: protocol 8 refuses a key it does not know.
+        let whole = serde_json::to_string(&settings).unwrap();
+        assert!(serde_json::from_str::<v8::SharedSettings>(&whole).is_err());
+
+        let copy = serde_json::to_string(&settings.for_protocol(8)).unwrap();
+        let read: v8::SharedSettings = serde_json::from_str(&copy).expect(&copy);
+        assert_eq!(read.seq, settings.seq);
+        assert_eq!(read.host, settings.host);
+        assert_eq!(read.project_host, settings.project_host);
+        assert_eq!(read.host_seen, *settings.host_seen);
+        assert_eq!(read.seen, settings.seen);
+        assert_eq!(read.stamps.len(), 11);
+        assert_eq!(read.overwritten.len(), 5);
+    }
+
+    /// The shared settings parser as it stood at `PROTOCOL = 8`, copied, so a copy made for a
+    /// peer on protocol 8 is checked against what that peer runs.
+    mod v8 {
+        // Copied as it stood: the test reads only some of what it parses.
+        #![allow(dead_code)]
+
+        use std::collections::BTreeMap;
+        use std::str::FromStr;
+
+        use serde::{Deserialize, Deserializer};
+
+        use crate::factory::{
+            FactorySettings, HostKind, HostSettings, ProjectFactory, ProjectHost,
+        };
+        use crate::ids::{MachineId, ProjectId};
+        use crate::settings::{EditId, Limits, Machine, Project, Stamp};
+
+        #[derive(Debug, Deserialize)]
+        pub struct SharedSettings {
+            pub seq: u64,
+            pub machines: Vec<Machine>,
+            pub priority: Vec<MachineId>,
+            pub projects: Vec<Project>,
+            pub limits: BTreeMap<MachineId, Limits>,
+            #[serde(default)]
+            pub stamps: BTreeMap<StampKey, Stamp>,
+            #[serde(default)]
+            pub seen: BTreeMap<MachineId, u64>,
+            #[serde(default)]
+            pub overwritten: BTreeMap<SettingKey, Overwritten>,
+            #[serde(default)]
+            pub numbered: BTreeMap<EditId, Stamp>,
+            #[serde(default)]
+            pub factory: Option<FactorySettings>,
+            #[serde(default)]
+            pub project_factory: BTreeMap<ProjectId, ProjectFactory>,
+            #[serde(default)]
+            pub factory_seen: BTreeMap<MachineId, u64>,
+            #[serde(default)]
+            pub host: BTreeMap<HostKind, HostSettings>,
+            #[serde(default)]
+            pub project_host: BTreeMap<ProjectId, ProjectHost>,
+            #[serde(default)]
+            pub host_seen: BTreeMap<MachineId, u64>,
+        }
+
+        #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub enum SettingKey {
+            Machine(MachineId),
+            Priority,
+            Project(ProjectId),
+            Limits(MachineId),
+            Factory,
+            ProjectFactory(ProjectId),
+            Host(HostKind),
+            ProjectHost(ProjectId),
+        }
+
+        #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub enum StampKey {
+            Setting(SettingKey),
+            Overwritten(SettingKey),
+        }
+
+        impl FromStr for SettingKey {
+            type Err = String;
+
+            fn from_str(text: &str) -> Result<Self, Self::Err> {
+                let refused = || format!("`{text}` names no setting");
+                let id = |rest: &str| rest.parse::<uuid::Uuid>().map_err(|_| refused());
+                match text {
+                    "priority" => return Ok(Self::Priority),
+                    "factory" => return Ok(Self::Factory),
+                    _ => {}
+                }
+                let (kind, rest) = text.split_once(':').ok_or_else(refused)?;
+                match kind {
+                    "machine" => Ok(Self::Machine(MachineId(id(rest)?))),
+                    "project" => Ok(Self::Project(ProjectId(id(rest)?))),
+                    "limits" => Ok(Self::Limits(MachineId(id(rest)?))),
+                    "factory" => Ok(Self::ProjectFactory(ProjectId(id(rest)?))),
+                    "host" => match rest.parse::<HostKind>() {
+                        Ok(kind) => Ok(Self::Host(kind)),
+                        Err(_) => Ok(Self::ProjectHost(ProjectId(id(rest)?))),
+                    },
+                    _ => Err(refused()),
+                }
+            }
+        }
+
+        impl FromStr for StampKey {
+            type Err = String;
+
+            fn from_str(text: &str) -> Result<Self, Self::Err> {
+                match text.strip_prefix("overwritten:") {
+                    Some(rest) => rest.parse().map(Self::Overwritten),
+                    None => text.parse().map(Self::Setting),
+                }
+            }
+        }
+
+        macro_rules! from_text {
+            ($key:ty) => {
+                impl<'de> Deserialize<'de> for $key {
+                    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                        String::deserialize(d)?
+                            .parse()
+                            .map_err(serde::de::Error::custom)
+                    }
+                }
+            };
+        }
+
+        from_text!(SettingKey);
+        from_text!(StampKey);
+
+        #[derive(Debug, Deserialize)]
+        #[serde(tag = "setting", content = "value", rename_all = "snake_case")]
+        pub enum SettingValue {
+            Machine(Machine),
+            Priority(Vec<MachineId>),
+            Project(Project),
+            Limits(Limits),
+            Factory(FactorySettings),
+            ProjectFactory(ProjectFactory),
+            Host(HostSettings),
+            ProjectHost(ProjectHost),
+        }
+
+        #[derive(Debug, Deserialize)]
+        pub struct Overwritten {
+            pub kept: Option<SettingValue>,
+            pub lost: Option<SettingValue>,
+            pub lost_stamp: Stamp,
+        }
     }
 
     /// The shared settings parser as it stood at `PROTOCOL = 7`, copied, so a copy made for a

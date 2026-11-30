@@ -1,4 +1,4 @@
-//! UUID newtypes for machines, projects, workspaces, terminals and sessions.
+//! UUID newtypes for machines, projects, schedules, workspaces, terminals and sessions.
 
 use std::fmt;
 
@@ -36,6 +36,10 @@ uuid_id!(
     ProjectId
 );
 uuid_id!(
+    /// A scheduled task: a prompt a project runs at set times.
+    ScheduleId
+);
+uuid_id!(
     /// A workspace: a worktree and branch on one machine.
     WorkspaceId
 );
@@ -59,6 +63,7 @@ mod tests {
     fn every_id_round_trips() {
         assert_round_trip(&MachineId::random());
         assert_round_trip(&ProjectId::random());
+        assert_round_trip(&ScheduleId::random());
         assert_round_trip(&WorkspaceId::random());
         assert_round_trip(&TerminalId::random());
         assert_round_trip(&SessionId::random());
@@ -69,6 +74,14 @@ mod tests {
         let id: MachineId = serde_json::from_str(&format!("\"{UUID}\"")).unwrap();
         assert_eq!(serde_json::to_string(&id).unwrap(), format!("\"{UUID}\""));
         assert_eq!(id.to_string(), UUID);
+    }
+
+    #[test]
+    fn a_schedule_id_is_a_plain_uuid_string_and_differs_from_the_next() {
+        let id: ScheduleId = serde_json::from_str(&format!("\"{UUID}\"")).unwrap();
+        assert_eq!(serde_json::to_string(&id).unwrap(), format!("\"{UUID}\""));
+        assert_eq!(id.to_string(), UUID);
+        assert_ne!(ScheduleId::random(), ScheduleId::random());
     }
 
     #[test]
