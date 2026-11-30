@@ -448,7 +448,7 @@ describe("As a list", () => {
 
   it("opens each terminal from its glyph and the changes from the line's count", async () => {
     const onChanges = vi.fn();
-    const { router } = await show(fleet(records(), settings()), onChanges);
+    const { router } = await show(fleet(records(), settings()), onChanges, {}, true);
     asList();
     const login = card("fix login");
     fireEvent.click(within(login).getByRole("link", { name: "shell Open" }));
@@ -487,12 +487,46 @@ describe("As a list", () => {
   it("reads a line's changes only once it is on screen, as a card does", async () => {
     startOnScreen = false;
     localStorage.setItem("foundry.layout", "list");
-    await show(fleet(records(), settings()));
+    await show(fleet(records(), settings()), vi.fn(), {}, true);
     await act(async () => {});
-    expect(reads).toEqual([]);
+    expect(reads.filter((u) => u.startsWith("/api/workspaces/"))).toEqual([]);
     scroll("fix login", true);
     await waitFor(() => expect(within(card("fix login")).getByText("+34")).toBeDefined());
     expect(readsOf("w2")).toBe(0);
+  });
+
+  it("reads changes only for a line of this machine's workspace, as a card does, and shows a peer's line no count", async () => {
+    localStorage.setItem("foundry.layout", "list");
+    answers["/api/workspaces/w8/changes"] = () => json(200, { base: "main", commits: [], files: [file("src/far.ts", 7, 1)] } satisfies Changes);
+    const peer = (state: SessionState) => [sample(OTHER, 1), workspace(OTHER, "w8", "on the laptop"), terminal(OTHER, "t8", "w8"), session(OTHER, "s8", "w8", "t8", state)];
+    const machines = settings({ machines: [{ id: ME, name: "studio", address: "127.0.0.1" }, { id: OTHER, name: "laptop", address: "127.0.0.2" }] });
+    const { update } = await show(fleet([...records("waiting_for_you"), ...peer("working")], machines), vi.fn(), {}, true);
+    await waitFor(() => expect(within(card("fix login")).getByText("+34")).toBeDefined());
+    // At mount: one read for this machine's line, none for the peer's.
+    expect(changesOf("w1")).toBe(1);
+    expect(changesOf("w8")).toBe(0);
+    const there = card("on the laptop");
+    expect(within(there).queryByRole("button", { name: "Changes in on the laptop" })).toBeNull();
+    expect(within(there).queryByText("+7")).toBeNull();
+    // A terminal of each changes state: this machine's line reads again, the peer's still reads nothing.
+    const login = changesOf("w1");
+    update(fleet([...records("failed"), ...peer("waiting_for_you")], machines));
+    await waitFor(() => expect(changesOf("w1")).toBe(login + 1));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+    expect(changesOf("w8")).toBe(0);
+  });
+
+  it("says on a peer workspace's line that it is archiving while its archive runs, and still reads none of its changes", async () => {
+    localStorage.setItem("foundry.layout", "list");
+    answers["/api/workspaces/w8/archive"] = () => new Promise<Response>(() => {});
+    const machines = settings({ machines: [{ id: ME, name: "studio", address: "127.0.0.1" }, { id: OTHER, name: "laptop", address: "127.0.0.2" }] });
+    const { client } = await show(fleet([...records(), sample(OTHER, 1), workspace(OTHER, "w8", "on the laptop"), terminal(OTHER, "t8", "w8")], machines), vi.fn(), {}, true);
+    await waitFor(() => expect(within(card("fix login")).getByText("+34")).toBeDefined());
+    expect(within(card("on the laptop")).queryByText(/archiving/i)).toBeNull();
+
+    void client.getMutationCache().build(client, archiveOf("w8")).execute(false);
+    await waitFor(() => expect(within(card("on the laptop")).getByText("Archiving…")).toBeDefined());
+    expect(readsOf("w8")).toBe(1); // the archive itself
   });
 
   it("opens as a list for a browser that kept it, and goes back to cards", async () => {
