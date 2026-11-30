@@ -4,7 +4,7 @@ The machines view shows every machine in your fleet as a card: whether it is onl
 
 Open the machines view from **Machines** in the top bar, on every page, or from the **Machines** tab of the bottom bar on a phone. It has its own URL, `/machines`. You can also pick **Machines** in the jump palette.
 
-![The machines view with one machine: load graph, free memory and disk, and its workspaces](images/machines-overview.png)
+![The machines view with three machines: studio and build-box online, each with its load graph and free memory and disk, build-box picked for the next task, and old-mini offline and greyed; each card ends in a link such as 3 workspaces · 3 sessions](images/machines-overview.png)
 
 ## Read a machine's card
 

@@ -693,9 +693,48 @@ describe("a factory run's stage", () => {
     statuses.p1.runs[0].gate_retries_used = 1;
     expect(workspaceIn(statuses).factory).toMatchObject({ step: "building", gateTries: 1 });
     const building = "Building · gate attempt 2";
-    // A ready session or an open shell keeps its own state: the factory moves it, and its turn ending is news.
-    expect(labels(statuses).map(([, label]) => label)).toEqual([building, "Working", "Needs you", "Ready", building, building, "Open"]);
-    expect(rows(workspaceIn(statuses)).map((r) => r.fullLabel)).toEqual([building, "Working", "Needs you", "Ready", building, `Failed · exit 2 — ${building}`, "Open"]);
+    // A ready session or an open shell reads the stage too, with its own state first in its uncut words.
+    const has = (stage: string) => ` — ${stage}. The factory runs this session and archives its workspace when the run moves on.`;
+    expect(labels(statuses).map(([, label]) => label)).toEqual([building, "Working", "Needs you", building, building, building, building]);
+    expect(rows(workspaceIn(statuses)).map((r) => r.fullLabel)).toEqual([
+      building,
+      "Working",
+      "Needs you",
+      `Ready${has(building)}`,
+      building,
+      `Failed · exit 2 — ${building}`,
+      `Open${has(building)}`,
+    ]);
+    // Nothing else changes for them: the glyph stays ready, and they do not need you.
+    expect(rows(workspaceIn(statuses)).map((r) => r.glyph)).toEqual(["done", "working", "waiting", "ready", "done", "failed", "ready"]);
+    expect(needingRows(workspaceIn(statuses))).toEqual([]);
+  });
+
+  it("reads a plain Building and PR open on a live run's ready session", () => {
+    const building = rows(workspaceIn(factoryStatus("p1", { [run]: ["w1"] })))[3];
+    expect([building.label, building.fullLabel]).toEqual(["Building", "Ready — Building. The factory runs this session and archives its workspace when the run moves on."]);
+    const open = factoryStatus("p1", { [run]: ["w1"] });
+    open.p1.runs[0].step = "pr-open";
+    const [ready, shell] = [rows(workspaceIn(open))[3], rows(workspaceIn(open))[6]];
+    expect([ready.label, ready.fullLabel]).toEqual(["PR open", "Ready — PR open. The factory runs this session and archives its workspace when the run moves on."]);
+    expect([shell.label, shell.fullLabel]).toEqual(["PR open", "Open — PR open. The factory runs this session and archives its workspace when the run moves on."]);
+  });
+
+  it("keeps a held-up run's ready session's reason, and a live run's working session Working", () => {
+    const held = factoryStatus("p1", {}, { [run]: { kind: "stuck", workspaces: ["w1"], reason: "make check fails on main" } });
+    const [, , , ready] = rows(workspaceIn(held));
+    expect([ready.label, ready.fullLabel]).toEqual(["Stuck · make check fails on main", "Stuck · make check fails on main"]);
+    const [, working] = rows(workspaceIn(factoryStatus("p1", { [run]: ["w1"] })));
+    expect([working.label, working.fullLabel]).toEqual(["Working", "Working"]);
+  });
+
+  it("keeps a live run's starting and unreachable sessions in their own state", () => {
+    const fresh = [sample(ME, 1), workspace(ME, "w1", "fac/1027-2"), terminal(ME, "t1", "w1"), session(ME, "s1", "w1", "t1", "starting"), terminal(ME, "t2", "w1"), session(ME, "s2", "w1", "t2", "unreachable")];
+    const live = withFactory(fleet(fresh, settings()), factoryStatus("p1", { [run]: ["w1"] }))[0].workspaces[0];
+    expect(rows(live).map((r) => [r.label, r.fullLabel])).toEqual([
+      ["Starting", "Starting"],
+      ["Unreachable", "Unreachable"],
+    ]);
   });
 
   it("leaves a workspace no run tends with its terminals' own labels", () => {
