@@ -3396,6 +3396,9 @@ mod tests {
             minutes_used: 4,
             workspaces,
             sessions,
+            holds_slot: false,
+            holds_gate: false,
+            relaunching: false,
             host: None,
         });
         status
@@ -4028,6 +4031,9 @@ mod tests {
             minutes_used: 1,
             workspaces: Vec::new(),
             sessions: vec![session],
+            holds_slot: false,
+            holds_gate: false,
+            relaunching: false,
             host: None,
         });
         let record = FactoryRecord {

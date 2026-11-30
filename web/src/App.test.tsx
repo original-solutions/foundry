@@ -1206,6 +1206,26 @@ describe("App", () => {
     expect(await screen.findByText(/Holds the lease at generation 9/)).toBeDefined();
   });
 
+  it("does not mark a Slots row dead for a session with no record in a remembered fleet, until the daemon's state arrives", async () => {
+    const running = { ...heldStatus(9), runs: [{ run: "acme__demo__9__1", title: "Run 9", step: "building", machine: ME, gate_retries_used: 0, minutes_used: 3, workspaces: [], sessions: ["s9"], holds_slot: true, holds_gate: false }] };
+    mockActions();
+    factoryNow = {
+      settings: { paused: false, poll_seconds: 30, feedback_seconds: 300, max_runs: 2, max_gates: 3, model: "opus", effort: "high" },
+      projects: [{ id: "p1", name: "demo", factory: { on: true, logins: ["bot"], login: "bot", paused: false, priority: "normal" }, writer: null, status: running }],
+    };
+    keep({ records: live.records, settings: live.settings, synced: true, held: {}, protocols: {} }, Date.now() - 180_000);
+    const events = await before("/factory");
+    const slots = await screen.findByRole("region", { name: "Slots" });
+    expect(within(slots).getAllByRole("listitem")[0].textContent).toContain("building");
+    expect(within(slots).getAllByRole("listitem")[0].textContent).not.toContain("dead");
+    expect(within(slots).queryByRole("button", { name: /dead run/ })).toBeNull();
+
+    act(() => events.open());
+    act(() => events.deliver(JSON.stringify(live)));
+    await waitFor(() => expect(within(screen.getByRole("region", { name: "Slots" })).getAllByRole("listitem")[0].textContent).toContain("dead"));
+    expect(within(screen.getByRole("region", { name: "Slots" })).getByRole("button", { name: /dead run/ })).toBeDefined();
+  });
+
   it("shows the Factory view, not the launchpad, at /factory for a fleet with no workspaces", async () => {
     mockActions(factoryOverview());
     await open("/factory", { type: "state", protocol: 1, records: [sample(ME, 1)], settings: settings() });
