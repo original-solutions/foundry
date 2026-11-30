@@ -782,6 +782,117 @@ exit 3
     );
 }
 
+/// #631 on the fake Vims: the same case as the fleet's. Turn 1 reports pull request 102, the gate
+/// fails on the branch and sends that back, and turn 2, which that send started, is lost: its
+/// supervisor is gone and nothing is published. That is one interruption and a resume, and
+/// turn 1's report is not read again.
+#[test]
+fn a_vims_session_that_fails_in_the_turn_after_a_send_back_is_resumed_not_read_as_done_again() {
+    isolated(
+        module_path!(),
+        "a_vims_session_that_fails_in_the_turn_after_a_send_back_is_resumed_not_read_as_done_again",
+        || async {
+            let done = |id: &str| format!(r#"{{"id":"{id}","status":"succeeded","exitCode":0}}"#);
+            let running = |id: &str| format!(r#"{{"id":"{id}","status":"running"}}"#);
+            let result = serde_json::json!({
+                "type": "result", "subtype": "success", "is_error": false,
+                "result": "Opened the pull request.\nFACTORY-DONE: https://github.com/acme/widgets/pull/102",
+                "session_id": "claude-sess-1"
+            })
+            .to_string();
+            let fake = vims();
+            for n in 1..=2 {
+                let (body, turn) = (format!("op_body{n}"), format!("op_turn{n}"));
+                fake.when("exec", "foundry:body", Reply::ok(running(&body)));
+                fake.when("exec", "foundry:turn", Reply::ok(running(&turn)));
+                for _ in 0..60 {
+                    fake.when("operation show", &body, Reply::ok(done(&body)));
+                    fake.when("operation show", &turn, Reply::ok(done(&turn)));
+                }
+            }
+            for _ in 0..60 {
+                fake.on("show", Reply::ok(r#"{"id":"wsp_1","status":"running"}"#));
+            }
+            // The workspace is paused between turns and started for the next.
+            for n in 1..=4 {
+                for command in ["pause", "start"] {
+                    let id = format!("op_{command}{n}");
+                    fake.on(command, Reply::ok(running(&id)));
+                    for _ in 0..30 {
+                        fake.when("operation show", &id, Reply::ok(done(&id)));
+                    }
+                }
+            }
+            // The first probe finds turn 1's result; every later one finds turn 2 gone, with
+            // nothing published.
+            for n in 1..=12 {
+                let id = format!("op_probe{n}");
+                let logs = if n == 1 {
+                    format!("gone published\n{result}\n")
+                } else {
+                    "gone none\n".to_owned()
+                };
+                fake.when("exec", "foundry:probe", Reply::ok(running(&id)));
+                fake.when("operation show", &id, Reply::ok(done(&id)));
+                fake.when("operation logs", &id, Reply::ok(logs));
+            }
+            let h = Harness::start(Options {
+                vims: Some(fake),
+                config: config(&[], &["test -f fixed.txt"], 1),
+                ..Options::default()
+            })
+            .await;
+            h.github.pull(102, "fac/12-1", 12);
+            // The branch the gate checks: a Vims workspace pushes nothing, and it lacks fixed.txt.
+            git(
+                &h.work,
+                &["checkout", "-q", "-B", "fac/12-1", "origin/main"],
+            );
+            std::fs::write(h.work.join("feature.txt"), "the feature").unwrap();
+            git(&h.work, &["add", "--", "feature.txt"]);
+            git(&h.work, &["commit", "-q", "-m", "add the feature"]);
+            git(&h.work, &["push", "-q", "origin", "HEAD:fac/12-1"]);
+            h.ready(12, "Make the widgets faster");
+
+            until(WAIT, "the lost turn is an interruption", || {
+                named(&h, 12, "session_interrupted").len() == 1
+            })
+            .await;
+            // A few more passes: no second report and no second gate.
+            let from = h.clock_now();
+            until(WAIT, "the factory passes a while", || {
+                h.clock_now() > from + Duration::from_secs(120)
+            })
+            .await;
+
+            assert_eq!(named(&h, 12, "gate_sent_back").len(), 1);
+            assert_eq!(named(&h, 12, "session_interrupted").len(), 1);
+            let kinds: Vec<String> = h
+                .events(12, 1)
+                .into_iter()
+                .map(|e| e.event)
+                .filter(|e| {
+                    ["pr_opened", "gate_sent_back", "session_interrupted"].contains(&e.as_str())
+                })
+                .collect();
+            assert_eq!(
+                kinds,
+                ["pr_opened", "gate_sent_back", "session_interrupted"],
+                "{kinds:?}"
+            );
+            let steps: Vec<String> = named(&h, 12, "step_changed")
+                .iter()
+                .filter_map(|d| d["step"].as_str().map(str::to_owned))
+                .collect();
+            assert!(
+                steps.iter().any(|s| s.starts_with("resume")),
+                "the resume has begun: {steps:?}"
+            );
+            h.no_unknown_calls();
+        },
+    );
+}
+
 #[test]
 fn a_session_that_needs_info_posts_its_questions_and_ends_the_run() {
     isolated(
