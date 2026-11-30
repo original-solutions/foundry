@@ -387,9 +387,10 @@ pub(super) async fn serve(inner: &Inner, machine: MachineId, call: Call, conn: C
             format!("machine {machine} is not a peer of this machine"),
         )
     } else if !crate::api::carries(&call.path) {
-        refusal(
+        refusal_for(
             400,
             "a carried call names a route that is not carried".to_owned(),
+            "not_carried",
         )
     } else if let Some(api) = api {
         let _beat = beat(send.clone());
@@ -504,6 +505,13 @@ async fn run(
 /// An answer this end gives itself: `status` with `{"error": message}`, asking for no stop.
 fn refusal(status: u16, message: String) -> (u16, Bytes, bool) {
     let body = serde_json::json!({ "error": message }).to_string();
+    (status, Bytes::from(body), false)
+}
+
+/// [`refusal`] that also names the kind of refusal, `{"error": message, "reason": reason}`, for a
+/// caller to act on without reading the sentence.
+fn refusal_for(status: u16, message: String, reason: &str) -> (u16, Bytes, bool) {
+    let body = serde_json::json!({ "error": message, "reason": reason }).to_string();
     (status, Bytes::from(body), false)
 }
 
