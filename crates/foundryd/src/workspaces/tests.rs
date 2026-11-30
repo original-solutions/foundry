@@ -711,6 +711,34 @@ async fn an_empty_base_of_a_project_with_a_token_starts_from_the_default_branch_
 }
 
 #[tokio::test]
+async fn an_empty_base_whose_token_ls_remote_fails_makes_no_workspace_and_leaves_no_fetch_repo() {
+    let setup = Setup::with_git_log(Some(secrets_with_token()));
+    let remote = setup.project(&[("README.md", "hello\n")]);
+    default_trunk(&remote);
+    setup.factory_on(remote.project, "rawphp");
+    // The logging git refuses every `ls-remote`, as a remote that turns the token away does.
+    let wrapper = setup.data.path().join("git-wrapper.sh");
+    let script = std::fs::read_to_string(&wrapper).unwrap().replacen(
+        "#!/bin/sh\n",
+        "#!/bin/sh\ncase \" $* \" in *\" ls-remote \"*) echo 'fatal: refused' >&2; exit 128;; esac\n",
+        1,
+    );
+    std::fs::write(&wrapper, script).unwrap();
+    let err = setup
+        .workspaces
+        .create(remote.project, "", "x")
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, WorkspaceError::Git { command, .. } if *command == "ls-remote"),
+        "{err}"
+    );
+    assert!(!fetch_repo_of(&setup, remote.project).exists());
+    assert!(setup.folders(remote.project).is_empty());
+    assert!(setup.workspace_records().is_empty());
+}
+
+#[tokio::test]
 async fn an_empty_base_on_a_remote_with_no_default_branch_is_refused_and_makes_no_workspace() {
     let setup = Setup::new();
     let remote = setup.project(&[("README.md", "hello\n")]);

@@ -1357,10 +1357,9 @@ impl Inner {
                 .await?;
             return Ok(());
         };
-        let fetches = self.fetch_repo(project).await?;
-        let fetched = async {
+        self.in_fetch_repo(project, async |fetches: &Path| {
             self.git_with(
-                &fetches,
+                fetches,
                 auth,
                 repo,
                 "fetch",
@@ -1388,24 +1387,13 @@ impl Inner {
                 ],
             )
             .await
-        }
-        .await;
-        if let Err(e) = remove_any(&fetches).await {
-            tracing::warn!(
-                path = %fetches.display(),
-                error = %e,
-                "a fetch repo could not be removed; the next fetch removes it first"
-            );
-        }
-        fetched.map(|_| ())
+        })
+        .await
+        .map(|_| ())
     }
 
-    /// A new fetch repo for `project`, `<data dir>/fetches/<project>.git`: whatever is at that
-    /// path, a folder, a file or a link, is removed first, and a bare repo is made there with no
-    /// template, so no hook, info file or config comes with it. Called under the project's lock.
     /// The branch the project's remote names as its default (its `HEAD`), asked of the remote
-    /// itself. With a token the question goes through a new fetch repo, as the fetch does, and
-    /// that repo is removed after.
+    /// itself. With a token the question goes through a new fetch repo, as the fetch does.
     async fn default_branch(
         &self,
         project: ProjectId,
@@ -1419,24 +1407,17 @@ impl Inner {
                     .await?
             }
             Some(auth) => {
-                let fetches = self.fetch_repo(project).await?;
-                let listed = self
-                    .git_with(
-                        &fetches,
+                self.in_fetch_repo(project, async |fetches: &Path| {
+                    self.git_with(
+                        fetches,
                         auth,
                         repo,
                         "ls-remote",
                         ["--symref", "--", repo, "HEAD"],
                     )
-                    .await;
-                if let Err(e) = remove_any(&fetches).await {
-                    tracing::warn!(
-                        path = %fetches.display(),
-                        error = %e,
-                        "a fetch repo could not be removed; the next fetch removes it first"
-                    );
-                }
-                listed?
+                    .await
+                })
+                .await?
             }
         };
         listed
@@ -1449,6 +1430,28 @@ impl Inner {
             .ok_or(WorkspaceError::NoDefaultBase)
     }
 
+    /// Runs `body` in a new fetch repo for `project` ([`Inner::fetch_repo`]), and removes that
+    /// repo when `body` is over, whether it worked or not.
+    async fn in_fetch_repo<T>(
+        &self,
+        project: ProjectId,
+        body: impl AsyncFnOnce(&Path) -> Result<T, WorkspaceError>,
+    ) -> Result<T, WorkspaceError> {
+        let fetches = self.fetch_repo(project).await?;
+        let done = body(&fetches).await;
+        if let Err(e) = remove_any(&fetches).await {
+            tracing::warn!(
+                path = %fetches.display(),
+                error = %e,
+                "a fetch repo could not be removed; the next fetch removes it first"
+            );
+        }
+        done
+    }
+
+    /// A new fetch repo for `project`, `<data dir>/fetches/<project>.git`: whatever is at that
+    /// path, a folder, a file or a link, is removed first, and a bare repo is made there with no
+    /// template, so no hook, info file or config comes with it. Called under the project's lock.
     async fn fetch_repo(&self, project: ProjectId) -> Result<PathBuf, WorkspaceError> {
         let parent = self.data.join("fetches");
         let bare = parent.join(format!("{project}.git"));

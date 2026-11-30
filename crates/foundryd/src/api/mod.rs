@@ -47,7 +47,8 @@
 //!   made but its setup could not be started, it is still `201`, with an `error` beside the
 //!   `id` saying so: the workspace exists, and the id is how to reach it. A machine named, or
 //!   this one, is used even when it is over its limits, and the answer then has a `warning`
-//!   naming each limit it is over.
+//!   naming each limit it is over. An empty `base` means the remote's default branch (its
+//!   `HEAD`), and a remote that names none is a `422` asking for the branch.
 //!
 //!   `"machine": "choose"` lets [`placement`](crate::placement) pick the machine, and takes the
 //!   `model` (and optional `prompt`) of the session a waiting request starts; no other create
