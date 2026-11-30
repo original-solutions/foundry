@@ -4657,4 +4657,186 @@ mod tests {
             );
         }
     }
+
+    mod placement {
+        use super::*;
+
+        fn machine(n: u128) -> MachineId {
+            MachineId(uuid::Uuid::from_u128(n))
+        }
+
+        fn claimed(ms: u64, on: MachineId) -> Line {
+            line(ms, "claimed", json!({ "machine": on.0.to_string() }))
+        }
+
+        fn read(lines: &[Line]) -> Placement {
+            read_placement(&read_lines(lines))
+        }
+
+        fn placed(count: usize, given_up: bool, waiting: Option<(MachineId, bool)>) -> Placement {
+            Placement {
+                count,
+                given_up,
+                waiting,
+            }
+        }
+
+        #[test]
+        fn nothing_is_placed_without_a_placement_step() {
+            assert_eq!(read(&[]), Placement::default());
+            assert_eq!(read(&[step(0, "resume-sending 1")]), Placement::default());
+        }
+
+        #[test]
+        fn a_claim_line_alone_waits_on_its_machine() {
+            let a = machine(1);
+            assert_eq!(read(&[claimed(0, a)]), placed(1, false, Some((a, true))));
+        }
+
+        #[test]
+        fn a_claim_move_waits_on_the_new_machine() {
+            let (a, b) = (machine(1), machine(2));
+            let lines = [claimed(0, a), step(1, &format!("claim-moved {b}"))];
+            assert_eq!(read(&lines), placed(2, false, Some((b, true))));
+        }
+
+        #[test]
+        fn a_resume_machine_step_waits_on_its_target_and_is_not_the_claim() {
+            let (a, b) = (machine(1), machine(2));
+            let lines = [claimed(0, a), step(1, &format!("resume-machine 1 {b}"))];
+            assert_eq!(read(&lines), placed(2, false, Some((b, false))));
+        }
+
+        #[test]
+        fn a_feedback_machine_step_waits_on_its_target_and_is_not_the_claim() {
+            let (a, b) = (machine(1), machine(2));
+            let lines = [claimed(0, a), step(1, &format!("feedback-machine 3 {b}"))];
+            assert_eq!(read(&lines), placed(2, false, Some((b, false))));
+        }
+
+        #[test]
+        fn a_claim_give_up_names_no_machine() {
+            let (a, b) = (machine(1), machine(2));
+            let lines = [
+                claimed(0, a),
+                step(1, &format!("claim-moved {b}")),
+                step(2, &format!("claim-moved-given-up {b}")),
+            ];
+            assert_eq!(read(&lines), placed(2, true, None));
+        }
+
+        #[test]
+        fn a_resume_give_up_names_no_machine() {
+            let (a, b) = (machine(1), machine(2));
+            let lines = [
+                claimed(0, a),
+                step(1, &format!("resume-machine 1 {b}")),
+                step(2, &format!("resume-machine-given-up 1 {b}")),
+            ];
+            assert_eq!(read(&lines), placed(2, true, None));
+        }
+
+        #[test]
+        fn a_feedback_give_up_names_no_machine() {
+            let (a, b) = (machine(1), machine(2));
+            let lines = [
+                claimed(0, a),
+                step(1, &format!("feedback-machine 1 {b}")),
+                step(2, &format!("feedback-machine-given-up 1 {b}")),
+            ];
+            assert_eq!(read(&lines), placed(2, true, None));
+        }
+
+        #[test]
+        fn a_placement_after_a_give_up_decides_again() {
+            let (a, b, c) = (machine(1), machine(2), machine(3));
+            let lines = [
+                claimed(0, a),
+                step(1, &format!("resume-machine 1 {b}")),
+                step(2, &format!("resume-machine-given-up 1 {b}")),
+                step(3, &format!("resume-machine 1 {c}")),
+            ];
+            assert_eq!(read(&lines), placed(3, false, Some((c, false))));
+        }
+
+        #[test]
+        fn a_launch_ends_the_wait() {
+            let a = machine(1);
+            let lines = [claimed(0, a), launched(1)];
+            assert_eq!(read(&lines), placed(1, false, None));
+        }
+
+        #[test]
+        fn a_launch_clears_a_give_up_too() {
+            let (a, b) = (machine(1), machine(2));
+            let lines = [
+                claimed(0, a),
+                step(1, &format!("claim-moved-given-up {b}")),
+                launched(2),
+            ];
+            assert_eq!(read(&lines), placed(1, false, None));
+        }
+
+        #[test]
+        fn a_round_target_that_is_not_a_machine_id_counts_and_nothing_waits() {
+            let a = machine(1);
+            let lines = [claimed(0, a), step(1, "resume-machine 1 not-a-machine")];
+            assert_eq!(read(&lines), placed(2, false, None));
+        }
+
+        #[test]
+        fn placement_step_reads_each_kind() {
+            assert_eq!(
+                placement_step("claim-moved m"),
+                Some(PlacementStep::ClaimMoved("m"))
+            );
+            assert_eq!(
+                placement_step("claim-moved-given-up m"),
+                Some(PlacementStep::ClaimGivenUp("m"))
+            );
+            assert_eq!(
+                placement_step("resume-machine 2 m"),
+                Some(PlacementStep::Round {
+                    round: crate::factory::runs::resume::MACHINE,
+                    count: 2,
+                    target: "m",
+                })
+            );
+            assert_eq!(
+                placement_step("feedback-machine 0 m"),
+                Some(PlacementStep::Round {
+                    round: crate::factory::runs::feedback::MACHINE,
+                    count: 0,
+                    target: "m",
+                })
+            );
+            assert_eq!(
+                placement_step("resume-machine-given-up 2 m"),
+                Some(PlacementStep::RoundGivenUp {
+                    round: crate::factory::runs::resume::MACHINE,
+                    count: 2,
+                    target: "m",
+                })
+            );
+            assert_eq!(
+                placement_step("feedback-machine-given-up 7"),
+                Some(PlacementStep::RoundGivenUp {
+                    round: crate::factory::runs::feedback::MACHINE,
+                    count: 7,
+                    target: "",
+                })
+            );
+        }
+
+        #[test]
+        fn placement_step_ignores_a_count_that_is_not_canonical_and_other_steps() {
+            assert_eq!(placement_step("resume-machine 01 x"), None);
+            assert_eq!(placement_step("resume-machine +1 x"), None);
+            assert_eq!(placement_step("resume-machine x y"), None);
+            assert_eq!(placement_step("resume-workspace 1 x"), None);
+            assert_eq!(placement_step("feedback-sending 1"), None);
+            assert_eq!(placement_step("claim-movedx"), None);
+            assert_eq!(placement_step(""), None);
+        }
+    }
 }
