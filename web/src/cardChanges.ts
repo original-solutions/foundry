@@ -69,8 +69,10 @@ export function useCardChanges(card: Card, onScreen: boolean) {
  * (`POST /api/workspaces/{id}/pr`), under the `shippingQuery` entry the Shipping lens and the card's
  * `ShipLine` share, so a workspace on any machine of the fleet has one. Only while the card is on
  * screen: when it comes on screen, and when `useCardChanges` marks the entry out of date as one of its
- * terminals changes state. No timer. A workspace whose read was answered 404 or 400 (see `gone`) is
- * not asked again, and one being archived is not read. A factory run whose status names its pull
+ * terminals changes state. No timer, and not when the window comes back into focus or online: each
+ * read is a GitHub read on the owner. A workspace whose read was answered 404 or 400 (see `gone`) is
+ * not asked again, even by a card mounted after the cache let go of the reads no card showed, since
+ * that answer is kept; one being archived is not read. A factory run whose status names its pull
  * request (`prUrl`) takes its link from there, so its card makes no read for it. A board served by a
  * daemon waits to know its machine first: a card of that machine is read by its `ShipLine` as it
  * mounts, and a read started before would be one more for an entry that failed.
@@ -81,11 +83,18 @@ export function useCardPr(card: Card, onScreen: boolean): PullRequest | undefine
   const leaving = useLeaving(workspace);
   const actions = useTerminalActions();
   const known = !actions || actions.here !== undefined;
+  const client = useQueryClient();
+  const { queryKey } = shippingQuery(workspace);
   const { data } = useQuery({
     ...shippingQuery(workspace),
     enabled: (query) => onScreen && known && !leaving && !told && !gone(query.state.error),
+    ...(gone(client.getQueryState(queryKey)?.error) && { gcTime: Infinity }),
+    // The error renders again too, so the line above keeps a 404 or 400 as soon as it lands.
+    notifyOnChangeProps: ["data", "error"],
     staleTime: SHIPPING_STALE,
     retry: false,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
   });
   return !told && data?.pr?.state === "open" ? data.pr : undefined;
 }

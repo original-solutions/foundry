@@ -641,7 +641,7 @@ function WorkspaceCard({ card, showMachine, onChanges, arrived = false }: { card
           />
         </>
       ) : (
-        // Another machine's workspace: nothing of it is read from here, but its archive shows.
+        // Another machine's workspace: none of its changes are read from here, but its archive shows.
         leaving && <p className="mt-auto border-t border-neutral-800 bg-neutral-950/40 px-4 py-2.5 text-xs text-neutral-500">Archiving…</p>
       )}
     </article>

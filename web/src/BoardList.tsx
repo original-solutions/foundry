@@ -155,7 +155,7 @@ export function WorkspaceLine({ card, showMachine, onChanges, arrived = false }:
       {here ? (
         <LineChanges name={workspace.name} changes={changes} none={none} onOpen={() => onChanges(workspace.id)} />
       ) : (
-        // Another machine's workspace: nothing of it is read from here, but its archive shows.
+        // Another machine's workspace: none of its changes are read from here, but its archive shows.
         changes.leaving && <span className="col-start-3 row-start-2 justify-self-end px-2 text-xs text-neutral-500 md:col-start-4 md:row-start-1">Archiving…</span>
       )}
     </article>
