@@ -3398,6 +3398,7 @@ mod tests {
             sessions,
             host: None,
             gating: false,
+            pr_url: None,
         });
         status
     }
@@ -4031,6 +4032,7 @@ mod tests {
             sessions: vec![session],
             host: None,
             gating: false,
+            pr_url: None,
         });
         let record = FactoryRecord {
             owner: served.me,

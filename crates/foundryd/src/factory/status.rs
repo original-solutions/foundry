@@ -678,6 +678,7 @@ mod tests {
             sessions: vec![],
             host: None,
             gating: false,
+            pr_url: None,
         }];
         let held_up = vec![HeldUp {
             run: run(7),

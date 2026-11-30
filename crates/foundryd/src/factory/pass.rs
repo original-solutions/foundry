@@ -2521,6 +2521,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                         sessions: sessions_of(&k.seen),
                         host: None,
                         gating: state == Some(State::Building) && k.seen.pr_reported,
+                        pr_url: k.seen.last_pr.as_ref().map(|pr| pr.url.clone()),
                         run,
                     });
                 }
@@ -5268,6 +5269,11 @@ mod tests {
                 "the label stays building through the gate"
             );
             assert!(live.gating, "{live:?}");
+            assert_eq!(
+                live.pr_url.as_deref(),
+                Some(format!("https://github.com/{REPO}/pull/12").as_str()),
+                "a live run names the pull request its session reported"
+            );
         }
 
         #[test]

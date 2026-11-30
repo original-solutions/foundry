@@ -661,6 +661,10 @@ pub struct LiveRun {
     /// step alone cannot say it. Not written when false, so an older peer reads the run as before.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub gating: bool,
+    /// The pull request its session reported, once it has; the newest when a round reported
+    /// another. Not written before then, so an older peer reads the run as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr_url: Option<String>,
 }
 
 /// A run's place on its host, as its lease holder sees it.
@@ -1309,6 +1313,7 @@ pub(crate) mod tests {
                 sessions: vec![SessionId::random()],
                 host: None,
                 gating: false,
+                pr_url: None,
             }],
             held_up: vec![
                 HeldUp {
