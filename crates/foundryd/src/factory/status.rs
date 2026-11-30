@@ -676,6 +676,8 @@ mod tests {
             minutes_used: 12,
             workspaces: vec![],
             sessions: vec![],
+            holds_slot: false,
+            holds_gate: false,
             host: None,
         }];
         let held_up = vec![HeldUp {

@@ -652,6 +652,14 @@ pub struct LiveRun {
     pub minutes_used: u64,
     pub workspaces: Vec<WorkspaceId>,
     pub sessions: Vec<SessionId>,
+    /// Whether the run holds one of the fleet's run slots, by `ledger::list::holds_slot`. False in
+    /// a status from a peer built before it was written.
+    #[serde(default)]
+    pub holds_slot: bool,
+    /// Whether a gate of the run is running, which holds one of the fleet's gate slots. False in
+    /// a status from a peer built before it was written.
+    #[serde(default)]
+    pub holds_gate: bool,
     /// Where the run is on its host. Absent for a fleet run, and then not written, so a peer
     /// before [`HOSTS_SINCE`](crate::messages::HOSTS_SINCE) reads every run as it always has.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1302,6 +1310,8 @@ pub(crate) mod tests {
                 minutes_used: 42,
                 workspaces: vec![WorkspaceId::random(), WorkspaceId::random()],
                 sessions: vec![SessionId::random()],
+                holds_slot: true,
+                holds_gate: false,
                 host: None,
             }],
             held_up: vec![

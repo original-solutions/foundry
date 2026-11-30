@@ -218,7 +218,8 @@ use super::runs::building::{self, BuildStep, LimitStep};
 use super::runs::feedback::{self, FeedbackStep};
 use super::runs::gating::{self, GateStep};
 use super::runs::progress::{
-    newest_round_machine, read_placement, read_progress, sessions_of, stuck_machine, workspaces_of,
+    Seen, newest_round_machine, read_placement, read_progress, sessions_of, stuck_machine,
+    workspaces_of,
 };
 use super::runs::resume::{self, ResumeStep};
 use super::runs::start::{self, ClaimOutcome, StartStep};
@@ -2472,6 +2473,7 @@ impl<'a, 'w> Pass<'a, 'w> {
     fn results_of(&mut self) -> Result<Vec<Known>, Ended> {
         let world = self.world;
         let known = self.known()?;
+        let now_ms = self.ledger.now_ms();
         let unfinished: BTreeSet<RunId> = known.iter().map(|k| k.info.id.clone()).collect();
         for k in &known {
             let run = k.info.id.clone();
@@ -2507,9 +2509,11 @@ impl<'a, 'w> Pass<'a, 'w> {
                             .to_owned(),
                         machine,
                         gate_retries_used: used,
-                        minutes_used: k.seen.worked_ms / 60_000,
+                        minutes_used: minutes_used(&k.seen, now_ms),
                         workspaces: workspaces_of(&k.seen),
                         sessions: sessions_of(&k.seen),
+                        holds_slot: holds_slot(&k.info),
+                        holds_gate: gating::gate_running(&k.events),
                         host: None,
                         run,
                     });
@@ -3220,6 +3224,15 @@ pub(crate) mod testing {
             self.lock().label_writes.get(repo).copied().unwrap_or(0)
         }
     }
+}
+
+/// The minutes a run has worked: its finished stretches and the one under way at `now_ms`, as
+/// `building::time_limit_at` measures them.
+fn minutes_used(seen: &Seen, now_ms: u64) -> u64 {
+    let under_way = seen
+        .working_since
+        .map_or(0, |since| super::text::elapsed_ms(since, now_ms));
+    seen.worked_ms.saturating_add(under_way) / 60_000
 }
 
 #[cfg(test)]
@@ -5268,22 +5281,33 @@ mod tests {
                 ..Seen::default()
             };
             assert_eq!(minutes_used(&two_hours, 5_000 + 120 * MINUTE), 120);
-            assert_eq!(minutes_used(&two_hours, 1_000), 0, "a clock behind counts 0");
+            assert_eq!(
+                minutes_used(&two_hours, 1_000),
+                0,
+                "a clock behind counts 0"
+            );
         }
 
         #[test]
         fn a_run_building_for_an_hour_with_no_event_since_shows_about_an_hour() {
             let mut rig = Rig::new();
+            rig.hub.issue(5, &["factory:building"]);
             rig.ledger = rig
                 .ledger
                 .at(1)
                 .with_wall(Arc::new(|| system_ms() - 60 * 60 * 1000));
             building_with_report(&mut rig);
             rig.ledger = rig.ledger.at(1).with_wall(Arc::new(system_ms));
+            // The session's turn ended with no result line: it is sent its one reminder.
+            rig.worker.inner.on_turn(Ok(TurnText {
+                message: "Still at it.".into(),
+                question: None,
+            }));
+            rig.worker.inner.on_send(Ok(2));
             let report = rig.pass();
             assert_eq!(report.failed, None, "{report:?}");
             let runs = rig.status().runs;
-            assert_eq!(runs.len(), 1, "{runs:?}");
+            assert_eq!(runs.len(), 1, "{runs:?} {report:?}");
             assert!(
                 (59..=61).contains(&runs[0].minutes_used),
                 "{}",
@@ -5297,7 +5321,12 @@ mod tests {
             rig.fleet_settings(|f| f.max_runs = 5);
             rig.hub.issue(3, &["factory:building"]);
             rig.run_in(3, 1, State::Building);
-            let gated = building_with_report(&mut rig);
+            building_with_report(&mut rig);
+            rig.worker.inner.on_turn(Ok(TurnText {
+                message: "Still at it.".into(),
+                question: None,
+            }));
+            rig.worker.inner.on_send(Ok(2));
             let report = rig.pass();
             assert_eq!(report.failed, None, "{report:?}");
             let runs = rig.status().runs;
@@ -5310,10 +5339,9 @@ mod tests {
                 .get(&project_id())
                 .map(|h| (h.runs, h.gates))
                 .expect("the book holds the project");
-            assert!(slots > 0, "{runs:?}");
+            assert_eq!(slots, 2, "{runs:?}");
             assert_eq!(slots as u32, held.0, "{runs:?}");
             assert_eq!(gates as u32, held.1, "{runs:?}");
-            let _ = gated;
         }
 
         #[test]
