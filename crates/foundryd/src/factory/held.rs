@@ -318,6 +318,20 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn run_reports_the_vims_token_as_set_once_it_is_and_never_its_value() {
+        let rig = rig();
+        let first = version_after(&rig, None).await;
+        assert_eq!(held(&rig).unwrap().vims, Some(false));
+        set_from(&*rig.secrets, secrets::VIMS, "vims_held_tok\n".as_bytes()).unwrap();
+
+        pass(&rig, CHECK_EVERY).await;
+        assert!(version_after(&rig, first).await > first);
+        let record = held(&rig).unwrap();
+        assert_eq!(record.vims, Some(true));
+        assert!(!format!("{record:?}").contains("vims_held_tok"));
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn run_lists_a_login_within_5_seconds_of_a_secret_set() {
         let rig = rig();
         let first = version_after(&rig, None).await;

@@ -1569,6 +1569,19 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_held_record_without_vims_parses_as_none_and_some_true_round_trips() {
+        let held: MachineHeld = serde_json::from_str(r#"{"logins":[],"skill":false}"#).unwrap();
+        assert_eq!(held.vims, None);
+        let held = MachineHeld {
+            vims: Some(true),
+            ..MachineHeld::default()
+        };
+        assert_round_trip(&held);
+        let json = serde_json::to_value(&held).unwrap();
+        assert_eq!(json["vims"], true);
+    }
+
+    #[test]
     fn a_held_record_with_a_default_and_gateway_keys_round_trips() {
         assert_round_trip(&held());
         assert_round_trip(&MachineHeld::default());
