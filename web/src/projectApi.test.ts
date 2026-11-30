@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { HIDDEN, type ProjectFactory } from "./api";
-import { parseLogins, saveProjectFactory, showLogins } from "./projectApi";
+import { hostRefusalField, parseLogins, projectHost, saveProjectFactory, saveProjectHost, showLogins } from "./projectApi";
 import { json, mockFetch } from "./test-utils";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -79,5 +79,60 @@ describe("parseLogins and showLogins", () => {
   it("shows the logins in order, separated by a comma and a space", () => {
     expect(showLogins(["tomkaczocha", "rawphp"])).toBe("tomkaczocha, rawphp");
     expect(showLogins([])).toBe("");
+  });
+});
+
+describe("projectHost", () => {
+  it("reads the host from the fleet switch and the Vims switch", () => {
+    expect(projectHost(true, false)).toBe("fleet");
+    expect(projectHost(false, true)).toBe("Vims");
+    expect(projectHost(false, false)).toBe("none");
+    expect(projectHost(true, true)).toBe("both");
+  });
+});
+
+describe("saveProjectHost", () => {
+  it("sends the whole host with the templates trimmed and no login, and gives the host answered", async () => {
+    const calls = mockFetch(json(200, { host: { kind: "vims", on: true, paused: false, login: "tomkaczocha", template: "t", gate_template: "g" } }));
+    const answer = await saveProjectHost("p1", { on: true, paused: false, template: " t ", gate_template: " g " });
+    expect(calls).toEqual([{ url: "/api/projects/p1/host", method: "POST", body: { kind: "vims", on: true, paused: false, template: "t", gate_template: "g" } }]);
+    expect(answer).toMatchObject({ on: true, login: "tomkaczocha", template: "t" });
+  });
+
+  it("raises the coordinator's refusal with its text", async () => {
+    mockFetch(json(409, { error: "the edit breaks a project rule: cannot have vims on with a blank template" }));
+    await expect(saveProjectHost("p1", { on: true, paused: false, template: "", gate_template: "" })).rejects.toThrow("cannot have vims on with a blank template");
+  });
+});
+
+describe("hostRefusalField", () => {
+  const reason = (text: string) => hostRefusalField(`the edit breaks a project rule: ${text}`);
+
+  it("maps a gate template reason to the gate template, before a template one", () => {
+    expect(reason("the gate template does not exist on Vims")).toBe("gate");
+    expect(reason("the gate template is retired")).toBe("gate");
+    expect(reason("the gate template does not have the project's repo as its source")).toBe("gate");
+  });
+
+  it("maps a template reason to the template", () => {
+    expect(reason("cannot have vims on with a blank template")).toBe("template");
+    expect(reason("the template does not exist on Vims")).toBe("template");
+    expect(reason("cannot turn vims off or change its templates while the project has a run that has not ended")).toBe("template");
+  });
+
+  it("maps a fleet switch reason to the fleet switch", () => {
+    expect(reason("cannot turn vims on while the fleet switch (factory:p1) is on")).toBe("fleet");
+    expect(reason("cannot turn the fleet switch (factory:p1) on while the vims switch (host:p1) is on")).toBe("fleet");
+  });
+
+  it("maps a login reason to the login", () => {
+    expect(reason("cannot turn vims on: this machine holds no github:tomkaczocha token for host:vims.login")).toBe("login");
+  });
+
+  it("maps anything else to the Vims switch", () => {
+    expect(reason("cannot set a host setting for a repo whose owner is not in host:vims.owners")).toBe("vims");
+    expect(reason("cannot turn vims on while machine m1 speaks protocol 7, below 8")).toBe("vims");
+    expect(reason("cannot take an owner out of host:vims.owners while a project of that owner has vims on")).toBe("vims");
+    expect(hostRefusalField("something unforeseen")).toBe("vims");
   });
 });

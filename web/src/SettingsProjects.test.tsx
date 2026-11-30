@@ -1,8 +1,8 @@
 import { Link, useRouterState } from "@tanstack/react-router";
-import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { useEffect, useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { HIDDEN, type MachineHeld, type ProjectFactory } from "./api";
+import { HIDDEN, type FactoryStatus, type MachineHeld, type ProjectFactory, type ProjectHost, type VimsHost } from "./api";
 import { useComposerDraft } from "./composerDraft";
 import { FactoryContext } from "./factory";
 import { emptyState, type MachineView } from "./fleet";
@@ -23,7 +23,14 @@ const both: Record<string, ProjectFactory> = { p1: { on: true, logins: ["bot"], 
 const machine = (id: string, name: string, status: MachineView["status"] = "online"): MachineView => ({ id, name, listed: true, status, sample: null, workspaces: [] });
 const held = (logins: string[], over: Partial<MachineHeld> = {}): MachineHeld => ({ logins, skill: true, default: "bot", gateway: { key: true, management: false }, ...over });
 
-type Given = { factory?: Record<string, ProjectFactory> | undefined; held?: Record<string, MachineHeld>; machines?: MachineView[] };
+type Given = {
+  factory?: Record<string, ProjectFactory> | undefined;
+  held?: Record<string, MachineHeld>;
+  machines?: MachineView[];
+  vims?: VimsHost;
+  projectHost?: Record<string, ProjectHost>;
+  statuses?: Record<string, FactoryStatus>;
+};
 let setGiven: (change: Partial<Given>) => void = () => {};
 
 /** Shows the page over what the settings, the held logins and the machines say; `setGiven` changes them as the events socket would. */
@@ -32,7 +39,13 @@ function Harness({ initial }: { initial: Given }) {
   useEffect(() => {
     setGiven = (change) => set((g) => ({ ...g, ...change }));
   }, []);
-  const state = { ...emptyState, synced: true, settings: settings({ projects }), held: given.held ?? {} };
+  const state = {
+    ...emptyState,
+    synced: true,
+    settings: settings({ projects, ...(given.vims && { host: { vims: given.vims } }), ...(given.projectHost && { project_host: given.projectHost }) }),
+    held: given.held ?? {},
+    factory: given.statuses,
+  };
   return (
     <FactoryContext.Provider value={given.factory}>
       <SettingsProjects {...pageProps({ state, machines: given.machines ?? [] })} />
@@ -754,5 +767,192 @@ describe("SettingsProjects", () => {
       act(() => setGiven({ factory: { p1: { on: true, logins: ["typed"], login: "typed", paused: false, priority: "normal" } } }));
       expect(line("demo")!.textContent).toMatch(/^typed · held on studio-mini/);
     });
+  });
+});
+
+describe("SettingsProjects: Vims", () => {
+  const vims: VimsHost = { kind: "vims", owners: ["O"], login: "tomkaczocha", vcpu_limit: 8 };
+  const hostOn = (over: Partial<ProjectHost> = {}): ProjectHost => ({ kind: "vims", on: true, paused: false, login: "tomkaczocha", template: "tpl", gate_template: "gate-tpl", ...over });
+  const fleetOn = (): ProjectFactory => ({ on: true, logins: ["ops"], login: "ops", paused: false, priority: "normal" });
+  const none: Record<string, ProjectFactory> = { p1: off, p2: off };
+  const showVims = (over: Given = {}) => show({ factory: none, vims, ...over });
+  const vimsBlock = () => within(block("foundry"));
+  const host = () => vimsBlock().getByTestId("host").textContent;
+  const vimsSwitch = () => vimsBlock().getByRole("switch", { name: "Vims for foundry" });
+  const flipVims = () => fireEvent.click(vimsSwitch());
+  const rowOf = (label: string) => screen.getByLabelText(label).closest("[data-row]") as HTMLElement;
+
+  it("shows the Vims block only for a repo whose owner is in host:vims.owners, in any case", async () => {
+    await showVims();
+    expect(vimsBlock().getByRole("switch", { name: "Vims for foundry" })).toBeDefined();
+    // demo's repo is no GitHub repo at all.
+    expect(within(block("demo")).queryByRole("switch", { name: "Vims for demo" })).toBeNull();
+    expect(within(block("demo")).queryByTestId("host")).toBeNull();
+  });
+
+  it("shows no block for either project while host:vims is unset, whose owner is Trilogy-Care", async () => {
+    await show({ factory: none });
+    expect(screen.queryByTestId("host")).toBeNull();
+    expect(screen.queryByRole("switch", { name: /^Vims for/ })).toBeNull();
+  });
+
+  it("reads the host from the two switches: fleet, Vims, none and both", async () => {
+    await showVims();
+    expect(host()).toBe("none");
+    act(() => setGiven({ factory: { p1: off, p2: fleetOn() } }));
+    expect(host()).toBe("fleet");
+    act(() => setGiven({ projectHost: { p2: hostOn() } }));
+    expect(host()).toBe("both");
+    act(() => setGiven({ factory: none }));
+    expect(host()).toBe("Vims");
+  });
+
+  it("reads a stored host with on false as off, and one with fields absent as off, not paused and blank", async () => {
+    await showVims({ projectHost: { p2: hostOn({ on: false }) } });
+    expect(host()).toBe("none");
+    expect(vimsSwitch().getAttribute("aria-checked")).toBe("false");
+    cleanup();
+    await showVims({ factory: { p1: off, p2: fleetOn() }, projectHost: { p2: { kind: "vims" } } });
+    expect(host()).toBe("fleet");
+    expect(vimsSwitch().getAttribute("aria-checked")).toBe("false");
+    expect(input("Vims pause claims for foundry").checked).toBe(false);
+    expect(input("Vims template for foundry").value).toBe("");
+    expect(input("Vims gate template for foundry").value).toBe("");
+  });
+
+  it("shows both hosts' fields in every state, an off switch's templates as last saved, and the login written at turn-on read-only", async () => {
+    await showVims({ projectHost: { p2: hostOn({ on: false, paused: true }) } });
+    expect(input("Vims template for foundry").value).toBe("tpl");
+    expect(input("Vims gate template for foundry").value).toBe("gate-tpl");
+    expect(input("Vims pause claims for foundry").checked).toBe(true);
+    expect(input("GitHub logins for foundry").value).toBe("");
+    expect(vimsBlock().getByTestId("vims-login").textContent).toBe("tomkaczocha");
+    expect(screen.queryByLabelText("Vims login for foundry")).toBeNull();
+  });
+
+  it("collects the Vims edits in the review bar, each as old → new", async () => {
+    await showVims({ projectHost: { p2: hostOn({ on: false }) } });
+    flipVims();
+    type("Vims template for foundry", "new-tpl");
+    type("Vims gate template for foundry", "new-gate");
+    fireEvent.click(input("Vims pause claims for foundry"));
+    const region = bar()!;
+    expect(region.textContent).toContain("4 changes");
+    expect(within(region).getByLabelText("foundry vims").textContent).toContain("off → on");
+    expect(within(region).getByLabelText("foundry vims template").textContent).toContain("tpl → new-tpl");
+    expect(within(region).getByLabelText("foundry vims gate template").textContent).toContain("gate-tpl → new-gate");
+    expect(within(region).getByLabelText("foundry vims pause claims").textContent).toContain("off → on");
+  });
+
+  it("sends the whole project host, with no login, to /api/projects/{id}/host and no factory request", async () => {
+    const calls = mockFetch(json(200, { host: hostOn({ template: "new-tpl" }) }));
+    await showVims({ projectHost: { p2: hostOn() } });
+    type("Vims template for foundry", " new-tpl ");
+    fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
+    await waitFor(() => expect(bar()).toBeNull());
+    expect(calls).toEqual([{ url: "/api/projects/p2/host", method: "POST", body: { kind: "vims", on: true, paused: false, template: "new-tpl", gate_template: "gate-tpl" } }]);
+    expect(input("Vims template for foundry").value).toBe("new-tpl");
+  });
+
+  it("turns Vims on after the fleet switch is turned off in the same save, and the other way round", async () => {
+    const calls = mockFetch(
+      json(200, { factory: { on: false, logins: ["ops"], login: "ops", paused: false } }),
+      json(200, { host: hostOn() }),
+      json(200, { host: hostOn({ on: false }) }),
+      json(200, { factory: { on: true, logins: ["ops"], login: "ops", paused: false } }),
+    );
+    await showVims({ factory: { p1: off, p2: fleetOn() }, projectHost: { p2: hostOn({ on: false }) } });
+    fireEvent.click(vimsBlock().getByRole("switch", { name: "Factory for foundry" }));
+    flipVims();
+    fireEvent.click(screen.getByRole("button", { name: "Save 2 changes" }));
+    await waitFor(() => expect(posts(calls)).toHaveLength(2));
+    expect(posts(calls).map((c) => c.url)).toEqual(["/api/projects/p2/factory", "/api/projects/p2/host"]);
+    cleanup();
+    await showVims({ factory: none, projectHost: { p2: hostOn() } });
+    fireEvent.click(vimsBlock().getByRole("switch", { name: "Factory for foundry" }));
+    flipVims();
+    fireEvent.click(screen.getByRole("button", { name: "Save 2 changes" }));
+    await waitFor(() => expect(posts(calls)).toHaveLength(4));
+    expect(posts(calls).slice(2).map((c) => c.url)).toEqual(["/api/projects/p2/host", "/api/projects/p2/factory"]);
+  });
+
+  it("keeps a pending edit when the other switch changes by an incoming change", async () => {
+    await showVims({ projectHost: { p2: hostOn({ on: false }) } });
+    type("Vims template for foundry", "mine");
+    flipVims();
+    act(() => setGiven({ factory: { p1: off, p2: fleetOn() } }));
+    expect(host()).toBe("fleet");
+    expect(input("Vims template for foundry").value).toBe("mine");
+    expect(vimsSwitch().getAttribute("aria-checked")).toBe("true");
+    expect(bar()!.textContent).toContain("2 changes");
+  });
+
+  it("keeps a pending Vims edit when a save of the fleet switch is accepted and the host's is refused", async () => {
+    mockFetch(
+      json(200, { factory: { on: false, logins: ["ops"], login: "ops", paused: false } }),
+      json(409, { error: "the edit breaks a project rule: cannot have vims on with a blank template" }),
+    );
+    await showVims({ factory: { p1: off, p2: fleetOn() }, projectHost: { p2: hostOn({ on: false, template: "" }) } });
+    fireEvent.click(vimsBlock().getByRole("switch", { name: "Factory for foundry" }));
+    flipVims();
+    fireEvent.click(screen.getByRole("button", { name: "Save 2 changes" }));
+    await waitFor(() => expect(within(rowOf("Vims template for foundry")).getByText(/blank template/)).toBeDefined());
+    expect(vimsSwitch().getAttribute("aria-checked")).toBe("true");
+    expect(bar()!.textContent).toContain("1 change");
+  });
+
+  it("marks an edited Vims field that changed elsewhere", async () => {
+    await showVims({ projectHost: { p2: hostOn() } });
+    type("Vims template for foundry", "mine");
+    act(() => setGiven({ projectHost: { p2: hostOn({ template: "theirs" }) } }));
+    expect(rowOf("Vims template for foundry").getAttribute("data-stale")).toBe("true");
+    expect(rowOf("Vims template for foundry").textContent).toContain("This changed elsewhere, to theirs, since you edited it.");
+    expect(input("Vims template for foundry").value).toBe("mine");
+  });
+
+  describe("a refusal", () => {
+    const refuse = async (reason: string, edit: () => void) => {
+      mockFetch(json(409, { error: `the edit breaks a project rule: ${reason}` }));
+      await showVims({ projectHost: { p2: hostOn({ on: false }) } });
+      edit();
+      fireEvent.click(screen.getByRole("button", { name: /^Save/ }));
+    };
+    const shownIn = (label: string, text: RegExp) => waitFor(() => expect(within(rowOf(label)).getByText(text)).toBeDefined());
+
+    it("shows beside the template for a template reason", async () => {
+      await refuse("cannot have vims on with a blank template", () => type("Vims template for foundry", ""));
+      await shownIn("Vims template for foundry", /blank template/);
+      expect(within(rowOf("Vims gate template for foundry")).queryByRole("alert")).toBeNull();
+    });
+
+    it("shows beside the gate template for a gate template reason", async () => {
+      await refuse("the gate template does not exist on Vims", () => type("Vims gate template for foundry", "x"));
+      await shownIn("Vims gate template for foundry", /gate template does not exist/);
+      expect(within(rowOf("Vims template for foundry")).queryByRole("alert")).toBeNull();
+    });
+
+    it("shows beside the fleet switch for a fleet switch reason", async () => {
+      await refuse("cannot turn vims on while the fleet switch (factory:p2) is on", flipVims);
+      await shownIn("Factory", /fleet switch/);
+      expect(within(rowOf("Vims for foundry")).queryByRole("alert")).toBeNull();
+    });
+
+    it("shows beside the Vims switch for any other reason", async () => {
+      await refuse("cannot turn vims on while machine m1 speaks protocol 7, below 8", flipVims);
+      await shownIn("Vims for foundry", /protocol 7/);
+    });
+  });
+
+  it("shows the project's idle reason while both switches are on, and a fixed line without one", async () => {
+    const idle = { project: "p2", idle: "Vims sign-in failed" } as FactoryStatus;
+    await showVims({ factory: { p1: off, p2: fleetOn() }, projectHost: { p2: hostOn() }, statuses: { p2: idle } });
+    expect(host()).toBe("both");
+    expect(vimsBlock().getByText(/Vims sign-in failed/)).toBeDefined();
+    cleanup();
+    await showVims({ factory: { p1: off, p2: fleetOn() }, projectHost: { p2: hostOn() } });
+    expect(vimsBlock().getByText(/Both switches are on, so the project is idle until one is turned off/)).toBeDefined();
+    cleanup();
+    await showVims({ factory: { p1: off, p2: fleetOn() } });
+    expect(vimsBlock().queryByText(/Both switches are on/)).toBeNull();
   });
 });
