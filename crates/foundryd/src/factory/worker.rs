@@ -2939,6 +2939,8 @@ mod tests {
         assert_eq!(routed.host_place(&a_run()), Some(place));
         routed.grant(&a_run());
         assert_eq!(host.worker.grants(), [a_run()]);
+        routed.revoke(&a_run());
+        assert_eq!(host.worker.revokes(), [a_run()]);
         routed.ended(&a_run());
         assert_eq!(host.worker.ended_runs(), [a_run()]);
         // A fleet project has no host: there is always room, and nothing to say or grant.
@@ -2953,6 +2955,8 @@ mod tests {
         assert_eq!(none.host_place(&a_run()), None);
         none.grant(&a_run());
         assert!(fleet.grants().is_empty());
+        none.revoke(&a_run());
+        assert!(fleet.revokes().is_empty());
     }
 
     #[test]
