@@ -764,7 +764,42 @@ mod tests {
     }
 
     #[test]
-    fn a_clone_of_a_sharing_reserved_counts_what_its_shares_hold_and_holds_nothing() {
+    fn a_counting_copy_counts_what_the_original_holds_and_its_picks_leave_the_original_alone() {
+        let (mac, _, settings) = two();
+        let view = StoreView::builder()
+            .sample(sample(mac, 2, 0.1))
+            .held(mac, holds(&[LOGIN], true))
+            .online(mac)
+            .build();
+        let mut reserved = Reserved::default();
+        assert_eq!(
+            place_run(&view, &settings, LOGIN, &mut reserved),
+            Ok(Target::Machine(mac))
+        );
+        let mut copy = reserved.counting();
+        assert_eq!(copy.on(mac), reserved.on(mac), "the copy counts the same");
+        // Two sessions sampled and the original's one held: the copy has room for one more.
+        assert_eq!(
+            place_run(&view, &settings, LOGIN, &mut copy),
+            Ok(Target::Machine(mac))
+        );
+        assert_eq!(
+            place_run(&view, &settings, LOGIN, &mut copy),
+            Err(vec!["mac: sessions 4 at limit 4".to_owned()])
+        );
+        assert_eq!(
+            reserved.on(mac),
+            1,
+            "the copy's pick holds nothing in the original"
+        );
+        assert_eq!(
+            place_run(&view, &settings, LOGIN, &mut reserved),
+            Ok(Target::Machine(mac))
+        );
+    }
+
+    #[test]
+    fn a_counting_copy_of_a_sharing_reserved_counts_what_its_shares_hold_and_holds_nothing() {
         let (mac, _, settings) = two();
         let view = StoreView::builder()
             .sample(sample(mac, 2, 0.1))
@@ -774,7 +809,7 @@ mod tests {
         let book = Book::default();
         let mut reserved = Reserved::sharing(&book);
         assert_eq!(
-            place_run(&view, &settings, LOGIN, &mut reserved.clone()),
+            place_run(&view, &settings, LOGIN, &mut reserved.counting()),
             Ok(Target::Machine(mac))
         );
         assert_eq!(
@@ -782,16 +817,16 @@ mod tests {
             Ok(Target::Machine(mac))
         );
         assert_eq!(
-            place_run(&view, &settings, LOGIN, &mut reserved.clone()),
+            place_run(&view, &settings, LOGIN, &mut reserved.counting()),
             Ok(Target::Machine(mac))
         );
         assert_eq!(
             place_run(&view, &settings, LOGIN, &mut reserved),
             Ok(Target::Machine(mac))
         );
-        // Two sessions sampled and two held: the clone counts them all.
+        // Two sessions sampled and two held: the copy counts them all.
         assert_eq!(
-            place_run(&view, &settings, LOGIN, &mut reserved.clone()),
+            place_run(&view, &settings, LOGIN, &mut reserved.counting()),
             Err(vec!["mac: sessions 4 at limit 4".to_owned()])
         );
         let state = book.state.lock().unwrap();
