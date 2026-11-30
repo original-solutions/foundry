@@ -513,6 +513,19 @@ describe("As a list", () => {
     expect(changesOf("w8")).toBe(0);
   });
 
+  it("says on a peer workspace's line that it is archiving while its archive runs, and still reads none of its changes", async () => {
+    localStorage.setItem("foundry.layout", "list");
+    answers["/api/workspaces/w8/archive"] = () => new Promise<Response>(() => {});
+    const machines = settings({ machines: [{ id: ME, name: "studio", address: "127.0.0.1" }, { id: OTHER, name: "laptop", address: "127.0.0.2" }] });
+    const { client } = await show(fleet([...records(), sample(OTHER, 1), workspace(OTHER, "w8", "on the laptop"), terminal(OTHER, "t8", "w8")], machines), vi.fn(), {}, true);
+    await waitFor(() => expect(within(card("fix login")).getByText("+34")).toBeDefined());
+    expect(within(card("on the laptop")).queryByText(/archiving/i)).toBeNull();
+
+    void client.getMutationCache().build(client, archiveOf("w8")).execute(false);
+    await waitFor(() => expect(within(card("on the laptop")).getByText("Archiving…")).toBeDefined());
+    expect(readsOf("w8")).toBe(1); // the archive itself
+  });
+
   it("opens as a list for a browser that kept it, and goes back to cards", async () => {
     localStorage.setItem("foundry.layout", "list");
     await show(fleet(records(), settings()));
