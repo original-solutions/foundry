@@ -68,37 +68,31 @@ export async function saveProjectHost(id: string, edit: ProjectHostEdit): Promis
 }
 
 /** The field of a project's Vims block a coordinator refusal is shown beside. */
-export type HostField = "gate" | "template" | "fleet" | "login" | "vims";
-
-/** What a host save changed and sent, which places a refusal that does not name its own field. */
-export interface HostSave {
-  /** The fields of the Vims block the save edited. */
-  changed: { vims: boolean; template: boolean; gate: boolean };
-  /** The templates sent, trimmed or not. */
-  template: string;
-  gate_template: string;
-}
+export type HostField = "gate" | "template" | "fleet" | "login" | "vims" | "paused";
 
 /**
- * The field a refusal belongs beside, from what its reason names and what the save changed. A
- * template name that starts with `-` is the sent one that does (the gate's first). A reason about
- * turning the host off or changing its templates is the switch's when the switch was flipped, else
- * the changed template's (the gate's first). Otherwise: the gate template, the template, the fleet
- * switch, the login; any other reason is the Vims switch's.
+ * The field of the project's Vims block a refusal belongs beside, from the key of the field the
+ * daemon says it names (`ApiError.field`). Never from the refusal's words. A refusal that names no
+ * field, or one this block has no row for (a coordinator on protocol 9 or older names none), is
+ * `undefined`, and the page shows it at the top of the block.
  */
-export function hostRefusalField(reason: string, save: HostSave): HostField {
-  const text = reason.toLowerCase();
-  if (text.includes("a template name starts with `-`")) return save.gate_template.startsWith("-") ? "gate" : "template";
-  if (text.includes("off or change its templates")) {
-    if (save.changed.vims) return "vims";
-    if (save.changed.gate) return "gate";
-    return save.changed.template ? "template" : "vims";
+export function hostRefusalField(field: string | undefined): HostField | undefined {
+  switch (field) {
+    case "gate_template":
+      return "gate";
+    case "template":
+      return "template";
+    case "factory":
+      return "fleet";
+    case "login":
+      return "login";
+    case "on":
+      return "vims";
+    case "paused":
+      return "paused";
+    default:
+      return undefined;
   }
-  if (text.includes("gate template")) return "gate";
-  if (text.includes("template")) return "template";
-  if (text.includes("fleet switch")) return "fleet";
-  if (text.includes("login")) return "login";
-  return "vims";
 }
 
 /**
