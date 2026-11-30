@@ -1402,6 +1402,7 @@ pub(super) fn store_status(
 /// Writes `status` as this machine's record, and keeps it on the report.
 fn write(world: &World<'_>, report: &mut PassReport, mut status: FactoryStatus) {
     status.credential = world.credential.clone();
+    status.to_remove = world.view.to_remove();
     let mut store = world.store.lock().unwrap_or_else(PoisonError::into_inner);
     if let Err(error) = store_status(&mut store, world.me, status.clone()) {
         tracing::warn!(project = %status.project, "factory: {error}");

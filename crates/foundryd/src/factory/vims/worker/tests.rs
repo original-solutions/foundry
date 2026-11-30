@@ -619,6 +619,14 @@ fn a_repeat_create_is_answered_with_the_first_and_sends_nothing() {
     assert_eq!(rig.record().len(), 1);
 }
 
+/// The build workspace removed: its create's operation read, and its remove done. A later round's
+/// workspace is made only after that (P2c, "No stale push").
+fn removed_build(rig: &Rig) {
+    rig.on("remove", "{}");
+    rig.worker().archive(build_id()).unwrap();
+    assert!(rig.record().iter().all(|w| w.role != Role::Build));
+}
+
 #[test]
 fn a_later_round_reads_the_template_again_and_never_copies_the_key_of_another_role() {
     let rig = Rig::new();
@@ -632,14 +640,16 @@ fn a_later_round_reads_the_template_again_and_never_copies_the_key_of_another_ro
         r#"{"id":"op_f","status":"running","workspaceId":"wsp_2"}"#,
     );
     rig.create_build().unwrap();
+    assert_eq!(rig.entry().source, "golden:abc123");
+    removed_build(&rig);
     rig.worker()
         .create(VIMS, existing("fac/7-1-f1", "feature/x"))
         .unwrap();
     assert_eq!(rig.calls_of("templates show").len(), 2);
     let record = rig.record();
-    assert_eq!(record.len(), 2);
-    assert_eq!(record[0].source, "golden:abc123");
-    assert_eq!(record[1].source, "golden:newer");
+    assert_eq!(record.len(), 1);
+    assert_eq!(record[0].role, Role::Feedback(1));
+    assert_eq!(record[0].source, "golden:newer");
     let news = rig.calls_of("new");
     assert_eq!(news[0].argv()[1], "golden:abc123");
     assert_eq!(news[1].argv()[1], "golden:newer");
@@ -680,17 +690,16 @@ fn a_record_of_an_older_generation_is_carried_into_the_new_generations() {
         Rig::scope(),
     )
     .unwrap();
-    rig.on("templates show", TEMPLATE);
-    rig.on("new", NEW_OP);
-    worker
-        .create(VIMS, existing("fac/7-1-f1", "feature/x"))
-        .unwrap();
+    rig.on("operation show", NEW_DONE);
+    worker.end_sessions(build_id()).unwrap();
     let held = rig.store.lock().unwrap().host_runs("acme/widgets").unwrap();
     assert_eq!(held.len(), 1);
     assert_eq!(held[0].generation, 9);
     let HostRunBody::Vims(v) = &held[0].body;
-    let roles: Vec<Role> = v.workspaces.iter().map(|w| w.role).collect();
-    assert_eq!(roles, [Role::Build, Role::Feedback(1)]);
+    assert_eq!(v.workspaces.len(), 1);
+    assert_eq!(v.workspaces[0].role, Role::Build);
+    assert_eq!(v.workspaces[0].attempts.get("create"), Some(&1));
+    assert!(v.workspaces[0].ending);
 }
 
 // The steps after the create.
@@ -1369,14 +1378,14 @@ fn a_restarted_worker_waits_for_a_template_it_cannot_read_and_fails_one_that_los
 }
 
 #[test]
-fn a_second_workspace_of_a_run_is_made_and_set_up_beside_the_first() {
+fn a_second_workspace_of_a_run_is_made_and_set_up_once_the_first_is_removed() {
     let rig = Rig::new();
     rig.script_build(3);
     rig.create_build().unwrap();
     for _ in 0..4 {
         rig.worker().advance(build_id()).unwrap();
     }
-    let build_before = rig.record()[0].clone();
+    removed_build(&rig);
     rig.on("templates show", TEMPLATE);
     rig.on(
         "new",
@@ -1398,19 +1407,19 @@ fn a_second_workspace_of_a_run_is_made_and_set_up_beside_the_first() {
     assert_eq!(rig.calls_of("templates show").len(), templates + 1);
     // A restarted holder: only the new workspace's keys are looked up and written.
     rig.on("templates show", TEMPLATE);
+    let lists = rig.calls_of("operation list").len();
     rig.worker_with(Arc::default()).advance(feedback).unwrap();
     let record = rig.record();
-    assert_eq!(record.len(), 2);
-    assert_eq!(record[0], build_before);
-    assert_eq!(record[1].role, Role::Feedback(1));
-    assert_eq!(record[1].attempts.len(), 2);
-    assert_eq!(record[1].vims_id.as_deref(), Some("wsp_2"));
-    let lookups: Vec<String> = rig
-        .calls_of("operation list")
+    assert_eq!(record.len(), 1);
+    assert_eq!(record[0].role, Role::Feedback(1));
+    assert_eq!(record[0].attempts.len(), 2);
+    assert_eq!(record[0].vims_id.as_deref(), Some("wsp_2"));
+    let lookups: Vec<String> = rig.calls_of("operation list")[lists..]
         .iter()
         .flat_map(|c| c.argv())
         .filter(|a| a.starts_with("foundry/"))
         .collect();
+    assert!(!lookups.is_empty());
     assert!(lookups.iter().all(|k| k.contains("/f1/")), "{lookups:?}");
     let last = rig.calls_of("exec").pop().unwrap();
     assert_eq!(last.key(), Some("foundry/acme__widgets__7__1/f1/fetch/1"));
@@ -1800,7 +1809,7 @@ fn stop_is_pending_while_vims_cannot_be_reached_and_complete_only_after_every_st
         to_remove(&rig)[0].waits_on.is_some(),
         "compute has not stopped"
     );
-    // Its compute has stopped: complete.
+    // Its compute has stopped: complete. The fetch, seen cancelled, is not read again.
     rig.on("operation show", r#"{"id":"op_stop","status":"succeeded"}"#);
     rig.worker().tidy();
     assert_eq!(to_remove(&rig)[0].waits_on, None);
@@ -1899,8 +1908,12 @@ fn a_remove_whose_answer_is_lost_is_found_by_its_key_and_the_workspace_kept_unti
     assert_eq!(rig.record().len(), 1, "a timeout is no success");
     let waits = to_remove(&rig)[0].waits_on.clone().unwrap();
     assert!(waits.contains("may still be running"), "{waits}");
-    rig.on("operation show", r#"{"id":"op_rm","status":"succeeded"}"#);
-    // A holder started again finds the remove by its key.
+    // A holder started again finds the setup's last step ended, and the remove by its key.
+    rig.on(
+        "operation show",
+        r#"{"id":"op_3","status":"succeeded","exitCode":0}"#,
+    )
+    .on("operation show", r#"{"id":"op_rm","status":"succeeded"}"#);
     rig.worker_with(Arc::default()).tidy();
     assert_eq!(rig.calls_of("remove").len(), 1);
     assert!(rig.record().is_empty());

@@ -12,7 +12,7 @@ use std::str::FromStr;
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
-use foundry_proto::factory::{HostKind, MachineHeld, SessionTurn};
+use foundry_proto::factory::{HostKind, HostWorkspace, MachineHeld, SessionTurn};
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::record::{AnyRecord, MachineSample, Record, Session, Terminal, Workspace};
 use foundry_proto::state::{SessionState, TerminalState};
@@ -349,6 +349,12 @@ pub trait FleetView: Send + Sync {
 
     /// The logins `target` holds tokens for, when it has said.
     fn held(&self, target: Target) -> Option<&MachineHeld>;
+
+    /// The project's workspaces on a host still to be removed, each with what is still owed on
+    /// it. None on the fleet.
+    fn to_remove(&self) -> Vec<HostWorkspace> {
+        Vec::new()
+    }
 }
 
 impl FleetView for StoreView {
@@ -632,13 +638,19 @@ pub trait HostSource: Send + Sync {
 
     /// How long the host has not answered: zero while it does.
     fn unreachable_for(&self) -> Duration;
+
+    /// The host's workspaces of runs that ended or moved on, which it has not yet said have
+    /// gone, each with what is still owed on it. None by default.
+    fn to_remove(&self) -> Vec<HostWorkspace> {
+        Vec::new()
+    }
 }
 
 /// What a pass reads when its project may be on a host: the fleet's [`StoreView`] and, for a
 /// project on a host, the one read of that host it made. A workspace is looked for in the fleet
 /// and then the host; a terminal is the host's when the host knows it; a host's reachability is
 /// the host's and a machine's is the fleet's. Sessions, archives and samples are the fleet's:
-/// a host's sessions are #362's, and a host's workspace is never archived here (#361).
+/// a host's sessions are #362's, and a host's workspace is gone once its records let it go.
 pub struct HostedView<'a> {
     /// The fleet, read from the store.
     pub fleet: &'a StoreView,
@@ -711,6 +723,12 @@ impl FleetView for HostedView<'_> {
             Target::Machine(_) => self.fleet.held(target),
             Target::Host(_) => None,
         }
+    }
+
+    fn to_remove(&self) -> Vec<HostWorkspace> {
+        self.host
+            .map(|(_, host)| host.to_remove())
+            .unwrap_or_default()
     }
 }
 

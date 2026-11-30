@@ -17,16 +17,18 @@
 //! [`VimsView`] is what the pass reads of Vims, once: whether `vims` answers, how long it has
 //! not, the workspaces the `host_run` records hold, and how each one's setup stands.
 //!
-//! Turns, the gate's workspace, rest, wake, keep, archive and removal are other issues' (#362,
-//! #363, #361); their calls answer as the doc of each says.
+//! Rest, wake, keep, the end of a workspace's sessions and its removal are [`ends`]'s: each is
+//! a keyed step recorded before it is sent, and [`VimsWorker::tidy`] carries every one still
+//! owed on, each pass, until Vims has done it. Turns and the gate's workspace are other issues'
+//! (#362, #363); their calls answer as the doc of each says.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use foundry_proto::factory::{
-    FactoryBody, FactoryRecord, HostKind, HostRun, HostRunBody, RunId, VimsOptions, VimsRun,
-    VimsWorkspace,
+    FactoryBody, FactoryRecord, HostKind, HostRun, HostRunBody, HostWorkspace, RunId, VimsOptions,
+    VimsRun, VimsWorkspace,
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::record::{Record, Workspace};
@@ -34,7 +36,8 @@ use foundry_proto::state::TerminalState;
 
 use super::ids::{session_id, setup_terminal, workspace_id};
 use super::{
-    Egress, Exec, OpState, Operation, Refusal, Role, Step, Template, Vims, VimsError, key,
+    Change, Egress, Exec, OpState, Operation, Refusal, Role, Step, Template, Vims, VimsError,
+    WorkspaceState, key,
 };
 use crate::factory::gate;
 use crate::factory::github::read::{is_branch_path, is_plain_ref_name};
@@ -117,6 +120,12 @@ struct Known {
     setup: Option<SetupState>,
     ops: HashMap<String, String>,
     checkout: Option<String>,
+    /// The keys whose operation has settled: a change Vims has done (a pause, a start, a cancel
+    /// or a stop seen through), or a setup step's operation seen ended.
+    done: HashSet<String>,
+    /// What is still owed on a workspace that is ending, as its last carry-on found: `None`
+    /// before one in this holder's life, and `Some(None)` once nothing is.
+    owed: Option<Option<String>>,
 }
 
 impl VimsState {
@@ -173,6 +182,41 @@ impl VimsState {
         self.lock().workspaces.get(&workspace)?.checkout.clone()
     }
 
+    fn mark_done(&self, workspace: WorkspaceId, key: &str) {
+        self.lock()
+            .workspaces
+            .entry(workspace)
+            .or_default()
+            .done
+            .insert(key.to_owned());
+    }
+
+    fn is_done(&self, workspace: WorkspaceId, key: &str) -> bool {
+        self.lock()
+            .workspaces
+            .get(&workspace)
+            .is_some_and(|known| known.done.contains(key))
+    }
+
+    fn set_owed(&self, workspace: WorkspaceId, owed: Option<String>) {
+        self.lock().workspaces.entry(workspace).or_default().owed = Some(owed);
+    }
+
+    /// What is still owed on `workspace` before it is stopped or gone, as the last carry-on of
+    /// its end found; before one, that its end has not been carried on yet.
+    fn owed(&self, workspace: WorkspaceId) -> Option<String> {
+        self.lock()
+            .workspaces
+            .get(&workspace)
+            .and_then(|known| known.owed.clone())
+            .unwrap_or_else(|| Some(ends::NOT_YET.to_owned()))
+    }
+
+    /// Forgets `workspace`, which Vims has removed.
+    fn forget(&self, workspace: WorkspaceId) {
+        self.lock().workspaces.remove(&workspace);
+    }
+
     fn keep_checkout(&self, workspace: WorkspaceId, path: &str) {
         self.lock()
             .workspaces
@@ -225,6 +269,19 @@ fn role_of(run: &RunId, name: &str) -> Result<Role, WorkerError> {
         Some(Role::Build) | None => Err(refuse()),
         Some(role) => Ok(role),
     }
+}
+
+/// Whether `role` is a gate's.
+fn is_gate(role: Role) -> bool {
+    matches!(role, Role::Gate(_))
+}
+
+/// Whether the workspace is ending: its sessions were asked to end, or its stop or its removal
+/// recorded. An ending workspace is never started again and sends no further setup step.
+fn ending(entry: &VimsWorkspace) -> bool {
+    entry.ending
+        || entry.attempts.contains_key(&Step::Stop.to_string())
+        || entry.attempts.contains_key(&Step::Remove.to_string())
 }
 
 /// `text` as one shell word: in single quotes, a quote inside it closed, escaped and opened.
@@ -1060,6 +1117,17 @@ impl Worker for VimsWorker<'_> {
         if self.entry(&run, role).is_some() {
             return Ok(id);
         }
+        // No stale push (P2c, "When things go wrong"): a workspace that may still run, or whose
+        // removal Vims has not confirmed, is replaced by none. The record keeps a workspace until
+        // Vims says it has gone, so a remove that timed out is no success.
+        if let Some((_, earlier)) =
+            self.find_held(|held, w| *held == run && w.role != role && !is_gate(w.role))
+        {
+            return Err(WorkerError::Unreachable(format!(
+                "the {} workspace of {run} is made once its {} workspace is removed",
+                role, earlier.role
+            )));
+        }
         let shape = Shape::of(&request.checkout)?;
         let vims = self.client()?;
         // Read before every round's first create, never copied from another role's.
@@ -1130,16 +1198,16 @@ impl Worker for VimsWorker<'_> {
         })
     }
 
-    /// Sessions on Vims are #362's, and ending them #361's: nothing to end yet.
-    fn end_sessions(&self, _workspace: WorkspaceId) -> Result<(), WorkerError> {
-        Ok(())
+    /// Records that the workspace's sessions are to end, then cancels what still runs in it
+    /// ([`ends`]). Ending a turn is #362's.
+    fn end_sessions(&self, workspace: WorkspaceId) -> Result<(), WorkerError> {
+        self.end_sessions_of(workspace)
     }
 
-    /// Removing a Vims workspace is #361's: nothing is done yet, so until #361 lands a Vims
-    /// run that ends leaves its workspace running in Vims. No project's host switch is to be
-    /// turned on before #361 and #362 (turns) are in.
-    fn archive(&self, _workspace: WorkspaceId) -> Result<(), WorkerError> {
-        Ok(())
+    /// Records the workspace's `end_sessions` and `remove`, then carries them on ([`ends`]).
+    /// The record keeps the workspace until Vims says it has gone.
+    fn archive(&self, workspace: WorkspaceId) -> Result<(), WorkerError> {
+        self.archive_of(workspace)
     }
 
     /// Reads the step under way and, once it has finished, sends the next, at most one a pass.
@@ -1149,25 +1217,26 @@ impl Worker for VimsWorker<'_> {
         let Some((run, entry)) = self.located(workspace) else {
             return Ok(());
         };
-        if self.state.setup(workspace) != SetupState::Running {
+        // A workspace that is ending sends no further setup step.
+        if self.state.setup(workspace) != SetupState::Running || ending(&entry) {
             return Ok(());
         }
         self.step(self.client()?, &run, entry)
     }
 
-    /// `vims pause` is #361's: nothing is done yet.
-    fn rest(&self, _workspace: WorkspaceId) -> Result<(), WorkerError> {
-        Ok(())
+    /// `vims pause`, keyed `pause:<k>` for the workspace's k-th ([`ends`]).
+    fn rest(&self, workspace: WorkspaceId) -> Result<(), WorkerError> {
+        self.rest_of(workspace)
     }
 
-    /// `vims start` is #361's: nothing is done yet.
-    fn wake(&self, _workspace: WorkspaceId) -> Result<(), WorkerError> {
-        Ok(())
+    /// `vims start`, keyed `start:<k>` for the start after the k-th pause ([`ends`]).
+    fn wake(&self, workspace: WorkspaceId) -> Result<(), WorkerError> {
+        self.wake_of(workspace)
     }
 
-    /// `vims stop` is #361's: nothing is done yet.
-    fn keep(&self, _workspace: WorkspaceId) -> Result<(), WorkerError> {
-        Ok(())
+    /// `end_sessions`, then `vims stop`, keyed `stop` ([`ends`]).
+    fn keep(&self, workspace: WorkspaceId) -> Result<(), WorkerError> {
+        self.keep_of(workspace)
     }
 }
 
@@ -1198,6 +1267,7 @@ pub struct VimsView {
     unreachable: Duration,
     workspaces: Vec<Record<Workspace>>,
     terminals: BTreeMap<TerminalId, (TerminalState, Option<i32>)>,
+    to_remove: Vec<HostWorkspace>,
 }
 
 impl VimsView {
@@ -1222,10 +1292,19 @@ impl VimsView {
         let unreachable = state.heard(online, now);
         let mut workspaces = Vec::new();
         let mut terminals = BTreeMap::new();
+        let mut to_remove = Vec::new();
         for host in runs {
             let HostRunBody::Vims(vims) = &host.body;
             for w in &vims.workspaces {
                 let id = workspace_id(&host.run, w.role);
+                if ending(w) {
+                    to_remove.push(HostWorkspace {
+                        kind: HostKind::Vims,
+                        run: host.run.clone(),
+                        name: workspace_name(&host.run, w.role),
+                        waits_on: state.owed(id),
+                    });
+                }
                 let terminal = setup_terminal(&host.run, w.role);
                 let name = workspace_name(&host.run, w.role);
                 workspaces.push(Record {
@@ -1249,7 +1328,14 @@ impl VimsView {
             unreachable,
             workspaces,
             terminals,
+            to_remove,
         }
+    }
+
+    /// The workspaces of runs that ended or moved on, which Vims has not yet said have gone,
+    /// each with what is still owed on it.
+    pub fn to_remove(&self) -> &[HostWorkspace] {
+        &self.to_remove
     }
 
     /// Whether `vims` answered this pass.
@@ -1292,7 +1378,13 @@ impl HostSource for VimsView {
     fn unreachable_for(&self) -> Duration {
         VimsView::unreachable_for(self)
     }
+
+    fn to_remove(&self) -> Vec<HostWorkspace> {
+        VimsView::to_remove(self).to_vec()
+    }
 }
+
+mod ends;
 
 #[cfg(test)]
 mod tests;
