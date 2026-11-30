@@ -41,18 +41,47 @@ enum Came {
     NoAnswer(String),
 }
 
-/// The k of the newest `pause:<k>` and `start:<k>` in the record: a workspace is at rest while
-/// its pauses are ahead of its starts.
-fn rounds(entry: &VimsWorkspace) -> (u32, u32) {
-    let newest = |prefix: &str| {
-        entry
-            .attempts
-            .keys()
-            .filter_map(|step| step.strip_prefix(prefix)?.parse().ok())
-            .max()
-            .unwrap_or(0)
-    };
-    (newest("pause:"), newest("start:"))
+/// Where a workspace's pauses and starts stand. `start:<k>` is the k-th start whatever caused
+/// it, and a start sent for a workspace Vims put to sleep while a turn ran (`sleep_starts`) is no
+/// wake: only the others end a rest of ours.
+struct Rounds {
+    /// The k of the newest `pause:<k>`.
+    pauses: u32,
+    /// How many starts were wakes.
+    wakes: u32,
+    /// The k of the newest `start:<k>` of any kind.
+    newest: u32,
+    /// The k of the newest wake, or 0.
+    newest_wake: u32,
+}
+
+impl Rounds {
+    fn of(entry: &VimsWorkspace) -> Self {
+        let ks = |prefix: &str| -> Vec<u32> {
+            entry
+                .attempts
+                .keys()
+                .filter_map(|step| step.strip_prefix(prefix)?.parse().ok())
+                .collect()
+        };
+        let starts = ks("start:");
+        let wakes: Vec<u32> = starts
+            .iter()
+            .copied()
+            .filter(|k| !entry.sleep_starts.contains(k))
+            .collect();
+        Rounds {
+            pauses: ks("pause:").into_iter().max().unwrap_or(0),
+            wakes: u32::try_from(wakes.len()).unwrap_or(u32::MAX),
+            newest: starts.into_iter().max().unwrap_or(0),
+            newest_wake: wakes.into_iter().max().unwrap_or(0),
+        }
+    }
+
+    /// Whether a workspace is at rest: its pauses are ahead of its wakes.
+    fn at_rest(&self) -> bool {
+        self.pauses > self.wakes
+    }
 }
 
 /// The key of `step` of the workspace of `entry` at the attempt the record holds.
@@ -286,8 +315,12 @@ impl VimsWorker<'_> {
             return Ok(());
         }
         let vims = self.client()?;
-        let (pauses, starts) = rounds(&entry);
-        let k = if pauses > starts { pauses } else { pauses + 1 };
+        let rounds = Rounds::of(&entry);
+        let k = if rounds.at_rest() {
+            rounds.pauses
+        } else {
+            rounds.pauses + 1
+        };
         let step = Step::Pause(k);
         let entry = self.owe(&run, entry, &step)?;
         let failed = |what: String| {
@@ -323,12 +356,18 @@ impl VimsWorker<'_> {
                 entry.role
             )));
         }
-        let (pauses, _) = rounds(&entry);
-        if pauses == 0 {
+        let rounds = Rounds::of(&entry);
+        if rounds.pauses == 0 {
             return Ok(());
         }
         let vims = self.client()?;
-        let step = Step::Start(pauses);
+        // The wake after a rest is the next start of the workspace, whatever the starts before
+        // it were for; one awake already carries on the wake it has.
+        let step = Step::Start(if rounds.at_rest() {
+            rounds.newest + 1
+        } else {
+            rounds.newest_wake
+        });
         let entry = self.owe(&run, entry, &step)?;
         match self.drive(vims, &run, &entry, &step)? {
             Came::Done => Ok(()),

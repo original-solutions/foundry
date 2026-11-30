@@ -431,9 +431,31 @@ fn launch_body(login: &str, resume: Option<String>, base: Option<&str>) -> Strin
         )
     });
     let resume = resume.map_or(String::new(), |paragraph| format!("\n\n{paragraph}"));
+    let token = token_sentence(&login);
     format!(
-        "The factory daemon launched this session unattended, in a worktree it created for you. Nobody is in the chat. The daemon owns the issue's labels and comments and runs its own gate after your draft PR. {STAY_ON_BRANCH}{base}{resume}\n\nYou act on GitHub as {login}. Foundry set GH_TOKEN for {login} when it started this session. Before anything else run gh api user --jq .login exactly as written, in the environment you were started with. Never set GH_CONFIG_DIR, GH_TOKEN or GH_HOST, and never use gh auth token or gh auth switch, on any command. If it prints any other login, end with FACTORY-STOP: stuck and make the first line of your message \"{WRONG_ACCOUNT_PREFIX}<x>, not {login}\"."
+        "The factory daemon launched this session unattended, in a worktree it created for you. Nobody is in the chat. The daemon owns the issue's labels and comments and runs its own gate after your draft PR. {STAY_ON_BRANCH}{base}{resume}\n\nYou act on GitHub as {login}. {token} Before anything else run gh api user --jq .login exactly as written, in the environment you were started with. Never set GH_CONFIG_DIR, GH_TOKEN or GH_HOST, and never use gh auth token or gh auth switch, on any command. If it prints any other login, end with FACTORY-STOP: stuck and make the first line of your message \"{WRONG_ACCOUNT_PREFIX}<x>, not {login}\"."
     )
+}
+
+/// The sentence of a launch body that says where the session's GitHub token came from: Foundry
+/// set `GH_TOKEN` for `login` when it started the session. The login is one line, cut short.
+pub fn token_sentence(login: &str) -> String {
+    format!(
+        "Foundry set GH_TOKEN for {} when it started this session.",
+        login_text(login)
+    )
+}
+
+/// What [`token_sentence`] says for a session on a host, where Foundry set no token: on Vims the
+/// workspace's token is Vims's, for `login`, given by Vims's GitHub App. The host's worker
+/// swaps it for [`token_sentence`] in a first message's body, and every other word stays.
+pub fn host_token_sentence(kind: HostKind, login: &str) -> String {
+    let login = login_text(login);
+    match kind {
+        HostKind::Vims => format!(
+            "The GitHub token in this workspace is Vims's, for {login}: Vims's GitHub App gave it to the workspace."
+        ),
+    }
 }
 
 /// The first message of a session for issue `issue` of `repo`, which acts on GitHub as

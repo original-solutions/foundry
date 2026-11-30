@@ -1173,6 +1173,10 @@ impl Worker for VimsWorker<'_> {
             attempts: BTreeMap::from([(Step::Create.to_string(), 1)]),
             vims_id: None,
             session: None,
+            model: None,
+            effort: None,
+            launch: None,
+            sleep_starts: Default::default(),
         };
         self.write(&run, |vims| vims.workspaces.push(entry.clone()))?;
         self.state.keep_checkout(id, &chosen.path);
