@@ -746,25 +746,45 @@ const WORD: &str = "ghp_aB3dE5gH7jK9mN1pQ3rS5tU7vW9xY1zA3bC";
 /// body and the turn are launched, the supervisor has gone when it is first looked for, and every
 /// command after the stop of a stuck run answers.
 fn vims_with_a_turn(result: &str) -> std::sync::Arc<FakeVims> {
+    vims_with_turns(1, &[format!("gone published\n{result}\n")])
+}
+
+/// A Vims whose build is set up and whose first `turns` turns are launched, with the workspace
+/// paused between two turns and started for the next. Probe `n`'s logs are `probes[n - 1]`, and
+/// every probe after the last of `probes` reads the last. Every command after the stop of a stuck
+/// run answers.
+fn vims_with_turns(turns: usize, probes: &[String]) -> std::sync::Arc<FakeVims> {
     let done = |id: &str| format!(r#"{{"id":"{id}","status":"succeeded","exitCode":0}}"#);
     let running = |id: &str| format!(r#"{{"id":"{id}","status":"running"}}"#);
     let fake = vims();
-    fake.when("exec", "foundry:body", Reply::ok(running("op_body1")));
-    fake.when("operation show", "op_body1", Reply::ok(done("op_body1")));
-    fake.when("exec", "foundry:turn", Reply::ok(running("op_turn1")));
+    for n in 1..=turns {
+        let (body, turn) = (format!("op_body{n}"), format!("op_turn{n}"));
+        fake.when("exec", "foundry:body", Reply::ok(running(&body)));
+        fake.when("exec", "foundry:turn", Reply::ok(running(&turn)));
+        for _ in 0..60 {
+            fake.when("operation show", &body, Reply::ok(done(&body)));
+            fake.when("operation show", &turn, Reply::ok(done(&turn)));
+        }
+    }
     for _ in 0..60 {
-        fake.when("operation show", "op_turn1", Reply::ok(done("op_turn1")));
         fake.on("show", Reply::ok(r#"{"id":"wsp_1","status":"running"}"#));
     }
-    for n in 1..=8 {
-        let id = format!("op_probe{n}");
+    for n in 1..turns {
+        for command in ["pause", "start"] {
+            let id = format!("op_{command}{n}");
+            fake.on(command, Reply::ok(running(&id)));
+            for _ in 0..30 {
+                fake.when("operation show", &id, Reply::ok(done(&id)));
+            }
+        }
+    }
+    // Zero-padded, so that no probe's id holds another's.
+    for n in 1..=8 * turns {
+        let id = format!("op_probe{n:03}");
+        let logs = &probes[n.min(probes.len()) - 1];
         fake.when("exec", "foundry:probe", Reply::ok(running(&id)));
         fake.when("operation show", &id, Reply::ok(done(&id)));
-        fake.when(
-            "operation logs",
-            &id,
-            Reply::ok(format!("gone published\n{result}\n")),
-        );
+        fake.when("operation logs", &id, Reply::ok(logs.clone()));
     }
     fake.when("exec", "foundry:end-turn", Reply::ok(running("op_end1")));
     for _ in 0..60 {
@@ -1156,50 +1176,21 @@ fn a_vims_session_that_fails_in_the_turn_after_a_send_back_is_resumed_not_read_a
         module_path!(),
         "a_vims_session_that_fails_in_the_turn_after_a_send_back_is_resumed_not_read_as_done_again",
         || async {
-            let done = |id: &str| format!(r#"{{"id":"{id}","status":"succeeded","exitCode":0}}"#);
-            let running = |id: &str| format!(r#"{{"id":"{id}","status":"running"}}"#);
             let result = serde_json::json!({
                 "type": "result", "subtype": "success", "is_error": false,
                 "result": "Opened the pull request.\nFACTORY-DONE: https://github.com/acme/widgets/pull/102",
                 "session_id": "claude-sess-1"
             })
             .to_string();
-            let fake = vims();
-            for n in 1..=2 {
-                let (body, turn) = (format!("op_body{n}"), format!("op_turn{n}"));
-                fake.when("exec", "foundry:body", Reply::ok(running(&body)));
-                fake.when("exec", "foundry:turn", Reply::ok(running(&turn)));
-                for _ in 0..60 {
-                    fake.when("operation show", &body, Reply::ok(done(&body)));
-                    fake.when("operation show", &turn, Reply::ok(done(&turn)));
-                }
-            }
-            for _ in 0..60 {
-                fake.on("show", Reply::ok(r#"{"id":"wsp_1","status":"running"}"#));
-            }
-            // The workspace is paused between turns and started for the next.
-            for n in 1..=4 {
-                for command in ["pause", "start"] {
-                    let id = format!("op_{command}{n}");
-                    fake.on(command, Reply::ok(running(&id)));
-                    for _ in 0..30 {
-                        fake.when("operation show", &id, Reply::ok(done(&id)));
-                    }
-                }
-            }
             // The first probe finds turn 1's result; every later one finds turn 2 gone, with
             // nothing published.
-            for n in 1..=12 {
-                let id = format!("op_probe{n}");
-                let logs = if n == 1 {
-                    format!("gone published\n{result}\n")
-                } else {
-                    "gone none\n".to_owned()
-                };
-                fake.when("exec", "foundry:probe", Reply::ok(running(&id)));
-                fake.when("operation show", &id, Reply::ok(done(&id)));
-                fake.when("operation logs", &id, Reply::ok(logs));
-            }
+            let fake = vims_with_turns(
+                2,
+                &[
+                    format!("gone published\n{result}\n"),
+                    "gone none\n".to_owned(),
+                ],
+            );
             let h = Harness::start(Options {
                 vims: Some(fake),
                 config: config(&[], &["test -f fixed.txt"], 1),
