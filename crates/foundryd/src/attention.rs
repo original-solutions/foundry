@@ -4933,6 +4933,7 @@ mod tests {
             (
                 CoordinatorError::Refused {
                     reason: "no".into(),
+                    field: None,
                 },
                 502,
             ),
@@ -5011,6 +5012,7 @@ mod tests {
                 Outcome::Refused {
                     reason: reason.clone(),
                     conflict: false,
+                    field: None,
                 },
             )
             .await;

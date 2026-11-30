@@ -106,7 +106,7 @@ use tokio::time::Instant;
 use crate::factory::github_repo;
 use crate::factory::ledger::events::names::FINISHED;
 use crate::factory::vims::Vims;
-use crate::factory::vims::rules::{self, VimsAsk};
+use crate::factory::vims::rules::{self, Refusal, VimsAsk, field};
 use crate::store::{Store, StoreError};
 use crate::sync::{OFFLINE_AFTER, Peers, Unsent, lock, on_store};
 
@@ -152,10 +152,19 @@ pub enum CoordinatorError {
     /// schedule, which are the only edits [`ANSWERS_SINCE`] or later refuses this way.
     #[error("{acting}, the acting coordinator, speaks protocol {speaks}, {}", older(*speaks))]
     Older { acting: MachineId, speaks: u16 },
+    /// The edit was refused. `field` is the key of the field of the edited setting it names,
+    /// when it names one ([`rules::field`]).
     #[error("the edit was refused: {reason}")]
-    Refused { reason: String },
+    Refused {
+        reason: String,
+        field: Option<String>,
+    },
+    /// The edit breaks a project rule. `field` is as it is for [`CoordinatorError::Refused`].
     #[error("the edit breaks a project rule: {reason}")]
-    Conflict { reason: String },
+    Conflict {
+        reason: String,
+        field: Option<String>,
+    },
     #[error(
         "no answer came from {acting}, the acting coordinator, within {KEEP_FORWARDED:?}; the \
          edit may or may not have been numbered"
@@ -442,14 +451,16 @@ impl Coordinator {
     fn refused(&self, why: &str) -> CoordinatorError {
         CoordinatorError::Refused {
             reason: format!("{} {why}", self.me),
+            field: None,
         }
     }
 
     /// A refusal from this machine of an edit that breaks a project rule, for `why`: a fixed
-    /// phrase, as [`Coordinator::refused`] builds.
-    fn conflict(&self, why: &str) -> CoordinatorError {
+    /// phrase, as [`Coordinator::refused`] builds, naming `field` when it names one.
+    fn conflict(&self, why: &str, field: Option<&str>) -> CoordinatorError {
         CoordinatorError::Conflict {
             reason: format!("{} {why}", self.me),
+            field: field.map(str::to_owned),
         }
     }
 
@@ -500,7 +511,7 @@ impl Coordinator {
         let mut broke_logged = false;
         // What Vims said of this edit's turn-on, kept across the rounds so a refusal held back
         // does not ask Vims again every step.
-        let mut asked: Option<(VimsAsk, Result<(), String>)> = None;
+        let mut asked: Option<(VimsAsk, Result<(), Refusal>)> = None;
         loop {
             let answered = self.known().get(&id).and_then(|known| known.answer.clone());
             if let Some(Outcome::Numbered { stamp }) = answered {
@@ -513,12 +524,17 @@ impl Coordinator {
             {
                 return Ok(self.settled(id, *stamp));
             }
-            if let Some(Outcome::Refused { reason, conflict }) = answered {
+            if let Some(Outcome::Refused {
+                reason,
+                conflict,
+                field,
+            }) = answered
+            {
                 if self.may_refuse(id, from, Cause::Answered) {
                     return Err(if conflict {
-                        CoordinatorError::Conflict { reason }
+                        CoordinatorError::Conflict { reason, field }
                     } else {
-                        CoordinatorError::Refused { reason }
+                        CoordinatorError::Refused { reason, field }
                     });
                 }
                 if !ignored {
@@ -549,11 +565,11 @@ impl Coordinator {
                             Ok(stamp) => return Ok(self.settled(id, stamp)),
                             // A rule refusal follows the same rule as a failed write; this
                             // machine's own edit never sent fails with it.
-                            Err(Unnumbered::Breaks(why)) => {
+                            Err(Unnumbered::Breaks(Refusal { why, field })) => {
                                 if self.may_refuse(id, from, Cause::Here)
                                     || (from.is_none() && sent.is_none())
                                 {
-                                    return Err(self.conflict(&why));
+                                    return Err(self.conflict(&why, field));
                                 }
                                 if !broke_logged {
                                     broke_logged = true;
@@ -808,7 +824,7 @@ impl Coordinator {
         &self,
         id: Option<EditId>,
         edit: &Edit,
-        answer: &mut Option<(VimsAsk, Result<(), String>)>,
+        answer: &mut Option<(VimsAsk, Result<(), Refusal>)>,
     ) -> Result<Stamp, Unnumbered> {
         let me = self.me;
         let mut protocols = lock(&self.speaks).clone();
@@ -831,7 +847,7 @@ impl Coordinator {
                 let edit = if id.is_some() {
                     match breaks(store, &held, &edit, &facts).map_err(Unnumbered::read)? {
                         Verdict::Holds(edit) => edit,
-                        Verdict::Breaks(why) => return Err(Unnumbered::Breaks(why)),
+                        Verdict::Breaks(refusal) => return Err(Unnumbered::Breaks(refusal)),
                         Verdict::Ask(turn_on) => return Ok(Numbering::Ask(turn_on)),
                     }
                 } else {
@@ -1105,13 +1121,15 @@ fn in_turn(next: Next, earlier: &[Sent], last: Sent) -> Turn {
 fn outcome(result: Result<Stamp, CoordinatorError>) -> Option<Outcome> {
     match result {
         Ok(stamp) => Some(Outcome::Numbered { stamp }),
-        Err(CoordinatorError::Refused { reason }) => Some(Outcome::Refused {
+        Err(CoordinatorError::Refused { reason, field }) => Some(Outcome::Refused {
             reason,
             conflict: false,
+            field,
         }),
-        Err(CoordinatorError::Conflict { reason }) => Some(Outcome::Refused {
+        Err(CoordinatorError::Conflict { reason, field }) => Some(Outcome::Refused {
             reason,
             conflict: true,
+            field,
         }),
         Err(_) => None,
     }
@@ -1122,8 +1140,9 @@ enum Unnumbered {
     /// The store's error, and whether it came from the write, after the read found no stamp
     /// for the id, or from the read.
     Store { error: StoreError, write: bool },
-    /// The edit breaks a project rule, for this fixed phrase ([`breaks`]).
-    Breaks(String),
+    /// The edit breaks a project rule, for this fixed phrase and the field it names
+    /// ([`breaks`]).
+    Breaks(Refusal),
 }
 
 impl Unnumbered {
@@ -1152,8 +1171,8 @@ enum Numbering {
 enum Verdict {
     /// No rule is broken: number this edit, which is the one given with a login written in.
     Holds(Edit),
-    /// A rule is broken, for this fixed phrase.
-    Breaks(String),
+    /// A rule is broken, for this fixed phrase and the field it names.
+    Breaks(Refusal),
     /// Every rule that reads this machine's copy and store holds, and the edit is a turn-on, or a
     /// change of templates with Vims on, that Vims has still to answer.
     Ask(VimsAsk),
@@ -1171,7 +1190,7 @@ struct Facts {
     now: u64,
     /// What Vims answered for an ask, with what it was asked. It is used only for the ask the
     /// copy makes now.
-    vims: Option<(VimsAsk, Result<(), String>)>,
+    vims: Option<(VimsAsk, Result<(), Refusal>)>,
 }
 
 /// The first machine in `held`'s list, other than this one, not known to speak protocol `needs`
@@ -1210,7 +1229,7 @@ fn breaks(
         return Ok(verdict);
     }
     Ok(match host_refusal(store, held, edit)? {
-        Some(why) => Verdict::Breaks(why),
+        Some(refusal) => Verdict::Breaks(refusal),
         None => Verdict::Holds(edit.clone()),
     })
 }
@@ -1230,7 +1249,7 @@ pub(crate) fn fold(s: &str) -> String {
 /// whole value, so [`Edit::value`] always has it. Every refusal is a fixed phrase that names no
 /// value.
 fn schedule_verdict(held: &SharedSettings, edit: &Edit, facts: &Facts) -> Option<Verdict> {
-    let breaks = |why: &str| Some(Verdict::Breaks(why.to_owned()));
+    let breaks = |why: &str| Some(Verdict::Breaks(Refusal::of(why, None)));
     let holds = |schedule: Schedule| Some(Verdict::Holds(Edit::CreateSchedule { schedule }));
     match edit {
         Edit::CreateSchedule { schedule } => {
@@ -1313,18 +1332,27 @@ fn schedule_verdict(held: &SharedSettings, edit: &Edit, facts: &Facts) -> Option
         Edit::RemoveSchedule { id } => Some(if held.schedules.contains_key(id) {
             Verdict::Holds(edit.clone())
         } else {
-            Verdict::Breaks("holds no schedule with that id".to_owned())
+            Verdict::Breaks(Refusal::of("holds no schedule with that id", None))
         }),
         _ => None,
     }
 }
 
-/// The rule `edit` breaks that is not a rule of one project's host setting ([`project_host`]).
+/// The rule `edit` breaks that is not a rule of one project's host setting ([`project_host`]). Of
+/// these only the fleet's owners name a field.
 fn host_refusal(
     store: &Store,
     held: &SharedSettings,
     edit: &Edit,
-) -> Result<Option<String>, StoreError> {
+) -> Result<Option<Refusal>, StoreError> {
+    if let Edit::SetHost {
+        settings: HostSettings::Vims(new),
+    } = edit
+    {
+        return Ok(
+            owner_in_use(held, new).then(|| Refusal::of(rules::OWNER_IN_USE, Some(field::OWNERS)))
+        );
+    }
     let why = match edit {
         Edit::SetProject { project } if !held.projects.iter().any(|p| p.id == project.id) => held
             .project_named(&project.name)
@@ -1370,12 +1398,9 @@ fn host_refusal(
                     )
                 })
         }
-        Edit::SetHost {
-            settings: HostSettings::Vims(new),
-        } => owner_in_use(held, new).then(|| rules::OWNER_IN_USE.to_owned()),
         _ => None,
     };
-    Ok(why)
+    Ok(why.map(|why| Refusal::of(why, None)))
 }
 
 /// The reason a project may not `action` while a workspace of it is still to be removed from its
@@ -1489,10 +1514,11 @@ fn project_host(
     new: &ProjectHost,
     facts: &Facts,
 ) -> Result<Verdict, StoreError> {
-    let breaks = |why: String| Ok(Verdict::Breaks(why));
+    let breaks =
+        |why: String, field: Option<&'static str>| Ok(Verdict::Breaks(Refusal::of(why, field)));
     let kind = new.kind();
     let Some(entry) = held.projects.iter().find(|p| p.id == project) else {
-        return breaks("holds no project for that host setting".to_owned());
+        return breaks("holds no project for that host setting".to_owned(), None);
     };
     // Vims is the only host: a second `HostOptions` variant stops this compiling, and that is
     // where the per-host rules split.
@@ -1500,7 +1526,7 @@ fn project_host(
     // Any host setting, turning off included: the owner is matched "in any case" (#359, P2c
     // "Settings and sync"). These rules never leave a project on for an owner not listed.
     if !rules::allowed(held, &entry.repo) {
-        return breaks(rules::OWNER_NOT_LISTED.to_owned());
+        return breaks(rules::OWNER_NOT_LISTED.to_owned(), Some(field::OWNERS));
     }
     let prev = held.project_host.get(&project);
     let was_on = prev.is_some_and(|prev| prev.on);
@@ -1517,10 +1543,13 @@ fn project_host(
     let stored = prev.map_or("", |prev| prev.login.trim());
     let echoes = turning_on && !stored.is_empty() && given.eq_ignore_ascii_case(stored);
     if !given.is_empty() && !given.eq_ignore_ascii_case(&written) && !echoes {
-        return breaks(rules::LOGIN_EDITED.to_owned());
+        return breaks(rules::LOGIN_EDITED.to_owned(), Some(field::LOGIN));
     }
     if new.on && options.template().is_none() {
-        return breaks(format!("cannot have {kind} on with a blank template"));
+        return breaks(
+            format!("cannot have {kind} on with a blank template"),
+            Some(field::TEMPLATE),
+        );
     }
     // The templates are changed when Vims was on and the edit leaves it on with other ones.
     let changed = new.on
@@ -1532,17 +1561,33 @@ fn project_host(
     if let Some(prev) = prev.filter(|prev| prev.on)
         && (!new.on || changed)
     {
+        // The field the edit changes: the switch it turns off, else the gate template, else the
+        // template.
+        let HostOptions::Vims(before) = &prev.options;
+        let changes = if !new.on {
+            field::ON
+        } else if options.gate_template() != before.gate_template() {
+            field::GATE_TEMPLATE
+        } else {
+            field::TEMPLATE
+        };
         if run_not_ended(store, &entry.repo)? {
-            return breaks(format!(
-                "cannot turn {kind} off or change its templates while the project has a run \
-                 that has not ended"
-            ));
+            return breaks(
+                format!(
+                    "cannot turn {kind} off or change its templates while the project has a run \
+                     that has not ended"
+                ),
+                Some(changes),
+            );
         }
         if left_on_host(store, held, project)? {
-            return breaks(still_to_remove(
-                &format!("turn {kind} off or change its templates"),
-                Some(prev),
-            ));
+            return breaks(
+                still_to_remove(
+                    &format!("turn {kind} off or change its templates"),
+                    Some(prev),
+                ),
+                Some(changes),
+            );
         }
     }
     let mut number = new.clone();
@@ -1555,33 +1600,44 @@ fn project_host(
         }));
     }
     if turning_on && held.project_factory.get(&project).is_some_and(|f| f.on) {
-        return breaks(format!(
-            "cannot turn {kind} on while the fleet switch (factory:<project>) is on"
-        ));
+        return breaks(
+            format!("cannot turn {kind} on while the fleet switch (factory:<project>) is on"),
+            Some(field::FACTORY),
+        );
     }
     let dashed = |name: Option<&str>| name.is_some_and(|name| name.starts_with('-'));
     if dashed(options.template()) || dashed(options.gate_template()) {
-        return breaks(rules::template_dash(rules::lead(turning_on)));
+        return breaks(
+            rules::template_dash(rules::lead(turning_on)),
+            Some(rules::dashed_field(options.gate_template())),
+        );
     }
     if turning_on {
         if fleet_login.is_empty() {
-            return breaks(rules::NO_FLEET_LOGIN.to_owned());
+            return breaks(rules::NO_FLEET_LOGIN.to_owned(), Some(field::LOGIN));
         }
         if let Some((machine, speaks)) = behind(held, facts, HOSTS_SINCE) {
-            return breaks(match speaks {
-                Some(speaks) => format!(
-                    "cannot turn {kind} on while machine {machine} speaks protocol {speaks}, \
-                     below {HOSTS_SINCE}"
-                ),
-                None => format!(
-                    "cannot turn {kind} on while the protocol of machine {machine} is not known"
-                ),
-            });
+            return breaks(
+                match speaks {
+                    Some(speaks) => format!(
+                        "cannot turn {kind} on while machine {machine} speaks protocol {speaks}, \
+                         below {HOSTS_SINCE}"
+                    ),
+                    None => format!(
+                        "cannot turn {kind} on while the protocol of machine {machine} is not \
+                         known"
+                    ),
+                },
+                Some(field::ON),
+            );
         }
         if run_not_ended(store, &entry.repo)? {
-            return breaks(format!(
-                "cannot turn {kind} on while the project has a fleet run that has not ended"
-            ));
+            return breaks(
+                format!(
+                    "cannot turn {kind} on while the project has a fleet run that has not ended"
+                ),
+                Some(field::ON),
+            );
         }
         let holds_token = store.held(facts.me)?.is_some_and(|held| {
             held.logins
@@ -1589,11 +1645,11 @@ fn project_host(
                 .any(|login| login.eq_ignore_ascii_case(&fleet_login))
         });
         if !holds_token {
-            return breaks(rules::NO_TOKEN.to_owned());
+            return breaks(rules::NO_TOKEN.to_owned(), Some(field::LOGIN));
         }
     }
     let (Some(owner), Some(repo)) = (rules::owner_of(&entry.repo), github_repo(&entry.repo)) else {
-        return breaks(rules::OWNER_NOT_LISTED.to_owned());
+        return breaks(rules::OWNER_NOT_LISTED.to_owned(), Some(field::OWNERS));
     };
     let ask = VimsAsk {
         owner,
@@ -1608,7 +1664,7 @@ fn project_host(
                 project,
                 host: number,
             }),
-            Err(why) => Verdict::Breaks(why.clone()),
+            Err(refusal) => Verdict::Breaks(refusal.clone()),
         },
         _ => Verdict::Ask(ask),
     })
@@ -4538,7 +4594,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_refusal_answered_with_its_field_ends_the_edit_with_that_field_and_one_without_has_none() {
+    async fn a_refusal_answered_with_its_field_ends_the_edit_with_that_field_and_one_without_has_none()
+     {
         for (field, conflict) in [
             (Some("template"), true),
             (None, true),
@@ -5756,7 +5813,10 @@ mod tests {
     #[tokio::test]
     async fn a_template_name_that_starts_with_a_dash_is_refused_while_vims_is_on_without_asking() {
         let h = hosted(on_already);
-        for (template, gate, named) in [("-x", "", "template"), ("portal", "--gate", "gate_template")] {
+        for (template, gate, named) in [
+            ("-x", "", "template"),
+            ("portal", "--gate", "gate_template"),
+        ] {
             let (why, field) = refusal(&h, &templates_edit(template, gate, false)).await;
             assert_eq!(field, Some(named));
             assert!(why.contains("starts with `-`"), "{why}");
@@ -5869,8 +5929,7 @@ mod tests {
     #[tokio::test]
     async fn a_template_change_vims_cannot_be_asked_about_names_the_template() {
         let h = hosted(on_already);
-        h.vims
-            .on("templates show", Reply::not_run("vims is gone"));
+        h.vims.on("templates show", Reply::not_run("vims is gone"));
         let (why, field) = refusal(&h, &templates_edit("other", "", false)).await;
         assert!(why.contains("Vims could not be asked"), "{why}");
         assert_eq!(field, Some("template"));
@@ -6064,7 +6123,7 @@ mod tests {
             let store = lock(&coordinator.store);
             match breaks(&store, held, edit, facts).unwrap() {
                 Verdict::Holds(edit) => Ok(edit),
-                Verdict::Breaks(why) => Err(why),
+                Verdict::Breaks(refusal) => Err(refusal.why),
                 Verdict::Ask(_) => panic!("asked Vims about a schedule"),
             }
         }

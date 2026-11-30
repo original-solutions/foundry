@@ -1490,7 +1490,8 @@ async fn an_add_of_a_held_name_forwarded_by_a_machine_that_has_not_heard_of_it_i
     assert_eq!(answered, id);
     let Outcome::Refused {
         reason, conflict, ..
-    } = outcome else {
+    } = outcome
+    else {
         panic!("not refused: {outcome:?}");
     };
     assert!(conflict, "{reason}");
@@ -1576,7 +1577,8 @@ async fn a_remove_forwarded_while_the_acting_machine_holds_a_live_workspace_of_i
     assert_eq!(answered, id);
     let Outcome::Refused {
         reason, conflict, ..
-    } = outcome else {
+    } = outcome
+    else {
         panic!("not refused: {outcome:?}");
     };
     assert!(conflict, "{reason}");

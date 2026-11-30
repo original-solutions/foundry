@@ -97,7 +97,9 @@
 //!   settings as written, `{kind: "vims", owners, login, vcpu_limit}`. A field left out or one
 //!   it does not have, a login that is not one (`login` is [`secrets::LOGIN_RULE`]) or a
 //!   `vcpu_limit` under 1 is `422`. Owners are trimmed, blank ones dropped, and duplicates,
-//!   compared without case, keep the first.
+//!   compared without case, keep the first. A refusal's answer, `422` or the `409` of a rule the
+//!   coordinator holds, is `{error, field}`, `field` the key of the field it names (`owners`,
+//!   `login`, `vcpu_limit`) when it names one; a body of another shape names none.
 //! - `POST /api/projects/{id}/host` `{kind, on, paused, template, gate_template}` and an
 //!   optional `login`: the project's host setting for the host `kind` (`vims`; any other is
 //!   `422`), `200 {host}` with the setting as the coordinator wrote it, login included. The
@@ -107,7 +109,11 @@
 //!   trimmed. A field left out or one it does not have is `422`, a
 //!   project not held is `404`, and an edit that breaks a project rule (a blank template while
 //!   on, an owner not listed, a host turned on beside the fleet switch, and so on) is `409`
-//!   with that rule's reason in the coordinator's words.
+//!   with that rule's reason in the coordinator's words. A refusal's answer, that `409` or the
+//!   `422` of a kind not known, is `{error, field}`, `field` the key of the field it names
+//!   (`kind`, `on`, `paused`, `template`, `gate_template`, `login`, `owners`, `factory`) when it
+//!   names one, also when the request was carried to the acting coordinator; a body of another
+//!   shape names none.
 //!
 //! All the edits above are values sent whole, as P1's edits are, so an edit never merges a field with a
 //! copy that may be older: the last one numbered wins, as with any shared setting.
@@ -144,11 +150,12 @@ use super::carry::{self, Owner, Worker};
 use super::{
     Api, ApiError, created, edit_status, error, no_route, on_store, parse_id, unprocessable,
 };
-use crate::coordinator::Coordinator;
+use crate::coordinator::{Coordinator, CoordinatorError};
 use crate::factory::ledger::Ledger;
 use crate::factory::messages::{BODY_LIMIT, LINE_LIMIT, Message};
 use crate::factory::runs::RunError;
 use crate::factory::runs::stop::{self, StopAnswer};
+use crate::factory::vims::rules;
 use crate::factory::worker::Guard;
 use crate::factory::{Leased, Leases, github_repo, status};
 use crate::git_auth::NoToken;
@@ -877,11 +884,22 @@ impl View {
     }
 
     /// Sends `edit` through the coordinator, answering a failure as every shared-settings route
-    /// does.
+    /// does, and a refusal with the key of the field it names, when it names one.
     async fn edit(&self, edit: Edit) -> Result<Stamp, ApiError> {
         match self.coordinator.edit(edit).await {
             Ok(stamp) => Ok(stamp),
-            Err(e) => Err(ApiError::Rejected(edit_status(&e), e.to_string())),
+            Err(e) => {
+                let (CoordinatorError::Refused { field, .. }
+                | CoordinatorError::Conflict { field, .. }) = &e
+                else {
+                    return Err(ApiError::Rejected(edit_status(&e), e.to_string()));
+                };
+                Err(ApiError::Refused {
+                    status: edit_status(&e),
+                    message: e.to_string(),
+                    field: field.clone(),
+                })
+            }
         }
     }
 }
@@ -1246,6 +1264,15 @@ struct VimsEdit {
     vcpu_limit: u32,
 }
 
+/// A `422` for `message` that names the field `key` of the setting the edit sends.
+fn unprocessable_field(message: String, key: &'static str) -> ApiError {
+    ApiError::Refused {
+        status: StatusCode::UNPROCESSABLE_ENTITY,
+        message,
+        field: Some(key.to_owned()),
+    }
+}
+
 async fn vims_settings(State(view): State<Arc<View>>, body: Bytes) -> Result<Response, ApiError> {
     let sent: VimsEdit = read_fields(&body, "owners, login and vcpu_limit")?;
     let mut owners: Vec<String> = Vec::new();
@@ -1257,14 +1284,18 @@ async fn vims_settings(State(view): State<Arc<View>>, body: Bytes) -> Result<Res
     // The login is never echoed: it may be a token pasted in its place.
     let login = sent.login.trim();
     if !secrets::is_login(login) {
-        return Err(unprocessable(format!(
-            "the login of host:vims is a GitHub login, which is {}",
-            secrets::LOGIN_RULE
-        )));
+        return Err(unprocessable_field(
+            format!(
+                "the login of host:vims is a GitHub login, which is {}",
+                secrets::LOGIN_RULE
+            ),
+            rules::field::LOGIN,
+        ));
     }
     if sent.vcpu_limit < 1 {
-        return Err(unprocessable(
+        return Err(unprocessable_field(
             "the vCPU limit of host:vims is at least 1".to_owned(),
+            rules::field::VCPU_LIMIT,
         ));
     }
     let settings = VimsSettings {
@@ -1307,8 +1338,9 @@ async fn project_host(
         "kind, on, paused, template, gate_template and an optional login",
     )?;
     let Ok(kind) = sent.kind.parse::<HostKind>() else {
-        return Err(unprocessable(
+        return Err(unprocessable_field(
             "the kind is not a host kind this build knows".to_owned(),
+            rules::field::KIND,
         ));
     };
     let settings = on_store(&view.store, |store| store.settings()).await?;
@@ -3463,7 +3495,7 @@ mod view_tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_project_host_refusal_names_its_field_answered_here_and_carried_from_another_machine()
-     {
+    {
         let fleet = fleet(2, &format!("https://github.com/{REPO}"), None).await;
         let (coordinator, other) = (&fleet[0], &fleet[1]);
         // The owner is not listed yet.
@@ -3515,9 +3547,15 @@ mod view_tests {
         let fleet = fleet(2, &format!("https://github.com/{REPO}"), None).await;
         for machine in &fleet {
             for (body, field) in [
-                (vims_body(json!(["a"]), json!("bad/login"), json!(2)), "login"),
+                (
+                    vims_body(json!(["a"]), json!("bad/login"), json!(2)),
+                    "login",
+                ),
                 (vims_body(json!(["a"]), json!(""), json!(2)), "login"),
-                (vims_body(json!(["a"]), json!("bot"), json!(0)), "vcpu_limit"),
+                (
+                    vims_body(json!(["a"]), json!("bot"), json!(0)),
+                    "vcpu_limit",
+                ),
             ] {
                 let (status, answer) = machine
                     .post("/api/factory/hosts/vims", Some(body.clone()))

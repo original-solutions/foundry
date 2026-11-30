@@ -182,7 +182,32 @@ pub enum Outcome {
         reason: String,
         #[serde(default, skip_serializing_if = "is_false")]
         conflict: bool,
+        /// The key of the field of the edited setting that the refusal names, as the setting's
+        /// JSON names it, when it names one. It is written only when there is one, and only on
+        /// a link at [`REFUSED_FIELDS_SINCE`](crate::messages::REFUSED_FIELDS_SINCE) or later
+        /// ([`Outcome::for_protocol`]); a machine that does not know it reads the refusal as
+        /// one that names no field.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        field: Option<String>,
     },
+}
+
+impl Outcome {
+    /// This outcome for a peer that speaks `protocol`: a refusal for one before
+    /// [`REFUSED_FIELDS_SINCE`](crate::messages::REFUSED_FIELDS_SINCE) leaves out the field, so
+    /// it is the sentence alone. Every other outcome is as it is.
+    pub fn for_protocol(self, protocol: u16) -> Outcome {
+        match self {
+            Outcome::Refused {
+                reason, conflict, ..
+            } if protocol < crate::messages::REFUSED_FIELDS_SINCE => Outcome::Refused {
+                reason,
+                conflict,
+                field: None,
+            },
+            other => other,
+        }
+    }
 }
 
 fn is_false(value: &bool) -> bool {
@@ -1083,9 +1108,16 @@ pub(crate) mod tests {
             conflict: false,
             field: Some("owners".into()),
         };
-        assert_eq!(refused.clone().for_protocol(crate::messages::REFUSED_FIELDS_SINCE), refused);
+        assert_eq!(
+            refused
+                .clone()
+                .for_protocol(crate::messages::REFUSED_FIELDS_SINCE),
+            refused
+        );
         assert_eq!(refused.clone().for_protocol(u16::MAX), refused);
-        let older = refused.clone().for_protocol(crate::messages::REFUSED_FIELDS_SINCE - 1);
+        let older = refused
+            .clone()
+            .for_protocol(crate::messages::REFUSED_FIELDS_SINCE - 1);
         assert_eq!(
             older,
             Outcome::Refused {

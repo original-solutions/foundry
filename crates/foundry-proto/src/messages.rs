@@ -10,7 +10,7 @@ use crate::record::AnyRecord;
 use crate::settings::{Edit, EditId, Outcome, SharedSettings};
 
 /// The protocol number this build speaks.
-pub const PROTOCOL: u16 = 9;
+pub const PROTOCOL: u16 = 10;
 
 /// The first protocol whose links carry the shared settings and edits. A link in an older
 /// protocol carries neither: a machine on it has no coordinator, and refuses a message whose
@@ -55,6 +55,12 @@ pub const HOSTS_SINCE: u16 = 8;
 /// Its settings copy goes through [`SharedSettings::for_protocol`], and a copy it sends back
 /// leaves the schedules held as they are.
 pub const SCHEDULES_SINCE: u16 = 9;
+
+/// The first protocol whose answer to a refused edit carries the key of the field the refusal
+/// names (`Outcome::Refused::field`). On a link in an older protocol the refusal goes as the
+/// sentence alone ([`Outcome::for_protocol`]), which such a peer reads as a refusal that names
+/// no field.
+pub const REFUSED_FIELDS_SINCE: u16 = 10;
 
 /// A message between two machines' daemons, tagged by `type`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
