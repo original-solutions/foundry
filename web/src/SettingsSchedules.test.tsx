@@ -202,7 +202,8 @@ describe("SettingsSchedules, more", () => {
 
   it("keeps a remove in flight on one row sent once, while another row is paused", async () => {
     const remove = held();
-    const calls = mockFetch(listed(active, paused), remove.answer, noContent(), listed(paused), listed(paused));
+    const resumed: Entry = { ...paused, paused: false, next: TUE_9AM };
+    const calls = mockFetch(listed(active, paused), remove.answer, noContent(), listed(active, resumed), listed(resumed));
     await renderApp(<Harness />);
     const on = await screen.findByRole("listitem", { name: "Bump the deps" });
     fireEvent.click(within(on).getByRole("button", { name: "Remove" }));
@@ -210,7 +211,7 @@ describe("SettingsSchedules, more", () => {
     await waitFor(() => expect(calls).toHaveLength(2));
 
     fireEvent.click(within(row("Triage the new issues")).getByRole("button", { name: "Resume" }));
-    await waitFor(() => expect(calls).toHaveLength(3));
+    await waitFor(() => expect(calls.some((c) => c.url === "/api/schedules/s2/pause")).toBe(true));
     expect((within(row("Bump the deps")).getByRole("button", { name: "Remove schedule" }) as HTMLButtonElement).disabled).toBe(true);
     remove.release(noContent());
     await waitFor(() => expect(screen.queryByRole("listitem", { name: "Bump the deps" })).toBeNull());

@@ -1,4 +1,5 @@
 import { get, post, refused, type Schedule, type When } from "./api";
+import { safeBranch } from "./branch";
 
 /** A schedule as `GET /api/schedules` lists it: with its next run, `null` when it is paused or its project is gone. */
 export type ListedSchedule = Schedule & { next: number | null };
@@ -39,8 +40,11 @@ export async function removeSchedule(id: string): Promise<void> {
   if (status !== 204) throw refused(status, json);
 }
 
+/** A day a weekly schedule runs on. */
+export type Day = Extract<When, { every: "week" }>["day"];
+
 /** The days a weekly schedule runs on, Monday first, as `When` names them and as they are shown. */
-export const days: { day: Extract<When, { every: "week" }>["day"]; label: string }[] = [
+export const days: { day: Day; label: string }[] = [
   { day: "mon", label: "Mon" },
   { day: "tue", label: "Tue" },
   { day: "wed", label: "Wed" },
@@ -63,6 +67,34 @@ export function whenText(when: When): string {
     case "week":
       return `Every week on ${days.find((d) => d.day === when.day)?.label ?? when.day} at ${at}`;
   }
+}
+
+/** The `When` a Repeat, a time as `HH:MM` and a day give: the day only on Every week. Undefined for a time that is blank or not a time. */
+export function whenOf(every: When["every"], time: string, day: Day): When | undefined {
+  const at = /^(\d{2}):(\d{2})(?::\d{2})?$/.exec(time);
+  if (!at) return undefined;
+  const hour = Number(at[1]);
+  const minute = Number(at[2]);
+  if (hour > 23 || minute > 59) return undefined;
+  return every === "week" ? { every, day, hour, minute } : { every, hour, minute };
+}
+
+/** The most bytes a schedule's name holds once made safe for a branch, as the daemon counts them: each run adds `-YYMMDD-HHMM`. */
+export const STEM_AT_MOST = 40;
+
+const branchBytes = (name: string) => new TextEncoder().encode(safeBranch(name)).length;
+
+/**
+ * A name made from a task, cut so the daemon takes it as a schedule's: words are dropped from the
+ * end until its branch is at most 40 bytes, and a single word still over is cut by characters.
+ * Letters outside ASCII take more than one byte each, so a name of 40 characters can be over.
+ */
+export function scheduleStem(name: string): string {
+  let words = name.split(" ");
+  while (words.length > 1 && branchBytes(words.join(" ")) > STEM_AT_MOST) words = words.slice(0, -1);
+  let stem = words.join(" ");
+  while (stem !== "" && branchBytes(stem) > STEM_AT_MOST) stem = Array.from(stem).slice(0, -1).join("");
+  return stem;
 }
 
 /** The zone this browser is in, as the IANA name a schedule carries. */

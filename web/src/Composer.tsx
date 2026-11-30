@@ -12,7 +12,7 @@ import { Projects } from "./Projects";
 import { BranchIcon, leftOver, PlannedList, SplitButton, useStartEach, type Planned } from "./SplitTasks";
 import { ITEM, listOf } from "./tasks";
 import { ProjectFace } from "./ProjectFace";
-import { browserZone, createSchedule, days, slotText, type NewSchedule } from "./scheduleApi";
+import { browserZone, createSchedule, days, scheduleStem, slotText, whenOf, type Day, type NewSchedule } from "./scheduleApi";
 
 /**
  * Makes a workspace, then starts a session in it (`makeWorkspace`), saying which `step` it is on
@@ -231,13 +231,14 @@ export function Composer({
   const [repeat, setRepeat] = useState<"" | When["every"]>("");
   /** The time a repeat runs at, as `HH:MM`, and the day of a weekly one. */
   const [time, setTime] = useState("09:00");
-  const [day, setDay] = useState<Extract<When, { every: "week" }>["day"]>("mon");
+  const [day, setDay] = useState<Day>("mon");
   const schedule = useMutation({ mutationFn: createSchedule });
   const repeating = schedulable && repeat !== "";
   const project = projects.find((p) => p.id === projectId) ?? projects[0];
   const prompt = promptOf(task);
   // A schedule's name is a stem each run adds its date and time to: it is not checked against the open workspaces, nor numbered.
-  const suggestions = repeating ? [taskName(task)].filter(Boolean) : freeNames(taskName(task), project, workspaces);
+  // It is cut to the bytes the daemon allows a schedule's name.
+  const suggestions = repeating ? [scheduleStem(taskName(task))].filter(Boolean) : freeNames(taskName(task), project, workspaces);
   const suggested = suggestions[0] ?? "";
   const chosen = name.trim() || suggested;
   // A suggested name is taken only when no number frees it: its branch is cut before the number.
@@ -249,7 +250,8 @@ export function Composer({
   // Once sent, the name is the one sent: the new workspace arriving must not renumber it.
   // A suggested name the daemon refused as taken is shown numbered as it was made.
   const shown = (create.isPending || made) && launch.name ? launch.name : chosen;
-  const branch = safeBranch(shown);
+  // A schedule's runs each add their date and time to its name.
+  const branch = repeating ? `${safeBranch(shown)}-YYMMDD-HHMM` : safeBranch(shown);
   const items = listOf(task);
   // While a split start runs, the plan is the one sent, so workspaces arriving do not renumber it.
   const sent = each.run.isPending ? each.run.variables : undefined;
@@ -269,7 +271,9 @@ export function Composer({
       : repeating
         ? !prompt
           ? "Write the task to schedule"
-          : !model.trim()
+          : !chosen
+            ? "Name the workspace to schedule it"
+            : !model.trim()
             ? "Name the model to run"
             : !when
               ? "Set the time it runs at"
@@ -497,6 +501,7 @@ export function Composer({
                     name="repeat"
                     aria-label="Repeat"
                     value={repeat}
+                    disabled={busy}
                     onChange={(e) => {
                       const next = e.target.value as typeof repeat;
                       setRepeat(next);
@@ -516,7 +521,7 @@ export function Composer({
               {repeating && repeat === "week" && (
                 <label className="flex items-center gap-1.5">
                   on
-                  <select name="day" aria-label="Day" value={day} onChange={(e) => setDay(e.target.value as typeof day)} className={`${inlineField} font-sans`}>
+                  <select name="day" aria-label="Day" value={day} disabled={busy} onChange={(e) => setDay(e.target.value as typeof day)} className={`${inlineField} font-sans`}>
                     {days.map((d) => (
                       <option key={d.day} value={d.day}>
                         {d.label}
@@ -528,7 +533,9 @@ export function Composer({
               {repeating && (
                 <label className="flex items-center gap-1.5">
                   at
-                  <input type="time" name="time" aria-label="Time" required value={time} onChange={(e) => setTime(e.target.value)} className={inlineField} />
+                  <input type="time" name="time" aria-label="Time" required value={time} disabled={busy} onChange={(e) => setTime(e.target.value)} className={inlineField} />
+                  {/* The zone the schedule is kept in: this browser's, which may not be where the person means. */}
+                  <span>{browserZone()}</span>
                 </label>
               )}
               {repeating ? (
@@ -668,16 +675,6 @@ export function Composer({
       <Projects open={managing} onOpenChange={setManaging} projects={projects} onAdded={(added) => change({ projectId: added })} />
     </>
   );
-}
-
-/** The `When` a Repeat, a time as `HH:MM` and a day give; undefined for a time that is blank or not a time. */
-function whenOf(every: When["every"], time: string, day: Extract<When, { every: "week" }>["day"]): When | undefined {
-  const at = /^(\d{2}):(\d{2})/.exec(time);
-  if (!at) return undefined;
-  const hour = Number(at[1]);
-  const minute = Number(at[2]);
-  if (hour > 23 || minute > 59) return undefined;
-  return every === "week" ? { every, day, hour, minute } : { every, hour, minute };
 }
 
 /** Items that failed, one entry per reason, in the order each reason first came. */
