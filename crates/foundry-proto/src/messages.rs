@@ -10,7 +10,7 @@ use crate::record::AnyRecord;
 use crate::settings::{Edit, EditId, Outcome, SharedSettings};
 
 /// The protocol number this build speaks.
-pub const PROTOCOL: u16 = 9;
+pub const PROTOCOL: u16 = 10;
 
 /// The first protocol whose links carry the shared settings and edits. A link in an older
 /// protocol carries neither: a machine on it has no coordinator, and refuses a message whose
@@ -55,6 +55,12 @@ pub const HOSTS_SINCE: u16 = 8;
 /// Its settings copy goes through [`SharedSettings::for_protocol`], and a copy it sends back
 /// leaves the schedules held as they are.
 pub const SCHEDULES_SINCE: u16 = 9;
+
+/// The first protocol whose answer to a refused edit carries the key of the field the refusal
+/// names (`Outcome::Refused::field`). On a link in an older protocol the refusal goes as the
+/// sentence alone ([`Outcome::for_protocol`]), which such a peer reads as a refusal that names
+/// no field.
+pub const REFUSED_FIELDS_SINCE: u16 = 10;
 
 /// A message between two machines' daemons, tagged by `type`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -285,6 +291,16 @@ mod tests {
                 outcome: Outcome::Refused {
                     reason: "it could not be stored".into(),
                     conflict: false,
+                    field: None,
+                },
+            },
+            PeerMessage::Answer {
+                protocol: PROTOCOL,
+                id: EditId::random(),
+                outcome: Outcome::Refused {
+                    reason: "the template is retired".into(),
+                    conflict: true,
+                    field: Some("template".into()),
                 },
             },
             PeerMessage::Call {
@@ -313,7 +329,7 @@ mod tests {
     fn factory_records_are_carried_from_protocol_5_and_this_build_speaks_the_newest_protocol() {
         assert_eq!(FACTORY_SINCE, ANSWERS_SINCE + 1);
         assert_eq!(FACTORY_SINCE, 5);
-        assert_eq!(PROTOCOL, SCHEDULES_SINCE);
+        assert_eq!(PROTOCOL, REFUSED_FIELDS_SINCE);
     }
 
     #[test]
@@ -335,10 +351,17 @@ mod tests {
     }
 
     #[test]
-    fn schedules_are_carried_from_protocol_9_the_protocol_after_hosts_and_this_build_speaks_it() {
+    fn schedules_are_carried_from_protocol_9_the_protocol_after_hosts() {
         assert_eq!(SCHEDULES_SINCE, HOSTS_SINCE + 1);
         assert_eq!(SCHEDULES_SINCE, 9);
-        assert_eq!(PROTOCOL, 9);
+    }
+
+    #[test]
+    fn refused_fields_are_carried_from_protocol_10_the_protocol_after_schedules_and_this_build_speaks_it()
+     {
+        assert_eq!(REFUSED_FIELDS_SINCE, SCHEDULES_SINCE + 1);
+        assert_eq!(REFUSED_FIELDS_SINCE, 10);
+        assert_eq!(PROTOCOL, 10);
     }
 
     #[test]
@@ -724,6 +747,7 @@ mod tests {
                     outcome: Outcome::Refused {
                         reason: "no".into(),
                         conflict: false,
+                        field: None,
                     },
                 },
             ),

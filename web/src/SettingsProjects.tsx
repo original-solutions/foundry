@@ -1,7 +1,7 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { Fragment, useId, useRef, useState, type FC, type FormEvent, type ReactNode, type Ref } from "react";
-import type { Priority, Project, ProjectFactory, ProjectHost } from "./api";
+import { ApiError, type Priority, type Project, type ProjectFactory, type ProjectHost } from "./api";
 import { setComposerProject } from "./composerDraft";
 import { coverage } from "./coverage";
 import { FACTORY_OFF, factoryKey, keepAnswer, stillKept, useProjectFactory, type KeptAnswer } from "./factory";
@@ -165,7 +165,7 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
   const [draft, setDraft] = useState<{ edits: Edits; from: Edits }>({ edits: {}, from: {} });
   const { edits, from } = draft;
   /** The reason a project's save was refused, by project id, and the field it is shown by. */
-  const [refused, setRefused] = useState<Record<string, { key: string; message: string }>>({});
+  const [refused, setRefused] = useState<Record<string, { key?: string; message: string }>>({});
   /**
    * What the daemon answered to a project's last accepted save, by project id, kept by the rule the
    * Projects dialog keeps its answers by, so the page does not fall back to an older value while
@@ -230,7 +230,7 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
   const save = async (): Promise<Refusal[]> => {
     const changed = projects.filter((p) => changes.some((c) => c.key.startsWith(`${p.id}:`)));
     const sent = { ...edits };
-    type Outcome = { factory?: ProjectFactory; host?: HostView; refusal?: { key: string; message: string } };
+    type Outcome = { factory?: ProjectFactory; host?: HostView; refusal?: { key?: string; message: string } };
     /** One project's saves: its factory setting and its Vims setting, each only when something of it changed. A refusal stops the project's next save. */
     const saveOne = async (p: Project): Promise<Outcome> => {
       const touched = (keys: string[]) => changes.some((c) => keys.includes(c.key));
@@ -264,12 +264,9 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
           return true;
         } catch (e) {
           const message = e instanceof Error ? e.message : "The Vims setting was not saved.";
-          const field = hostRefusalField(message, {
-            changed: { vims: touched([keyVims(p.id)]), template: touched([keyTemplate(p.id)]), gate: touched([keyGate(p.id)]) },
-            template: String(values[keyTemplate(p.id)]).trim(),
-            gate_template: String(values[keyGate(p.id)]).trim(),
-          });
-          const key = { gate: keyGate, template: keyTemplate, fleet: keyOn, login: keyVLogin, vims: keyVims }[field](p.id);
+          // Placed by the key of the field the daemon names; one that names none is shown at the top of the project's block.
+          const field = hostRefusalField(e instanceof ApiError ? e.field : undefined);
+          const key = field && { gate: keyGate, template: keyTemplate, fleet: keyOn, login: keyVLogin, vims: keyVims, paused: keyVPause }[field](p.id);
           outcome.refusal = { key, message };
           return false;
         }
@@ -283,7 +280,7 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
     };
     const results = await Promise.all(changed.map(saveOne));
     const refusals: Refusal[] = [];
-    const nextRefused: Record<string, { key: string; message: string }> = {};
+    const nextRefused: Record<string, { key?: string; message: string }> = {};
     const kept: Record<string, ProjectFactory> = {};
     const keptHost: Record<string, HostView> = {};
     let gone: Edits = {};
@@ -360,6 +357,11 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
               <RemoveButtons project={p} removal={removal} />
             </div>
             <RemoveRefusal project={p} removal={removal} />
+            {note && note.key === undefined && (
+              <p role="alert" className="mt-1 text-xs text-red-400">
+                {note.message}
+              </p>
+            )}
             {saved ? (
               <div className="mt-2">
                 <Row label="Factory" help="Build this project's labelled issues." htmlFor={`${id}-${p.id}-on`} changed={isChanged(keyOn(p.id))} stale={isStale(keyOn(p.id))} note={noteFor(keyOn(p.id))}>

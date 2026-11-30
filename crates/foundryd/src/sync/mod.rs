@@ -369,7 +369,8 @@ impl Peers {
     }
 
     /// Answers the edit `machine` sent under `id` on the first open record link to it that
-    /// speaks [`ANSWERS_SINCE`] or later. False when no link took it.
+    /// speaks [`ANSWERS_SINCE`] or later. False when no link took it. Each link is sent the
+    /// outcome in the form its protocol reads ([`Outcome::for_protocol`]).
     pub(crate) async fn send_answer(
         &self,
         machine: MachineId,
@@ -387,7 +388,7 @@ impl Peers {
             let message = PeerMessage::Answer {
                 protocol: speak,
                 id,
-                outcome: outcome.clone(),
+                outcome: outcome.clone().for_protocol(speak),
             };
             if link::send_message(&send, &message).await {
                 return true;
