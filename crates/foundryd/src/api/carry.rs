@@ -5,8 +5,13 @@
 //! - `POST /api/workspaces/{id}/sessions`, `/shells`, `/archive` and `/pr` for a workspace
 //!   another machine owns. An owner on a build from before `/pr` was carried answers it `400`,
 //!   as it answers any route it does not carry.
+//! - `POST /api/workspaces/{id}/changes` and `/commits/{hash}` for a workspace another machine
+//!   owns: the read of what its branch changed, and of one commit's diff, each answered as its
+//!   `GET` is. An owner on a build from before they were carried answers them `400`.
 //! - `POST /api/terminals/{id}/close` for a terminal another machine owns.
-//! - `POST /api/sessions/{id}/rename` for a session another machine owns.
+//! - `POST /api/sessions/{id}/rename` for a session another machine owns, and `POST
+//!   /api/sessions/{id}/trail`, the read of its steps, answered as its `GET` is. An owner on a
+//!   build from before the trail was carried answers it `400`.
 //! - `POST /api/machines/{id}/update` for another machine: it installs that machine's ready
 //!   release ([`super::machine_update`]), and goes only on a link that speaks
 //!   [`UPDATES_SINCE`](foundry_proto::messages::UPDATES_SINCE) or later.
@@ -147,11 +152,16 @@ fn target(path: &str) -> Option<Target> {
     let parts: Vec<&str> = path.strip_prefix("/api/")?.split('/').collect();
     match parts.as_slice() {
         ["workspaces"] => Some(Target::Create),
-        ["workspaces", id, "sessions" | "shells" | "archive" | "pr"] => {
+        [
+            "workspaces",
+            id,
+            "sessions" | "shells" | "archive" | "pr" | "changes",
+        ]
+        | ["workspaces", id, "commits", _] => {
             Some(Target::Workspace(WorkspaceId(id.parse().ok()?)))
         }
         ["terminals", id, "close"] => Some(Target::Terminal(TerminalId(id.parse().ok()?))),
-        ["sessions", id, "rename"] => Some(Target::Session(SessionId(id.parse().ok()?))),
+        ["sessions", id, "rename" | "trail"] => Some(Target::Session(SessionId(id.parse().ok()?))),
         ["machines", id, "update"]
         | ["machines", id, "secrets"]
         | ["machines", id, "usage"]
@@ -445,14 +455,23 @@ mod tests {
     fn only_the_carried_routes_have_a_target() {
         let id = uuid::Uuid::new_v4();
         assert!(matches!(target("/api/workspaces"), Some(Target::Create)));
-        for action in ["sessions", "shells", "archive", "pr"] {
+        for action in [
+            "sessions",
+            "shells",
+            "archive",
+            "pr",
+            "changes",
+            "commits/abc1234",
+        ] {
             let path = format!("/api/workspaces/{id}/{action}");
             assert!(matches!(target(&path), Some(Target::Workspace(w)) if w.0 == id));
         }
         let path = format!("/api/terminals/{id}/close");
         assert!(matches!(target(&path), Some(Target::Terminal(t)) if t.0 == id));
-        let path = format!("/api/sessions/{id}/rename");
-        assert!(matches!(target(&path), Some(Target::Session(s)) if s.0 == id));
+        for action in ["rename", "trail"] {
+            let path = format!("/api/sessions/{id}/{action}");
+            assert!(matches!(target(&path), Some(Target::Session(s)) if s.0 == id));
+        }
         let at = |path: String| worker(&path);
         assert_eq!(worker("/api/factory/workspaces"), Some(Worker::Create));
         let (w, s, t) = (WorkspaceId(id), SessionId(id), TerminalId(id));
@@ -470,16 +489,18 @@ mod tests {
         );
         for other in [
             "/api/state".to_owned(),
-            format!("/api/workspaces/{id}/changes"),
             format!("/api/workspaces/{id}"),
             "/api/workspaces/not-an-id/shells".to_owned(),
+            "/api/workspaces/not-an-id/changes".to_owned(),
+            format!("/api/workspaces/{id}/commits"),
+            format!("/api/workspaces/{id}/commits/abc1234/more"),
+            "/api/sessions/not-an-id/trail".to_owned(),
             format!("/api/terminals/{id}"),
             format!("/elsewhere/workspaces/{id}/shells"),
             "/api/factory".to_owned(),
             format!("/api/factory/runs/{id}"),
             format!("/api/workspaces/{id}/factory"),
             format!("/api/workspaces/{id}/factory/archive"),
-            format!("/api/sessions/{id}/trail"),
             format!("/api/sessions/{id}/factory"),
             "/api/sessions/not-an-id/factory/turn".to_owned(),
             "/api/sessions/not-an-id/rename".to_owned(),
@@ -568,8 +589,11 @@ mod tests {
             format!("/api/workspaces/{id}/shells"),
             format!("/api/workspaces/{id}/archive"),
             format!("/api/workspaces/{id}/pr"),
+            format!("/api/workspaces/{id}/changes"),
+            format!("/api/workspaces/{id}/commits/abc1234"),
             format!("/api/terminals/{id}/close"),
             format!("/api/sessions/{id}/rename"),
+            format!("/api/sessions/{id}/trail"),
         ] {
             assert!(carries(&path), "{path}");
             assert!(worker(&path).is_none(), "{path}");

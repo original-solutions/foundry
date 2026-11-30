@@ -41,7 +41,7 @@ describe("ChangesPanel", () => {
   it("reads the workspace's changes and sums them up against its base", async () => {
     const { calls, panel } = await opened(json(200, changes));
     await waitFor(() => expect(panel.textContent).toContain("+3"));
-    expect(calls[0]).toEqual({ url: "/api/workspaces/w1/changes", method: "GET", body: undefined });
+    expect(calls[0]).toEqual({ url: "/api/workspaces/w1/changes", method: "POST", body: undefined });
     expect(panel.textContent).toContain("fix-login");
     expect(panel.textContent).toContain("main");
     expect(panel.textContent).toContain("−1");
