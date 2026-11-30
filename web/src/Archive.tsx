@@ -83,8 +83,8 @@ export function useLeaving(workspace: string): boolean {
  * shows what the run does next (`RUN_NEXT`) and End the run and archive, which asks for the
  * unforced archive. A dialog that has asked keeps its shape while open, so no button under the
  * pointer turns into Archive: a run stopped, held up or gone meanwhile is said to be no longer
- * live, with its new stage, and Leave it running becomes Close; one whose status is merely not
- * known again (`statusUnknown`) stays live as last seen. One opened as today's asks once a
+ * live, with its new stage, and Leave it running becomes Close; while its status is not known
+ * (`statusUnknown`), the run stays as last seen. One opened as today's asks once a
  * live run shows up, as when the factory status arrives late. Once the daemon held that archive
  * up, or it failed, the dialog is today's.
  *
@@ -123,15 +123,19 @@ export function ArchiveDialog({
   const terminals = rows(workspace);
   const cuts = terminals.some((r) => cut[r.glyph]);
   const risky = lost.length > 0 || cuts || blockers !== null;
+  // The run as the last known status showed it. A status not known (a resend of the fleet drops
+  // every status until they follow, and one no longer believed stays so) is no news: the run
+  // stays as last seen, as alerts.ts keeps such a session tended.
+  const [seen, setSeen] = useState(workspace.factory);
+  if (!workspace.statusUnknown && workspace.factory !== seen) setSeen(workspace.factory);
+  const known = workspace.statusUnknown ? seen : workspace.factory;
+  const tended = tendedByFactory(known) ? known : undefined;
   // A live run's workspace asks first whether to leave it to the factory, until an archive was sent.
   // Once asked, it asks while open (only ever toward asking), so its buttons do not change under the pointer.
-  const tended = tendedByFactory(workspace.factory) ? workspace.factory : undefined;
   const [asked, setAsked] = useState(tended);
   if (tended && !asked) setAsked(tended);
   const asking = asked !== undefined && held === undefined && failed === undefined;
-  // A status not known again (a resend of the fleet drops every status until they follow) is no
-  // news: the run stays live as last seen, as alerts.ts keeps such a session tended.
-  const live = tended !== undefined || (asked !== undefined && workspace.statusUnknown === true);
+  const live = tended !== undefined;
 
   return (
     <Modal
@@ -146,7 +150,7 @@ export function ArchiveDialog({
       }
     >
       <div className="mt-4 flex max-h-[min(60dvh,32rem)] flex-col gap-4 overflow-y-auto">
-        {asking && <FactoryPart run={workspace.factory ?? asked} live={live} onArchive={() => onArchive(false)} />}
+        {asking && <FactoryPart run={known ?? asked} live={live} onArchive={() => onArchive(false)} />}
         <Part title={`Kept on ${workspace.branch}`} tone="text-emerald-400" icon="M4 2.5v11M4 5.5c0 2 1.5 3 4 3h1.5M11.5 8.5a1.5 1.5 0 1 0 3 0 1.5 1.5 0 0 0-3 0">
           {elsewhere ? (
             <p className="text-xs text-neutral-500">
