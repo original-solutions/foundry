@@ -744,6 +744,8 @@ mod firing {
         refused: Mutex<BTreeSet<ScheduleId>>,
         /// When set, the next settings read sleeps the machine for ten minutes mid-pass.
         doze: AtomicBool,
+        /// When set, the next fired edit sleeps the machine for ten minutes before it answers.
+        doze_in_edit: AtomicBool,
         sleep: Arc<FakeClock>,
     }
 
@@ -773,12 +775,19 @@ mod firing {
         }
 
         async fn fired(&self, id: ScheduleId, slot: u64) -> Result<Stamp, CoordinatorError> {
-            if self.refuse.load(Ordering::SeqCst) || self.refused.lock().unwrap().contains(&id) {
-                return Err(CoordinatorError::Conflict {
+            let fired = if self.refuse.load(Ordering::SeqCst)
+                || self.refused.lock().unwrap().contains(&id)
+            {
+                Err(CoordinatorError::Conflict {
                     reason: "refused by the test".into(),
-                });
+                })
+            } else {
+                self.live.fired(id, slot).await
+            };
+            if self.doze_in_edit.swap(false, Ordering::SeqCst) {
+                self.sleep.advance(Duration::from_secs(600));
             }
-            self.live.fired(id, slot).await
+            fired
         }
 
         fn place(&self, want: Want) {
@@ -835,6 +844,7 @@ mod firing {
                 refuse: AtomicBool::new(false),
                 refused: Mutex::new(BTreeSet::new()),
                 doze: AtomicBool::new(false),
+                doze_in_edit: AtomicBool::new(false),
                 sleep: Arc::clone(&sleep),
             });
             let looping = tokio::spawn(run_with(
@@ -1093,6 +1103,53 @@ mod firing {
         assert!(rig.placed().is_empty());
         pass(TICK).await;
         assert_eq!(rig.placed(), ["nightly-deps-261201-0900"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_machine_that_sleeps_during_a_fired_edit_places_nothing_and_holds_again() {
+        // Past the hold, with nothing due yet.
+        let rig = Rig::start(
+            &[daily(1, 1, "first"), daily(2, 1, "second")],
+            ms(SLOT) - 60 * 60_000,
+        );
+        pass(PAST_THE_HOLD + TICK).await;
+        // The first schedule's edit is numbered, then the machine sleeps before it answers.
+        rig.here.doze_in_edit.store(true, Ordering::SeqCst);
+        rig.wall.set(ms(SLOT) + 30_000);
+        pass(TICK).await;
+        // Its slot is recorded and not placed, and the pass goes no further.
+        assert!(rig.placed().is_empty());
+        assert_eq!(rig.fired(1), Some(ms(SLOT)));
+        assert_eq!(rig.fired(2), None);
+        // The next tick sees the gap and holds again; the first slot is spent.
+        pass(TICK * 2).await;
+        assert!(rig.placed().is_empty());
+        pass(TICK).await;
+        assert_eq!(rig.placed(), ["second-261201-0900"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_machine_that_sleeps_during_a_refused_edit_fires_no_later_schedule_in_that_pass() {
+        // Past the hold, with nothing due yet.
+        let rig = Rig::start(
+            &[daily(1, 1, "first"), daily(2, 1, "second")],
+            ms(SLOT) - 60 * 60_000,
+        );
+        pass(PAST_THE_HOLD + TICK).await;
+        rig.here
+            .refused
+            .lock()
+            .unwrap()
+            .insert(ScheduleId(uuid::Uuid::from_u128(1)));
+        rig.here.doze_in_edit.store(true, Ordering::SeqCst);
+        rig.wall.set(ms(SLOT) + 30_000);
+        pass(TICK).await;
+        assert!(rig.placed().is_empty());
+        assert_eq!(rig.fired(2), None);
+        pass(TICK * 2).await;
+        assert!(rig.placed().is_empty());
+        pass(TICK).await;
+        assert_eq!(rig.placed(), ["second-261201-0900"]);
     }
 
     #[tokio::test(start_paused = true)]
