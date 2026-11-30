@@ -84,9 +84,9 @@
 //! Scheduled tasks ([`SettingKey::is_schedule`]) follow the same pattern from
 //! [`SCHEDULES_SINCE`]: [`keep_schedules`], [`schedule_seen`] and a refusal to pass an edit of
 //! one to an acting machine before it. [`breaks`] judges their four edits, and reads the wall
-//! clock the coordinator was given ([`WallClock`]) for a create and a resume, and rewrites each accepted one to a
-//! [`Edit::CreateSchedule`] with the whole value, and [`merge`] keeps the later `fired` of two
-//! copies and never brings a removed schedule back.
+//! clock the coordinator was given ([`WallClock`]) for a create and a resume, and rewrites each
+//! accepted one to a [`Edit::CreateSchedule`] with the whole value, and [`merge`] keeps the later
+//! `fired` of two copies and never brings a removed schedule back.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
@@ -886,8 +886,9 @@ impl Coordinator {
 
     /// The protocol `acting` speaks when it is older than [`FACTORY_SINCE`] and `edit` changes a
     /// factory setting, older than [`HOSTS_SINCE`] and `edit` changes a host setting, or older
-    /// than [`SCHEDULES_SINCE`] and `edit` changes a schedule, which such a machine cannot read: the edit is not sent to it. `None` when the edit may go, and
-    /// when this machine has taken no copy from `acting` yet.
+    /// than [`SCHEDULES_SINCE`] and `edit` changes a schedule, which such a machine cannot read:
+    /// the edit is not sent to it. `None` when the edit may go, and when this machine has taken no
+    /// copy from `acting` yet.
     ///
     /// This reads the protocol of `acting`'s last copy ([`Coordinator::speaks`]), not of the link
     /// [`crate::sync::Peers::send_edit`] will choose, which checks only [`ANSWERS_SINCE`]. So in
@@ -1863,6 +1864,7 @@ fn keep_stamps_and_items(
 pub fn merge(a: &SharedSettings, b: &SharedSettings) -> SharedSettings {
     let mut out = SharedSettings::default();
     let mut conflicts = Vec::new();
+    let mut unshown = Vec::new();
     let (factory_a, factory_b) = (factory_seen(a), factory_seen(b));
     let (host_a, host_b) = (host_seen(a), host_seen(b));
     let (schedule_a, schedule_b) = (schedule_seen(a), schedule_seen(b));
@@ -1905,28 +1907,21 @@ pub fn merge(a: &SharedSettings, b: &SharedSettings) -> SharedSettings {
         } else {
             (vb, va, sb, sa)
         };
-        // A schedule both copies hold keeps the later fired slot of the two.
-        let held = match (held, &lost) {
-            (
-                Some(Value::Setting(SettingValue::Schedule(mut kept))),
-                Some(Value::Setting(SettingValue::Schedule(other))),
-            ) => {
-                kept.fired = kept.fired.max(other.fired);
-                Some(Value::Setting(SettingValue::Schedule(kept)))
-            }
-            (held, _) => held,
-        };
         // Two sides that set one value raise nothing: no value was lost. Two schedules that
-        // differ only in `fired` are one value, whose `fired` is the later of the two.
-        let lost_as_held = match (&held, &lost) {
+        // differ only in what is not shown (`fired`, `armed`) are one value, whose `fired` is the
+        // later of the two.
+        let (held, lost_as_held) = match (held, &lost) {
             (
                 Some(Value::Setting(SettingValue::Schedule(kept))),
                 Some(Value::Setting(SettingValue::Schedule(other))),
-            ) => Some(Value::Setting(SettingValue::Schedule(Schedule {
-                fired: kept.fired,
-                ..other.clone()
-            }))),
-            _ => lost.clone(),
+            ) => {
+                let (kept, other) = schedule_pair(kept, other);
+                (
+                    Some(Value::Setting(SettingValue::Schedule(kept))),
+                    Some(Value::Setting(SettingValue::Schedule(other))),
+                )
+            }
+            (held, _) => (held, lost.clone()),
         };
         let (seen_a, seen_b) = seen(key.setting());
         if let StampKey::Setting(setting) = key
@@ -1940,6 +1935,11 @@ pub fn merge(a: &SharedSettings, b: &SharedSettings) -> SharedSettings {
                 lost_stamp,
             };
             conflicts.push((setting.clone(), item, stamp));
+        } else if let StampKey::Setting(setting) = key
+            && held == lost_as_held
+            && held != lost
+        {
+            unshown.push((setting.clone(), held.clone(), stamp));
         }
         put(&mut out, key, held, stamp);
     }
@@ -1961,6 +1961,28 @@ pub fn merge(a: &SharedSettings, b: &SharedSettings) -> SharedSettings {
         };
         if replaces {
             put(&mut out, &key, Some(Value::Item(item)), stamp.max(held));
+        }
+    }
+    // A schedule whose two sides differ only in what is not shown raised no item, but an item
+    // held for it from an earlier merge shows the older of those values as kept. Moving it up to
+    // the value that holds, at that edit's stamp, gives one result whichever order three sides
+    // merge in.
+    for (setting, held, stamp) in unshown {
+        let key = StampKey::Overwritten(setting);
+        let Some(Value::Item(mut item)) = get(&out, &key) else {
+            continue;
+        };
+        let at = self::stamp(&out, &key);
+        let alike = matches!(
+            (&item.kept, &held),
+            (
+                Some(SettingValue::Schedule(kept)),
+                Some(Value::Setting(SettingValue::Schedule(now))),
+            ) if shown_alike(kept, now)
+        );
+        if at < stamp && alike {
+            item.kept = self::setting(&held);
+            put(&mut out, &key, Some(Value::Item(item)), stamp.max(at));
         }
     }
     out.numbered = a.numbered.clone();
@@ -2081,6 +2103,28 @@ fn schedule_seen(settings: &SharedSettings) -> BTreeMap<MachineId, u64> {
         *held = (*held).max(stamp.seq);
     }
     seen
+}
+
+/// `kept` with the later `fired` of it and `other`, and `other` as `kept` would read it: with
+/// `kept`'s `fired` and `armed`, which no item shows. The pair [`merge`] compares to see whether a
+/// value was lost.
+fn schedule_pair(mut kept: Schedule, other: &Schedule) -> (Schedule, Schedule) {
+    kept.fired = kept.fired.max(other.fired);
+    let other = Schedule {
+        fired: kept.fired,
+        armed: kept.armed,
+        ..other.clone()
+    };
+    (kept, other)
+}
+
+/// Whether `a` and `b` are one value as an item shows it: equal but for `fired` and `armed`.
+fn shown_alike(a: &Schedule, b: &Schedule) -> bool {
+    Schedule {
+        fired: b.fired,
+        armed: b.armed,
+        ..a.clone()
+    } == *b
 }
 
 /// Whether `settings` shows the schedule `id` removed: a stamp, and no value.

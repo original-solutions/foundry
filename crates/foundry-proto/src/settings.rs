@@ -125,7 +125,7 @@ impl SharedSettings {
     /// and no schedule `seen`. Every other setting is as it is here.
     pub fn for_protocol(&self, protocol: u16) -> SharedSettings {
         let mut copy = self.clone();
-        // A factory or host key's stamps and items go by the protocol that first carries it,
+        // A factory, host or schedule key's stamps and items go by the protocol that first carries it,
         // and its family's values and `seen` with them. A plain key is in every copy.
         let carried = |key: &SettingKey| {
             key.since() <= protocol || key.since() <= crate::messages::EDITS_SINCE
