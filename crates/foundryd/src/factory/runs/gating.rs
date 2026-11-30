@@ -9577,6 +9577,94 @@ mod tests {
         }
     }
 
+    /// A gate at a host waits where it is for the host's room and for the pause of the build
+    /// workspace, and neither wait is a failure to run (P2c, "Claiming").
+    mod a_gate_that_waits_on_its_host {
+        use super::*;
+
+        const PAUSING: &str = "the build workspace's pause is under way";
+        const NO_ROOM: &str = "Vims's quota: 8 of 8 vCPU in use, and the template takes 4";
+
+        /// A run whose gate 1 is requested at the host and not yet made.
+        fn requested() -> (Rig, RunId) {
+            let (rig, run, _hub) = built();
+            rig.step(&run, &format!("{GATE_REQUESTED}1 1 {HEAD} {BASE_TIP} vims"));
+            (rig, run)
+        }
+
+        fn spent_no_retry(rig: &Rig, run: &RunId) -> bool {
+            !has_step(rig, run, GATE_COULD_NOT_RUN) && !has_step(rig, run, GATE_LEFT)
+        }
+
+        #[test]
+        fn a_gate_is_not_made_while_the_build_workspaces_pause_is_under_way() {
+            let (rig, run) = requested();
+            rig.worker
+                .on_rest(Err(WorkerError::Unreachable(PAUSING.into())));
+            assert_eq!(
+                go(&rig, &run),
+                GateStep::Waiting {
+                    reason: PAUSING.into()
+                }
+            );
+            assert_eq!(creates(&rig), 0);
+            assert!(rig.worker.rooms().is_empty(), "the room is asked after the pause");
+            assert!(spent_no_retry(&rig, &run));
+        }
+
+        #[test]
+        fn a_gate_waits_for_room_and_spends_no_gate_retry() {
+            let (rig, run) = requested();
+            rig.worker.on_room(Err(NO_ROOM.into()));
+            assert_eq!(
+                go(&rig, &run),
+                GateStep::Waiting {
+                    reason: NO_ROOM.into()
+                }
+            );
+            assert_eq!(creates(&rig), 0);
+            assert_eq!(rig.worker.rooms(), [true]);
+            assert!(spent_no_retry(&rig, &run));
+            // A pass with room asks for the gate.
+            let _ = try_go(&rig, &run);
+            assert_eq!(creates(&rig), 1);
+        }
+
+        #[test]
+        fn a_gate_is_made_only_on_a_pass_that_has_seen_the_pause_finish() {
+            let (rig, run) = requested();
+            rig.worker
+                .on_rest(Err(WorkerError::Unreachable(PAUSING.into())));
+            assert!(matches!(go(&rig, &run), GateStep::Waiting { .. }));
+            assert_eq!(creates(&rig), 0);
+            let _ = try_go(&rig, &run);
+            assert_eq!(creates(&rig), 1);
+            let rests = host_calls(&rig)
+                .into_iter()
+                .filter(|call| matches!(call, HostCall::Rest { .. }))
+                .count();
+            assert_eq!(rests, 2);
+        }
+
+        #[test]
+        fn a_gate_on_a_machine_asks_the_host_for_no_room() {
+            let (mut rig, run, _hub) = built();
+            place(&mut rig, &run, 1, 1);
+            assert!(rig.worker.rooms().is_empty());
+        }
+
+        #[test]
+        fn a_gate_that_waits_is_not_a_step_that_ends_a_stuck_path() {
+            let waiting = GateStep::Waiting {
+                reason: NO_ROOM.into(),
+            };
+            assert!(matches!(
+                stuck_path_end(waiting),
+                Err(RunError::Invalid(_))
+            ));
+        }
+    }
+
     mod leftovers_of_cycle_7 {
         use super::*;
 
