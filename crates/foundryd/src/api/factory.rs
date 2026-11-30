@@ -2894,6 +2894,228 @@ mod view_tests {
         assert_eq!(other.settings().factory, Some(wanted));
     }
 
+    // ----- POST /api/factory/hosts/vims and POST /api/projects/{id}/host -----
+
+    fn vims_body(owners: Value, login: Value, vcpu_limit: Value) -> Value {
+        json!({ "owners": owners, "login": login, "vcpu_limit": vcpu_limit })
+    }
+
+    fn host_path() -> String {
+        format!("/api/projects/{}/host", project_id())
+    }
+
+    fn host_body(on: bool, paused: bool, template: &str, gate_template: &str) -> Value {
+        json!({
+            "kind": "vims", "on": on, "paused": paused,
+            "template": template, "gate_template": gate_template,
+        })
+    }
+
+    fn host_of(machine: &Served) -> Option<foundry_proto::factory::ProjectHost> {
+        machine.settings().project_host.get(&project_id()).cloned()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_vims_settings_are_trimmed_deduplicated_and_reach_the_shared_settings() {
+        use foundry_proto::factory::{HostKind, HostSettings, VimsSettings};
+        let fleet = fleet(2, &format!("https://github.com/{REPO}"), None).await;
+        let (coordinator, other) = (&fleet[0], &fleet[1]);
+        let body = vims_body(
+            json!([
+                " rawphp ",
+                "",
+                "   ",
+                "RAWPHP",
+                "Trilogy-Care",
+                "trilogy-care"
+            ]),
+            json!(" softfac-bot "),
+            json!(4),
+        );
+        let (status, answer) = other.post("/api/factory/hosts/vims", Some(body)).await;
+        assert_eq!(status, 200, "{answer}");
+        assert_eq!(
+            answer,
+            json!({ "settings": {
+                "kind": "vims", "owners": ["rawphp", "Trilogy-Care"],
+                "login": "softfac-bot", "vcpu_limit": 4,
+            } })
+        );
+        let wanted = HostSettings::Vims(VimsSettings {
+            owners: vec!["rawphp".into(), "Trilogy-Care".into()],
+            login: "softfac-bot".into(),
+            vcpu_limit: 4,
+        });
+        until(|| coordinator.settings().host.get(&HostKind::Vims) == Some(&wanted)).await;
+        until(|| other.settings().host.get(&HostKind::Vims) == Some(&wanted)).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_vims_settings_edit_that_leaves_a_field_out_or_is_out_of_range_is_422_and_changes_nothing()
+     {
+        let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
+        let alone = &fleet[0];
+        let token = "ghp_pasted0in0place0of0a0login0000000000";
+        for body in [
+            json!({ "owners": ["a"], "login": "bot" }),
+            json!({ "owners": ["a"], "vcpu_limit": 2 }),
+            json!({ "login": "bot", "vcpu_limit": 2 }),
+            json!({ "owners": ["a"], "login": "bot", "vcpu_limit": 2, "colour": "red" }),
+            vims_body(json!(["a"]), json!("bad/login"), json!(2)),
+            vims_body(json!(["a"]), json!(token), json!(2)),
+            vims_body(json!(["a"]), json!(""), json!(2)),
+            vims_body(json!(["a"]), json!("  "), json!(2)),
+            vims_body(json!(["a"]), json!("bot"), json!(0)),
+            vims_body(json!(["a"]), json!("bot"), json!(-1)),
+            vims_body(json!(["a"]), json!("bot"), json!("2")),
+            vims_body(json!("a"), json!("bot"), json!(2)),
+            json!(["owners"]),
+        ] {
+            let (status, answer) = alone
+                .post("/api/factory/hosts/vims", Some(body.clone()))
+                .await;
+            assert_eq!(status, 422, "{body}: {answer}");
+            assert!(!answer.to_string().contains(token), "{answer}");
+        }
+        let (_, answer) = alone
+            .post(
+                "/api/factory/hosts/vims",
+                Some(vims_body(json!(["a"]), json!("bad/login"), json!(2))),
+            )
+            .await;
+        assert!(
+            answer["error"]
+                .as_str()
+                .unwrap()
+                .contains(crate::secrets::LOGIN_RULE),
+            "{answer}"
+        );
+        let (status, _) = alone
+            .send("POST", "/api/factory/hosts/vims", None, &[])
+            .await;
+        assert_eq!(status, 400, "no JSON");
+        assert!(alone.settings().host.is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_vims_settings_write_is_refused_while_the_secret_store_cannot_be_read() {
+        let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
+        let alone = &fleet[0];
+        alone.secrets.readable(false);
+        let (status, said) = alone
+            .post(
+                "/api/factory/hosts/vims",
+                Some(vims_body(json!(["a"]), json!("bot"), json!(2))),
+            )
+            .await;
+        assert_eq!(status, 503, "{said}");
+        assert!(alone.settings().host.is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_project_host_edit_that_is_not_whole_or_names_no_known_kind_is_422_and_an_unheld_project_404()
+     {
+        let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
+        let alone = &fleet[0];
+        for body in [
+            json!({ "kind": "nope", "on": false, "paused": false, "template": "", "gate_template": "" }),
+            json!({ "on": false, "paused": false, "template": "", "gate_template": "" }),
+            json!({ "kind": "vims", "paused": false, "template": "", "gate_template": "" }),
+            json!({ "kind": "vims", "on": false, "template": "", "gate_template": "" }),
+            json!({ "kind": "vims", "on": false, "paused": false, "gate_template": "" }),
+            json!({ "kind": "vims", "on": false, "paused": false, "template": "" }),
+            json!({ "kind": "vims", "on": "yes", "paused": false, "template": "", "gate_template": "" }),
+            json!({ "kind": 7, "on": false, "paused": false, "template": "", "gate_template": "" }),
+            json!({ "kind": "vims", "on": false, "paused": false, "template": "", "gate_template": "", "colour": "red" }),
+            json!(["vims"]),
+        ] {
+            let (status, answer) = alone.post(&host_path(), Some(body.clone())).await;
+            assert_eq!(status, 422, "{body}: {answer}");
+        }
+        let (status, _) = alone.send("POST", &host_path(), None, &[]).await;
+        assert_eq!(status, 400, "no JSON");
+        let unknown = ProjectId(uuid::Uuid::from_u128(0x99));
+        let (status, _) = alone
+            .post(
+                &format!("/api/projects/{unknown}/host"),
+                Some(host_body(false, false, "", "")),
+            )
+            .await;
+        assert_eq!(status, 404);
+        assert_eq!(host_of(alone), None);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_project_host_edit_the_coordinator_refuses_is_409_with_its_reason_and_one_that_holds_is_200()
+     {
+        use foundry_proto::factory::{HostOptions, ProjectHost, VimsOptions};
+        let fleet = fleet(2, &format!("https://github.com/{REPO}"), None).await;
+        let (coordinator, other) = (&fleet[0], &fleet[1]);
+
+        // The owner is not among host:vims.owners: decided before Vims is asked.
+        let (status, answer) = other
+            .post(&host_path(), Some(host_body(false, true, "t", "")))
+            .await;
+        assert_eq!(status, 409, "{answer}");
+        assert_eq!(
+            answer["error"],
+            format!(
+                "the edit breaks a project rule: {}",
+                crate::factory::vims::rules::OWNER_NOT_LISTED
+            )
+        );
+        assert_eq!(host_of(coordinator), None);
+
+        let (status, answer) = other
+            .post(
+                "/api/factory/hosts/vims",
+                Some(vims_body(json!(["rawphp"]), json!("softfac-bot"), json!(8))),
+            )
+            .await;
+        assert_eq!(status, 200, "{answer}");
+        until(|| coordinator.settings().host.len() == 1 && other.settings().host.len() == 1).await;
+
+        // On with a blank template, and with one of only white space: decided before Vims.
+        for template in ["", "   "] {
+            let (status, answer) = other
+                .post(&host_path(), Some(host_body(true, false, template, "")))
+                .await;
+            assert_eq!(status, 409, "{answer}");
+            assert_eq!(
+                answer["error"],
+                "the edit breaks a project rule: cannot have vims on with a blank template"
+            );
+        }
+        assert_eq!(host_of(coordinator), None);
+
+        // A pause that holds, with its templates trimmed.
+        let (status, answer) = other
+            .post(
+                &host_path(),
+                Some(host_body(false, true, " portal ", " gate ")),
+            )
+            .await;
+        assert_eq!(status, 200, "{answer}");
+        let wanted = ProjectHost {
+            on: false,
+            paused: true,
+            login: String::new(),
+            options: HostOptions::Vims(VimsOptions {
+                template: "portal".into(),
+                gate_template: "gate".into(),
+            }),
+        };
+        assert_eq!(answer["host"], serde_json::to_value(&wanted).unwrap());
+        until(|| host_of(coordinator).as_ref() == Some(&wanted)).await;
+        until(|| host_of(other).as_ref() == Some(&wanted)).await;
+        // A login a client names that the coordinator would not write is refused.
+        let mut named = host_body(false, true, "portal", "gate");
+        named["login"] = json!("someone-else");
+        let (status, answer) = other.post(&host_path(), Some(named)).await;
+        assert_eq!(status, 409, "{answer}");
+        assert_eq!(host_of(coordinator), Some(wanted));
+    }
+
     // ----- secrets -----
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
