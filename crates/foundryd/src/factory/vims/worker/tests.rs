@@ -3216,6 +3216,45 @@ fn a_first_create_held_for_room_keeps_its_excused_time_across_a_restart() {
 }
 
 #[test]
+fn a_first_create_held_for_room_stops_excusing_on_the_pass_that_finds_room_though_the_tracker_fails()
+ {
+    let rig = Rig::new();
+    rig.running(8);
+    rig.running(9);
+    rig.on("templates show", TEMPLATE);
+    assert!(
+        rig.paced(8, WAITED_FROM)
+            .create(VIMS, new_branch("fac/7-1", "main"))
+            .is_err()
+    );
+    rig.paced(8, WAITED_FROM + 600).tidy();
+    // Room is free at WAITED_FROM + 1_200, but the tip of the base cannot be read.
+    rig.hub.tips.lock().unwrap().insert(
+        "main".into(),
+        Err(TrackerError::Timeout {
+            command: "gh api".into(),
+            seconds: 30,
+        }),
+    );
+    let found = rig.paced(100, WAITED_FROM + 1_200);
+    assert!(matches!(
+        found.create(VIMS, new_branch("fac/7-1", "main")),
+        Err(WorkerError::Unreachable(_))
+    ));
+    let ended = rig.place(&found).excused;
+    for k in 3..=9 {
+        let later = rig.paced(100, WAITED_FROM + k * 600);
+        later.tidy();
+        assert_eq!(rig.place(&later).excused, ended);
+    }
+    assert_eq!(
+        ended,
+        [(WAITED_FROM * 1_000, (WAITED_FROM + 1_200) * 1_000)]
+    );
+    assert_eq!(rig.recorded().1, ended);
+}
+
+#[test]
 fn a_wait_still_open_is_recorded_once_it_has_grown_five_minutes_and_one_that_ended_at_the_next_pass()
  {
     let rig = Rig::new();
