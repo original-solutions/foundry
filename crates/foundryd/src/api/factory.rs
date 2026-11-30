@@ -1694,6 +1694,15 @@ mod view_tests {
         n: usize,
         projects: &[(ProjectId, &str, Option<ProjectFactory>)],
     ) -> Vec<Served> {
+        fleet_asking(n, projects, None).await
+    }
+
+    /// [`fleet_of`] whose machines ask `vims` about a turn-on, when there is one.
+    async fn fleet_asking(
+        n: usize,
+        projects: &[(ProjectId, &str, Option<ProjectFactory>)],
+        vims: Option<Arc<dyn crate::factory::vims::Vims>>,
+    ) -> Vec<Served> {
         let ids: Vec<MachineId> = (0..n).map(|_| MachineId::random()).collect();
         let mut settings = SharedSettings {
             seq: 1,
@@ -1728,7 +1737,11 @@ mod view_tests {
             store.apply_settings(settings.clone()).unwrap();
             let store = Arc::new(Mutex::new(store));
             let peers = Peers::new(*me, store.clone(), Arc::new(NetDial(net.clone())));
-            let coordinator = Arc::new(Coordinator::new(*me, store.clone(), peers.clone()));
+            let mut made = Coordinator::new(*me, store.clone(), peers.clone());
+            if let Some(vims) = &vims {
+                made = made.with_vims(vims.clone());
+            }
+            let coordinator = Arc::new(made);
             peers.coordinate(coordinator.clone());
             let secrets = Arc::new(Switch::default());
             secrets.set("github:softfac-bot", TOKEN).unwrap();
@@ -3333,6 +3346,61 @@ mod view_tests {
             );
         }
         until(|| host_of(coordinator).is_some_and(|h| !h.paused)).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_project_host_turn_on_answers_the_login_the_coordinator_wrote_from_a_machine_that_does_not_coordinate()
+     {
+        use crate::factory::vims::{FakeVims, Reply};
+        use foundry_proto::factory::{FactoryBody, FactoryRecord, MachineHeld};
+        let vims = Arc::new(FakeVims::new());
+        vims.on(
+            "github",
+            Reply::ok(r#"{"installations":[{"account":{"login":"rawphp"},"login":"fleet-bot"}]}"#),
+        );
+        vims.on(
+            "templates show",
+            Reply::ok(
+                r#"{"template":{"name":"portal","sources":[{"repo":"rawphp/softfac","path":"/w/softfac"}]}}"#,
+            ),
+        );
+        let project = (project_id(), &*format!("https://github.com/{REPO}"), None);
+        let fleet = fleet_asking(2, &[project], Some(vims.clone())).await;
+        let (coordinator, other) = (&fleet[0], &fleet[1]);
+        {
+            let mut store = coordinator.store.lock().unwrap();
+            let version = store.own_next_factory_version().unwrap();
+            store
+                .apply_factory(
+                    &FactoryRecord {
+                        owner: coordinator.me,
+                        version,
+                        body: FactoryBody::Held(MachineHeld {
+                            vims: None,
+                            logins: vec!["fleet-bot".to_owned()],
+                            skill: false,
+                            default: None,
+                            gateway: None,
+                        }),
+                    },
+                    coordinator.me,
+                )
+                .unwrap();
+        }
+        let (status, answer) = other
+            .post(
+                "/api/factory/hosts/vims",
+                Some(vims_body(json!(["rawphp"]), json!("fleet-bot"), json!(8))),
+            )
+            .await;
+        assert_eq!(status, 200, "{answer}");
+        until(|| other.settings().host.len() == 1).await;
+        let (status, answer) = other
+            .post(&host_path(), Some(host_body(true, false, "portal", "")))
+            .await;
+        assert_eq!(status, 200, "{answer}");
+        assert_eq!(answer["host"]["on"], json!(true), "{answer}");
+        assert_eq!(answer["host"]["login"], json!("fleet-bot"), "{answer}");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
