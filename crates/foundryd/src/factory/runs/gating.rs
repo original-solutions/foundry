@@ -1940,8 +1940,17 @@ impl Gate<'_, '_> {
             .branch_tip(self.ctx.repo(), self.base(seen))?
             .to_lowercase();
         let k = log.max_k + 1;
-        let target = match placing::place_gate(self.ctx.view, self.shared, &self.ctx.project.login)
-        {
+        // A run claimed at a host gates there, in a workspace of the host's own: no fleet machine
+        // is asked.
+        let hosted = seen
+            .machine
+            .as_deref()
+            .and_then(|machine| machine.parse::<Target>().ok())
+            .filter(|target| matches!(target, Target::Host(_)));
+        let target = match hosted.map_or_else(
+            || placing::place_gate(self.ctx.view, self.shared, &self.ctx.project.login),
+            Ok,
+        ) {
             Ok(target) => target,
             Err(reasons) => {
                 let reason = format!("no machine can take the gate: {}", reasons.join("; "));

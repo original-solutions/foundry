@@ -392,6 +392,14 @@ impl VimsWorker<'_> {
         if rounds.pauses == 0 {
             return Ok(());
         }
+        // A failure is sent back only once the gate's workspace has gone: Vims is not asked to
+        // start the build while a workspace that ran the pull request's code is still there.
+        if let Some((_, gate)) = self.find_held(|held, w| *held == run && is_gate(w.role)) {
+            return Err(WorkerError::Unreachable(format!(
+                "the {} workspace of {run} is started once the gate workspace {} has been removed",
+                entry.role, gate.role
+            )));
+        }
         let vims = self.client()?;
         // The wake after a rest is the next start of the workspace, whatever the starts before
         // it were for; one awake already carries on the wake it has.

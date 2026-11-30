@@ -560,6 +560,15 @@ pub struct VimsWorkspace {
     /// start is no wake after a rest of ours.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub sleep_starts: BTreeSet<u32>,
+    /// The source key the round's gates are made from, written on the round's build, resume or
+    /// feedback entry before its first create: the gate template's, or the build template's own
+    /// when the project names none. Absent on an entry a takeover adopted from `vims show`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gate_source: Option<String>,
+    /// How many of a gate's `setup` commands after its fetch and checkout are `provision`
+    /// commands: the rest are `gate` commands. Only a gate's entry holds it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provisions: Option<u32>,
 }
 
 /// One turn's launch as it was asked of Vims.

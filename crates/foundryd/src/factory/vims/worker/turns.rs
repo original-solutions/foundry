@@ -843,7 +843,7 @@ impl VimsWorker<'_> {
         if n > 1 && resume.is_none() {
             return Ok(());
         }
-        let checkout = match self.checkout_path(vims, workspace) {
+        let checkout = match self.checkout_path(vims, workspace, entry.role) {
             Ok(Ok(path)) => path,
             // Vims's answer, or settings that name no template: the turn cannot be launched
             // where its checkout is, a refused launch with those words. No answer waits.

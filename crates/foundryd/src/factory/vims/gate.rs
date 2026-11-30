@@ -21,6 +21,107 @@
 //! What is here is what only a Vims gate needs: the grant's words, the commands of the fetch and
 //! the checkout, the gate's steps, and the tail of a command that failed. The worker drives them.
 
+use super::worker::{GIT, quote};
+use super::{Connection, Step};
+use crate::factory::config::ProjectConfig;
+use crate::factory::gate::{COMMAND_LIMIT, TIMED_OUT};
+
+/// How long the read-only grant lasts: the gate's fetch is the only thing that uses it, and the
+/// grant is taken away before the pull request's code runs.
+pub const GRANT_FOR: &str = "10m";
+
+/// The turn name the grant is made for.
+pub const GRANT_TURN: &str = "gate";
+
+/// The first connection of `list` whose provider is GitHub, which the gate's grant names.
+pub fn github_connection(list: &[Connection]) -> Option<&Connection> {
+    list.iter().find(|connection| {
+        connection
+            .provider
+            .as_deref()
+            .is_some_and(|provider| provider.eq_ignore_ascii_case("github"))
+    })
+}
+
+/// Whether `text` is a full commit id: 40 (SHA-1) or 64 (SHA-256) lower-case hex digits, so no
+/// name, option or abbreviation reaches a git command as a commit.
+pub fn is_commit(text: &str) -> bool {
+    matches!(text.len(), 40 | 64)
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// Fetches the commit `sha` from `origin`, with hooks off and the id after `--`.
+pub fn fetch_command(sha: &str) -> String {
+    format!("{GIT} fetch --quiet --no-tags -- origin {}", quote(sha))
+}
+
+/// Checks `sha`, which the fetch brought in, out with no branch.
+pub fn checkout_command(sha: &str) -> String {
+    format!("{GIT} switch --quiet --detach -- {}", quote(sha))
+}
+
+/// How many of the gate's `commands` are `provision` commands, when they are the `config`'s
+/// `provision` then its `gate` exactly; `None` for any other list, which is not what the
+/// coordinator read of the default branch.
+pub fn provisions(commands: &[String], config: &ProjectConfig) -> Option<u32> {
+    let wanted = config.provision.iter().chain(&config.gate);
+    (commands.len() == config.provision.len() + config.gate.len() && commands.iter().eq(wanted))
+        .then(|| u32::try_from(config.provision.len()).ok())
+        .flatten()
+}
+
+/// The steps of a gate with `commands` commands after its fetch and checkout, the first
+/// `provisions` of them `provision` commands, in order.
+pub fn steps(commands: usize, provisions: usize) -> Vec<Step> {
+    let provisions = provisions.min(commands);
+    let mut steps = vec![
+        Step::Create,
+        Step::Grant,
+        Step::Fetch,
+        Step::Ungrant,
+        Step::Checkout,
+    ];
+    steps.extend((1..=provisions).map(Step::Provision));
+    steps.extend((1..=commands - provisions).map(Step::Gate));
+    steps
+}
+
+/// The place of `step`'s command in a gate's `setup`: the fetch, the checkout, then each
+/// `provision` and each `gate` command. `None` for a step that runs no command of the record's.
+pub fn command_at(step: &Step, provisions: usize) -> Option<usize> {
+    match step {
+        Step::Fetch => Some(0),
+        Step::Checkout => Some(1),
+        Step::Provision(i) => Some(1 + i),
+        Step::Gate(i) => Some(1 + provisions + i),
+        _ => None,
+    }
+}
+
+/// Whether `step` runs before any command of the pull request, so that its failure is a gate
+/// that could not run and not one that failed.
+pub fn before_commands(step: &Step) -> bool {
+    !matches!(step, Step::Provision(_) | Step::Gate(_))
+}
+
+/// The tail of a gate whose `command` ended with `code` and printed `output`, as the fleet's
+/// setup terminal prints one, so the gate's result reads it the same way.
+pub fn failed_tail(command: &str, code: i32, output: &str) -> String {
+    let mut tail = format!("$ {command}\n{output}");
+    if !tail.ends_with('\n') {
+        tail.push('\n');
+    }
+    let ended = if code == TIMED_OUT {
+        format!("ran past {} s and was stopped", COMMAND_LIMIT.as_secs())
+    } else {
+        format!("exited {code}")
+    };
+    tail.push_str(&format!("setup failed: {command} {ended}\n"));
+    tail
+}
+
 #[cfg(test)]
 mod tests {
     use foundry_proto::state::TerminalState;
