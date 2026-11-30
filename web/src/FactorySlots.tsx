@@ -3,6 +3,7 @@ import { stopRun } from "./api";
 import { parseRun } from "./factory";
 import { Issue, RunPlace } from "./FactoryRun";
 import { Stop } from "./FactoryStop";
+import { plural } from "./labels";
 import { button, dangerButton } from "./Modal";
 import type { SlotRow } from "./slots";
 
@@ -74,7 +75,7 @@ function StopDead({ rows }: { rows: SlotRow[] }) {
     }
     setRunning(false);
   };
-  const label = rows.length === 1 ? "Stop 1 dead run" : `Stop ${rows.length} dead runs`;
+  const label = `Stop ${plural(rows.length, "dead run")}`;
   return (
     <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
       {rows.length === 0 ? null : asking ? (
