@@ -834,59 +834,6 @@ fn a_create_vims_never_took_is_sent_again_under_the_same_key() {
 }
 
 #[test]
-fn a_refused_create_is_tried_again_under_the_next_attempt() {
-    let rig = Rig::new();
-    rig.on("templates show", TEMPLATE);
-    rig.fake
-        .on("new", Reply::refused("PRECONDITION_FAILED", "busy"));
-    rig.on("new", NEW_OP);
-    assert_eq!(rig.create_build().unwrap(), build_id());
-    assert_eq!(rig.entry().attempts["create"], 2);
-    rig.worker().advance(build_id()).unwrap();
-    let keys: Vec<String> = rig
-        .calls_of("new")
-        .iter()
-        .map(|c| c.key().unwrap().to_owned())
-        .collect();
-    assert_eq!(
-        keys,
-        [
-            "foundry/acme__widgets__7__1/build/create/1",
-            "foundry/acme__widgets__7__1/build/create/2"
-        ]
-    );
-    assert_eq!(rig.entry().vims_id.as_deref(), Some("wsp_1"));
-}
-
-#[test]
-fn a_refused_step_is_tried_again_under_the_next_attempt_on_a_later_pass() {
-    let rig = Rig::new();
-    rig.script_build(0);
-    rig.fake.on(
-        "exec",
-        Reply::refused("PRECONDITION_FAILED", "the workspace is busy"),
-    );
-    rig.on("exec", r#"{"id":"op_1","status":"running"}"#);
-    rig.create_build().unwrap();
-    rig.worker().advance(build_id()).unwrap();
-    assert_eq!(rig.entry().attempts["fetch"], 2);
-    assert_eq!(
-        rig.exec_keys(),
-        ["foundry/acme__widgets__7__1/build/fetch/1"]
-    );
-    rig.worker().advance(build_id()).unwrap();
-    assert_eq!(
-        rig.exec_keys(),
-        [
-            "foundry/acme__widgets__7__1/build/fetch/1",
-            "foundry/acme__widgets__7__1/build/fetch/2"
-        ]
-    );
-    assert_eq!(rig.entry().attempts["fetch"], 2);
-    assert!(!rig.entry().attempts.contains_key("checkout"));
-}
-
-#[test]
 fn a_send_that_gets_no_answer_is_looked_up_by_its_key_before_it_is_sent_again() {
     let rig = Rig::new();
     rig.script_build(0);

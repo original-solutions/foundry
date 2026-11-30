@@ -56,22 +56,10 @@ pub const HOST_COMMAND_TIMEOUT: &str = "HOST_COMMAND_TIMEOUT";
 /// How long a setup command may run, in seconds.
 pub const COMMAND_SECONDS: u64 = 1800;
 
-/// How many attempts a step is sent under before a refusal that is not a limit, or a create that
-/// could not run, ends the setup.
-pub const MAX_ATTEMPTS: u32 = 3;
-
 /// The exit code of a command stopped at its limit, as P1's setup terminal exits with one.
 const TIMED_OUT: i32 = 124;
 
-/// What ended a send, for [`retry`].
-enum Ended<'a> {
-    /// Vims refused the call.
-    Refused(&'a Refusal),
-    /// The operation of a `create` ended with no exit code: it could not run.
-    CreateUnrun,
-}
-
-/// What follows a call that did not do its work.
+/// What follows a call that Vims refused.
 enum Retry {
     /// The next attempt number is sent, on a later pass.
     Again,
@@ -79,36 +67,20 @@ enum Retry {
     Fail(String),
 }
 
-/// The one rule for what is sent again, from P2c. "Keys": a call that Vims refused, or that
-/// could not run, is tried again under the next attempt number, "and only where this spec says
-/// it is tried again"; "Claiming" (V10): a create refused for quota, credit or a member's limit
-/// waits and is tried again, with no end here (#364 adds when); a `provision` command that ran
-/// and failed is a result and is never run again, which is why an exec step that ended with no
-/// exit code is not here: whether it ran cannot be told. So a refusal with a limit is tried
-/// again under each next attempt; `PRECONDITION_FAILED` and `IDEMPOTENCY_KEY_REUSED` (a key's
-/// old answer) are tried again until the step is on [`MAX_ATTEMPTS`]; any other refusal is
-/// lasting, and resending it would only return it; a create that could not run is tried again
-/// until [`MAX_ATTEMPTS`]. What is not tried again ends the setup with its words through P2's
-/// comment rule.
-fn retry(ended: Ended<'_>, attempt: u32) -> Retry {
-    match ended {
-        Ended::Refused(refusal) if refusal.limit.is_some() => Retry::Again,
-        Ended::Refused(refusal)
-            if matches!(
-                refusal.code.as_str(),
-                "PRECONDITION_FAILED" | "IDEMPOTENCY_KEY_REUSED"
-            ) && attempt < MAX_ATTEMPTS =>
-        {
-            Retry::Again
-        }
-        Ended::Refused(refusal) => Retry::Fail(text::for_comment(&format!(
-            "Vims refused it, under attempt {attempt}: {refusal}"
-        ))),
-        Ended::CreateUnrun if attempt < MAX_ATTEMPTS => Retry::Again,
-        Ended::CreateUnrun => Retry::Fail(format!(
-            "the workspace could not be made in {MAX_ATTEMPTS} attempts"
-        )),
+/// The one rule for what is sent again, from P2c: a step is tried again under the next attempt
+/// only where P2c names a retry, and never after Vims may have taken the call. "Keys": a call
+/// Vims refused is tried again under the next attempt number "only where this spec says it is
+/// tried again"; the one place it says so for a build's setup is "Claiming" (V10): a `create`
+/// refused for quota, credit or a member's limit waits and is tried again (with no end here;
+/// #364 adds when). A refusal made nothing, so no workspace is left behind. Any other refusal
+/// of a `create`, and any refusal of an exec step even for a limit, ends the setup with the
+/// refusal through P2's comment rule: resending a key Vims answered would only return the same
+/// answer. A `provision` that ran and failed is a result and is never run again.
+fn retry(step: &Step, refusal: &Refusal) -> Retry {
+    if *step == Step::Create && refusal.limit.is_some() {
+        return Retry::Again;
     }
+    Retry::Fail(text::for_comment(&format!("Vims refused it: {refusal}")))
 }
 
 /// What this holder knows of one workspace's setup.
@@ -827,25 +799,22 @@ impl<'a> VimsWorker<'a> {
                     self.write_entry(run, entry.role, |e| e.vims_id = Some(vims_id))?;
                 }
             }
-            Err(VimsError::Refused { refusal, .. }) => {
-                match retry(Ended::Refused(&refusal), attempt) {
-                    Retry::Again => {
-                        self.next_attempt(run, entry.role, step, attempt)?;
-                    }
-                    Retry::Fail(output) => self
-                        .state
-                        .set_setup(workspace, SetupState::Failed { code: None, output }),
+            Err(VimsError::Refused { refusal, .. }) => match retry(step, &refusal) {
+                Retry::Again => {
+                    self.next_attempt(run, entry.role, step, attempt)?;
                 }
-            }
+                Retry::Fail(output) => self
+                    .state
+                    .set_setup(workspace, SetupState::Failed { code: None, output }),
+            },
             Err(_) => {}
         }
         Ok(())
     }
 
-    /// Moves `step` to the attempt after `attempt`, for the next pass to send. A create that is
-    /// tried again keeps no workspace of the attempt before: the record's Vims id is cleared in
-    /// the same write, and the next attempt's answer gives its own. A workspace a failed
-    /// create made, if Vims kept one, is not removed here: removal is #361's.
+    /// Moves `step` to the attempt after `attempt`, for the next pass to send. Only a create
+    /// refused for a limit comes here, and a refusal made no workspace, so the record's Vims id
+    /// is none and stays none.
     fn next_attempt(
         &self,
         run: &RunId,
@@ -854,12 +823,8 @@ impl<'a> VimsWorker<'a> {
         attempt: u32,
     ) -> Result<VimsWorkspace, WorkerError> {
         let name = step.to_string();
-        let create = *step == Step::Create;
         self.write_entry(run, role, |e| {
             e.attempts.insert(name, attempt + 1);
-            if create {
-                e.vims_id = None;
-            }
         })
     }
 
@@ -1005,19 +970,21 @@ impl<'a> VimsWorker<'a> {
                 }
                 None => unknown("finished with no exit code"),
             },
+            // A create that ended without making a workspace is never sent again: Vims may have
+            // taken it. The record keeps the workspace its attempt named, if any, so that its
+            // removal (#361) can find it.
             OpState::Failed | OpState::Cancelled if step == Step::Create => {
-                match retry(Ended::CreateUnrun, attempt) {
-                    Retry::Again => {
-                        let written = self.next_attempt(run, entry.role, &step, attempt)?;
-                        let sent = self.send(vims, run, &written, &step, attempt + 1)?;
-                        self.sent(run, &written, &step, attempt + 1, sent)
-                    }
-                    Retry::Fail(output) => {
-                        self.state
-                            .set_setup(workspace, SetupState::Failed { code: None, output });
-                        Ok(())
-                    }
-                }
+                self.state.set_setup(
+                    workspace,
+                    SetupState::Failed {
+                        code: None,
+                        output: format!(
+                            "the workspace could not be made: its create operation ended {:?}",
+                            shown.state
+                        ),
+                    },
+                );
+                Ok(())
             }
             OpState::Failed | OpState::Cancelled => {
                 if shown.error.as_deref() == Some(HOST_COMMAND_TIMEOUT) {
