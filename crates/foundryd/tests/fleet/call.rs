@@ -132,6 +132,23 @@ impl Served {
         peers: Peers,
         factory: Option<Factory>,
     ) -> Self {
+        let script = factory.as_ref().map_or("- wait_input\n", |f| f.script);
+        Self::serve(me, store, peers, script, factory).await
+    }
+
+    /// [`Served::of`], with sessions that run the fake agent's `script`.
+    async fn scripted(daemon: &Daemon, script: &str) -> Self {
+        let (store, peers) = (daemon.store.clone(), daemon.peers.clone());
+        Self::serve(daemon.id, store, peers, script, None).await
+    }
+
+    async fn serve(
+        me: MachineId,
+        store: Arc<Mutex<Store>>,
+        peers: Peers,
+        steps: &str,
+        factory: Option<Factory>,
+    ) -> Self {
         assert!(
             factory.is_none() || in_child(),
             "a test that serves a factory start runs in its own child process: wrap it in `isolated`"
@@ -143,7 +160,6 @@ impl Served {
             .tempdir_in("/tmp")
             .unwrap();
         let script = data.path().join("script.yaml");
-        let steps = factory.as_ref().map_or("- wait_input\n", |f| f.script);
         std::fs::write(&script, steps).unwrap();
         let agent = built("foundry-fake-agent").to_string_lossy().into_owned();
         let script = script.to_string_lossy().into_owned();
@@ -487,7 +503,7 @@ async fn a_reads_b_workspaces_changes_a_commits_diff_and_its_sessions_steps_as_b
     let remotes = tempfile::tempdir().unwrap();
     let project = project(&fleet, remotes.path());
     let on_a = Served::of(a).await;
-    let on_b = Served::of(b).await;
+    let on_b = Served::scripted(b, STEPS_SCRIPT).await;
     b.peers.serve_calls(on_b.addr);
     hears(&a.peers, b.id).await;
 
@@ -524,11 +540,31 @@ async fn a_reads_b_workspaces_changes_a_commits_diff_and_its_sessions_steps_as_b
     assert_eq!(answer, on_b.get(&commit).await, "A answers as B does");
 
     let trail = format!("/api/sessions/{session}/trail");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    let there = loop {
+        let there = on_b.get(&trail).await;
+        if there["steps"].as_array().map_or(0, Vec::len) == 3 {
+            break there;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "B shows no three steps: {there}"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
     let (status, answer) = on_a.post(&trail, None).await;
     assert_eq!(status, 200, "{answer}");
-    assert!(answer["steps"].is_array(), "{answer}");
-    assert_eq!(answer, on_b.get(&trail).await, "A answers as B does");
+    assert_eq!(answer["steps"][1]["text"], "Read notes.txt", "{answer}");
+    assert_eq!(answer, there, "A answers as B does");
 }
+
+/// B's session in [`a_reads_b_workspaces_changes_a_commits_diff_and_its_sessions_steps_as_b_answers`]:
+/// a prompt, a tool and the end of the turn, three steps on its trail.
+const STEPS_SCRIPT: &str = "- hook: {event: UserPromptSubmit, prompt: \"write the notes\"}
+- hook: {event: PreToolUse, tool_name: Read, tool_input: {file_path: \"notes.txt\"}}
+- hook: {event: Stop}
+- wait_input
+";
 
 #[tokio::test]
 async fn a_call_for_b_once_the_link_to_b_is_cut_answers_503_naming_b_and_makes_nothing() {
