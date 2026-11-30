@@ -153,7 +153,16 @@ export function ArchiveDialog({
     >
       <div className="mt-4 flex max-h-[min(60dvh,32rem)] flex-col gap-4 overflow-y-auto">
         {asking && <FactoryPart run={known ?? asked} live={live} onArchive={() => onArchive(false)} />}
-        <Part title={`Kept on ${workspace.branch}`} tone="text-emerald-400" icon="M4 2.5v11M4 5.5c0 2 1.5 3 4 3h1.5M11.5 8.5a1.5 1.5 0 1 0 3 0 1.5 1.5 0 0 0-3 0">
+        <Part
+          title={
+            <>
+              {/* The heading is set in capitals; a branch name is not, as git knows it by its case. */}
+              Kept on <span className="font-mono tracking-normal normal-case">{workspace.branch}</span>
+            </>
+          }
+          tone="text-emerald-400"
+          icon="M4 2.5v11M4 5.5c0 2 1.5 3 4 3h1.5M11.5 8.5a1.5 1.5 0 1 0 3 0 1.5 1.5 0 0 0-3 0"
+        >
           {elsewhere ? (
             <p className="text-xs text-neutral-500">
               {words.unreadable}. {machine.name} lists any work that would be lost before it archives.
@@ -313,7 +322,7 @@ function Branch({ name }: { name: string }) {
 }
 
 /** One part of the dialog: a small heading with its icon, then what it says. */
-function Part({ title, tone, icon, warn, children }: { title: string; tone: string; icon: string; warn?: boolean; children: ReactNode }) {
+function Part({ title, tone, icon, warn, children }: { title: ReactNode; tone: string; icon: string; warn?: boolean; children: ReactNode }) {
   const id = useId();
   return (
     <section aria-labelledby={id} className={warn ? "rounded-lg border border-amber-400/30 bg-amber-400/5 px-3 py-2.5" : ""}>

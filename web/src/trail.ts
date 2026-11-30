@@ -81,6 +81,12 @@ export function ago(at: number, now: number): string {
   return `${Math.floor(s / 86_400)}d`;
 }
 
+/** `ago` said as an age, "5m ago" (or "now"), where a duration such as `took`'s sits near it. */
+export function agoText(at: number, now: number): string {
+  const short = ago(at, now);
+  return short === "now" ? short : `${short} ago`;
+}
+
 /** A span of `ms`, to the two biggest units: "41s", "3m 12s", "1h 2m". */
 export function took(ms: number): string {
   const s = Math.floor(ms / 1000);
