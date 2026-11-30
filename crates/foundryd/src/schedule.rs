@@ -26,17 +26,19 @@
 //! numbered puts the run in this machine's placement queue
 //! ([`Queue::wait`](crate::placement::Queue::wait)), which makes the workspace and starts its
 //! session on whichever machine has room. A refused edit, or one with no answer, places nothing,
-//! and the next tick looks at the slot again. The slot is recorded before the run is placed, and
-//! the queue lives in memory, so a coordinator that stops between the two, or while the run waits
-//! in the queue for a machine with room, loses that run. A daemon that stops on its own terms logs
-//! each request it drops by its workspace name, which carries the slot
-//! ([`Queue::drop_all`](crate::placement::Queue::drop_all)); a crash drops them with no line. That
-//! is a trade made on purpose; the slot stays recorded and the next one runs as normal. A slot runs
-//! at most once except in the two cases the spec's Risks accept: two sides of a split that cannot
-//! reach each other each act and each fire it, and a handoff repeats it when the new acting machine
-//! has not merged the other's `fired` by the end of its hold (the old coordinator died after
-//! placing the run, or the copy took longer than the hold). When the sides meet, `fired` merges to
-//! the later slot, so no slot runs a third time.
+//! and the next tick looks at the slot again. An edit with no answer may have been numbered all the
+//! same, forwarded to a machine that took the role, say: once the copy that holds it lands, a later
+//! tick finds the slot spent and skips it, so that run is lost, and its log line says it may be.
+//! The slot is recorded before the run is placed, and the queue lives in memory, so a coordinator
+//! that stops between the two, or while the run waits in the queue for a machine with room, loses
+//! that run. A daemon that stops on its own terms logs each request it drops by its workspace name,
+//! which carries the slot ([`Queue::drop_all`](crate::placement::Queue::drop_all)); a crash drops
+//! them with no line. That is a trade made on purpose; the slot stays recorded and the next one
+//! runs as normal. A slot runs at most once except in the two cases the spec's Risks accept: two
+//! sides of a split that cannot reach each other each act and each fire it, and a handoff repeats
+//! it when the new acting machine has not merged the other's `fired` by the end of its hold (the
+//! old coordinator died after placing the run, or the copy took longer than the hold). When the
+//! sides meet, `fired` merges to the later slot, so no slot runs a third time.
 //!
 //! **The hold.** The loop fires only once this machine has acted on every tick for the last
 //! [`HOLD`] of tokio time, and no two ticks were more than [`GAP`] apart by [`crate::clock`],
@@ -313,12 +315,25 @@ async fn fire_due(
         let (Some(name), Some(at)) = (workspace_name(s, slot), timestamp(slot)) else {
             continue;
         };
-        if let Err(error) = here.fired(s.id, slot).await {
-            tracing::warn!(
-                "schedule {}: its slot was not recorded, so no run is placed: {error}",
-                s.id
-            );
-            continue;
+        match here.fired(s.id, slot).await {
+            Ok(_) => {}
+            // The edit may have been numbered all the same: the next tick then finds the slot
+            // spent, and the run is lost, the at-most-once side of the trade.
+            Err(error @ CoordinatorError::NoAnswer { .. }) => {
+                tracing::warn!(
+                    "schedule {}: no run is placed, and its slot may have been recorded all the \
+                     same, so its run may be lost: {error}",
+                    s.id
+                );
+                continue;
+            }
+            Err(error) => {
+                tracing::warn!(
+                    "schedule {}: its slot was not recorded, so no run is placed: {error}",
+                    s.id
+                );
+                continue;
+            }
         }
         if slept() {
             tracing::warn!(
@@ -696,7 +711,7 @@ mod firing {
 
     use super::*;
     use crate::api::Api;
-    use crate::clock::FakeClock;
+    use crate::clock::Clock;
     use crate::coordinator::{Coordinator, CoordinatorError, WallClock};
     use crate::placement::Want;
     use crate::store::{Store, StoreError};
@@ -768,6 +783,33 @@ mod firing {
     /// This machine as the loop sees it, with the live coordinator and queue behind it, and
     /// switches a test turns: the machine it reads as acting (`None` for this one, `Err` for a
     /// read that fails) and whether the fired edit is refused.
+    /// The clock that counts through sleep, as the rig sees it: the tokio time since it started,
+    /// as the system clock moves while awake, plus the time the test says the machine slept.
+    struct SleepClock {
+        start: Instant,
+        slept: Mutex<Duration>,
+    }
+
+    impl SleepClock {
+        fn new() -> Self {
+            Self {
+                start: Instant::now(),
+                slept: Mutex::new(Duration::ZERO),
+            }
+        }
+
+        /// The machine sleeps for `by`: this clock moves and tokio time does not.
+        fn advance(&self, by: Duration) {
+            *self.slept.lock().unwrap() += by;
+        }
+    }
+
+    impl Clock for SleepClock {
+        fn now(&self) -> Duration {
+            self.start.elapsed() + *self.slept.lock().unwrap()
+        }
+    }
+
     struct Switched {
         live: Live,
         acting: Mutex<Option<Result<MachineId, ()>>>,
@@ -778,14 +820,16 @@ mod firing {
         doze: AtomicBool,
         /// When set, the next settings read fails.
         unreadable: AtomicBool,
+        /// When set, the next fired edit is numbered but its answer never comes.
+        unanswered: AtomicBool,
         /// When set, the next fired edit sleeps the machine for ten minutes before it answers.
         doze_in_edit: AtomicBool,
         /// The schedule of each fired edit sent, in order.
         sent: Mutex<Vec<ScheduleId>>,
-        /// When set, the next fired edit takes 40 s, awake: tokio time and the sleep-counting
-        /// clock both move.
+        /// When set, the next fired edit takes 40 s, awake: tokio time moves, and the
+        /// sleep-counting clock with it.
         slow_edit: AtomicBool,
-        sleep: Arc<FakeClock>,
+        sleep: Arc<SleepClock>,
     }
 
     impl Here for Arc<Switched> {
@@ -824,7 +868,6 @@ mod firing {
             if self.slow_edit.swap(false, Ordering::SeqCst) {
                 let slow = Duration::from_secs(40);
                 tokio::time::sleep(slow).await;
-                self.sleep.advance(slow);
             }
             let fired = if self.refuse.load(Ordering::SeqCst)
                 || self.refused.lock().unwrap().contains(&id)
@@ -838,6 +881,11 @@ mod firing {
             };
             if self.doze_in_edit.swap(false, Ordering::SeqCst) {
                 self.sleep.advance(Duration::from_secs(600));
+            }
+            if self.unanswered.swap(false, Ordering::SeqCst) {
+                return Err(CoordinatorError::NoAnswer {
+                    acting: self.live.me(),
+                });
             }
             fired
         }
@@ -853,7 +901,7 @@ mod firing {
         _dir: tempfile::TempDir,
         here: Arc<Switched>,
         wall: Arc<FakeWall>,
-        sleep: Arc<FakeClock>,
+        sleep: Arc<SleepClock>,
         api: Api,
         looping: tokio::task::JoinHandle<()>,
     }
@@ -886,7 +934,7 @@ mod firing {
                 Coordinator::new(me, store, api.peers.clone())
                     .with_wall_clock(Arc::clone(&wall) as _),
             );
-            let sleep = Arc::new(FakeClock::new());
+            let sleep = Arc::new(SleepClock::new());
             let here = Arc::new(Switched {
                 live: Live {
                     coordinator,
@@ -897,6 +945,7 @@ mod firing {
                 refused: Mutex::new(BTreeSet::new()),
                 doze: AtomicBool::new(false),
                 unreadable: AtomicBool::new(false),
+                unanswered: AtomicBool::new(false),
                 doze_in_edit: AtomicBool::new(false),
                 sent: Mutex::new(Vec::new()),
                 slow_edit: AtomicBool::new(false),
@@ -1115,6 +1164,29 @@ mod firing {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn an_edit_with_no_answer_places_nothing_and_says_its_slot_may_be_spent() {
+        let logged = Logged::default();
+        let _capture = logged.capture();
+        let rig = Rig::start(&[daily(1, 1, "nightly-deps")], ms(SLOT) + 30_000);
+        rig.here.unanswered.store(true, Ordering::SeqCst);
+        pass(PAST_THE_HOLD).await;
+        // The slot was numbered, but no answer came: nothing is placed, and the log says the
+        // slot may have been recorded and its run lost, not that it was not recorded.
+        assert!(rig.placed().is_empty());
+        assert_eq!(rig.fired(1), Some(ms(SLOT)));
+        let text = logged.text();
+        assert!(
+            text.contains("may have been recorded all the same"),
+            "{text}"
+        );
+        assert!(!text.contains("was not recorded"), "{text}");
+        // The next tick finds the slot spent: that run is lost, the at-most-once side.
+        pass(TICK * 2).await;
+        assert!(rig.placed().is_empty());
+        assert_eq!(rig.here.sent.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_refused_edit_holds_back_only_its_own_schedule() {
         let rig = Rig::start(
             &[daily(1, 1, "first"), daily(2, 1, "second")],
@@ -1309,8 +1381,22 @@ mod firing {
     async fn ticks_30_seconds_apart_by_the_sleep_clock_are_not_a_gap() {
         let rig = Rig::start(&[daily(1, 1, "nightly-deps")], ms(SLOT) - 60 * 60_000);
         pass(PAST_THE_HOLD + TICK).await;
-        rig.sleep.advance(Duration::from_secs(30));
+        // A 15 s sleep across a 15 s tick.
+        rig.sleep.advance(Duration::from_secs(15));
         rig.wall.set(ms(SLOT) + 30_000);
+        pass(TICK).await;
+        assert_eq!(rig.placed(), ["nightly-deps-261201-0900"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn ticks_31_seconds_apart_by_the_sleep_clock_restart_the_hold() {
+        let rig = Rig::start(&[daily(1, 1, "nightly-deps")], ms(SLOT) - 60 * 60_000);
+        pass(PAST_THE_HOLD + TICK).await;
+        // A 16 s sleep across a 15 s tick: the waking tick and the one after it hold.
+        rig.sleep.advance(Duration::from_secs(16));
+        rig.wall.set(ms(SLOT) + 30_000);
+        pass(TICK * 2).await;
+        assert!(rig.placed().is_empty());
         pass(TICK).await;
         assert_eq!(rig.placed(), ["nightly-deps-261201-0900"]);
     }
