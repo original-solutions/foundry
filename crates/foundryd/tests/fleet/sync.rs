@@ -2323,6 +2323,27 @@ async fn a_dialing_end_asks_from_zero_unless_the_last_link_to_the_peer_spoke_bel
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_link_is_open_once_its_hello_is_said_while_noting_its_protocol_waits_on_the_store() {
+    let peer = MachineId::random();
+    let fleet = Fleet::start_with(1, &[peer]);
+    let a = &fleet.daemons[0];
+    // Another connection holds the store's write lock, so noting the link's protocol waits.
+    let busy = rusqlite::Connection::open(&a.db).unwrap();
+    busy.execute_batch("BEGIN IMMEDIATE").unwrap();
+
+    let mut conn = raw_link(&a.peers);
+    send(&conn, &hello(PROTOCOL, peer)).await;
+    let hello = next(&mut conn).await.expect("the daemon's hello");
+    assert_eq!(hello["type"], "hello", "{hello}");
+    // A peer that has the hello may be sent to at once: an edit sent to it now finds the link.
+    assert!(
+        a.peers.linked().contains(&peer),
+        "not linked after the hello"
+    );
+    busy.execute_batch("COMMIT").unwrap();
+}
+
+#[tokio::test(start_paused = true)]
 async fn an_accepting_end_on_a_link_before_protocol_8_asks_from_the_cursor() {
     let peer = MachineId::random();
     let fleet = Fleet::start_with(1, &[peer]);

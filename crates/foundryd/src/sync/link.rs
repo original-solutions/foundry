@@ -69,6 +69,9 @@ pub(super) async fn run(
         Err(why) => return why,
     };
     let _opened = inner.opened(open.peer, open.speak, send.clone());
+    // The link counts as open before this waits on the store: a peer that has this machine's
+    // hello may be sent to at once, and an edit sent before then would find no link.
+    factory::spoke(inner, open.peer, open.speak).await;
     tokio::select! {
         why = sending(inner, &send, &open) => why,
         why = reading(inner, &mut recv, open.peer, open.speak, catching) => why,
@@ -535,7 +538,6 @@ async fn hello(
             return Err(CLOSED.to_owned());
         }
     }
-    factory::spoke(inner, machine, speak).await;
     let catching =
         factory::Catching::new(from_zero, speak, factory_versions.get(&machine).copied());
     let open = Open {
