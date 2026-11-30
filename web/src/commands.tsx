@@ -1,14 +1,14 @@
 import { useNavigate } from "@tanstack/react-router";
 import { BoardIcon, MachinesIcon, TimelineIcon } from "./Board";
-import { railKey } from "./collapsed";
+import { sessionsKey } from "./collapsed";
 import { SparkIcon } from "./FirstPrompt";
 import type { Command } from "./jump";
 import type { Needing } from "./needing";
+import { SessionsIcon } from "./SessionList";
 import { nextKey } from "./NextUp";
 import { FactoryIcon } from "./FactoryMark";
 import { categories } from "./settingsNav";
 import { settingsKey } from "./shortcut";
-import { PanelIcon } from "./Sidebar";
 import { StateGlyph } from "./StateGlyph";
 import { SettingsIcon } from "./ThemeButton";
 import { setTheme, useTheme, type Theme } from "./theme";
@@ -21,8 +21,8 @@ interface Options {
   onNext: (terminal: string) => void;
   onCreate: () => void;
   onKeys: () => void;
-  /** Collapses or expands the sidebar, where the screen is wide enough to keep it beside; `rail` says which it is now. */
-  sidebar?: { rail: boolean; flip: () => void };
+  /** Opens or closes the Sessions list on a wide screen, and shows the Sessions page on a phone. */
+  onSessions: () => void;
   /** The open terminal's workspace, whose changes can be opened from here. */
   changes?: { workspace: string; open: () => void };
 }
@@ -32,7 +32,7 @@ interface Options {
  * its shipping grouping, the timeline, the machines, the factory and Settings), each at a URL of its own, so each is a few letters away from anywhere,
  * a phone included, and the app's actions with the key that does each from anywhere, the theme's flip among them.
  */
-export function useCommands({ screen, next, onNext, onCreate, onKeys, sidebar, changes }: Options): Command[] {
+export function useCommands({ screen, next, onNext, onCreate, onKeys, onSessions, changes }: Options): Command[] {
   const navigate = useNavigate();
   const theme = useTheme();
   const nextTheme: Theme = theme === "dark" ? "light" : "dark";
@@ -139,20 +139,16 @@ export function useCommands({ screen, next, onNext, onCreate, onKeys, sidebar, c
           },
         ]
       : []),
-    ...(sidebar
-      ? [
-          {
-            key: "sidebar",
-            title: sidebar.rail ? "Expand sidebar" : "Collapse sidebar",
-            group: "Do" as const,
-            about: sidebar.rail ? "Show every workspace and terminal by name." : "Fold the workspaces list to a rail.",
-            also: "sidebar rail workspaces list",
-            keys: railKey,
-            icon: <PanelIcon className="size-3.5" />,
-            run: sidebar.flip,
-          },
-        ]
-      : []),
+    {
+      key: "sessions",
+      title: "Sessions",
+      group: "Do",
+      about: "Every terminal in the fleet by state, with its machine.",
+      also: "list workspaces",
+      keys: sessionsKey,
+      icon: <SessionsIcon className="size-3.5" />,
+      run: onSessions,
+    },
     {
       key: "theme",
       title: `Switch to ${nextTheme} theme`,
