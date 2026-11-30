@@ -3928,7 +3928,9 @@ async fn a_changes_read_makes_nothing_in_the_folder_git_keeps_for_the_worktree()
 }
 
 /// The read is in flight, inside its git call, when the archive starts, and still is when the
-/// archive ends.
+/// archive ends. This holds with the index copy beside the index too, since git deletes a file
+/// that is there before its removal starts; only one made during it fails the removal, which
+/// [`a_changes_read_makes_nothing_in_the_folder_git_keeps_for_the_worktree`] rules out.
 #[tokio::test]
 async fn an_archive_succeeds_with_a_changes_read_in_flight_and_the_read_is_refused_as_unknown() {
     let setup = Setup::new();
