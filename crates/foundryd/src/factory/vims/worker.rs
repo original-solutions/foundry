@@ -1238,6 +1238,11 @@ impl Worker for VimsWorker<'_> {
     fn keep(&self, workspace: WorkspaceId) -> Result<(), WorkerError> {
         self.keep_of(workspace)
     }
+
+    /// Carries on the end of every workspace that is ending ([`ends`]).
+    fn tidy(&self) {
+        VimsWorker::tidy(self);
+    }
 }
 
 impl HostWorker for VimsWorker<'_> {

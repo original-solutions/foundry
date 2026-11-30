@@ -1151,6 +1151,9 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
         return report;
     };
     report.generation = Some(generation);
+    // What the project's host still owes on ended runs' workspaces is carried on each pass that
+    // holds the lease, whatever the config says: a workspace left running costs money.
+    world.worker.tidy();
     let config = match config {
         Ok(config) => config,
         Err(idle) => {
@@ -1402,7 +1405,10 @@ pub(super) fn store_status(
 /// Writes `status` as this machine's record, and keeps it on the report.
 fn write(world: &World<'_>, report: &mut PassReport, mut status: FactoryStatus) {
     status.credential = world.credential.clone();
-    status.to_remove = world.view.to_remove();
+    // Only the holder's status speaks for the project's workspaces.
+    if status.holds {
+        status.to_remove = world.view.to_remove();
+    }
     let mut store = world.store.lock().unwrap_or_else(PoisonError::into_inner);
     if let Err(error) = store_status(&mut store, world.me, status.clone()) {
         tracing::warn!(project = %status.project, "factory: {error}");
@@ -3389,6 +3395,10 @@ mod tests {
         fn keep(&self, w: WorkspaceId) -> Result<(), WorkerError> {
             self.note("keep");
             self.inner.keep(w)
+        }
+        fn tidy(&self) {
+            self.note("tidy");
+            self.inner.tidy();
         }
     }
 

@@ -195,7 +195,7 @@ use super::{
 };
 use crate::factory::github::{IssueDetail, TrackerError};
 use crate::factory::ledger::Ledger;
-use crate::factory::ledger::events::{Cause, CauseStep, Event};
+use crate::factory::ledger::events::{Cause, CauseStep, Event, names};
 use crate::factory::lifecycle::State;
 use crate::factory::messages::STOPPED_BY_HAND;
 use crate::factory::worker::{Guard, WorkerError};
@@ -979,6 +979,25 @@ fn archive_one(
     Ok(Archived::Done)
 }
 
+/// How long a stuck run's workspace on a host is kept after the stop, at most (P2c, V7): a
+/// stopped Vims workspace keeps its files, and Foundry's own rule removes it after 14 days.
+pub const HOST_KEPT_FOR: Duration = Duration::from_secs(14 * 24 * 60 * 60);
+
+/// Whether a finished run's workspaces on a host have been kept for [`HOST_KEPT_FOR`] since the
+/// run's `finished` event, on the wall clock events are stamped with: the time is the run's own,
+/// so a new lease holder counts from the same stop. A fleet run's are kept while its issue is
+/// stuck, however long.
+fn kept_long_enough(ctx: &RunContext<'_>, events: &[RunEvent]) -> bool {
+    if ctx.project.host.is_none() {
+        return false;
+    }
+    let Some(stopped) = events.iter().rev().find(|e| e.event == names::FINISHED) else {
+        return false;
+    };
+    let kept = u64::try_from(HOST_KEPT_FOR.as_millis()).unwrap_or(u64::MAX);
+    ctx.ledger.now_ms() >= stopped.ms.saturating_add(kept)
+}
+
 /// The workspaces of a run that is finished: a run that did not go stuck has none to keep, and
 /// a stuck run's are kept until its issue leaves `factory:stuck`, or is closed or gone. The
 /// ledger of a finished run takes no line, so nothing is recorded: the fleet no longer showing
@@ -994,7 +1013,7 @@ fn sweep(
     if live.is_empty() {
         return Ok(ReconcileStep::Unchanged);
     }
-    if seen.state == Some(State::Stuck) || begun(seen) {
+    if (seen.state == Some(State::Stuck) || begun(seen)) && !kept_long_enough(ctx, events) {
         match ctx.tracker.issue(ctx.repo(), run.issue()) {
             Ok(detail)
                 if !detail.closed

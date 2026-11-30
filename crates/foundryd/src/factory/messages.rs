@@ -25,7 +25,7 @@
 use super::lifecycle::State;
 use super::lifecycle::approval::{Refusal, unapproved_comment};
 use super::text::{command_line, sanitize, short_sha, tail};
-use foundry_proto::factory::RunId;
+use foundry_proto::factory::{HostKind, RunId};
 use foundry_proto::ids::SessionId;
 
 /// A typed line is shorter than this many characters: Claude Code wraps a longer paste in
@@ -239,6 +239,18 @@ pub fn stuck(reason: &str, prepared: Option<&str>, work: Option<&WorkLeft>) -> S
     });
     format!(
         "The factory could not finish this issue and has released it.\n\nReason: {reason}\n\n{at}{block}Fix the cause, then set the label back to `factory:ready`."
+    )
+}
+
+/// What a stuck comment adds for a run on a host: its workspace is stopped and kept, and when it
+/// is removed (P2c, V7). The days are [`HOST_KEPT_FOR`](crate::factory::runs::stop::HOST_KEPT_FOR)'s.
+pub fn kept_on_host(kind: HostKind) -> String {
+    let host = match kind {
+        HostKind::Vims => "Vims",
+    };
+    let days = crate::factory::runs::stop::HOST_KEPT_FOR.as_secs() / (24 * 60 * 60);
+    format!(
+        "Its {host} workspace is stopped and kept. It is removed when this issue leaves `factory:stuck`, or {days} days after the stop, whichever comes first."
     )
 }
 

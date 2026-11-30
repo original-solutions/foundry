@@ -670,6 +670,11 @@ pub fn apply_actions(
                             work.as_ref(),
                         ),
                     };
+                    // A run on a host keeps its stopped workspace for a while (P2c, V7).
+                    let body = match ctx.project.host {
+                        Some(kind) => format!("{body}\n\n{}", messages::kept_on_host(kind)),
+                        None => body,
+                    };
                     // The intent is found: the post may have landed, with text this pass no
                     // longer holds (the session's), so a newest comment of ours that opens as a
                     // stuck comment does is taken as it.

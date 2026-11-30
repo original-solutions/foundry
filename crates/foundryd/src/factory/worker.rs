@@ -157,6 +157,11 @@ pub trait Worker: Send + Sync {
     /// Keeps the workspace of a run that went stuck, with its files, and ends what it runs. The
     /// fleet does nothing.
     fn keep(&self, workspace: WorkspaceId) -> Result<(), WorkerError>;
+
+    /// Carries on, once a pass under the lease guard, what a host still owes on the workspaces
+    /// of runs that ended, went stuck or moved on: each stop and removal asked, until the host
+    /// has done it. The fleet does nothing: its archive is one call.
+    fn tidy(&self) {}
 }
 
 /// Why the factory may no longer act.
@@ -623,6 +628,13 @@ impl Worker for Routed<'_> {
     fn keep(&self, workspace: WorkspaceId) -> Result<(), WorkerError> {
         self.of_workspace(workspace).keep(workspace)
     }
+
+    fn tidy(&self) {
+        self.fleet.tidy();
+        if let Some(host) = self.host {
+            host.tidy();
+        }
+    }
 }
 
 /// What a pass read of a host, once: the host's side of a [`HostedView`].
@@ -925,6 +937,7 @@ impl FakeWorker {
             HostCall::Rest { .. } => &mut state.rest,
             HostCall::Wake { .. } => &mut state.wake,
             HostCall::Keep { .. } => &mut state.keep,
+            HostCall::Tidy => return Ok(()),
         };
         queue.pop_front().unwrap_or(Ok(()))
     }
@@ -1067,6 +1080,11 @@ impl Worker for FakeWorker {
 
     fn keep(&self, workspace: WorkspaceId) -> Result<(), WorkerError> {
         self.host_call(HostCall::Keep { workspace })
+    }
+
+    fn tidy(&self) {
+        // Answers nothing: recorded only.
+        let _ = self.host_call(HostCall::Tidy);
     }
 }
 
