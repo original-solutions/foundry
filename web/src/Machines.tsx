@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { byUrgency, rows, type MachineView } from "./fleet";
+import { rows, type MachineView } from "./fleet";
 import { plural, urgency, type Glyph } from "./labels";
 import { NextTaskHead, RoomLine } from "./MachineRoom";
 import { checkMachine, limitsText, machineLink } from "./machineApi";
@@ -35,17 +35,15 @@ interface Props {
   /** The machine whose daemon serves this page. */
   here?: string;
   connected: boolean;
-  /**
-   * Opens the task box set to a machine: `""` for this one, `"choose"` to let Foundry choose, or
-   * another machine's id.
-   */
+  /** Opens the task box set to a machine: `""` for this one, or another machine's id. A card's New task here calls it. */
   onCreate?: (machine: string) => void;
 }
 
 /**
  * Every machine in the fleet as a card: online or offline and when this page last heard from it,
  * its load per core drawn over the last ten minutes (or since the page opened), its free memory and disk, its terminals
- * counted by state and its workspaces, each opening its most urgent terminal. An offline machine
+ * counted by state and one link, "N workspaces · M sessions", to the board showing only that
+ * machine's workspaces. An offline machine
  * keeps its card, greyed, with its last known numbers; nothing of it is hidden. Cards run in the
  * order machines take the coordinator role, the one holding it marked. Each card links to its
  * machine's settings page, where its name, limits, update and removal are; the order and adding a
@@ -54,7 +52,7 @@ interface Props {
  *
  * With another machine listed, the view is headed by where a task Foundry chooses the machine for
  * would go now (`rooms`), and each card says whether it is that pick, has room or is full and by
- * which limits. An online card starts a task on its machine; the head starts one Foundry places.
+ * which limits. An online card starts a task on its machine; the head only says where Foundry would place one.
  */
 export function Machines({ machines, history, here, connected, onCreate }: Props) {
   // Moved on every second, for "heard 4 s ago" and the lines' sliding window.
@@ -84,7 +82,6 @@ export function Machines({ machines, history, here, connected, onCreate }: Props
             count={machines.length}
             roomy={roomy}
             reasons={next.reasons}
-            onCreate={onCreate && (() => onCreate("choose"))}
           />
         </div>
       )}
@@ -132,6 +129,7 @@ function MachineCard({
   const { sample, status } = machine;
   const away = status === "offline";
   const all = machine.workspaces.flatMap(rows);
+  const sessions = machine.workspaces.reduce((n, w) => n + w.sessions.length, 0);
   const ago = away ? undefined : heardAgo(heard, now);
   const loads = points.map((p) => p.load);
   const memories = points.map((p) => p.memory);
@@ -241,39 +239,9 @@ function MachineCard({
 
       <States glyphs={all.map((r) => r.glyph)} />
 
-      <ul aria-label={`Workspaces on ${machine.name}`} className="grid grid-cols-[repeat(auto-fill,minmax(16rem,1fr))] gap-x-2 px-2 pt-1 pb-2">
-        {machine.workspaces.map((workspace) => {
-          const ordered = byUrgency(rows(workspace));
-          const lead = ordered[0];
-          const inner = (
-            <>
-              <span className="min-w-0 flex-1 truncate">
-                <span className="font-medium">{workspace.name}</span>
-                <span className="text-neutral-500"> · {workspace.project}</span>
-              </span>
-              <span aria-hidden="true" className="flex shrink-0 items-center gap-0.5">
-                {ordered.slice(0, 6).map((r) => (
-                  <StateGlyph key={r.terminal} glyph={r.glyph} />
-                ))}
-                {ordered.length > 6 && <span className="pl-0.5 text-[11px] text-neutral-500">+{ordered.length - 6}</span>}
-              </span>
-            </>
-          );
-          const row = "flex items-center gap-3 rounded-md px-2 py-1.5 text-sm text-neutral-200";
-          return (
-            <li key={workspace.id}>
-              {lead ? (
-                <Link to="/terminals/$terminalId" params={{ terminalId: lead.terminal }} className={`${row} hover:bg-neutral-800/80`}>
-                  {inner}
-                </Link>
-              ) : (
-                <span className={row}>{inner}</span>
-              )}
-            </li>
-          );
-        })}
-        {machine.workspaces.length === 0 && <li className="px-2 py-1.5 text-xs text-neutral-500">No workspaces on this machine</li>}
-      </ul>
+      <Link to="/" search={{ machine: machine.id }} className="mx-4 mt-2 mb-3 self-start text-xs text-sky-300 hover:underline">
+        {`${plural(machine.workspaces.length, "workspace")} · ${plural(sessions, "session")}`}
+      </Link>
     </article>
   );
 }
