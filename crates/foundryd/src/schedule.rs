@@ -33,10 +33,12 @@
 //! [`HOLD`] of tokio time, and no two ticks were more than [`GAP`] apart by [`crate::clock`],
 //! which counts through sleep while tokio time does not. A start, a wake or a role change
 //! restarts the hold, and a tick whose acting state cannot be read fires nothing. A pass that
-//! finds the clock moved more than [`GAP`] since its tick slept on the way, and stops there. A
-//! Mac first in priority wakes believing it acts, on a copy from before it slept, because
-//! [`Peers::online`](crate::sync::Peers::online) ages peers on tokio time; the hold gives the
-//! other machine's copy, holding the slot it fired, time to land first.
+//! finds the clock moved more than [`GAP`] since its tick, before a schedule or after its fired
+//! edit, may have slept on the way: it stops there and places nothing more, so a slot recorded
+//! in that edit is not run (at most once). A Mac first in priority wakes believing it acts, on
+//! a copy from before it slept, because [`Peers::online`](crate::sync::Peers::online) ages peers
+//! on tokio time; the hold gives the other machine's copy, holding the slot it fired, time to
+//! land first.
 //!
 //! [`Disambiguation::Compatible`]: jiff::tz::Disambiguation::Compatible
 
@@ -256,8 +258,9 @@ pub(crate) async fn run_with(here: impl Here, wall: Arc<dyn WallClock>, clock: A
 
 /// Fires each schedule in `settings` with a slot due at `now`: not paused, its project held,
 /// and its zone loaded. A zone that does not load is logged once for each schedule, in `lost`.
-/// Once `slept` says the machine slept since the tick, it fires no more: the copy it holds may be
-/// from before the sleep, and the next tick sees the gap and restarts the hold.
+/// Once `slept` says the clock moved more than [`GAP`] since the tick, before a schedule or after
+/// its fired edit, it fires and places no more: the machine may have slept, so the copy it holds
+/// may be from before the sleep. The next tick sees the gap and restarts the hold.
 async fn fire_due(
     here: &impl Here,
     settings: &SharedSettings,
@@ -267,7 +270,10 @@ async fn fire_due(
 ) {
     for s in settings.schedules.values() {
         if slept() {
-            tracing::info!("schedules: this machine slept during a pass, so it holds again");
+            tracing::info!(
+                "schedules: this pass ran more than {GAP:?} past its tick (a sleep or a slow \
+                 edit), so it fires nothing more and holds again"
+            );
             return;
         }
         if s.paused || !settings.projects.iter().any(|p| p.id == s.project) {
@@ -295,6 +301,14 @@ async fn fire_due(
                 s.id
             );
             continue;
+        }
+        if slept() {
+            tracing::warn!(
+                "schedule {}: its slot was recorded, but the edit ran more than {GAP:?} past the \
+                 tick (a sleep or a slow edit), so no run is placed for it",
+                s.id
+            );
+            return;
         }
         tracing::info!(
             "schedule {} fired for {}, workspace {name}",
