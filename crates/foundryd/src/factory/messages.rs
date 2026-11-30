@@ -2920,6 +2920,50 @@ mod tests {
         }
 
         #[test]
+        fn machine_name_names_a_machine_a_host_and_text_that_is_neither() {
+            let machines = [named(0x2, "foundry-w2")];
+            let id = foundry_proto::ids::MachineId(uuid::Uuid::from_u128(0x2));
+            assert_eq!(machine_name(id.to_string(), &machines), "foundry-w2");
+            let unknown = foundry_proto::ids::MachineId(uuid::Uuid::from_u128(0x5));
+            assert_eq!(
+                machine_name(unknown.to_string(), &machines),
+                unknown.to_string()
+            );
+            assert_eq!(machine_name("vims", &machines), "vims");
+            assert_eq!(machine_name("not a target", &machines), "not a target");
+        }
+
+        #[test]
+        fn a_machine_name_is_escaped_in_the_status_and_the_stuck_comment() {
+            let name = "x@octocat<!--y";
+            let status = status(State::Building, name, None, None);
+            assert!(
+                status.contains("- Machine: x@\u{200b}octocat<\u{200b}!--y\n"),
+                "{status}"
+            );
+            let stuck = stuck("r", None, None, Some(name));
+            assert!(
+                stuck.contains("Machine: x@\u{200b}octocat<\u{200b}!--y\n\n"),
+                "{stuck}"
+            );
+        }
+
+        #[test]
+        fn a_stuck_comment_with_an_unnamed_machine_shows_its_id_and_the_hider_hides_it() {
+            let id = foundry_proto::ids::MachineId(uuid::Uuid::from_u128(
+                0xa1b2_c3d4_e5f6_4718_a93a_4b5c_6d7e_8f90,
+            ));
+            let shown = machine_name(id.to_string(), &[]);
+            let comment = stuck("r", None, None, Some(&shown));
+            assert!(comment.contains(&format!("Machine: {id}\n\n")), "{comment}");
+            let hidden = crate::factory::text::for_comment(&comment);
+            assert!(
+                hidden.contains("Machine: \u{2022}\u{2022}\u{2022}\n\n"),
+                "{hidden}"
+            );
+        }
+
+        #[test]
         fn a_stuck_comment_names_the_machine_in_its_own_paragraph_after_the_reason() {
             let with = stuck("r", None, None, Some("foundry-w2"));
             assert!(

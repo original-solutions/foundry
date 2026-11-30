@@ -3879,6 +3879,19 @@ mod tests {
         use super::*;
 
         #[test]
+        fn a_claims_status_comment_names_the_machine_by_the_shared_settings_name() {
+            let mut rig = Rig::new();
+            rig.hub.ready(5);
+            rig.pass();
+            assert_eq!(rig.claimed_issues(), vec![5]);
+            let writes = rig.hub.writes();
+            assert!(
+                writes.iter().any(|w| w.contains("- Machine: builder")),
+                "{writes:?}"
+            );
+        }
+
+        #[test]
         fn ready_issues_are_claimed_oldest_first() {
             let mut rig = Rig::new();
             for n in [9, 5, 7] {
@@ -8280,11 +8293,17 @@ mod tests {
         fn a_stuck_run_names_the_machine_its_session_ran_on() {
             let mut rig = Rig::new();
             stuck_run_reporting(&rig, 5, false, None);
-            assert_eq!(held_of(&mut rig, 5).machine, Some(builder_machine()));
+            assert_eq!(
+                held_of(&mut rig, 5).machine,
+                Some(builder_machine().to_string())
+            );
             // A finished one reads it from its events.
             let mut rig = Rig::new();
             stuck_run_reporting(&rig, 5, false, Some(None));
-            assert_eq!(held_of(&mut rig, 5).machine, Some(builder_machine()));
+            assert_eq!(
+                held_of(&mut rig, 5).machine,
+                Some(builder_machine().to_string())
+            );
         }
 
         #[test]
@@ -8292,7 +8311,30 @@ mod tests {
             let mut rig = Rig::new();
             let run = stuck_run_reporting(&rig, 5, false, None);
             steps(&rig, &run, &resumed(5));
-            assert_eq!(held_of(&mut rig, 5).machine, Some(mover()));
+            assert_eq!(held_of(&mut rig, 5).machine, Some(mover().to_string()));
+        }
+
+        #[test]
+        fn a_stuck_run_whose_claim_moved_to_another_machine_names_the_machine_it_moved_to() {
+            let mut rig = Rig::new();
+            let run = stuck_run_reporting(&rig, 5, false, None);
+            steps(&rig, &run, &[format!("claim-moved {}", mover())]);
+            assert_eq!(held_of(&mut rig, 5).machine, Some(mover().to_string()));
+            // A move given up again leaves the claim's own machine.
+            let mut rig = Rig::new();
+            let run = stuck_run_reporting(&rig, 5, false, None);
+            steps(
+                &rig,
+                &run,
+                &[
+                    format!("claim-moved {}", mover()),
+                    format!("claim-moved-given-up {}", mover()),
+                ],
+            );
+            assert_eq!(
+                held_of(&mut rig, 5).machine,
+                Some(builder_machine().to_string())
+            );
         }
 
         #[test]

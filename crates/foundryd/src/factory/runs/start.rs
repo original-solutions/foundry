@@ -1822,12 +1822,7 @@ mod tests {
     #[test]
     fn a_claim_names_the_machine_in_the_status_comment_by_its_name() {
         let mut rig = Rig::new();
-        rig.settings.machines = vec![foundry_proto::settings::Machine {
-            id: rig.machine,
-            name: "foundry-w2".into(),
-            address: String::new(),
-            key: String::new(),
-        }];
+        rig.settings.machines = vec![named_machine(rig.machine, "foundry-w2")];
         claimed(&rig);
         assert!(
             rig.sim

@@ -2234,7 +2234,7 @@ mod tests {
         let project = world.factory_project(true);
         let mut status = holding(project, 3, 7);
         status.held_up.push(HeldUp {
-            machine: Some(world.peer),
+            machine: Some(world.peer.to_string()),
             ..held_up(12, HeldUpKind::Stuck, "the gate failed 3 times")
         });
         world.status(world.peer, status);
@@ -2244,6 +2244,44 @@ mod tests {
             items[0]
                 .what
                 .contains("The factory's run of o/foundry#12 on trilogy-mac is stuck: "),
+            "{}",
+            items[0].what
+        );
+    }
+
+    #[test]
+    fn a_stuck_run_names_the_machine_it_ran_on_not_the_peer_that_reports_it() {
+        let mut world = World::new();
+        let project = world.factory_project(true);
+        let mut status = holding(project, 3, 7);
+        status.held_up.push(HeldUp {
+            machine: Some(world.me.to_string()),
+            ..held_up(12, HeldUpKind::Stuck, "the gate failed 3 times")
+        });
+        world.status(world.peer, status);
+        let items = world.of(Kind::RunStuck);
+        assert_eq!(items.len(), 1, "{items:?}");
+        assert!(
+            items[0].what.contains("on this-mac is stuck"),
+            "{}",
+            items[0].what
+        );
+        assert!(!items[0].what.contains("trilogy-mac"), "{}", items[0].what);
+    }
+
+    #[test]
+    fn a_stuck_run_on_a_host_names_the_host_as_the_ledger_writes_it() {
+        let mut world = World::new();
+        let project = world.factory_project(true);
+        let mut status = holding(project, 3, 7);
+        status.held_up.push(HeldUp {
+            machine: Some("vims".into()),
+            ..held_up(12, HeldUpKind::Stuck, "the gate failed 3 times")
+        });
+        world.status(world.peer, status);
+        let items = world.of(Kind::RunStuck);
+        assert!(
+            items[0].what.contains("on vims is stuck"),
             "{}",
             items[0].what
         );
