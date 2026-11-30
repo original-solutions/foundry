@@ -5,13 +5,13 @@ import { clearComposerDraft, setComposerProject, useComposerDraft } from "./comp
 describe("composerDraft", () => {
   it("starts from the defaults and keeps a change across mounts", () => {
     const first = renderHook(() => useComposerDraft("task"));
-    expect(first.result.current[0]).toEqual({ task: "", name: "", base: "main", model: "opus", projectId: "", machine: "" });
+    expect(first.result.current[0]).toEqual({ task: "", name: "", base: "", model: "opus", projectId: "", machine: "" });
     act(() => first.result.current[1]({ task: "Fix it", model: "sonnet" }));
     expect(first.result.current[0].task).toBe("Fix it");
     first.unmount();
 
     const again = renderHook(() => useComposerDraft("task"));
-    expect(again.result.current[0]).toMatchObject({ task: "Fix it", model: "sonnet", base: "main" });
+    expect(again.result.current[0]).toMatchObject({ task: "Fix it", model: "sonnet", base: "" });
   });
 
   it("keeps a draft per id", () => {
@@ -103,9 +103,9 @@ describe("composerDraft", () => {
     act(() => first.result.current[1]({ task: "abandoned", machine: "m1", base: "dev" }));
     first.unmount();
     const again = renderHook(() => useComposerDraft("task", { task: "", machine: "" }, false));
-    expect(again.result.current[0]).toEqual({ task: "", name: "", base: "main", model: "opus", projectId: "", machine: "" });
+    expect(again.result.current[0]).toEqual({ task: "", name: "", base: "", model: "opus", projectId: "", machine: "" });
     again.unmount();
     const given = renderHook(() => useComposerDraft("task", { task: "new", machine: "m2" }, false));
-    expect(given.result.current[0]).toMatchObject({ task: "new", machine: "m2", base: "main" });
+    expect(given.result.current[0]).toMatchObject({ task: "new", machine: "m2", base: "" });
   });
 });

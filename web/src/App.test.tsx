@@ -1286,7 +1286,7 @@ describe("App", () => {
     fireEvent.change(screen.getByLabelText("What should Claude work on?"), { target: { value: "Add search to the board." } });
     fireEvent.click(screen.getByRole("button", { name: "Start" }));
     await waitFor(() => expect(calls).toHaveLength(2));
-    expect(calls[0].body).toEqual({ project: "p1", base: "main", name: "add search to the board" });
+    expect(calls[0].body).toEqual({ project: "p1", base: "", name: "add search to the board" });
 
     const events = sockets("/api/events").at(-1)!;
     const arrive = (record: ReturnType<typeof workspace>) => act(() => events.deliver(JSON.stringify({ type: "record", protocol: 1, record })));
