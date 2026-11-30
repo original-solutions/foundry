@@ -88,6 +88,11 @@ impl Tracker for Hub {
         })
     }
 
+    fn default_branch(&self, _: &str) -> Result<String, TrackerError> {
+        self.reads.lock().unwrap().push("default branch".into());
+        Ok("main".into())
+    }
+
     fn branch_tip(&self, _: &str, branch: &str) -> Result<String, TrackerError> {
         self.reads.lock().unwrap().push(format!("tip {branch}"));
         self.tips
@@ -505,25 +510,13 @@ fn a_refused_branch_name_sends_nothing() {
 }
 
 #[test]
-fn a_gate_or_a_commit_is_refused_naming_the_issue_that_builds_it() {
+fn a_workspace_this_run_does_not_name_is_refused() {
     let rig = Rig::new();
-    for (request, wanted) in [
-        (new_branch("fac/7-1-g1", "main"), "#363"),
-        (
-            request("fac/7-1", Checkout::Commit { sha: BASE.into() }),
-            "#363",
-        ),
-        (new_branch("fac/9-1", "main"), "no workspace named"),
-        (new_branch("other", "main"), "no workspace named"),
-    ] {
+    for request in [new_branch("fac/9-1", "main"), new_branch("other", "main")] {
         let Err(WorkerError::Failed(said)) = rig.worker().create(VIMS, request) else {
             panic!("refused");
         };
-        assert!(said.contains(wanted), "{said}");
-        assert!(
-            said.contains("#363") || said.contains("no workspace named"),
-            "{said}"
-        );
+        assert!(said.contains("no workspace named"), "{said}");
     }
     assert!(rig.fake.calls().is_empty());
 }
@@ -2591,4 +2584,5 @@ fn a_stop_with_no_answer_to_read_does_not_hold_back_an_owed_removal() {
     assert!(rig.record().is_empty());
 }
 
+mod gate;
 mod turns;
