@@ -375,11 +375,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_a_call_that_may_have_run_is_504_and_the_refusals_before_any_link_are_404_or_503() {
+    fn only_a_call_that_may_have_run_is_504_and_every_refusal_before_any_link_is_503() {
         let id = MachineId(uuid::Uuid::new_v4());
         let name = || "peer".to_owned();
         let cases = [
-            (CallError::NotListed(id), 404),
+            (CallError::NotListed(id), 503),
             (CallError::Offline(name()), 503),
             (CallError::Older(name()), 503),
             (CallError::Down(name()), 503),

@@ -189,7 +189,7 @@ async fn an_install_is_carried_to_the_machine_it_names_and_answered_as_that_mach
     assert!(error.contains(&ours.display().to_string()), "{error}");
 
     let (status, answer) = served[0].install(MachineId::random(), "v999.0.0").await;
-    assert_eq!(status, 404, "{answer}");
+    assert_eq!(status, 503, "{answer}");
     assert!(answer["error"].is_string(), "{answer}");
 
     for (i, served) in served.iter().enumerate() {
