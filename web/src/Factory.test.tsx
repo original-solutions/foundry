@@ -784,6 +784,61 @@ describe("Factory", () => {
       expect(within(slots).getByText("foundry #1: Stop recorded for #1.")).toBeDefined();
     });
 
+    it("does not stop a run that stopped being dead while the earlier stops were answered", async () => {
+      type Props = { statuses: Record<string, FactoryStatus>; records: AnyRecord[] };
+      let set: (props: Props) => void = () => {};
+      const s = status({ runs: [held(1), held(2)] });
+      function Harness() {
+        const [props, setProps] = useState<Props>({ statuses: { p1: s }, records: [dead(1), dead(2)] });
+        set = setProps;
+        return <Factory statuses={props.statuses} settings={shared} machines={machines} onChanges={() => {}} records={props.records} synced />;
+      }
+      let release: (r: Response) => void = () => {};
+      const first = new Promise<Response>((resolve) => (release = resolve));
+      const calls = mockFetch(json(200, overview({ status: s })), first as unknown as Response, json(200, overview({ status: s })));
+      await renderApp(<Harness />);
+      const slots = await screen.findByRole("region", { name: "Slots" });
+      fireEvent.click(within(slots).getByRole("button", { name: "Stop 2 dead runs" }));
+      fireEvent.click(within(slots).getByRole("button", { name: "Stop the dead runs" }));
+      await waitFor(() => expect(stops(calls)).toHaveLength(1));
+      // While #1's stop is answered, a new status says the factory is relaunching #2.
+      act(() => set({ statuses: { p1: status({ pass: 2, runs: [held(1), held(2, { relaunching: true })] }) }, records: [dead(1), dead(2)] }));
+      release(json(200, { stopped: true, already: false, message: "Stop recorded for #1." }));
+      expect(await within(slots).findByText("foundry #2: not stopped, it is no longer dead")).toBeDefined();
+      expect(stops(calls).map((c) => c.url)).toEqual([`/api/factory/runs/${encodeURIComponent("acme__foundry__1__1")}/stop`]);
+    });
+
+    it("gives up on a stop that gets no answer in 30 s, says so, and stops the next run", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      try {
+        const posts: string[] = [];
+        const inner = mockFetch(json(200, overview({ status: status({ runs: [held(1), held(2)] }) })));
+        const read = globalThis.fetch;
+        vi.stubGlobal("fetch", (url: string, init: RequestInit = {}) => {
+          if (init.method !== "POST") return read(url, init);
+          posts.push(url);
+          // The first stop hangs until it is aborted; the second is answered.
+          if (posts.length === 1) return new Promise((_, reject) => init.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError"))));
+          return Promise.resolve(json(200, { stopped: true, already: false, message: "Stop recorded for #2." }));
+        });
+        const s = status({ runs: [held(1), held(2)] });
+        await renderApp(<Factory statuses={{ p1: s }} settings={shared} machines={machines} onChanges={() => {}} records={[dead(1), dead(2)]} synced />);
+        const slots = await screen.findByRole("region", { name: "Slots" });
+        fireEvent.click(within(slots).getByRole("button", { name: "Stop 2 dead runs" }));
+        fireEvent.click(within(slots).getByRole("button", { name: "Stop the dead runs" }));
+        await waitFor(() => expect(posts).toHaveLength(1));
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(30_000);
+        });
+        await waitFor(() => expect(posts).toHaveLength(2));
+        expect(within(slots).getByRole("alert").textContent).toBe("foundry #1: no answer in 30 s; the stop may still have been recorded");
+        expect(await within(slots).findByText("foundry #2: Stop recorded for #2.")).toBeDefined();
+        expect(inner).toHaveLength(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it("sits the counts under the line and the Slots section between the line and the projects", async () => {
       const { slots } = await showSlots([held(1)], [alive(1)]);
       const counts = screen.getByTestId("slot-counts");

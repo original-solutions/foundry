@@ -1,7 +1,7 @@
 import { Link } from "@tanstack/react-router";
 import { type ReactNode } from "react";
 import { type AnyRecord, type FactoryOverview, type FactoryStatus, type FactoryWaiting, type FinishedRun, type HeldUp, type LiveRun, type RunHost, type SharedSettings, type ToRemove as ToRemoveItem } from "./api";
-import { credentialText, githubRepo, issueUrl, parseRun, projectLine, tally, useFactoryOverview, type Repo, type Tally } from "./factory";
+import { credentialText, githubRepo, parseRun, projectLine, tally, useFactoryOverview, type Repo, type Tally } from "./factory";
 import { Intro, Line, LineNote, SettingsFold, STATIONS } from "./FactoryLine";
 import { integrationOf } from "./integrations";
 import { rows, type MachineView, type WorkspaceView } from "./fleet";
@@ -10,21 +10,12 @@ import { useFactoryIdle } from "./attention/AttentionList";
 import { Ticks } from "./Ticks";
 import { button } from "./Modal";
 import { Stop } from "./FactoryStop";
+import { Issue, RunPlace } from "./FactoryRun";
 import { Slots, SlotCounts } from "./FactorySlots";
 import { slotCounts, slotRows } from "./slots";
 
 /** How many finished runs a project shows. */
 const FINISHED_SHOWN = 20;
-
-/** `#N`, a link to the issue when its repo is known. */
-function Issue({ number, repo }: { number: number; repo?: Repo }) {
-  if (!repo) return <span>#{number}</span>;
-  return (
-    <a href={issueUrl({ ...repo, issue: number })} target="_blank" rel="noreferrer" className="text-sky-300 hover:underline">
-      #{number}
-    </a>
-  );
-}
 
 /** A list under its heading. In a station that says the same thing, the heading is only for a screen reader; `cards` sets each item apart. */
 function List({ label, children, quiet = false, cards = false }: { label: string; children: ReactNode; quiet?: boolean; cards?: boolean }) {
@@ -99,7 +90,7 @@ function Live({ run, machines, name }: { run: LiveRun; machines: MachineView[]; 
       </p>
       <p className="mt-0.5 flex flex-wrap gap-x-2 text-xs text-neutral-400">
         <span className="text-sky-300">{run.step}</span>
-        {run.host ? <span>{integrationOf(run.host.kind)?.label ?? run.host.kind}</span> : <span>{name(run.machine)}</span>}
+        <RunPlace run={run} name={name} />
         <span>attempt {parts?.attempt ?? "?"}</span>
         <span>gate retries {run.gate_retries_used}</span>
         <span>{run.minutes_used} min</span>

@@ -1,8 +1,8 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { stopRun } from "./api";
-import { issueUrl, parseRun } from "./factory";
+import { parseRun } from "./factory";
+import { Issue, RunPlace } from "./FactoryRun";
 import { Stop } from "./FactoryStop";
-import { integrationOf } from "./integrations";
 import { button, dangerButton } from "./Modal";
 import type { SlotRow } from "./slots";
 
@@ -19,6 +19,16 @@ export function SlotCounts({ runs, gates, maxRuns, maxGates }: { runs: number; g
 const sessionText = (row: SlotRow) => (row.session === undefined ? "no session" : row.state === undefined ? "no session record" : `session ${row.state.replace(/_/g, " ")}`);
 const stateText = (row: SlotRow) => (row.relaunching ? `${sessionText(row)} \u00b7 relaunching` : sessionText(row));
 
+/** How long the bulk Stop waits for one run's answer before it moves on to the next. */
+const STOP_WAIT_MS = 30_000;
+
+/** What `stop` answers, or `undefined` when it gives no answer within `STOP_WAIT_MS`. */
+function inTime<T>(stop: Promise<T>): Promise<T | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<undefined>((resolve) => (timer = setTimeout(() => resolve(undefined), STOP_WAIT_MS)));
+  return Promise.race([stop, late]).finally(() => clearTimeout(timer));
+}
+
 interface Answer {
   run: string;
   label: string;
@@ -26,8 +36,17 @@ interface Answer {
   error: boolean;
 }
 
-/** Stops every dead building run, one at a time after one question, and shows each run's answer. */
+/**
+ * Stops every dead building run, one at a time after one question, and shows each run's answer. Each
+ * run is checked against the latest rows just before its stop is sent, so a run that stopped being
+ * dead meanwhile (the factory is relaunching it, say) is not stopped. A stop with no answer in
+ * `STOP_WAIT_MS` is told as such, and the next run is stopped.
+ */
 function StopDead({ rows }: { rows: SlotRow[] }) {
+  const latest = useRef(rows);
+  useEffect(() => {
+    latest.current = rows;
+  }, [rows]);
   const [asking, setAsking] = useState(false);
   const [running, setRunning] = useState(false);
   const [answers, setAnswers] = useState<Answer[]>([]);
@@ -39,7 +58,15 @@ function StopDead({ rows }: { rows: SlotRow[] }) {
       const label = `${row.project} #${parseRun(row.run.run)?.issue ?? row.run.run}`;
       let answer: Answer;
       try {
-        answer = { run: row.run.run, label, text: await stopRun(row.run.run), error: false };
+        if (!latest.current.some((r) => r.project === row.project && r.run.run === row.run.run)) {
+          answer = { run: row.run.run, label, text: "not stopped, it is no longer dead", error: false };
+        } else {
+          const text = await inTime(stopRun(row.run.run));
+          answer =
+            text === undefined
+              ? { run: row.run.run, label, text: `no answer in ${STOP_WAIT_MS / 1000} s; the stop may still have been recorded`, error: true }
+              : { run: row.run.run, label, text, error: false };
+        }
       } catch (e) {
         answer = { run: row.run.run, label, text: e instanceof Error ? e.message : "The stop was not sent.", error: true };
       }
@@ -94,19 +121,13 @@ export function Slots({ rows, name }: { rows: SlotRow[]; name: (id: string) => s
               <li key={row.run.run} className="rounded-md border border-neutral-800 bg-neutral-950 px-2 py-1.5">
                 <p>
                   <span className="text-neutral-500">{row.project}</span>{" "}
-                  {parts ? (
-                    <a href={issueUrl(parts)} target="_blank" rel="noreferrer" className="text-sky-300 hover:underline">
-                      #{parts.issue}
-                    </a>
-                  ) : (
-                    row.run.run
-                  )}{" "}
+                  {parts ? <Issue number={parts.issue} repo={parts} /> : row.run.run}{" "}
                   {row.run.title}
                   {row.dead && <span className="ml-2 rounded-full border border-red-400/40 px-1.5 text-[0.6875rem] text-red-300">dead</span>}
                 </p>
                 <p className="mt-0.5 flex flex-wrap gap-x-2 text-xs text-neutral-400">
                   <span className="text-sky-300">{row.run.step}</span>
-                  {row.run.host ? <span>{integrationOf(row.run.host.kind)?.label ?? row.run.host.kind}</span> : <span>{name(row.run.machine)}</span>}
+                  <RunPlace run={row.run} name={name} />
                   <span>{row.run.minutes_used} min</span>
                   <span>{stateText(row)}</span>
                   {row.run.holds_slot === true && <span>run slot</span>}
