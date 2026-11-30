@@ -604,8 +604,8 @@ mod tests {
             .collect();
         assert!(elsewhere.is_empty(), "the token is also in {elsewhere:?}");
         // Set on that child only: `apply` never puts it in this process's environment. Compared
-        // with what the process held before the call, not with none, since the shell the suite
-        // runs in may hold a token of its own (#601).
+        // with what the process held before the call rather than with none, so the check does
+        // not rest on `test_env` having dropped a token the suite's shell holds (#601).
         assert_ne!(before.as_deref(), Some(std::ffi::OsStr::new(TOKEN)));
         assert_eq!(std::env::var_os(TOKEN_VAR), before);
     }

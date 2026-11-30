@@ -13,10 +13,11 @@
 
 use std::ffi::OsStr;
 
-/// What a build session's shell carries that the tests must not inherit: what
-/// `sessions::factory::factory_env` gives a factory session, and the daemon's `FOUNDRY_*`
-/// variables, which every session inherits. `GIT_CONFIG_KEY_<n>` and `GIT_CONFIG_VALUE_<n>`
-/// are matched by [`CONFIG_PREFIXES`].
+/// What a build session's shell carries that the tests must not inherit: every variable
+/// `sessions::factory::factory_env` gives a factory session (a test there holds this list to
+/// it), and the `FOUNDRY_*` variables an installed daemon is given, which its sessions inherit:
+/// `FOUNDRY_HOME`, and those `service.rs` copies from the installing shell. `GIT_CONFIG_KEY_<n>`
+/// and `GIT_CONFIG_VALUE_<n>` are matched by [`CONFIG_PREFIXES`].
 const VARS: [&str; 12] = [
     "FOUNDRY_GIT_TOKEN",
     "GH_TOKEN",
@@ -36,7 +37,7 @@ const VARS: [&str; 12] = [
 const CONFIG_PREFIXES: [&str; 2] = ["GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"];
 
 /// Whether `name` is one of a build session's variables.
-fn carried(name: &OsStr) -> bool {
+pub(crate) fn carried(name: &OsStr) -> bool {
     let Some(name) = name.to_str() else {
         return false;
     };
@@ -81,13 +82,27 @@ mod tests {
 
     use super::*;
 
+    /// The variables #601 names, as they are in a build session's shell, written out here
+    /// rather than read from [`VARS`], so a name dropped from that list fails the next tests.
+    const ISSUE_601: [(&str, &str); 9] = [
+        ("FOUNDRY_GIT_TOKEN", "ghs_fake"),
+        ("GH_TOKEN", "ghs_fake"),
+        ("GITHUB_TOKEN", "ghs_fake"),
+        ("GIT_ASKPASS", "/usr/bin/false"),
+        ("GIT_ALLOW_PROTOCOL", "https"),
+        ("GIT_CONFIG_COUNT", "1"),
+        ("GIT_CONFIG_KEY_0", "credential.helper"),
+        ("GIT_CONFIG_VALUE_0", "!false"),
+        ("FOUNDRY_HOME", "/nowhere"),
+    ];
+
     /// The test the next one starts in a child: it fails naming each of the variables this
     /// process holds. Names only, since a value may be a token.
     #[test]
     fn this_test_process_holds_none_of_a_build_sessions_variables() {
         let held: Vec<String> = std::env::vars_os()
             .map(|(name, _)| name)
-            .filter(|name| carried(name))
+            .filter(|name| carried(name) || ISSUE_601.iter().any(|(var, _)| name == var))
             .map(|name| name.to_string_lossy().into_owned())
             .collect();
         assert!(held.is_empty(), "the test process holds {held:?}");
@@ -99,9 +114,7 @@ mod tests {
         let out = Command::new(std::env::current_exe().unwrap())
             .args([probe, "--exact", "--test-threads=1"])
             .envs(VARS.map(|name| (name, "made-up")))
-            .env("GIT_CONFIG_COUNT", "1")
-            .env("GIT_CONFIG_KEY_0", "credential.helper")
-            .env("GIT_CONFIG_VALUE_0", "!false")
+            .envs(ISSUE_601)
             .output()
             .unwrap();
         let stdout = String::from_utf8_lossy(&out.stdout);
@@ -116,7 +129,10 @@ mod tests {
 
     #[test]
     fn the_numbered_config_variables_are_carried_and_names_that_only_start_alike_are_not() {
-        for name in ["GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_12", "GH_TOKEN"] {
+        for name in ["GIT_CONFIG_VALUE_12"]
+            .into_iter()
+            .chain(ISSUE_601.map(|(name, _)| name))
+        {
             assert!(carried(OsStr::new(name)), "{name}");
         }
         for name in [
