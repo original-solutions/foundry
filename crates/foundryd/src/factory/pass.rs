@@ -229,7 +229,7 @@ use super::runs::{
     run_config,
 };
 use super::status::{self, PassResults};
-use super::worker::{FleetView, Guard, Target, Worker};
+use super::worker::{FleetView, Guard, HostPlace, Target, Worker};
 use crate::clock::Clock;
 use crate::store::{Applied, Store, StoreError};
 
@@ -302,6 +302,18 @@ pub struct World<'a> {
     pub book: &'a Book,
     /// The clock that counts through sleep.
     pub clock: &'a dyn Clock,
+}
+
+/// Whether the host refused the run's create, so it holds no run slot while it waits to send it
+/// again (P2c, "Claiming"). `place` is where the run stands on its host: `None` for the fleet.
+fn refused_on_host(place: Option<&HostPlace>) -> bool {
+    place.is_some_and(|place| place.slotless)
+}
+
+/// Whether a run holds a run slot: its events say so, and its host has not refused its create.
+/// The book, the retry of a refused create and the Factory view all count by this.
+fn holds_run_slot(info: &RunInfo, place: Option<&HostPlace>) -> bool {
+    holds_slot(info) && !refused_on_host(place)
 }
 
 /// How a reason names a host.
@@ -1657,18 +1669,12 @@ impl<'a, 'w> Pass<'a, 'w> {
     /// What this project's runs hold of the fleet, by their events, with the records of their
     /// sessions that `view` shows.
     fn holding(known: &[Known], view: Option<&dyn FleetView>, worker: Option<&dyn Worker>) -> Held {
-        // A run on a host whose create the host refused has no workspace and holds no slot
-        // while it waits (P2c, "Claiming").
-        let slotless = |k: &Known| {
-            worker
-                .and_then(|worker| worker.host_place(&k.info.id))
-                .is_some_and(|place| place.slotless)
-        };
+        let place = |k: &Known| worker.and_then(|worker| worker.host_place(&k.info.id));
         Held {
             runs: count(
                 known
                     .iter()
-                    .filter(|k| holds_slot(&k.info) && !slotless(k))
+                    .filter(|k| holds_run_slot(&k.info, place(k).as_ref()))
                     .count(),
             ),
             gates: count(
@@ -1858,12 +1864,12 @@ impl<'a, 'w> Pass<'a, 'w> {
 
     /// Whether `run` is on a host and its create was refused, so it holds no slot.
     fn slotless(&self, run: &RunId) -> bool {
-        self.world.project.host.is_some()
-            && self
-                .world
-                .worker
-                .host_place(run)
-                .is_some_and(|place| place.slotless)
+        let place = self
+            .world
+            .project
+            .host
+            .and_then(|_| self.world.worker.host_place(run));
+        refused_on_host(place.as_ref())
     }
 
     /// The runs in the order a pass works them. On a host the order is, stable: a run at rest
@@ -2714,8 +2720,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                         workspaces: workspaces_of(&k.seen),
                         sessions: sessions_of(&k.seen),
                         // A run whose create the host refused holds no slot, as `holding` counts.
-                        holds_slot: holds_slot(&k.info)
-                            && !place.as_ref().is_some_and(|place| place.slotless),
+                        holds_slot: holds_run_slot(&k.info, place.as_ref()),
                         holds_gate: gating::gate_running(&k.events),
                         relaunching: relaunching(&k.seen, &k.events),
                         host,

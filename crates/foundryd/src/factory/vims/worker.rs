@@ -195,6 +195,42 @@ pub(super) enum Turn {
     Claim = 3,
 }
 
+impl Wait {
+    /// A wait of `run` that begins at `now` on the sleep-counting clock and `now_ms` on the
+    /// ledger's wall clock, for `reason`.
+    fn new(run: &RunId, reason: &str, now: Duration, now_ms: u64, excused: bool) -> Self {
+        Wait {
+            run: run.clone(),
+            reason: reason.to_owned(),
+            since: now,
+            refused: None,
+            since_ms: now_ms,
+            excused,
+            gate: false,
+        }
+    }
+
+    /// Stops excusing the wait at `now_ms` on the ledger's wall clock, and answers the span it
+    /// was excused for, if it was. A clock that stepped back gives an empty span, never an
+    /// inverted one.
+    fn close(&mut self, now_ms: u64) -> Option<(u64, u64)> {
+        self.excused.then(|| {
+            self.excused = false;
+            (self.since_ms, now_ms.max(self.since_ms))
+        })
+    }
+}
+
+impl Inner {
+    /// Keeps `span`, when there is one, among the spans `run` waited in that `limits.minutes`
+    /// leaves out.
+    fn keep_span(&mut self, run: RunId, span: Option<(u64, u64)>) {
+        if let Some(span) = span {
+            self.spans.entry(run).or_default().push(span);
+        }
+    }
+}
+
 /// What a holder keeps in memory for the life of the factory service: since when `vims` has not
 /// answered, and for each workspace how its setup stands, the operation of each key it has seen
 /// taken and the path of its checkout. After a restart it is empty and the record and the keys
@@ -380,30 +416,25 @@ impl VimsState {
         excuse: bool,
     ) {
         let mut inner = self.lock();
-        let wait = inner.waits.entry(workspace).or_insert_with(|| Wait {
-            run: run.clone(),
-            reason: reason.to_owned(),
-            since: now,
-            refused: None,
-            since_ms: now_ms,
-            excused: excuse,
-            gate: false,
-        });
+        let wait = inner
+            .waits
+            .entry(workspace)
+            .or_insert_with(|| Wait::new(run, reason, now, now_ms, excuse));
         if excuse && !wait.excused {
             wait.excused = true;
             wait.since_ms = now_ms;
         }
         // A hold that is not for room, on a wait no refusal began, ends the excused span.
-        let closed = (!excuse && wait.excused && wait.refused.is_none()).then(|| {
-            wait.excused = false;
-            (wait.since_ms, now_ms, wait.run.clone())
-        });
+        let closed = if !excuse && wait.refused.is_none() {
+            wait.close(now_ms)
+        } else {
+            None
+        };
         if wait.refused.is_none() {
             reason.clone_into(&mut wait.reason);
         }
-        if let Some((from, to, run)) = closed {
-            inner.spans.entry(run).or_default().push((from, to));
-        }
+        let run = wait.run.clone();
+        inner.keep_span(run, closed);
     }
 
     /// Notes that Vims refused the create or start of `workspace` for `limit` at `now` on the
@@ -418,15 +449,10 @@ impl VimsState {
         now_ms: u64,
     ) {
         let mut inner = self.lock();
-        let wait = inner.waits.entry(workspace).or_insert_with(|| Wait {
-            run: run.clone(),
-            reason: reason.to_owned(),
-            since: now,
-            refused: None,
-            since_ms: now_ms,
-            excused: true,
-            gate: false,
-        });
+        let wait = inner
+            .waits
+            .entry(workspace)
+            .or_insert_with(|| Wait::new(run, reason, now, now_ms, true));
         if !wait.excused {
             wait.excused = true;
             wait.since_ms = now_ms;
@@ -471,17 +497,14 @@ impl VimsState {
     /// Other projects' waits are theirs to end.
     fn stop_excusing(&self, repo: &str, now_ms: u64) {
         let mut inner = self.lock();
-        let closed: Vec<(RunId, (u64, u64))> = inner
+        let closed: Vec<(RunId, Option<(u64, u64)>)> = inner
             .waits
             .values_mut()
-            .filter(|wait| wait.excused && of_repo(&wait.run, repo))
-            .map(|wait| {
-                wait.excused = false;
-                (wait.run.clone(), (wait.since_ms, now_ms.max(wait.since_ms)))
-            })
+            .filter(|wait| of_repo(&wait.run, repo))
+            .map(|wait| (wait.run.clone(), wait.close(now_ms)))
             .collect();
         for (run, span) in closed {
-            inner.spans.entry(run).or_default().push(span);
+            inner.keep_span(run, span);
         }
     }
 
@@ -502,14 +525,9 @@ impl VimsState {
     /// out.
     fn clear_wait(&self, workspace: WorkspaceId, now_ms: u64) {
         let mut inner = self.lock();
-        if let Some(wait) = inner.waits.remove(&workspace)
-            && wait.excused
-        {
-            inner
-                .spans
-                .entry(wait.run)
-                .or_default()
-                .push((wait.since_ms, now_ms.max(wait.since_ms)));
+        if let Some(mut wait) = inner.waits.remove(&workspace) {
+            let span = wait.close(now_ms);
+            inner.keep_span(wait.run, span);
         }
     }
 
@@ -543,11 +561,9 @@ impl VimsState {
                 .map(|(workspace, _)| *workspace)
                 .collect();
             for workspace in stale {
-                if let Some(wait) = inner.waits.remove(&workspace)
-                    && wait.excused
-                {
-                    let span = (wait.since_ms, last_ms.max(wait.since_ms));
-                    inner.spans.entry(wait.run).or_default().push(span);
+                if let Some(mut wait) = inner.waits.remove(&workspace) {
+                    let span = wait.close(last_ms);
+                    inner.keep_span(wait.run, span);
                 }
             }
         }
