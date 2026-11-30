@@ -644,7 +644,7 @@ mod tests {
 
 #[cfg(test)]
 mod firing {
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
     use std::path::Path;
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::sync::{Arc, Mutex};
@@ -731,6 +731,11 @@ mod firing {
         live: Live,
         acting: Mutex<Option<Result<MachineId, ()>>>,
         refuse: AtomicBool,
+        /// The schedules whose fired edit is refused, beside `refuse`, which refuses every one.
+        refused: Mutex<BTreeSet<ScheduleId>>,
+        /// When set, the next settings read sleeps the machine for ten minutes mid-pass.
+        doze: AtomicBool,
+        sleep: Arc<FakeClock>,
     }
 
     impl Here for Arc<Switched> {
@@ -751,11 +756,15 @@ mod firing {
         }
 
         async fn settings(&self) -> Result<SharedSettings, StoreError> {
-            self.live.settings().await
+            let settings = self.live.settings().await;
+            if self.doze.swap(false, Ordering::SeqCst) {
+                self.sleep.advance(Duration::from_secs(600));
+            }
+            settings
         }
 
         async fn fired(&self, id: ScheduleId, slot: u64) -> Result<Stamp, CoordinatorError> {
-            if self.refuse.load(Ordering::SeqCst) {
+            if self.refuse.load(Ordering::SeqCst) || self.refused.lock().unwrap().contains(&id) {
                 return Err(CoordinatorError::Conflict {
                     reason: "refused by the test".into(),
                 });
@@ -807,6 +816,7 @@ mod firing {
                 Coordinator::new(me, store, api.peers.clone())
                     .with_wall_clock(Arc::clone(&wall) as _),
             );
+            let sleep = Arc::new(FakeClock::new());
             let here = Arc::new(Switched {
                 live: Live {
                     coordinator,
@@ -814,8 +824,10 @@ mod firing {
                 },
                 acting: Mutex::new(None),
                 refuse: AtomicBool::new(false),
+                refused: Mutex::new(BTreeSet::new()),
+                doze: AtomicBool::new(false),
+                sleep: Arc::clone(&sleep),
             });
-            let sleep = Arc::new(FakeClock::new());
             let looping = tokio::spawn(run_with(
                 Arc::clone(&here),
                 Arc::clone(&wall) as Arc<dyn WallClock>,
@@ -1019,6 +1031,57 @@ mod firing {
         assert!(rig.placed().is_empty());
         assert_eq!(rig.fired(1), None);
         rig.here.refuse.store(false, Ordering::SeqCst);
+        pass(TICK).await;
+        assert_eq!(rig.placed(), ["nightly-deps-261201-0900"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_refused_edit_holds_back_only_its_own_schedule() {
+        let rig = Rig::start(
+            &[daily(1, 1, "first"), daily(2, 1, "second")],
+            ms(SLOT) + 30_000,
+        );
+        rig.here
+            .refused
+            .lock()
+            .unwrap()
+            .insert(ScheduleId(uuid::Uuid::from_u128(1)));
+        pass(PAST_THE_HOLD + TICK * 2).await;
+        assert_eq!(rig.placed(), ["second-261201-0900"]);
+        assert_eq!(rig.fired(1), None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_tick_whose_acting_state_cannot_be_read_restarts_the_hold() {
+        // Past the hold, with nothing due yet.
+        let rig = Rig::start(&[daily(1, 1, "nightly-deps")], ms(SLOT) - 60 * 60_000);
+        pass(PAST_THE_HOLD + TICK).await;
+        // One tick the role cannot be read; the slot comes as it can be read again.
+        *rig.here.acting.lock().unwrap() = Some(Err(()));
+        pass(TICK).await;
+        *rig.here.acting.lock().unwrap() = None;
+        rig.wall.set(ms(SLOT) + 30_000);
+        pass(TICK * 2).await;
+        assert!(rig.placed().is_empty());
+        pass(TICK).await;
+        assert_eq!(rig.placed(), ["nightly-deps-261201-0900"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_machine_that_sleeps_during_a_pass_fires_nothing_until_the_hold_passes_again() {
+        // Past the hold, with nothing due yet.
+        let rig = Rig::start(&[daily(1, 1, "nightly-deps")], ms(SLOT) - 60 * 60_000);
+        pass(PAST_THE_HOLD + TICK).await;
+        // The next pass reads its settings, then the machine sleeps ten minutes and wakes after
+        // the slot, on the copy it read before it slept.
+        rig.here.doze.store(true, Ordering::SeqCst);
+        rig.wall.set(ms(SLOT) + 30_000);
+        pass(TICK).await;
+        assert!(rig.placed().is_empty());
+        assert_eq!(rig.fired(1), None);
+        // The tick after it sees the gap and holds again.
+        pass(TICK * 2).await;
+        assert!(rig.placed().is_empty());
         pass(TICK).await;
         assert_eq!(rig.placed(), ["nightly-deps-261201-0900"]);
     }

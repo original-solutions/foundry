@@ -1,5 +1,10 @@
 //! Fleet tests of the firing loop: the acting machine fires a slot once, and a machine that
 //! takes the role after a gap, on a copy from before it, fires nothing for that slot.
+//!
+//! Tokio time is one clock for the whole fleet here, so a machine's sleep is modelled as its loop
+//! stopping and starting again: the hold it meets on waking is the start hold. The other way in,
+//! a loop that runs through the sleep and sees the gap on the clock that counts through it, is
+//! covered by the unit tests in `schedule.rs`.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -120,8 +125,8 @@ fn names(api: &Api) -> Vec<String> {
     api.placements.list().into_iter().map(|r| r.name).collect()
 }
 
-/// Machine 0 is first in priority and sleeps over a slot that machine 1 fires. When it wakes it
-/// believes it acts, on its copy from before it slept, until the link to machine 1 is back; the
+/// Machine 0 is first in priority and sleeps over a slot that machine 1 fires: its loop stops,
+/// and starts again when it wakes. When it wakes it believes it acts, on its copy from before it slept, until the link to machine 1 is back; the
 /// role then comes to it with machine 1's fired slot, and it fires nothing for that slot.
 #[tokio::test(start_paused = true)]
 async fn a_machine_that_takes_the_role_after_a_gap_fires_nothing_for_a_slot_already_fired() {
@@ -182,7 +187,7 @@ async fn a_machine_that_takes_the_role_after_a_gap_fires_nothing_for_a_slot_alre
     tokio::time::sleep(Duration::from_secs(60)).await;
     assert!(names(&first_api).is_empty() && names(&second_api).is_empty());
 
-    // The sleeper sleeps: its loop stands still and its links drop. The other takes the role,
+    // The sleeper sleeps: its loop stops and its links drop. The other takes the role,
     // the slot comes, and the other fires it once.
     drop(first_firing);
     fleet.cut(0);
