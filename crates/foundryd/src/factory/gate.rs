@@ -977,8 +977,12 @@ mod tests {
         #[test]
         fn the_real_setup_prints_no_notice_of_its_own_for_a_command_past_its_limit() {
             let commands = ["echo before; sleep 3187"];
+            // The watchdog's sleep is cut to one real second, so the limit passes at once and
+            // the command still has the time to print before it is stopped on a loaded machine.
             for shell in SHELLS {
-                let Some((tail, code)) = run_setup_in(shell, "sleep() { :; }", &commands) else {
+                let Some((tail, code)) =
+                    run_setup_in(shell, "sleep() { command sleep 1; }", &commands)
+                else {
                     continue;
                 };
                 assert_eq!(code, TIMED_OUT, "{shell}: {tail:?}");
