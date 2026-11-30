@@ -450,20 +450,26 @@ const rests: Glyph[] = ["ready", "done"];
 
 /**
  * A terminal with nothing of its own to say in factory run `run`'s workspace, so it says the run's
- * stage instead: one that has ended, and in a held-up run one that waits for its next prompt too,
- * since none comes until you act. So "Ended" never stands for a run that is stuck. A terminal that
- * works, asks or is quiet keeps its own state, as does a live run's ready one: the factory moves it.
+ * stage instead: one that has ended, and one that waits for its next prompt too: in a held-up run
+ * none comes until you act, and in a live run the factory still has the session and archives its
+ * workspace when the run moves on, so "Ready" must not read as done. So "Ended" never stands for a
+ * run that is stuck. A terminal that works, asks or is quiet keeps its own state.
  * A failed one shows the stage too, as decided in #394; its uncut words (`fullLabel`, which a
  * screen reader, the tooltip and the jump palette's search read) still lead with its own state.
  */
-const atRest = (glyph: Glyph, run: FactoryRun): boolean => glyph === "done" || glyph === "failed" || (glyph === "ready" && run.held !== undefined);
+const atRest = (glyph: Glyph): boolean => glyph === "done" || glyph === "failed" || glyph === "ready";
 
 /** A workspace's terminals in sidebar order: its sessions, then its shells. */
 export function rows(workspace: WorkspaceView): Row[] {
   const run = workspace.factory;
   const stage = run && runStage(run);
-  const told = (label: string, glyph: Glyph): Pick<Row, "label" | "fullLabel"> =>
-    run && stage && atRest(glyph, run) ? { label: stage.label, fullLabel: glyph === "failed" ? `${label} — ${stage.full}` : stage.full } : { label, fullLabel: label };
+  const told = (label: string, glyph: Glyph): Pick<Row, "label" | "fullLabel"> => {
+    if (!run || !stage || !atRest(glyph)) return { label, fullLabel: label };
+    // A ready terminal in a live run leads with its own state, then says the factory has it.
+    const live = glyph === "ready" && run.held === undefined;
+    const fullLabel = live ? `${label} — ${stage.full}. The factory runs this session and archives its workspace when the run moves on.` : glyph === "failed" ? `${label} — ${stage.full}` : stage.full;
+    return { label: stage.label, fullLabel };
+  };
   return [
     ...workspace.sessions.map((s) => {
       const glyph = sessionGlyph[s.state];
