@@ -372,10 +372,11 @@ impl Inner {
                 self.write_file(asked_file(&folder), text).await?;
             }
             // A new call: the request before it is over, so a dialog from here on is not about
-            // it. Claude Code posts a call's `PreToolUse` before its `PermissionRequest`. One
-            // request is kept per session, whichever agent made it, and any agent's call drops
-            // it: keeping one per agent was left out of #624, as no run has shown `agent_id` on
-            // a subagent's `PreToolUse`.
+            // it. Claude Code's hooks reference runs `PreToolUse` before every call and
+            // `PermissionRequest` only when it is about to ask, so a call's `PreToolUse` comes
+            // first; no run here has shown that order yet (the ignored contract test checks it).
+            // One request is kept per session, whichever agent made it, and any agent's call
+            // drops it: keeping one per agent was left out of #624.
             Hook::PreToolUse => remove(asked_file(&folder), "the asked file").await?,
             // Claude Code's notice after a minute idle is `Hook::IdleNotice`, which asks
             // nothing and writes no question.

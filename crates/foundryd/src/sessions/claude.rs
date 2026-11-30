@@ -554,8 +554,9 @@ mod tests {
 
     /// While nothing listens, as while the daemon restarts, the post is tried [`HOOK_RETRIES`]
     /// more times, a second apart, and the refusal is printed after it all the same. That is
-    /// about 10 seconds, well inside the 60 seconds Claude Code gives a command hook. `sleep` is a
-    /// stub here that only counts its calls, so the test does not wait them out.
+    /// about 10 seconds, well inside the 600 seconds Claude Code's hooks reference gives a command
+    /// hook by default. `sleep` is a stub here that only counts its calls, so the test does not
+    /// wait them out.
     #[test]
     fn the_permission_hook_refuses_the_request_while_nothing_listens() {
         use std::io::Write as _;
