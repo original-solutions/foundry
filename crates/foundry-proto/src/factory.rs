@@ -532,13 +532,14 @@ pub struct VimsRun {
     /// clock of the holder that saw the wait (a record carries a former holder's spans forward),
     /// in which the run waited in waits that `limits.minutes` leaves out (P2c,
     /// "Claiming"). They are merged: sorted, with no two overlapping or touching. They are kept
-    /// so that a holder that restarts, or takes the lease over, counts them too. A build from
-    /// before this field ignores it when it reads (nothing in a host run denies unknown fields)
-    /// and drops it from a record it writes itself, so its runs count the whole wait, as they
-    /// did. A machine that stored the record while on such a build holds it without the spans, and
-    /// keeps it so after it upgrades until the holder writes the record again (on the next growth
-    /// of a wait, or any step); a holder that takes the lease from such a copy counts the whole
-    /// wait. A record written before the field reads with none. The protocol is not bumped.
+    /// so that a holder that restarts, or takes the lease over, leaves them out of
+    /// `limits.minutes` too. A build from before this field ignores it when it reads (nothing in a
+    /// host run denies unknown fields) and drops it from a record it writes itself, so its runs
+    /// count the whole wait, as they did. A machine that stored the record while on such a build
+    /// holds it without the spans, and keeps it so after it upgrades until the holder writes the
+    /// record again (on the next growth of a wait, or any step); a holder that takes the lease
+    /// from such a copy counts the whole wait. A record written before the field reads with
+    /// none. The protocol is not bumped.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub excused: Vec<(u64, u64)>,
 }

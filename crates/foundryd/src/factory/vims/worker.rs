@@ -1856,6 +1856,9 @@ impl Worker for VimsWorker<'_> {
             Turn::Round
         };
         self.start_room(vims, &run, id, None, turn, |sizes| sizes.build)?;
+        // The wait for room ends on the pass that finds the room, whatever the rest of the create
+        // then meets: a refusal opens its own wait.
+        self.state.clear_wait(id, self.now_ms());
         // Read before every round's first create, never copied from another role's.
         let chosen = self.template(vims)?;
         let (commit, setup) = self.setup(&shape)?;
