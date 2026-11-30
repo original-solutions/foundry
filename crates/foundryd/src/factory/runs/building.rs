@@ -5024,6 +5024,92 @@ mod tests {
             assert!(comment.contains("Which database should I use?\n@\u{200b}octocat"));
         }
 
+        use crate::factory::runs::RunContext;
+        use crate::factory::worker::FleetView;
+        use foundry_proto::ids::{ProjectId, TerminalId, WorkspaceId};
+        use foundry_proto::record::Session;
+        use std::time::Duration;
+
+        /// A fleet view that shows `inner` and says the host refused the session's launch.
+        struct Refusing<'a> {
+            inner: &'a StoreView,
+            reason: &'a str,
+        }
+
+        impl FleetView for Refusing<'_> {
+            fn workspaces_named(
+                &self,
+                project: ProjectId,
+                name: &str,
+            ) -> Vec<&foundry_proto::record::Record<foundry_proto::record::Workspace>> {
+                self.inner.workspaces_named(project, name)
+            }
+            fn archived(&self, workspace: WorkspaceId) -> bool {
+                self.inner.archived(workspace)
+            }
+            fn session_of(
+                &self,
+                workspace: WorkspaceId,
+            ) -> Option<foundry_proto::record::Record<Session>> {
+                self.inner.session_of(workspace)
+            }
+            fn session_state(&self, session: SessionId) -> Option<SessionState> {
+                self.inner.session_state(session)
+            }
+            fn terminal(
+                &self,
+                terminal: TerminalId,
+            ) -> Option<(foundry_proto::state::TerminalState, Option<i32>)> {
+                self.inner.terminal(terminal)
+            }
+            fn session_turn(&self, session: SessionId) -> Option<&SessionTurn> {
+                self.inner.session_turn(session)
+            }
+            fn online(&self, target: crate::factory::worker::Target) -> bool {
+                self.inner.online(target)
+            }
+            fn unreachable_for(&self, target: crate::factory::worker::Target) -> Duration {
+                self.inner.unreachable_for(target)
+            }
+            fn samples(&self) -> &[foundry_proto::record::Record<foundry_proto::record::MachineSample>] {
+                self.inner.samples()
+            }
+            fn held(
+                &self,
+                target: crate::factory::worker::Target,
+            ) -> Option<&foundry_proto::factory::MachineHeld> {
+                self.inner.held(target)
+            }
+            fn session_refused(&self, _: SessionId) -> Option<String> {
+                Some(self.reason.to_owned())
+            }
+        }
+
+        #[test]
+        fn a_launch_the_host_refused_goes_stuck_at_once_with_its_reason_and_spends_no_resume() {
+            let (mut rig, run) = built();
+            // The session reads as working: the host launched nothing.
+            show_with(&mut rig, SessionState::Working, 0, 1, false);
+            let reason = "turn 1 could not be launched: no space left on device";
+            let refusing = Refusing {
+                inner: &rig.view,
+                reason,
+            };
+            let ctx = RunContext {
+                view: &refusing,
+                ..rig.ctx()
+            };
+            let step = advance(&ctx, &run).unwrap();
+            assert_stuck(&rig, &run, &step, "turn-refused", reason, None, None);
+            // No interruption, so no resume: the run is stuck on the first pass.
+            assert!(
+                rig.events(&run)
+                    .iter()
+                    .all(|event| event.event != "session_interrupted")
+            );
+            assert_eq!(turn_reads(&rig), 0);
+        }
+
         #[test]
         fn a_question_that_waits_on_an_idle_session_is_stuck_too() {
             let (mut rig, run) = built();

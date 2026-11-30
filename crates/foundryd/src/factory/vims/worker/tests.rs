@@ -1217,15 +1217,15 @@ fn the_worker_owns_the_workspace_session_and_terminal_of_each_role_in_the_record
 }
 
 #[test]
-fn what_turns_need_waits_and_a_workspace_the_records_do_not_hold_is_left_alone() {
+fn a_workspace_and_a_session_the_records_do_not_hold_are_left_alone() {
     let rig = Rig::new();
     let worker = rig.worker();
     let id = build_id();
-    let Err(WorkerError::Unreachable(said)) = worker.turn(session_id(&run(), Role::Build), 1)
-    else {
-        panic!("turns are for #362");
-    };
-    assert!(said.contains("#362"), "{said}");
+    // No workspace, no session.
+    assert!(matches!(
+        worker.turn(session_id(&run(), Role::Build), 1),
+        Err(WorkerError::Failed(_))
+    ));
     // Foundry touches only the workspaces of its own host_run records.
     for done in [
         worker.rest(id),
@@ -2589,3 +2589,5 @@ fn a_stop_with_no_answer_to_read_does_not_hold_back_an_owed_removal() {
     assert_eq!(rig.calls_of("stop").len(), 1);
     assert!(rig.record().is_empty());
 }
+
+mod turns;

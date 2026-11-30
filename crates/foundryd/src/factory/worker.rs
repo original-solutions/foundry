@@ -2849,6 +2849,111 @@ mod tests {
         assert_eq!(none.held(vims), None);
     }
 
+    /// A host that has one session, of the workspace `id(5)`, which it says refused its launch.
+    struct SessionSource {
+        session: SessionId,
+        turn: SessionTurn,
+    }
+
+    impl SessionSource {
+        fn new() -> Self {
+            Self {
+                session: SessionId(id(77)),
+                turn: SessionTurn {
+                    session: SessionId(id(77)),
+                    workspace: WorkspaceId(id(5)),
+                    project: project(1),
+                    turn: 2,
+                    prompts: 3,
+                    question: true,
+                },
+            }
+        }
+    }
+
+    impl HostSource for SessionSource {
+        fn workspaces_named(&self, _: ProjectId, _: &str) -> Vec<&Record<Workspace>> {
+            Vec::new()
+        }
+        fn terminal(&self, _: TerminalId) -> Option<(TerminalState, Option<i32>)> {
+            None
+        }
+        fn online(&self) -> bool {
+            true
+        }
+        fn unreachable_for(&self) -> Duration {
+            Duration::ZERO
+        }
+        fn session_state(&self, session: SessionId) -> Option<SessionState> {
+            (session == self.session).then_some(SessionState::WaitingForYou)
+        }
+        fn session_turn(&self, session: SessionId) -> Option<&SessionTurn> {
+            (session == self.session).then_some(&self.turn)
+        }
+        fn session_of(&self, workspace: WorkspaceId) -> Option<Record<Session>> {
+            (workspace == WorkspaceId(id(5))).then(|| {
+                session_record(machine(9), 4, false, 77, 5, SessionState::WaitingForYou)
+            })
+        }
+        fn session_refused(&self, session: SessionId) -> Option<String> {
+            (session == self.session).then(|| "the script said no".to_owned())
+        }
+    }
+
+    #[test]
+    fn a_hosted_view_asks_the_host_for_its_sessions_first_and_the_fleet_for_the_rest() {
+        let fleet = StoreView::builder()
+            .online(machine(1))
+            .session(session_record(
+                machine(1),
+                1,
+                false,
+                40,
+                6,
+                SessionState::Working,
+            ))
+            .build();
+        let host = SessionSource::new();
+        let hosted = HostedView {
+            fleet: &fleet,
+            host: Some((VIMS, &host)),
+        };
+        assert_eq!(
+            hosted.session_state(SessionId(id(77))),
+            Some(SessionState::WaitingForYou)
+        );
+        assert_eq!(hosted.session_turn(SessionId(id(77))), Some(&host.turn));
+        assert_eq!(
+            hosted.session_of(WorkspaceId(id(5))).unwrap().body.id,
+            SessionId(id(77))
+        );
+        assert_eq!(
+            hosted.session_refused(SessionId(id(77))),
+            Some("the script said no".to_owned())
+        );
+        // What the host does not know is the fleet's.
+        assert_eq!(
+            hosted.session_state(SessionId(id(40))),
+            Some(SessionState::Working)
+        );
+        assert!(hosted.session_of(WorkspaceId(id(6))).is_some());
+        assert_eq!(hosted.session_refused(SessionId(id(40))), None);
+        assert!(hosted.session_turn(SessionId(id(40))).is_none());
+        // The fleet never refuses a launch.
+        assert_eq!(fleet.session_refused(SessionId(id(77))), None);
+        // A host that answers nothing for sessions (the trait's defaults) leaves them to the fleet.
+        let plain = the_source(true);
+        let hosted = HostedView {
+            fleet: &fleet,
+            host: Some((VIMS, &plain)),
+        };
+        assert_eq!(
+            hosted.session_state(SessionId(id(40))),
+            Some(SessionState::Working)
+        );
+        assert_eq!(hosted.session_refused(SessionId(id(40))), None);
+    }
+
     #[test]
     fn a_hosted_view_keeps_sessions_archives_and_samples_to_the_fleet() {
         let fleet = StoreView::builder()
