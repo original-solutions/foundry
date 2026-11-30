@@ -775,6 +775,30 @@ fn a_read_while_the_supervisor_lives_spends_no_interruption_and_the_hold_is_rene
     assert_eq!(rig.calls_of("hold").len(), 2);
 }
 
+#[test]
+fn a_launch_operation_that_has_finished_is_read_from_vims_once_and_not_every_pass() {
+    let rig = Rig::new();
+    launched(&rig);
+    let reads = || {
+        rig.calls_of("operation show")
+            .iter()
+            .filter(|call| call.argv().iter().any(|arg| arg == "op_turn1"))
+            .count()
+    };
+    for pass in 1..=3 {
+        let id = format!("op_probe{pass}");
+        let view = read(
+            &rig,
+            &rig.state,
+            TURN1_DONE,
+            RUNNING,
+            Some((&id, "alive\n")),
+        );
+        assert_eq!(seen(&view).0, Some(SessionState::Working), "pass {pass}");
+    }
+    assert_eq!(reads(), 1);
+}
+
 /// The pass reads the view, then tidies: what a read found of a turn is acted on by one tidy,
 /// and a tidy with no read since renews no hold and starts nothing.
 #[test]
@@ -2015,6 +2039,30 @@ fn a_takeover_whose_old_sleep_start_vims_no_longer_knows_sends_a_new_start_and_i
     let view = read(&rig, &fresh, TURN1_DONE, ASLEEP, None);
     assert_eq!(HostSource::session_refused(&view, session()), None);
 
+    // The same with start:1's operation shown failed while the workspace came up anyway: the
+    // new holder did not send it, so it is an earlier sleep's, and a new start is sent.
+    let rig = Rig::new();
+    asleep_with_a_turn(&rig);
+    rig.on("start", r#"{"id":"op_s1","status":"running"}"#);
+    rig.worker().tidy();
+    let fresh: Arc<VimsState> = Arc::default();
+    show_op(
+        &rig,
+        "op_s1",
+        r#"{"id":"op_s1","status":"failed","error":"NODE_FAULT"}"#,
+        2,
+    );
+    read(&rig, &fresh, TURN1_DONE, ASLEEP, None);
+    rig.on("start", r#"{"id":"op_s2","status":"running"}"#);
+    rig.on("show", ASLEEP);
+    rig.worker_with(fresh.clone()).tidy();
+    assert_eq!(
+        keys_of(&rig, "start"),
+        [format!("{KEY}/start:1/1"), format!("{KEY}/start:2/1")]
+    );
+    let view = read(&rig, &fresh, TURN1_DONE, ASLEEP, None);
+    assert_eq!(HostSource::session_refused(&view, session()), None);
+
     // The same with start:1's operation shown finished: it was an earlier sleep's.
     let rig = Rig::new();
     asleep_with_a_turn(&rig);
@@ -2064,6 +2112,36 @@ fn a_start_of_a_sleeping_workspace_that_ran_and_failed_is_a_refused_turn_with_vi
     assert!(reason.contains("NODE_FAULT"), "{reason}");
     rig.worker().tidy();
     assert_eq!(rig.calls_of("start").len(), 1);
+
+    // A holder wrote start:1 and died before Vims took it: the next holder sends it, so it is
+    // this holder's, and when it fails it stands.
+    let rig = Rig::new();
+    asleep_with_a_turn(&rig);
+    rig.worker().tidy();
+    assert_eq!(rig.entry().sleep_starts, [1].into());
+    let fresh: Arc<VimsState> = Arc::default();
+    rig.fake
+        .when("operation list", "start:1/1", Reply::ok("[]"));
+    read(&rig, &fresh, TURN1_DONE, ASLEEP, None);
+    rig.on("start", r#"{"id":"op_s1","status":"running"}"#);
+    rig.worker_with(fresh.clone()).tidy();
+    show_op(
+        &rig,
+        "op_s1",
+        r#"{"id":"op_s1","status":"failed","error":"NODE_FAULT"}"#,
+        2,
+    );
+    read(&rig, &fresh, TURN1_DONE, ASLEEP, None);
+    rig.on("show", ASLEEP);
+    rig.worker_with(fresh.clone()).tidy();
+    let view = read(&rig, &fresh, TURN1_DONE, ASLEEP, None);
+    let reason = HostSource::session_refused(&view, session()).expect("refused");
+    assert!(reason.contains("NODE_FAULT"), "{reason}");
+    assert!(
+        keys_of(&rig, "start")
+            .iter()
+            .all(|key| key.ends_with("start:1/1"))
+    );
 
     // It failed, and the workspace runs after all: the start is done and nothing more is sent.
     let rig = Rig::new();

@@ -6,7 +6,13 @@ use foundry_proto::ids::SessionId;
 use super::*;
 
 #[test]
-fn the_scripts_hold_no_claude_flag_so_the_arguments_after_them_are_the_only_flags() {
+fn the_launch_script_fixes_the_flags_every_turn_has_and_the_turn_s_own_arrive_as_arguments() {
+    assert!(
+        LAUNCH_SCRIPT.contains(
+            r#"claude -p --output-format json --dangerously-skip-permissions "$@" < "$t/line""#
+        ),
+        "{LAUNCH_SCRIPT}"
+    );
     for script in [
         LAUNCH_SCRIPT,
         BODY_SCRIPT,

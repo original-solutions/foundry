@@ -4,8 +4,9 @@
 //! and everything done there is one `vims exec` of a script in this file, run as
 //! `bash -lc <script> <name> <args…>` (a login shell, so `claude` and `node` are on the `PATH`
 //! as the setup commands find them). The first line of each script is a marker comment, so a
-//! test of the fake can tell the scripts apart. No script holds a flag of Claude Code's: the
-//! model, the effort and `--resume` arrive as arguments after it, and the line and the body
+//! test of the fake can tell the scripts apart. The launch script fixes the flags every turn
+//! has, `-p --output-format json --dangerously-skip-permissions`; the model, the effort and
+//! `--resume` are in no script and arrive as arguments after it, and the line and the body
 //! arrive on standard input, never as an argument.
 //!
 //! What the workspace's disk holds, under [`SESSIONS_DIR`], outside the checkout:

@@ -60,6 +60,11 @@ pub(super) struct Turns {
     /// The operation of a probe or of a read of a result file that was sent and not yet read,
     /// by what it is and the turn.
     polls: HashMap<(Slot, u32), String>,
+    /// Each turn's launch operation that has finished, by its id: it cannot change, so it is
+    /// read from Vims once.
+    launched: HashMap<String, Operation>,
+    /// The keys of the sleep starts this holder wrote or first sent.
+    starts: std::collections::BTreeSet<String>,
     /// This pass's read found the workspace put to sleep with a turn unfinished.
     asleep: bool,
     /// This pass's read found a turn launching or running in a workspace that runs.
@@ -93,6 +98,16 @@ impl VimsState {
 
     fn get_op(&self, workspace: WorkspaceId, n: u32, slot: Slot) -> Option<String> {
         self.turns(workspace, |t| t.polls.get(&(slot, n)).cloned())
+    }
+
+    fn own_start(&self, workspace: WorkspaceId, key: &str) {
+        self.turns(workspace, |t| {
+            t.starts.insert(key.to_owned());
+        });
+    }
+
+    fn owns_start(&self, workspace: WorkspaceId, key: &str) -> bool {
+        self.turns(workspace, |t| t.starts.contains(key))
     }
 
     fn set_flags(&self, workspace: WorkspaceId, running: bool, asleep: bool) {
@@ -345,10 +360,17 @@ fn settle(
     // else this pass cannot read, until the turn is settled or Vims shows the workspace in
     // any state but running.
     state.set_flags(workspace, true, false);
-    let launched = vims.operation(&op).ok()?;
-    if matches!(launched.state, OpState::Running | OpState::Other(_)) {
-        return None;
-    }
+    let launched = match state.turns(workspace, |t| t.launched.get(&op).cloned()) {
+        Some(launched) => launched,
+        None => {
+            let shown = vims.operation(&op).ok()?;
+            if matches!(shown.state, OpState::Running | OpState::Other(_)) {
+                return None;
+            }
+            state.turns(workspace, |t| t.launched.insert(op.clone(), shown.clone()));
+            shown
+        }
+    };
     let vims_id = entry.vims_id.as_deref()?;
     match vims.show(vims_id).ok()?.state {
         // A start sent for a sleep has done its work once the workspace runs: a later sleep
@@ -1013,6 +1035,9 @@ impl VimsWorker<'_> {
                     e.attempts.insert(Step::Start(k).to_string(), 1);
                     e.sleep_starts.insert(k);
                 })?;
+                if let Some(key) = key_at(run, &written, &Step::Start(k)) {
+                    self.state.own_start(workspace, &key);
+                }
                 (written, k)
             }
         };
@@ -1037,14 +1062,30 @@ impl VimsWorker<'_> {
 
     /// Whether the sleep start under `key`, which this holder has not seen done, has settled, so
     /// the sleep read now is a new one and gets a start of its own: its operation finished
-    /// well, or Vims no longer knows it, which says nothing of this sleep. One still running,
-    /// one that ran and failed, and one that cannot be read are not settled.
+    /// well, Vims no longer knows it, which says nothing of this sleep, or it ended badly and
+    /// this holder did not send it. One still running, one this holder sent that ran and
+    /// failed, and one that cannot be read are not settled.
     fn start_settled(&self, vims: &dyn Vims, workspace: WorkspaceId, key: &str) -> bool {
-        let Ok(Some(op)) = self.op_for(vims, workspace, key) else {
-            return false;
+        let op = match self.op_for(vims, workspace, key) {
+            Ok(Some(op)) => op,
+            // Vims never took it: this holder sends it now, for this sleep.
+            Ok(None) => {
+                self.state.own_start(workspace, key);
+                return false;
+            }
+            Err(_) => return false,
         };
         match vims.operation(&op) {
-            Ok(shown) => matches!(shown.state, OpState::Finished),
+            Ok(shown) => match shown.state {
+                OpState::Finished => true,
+                // One that ended badly and that this holder neither wrote nor sent was sent by a
+                // holder before it, for an earlier sleep: a new start is sent for this one.
+                // After a takeover in the middle of a sleep whose start truly failed, that is
+                // one more start before a failure stands, a cost accepted since the record does
+                // not say which sleep a start was for. One this holder sent stands.
+                OpState::Failed | OpState::Cancelled => !self.state.owns_start(workspace, key),
+                OpState::Running | OpState::Other(_) => false,
+            },
             Err(VimsError::Refused { refusal, .. }) => refusal.code == "NOT_FOUND",
             Err(_) => false,
         }
