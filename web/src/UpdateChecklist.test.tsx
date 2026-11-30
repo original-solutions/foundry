@@ -76,7 +76,8 @@ describe("UpdateChecklist", () => {
   it("says no machine has a release waiting, and offers no Install, while none has one", () => {
     show([at(ME, 1, { version: "0.9.0" }), at(OTHER, 1, { version: "0.9.0" })]);
     expect(within(dialog()).getByText("No machine has a release waiting.")).toBeDefined();
-    expect((within(dialog()).getByRole("button", { name: "Install" }) as HTMLButtonElement).disabled).toBe(true);
+    // Not a dimmed Install under a list that says there is nothing to install.
+    expect(within(dialog()).queryByRole("button", { name: "Install" })).toBeNull();
   });
 
   it("leaves out a removed machine", () => {

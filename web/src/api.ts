@@ -403,13 +403,25 @@ export interface Changes {
   files: FileChange[];
 }
 
+/**
+ * What a workspace changed. A POST with no body, so the daemon carries the read to the machine
+ * that owns the workspace; an owner on an older build refuses it (`400`), and one that cannot be
+ * reached is `503` or `504`.
+ */
 export async function workspaceChanges(workspace: string): Promise<Changes> {
-  return (await get(`/api/workspaces/${workspace}/changes`)) as unknown as Changes;
+  const { status, json } = await post(`/api/workspaces/${workspace}/changes`);
+  if (status !== 200) throw refused(status, json);
+  return json as unknown as Changes;
 }
 
-/** What one commit on a workspace's branch changed against its parent: that commit, and its files. */
+/**
+ * What one commit on a workspace's branch changed against its parent: that commit, and its files.
+ * A POST with no body, carried to the machine that owns the workspace, as `workspaceChanges` is.
+ */
 export async function workspaceCommit(workspace: string, hash: string): Promise<Changes> {
-  return (await get(`/api/workspaces/${workspace}/commits/${encodeURIComponent(hash)}`)) as unknown as Changes;
+  const { status, json } = await post(`/api/workspaces/${workspace}/commits/${encodeURIComponent(hash)}`);
+  if (status !== 200) throw refused(status, json);
+  return json as unknown as Changes;
 }
 
 /** A pull request from a workspace's branch, as GitHub has it. */
@@ -475,9 +487,15 @@ export interface Mark {
   at: number;
 }
 
-/** Every step session `id` took since its daemon started, oldest first. Only this machine's sessions; any other is a 404. */
+/**
+ * Every step session `id` took since its daemon started, oldest first. A POST with no body, so the
+ * daemon carries the read to the machine that owns the session; an owner on an older build refuses
+ * it (`400`), and one that cannot be reached is `503` or `504`.
+ */
 export async function sessionTrail(id: string): Promise<Mark[]> {
-  return ((await get(`/api/sessions/${id}/trail`)).steps ?? []) as Mark[];
+  const { status, json } = await post(`/api/sessions/${id}/trail`);
+  if (status !== 200) throw refused(status, json);
+  return (json.steps ?? []) as Mark[];
 }
 
 /** The id of the machine whose daemon serves the UI: the only one that can end its terminals. */

@@ -39,7 +39,7 @@ export function Launchpad({
   launch: Launch;
   /** Called with the new session's id once it has started, so the layout can open it, and the daemon's warning about its create, if any. */
   onCreated: (session: string, warning: string | null) => void;
-  /** Shows the sidebar, on a screen too narrow to keep it beside. */
+  /** Shows the Sessions list as the page, on a phone. */
   onMenu: () => void;
 }) {
   /** The project added from this page, so its steps stay on screen once it arrives. */
@@ -53,7 +53,7 @@ export function Launchpad({
       <button
         type="button"
         onClick={onMenu}
-        aria-label="Show the sidebar"
+        aria-label="Sessions"
         className="absolute top-3 left-3 rounded p-1.5 text-neutral-400 hover:bg-neutral-800 hover:text-neutral-100 md:hidden"
       >
         <svg viewBox="0 0 16 16" className="size-4" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">

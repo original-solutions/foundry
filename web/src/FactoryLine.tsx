@@ -81,8 +81,12 @@ export function Intro({ paused }: { paused: boolean }) {
       <p className="text-sm text-neutral-200">Nothing is on the line yet.</p>
       <p className="mx-auto mt-1 max-w-xl text-xs leading-relaxed text-neutral-400">
         The factory builds the GitHub issues labelled <code className="font-mono text-neutral-300">factory:ready</code> into pull requests, on your machines. Turn it on for a project below. The project
-        needs a <code className="font-mono text-neutral-300">https://github.com/…</code> repo with a <code className="font-mono text-neutral-300">.dw/config.yml</code>, and the machine that runs it a
-        token for its login.
+        needs a <code className="font-mono text-neutral-300">https://github.com/…</code> repo with a <code className="font-mono text-neutral-300">.dw/config.yml</code>, and the machine that runs it
+        needs a GitHub token for the project&apos;s login, added on its page in{" "}
+        <Link to="/settings/$category" params={{ category: "machines" }} className="text-sky-400 hover:text-sky-300">
+          Settings → Machines
+        </Link>
+        .
       </p>
       {paused && <p className="mt-2 text-xs text-amber-200">Claims are paused for every project</p>}
     </div>

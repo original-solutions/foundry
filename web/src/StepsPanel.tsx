@@ -8,7 +8,7 @@ import { StateGlyph } from "./StateGlyph";
 import { StepsFiles, type Lens } from "./StepsFiles";
 import { readStored, store } from "./storage";
 import { pathOf } from "./touched";
-import { ago, kindOf, tally, took, turns, type StepKind, type Turn } from "./trail";
+import { agoText, kindOf, tally, took, turns, type StepKind, type Turn } from "./trail";
 
 /** How often an open panel reads a working session's trail again. */
 export const STEPS_EVERY = 2000;
@@ -167,7 +167,7 @@ function TurnCard({ turn, newest, session, now, onFile }: { turn: Turn; newest: 
           <span className="mt-0.5 flex flex-wrap gap-x-2 text-xs text-neutral-500">
             <span>{tally(turn.steps)}</span>
             {span && <span className="font-mono">{span}</span>}
-            <span className="ml-auto">{ago(turn.start, now)}</span>
+            <span className="ml-auto">{agoText(turn.start, now)}</span>
           </span>
         </span>
       </button>
@@ -210,7 +210,7 @@ export function StepRow({ step, now, onFile }: { step: Mark; now: number; onFile
       ) : (
         <span className={`min-w-0 flex-1 text-xs leading-5 break-words ${kind === "ask" ? "text-amber-300" : "font-mono text-[11px] text-neutral-300"}`}>{text}</span>
       )}
-      <span className="shrink-0 text-[11px] leading-5 text-neutral-600">{ago(step.at, now)}</span>
+      <span className="shrink-0 text-[11px] leading-5 text-neutral-600">{agoText(step.at, now)}</span>
     </li>
   );
 }

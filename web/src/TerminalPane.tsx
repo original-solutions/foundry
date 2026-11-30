@@ -297,6 +297,21 @@ export const TerminalPane = memo(function TerminalPane({
     if (!touch()) shown.current.term.focus();
   }, [active, id]);
 
+  // A rename of this terminal's session that ends with the keyboard nowhere (Enter or Escape took
+  // the field away) gives it back here; one left by a click elsewhere keeps it where it went.
+  const renaming = actions?.renaming?.terminal === id;
+  const wasRenaming = useRef(false);
+  useEffect(() => {
+    if (renaming) {
+      wasRenaming.current = true;
+      return;
+    }
+    if (!wasRenaming.current) return;
+    wasRenaming.current = false;
+    const lost = document.activeElement === null || document.activeElement === document.body;
+    if (active && lost && !touch()) shown.current?.term.focus();
+  }, [renaming, active]);
+
   return (
     <div
       data-testid="terminal-pane"

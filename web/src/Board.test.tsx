@@ -687,7 +687,7 @@ describe("The task bar", () => {
     vi.stubGlobal(
       "fetch",
       vi.fn(async (url: string, init: RequestInit = {}) => {
-        if (init.method === "POST") posts.push({ url, body: JSON.parse(String(init.body)) });
+        if (init.method === "POST" && init.body !== undefined) posts.push({ url, body: JSON.parse(String(init.body)) });
         else reads.push(url);
         return answers[url]();
       }),
