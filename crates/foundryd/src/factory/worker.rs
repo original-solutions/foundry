@@ -12,7 +12,7 @@ use std::str::FromStr;
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
-use foundry_proto::factory::{HostKind, MachineHeld, SessionTurn};
+use foundry_proto::factory::{HostKind, HostWorkspace, MachineHeld, SessionTurn};
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::record::{AnyRecord, MachineSample, Record, Session, Terminal, Workspace};
 use foundry_proto::state::{SessionState, TerminalState};
@@ -90,6 +90,18 @@ impl FromStr for Target {
     }
 }
 
+impl Target {
+    /// The host a run's claim names, from its machine as the ledger writes it, or `None` for a
+    /// run claimed on the fleet or with no claim. The one reading of "claimed at a host", for
+    /// the stuck comment and the removal of a kept workspace.
+    pub fn claimed_host(claim: Option<&str>) -> Option<HostKind> {
+        match claim?.parse() {
+            Ok(Self::Host(kind)) => Some(kind),
+            _ => None,
+        }
+    }
+}
+
 /// The machine of the fleet a call is for. A worker that runs only on the fleet refuses a host
 /// with [`WorkerError::Failed`], naming its kind, and so does every path that needs a machine of
 /// the fleet.
@@ -135,10 +147,14 @@ pub trait Worker: Send + Sync {
     /// The output of `terminal`, from its end.
     fn tail(&self, terminal: TerminalId) -> Result<String, WorkerError>;
 
-    /// Ends every factory session of `workspace`.
+    /// Ends every factory session of `workspace`. The workspace stays usable: a session may be
+    /// started in it again.
     fn end_sessions(&self, workspace: WorkspaceId) -> Result<(), WorkerError>;
 
-    /// Archives `workspace`, forced: uncommitted work is lost.
+    /// Archives `workspace`, forced: uncommitted work is lost. On a host, `Ok` says the removal
+    /// is recorded and under way: [`tidy`](Worker::tidy) carries it on each pass, the workspace
+    /// stays in the view and in [`to_remove`](Worker::to_remove) until the host says it has
+    /// gone, and no other workspace of the issue is made until then.
     fn archive(&self, workspace: WorkspaceId) -> Result<(), WorkerError>;
 
     /// Takes one more step of the setup of a workspace that is still being set up. A host whose
@@ -155,8 +171,22 @@ pub trait Worker: Send + Sync {
     fn wake(&self, workspace: WorkspaceId) -> Result<(), WorkerError>;
 
     /// Keeps the workspace of a run that went stuck, with its files, and ends what it runs. The
-    /// fleet does nothing.
+    /// fleet does nothing. On a host, `Ok` says the stop is recorded and under way, as for
+    /// [`archive`](Worker::archive); the workspace is never started again.
     fn keep(&self, workspace: WorkspaceId) -> Result<(), WorkerError>;
+
+    /// Carries on, once a pass under the lease guard, what a host still owes on the workspaces
+    /// of runs that ended, went stuck or moved on: each stop and removal asked, until the host
+    /// has done it. The fleet does nothing: its archive is one call.
+    fn tidy(&self) {}
+
+    /// The workspaces on a host whose stop or removal was asked and that the host has not yet
+    /// said have gone, each with what is still owed on it, as the host's records stand now.
+    /// `None` from a worker that reads no host's records: the fleet's, and one that never read
+    /// them.
+    fn to_remove(&self) -> Option<Vec<HostWorkspace>> {
+        None
+    }
 }
 
 /// Why the factory may no longer act.
@@ -617,6 +647,17 @@ impl Worker for Routed<'_> {
     fn keep(&self, workspace: WorkspaceId) -> Result<(), WorkerError> {
         self.of_workspace(workspace).keep(workspace)
     }
+
+    fn tidy(&self) {
+        self.fleet.tidy();
+        if let Some(host) = self.host {
+            host.tidy();
+        }
+    }
+
+    fn to_remove(&self) -> Option<Vec<HostWorkspace>> {
+        self.host.and_then(Worker::to_remove)
+    }
 }
 
 /// What a pass read of a host, once: the host's side of a [`HostedView`].
@@ -638,7 +679,7 @@ pub trait HostSource: Send + Sync {
 /// project on a host, the one read of that host it made. A workspace is looked for in the fleet
 /// and then the host; a terminal is the host's when the host knows it; a host's reachability is
 /// the host's and a machine's is the fleet's. Sessions, archives and samples are the fleet's:
-/// a host's sessions are #362's, and a host's workspace is never archived here (#361).
+/// a host's sessions are #362's, and a host's workspace is gone once its records let it go.
 pub struct HostedView<'a> {
     /// The fleet, read from the store.
     pub fleet: &'a StoreView,
@@ -759,6 +800,8 @@ pub enum HostCall {
     Wake { workspace: WorkspaceId },
     /// [`Worker::keep`].
     Keep { workspace: WorkspaceId },
+    /// [`Worker::tidy`].
+    Tidy,
 }
 
 /// A worker that answers from a script and records every call, in order.
@@ -792,6 +835,8 @@ struct FakeState {
     delivered: BTreeMap<SessionId, u64>,
     /// The workspace each started session belongs to.
     homes: BTreeMap<SessionId, WorkspaceId>,
+    /// What `to_remove` answers.
+    to_remove: Option<Vec<HostWorkspace>>,
 }
 
 impl FakeState {
@@ -889,6 +934,12 @@ impl FakeWorker {
         self
     }
 
+    /// What [`Worker::to_remove`] answers from now on.
+    pub fn on_to_remove(&self, left: Option<Vec<HostWorkspace>>) -> &Self {
+        self.lock().to_remove = left;
+        self
+    }
+
     /// Queues an answer for [`Worker::keep`].
     pub fn on_keep(&self, answer: Result<(), WorkerError>) -> &Self {
         self.lock().keep.push_back(answer);
@@ -905,6 +956,7 @@ impl FakeWorker {
             HostCall::Rest { .. } => &mut state.rest,
             HostCall::Wake { .. } => &mut state.wake,
             HostCall::Keep { .. } => &mut state.keep,
+            HostCall::Tidy => return Ok(()),
         };
         queue.pop_front().unwrap_or(Ok(()))
     }
@@ -1047,6 +1099,15 @@ impl Worker for FakeWorker {
 
     fn keep(&self, workspace: WorkspaceId) -> Result<(), WorkerError> {
         self.host_call(HostCall::Keep { workspace })
+    }
+
+    fn tidy(&self) {
+        // Answers nothing: recorded only.
+        let _ = self.host_call(HostCall::Tidy);
+    }
+
+    fn to_remove(&self) -> Option<Vec<HostWorkspace>> {
+        self.lock().to_remove.clone()
     }
 }
 
@@ -2491,6 +2552,12 @@ mod tests {
         fn keep(&self, w: WorkspaceId) -> Result<(), WorkerError> {
             self.worker.keep(w)
         }
+        fn tidy(&self) {
+            self.worker.tidy();
+        }
+        fn to_remove(&self) -> Option<Vec<HostWorkspace>> {
+            self.worker.to_remove()
+        }
     }
 
     impl HostWorker for HostFake {
@@ -2540,6 +2607,39 @@ mod tests {
         };
         assert_eq!(creates(&fleet), vec![on_machine]);
         assert_eq!(creates(&host.worker), vec![on_vims]);
+    }
+
+    #[test]
+    fn a_routed_tidy_and_what_is_left_to_remove_reach_the_host_and_the_fleet_has_none() {
+        let (fleet, host) = (FakeWorker::new(), the_host());
+        let left = HostWorkspace {
+            kind: HostKind::Vims,
+            run: "acme__widgets__7__1".parse().unwrap(),
+            name: "fac/7-1".into(),
+            waits_on: None,
+        };
+        host.worker.on_to_remove(Some(vec![left.clone()]));
+        let routed = Routed {
+            fleet: &fleet,
+            host: Some(&host),
+        };
+        routed.tidy();
+        assert_eq!(routed.to_remove(), Some(vec![left]));
+        let tidied = |worker: &FakeWorker| {
+            worker
+                .host_calls()
+                .iter()
+                .filter(|(_, call)| *call == HostCall::Tidy)
+                .count()
+        };
+        assert_eq!(tidied(&host.worker), 1);
+        assert_eq!(tidied(&fleet), 1);
+        let fleet_only = Routed {
+            fleet: &fleet,
+            host: None,
+        };
+        // A fleet with no host reads no host records.
+        assert_eq!(fleet_only.to_remove(), None);
     }
 
     #[test]
