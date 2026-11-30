@@ -1,8 +1,9 @@
 import { Link } from "@tanstack/react-router";
 import { type ReactNode } from "react";
-import { type FactoryOverview, type FactoryStatus, type FactoryWaiting, type FinishedRun, type HeldUp, type LiveRun, type SharedSettings } from "./api";
+import { type FactoryOverview, type FactoryStatus, type FactoryWaiting, type FinishedRun, type HeldUp, type LiveRun, type RunHost, type SharedSettings, type ToRemove as ToRemoveItem } from "./api";
 import { credentialText, githubRepo, issueUrl, parseRun, projectLine, tally, useFactoryOverview, type Repo, type Tally } from "./factory";
 import { Intro, Line, LineNote, SettingsFold, STATIONS } from "./FactoryLine";
+import { integrationOf } from "./integrations";
 import { rows, type MachineView, type WorkspaceView } from "./fleet";
 import { couldNot } from "./labels";
 import { useFactoryIdle } from "./attention/AttentionList";
@@ -73,6 +74,20 @@ function WorkspaceLink({ workspaces, sessions = [], machines, missing }: { works
   );
 }
 
+/** Where a run on a host is: its workspace there, with the command that opens it (it has no terminal here), what it waits on, and that the host cannot be reached. */
+function HostWorkspace({ host }: { host: RunHost }) {
+  const kind = integrationOf(host.kind);
+  return (
+    <>
+      <span>
+        <span className="font-mono text-neutral-200">{host.workspace}</span> {kind && <span className="text-neutral-500">· {kind.open(host.workspace)}</span>}
+      </span>
+      {host.waits_on && <span className="text-neutral-400">waits on {host.waits_on}</span>}
+      {host.unreachable && <span className="text-amber-200">{kind?.label ?? host.kind} cannot be reached</span>}
+    </>
+  );
+}
+
 function Live({ run, machines, name }: { run: LiveRun; machines: MachineView[]; name: (id: string) => string }) {
   const parts = parseRun(run.run);
   return (
@@ -82,13 +97,13 @@ function Live({ run, machines, name }: { run: LiveRun; machines: MachineView[]; 
       </p>
       <p className="mt-0.5 flex flex-wrap gap-x-2 text-xs text-neutral-400">
         <span className="text-sky-300">{run.step}</span>
-        <span>{name(run.machine)}</span>
+        {run.host ? <span>{integrationOf(run.host.kind)?.label ?? run.host.kind}</span> : <span>{name(run.machine)}</span>}
         <span>attempt {parts?.attempt ?? "?"}</span>
         <span>gate retries {run.gate_retries_used}</span>
         <span>{run.minutes_used} min</span>
       </p>
       <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-        <WorkspaceLink workspaces={run.workspaces} sessions={run.sessions} machines={machines} missing="workspace not here yet" />
+        {run.host ? <HostWorkspace host={run.host} /> : <WorkspaceLink workspaces={run.workspaces} sessions={run.sessions} machines={machines} missing="workspace not here yet" />}
         {parts && <Stop run={run.run} issue={parts.issue} />}
       </div>
     </li>
@@ -196,6 +211,22 @@ function Body({ status, repo, machines, name, onChanges }: { status: FactoryStat
   );
 }
 
+/** The workspaces on a host still to be removed, which stay listed after the host's switch is turned off. */
+function ToRemove({ items }: { items: ToRemoveItem[] }) {
+  if (items.length === 0) return null;
+  return (
+    <div className="mt-3">
+      <List label="Workspaces still to be removed">
+        {items.map((w) => (
+          <li key={`${w.run}:${w.name}`} className="font-mono text-xs">
+            {w.name}
+          </li>
+        ))}
+      </List>
+    </div>
+  );
+}
+
 /** The line at the head, the settings line (a summary of the fleet's settings and a Factory settings link to Settings → Factory), and each project, from the overview with the socket's statuses over its own. */
 function Overview({
   overview,
@@ -213,7 +244,9 @@ function Overview({
   onChanges: (workspace: string) => void;
 }) {
   const statusOf = (entry: FactoryOverview["projects"][number]) => statuses?.[entry.id] ?? entry.status ?? undefined;
-  const on = overview.projects.filter((p) => p.factory.on);
+  // A project builds on the fleet or on Vims: either switch puts it on the line.
+  const vimsOn = (id: string) => settings.project_host?.[id]?.on === true;
+  const on = overview.projects.filter((p) => p.factory.on || vimsOn(p.id));
   const idle = useFactoryIdle();
   return (
     <>
@@ -234,7 +267,8 @@ function Overview({
         </p>
       )}
       {overview.projects.map((entry) => {
-        const factory = entry.factory;
+        // The pause that applies is the switch's that is on: the fleet's, else Vims's.
+        const factory = { ...entry.factory, on: entry.factory.on || vimsOn(entry.id), paused: entry.factory.on ? entry.factory.paused : settings.project_host?.[entry.id]?.paused === true };
         const status = statusOf(entry);
         const project = settings.projects.find((p) => p.id === entry.id);
         const repo = githubRepo(project?.repo ?? "");
@@ -249,7 +283,7 @@ function Overview({
               </h2>
               {factory.on && <Line small tally={tally([status])} label={`Line for ${entry.name}`} />}
             </div>
-            {projectLine(entry, status, name).map((line) => (
+            {projectLine({ ...entry, factory }, status, name).map((line) => (
               <p key={line} className="mt-2 text-sm text-neutral-300">
                 {line}
               </p>
@@ -278,6 +312,7 @@ function Overview({
               </Link>
             </p>
             {factory.on && status && <Body status={status} repo={repo} machines={machines} name={name} onChanges={onChanges} />}
+            {status && <ToRemove items={status.to_remove ?? []} />}
           </section>
         );
       })}

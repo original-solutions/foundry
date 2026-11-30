@@ -4297,6 +4297,7 @@ mod tests {
                     owner: me,
                     version,
                     body: FactoryBody::Held(MachineHeld {
+                        vims: None,
                         logins: logins.iter().map(|l| (*l).to_owned()).collect(),
                         skill: false,
                         default: None,

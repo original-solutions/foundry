@@ -1,4 +1,4 @@
-//! The GitHub logins, the skill and the gateway keys this machine holds.
+//! The GitHub logins, the skill, the gateway keys and the Vims token this machine holds.
 //!
 //! Every [`CHECK_EVERY`] this machine reads the logins it holds a token for, its default login,
 //! which gateway keys are set, and whether the `factory-build` skill is installed for the
@@ -9,15 +9,16 @@
 //! no token or key is read, and none is ever logged.
 //!
 //! A list of names that cannot be read at all, or a default login that cannot be read, fails
-//! the check: nothing is written and the old record stays. `gateway` is `None` only when the
-//! list for the gateway keys alone cannot be read.
+//! the check: nothing is written and the old record stays. `gateway` and `vims` (whether the
+//! Vims token's name is listed, never its value) are `None` only when the list read for them
+//! alone cannot be read.
 
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use foundry_proto::factory::{FactoryBody, FactoryRecord, GatewayKeys, MachineHeld};
+use foundry_proto::factory::{FactoryBody, FactoryRecord, GatewayKeys, HostKind, MachineHeld};
 use foundry_proto::ids::MachineId;
 
 use crate::clock::Clock;
@@ -145,15 +146,21 @@ fn check(
     last: Option<MachineHeld>,
 ) -> Result<MachineHeld, HeldError> {
     let logins = secrets::github_logins(secrets)?;
+    // The list read again for the keys: when only this read fails, they are unknown.
+    let names = secrets.names().ok();
     let held = MachineHeld {
         logins,
         skill: skill.is_some_and(|path| path.exists()),
         // Read so that a failed read fails the check rather than being written as no default.
         default: secrets::try_github_default(secrets)?,
-        // The list read again for the keys: when only this read fails, the keys are unknown.
-        gateway: secrets.names().ok().map(|names| GatewayKeys {
+        gateway: names.as_ref().map(|names| GatewayKeys {
             key: names.iter().any(|name| name == secrets::GATEWAY),
             management: names.iter().any(|name| name == secrets::GATEWAY_MANAGEMENT),
+        }),
+        vims: names.as_ref().map(|names| {
+            names
+                .iter()
+                .any(|name| secrets::host_token(name) == Some(HostKind::Vims))
         }),
     };
     if last.as_ref() == Some(&held) {
@@ -306,6 +313,7 @@ mod tests {
         assert_eq!(
             held(&rig),
             Some(MachineHeld {
+                vims: Some(false),
                 logins: vec![],
                 skill: false,
                 default: None,
@@ -315,6 +323,20 @@ mod tests {
                 }),
             })
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn run_reports_the_vims_token_as_set_once_it_is_and_never_its_value() {
+        let rig = rig();
+        let first = version_after(&rig, None).await;
+        assert_eq!(held(&rig).unwrap().vims, Some(false));
+        set_from(&*rig.secrets, secrets::VIMS, "vims_held_tok\n".as_bytes()).unwrap();
+
+        pass(&rig, CHECK_EVERY).await;
+        assert!(version_after(&rig, first).await > first);
+        let record = held(&rig).unwrap();
+        assert_eq!(record.vims, Some(true));
+        assert!(!format!("{record:?}").contains("vims_held_tok"));
     }
 
     #[tokio::test(start_paused = true)]
@@ -558,6 +580,7 @@ mod tests {
 
         assert_eq!(held.logins, ["octocat"]);
         assert_eq!(held.gateway, None);
+        assert_eq!(held.vims, None);
         assert_eq!(store.lock().unwrap().held(me).unwrap(), Some(held));
     }
 

@@ -34,7 +34,8 @@ export function Usage({ machines }: { machines: { id: string; name: string }[] }
   const results = useQueries({
     queries: machines.map((m) => ({
       queryKey: ["usage", m.id, days],
-      queryFn: () => fetchUsage(m.id, days),
+      // React-query aborts its signal when the range changes or the section goes away; that read then shows no error.
+      queryFn: ({ signal }) => fetchUsage(m.id, days, signal),
       retry: false,
       refetchInterval: REFRESH_MS,
       refetchOnWindowFocus: false,

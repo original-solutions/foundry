@@ -255,3 +255,57 @@ async fn a_secret_naming_a_protocol_6_peer_is_503_and_never_dialled() {
         "the log holds the value"
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_vims_token_naming_a_protocol_7_peer_is_503_and_never_dialled() {
+    let logged = Logged::everywhere();
+    let (me, old) = (MachineId::random(), MachineId::random());
+    let dir = tempfile::tempdir().unwrap();
+    let dials = Arc::new(AtomicUsize::new(0));
+    // Peers with no run loop of their own, so nothing dials but a call.
+    let mut store = Store::open(dir.path().join("foundry.db")).unwrap();
+    assert!(store.apply_settings(settings_for(&[me, old])).unwrap());
+    let store = Arc::new(Mutex::new(store));
+    let peers = Peers::new(me, store.clone(), Arc::new(Counted(dials.clone())));
+    let served = Served::over(me, store, peers.clone()).await;
+    let (near, far) = Conn::pair();
+    let accepting = peers.clone();
+    tokio::spawn(async move { accepting.accept(far).await });
+    for message in [
+        PeerMessage::Hello {
+            protocol: MACHINE_SETTINGS_SINCE,
+            machine: old,
+            versions: Default::default(),
+            factory_versions: Default::default(),
+        },
+        PeerMessage::Records {
+            protocol: MACHINE_SETTINGS_SINCE,
+            records: Vec::new(),
+        },
+    ] {
+        near.send
+            .send(serde_json::to_string(&message).unwrap())
+            .await
+            .unwrap();
+    }
+    until(WAIT, "the old peer is heard from", || {
+        peers.online().contains(&old)
+    })
+    .await;
+    let body = serde_json::json!({ "name": "vims", "value": TOKEN }).to_string();
+
+    for (path, body) in [(format!("/api/machines/{old}/secrets"), body)] {
+        let (status, text) = served.post(&path, &body).await;
+        assert_eq!(status, 503, "{path}: {text}");
+        let answer: Value = serde_json::from_str(&text).unwrap();
+        assert!(answer["error"].is_string(), "{text}");
+        assert!(!text.contains(TOKEN), "{text}");
+    }
+    assert_eq!(dials.load(Ordering::SeqCst), 0, "a link was dialled");
+    assert_eq!(served.holds("vims"), None);
+    let log = logged.text();
+    assert!(
+        !log.contains(TOKEN) && !log.contains(&hex(TOKEN)),
+        "the log holds the value"
+    );
+}

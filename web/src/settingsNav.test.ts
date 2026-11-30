@@ -30,10 +30,10 @@ describe("navEntries", () => {
   it("groups the categories as Fleet and This browser", () => {
     const groups = navEntries(input());
     expect(groups.map((g) => [g.title, g.entries.map((e) => e.category)])).toEqual([
-      ["Fleet", ["factory", "projects", "machines"]],
+      ["Fleet", ["factory", "projects", "machines", "integrations"]],
       ["This browser", ["notifications", "appearance", "keyboard"]],
     ]);
-    expect(entries().map((e) => e.label)).toEqual(["Factory", "Projects", "Machines", "Notifications", "Appearance", "Keyboard"]);
+    expect(entries().map((e) => e.label)).toEqual(["Factory", "Projects", "Machines", "Integrations", "Notifications", "Appearance", "Keyboard"]);
   });
 
   it("summarises Factory as settingsLine, and nothing before the settings are read", () => {
@@ -49,6 +49,13 @@ describe("navEntries", () => {
   it("summarises Machines as how many, and how many are offline", () => {
     expect(entry("machines", { machines: [machine("m1"), machine("m2"), machine("m3", { status: "offline" })] }).summary).toBe("3 machines · 1 offline");
     expect(entry("machines").summary).toBe("3 machines");
+  });
+
+  it("lists Vims under Integrations with its summary built from host:vims", () => {
+    const e = entry("integrations", { host: { vims: { kind: "vims", owners: ["A", "B"], login: "bot", vcpu_limit: 4 } } });
+    expect(e.label).toBe("Integrations");
+    expect(e.integrations).toEqual([{ id: "vims", name: "Vims", summary: "A, B · bot · 4 vCPU" }]);
+    expect(entry("integrations").integrations).toEqual([{ id: "vims", name: "Vims", summary: "Trilogy-Care · tomkaczocha · 8 vCPU" }]);
   });
 
   it("summarises Notifications as the choices that are on", () => {
