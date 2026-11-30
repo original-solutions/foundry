@@ -466,6 +466,10 @@ pub enum GateStep {
     Queued,
     /// A gate could not run; `passes_left` more passes pass before it is tried again.
     BackingOff { passes_left: u32 },
+    /// The gate's workspace waits on its host: the build workspace's pause is not done, or the
+    /// host has no room for the gate's machine. Nothing was asked of the host's workspaces,
+    /// nothing was written, and no retry was spent.
+    Waiting { reason: String },
 }
 
 /// The `merge` command line a conflict is recorded under.
@@ -572,7 +576,8 @@ fn stuck_path_end(step: GateStep) -> Result<Interrupted, RunError> {
         | GateStep::Running
         | GateStep::ChecksPending
         | GateStep::Queued
-        | GateStep::BackingOff { .. } => Err(RunError::Invalid(
+        | GateStep::BackingOff { .. }
+        | GateStep::Waiting { .. } => Err(RunError::Invalid(
             "the gate's stuck path did not end the run".into(),
         )),
     }
@@ -2428,7 +2433,22 @@ impl Gate<'_, '_> {
                 // gate has room. A create asked again rests it again, which is safe.
                 let (seen, _) = self.fresh()?;
                 if let Some(workspace) = self.build_workspace(&seen)? {
-                    ctx.rest(workspace)?;
+                    match ctx.rest(workspace) {
+                        Ok(()) => {}
+                        // A host's pause that has not finished: the gate is made on a pass
+                        // that has seen it finish, and nothing is spent meanwhile.
+                        Err(RunError::Worker(WorkerError::Unreachable(reason))) => {
+                            return Ok(GateStep::Waiting { reason });
+                        }
+                        Err(error) => return Err(error),
+                    }
+                }
+                // A host with no room for the gate's machine keeps the gate where it is.
+                if matches!(target, Target::Host(_)) {
+                    ctx.held()?;
+                    if let Err(reason) = ctx.worker.room(true) {
+                        return Ok(GateStep::Waiting { reason });
+                    }
                 }
                 return match ctx.create(target, request) {
                     Ok(id) => {
@@ -9608,7 +9628,10 @@ mod tests {
                 }
             );
             assert_eq!(creates(&rig), 0);
-            assert!(rig.worker.rooms().is_empty(), "the room is asked after the pause");
+            assert!(
+                rig.worker.rooms().is_empty(),
+                "the room is asked after the pause"
+            );
             assert!(spent_no_retry(&rig, &run));
         }
 
@@ -9658,10 +9681,7 @@ mod tests {
             let waiting = GateStep::Waiting {
                 reason: NO_ROOM.into(),
             };
-            assert!(matches!(
-                stuck_path_end(waiting),
-                Err(RunError::Invalid(_))
-            ));
+            assert!(matches!(stuck_path_end(waiting), Err(RunError::Invalid(_))));
         }
     }
 
