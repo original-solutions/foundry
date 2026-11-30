@@ -6887,7 +6887,12 @@ mod tests {
                 say(&rig, said);
                 let before = event_count(&rig, &run);
                 assert!(is_skipped(&pass(&rig, &run)));
-                assert_eq!(event_count(&rig, &run), before);
+                // #614: the only line written is the wait's start, which bounds it.
+                assert_eq!(event_count(&rig, &run), before + 1);
+                assert_eq!(
+                    rig.steps(&run).last().map(String::as_str),
+                    Some(format!("{TURN_WAITING}{SESSION} 1 1 0").as_str())
+                );
                 assert_eq!(probes(&rig), vec![probe(1)]);
                 assert!(!rig.finished(&run));
             }
@@ -6957,6 +6962,185 @@ mod tests {
             let (rig, run) = ended_at_launch(SessionState::Starting, None);
             assert!(is_skipped(&pass(&rig, &run)));
             assert!(!rig.finished(&run));
+        }
+    }
+
+    /// #614: a session that never got going, whose first turn the worker answers and whose
+    /// turn record never shows, is waited for no longer than [`TURN_FAILING_FOR`] from the first
+    /// answer, counted on the sleep-counting clock as a failing probe is. Then the run goes
+    /// stuck as one that failed at launch, with no resume spent.
+    mod a_first_turn_that_never_shows {
+        use super::*;
+        use crate::clock::FakeClock;
+        use crate::factory::worker::AlwaysHeld;
+
+        /// A building run whose session failed with no turn shown, the worker answering its
+        /// first turn.
+        fn answered_and_not_shown() -> (Rig, RunId) {
+            let mut rig = Rig::new();
+            let run = run_id(1);
+            building(&rig, &run);
+            rig.view = fleet(Some(SessionState::Failed)).build();
+            (rig, run)
+        }
+
+        fn minutes(rig: &Rig, n: u64) {
+            rig.clock.advance(secs(n * 60));
+        }
+
+        /// A pass whose probe is answered: the turn is waited for, nothing decided.
+        fn waits(rig: &Rig, run: &RunId) {
+            say(rig, "Still working on the tests.");
+            assert!(is_skipped(&pass(rig, run)));
+            assert!(interruptions(rig, run).is_empty());
+            assert!(!rig.finished(run));
+        }
+
+        /// The pass past the limit: the run goes stuck as one that failed at launch, with no
+        /// resume spent and nothing asked of the session's machine but the probe.
+        fn goes_stuck(rig: &Rig, run: &RunId) {
+            say(rig, "Still working on the tests.");
+            assert_eq!(
+                pass(rig, run),
+                ResumeStep::Stuck {
+                    reason: messages::session_failed_at_launch(&session())
+                }
+            );
+            assert!(interruptions(rig, run).is_empty());
+            assert!(
+                rig.worker
+                    .calls()
+                    .iter()
+                    .all(|call| matches!(call, Call::Turn { .. })),
+                "{:?}",
+                rig.worker.calls()
+            );
+            assert!(rig.finished(run));
+            assert_eq!(rig.sim.labels(), vec!["factory:stuck"]);
+            let stuck = rig
+                .events(run)
+                .into_iter()
+                .find(|e| e.event == "stuck")
+                .unwrap();
+            assert_eq!(stuck.cause.unwrap()["reason"], STUCK_AT_LAUNCH);
+        }
+
+        /// The waiting and shown lines of `run`, in order.
+        fn records(rig: &Rig, run: &RunId) -> Vec<String> {
+            rig.steps(run)
+                .into_iter()
+                .filter(|step| step.starts_with(TURN_WAITING) || step.starts_with(TURN_SHOWN))
+                .collect()
+        }
+
+        fn waiting(generation: u64, ms: u64) -> String {
+            format!("{TURN_WAITING}{SESSION} 1 {generation} {ms}")
+        }
+
+        fn shown() -> String {
+            format!("{TURN_SHOWN}{SESSION} 1")
+        }
+
+        #[test]
+        fn the_first_answer_is_recorded_on_the_clock_and_a_second_keeps_its_time() {
+            let (rig, run) = answered_and_not_shown();
+            minutes(&rig, 3);
+            waits(&rig, &run);
+            assert_eq!(records(&rig, &run), [waiting(1, 180_000)]);
+            minutes(&rig, 1);
+            waits(&rig, &run);
+            assert_eq!(records(&rig, &run), [waiting(1, 180_000)]);
+            assert_eq!(rig.worker.calls(), vec![probe(1), probe(1)]);
+        }
+
+        #[test]
+        fn a_turn_that_does_not_show_within_the_limit_goes_stuck_as_failed_at_launch() {
+            let (rig, run) = answered_and_not_shown();
+            waits(&rig, &run);
+            minutes(&rig, 14);
+            waits(&rig, &run);
+            minutes(&rig, 1);
+            goes_stuck(&rig, &run);
+            assert_eq!(rig.worker.calls(), vec![probe(1), probe(1), probe(1)]);
+            // The stuck run is not carried on: a later pass asks nothing.
+            assert!(is_skipped(&pass(&rig, &run)));
+            assert_eq!(rig.worker.calls().len(), 3);
+        }
+
+        #[test]
+        fn a_turn_that_shows_clears_the_wait_and_is_read_as_before() {
+            let (mut rig, run) = answered_and_not_shown();
+            waits(&rig, &run);
+            minutes(&rig, 20);
+            // The turn's record shows, with the session's prompt: it took its launch, and its
+            // end is an interruption as any other.
+            rig.view = failed();
+            never_written(&rig);
+            pass_one(&rig, &run);
+            assert_eq!(records(&rig, &run), [waiting(1, 0), shown()]);
+            assert_eq!(interruptions(&rig, &run).len(), 1);
+            assert_eq!(rig.worker.calls()[..2], [probe(1), probe(1)]);
+        }
+
+        #[test]
+        fn a_shown_turn_with_no_wait_recorded_writes_nothing_more() {
+            let (mut rig, run) = answered_and_not_shown();
+            rig.view = failed();
+            never_written(&rig);
+            pass_one(&rig, &run);
+            assert!(records(&rig, &run).is_empty());
+        }
+
+        #[test]
+        fn a_takeover_starts_the_count_again_and_never_ends_it_early() {
+            let (mut rig, run) = answered_and_not_shown();
+            waits(&rig, &run);
+            minutes(&rig, 10);
+            rig.guard = Box::new(AlwaysHeld(2));
+            // 20 minutes since the first answer, but the count is a new coordinator's.
+            minutes(&rig, 10);
+            waits(&rig, &run);
+            assert_eq!(records(&rig, &run), [waiting(1, 0), waiting(2, 1_200_000)]);
+            minutes(&rig, 14);
+            waits(&rig, &run);
+            minutes(&rig, 1);
+            goes_stuck(&rig, &run);
+        }
+
+        #[test]
+        fn a_clock_reading_below_the_record_starts_the_count_again() {
+            let (mut rig, run) = answered_and_not_shown();
+            minutes(&rig, 30);
+            waits(&rig, &run);
+            // A reboot reset the clock.
+            rig.clock = FakeClock::new();
+            minutes(&rig, 5);
+            waits(&rig, &run);
+            assert_eq!(
+                records(&rig, &run),
+                [waiting(1, 1_800_000), waiting(1, 300_000)]
+            );
+            minutes(&rig, 15);
+            goes_stuck(&rig, &run);
+        }
+
+        #[test]
+        fn a_wait_recorded_for_another_session_does_not_count() {
+            let (rig, run) = answered_and_not_shown();
+            let other = format!("{TURN_WAITING}{} 1 1 0", resumed_session());
+            rig.step(&run, &other);
+            minutes(&rig, 20);
+            waits(&rig, &run);
+            assert_eq!(records(&rig, &run), [other, waiting(1, 1_200_000)]);
+        }
+
+        #[test]
+        fn a_failure_recorded_for_the_turn_does_not_count_as_a_wait() {
+            let (rig, run) = answered_and_not_shown();
+            rig.step(&run, &format!("{TURN_FAILING}{SESSION} 1 1 0"));
+            minutes(&rig, 20);
+            waits(&rig, &run);
+            assert_eq!(records(&rig, &run), [waiting(1, 1_200_000)]);
         }
     }
 
