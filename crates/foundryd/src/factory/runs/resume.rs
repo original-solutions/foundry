@@ -296,8 +296,8 @@ use super::gating::{self, Interrupted};
 use super::progress::{
     PlacementStep, RESULT_LINE_REMINDING, STUCK_DETAIL, STUCK_STOP, Seen, TEXT_CODE, TURN_READ,
     UNREACHABLE_FOR, UNVERIFIED_CODE, WORKSPACE_CREATED, WORKSPACE_REQUESTED, build_name,
-    feedback_name, highest, numbered, pending_relaunch, placement_step, read_progress, resume_name,
-    step_text,
+    feedback_name, highest, numbered, parse_machine, pending_relaunch, placement_step,
+    read_progress, resume_name, step_text,
 };
 use super::start::{FIRST_PROMPT_COUNT, SETUP_FAILED};
 use super::{
@@ -713,10 +713,6 @@ pub(super) struct Round {
     pub(super) ending_sessions: bool,
     /// A session was launched since, and no launch came after it.
     launched: bool,
-}
-
-fn parse_machine(text: &str) -> Option<MachineId> {
-    uuid::Uuid::parse_str(text).ok().map(MachineId)
 }
 
 /// The newest `session_interrupted` line that is a resume, and the steps after it.

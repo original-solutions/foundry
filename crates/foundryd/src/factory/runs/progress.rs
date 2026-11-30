@@ -292,9 +292,10 @@ pub struct RoundWorkspace {
 }
 
 /// The machine, machine-given-up and workspace step prefixes of the resume and the feedback rounds.
-/// The machine and given-up steps are read through [`placement_step`], which every reader of
-/// them shares; keep the workspace steps in step with `resume::read_round`, the feedback round
-/// reader and [`read_placement`].
+/// The machine and given-up steps are read through [`placement_step`], which [`read_placement`],
+/// `read_progress`, `resume::read_round`, `resume::moved_to` and the feedback round reader
+/// share; keep the workspace steps in step with `resume::read_round` and the feedback round
+/// reader.
 const ROUND_STEPS: [(&str, &str, &str); 2] = [
     (
         super::resume::MACHINE,
@@ -1606,7 +1607,7 @@ pub(super) enum PlacementStep<'a> {
         target: &'a str,
     },
     /// `resume-machine-given-up <k> <target>` or `feedback-machine-given-up <n> <target>`: a
-    /// round gave the machine it picked up.
+    /// round gave up the machine it picked.
     RoundGivenUp {
         /// The machine step prefix of the round's kind.
         round: &'static str,
@@ -1669,7 +1670,6 @@ pub(crate) struct Placement {
 /// still counts, but names no machine.
 pub(crate) fn read_placement(events: &[RunEvent]) -> Placement {
     let mut placement = Placement::default();
-    let machine = |text: &str| uuid::Uuid::parse_str(text).ok().map(MachineId);
     for event in events {
         let (waiting, claim) = match event.event.as_str() {
             names::SESSION_LAUNCHED => {
@@ -1677,10 +1677,10 @@ pub(crate) fn read_placement(events: &[RunEvent]) -> Placement {
                 placement.waiting = None;
                 continue;
             }
-            "claimed" => (text(&event.data, "machine").and_then(machine), true),
+            "claimed" => (text(&event.data, "machine").and_then(parse_machine), true),
             _ => match step_text(event).and_then(placement_step) {
-                Some(PlacementStep::ClaimMoved(target)) => (machine(target), true),
-                Some(PlacementStep::Round { target, .. }) => (machine(target), false),
+                Some(PlacementStep::ClaimMoved(target)) => (parse_machine(target), true),
+                Some(PlacementStep::Round { target, .. }) => (parse_machine(target), false),
                 Some(PlacementStep::ClaimGivenUp(_) | PlacementStep::RoundGivenUp { .. }) => {
                     placement.given_up = true;
                     placement.waiting = None;
@@ -1697,11 +1697,17 @@ pub(crate) fn read_placement(events: &[RunEvent]) -> Placement {
 }
 
 /// What follows `prefix` and the count `n` in `step`, or `None` for a step of another kind or
-/// another count.
+/// another count. The count is read as [`counted_or_bare`] reads it, so only `n` as it is
+/// written canonically matches.
 pub(super) fn numbered<'a>(step: &'a str, prefix: &str, n: u32) -> Option<&'a str> {
-    let rest = step.strip_prefix(prefix)?;
-    let (count, tail) = rest.split_once(' ').unwrap_or((rest, ""));
-    (count == n.to_string()).then_some(tail)
+    counted_or_bare(step, prefix)
+        .filter(|&(count, _)| count == n)
+        .map(|(_, tail)| tail)
+}
+
+/// A machine id as the ledger writes one.
+pub(super) fn parse_machine(text: &str) -> Option<MachineId> {
+    uuid::Uuid::parse_str(text).ok().map(MachineId)
 }
 
 /// The highest number `field` holds in the `event` lines of `events`, 0 for none.
