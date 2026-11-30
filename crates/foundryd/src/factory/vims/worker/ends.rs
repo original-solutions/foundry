@@ -118,6 +118,13 @@ impl VimsWorker<'_> {
             {
                 return Ok(match self.by_show(vims, entry, workspace, &key, step) {
                     Came::Done => Came::Done,
+                    // A workspace Vims no longer has: `end` settles a removal or a stop.
+                    Came::Refused(refusal)
+                        if refusal.code == "NOT_FOUND"
+                            && matches!(step, Step::Remove | Step::Stop) =>
+                    {
+                        Came::Refused(refusal)
+                    }
                     _ => Came::NoAnswer(said(&error)),
                 });
             }
