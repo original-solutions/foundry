@@ -3018,6 +3018,68 @@ mod view_tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_refused_factory_edit_names_the_field_it_refuses() {
+        let github = format!("https://github.com/{REPO}");
+        let fleet_on = fleet(2, &github, on()).await;
+        let fleet_off = fleet(2, &github, None).await;
+        let fleet_ssh = fleet(2, "git@github.com:rawphp/softfac.git", None).await;
+        let (alone, other) = (&fleet_off[0], &fleet_off[1]);
+        // The coordinator names no default: asked of it, and carried to it.
+        for (asked, body, field) in [
+            (
+                alone,
+                json!({ "on": true, "paused": false, "login": "a", "logins": ["a"] }),
+                "logins",
+            ),
+            (
+                alone,
+                json!({ "on": true, "paused": false, "logins": ["bad/login"] }),
+                "logins",
+            ),
+            (
+                alone,
+                json!({ "on": true, "paused": false, "login": "bad/login" }),
+                "logins",
+            ),
+            (alone, json!({ "on": true, "paused": false }), "logins"),
+            (other, json!({ "on": true, "paused": false }), "logins"),
+            (
+                &fleet_on[0],
+                json!({ "on": true, "paused": false }),
+                "logins",
+            ),
+            (&fleet_on[1], json!({ "on": true, "paused": true }), "logins"),
+            (
+                &fleet_ssh[0],
+                json!({ "on": true, "paused": false, "login": "softfac-bot" }),
+                "on",
+            ),
+            (&fleet_ssh[0], json!({ "on": true, "paused": false }), "on"),
+            (&fleet_ssh[1], json!({ "on": true, "paused": false }), "on"),
+        ] {
+            let (status, answer) = asked.post(&project_path(), Some(body.clone())).await;
+            assert_eq!(status, 422, "{body}: {answer}");
+            assert_eq!(answer["field"], json!(field), "{body}: {answer}");
+            assert!(answer["error"].is_string(), "{answer}");
+        }
+        // A body of another shape, and a project not held, name none.
+        let (status, answer) = alone
+            .post(&project_path(), Some(json!({ "on": "yes", "paused": false })))
+            .await;
+        assert_eq!(status, 422, "{answer}");
+        assert!(answer.get("field").is_none(), "{answer}");
+        let unknown = ProjectId(uuid::Uuid::from_u128(0x99));
+        let (status, answer) = alone
+            .post(
+                &format!("/api/projects/{unknown}/factory"),
+                Some(json!({ "on": false, "paused": false })),
+            )
+            .await;
+        assert_eq!(status, 404, "{answer}");
+        assert!(answer.get("field").is_none(), "{answer}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_project_edit_that_is_not_what_the_route_takes_is_refused() {
         let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
         let alone = &fleet[0];

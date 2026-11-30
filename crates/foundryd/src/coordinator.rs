@@ -5454,7 +5454,8 @@ mod tests {
                 ..ProjectFactory::default()
             },
         };
-        let why = refused(&h, &edit).await;
+        let (why, field) = refusal(&h, &edit).await;
+        assert_eq!(field, Some("on"));
         assert!(why.contains("factory:<project>"), "{why}");
         assert!(why.contains("host:<project>"), "{why}");
         // Turning it off, or leaving it off, is not refused.

@@ -376,6 +376,32 @@ describe("SettingsProjects", () => {
       expect(bar()?.textContent).toContain("demo factory");
     });
 
+    it("places a refusal by the field the daemon names, not beside the logins that were edited with it", async () => {
+      mockFetch(json(409, { error: "cannot turn the fleet switch on while the host switch is on", field: "on" }));
+      await show({ factory: { ...both, p1: off } });
+      flip("demo");
+      type("GitHub logins for demo", "robot");
+      fireEvent.click(screen.getByRole("button", { name: "Save 2 changes" }));
+
+      const message = await within(block("demo")).findByText("cannot turn the fleet switch on while the host switch is on");
+      const row = within(block("demo")).getByRole("switch", { name: "Factory for demo" }).closest("[data-row]")!;
+      expect(row.contains(message)).toBe(true);
+      expect(input("GitHub logins for demo").closest("[data-row]")!.contains(message)).toBe(false);
+    });
+
+    it("places a refusal that names the logins beside them, and one that names no field where the logins were edited", async () => {
+      mockFetch(json(422, { error: "a login is letters, digits and -", field: "logins" }), json(422, { error: "no field named" }));
+      await show({ factory: { ...both, p1: off } });
+      flip("demo");
+      type("GitHub logins for demo", "robot");
+      fireEvent.click(screen.getByRole("button", { name: "Save 2 changes" }));
+      const named = await within(block("demo")).findByText("a login is letters, digits and -");
+      expect(input("GitHub logins for demo").closest("[data-row]")!.contains(named)).toBe(true);
+      fireEvent.click(screen.getByRole("button", { name: "Save 2 changes" }));
+      const unnamed = await within(block("demo")).findByText("no field named");
+      expect(input("GitHub logins for demo").closest("[data-row]")!.contains(unnamed)).toBe(true);
+    });
+
     it("shows a refused pause-only change beside the Pause row", async () => {
       mockFetch(json(409, { error: "the factory is busy" }));
       await show();

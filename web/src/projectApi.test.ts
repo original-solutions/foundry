@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError, HIDDEN_BEFORE_FLAG, type ProjectFactory } from "./api";
-import { hostRefusalField, parseLogins, projectHost, saveProjectFactory, saveProjectHost, showLogins } from "./projectApi";
+import { factoryRefusalField, hostRefusalField, parseLogins, projectHost, saveProjectFactory, saveProjectHost, showLogins } from "./projectApi";
 import { json, mockFetch } from "./test-utils";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -137,6 +137,23 @@ describe("hostRefusalField", () => {
     expect(hostRefusalField("kind")).toBeUndefined();
     // Words are never read.
     expect(hostRefusalField("cannot have vims on with a blank template")).toBeUndefined();
+  });
+});
+
+describe("factoryRefusalField", () => {
+  it("maps the key the daemon sends to the field of the project's factory setting", () => {
+    expect(factoryRefusalField("logins")).toBe("logins");
+    expect(factoryRefusalField("login")).toBe("logins");
+    expect(factoryRefusalField("on")).toBe("on");
+    expect(factoryRefusalField("paused")).toBe("paused");
+    expect(factoryRefusalField("priority")).toBe("priority");
+  });
+
+  it("maps no key, or one the setting has no field for, to none, and never reads words", () => {
+    expect(factoryRefusalField(undefined)).toBeUndefined();
+    expect(factoryRefusalField("")).toBeUndefined();
+    expect(factoryRefusalField("template")).toBeUndefined();
+    expect(factoryRefusalField("a login is letters, digits and -")).toBeUndefined();
   });
 });
 
