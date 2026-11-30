@@ -447,7 +447,12 @@ fn a_create_refused_for_credit_is_sent_again_once_the_factory_s_feedback_seconds
                 ..Options::default()
             })
             .await;
-            h.feedback_seconds(60).await;
+            h.edit_settings(|settings| {
+                if let Some(factory) = settings.factory.as_mut() {
+                    factory.feedback_seconds = 60;
+                }
+            })
+            .await;
             h.github.pull(101, "fac/12-1", 12);
             h.script(12, &builds_and_opens(101));
             h.ready(12, "Make the widgets faster");
@@ -490,6 +495,60 @@ fn a_create_refused_for_credit_is_sent_again_once_the_factory_s_feedback_seconds
                 waited_at_most < Duration::from_secs(300),
                 "sent again up to {waited_at_most:?} after the refusal"
             );
+        },
+    );
+}
+
+/// P2c, "Claiming": room is Foundry's own count against `host:vims.vcpu_limit`. With the limit
+/// set to 4, one 4-vCPU workspace fills it: a second ready issue stays in `ready`, with no claim
+/// comment and no create, and says why.
+#[test]
+fn a_vcpu_limit_of_one_template_keeps_a_second_ready_issue_in_ready_while_the_first_runs() {
+    isolated(
+        module_path!(),
+        "a_vcpu_limit_of_one_template_keeps_a_second_ready_issue_in_ready_while_the_first_runs",
+        || async {
+            use foundry_proto::factory::{HostKind, HostSettings, VimsSettings};
+            let fake = vims_ending(Reply::ok(
+                r#"{"id":"op_x","status":"succeeded","exitCode":0,"workspaceId":"wsp_1"}"#,
+            ));
+            let h = issue_12_ready(Options {
+                vims: Some(fake),
+                config: config(&["make deps"], &["test -f feature.txt"], 2),
+                ..Options::default()
+            })
+            .await;
+            until(WAIT, "issue 12's create is sent", || {
+                !new_keys(&h).is_empty()
+            })
+            .await;
+            h.edit_settings(|settings| {
+                let mut vims = match settings.host.get(&HostKind::Vims) {
+                    Some(HostSettings::Vims(vims)) => vims.clone(),
+                    None => VimsSettings::default(),
+                };
+                vims.vcpu_limit = 4;
+                settings
+                    .host
+                    .insert(HostKind::Vims, HostSettings::Vims(vims));
+            })
+            .await;
+            h.ready(13, "Make the gadgets faster");
+            until(WAIT, "issue 13 waits for room", || {
+                h.waiting(13).is_some_and(|reason| reason.contains("vCPU"))
+            })
+            .await;
+            let reason = h.waiting(13).unwrap();
+            assert_eq!(
+                reason,
+                "Vims's quota: 4 of 4 vCPU in use, and the template takes 4"
+            );
+            assert_eq!(
+                new_keys(&h),
+                ["foundry/acme__widgets__12__1/build/create/1"]
+            );
+            assert_eq!(h.state(13), BTreeSet::from(["factory:ready".to_owned()]));
+            assert!(h.github.comments_on(13).is_empty());
         },
     );
 }

@@ -2879,6 +2879,34 @@ fn a_refused_create_is_sent_again_only_once_the_pass_grants_a_slot() {
 }
 
 #[test]
+fn a_refused_create_s_wait_for_a_slot_stays_left_out_of_the_time_limit_until_its_retry_is_sent() {
+    let rig = Rig::new();
+    rig.on("templates show", TEMPLATE);
+    rig.fake.on(
+        "new",
+        Reply::refused("QUOTA_EXCEEDED", "the quota is spent"),
+    );
+    rig.paced(100, 100)
+        .create(VIMS, new_branch("fac/7-1", "main"))
+        .unwrap();
+    // A pass with no slot for the retry: the refusal's wait goes on, excused.
+    rig.paced(100, 160).advance(build_id()).unwrap();
+    assert_eq!(
+        rig.place(&rig.paced(100, 200)).excused,
+        [(100_000, 200_000)]
+    );
+    // The pass that grants a slot sends the retry, and the span ends there.
+    rig.on("new", NEW_OP);
+    let granted = rig.paced(100, 250);
+    Worker::grant(&granted, &run());
+    granted.advance(build_id()).unwrap();
+    assert_eq!(
+        rig.place(&rig.paced(100, 900)).excused,
+        [(100_000, 250_000)]
+    );
+}
+
+#[test]
 fn a_refused_create_waits_for_room_by_our_own_count_before_it_is_sent_again() {
     let rig = Rig::new();
     rig.on("templates show", TEMPLATE);
