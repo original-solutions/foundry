@@ -821,11 +821,11 @@ impl VimsWorker<'_> {
         }
         let checkout = match self.checkout_path(vims, workspace) {
             Ok(Ok(path)) => path,
-            Ok(Err(why)) => {
-                tracing::warn!(
-                    "factory: turn {n} of {run} was not launched: {}",
-                    text::for_comment(&why)
-                );
+            // Vims's answer, or settings that name no template: the turn cannot be launched
+            // where its checkout is, a refused launch with those words. No answer waits.
+            Ok(Err(why)) | Err(WorkerError::Failed(why)) => {
+                let why = text::for_comment(&why);
+                self.state.see_turn(workspace, n, TurnSeen::Refused(why));
                 return Ok(());
             }
             Err(error) => {

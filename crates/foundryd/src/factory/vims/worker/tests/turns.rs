@@ -1014,6 +1014,51 @@ fn a_takeover_reads_the_same_turns_and_a_record_without_claude_s_session_id_take
     assert_eq!(rig.entry().session.as_deref(), Some("claude-sess-1"));
 }
 
+/// A holder with no checkout path in memory reads it from the template. When Vims answers that
+/// it cannot give one (the template refused, or no longer has a source for the repo), the turn
+/// is a refused launch with those words, not a wait until the time limit.
+#[test]
+fn a_turn_whose_checkout_path_vims_will_not_give_is_a_refused_launch_with_the_reason() {
+    for (template, said) in [
+        (
+            Reply::refused("NOT_FOUND", "no such template"),
+            "could not be read",
+        ),
+        (
+            Reply::ok(
+                r#"{"name":"tpl","sources":[{"repo":"acme/other","path":"/workspace/other"}]}"#,
+            ),
+            "no longer has a source",
+        ),
+    ] {
+        let rig = Rig::new();
+        ended_with(&rig, &result_json("first\nFACTORY-STOP: stuck"));
+        rig.worker().tidy();
+        let fresh: Arc<VimsState> = Arc::default();
+        let view = read(
+            &rig,
+            &fresh,
+            TURN1_DONE,
+            RUNNING,
+            Some(("op_probe9", &published(&result_json("first")))),
+        );
+        assert_eq!(seen(&view).0, Some(SessionState::Idle));
+        rig.fake.on("templates show", template);
+        say(&rig, "exec", "foundry:body", OP_BODY2);
+        say(&rig, "operation show", "op_body2", BODY2_DONE);
+        rig.on("show", RUNNING);
+        let worker = rig.worker_with(fresh.clone());
+        assert_eq!(worker.send(session(), gate_failed(), Some(1)), Ok(1));
+        assert!(
+            execs(&rig, "foundry:turn").len() == 1,
+            "no turn 2 is launched"
+        );
+        let view = read(&rig, &fresh, TURN1_DONE, RUNNING, None);
+        let reason = HostSource::session_refused(&view, session()).expect("refused");
+        assert!(reason.contains(said), "{reason}");
+    }
+}
+
 /// Turn 1 ended, and turn 2 sent, so turn 1 is an earlier turn.
 fn two_turns(rig: &Rig) {
     ended_with(rig, &result_json("said it"));
