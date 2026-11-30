@@ -252,6 +252,14 @@ describe("lanes of a factory run's stages", () => {
     ]);
   });
 
+  it("leaves a held-up run's gate workspace unmarked, in its own sessions' lane", () => {
+    const withGate = fleet([...records, workspace(ME, "w9", "fac/162-1-g1"), terminal(ME, "t9", "w9"), session(ME, "s9", "w9", "t9", "idle")], settings({ machines: [] }));
+    const held = factoryStatus("p1", {}, { [RUN]: { kind: "stuck", workspaces: ["w1"] } });
+    const gate = withFactory(withGate, held)[0].workspaces.find((w) => w.id === "w9")!;
+    expect(gate.factory).toBeUndefined();
+    expect(lanes(withFactory(withGate, held)).find((l) => l.cards.some((c) => c.workspace.id === "w9"))?.lane).toBe("quiet");
+  });
+
   it("marks a gate workspace as its run's gate, which the factory does not hold back from an archive", () => {
     const withGate = fleet([...records, workspace(ME, "w9", "fac/162-1-g1")], settings({ machines: [] }));
     const [build, , gate] = withFactory(withGate, at("building"))[0].workspaces;

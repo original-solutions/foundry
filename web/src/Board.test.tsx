@@ -1075,6 +1075,17 @@ describe("Board and the factory", () => {
     expect(within(screen.getByRole("region", { name: "Ready for review" })).getByRole("article", { name: "feat: the clock" })).toBeDefined();
   });
 
+  it("names a run ready for review from an older daemon by its issue, with no pull request to link", async () => {
+    const statuses = factoryStatus("p1", { "original-solutions__foundry__175__1": ["archived"] });
+    statuses.p1.runs[0].step = "pr-open";
+    statuses.p1.runs[0].title = "";
+    await show(fleet(factoryRecords(), settings()), vi.fn(), { factory: statuses });
+    const run = within(screen.getByRole("region", { name: "Ready for review" })).getByRole("article", { name: "Issue 175" });
+    expect(within(run).queryByRole("link", { name: "Issue 175" })).toBeNull();
+    expect(within(run).queryByRole("link", { name: /^PR #/ })).toBeNull();
+    expect(within(run).getByRole("link", { name: "factory #175" })).toBeDefined();
+  });
+
   it("draws no card from a run's status on the board of the machine it built on while its build workspace is on another", async () => {
     const statuses = factoryStatus("p1", { "original-solutions__foundry__175__1": ["w9"] });
     statuses.p1.runs[0].step = "pr-open";
