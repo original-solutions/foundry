@@ -4752,8 +4752,8 @@ mod tests {
         }
     }
 
-    /// Vims names `login` for Trilogy-Care and has a template `portal` that checks out its repo,
-    /// to answer one turn-on.
+    /// Vims names `login` for Trilogy-Care, has a template `portal` that checks out its repo and a
+    /// profile that holds factory-build, to answer one turn-on.
     fn linked(vims: &FakeVims, login: &str) {
         vims.on(
             "github",

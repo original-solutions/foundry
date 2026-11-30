@@ -107,7 +107,8 @@ pub struct VimsAsk {
     /// The repo as `owner/name`.
     pub repo: String,
     /// `host:vims.login`, the login the project would act as, which Vims must name for the
-    /// owner. `Some` only at turn-on: a change of templates asks nothing of the login.
+    /// owner. `Some` only at turn-on, which also asks whether the profile holds the factory-build
+    /// skill: a change of templates asks nothing of the login or the profile.
     pub login: Option<String>,
     /// The build template.
     pub template: String,
@@ -313,8 +314,8 @@ fn check_skill(vims: &dyn Vims, ask: &VimsAsk) -> Result<(), Refusal> {
 }
 
 /// Checks that Vims has the template `name`, that it is not retired, that the repo of `ask`
-/// is one of its sources and that it gives a vCPU; `which` says in a reason whether it is the build or the gate template,
-/// and `named` is the field it is.
+/// is one of its sources and that it gives a vCPU; `which` says in a reason whether it is the
+/// build or the gate template, and `named` is the field it is.
 fn check_template(
     vims: &dyn Vims,
     ask: &VimsAsk,
@@ -452,8 +453,8 @@ pub(crate) mod testing {
 
     use super::super::{Call, FakeVims, Vims, VimsError};
 
-    /// Vims whose `github` answers from one fake and whose `templates show` of each name from
-    /// the fake for that name, so the answers do not depend on the order calls arrive in.
+    /// Vims whose `github` and `profile show` answer from one fake and whose `templates show` of
+    /// each name from the fake for that name, so the answers do not depend on the order calls arrive in.
     pub struct ByTemplate {
         pub github: FakeVims,
         pub templates: BTreeMap<String, FakeVims>,
