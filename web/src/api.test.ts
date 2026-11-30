@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ApiError, archiveWorkspace, closeTerminal, createWorkspace, installUpdate, listMachines, sendFile, sessionBriefs, sessionTrail, thisMachine, workspaceChanges, workspaceCommit, workspaceShipping } from "./api";
+import { ApiError, archiveWorkspace, post, closeTerminal, createWorkspace, installUpdate, listMachines, sendFile, sessionBriefs, sessionTrail, thisMachine, workspaceChanges, workspaceCommit, workspaceShipping } from "./api";
 import { json } from "./test-utils";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -162,6 +162,25 @@ describe("createWorkspace", () => {
       { project: "p1", base: "main", name: "here" },
       { project: "p1", base: "main", name: "there", machine: "m2" },
     ]);
+  });
+});
+
+describe("post", () => {
+  it("passes the caller's signal to fetch", async () => {
+    const fetch = vi.fn(async () => json(200, {}));
+    vi.stubGlobal("fetch", fetch);
+    const stop = new AbortController();
+    await post("/api/x", { a: 1 }, { signal: stop.signal });
+    const [, init] = fetch.mock.calls[0] as unknown as [string, RequestInit];
+    expect(init.signal).toBe(stop.signal);
+  });
+
+  it("sends no signal when the caller gives none", async () => {
+    const fetch = vi.fn(async () => json(200, {}));
+    vi.stubGlobal("fetch", fetch);
+    await post("/api/x");
+    const [, init] = fetch.mock.calls[0] as unknown as [string, RequestInit];
+    expect(init.signal).toBeUndefined();
   });
 });
 
