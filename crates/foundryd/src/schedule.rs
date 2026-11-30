@@ -24,7 +24,7 @@ use std::sync::LazyLock;
 
 use foundry_proto::settings::{Day, Schedule, When};
 use jiff::Timestamp;
-use jiff::civil::{Date, DateTime, Weekday};
+use jiff::civil::{Date, DateTime, Time, Weekday};
 use jiff::tz::{TimeZone, TimeZoneDatabase};
 
 /// The bundled zone database, built once.
@@ -132,7 +132,8 @@ fn weekday_of(day: Day) -> Weekday {
 /// instant. `None` when `when` skips the date or its time is out of range.
 fn slot_on(tz: &TimeZone, when: When, date: Date) -> Option<Timestamp> {
     let (hour, minute) = clock(when, date)?;
-    let at: DateTime = date.at(i8::try_from(hour).ok()?, i8::try_from(minute).ok()?, 0, 0);
+    let time = Time::new(i8::try_from(hour).ok()?, i8::try_from(minute).ok()?, 0, 0).ok()?;
+    let at: DateTime = date.to_datetime(time);
     tz.to_ambiguous_timestamp(at).compatible().ok()
 }
 
