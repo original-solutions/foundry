@@ -58,9 +58,10 @@
 //!   the running stint ends at the system's wall clock, the base the ledger stamps with
 //!   ([`time_limit`] reads it; [`time_limit_at`] is given it), and `ctx.clock`, the
 //!   sleep-counting clock, is not read at all, since its readings are never compared with a
-//!   stored record. [`elapsed_ms`] never counts a negative span. A begun stuck path or
-//!   questions comment is `advance`'s to finish while it can (an idle session with its newest turn
-//!   unread since the launch), not taken over with the time-limit words. Questions already posted
+//!   stored record. [`elapsed_ms`](crate::factory::text::elapsed_ms) never counts a negative
+//!   span. A begun stuck path or questions comment is `advance`'s to finish while it can (an
+//!   idle session with its newest turn unread since the launch), not taken over with the
+//!   time-limit words. Questions already posted
 //!   it finishes from the ledger alone, whatever the session shows.
 //!   The runner asked the thread for how recently the session was active and said so in the
 //!   reason; Foundry has no such read, so the reason is the plain [`messages::TIME_LIMIT`] and
@@ -103,8 +104,8 @@ use foundry_proto::ids::SessionId;
 use foundry_proto::state::SessionState;
 
 use super::progress::{
-    RESULT_LINE_REMINDED, RESULT_LINE_REMINDING, Seen, SendTries, TIME_LIMIT as TIME_LIMIT_CODE,
-    TURN_READ, pending_relaunch, read_progress,
+    self, RESULT_LINE_REMINDED, RESULT_LINE_REMINDING, Seen, SendTries,
+    TIME_LIMIT as TIME_LIMIT_CODE, TURN_READ, pending_relaunch, read_progress,
 };
 use super::start::{self, StartStep};
 use super::{
@@ -124,7 +125,6 @@ use crate::factory::messages::{
     self, SESSION_GONE, WRONG_ACCOUNT, WRONG_ACCOUNT_PREFIX, prepare_session_text,
     time_limit_reason,
 };
-use crate::factory::text::elapsed_ms;
 use crate::sessions::factory::SendRefused;
 use crate::sessions::turns::TurnText;
 
@@ -1021,15 +1021,15 @@ fn advance_can_finish_questions(ctx: &RunContext<'_>, seen: &Seen) -> bool {
     seen.questions_intent_since_launch
 }
 
-/// [`time_limit`] with "now" given, in Unix epoch milliseconds on the ledger's stamping base:
-/// what the running stint's start (`working_since`) is on. A "now" before the start adds no
-/// time ([`elapsed_ms`]), as a wall clock that stepped back would give. Skips a finished run, a
-/// relaunch decided, a run that is not working, one stuck or asked to stop, one whose stuck
-/// path the advance step began, one whose questions comment it began while it can still finish
-/// it (an idle session with its newest turn unread since the launch; it finishes them with
-/// the words it decided on), and a launch sent with no session recorded. A pull request that was reported
-/// does not skip the run (spec, `limits.minutes`): the time a gate ran and the checks were
-/// waited for are already left out of [`Seen::worked_ms`].
+/// [`time_limit`] with "now" given, in Unix epoch milliseconds on the ledger's stamping base: what
+/// the running stint's start (`working_since`) is on. A "now" before the start adds no time
+/// ([`progress::worked_ms_at`]), as a wall clock that stepped back would give. Skips a finished
+/// run, a relaunch decided, a run that is not working, one stuck or asked to stop, one whose stuck
+/// path the advance step began, one whose questions comment it began while it can still finish it
+/// (an idle session with its newest turn unread since the launch; it finishes them with the words
+/// it decided on), and a launch sent with no session recorded. A pull request that was reported
+/// does not skip the run (spec, `limits.minutes`): the time a gate ran and the checks were waited
+/// for are already left out of [`Seen::worked_ms`].
 fn time_limit_at(ctx: &RunContext<'_>, run: &RunId, now_ms: u64) -> Result<LimitStep, RunError> {
     let events = ctx.ledger.read(run)?;
     let seen = read_progress(&events);
@@ -1070,10 +1070,7 @@ fn time_limit_at(ctx: &RunContext<'_>, run: &RunId, now_ms: u64) -> Result<Limit
     if seen.thread_id.is_none() && seen.launch_sent {
         return skipped("has a launch that was sent and no session recorded");
     }
-    let worked = seen.worked_ms
-        + seen
-            .working_since
-            .map_or(0, |since| elapsed_ms(since, now_ms));
+    let worked = progress::worked_ms_at(&seen, now_ms);
     if worked <= ctx.config.limits.minutes.saturating_mul(60_000) {
         return Ok(LimitStep::Within);
     }

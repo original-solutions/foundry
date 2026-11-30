@@ -705,6 +705,27 @@ pub fn regate_branch<'a>(seen: &'a Seen, run: &RunId) -> Option<&'a str> {
     }
 }
 
+/// Whether a resume is owed: an interruption whose resume (or relaunch) is not yet `sent`. The
+/// resume step sends it; the Factory view's slots read a run that owes one as waiting for a newer
+/// session, not as dead. `stop.rs`'s `building` skips on a wider rule (`relaunch || !sent`) of
+/// its own, which this is not.
+pub(crate) fn resume_owed(seen: &Seen) -> bool {
+    seen.interruption
+        .as_ref()
+        .is_some_and(|interruption| !interruption.sent)
+}
+
+/// How long a run has worked at `now_ms`, in milliseconds: its finished stretches
+/// ([`Seen::worked_ms`]) and the one under way since [`Seen::working_since`]. A `now_ms` before
+/// that start adds nothing ([`elapsed_ms`]), and the sum saturates. The time limit and the Factory
+/// view's minutes both read it.
+pub(crate) fn worked_ms_at(seen: &Seen, now_ms: u64) -> u64 {
+    let under_way = seen
+        .working_since
+        .map_or(0, |since| elapsed_ms(since, now_ms));
+    seen.worked_ms.saturating_add(under_way)
+}
+
 /// A relaunch that was decided and whose session the ledger does not name: the launch may have
 /// reached the worker.
 pub fn pending_relaunch(seen: &Seen) -> Option<&Relaunch> {
