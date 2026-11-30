@@ -1654,7 +1654,7 @@ fn keys_of(rig: &Rig, command: &str) -> Vec<String> {
 /// What a status written now lists as still to be removed: the worker's records as they stand,
 /// asked through the trait as the pass asks it.
 fn to_remove(rig: &Rig) -> Vec<HostWorkspace> {
-    Worker::to_remove(&rig.worker())
+    Worker::to_remove(&rig.worker()).expect("the Vims worker reads its records")
 }
 
 /// One pass's carry-on, through the trait as the pass calls it.
@@ -2223,7 +2223,7 @@ fn a_new_holder_sees_through_a_change_vims_answered_with_the_workspace_and_sends
     let fresh = rig.worker_with(Arc::default());
     tidy(&fresh);
     tidy(&fresh);
-    assert_eq!(Worker::to_remove(&fresh)[0].waits_on, None);
+    assert_eq!(Worker::to_remove(&fresh).unwrap()[0].waits_on, None);
     let stops = keys_of(&rig, "stop");
     assert!(
         stops.iter().all(|k| *k == format!("{KEY}/stop/1")),

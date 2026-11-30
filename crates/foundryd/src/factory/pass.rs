@@ -3818,26 +3818,33 @@ mod tests {
                 ),
             };
             // Read from the worker when the status is written, after the pass has acted.
-            rig.worker.inner.on_to_remove(vec![left.clone()]);
+            rig.worker.inner.on_to_remove(Some(vec![left.clone()]));
             rig.pass();
             assert_eq!(rig.status().to_remove, vec![left.clone()]);
-            // A pass that fails lists what its worker's records hold, and repeats the last good
-            // pass's list when its worker answers none: it may not have read the host at all.
-            rig.worker.inner.on_to_remove(Vec::new());
+            // A pass that fails lists what its worker's records hold now: here the workspace
+            // went during the failing pass.
+            rig.worker.inner.on_to_remove(Some(Vec::new()));
             rig.hub.fail("git/ref/heads/main", 1);
             rig.pass();
             assert!(rig.status().holds);
+            assert!(rig.status().to_remove.is_empty());
+            // One whose worker read no records repeats the last good pass's list.
+            rig.worker.inner.on_to_remove(Some(vec![left.clone()]));
+            rig.pass();
+            rig.worker.inner.on_to_remove(None);
+            rig.hub.fail("git/ref/heads/main", 1);
+            rig.pass();
             assert_eq!(rig.status().to_remove, vec![left.clone()]);
             // A pass that fails with no good pass before it still lists what the records hold.
             let mut rig = Rig::new();
-            rig.worker.inner.on_to_remove(vec![left.clone()]);
+            rig.worker.inner.on_to_remove(Some(vec![left.clone()]));
             rig.hub.fail("git/ref/heads/main", 1);
             rig.pass();
             assert!(rig.status().holds);
             assert_eq!(rig.status().to_remove, vec![left.clone()]);
             // And a pass whose config does not load.
             let mut rig = Rig::new();
-            rig.worker.inner.on_to_remove(vec![left.clone()]);
+            rig.worker.inner.on_to_remove(Some(vec![left.clone()]));
             rig.hub.lock().config = format!("{CONFIG}  autonomy: nonsense\n");
             rig.pass();
             assert!(rig.status().idle.is_some());

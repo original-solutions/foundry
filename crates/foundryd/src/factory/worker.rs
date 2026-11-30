@@ -2604,13 +2604,13 @@ mod tests {
             name: "fac/7-1".into(),
             waits_on: None,
         };
-        host.worker.on_to_remove(vec![left.clone()]);
+        host.worker.on_to_remove(Some(vec![left.clone()]));
         let routed = Routed {
             fleet: &fleet,
             host: Some(&host),
         };
         routed.tidy();
-        assert_eq!(routed.to_remove(), vec![left]);
+        assert_eq!(routed.to_remove(), Some(vec![left]));
         let tidied = |worker: &FakeWorker| {
             worker
                 .host_calls()
@@ -2624,7 +2624,8 @@ mod tests {
             fleet: &fleet,
             host: None,
         };
-        assert!(fleet_only.to_remove().is_empty());
+        // A fleet with no host reads no host records.
+        assert_eq!(fleet_only.to_remove(), None);
     }
 
     #[test]
