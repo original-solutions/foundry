@@ -29,14 +29,11 @@ export function useOnScreen<T extends Element>() {
  * works. A state change off screen is read when the card comes back. A failed read is tried again
  * on the timer; a workspace whose read was answered 404 or 400 (see `gone`) is not asked again, on
  * a timer or when a terminal changes state. Once its workspace is being archived, nothing is read. A card of this
- * machine's workspace and a line of the list read the same way. Every card and line, on any machine,
- * marks its workspace's pull request read (`shippingQuery`) out of date on the same change, for
- * `useCardPr` and the card's `ShipLine`; only a card of this machine's workspace reads its changes.
+ * machine's workspace and a line of the list read the same way.
  */
 export function useCardChanges(card: Card, onScreen: boolean) {
   const busy = card.rows.some((r) => r.glyph === "working");
   const workspace = card.workspace.id;
-  const client = useQueryClient();
   const leaving = useLeaving(workspace);
   const { data, error } = useQuery({
     ...changesQuery(workspace),
@@ -45,22 +42,28 @@ export function useCardChanges(card: Card, onScreen: boolean) {
     retry: false,
     refetchInterval: pollEvery(BOARD_BUSY_EVERY, busy),
   });
+  useStaleOnChange(card, leaving, changesQuery);
+  return { data, error, leaving };
+}
+
+/**
+ * Marks `card`'s workspace's read `query` out of date whenever one of its terminals changes state: read
+ * now by a reader on screen, otherwise when one comes on screen. Not while the workspace is being
+ * archived (`leaving`), nor once the read was answered 404 or 400: asking again would not change the
+ * answer (`gone`).
+ */
+function useStaleOnChange(card: Card, leaving: boolean, query: (workspace: string) => { queryKey: readonly unknown[] }) {
+  const workspace = card.workspace.id;
+  const client = useQueryClient();
   const states = card.rows.map((r) => `${r.terminal}:${r.glyph}`).join(" ");
   const last = useRef(states);
   useEffect(() => {
     if (last.current === states) return;
     last.current = states;
     if (leaving) return;
-    // A read last answered 404 or 400 is not asked again: asking again would not change the answer (`gone`).
-    const stale = (queryKey: readonly unknown[]) => {
-      if (!gone(client.getQueryState(queryKey)?.error)) void client.invalidateQueries({ queryKey, exact: true });
-    };
-    // Read now if on screen; otherwise marked out of date, and read when it comes on screen.
-    stale(changesQuery(workspace).queryKey);
-    // A turn that ends may have pushed or opened a pull request.
-    stale(shippingQuery(workspace).queryKey);
-  }, [states, client, workspace, leaving]);
-  return { data, error, leaving };
+    const { queryKey } = query(workspace);
+    if (!gone(client.getQueryState(queryKey)?.error)) void client.invalidateQueries({ queryKey, exact: true });
+  }, [states, client, workspace, leaving, query]);
 }
 
 /**
@@ -68,8 +71,9 @@ export function useCardChanges(card: Card, onScreen: boolean) {
  * nothing for a merged or closed one, or none. Read through the machine that owns the workspace
  * (`POST /api/workspaces/{id}/pr`), under the `shippingQuery` entry the Shipping lens and the card's
  * `ShipLine` share, so a workspace on any machine of the fleet has one. Only while the card is on
- * screen: when it comes on screen, and when `useCardChanges` marks the entry out of date as one of its
- * terminals changes state. No timer, and this hook asks for no read when the window comes back into
+ * screen: when it comes on screen, and when one of its terminals changes state (a turn that ends may
+ * have pushed or opened a pull request; a card of this machine's `ShipLine` reads the same entry
+ * again then). No timer, and this hook asks for no read when the window comes back into
  * focus or online, since each read is a GitHub read on the owner (a card of this machine keeps its
  * `ShipLine`'s own reads of the same entry). A workspace whose read was answered 404 or 400 (see `gone`) is
  * not asked again, even by a card mounted after the cache let go of the reads no card showed, since
@@ -97,5 +101,7 @@ export function useCardPr(card: Card, onScreen: boolean): PullRequest | undefine
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
   });
+  // Even where this hook reads nothing (a run that names its pull request), for the card's `ShipLine`.
+  useStaleOnChange(card, leaving, shippingQuery);
   return !told && data?.pr?.state === "open" ? data.pr : undefined;
 }

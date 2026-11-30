@@ -5,9 +5,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createContext, useContext, type ComponentProps } from "react";
 import type { AnyRecord, Changes, SessionState, Shipping } from "./api";
 import { archiveOf } from "./Archive";
+import { useCardPr } from "./cardChanges";
 import { buttonShape, pressed } from "./Modal";
 import { Board, BOARD_BUSY_EVERY } from "./Board";
 import { fleet, withFactory, type MachineView } from "./fleet";
+import { cards, type Card } from "./lanes";
 import { factoryStatus, factoryStatuses, ME, onCommit, OTHER, sample, session, settings, terminal, workspace } from "./test-fixtures";
 import { RETRY_EVERY } from "./poll";
 import { SHIPPING_STALE } from "./Shipping";
@@ -1559,6 +1561,18 @@ describe("A card's pull request", () => {
     expect(within(head).queryByRole("link", { name: "PR #7" })).toBeNull();
   });
 
+  it("reads again where this machine's factory card's branch stands when one of its terminals changes state, though its status names its pull request", async () => {
+    answers["/api/workspaces/w1/changes"] = () => json(200, { base: "main", commits: [], files: [] } satisfies Changes);
+    answers["/api/workspaces/w1/pr"] = () => json(200, { ...shipping(pr(12, "open")), branch: "fac-162" });
+    const statuses = factoryStatus("p1", { "original-solutions__foundry__162__1": ["w1"] });
+    statuses.p1.runs[0].pr_url = "https://github.com/original-solutions/foundry/pull/12";
+    const mine = (state: SessionState) => withFactory(fleet([sample(ME, 1), workspace(ME, "w1", "fac 162"), terminal(ME, "t1", "w1"), session(ME, "s1", "w1", "t1", state)], two()), statuses);
+    const { update } = await show(mine("working"), vi.fn(), {}, true);
+    await waitFor(() => expect(prOf("w1")).toBe(1));
+    update(mine("failed"));
+    await waitFor(() => expect(prOf("w1")).toBe(2));
+  });
+
   it("reads a card's pull request only once the card is on screen", async () => {
     startOnScreen = false;
     await show(fleet(peer(), two()), vi.fn(), {}, true);
@@ -1720,6 +1734,29 @@ describe("A card's pull request", () => {
     await show(withFactory(fleet([...records(), sample(OTHER, 1), workspace(OTHER, "w8", "fac 162"), terminal(OTHER, "t8", "w8"), session(OTHER, "s8", "w8", "t8", "working")], two()), statuses), vi.fn(), {}, true);
     const beside = within(card("fac 162")).getByRole("link", { name: "factory #162" }).parentElement!;
     expect((await within(beside).findByRole("link", { name: "PR #7" })).getAttribute("href")).toBe("https://github.com/o/r/pull/7");
+  });
+
+  it("reads a pull request again when a terminal changes state wherever its link is shown, with no other hook beside it", async () => {
+    const client = new QueryClient();
+    const of = (state: SessionState) => cards(fleet(peer(state), two())).find((c) => c.workspace.id === "w8")!;
+    function Link({ card }: { card: Card }) {
+      const pr = useCardPr(card, true);
+      return pr ? <a href={pr.url}>PR #{pr.number}</a> : null;
+    }
+    const view = render(
+      <QueryClientProvider client={client}>
+        <Link card={of("waiting_for_you")} />
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByRole("link", { name: "PR #7" })).toBeDefined();
+    answers["/api/workspaces/w8/pr"] = () => json(200, shipping(pr(9, "open")));
+    view.rerender(
+      <QueryClientProvider client={client}>
+        <Link card={of("failed")} />
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByRole("link", { name: "PR #9" })).toBeDefined();
+    expect(prOf("w8")).toBe(2);
   });
 
   it("links the open pull request on a line of the list, beside its title", async () => {

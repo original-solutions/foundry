@@ -503,8 +503,6 @@ function WorkspaceCard({ card, showMachine, onChanges, arrived = false }: { card
   const terminals = useTerminalActions();
   const leaving = useLeaving(workspace.id);
   const here = terminals?.here === machine.id;
-  // Every card marks its reads out of date as its terminals change state; only this machine's reads its changes.
-  const changes = useCardChanges(card, here && onScreen);
   const pr = useCardPr(card, onScreen);
   // The session offered the next step: the first idle one, on this machine, which can type into it.
   const idle = here && !leaving ? rows.find((r) => r.session && r.glyph === "ready") : undefined;
@@ -631,7 +629,7 @@ function WorkspaceCard({ card, showMachine, onChanges, arrived = false }: { card
       </ul>
       {terminals && here ? (
         <>
-          <ChangesFooter name={workspace.name} changes={changes} onOpen={() => onChanges(workspace.id)} />
+          <ChangesFooter card={card} onScreen={onScreen} onOpen={() => onChanges(workspace.id)} />
           <ShipLine
             workspace={workspace.id}
             name={workspace.name}
@@ -669,8 +667,8 @@ function CardSteps({ workspace, row }: { workspace: string; row: Card["rows"][nu
  * What the workspace changed since its base, at the foot of its card, read as `useCardChanges` says.
  * Only a card of this machine's workspace has one.
  */
-function ChangesFooter({ name, changes, onOpen }: { name: string; changes: ReturnType<typeof useCardChanges>; onOpen: () => void }) {
-  const { data, error, leaving } = changes;
+function ChangesFooter({ card, onScreen, onOpen }: { card: Card; onScreen: boolean; onOpen: () => void }) {
+  const { data, error, leaving } = useCardChanges(card, onScreen);
 
   let body: React.ReactNode;
   if (leaving) body = <span className="text-neutral-500">Archiving…</span>;
@@ -714,7 +712,7 @@ function ChangesFooter({ name, changes, onOpen }: { name: string; changes: Retur
     <button
       type="button"
       onClick={onOpen}
-      aria-label={`Changes in ${name}`}
+      aria-label={`Changes in ${card.workspace.name}`}
       title={error ? String(error.message) : words.changes}
       className="mt-auto flex flex-col gap-1.5 border-t border-neutral-800 bg-neutral-950/40 px-4 py-2.5 text-left text-xs transition-colors hover:bg-neutral-800/50"
     >
