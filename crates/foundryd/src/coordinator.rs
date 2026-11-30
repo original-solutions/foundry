@@ -4931,7 +4931,7 @@ mod tests {
         let stored = stored_host(&h).await.unwrap();
         assert!(stored.on);
         assert_eq!(stored.login, "tomkaczocha");
-        assert_eq!(h.vims.calls().len(), 2);
+        assert_eq!(h.vims.calls().len(), 3);
     }
 
     #[tokio::test]
@@ -5247,13 +5247,20 @@ mod tests {
     #[tokio::test]
     async fn turning_vims_on_is_refused_for_a_template_that_gives_no_vcpu() {
         let h = hosted(|_| {});
-        linked(&h.vims, "tomkaczocha");
+        h.vims.on(
+            "github",
+            Reply::ok(
+                r#"{"installations":[{"account":{"login":"Trilogy-Care"},"login":"tomkaczocha"}]}"#,
+            ),
+        );
         h.vims.on(
             "templates show",
             Reply::ok(
                 r#"{"template":{"name":"t","sources":[{"repo":"Trilogy-Care/portal","path":"/w"}]}}"#,
             ),
         );
+        h.vims
+            .on("profile show", Reply::ok(r#"{"skills":["factory-build"]}"#));
         let (why, field) = refusal(&h, &turn_on("portal")).await;
         assert_eq!(field, Some("template"));
         assert!(why.contains("the template gives no vCPU"), "{why}");
@@ -5263,7 +5270,13 @@ mod tests {
     #[tokio::test]
     async fn turning_vims_on_is_refused_for_a_profile_without_the_factory_build_skill() {
         let h = hosted(|_| {});
-        linked(&h.vims, "tomkaczocha");
+        h.vims.on(
+            "github",
+            Reply::ok(
+                r#"{"installations":[{"account":{"login":"Trilogy-Care"},"login":"tomkaczocha"}]}"#,
+            ),
+        );
+        h.vims.on("templates show", good_template());
         h.vims
             .on("profile show", Reply::ok(r#"{"skills":["other"]}"#));
         let (why, field) = refusal(&h, &turn_on("portal")).await;
@@ -5772,8 +5785,8 @@ mod tests {
         )
         .await;
         assert!(waited.is_err(), "the edit went on waiting");
-        // One ask is two calls: the logins, and the template.
-        assert_eq!(h.vims.calls().len(), 2, "{:?}", h.vims.calls());
+        // One ask is three calls: the logins, the template, and the profile.
+        assert_eq!(h.vims.calls().len(), 3, "{:?}", h.vims.calls());
     }
 
     #[tokio::test]
