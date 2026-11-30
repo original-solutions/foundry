@@ -6300,8 +6300,28 @@ mod tests {
             assert_eq!(out.schedules[&sid(1)].fired, Some(500));
         }
 
+        /// `schedule` as an item stores it: without the fields no item shows.
+        fn hidden(mut schedule: Schedule) -> Schedule {
+            schedule.fired = None;
+            schedule.armed = 0;
+            schedule
+        }
+
+        /// The two schedule values the item for schedule 1 holds, kept then lost.
+        fn item_values(settings: &SharedSettings) -> (Schedule, Schedule) {
+            let item = &settings.overwritten[&key(1)];
+            match (&item.kept, &item.lost) {
+                (Some(SettingValue::Schedule(kept)), Some(SettingValue::Schedule(lost))) => {
+                    (kept.clone(), lost.clone())
+                }
+                other => panic!("not two schedules: {other:?}"),
+            }
+        }
+
+        // Replaces `two_sides_that_differ_only_in_fired_raise_no_overwritten_item_in_either_order`:
+        // merge treats a fired-only difference as it treats every other, and attention hides it.
         #[test]
-        fn two_sides_that_differ_only_in_fired_raise_no_overwritten_item_in_either_order() {
+        fn two_sides_that_differ_only_in_fired_hold_an_item_whose_two_values_are_equal() {
             let start = numbered(&holding(&[]), &create(sched(1, 1, "daily")), id(A));
             let mut d1 = sched(1, 1, "daily");
             d1.fired = Some(300);
@@ -6315,7 +6335,9 @@ mod tests {
             );
             let b = numbered(&start, &create(d1.clone()), id(B));
             let out = merged(&a, &b);
-            assert!(out.overwritten.is_empty(), "{:?}", out.overwritten);
+            assert_eq!(out.overwritten.len(), 1, "{:?}", out.overwritten);
+            let (kept, lost) = item_values(&out);
+            assert_eq!(kept, lost);
             assert_eq!(out.schedules[&sid(1)].fired, Some(400));
             // The other way: B has the higher stamp and the earlier slot.
             let a = numbered(&start, &create(d2), id(A));
@@ -6325,7 +6347,9 @@ mod tests {
                 id(B),
             );
             let out = merged(&a, &b);
-            assert!(out.overwritten.is_empty(), "{:?}", out.overwritten);
+            assert_eq!(out.overwritten.len(), 1, "{:?}", out.overwritten);
+            let (kept, lost) = item_values(&out);
+            assert_eq!(kept, lost);
             assert_eq!(out.schedules[&sid(1)].fired, Some(400));
         }
 
@@ -6365,7 +6389,7 @@ mod tests {
             let c = numbered(&start, &create(pause.clone()), id(C));
             let a = numbered(
                 &numbered(&start, &create(f300.clone()), id(A)),
-                &create(f300),
+                &create(f300.clone()),
                 id(A),
             );
             let b = numbered(&start, &create(f400.clone()), id(B));
@@ -6384,10 +6408,13 @@ mod tests {
                     first.overwritten
                 );
             }
+            // A pause lost in a three-sided split can be superseded by a later fire-vs-fire item,
+            // as the latest-lost rule does for every setting: the item is the two fires, which
+            // read the same, and it is about the later fire's loss.
             let item = &first.overwritten[&key(1)];
-            assert_eq!(item.kept, Some(SettingValue::Schedule(f400)));
-            assert_eq!(item.lost, Some(SettingValue::Schedule(pause)));
-            assert_eq!(item.lost_stamp, c.stamps[&StampKey::Setting(key(1))]);
+            assert_eq!(item.kept, Some(SettingValue::Schedule(hidden(f400))));
+            assert_eq!(item.lost, Some(SettingValue::Schedule(hidden(f300))));
+            assert_eq!(item.lost_stamp, a.stamps[&StampKey::Setting(key(1))]);
         }
 
         #[test]
@@ -6424,13 +6451,15 @@ mod tests {
                 );
             }
             let item = &first.overwritten[&key(1)];
-            assert_eq!(item.kept, Some(SettingValue::Schedule(pause)));
-            assert_eq!(item.lost, Some(SettingValue::Schedule(f400)));
+            assert_eq!(item.kept, Some(SettingValue::Schedule(hidden(pause))));
+            assert_eq!(item.lost, Some(SettingValue::Schedule(hidden(f400))));
             assert_eq!(item.lost_stamp, b.stamps[&StampKey::Setting(key(1))]);
         }
 
+        // Replaces `two_resumes_that_differ_only_in_armed_raise_no_item_in_either_order`: an item
+        // is held, and its two values are equal, so attention shows nothing.
         #[test]
-        fn two_resumes_that_differ_only_in_armed_raise_no_item_in_either_order() {
+        fn two_resumes_that_differ_only_in_armed_hold_an_item_whose_two_values_are_equal() {
             let mut paused = sched(1, 1, "daily");
             paused.paused = true;
             let start = numbered(&holding(&[]), &create(paused), id(A));
@@ -6439,22 +6468,176 @@ mod tests {
             let mut r2 = sched(1, 1, "daily");
             r2.armed = 2000;
             let (a, b) = split(&start, &create(r1), &create(r2));
-            let out = merged(&a, &b);
-            assert!(out.overwritten.is_empty(), "{:?}", out.overwritten);
+            for out in [merged(&a, &b), merged(&b, &a)] {
+                assert_eq!(out.overwritten.len(), 1, "{:?}", out.overwritten);
+                let (kept, lost) = item_values(&out);
+                assert_eq!(kept, lost);
+            }
             // A resume against a fire is the same value but for `armed` and `fired`.
             let mut fire = sched(1, 1, "daily");
             fire.fired = Some(500);
             let (a, b) = split(&start, &create(sched(1, 1, "daily")), &create(fire));
             let out = merged(&a, &b);
-            assert!(out.overwritten.is_empty(), "{:?}", out.overwritten);
-            // A pause against a fire still shows: `paused` is shown.
+            assert_eq!(out.overwritten.len(), 1, "{:?}", out.overwritten);
+            let (kept, lost) = item_values(&out);
+            assert_eq!(kept, lost);
+            // A pause against a fire shows: `paused` differs.
             let mut pause = sched(1, 1, "daily");
             pause.paused = true;
             let mut fire = sched(1, 1, "daily");
             fire.fired = Some(500);
             let start = numbered(&holding(&[]), &create(sched(1, 1, "daily")), id(A));
             let (a, b) = split(&start, &create(pause), &create(fire));
-            assert_eq!(merged(&a, &b).overwritten.len(), 1);
+            let out = merged(&a, &b);
+            assert_eq!(out.overwritten.len(), 1);
+            let (kept, lost) = item_values(&out);
+            assert_ne!(kept, lost);
+        }
+
+        #[test]
+        fn an_item_about_a_schedule_stores_both_values_without_fired_and_armed() {
+            let start = numbered(&holding(&[]), &create(sched(1, 1, "daily")), id(A));
+            let mut fire = sched(1, 1, "daily");
+            fire.fired = Some(500);
+            fire.armed = 700;
+            let mut pause = sched(1, 1, "daily");
+            pause.paused = true;
+            pause.armed = 800;
+            let (a, b) = split(&start, &create(pause), &create(fire));
+            let out = merged(&a, &b);
+            let (kept, lost) = item_values(&out);
+            for value in [kept, lost] {
+                assert_eq!((value.fired, value.armed), (None, 0), "{value:?}");
+            }
+            // The value that holds keeps its own fields.
+            assert_eq!(out.schedules[&sid(1)].fired, Some(500));
+        }
+
+        #[test]
+        fn three_sides_fire_once_fire_twice_pause_keep_a_stored_item_without_fired_and_armed() {
+            let start = numbered(&holding(&[]), &create(sched(1, 1, "daily")), id(A));
+            let mut f400 = sched(1, 1, "daily");
+            f400.fired = Some(400);
+            let mut f300 = sched(1, 1, "daily");
+            f300.fired = Some(300);
+            let mut pause = sched(1, 1, "daily");
+            pause.paused = true;
+            // F: B fires once. G: C fires twice. X: A pauses, three edits up.
+            let f = numbered(&start, &create(f400), id(B));
+            let g = numbered(
+                &numbered(&start, &create(f300.clone()), id(C)),
+                &create(f300),
+                id(C),
+            );
+            let x = numbered(
+                &numbered(
+                    &numbered(&start, &create(pause.clone()), id(A)),
+                    &create(pause.clone()),
+                    id(A),
+                ),
+                &create(pause),
+                id(A),
+            );
+            let results = every_order([&f, &g, &x]);
+            let (_, first) = &results[0];
+            for (order, result) in &results {
+                assert!(
+                    same_settings(result, first),
+                    "{order} gives {:?}, not {:?}",
+                    result.overwritten,
+                    first.overwritten
+                );
+            }
+            let (kept, lost) = item_values(first);
+            for value in [kept, lost] {
+                assert_eq!((value.fired, value.armed), (None, 0), "{value:?}");
+            }
+        }
+
+        /// A dismissal of an item about a schedule holds in every order of merging, against a
+        /// side that fires later without having seen either edit: whatever item results reads
+        /// the same on both sides.
+        #[test]
+        fn a_dismissal_and_a_later_fire_reach_one_result_in_any_order() {
+            let start = numbered(&holding(&[]), &create(sched(1, 1, "daily")), id(A));
+            let mut pause = sched(1, 1, "daily");
+            pause.paused = true;
+            let mut f300 = sched(1, 1, "daily");
+            f300.fired = Some(300);
+            let mut late = sched(1, 1, "daily");
+            late.fired = Some(600);
+            let paused = numbered(&start, &create(pause), id(C));
+            let fired = numbered(
+                &numbered(&start, &create(f300.clone()), id(A)),
+                &create(f300),
+                id(A),
+            );
+            // X1 holds an item about the pause that lost to the fire; X2 dismissed it.
+            let x1 = merged(&fired, &paused);
+            assert_eq!(x1.overwritten.len(), 1);
+            let x2 = numbered(&x1, &Edit::Dismiss { setting: key(1) }, id(A));
+            assert!(x2.overwritten.is_empty());
+            // B saw neither edit and fired later than the dismissal.
+            let mut b = numbered(&start, &create(late.clone()), id(B));
+            for _ in 0..4 {
+                b = numbered(&b, &create(late.clone()), id(B));
+            }
+            assert!(
+                b.stamps[&StampKey::Setting(key(1))] > x2.stamps[&StampKey::Overwritten(key(1))]
+            );
+            let results = every_order([&x1, &x2, &b]);
+            let (_, first) = &results[0];
+            for (order, result) in &results {
+                assert!(
+                    same_settings(result, first),
+                    "{order} gives {:?}, not {:?}",
+                    result.overwritten,
+                    first.overwritten
+                );
+                if result.overwritten.contains_key(&key(1)) {
+                    let (kept, lost) = item_values(result);
+                    assert_eq!(kept, lost, "{order}");
+                }
+            }
+        }
+
+        /// As above, where B had merged the pause and then resumed.
+        #[test]
+        fn a_dismissal_and_a_later_resume_that_saw_the_pause_reach_one_result_in_any_order() {
+            let start = numbered(&holding(&[]), &create(sched(1, 1, "daily")), id(A));
+            let mut pause = sched(1, 1, "daily");
+            pause.paused = true;
+            let mut f300 = sched(1, 1, "daily");
+            f300.fired = Some(300);
+            let mut resume = sched(1, 1, "daily");
+            resume.fired = Some(500);
+            let paused = numbered(&start, &create(pause), id(C));
+            let fired = numbered(
+                &numbered(&start, &create(f300.clone()), id(A)),
+                &create(f300),
+                id(A),
+            );
+            let x1 = merged(&fired, &paused);
+            let x2 = numbered(&x1, &Edit::Dismiss { setting: key(1) }, id(A));
+            // B merged C's pause, then resumed, five times over.
+            let mut b = merged(&start, &paused);
+            for _ in 0..5 {
+                b = numbered(&b, &create(resume.clone()), id(B));
+            }
+            let results = every_order([&x1, &x2, &b]);
+            let (_, first) = &results[0];
+            for (order, result) in &results {
+                assert!(
+                    same_settings(result, first),
+                    "{order} gives {:?}, not {:?}",
+                    result.overwritten,
+                    first.overwritten
+                );
+                if result.overwritten.contains_key(&key(1)) {
+                    let (kept, lost) = item_values(result);
+                    assert_eq!(kept, lost, "{order}");
+                }
+            }
         }
 
         #[test]

@@ -2274,6 +2274,73 @@ mod tests {
     }
 
     #[test]
+    fn an_overwritten_schedule_whose_two_values_read_the_same_raises_no_item() {
+        use foundry_proto::ids::ScheduleId;
+        use foundry_proto::settings::{Schedule, When};
+
+        let mut world = World::new();
+        let me = world.me;
+        let schedule = Schedule {
+            id: ScheduleId::random(),
+            project: ProjectId::random(),
+            base: String::new(),
+            name: "triage".into(),
+            model: "opus".into(),
+            prompt: "a prompt".into(),
+            when: When::Weekday { hour: 9, minute: 0 },
+            zone: "Australia/Brisbane".into(),
+            paused: false,
+            armed: 0,
+            fired: None,
+        };
+        world
+            .settings
+            .schedules
+            .insert(schedule.id, schedule.clone());
+        let item = |kept: Option<Schedule>, lost: Option<Schedule>| Overwritten {
+            kept: kept.map(SettingValue::Schedule),
+            lost: lost.map(SettingValue::Schedule),
+            lost_stamp: Stamp { seq: 2, by: me },
+        };
+        // Equal: hidden.
+        world.settings.overwritten.insert(
+            SettingKey::Schedule(schedule.id),
+            item(Some(schedule.clone()), Some(schedule.clone())),
+        );
+        assert!(world.of(Kind::SettingOverwritten).is_empty());
+        // A pause differs: shown, with the text the other test pins.
+        let paused = Schedule {
+            paused: true,
+            ..schedule.clone()
+        };
+        world.settings.overwritten.insert(
+            SettingKey::Schedule(schedule.id),
+            item(Some(schedule.clone()), Some(paused.clone())),
+        );
+        let items = world.of(Kind::SettingOverwritten);
+        assert_eq!(items.len(), 1, "{items:?}");
+        assert!(
+            items[0].what.contains(
+                "edited the schedule triage: kept Weekdays at 09:00 \u{b7} Australia/Brisbane; \
+                 replaced Weekdays at 09:00 \u{b7} Australia/Brisbane \u{b7} paused"
+            ),
+            "{}",
+            items[0].what
+        );
+        // A removal is shown, on either side.
+        world.settings.overwritten.insert(
+            SettingKey::Schedule(schedule.id),
+            item(None, Some(schedule.clone())),
+        );
+        assert_eq!(world.of(Kind::SettingOverwritten).len(), 1);
+        world.settings.overwritten.insert(
+            SettingKey::Schedule(schedule.id),
+            item(Some(schedule.clone()), None),
+        );
+        assert_eq!(world.of(Kind::SettingOverwritten).len(), 1);
+    }
+
+    #[test]
     fn a_schedule_in_words_reads_each_shape() {
         use foundry_proto::settings::{Day, When};
         for (when, words) in [
