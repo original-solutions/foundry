@@ -73,7 +73,7 @@ Switch from **Turns** to **Files** to see the same steps by what they touched. E
 
 A shell has no steps. Open a session to follow what it does. On a phone Steps takes the whole screen.
 
-Only the machine that runs a session keeps its steps, and only since its daemon last started. For a session on another machine, or one that began before a restart, Steps says it cannot show them.
+A session's steps are kept by the machine that runs it, and only since its daemon last started. For a session on another machine, Steps asks that machine and shows the steps it answers with. A session that began before its machine's daemon restarted has none: Steps says they are gone. If that machine is offline, Steps says "peer is offline". If it runs an older Foundry, which cannot send its steps, Steps says so and stops reading them.
 
 ## Find in the scrollback
 
@@ -96,7 +96,7 @@ On a narrow screen there is no Find button in the header. Use **Find in scrollba
 
 **Changes** opens a sheet with everything the workspace changed since it left its base branch, committed or not. It reads the changes again every 3 seconds, so you see edits as Claude makes them.
 
-Only the machine that holds a workspace can read its changes. For a workspace on another machine, the sheet says it could not read them. Open that machine's own UI to see them.
+For a workspace on another machine, the sheet asks the machine that holds it and shows the changes that machine answers with. If that machine is offline, the sheet says "Could not read the changes: peer is offline." and tries again every 10 seconds. If it runs an older Foundry, which cannot send its changes, the sheet says it could not read them, with that machine's answer, and stops reading them.
 
 The top shows the branch and its base, the lines added and removed, the file count, how many files are **uncommitted** and how many commits there are. Below it is a list of files and each file's diff. A letter beside each file says whether it was added, modified, deleted or renamed, or is new and not yet in git. Each diff is coloured as code in its file's language. Where a line was changed rather than added, the words that changed are marked on the old line and the new one.
 
