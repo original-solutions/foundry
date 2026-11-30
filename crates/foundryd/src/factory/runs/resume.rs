@@ -8123,4 +8123,33 @@ mod tests {
             assert!(gate_running(&rig.events(&run)));
         }
     }
+    /// Green already: guards the `round: MACHINE` filter `read_round` matches on. A feedback
+    /// round's machine steps are the same shape as a resume's and name another machine.
+    #[test]
+    fn the_resume_round_reader_ignores_the_machine_steps_of_a_feedback_round() {
+        let (a, b, w) = (0xa, 0xb, 0xc);
+        let id = |n: u128| uuid::Uuid::from_u128(n);
+        let rig = Rig::new();
+        let run = run_id(1);
+        building(&rig, &run);
+        rig.write(
+            &run,
+            Event::SessionInterrupted {
+                resumes: 1,
+                relaunch: false,
+                run_ordinal: None,
+                branch: None,
+                t3_error: None,
+                ended_in_pass: 0,
+            },
+        );
+        rig.step(&run, &format!("resume-machine 1 {}", id(a)));
+        rig.step(&run, &format!("resume-workspace 1 {}", id(w)));
+        rig.step(&run, &format!("feedback-machine 1 {}", id(b)));
+        rig.step(&run, &format!("feedback-machine-given-up 1 {}", id(b)));
+        let round = read_round(&rig.events(&run)).unwrap();
+        assert_eq!(round.target, Some(Target::Machine(MachineId(id(a)))));
+        assert_eq!(round.workspace, Some(WorkspaceId(id(w))));
+        assert!(round.gave_up.is_empty());
+    }
 }
