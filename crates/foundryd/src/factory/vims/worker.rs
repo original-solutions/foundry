@@ -21,6 +21,13 @@
 //! a keyed step recorded before it is sent, and [`VimsWorker::tidy`] carries every one still
 //! owed on, each pass, until Vims has done it. Turns and the gate's workspace are other issues'
 //! (#362, #363); their calls answer as the doc of each says.
+//!
+//! A worker given a [`Room`] (see [`VimsWorker::paced`]) starts a create or a start only when the
+//! conditions of P2c's "Claiming" hold and the vCPU of the workspaces its records hold as running
+//! leaves room for the machine ([`room`](super::room)). A create or a start Vims refuses for quota,
+//! credit or a member's limit, or that is held back, waits where it is: [`VimsState`] keeps the
+//! wait, with Vims's reason, and [`Worker::host_place`] and [`Worker::host_state`] say it. Such a
+//! wait spends no retry and holds no slot for a create that was refused.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -35,9 +42,10 @@ use foundry_proto::record::{Record, Workspace};
 use foundry_proto::state::TerminalState;
 
 use super::ids::{session_id, setup_terminal, workspace_id};
+use super::room::{self, Ask, NotReady, Sizes};
 use super::{
-    Change, Egress, Exec, OpState, Operation, Refusal, Role, Step, Template, Vims, VimsError,
-    WorkspaceState, key,
+    Change, Egress, Exec, Limit, OpState, Operation, Refusal, Role, Step, Template, Vims,
+    VimsError, WorkspaceState, key,
 };
 use crate::factory::gate;
 use crate::factory::github::read::{is_branch_path, is_plain_ref_name};
@@ -45,7 +53,8 @@ use crate::factory::github::{OtherKind, Tracker, TrackerError};
 use crate::factory::messages::Message;
 use crate::factory::runs::progress::{build_name, feedback_name, resume_name};
 use crate::factory::worker::{
-    CreateWorkspace, Guard, HostSource, HostWorker, Target, Worker, WorkerError,
+    CreateWorkspace, Guard, HostPlace, HostSource, HostState, HostWorker, Target, Worker,
+    WorkerError,
 };
 use crate::factory::{config, github_repo, text};
 use crate::sessions::factory::{FactoryStart, SendRefused};
@@ -100,6 +109,37 @@ pub enum SetupState {
     Unknown { reason: String },
 }
 
+/// What a pass gives a worker to pace its creates and starts by (P2c, "Claiming").
+#[derive(Clone, Debug)]
+pub struct Room {
+    /// Whether the conditions hold, as [`room::ready`] read them this pass, with the machines'
+    /// sizes; or why not.
+    pub ready: Result<Sizes, NotReady>,
+    /// `host:vims.vcpu_limit`.
+    pub vcpu_limit: u32,
+    /// How long after a refusal for credit or a member's limit a step is sent again:
+    /// `feedback_seconds`.
+    pub retry_after: Duration,
+    /// Now on the sleep-counting clock.
+    pub now: Duration,
+}
+
+/// What a create or a start waits on, as this holder knows it.
+#[derive(Clone, Debug)]
+struct Wait {
+    run: RunId,
+    /// Why, in Vims's words when Vims refused it, through P2's comment rule.
+    reason: String,
+    /// When the wait began, on the sleep-counting clock.
+    since: Duration,
+    /// The limit Vims last refused it for, and when.
+    refused: Option<(Limit, Duration)>,
+}
+
+/// What the state keeps of a run's waits and of a refused create that has no record of a wait:
+/// a create found after a restart, whose refusal this holder never saw.
+pub const RESTART_WAIT: &str = "a create Vims refused waits to be sent again";
+
 /// What a holder keeps in memory for the life of the factory service: since when `vims` has not
 /// answered, and for each workspace how its setup stands, the operation of each key it has seen
 /// taken and the path of its checkout. Nothing here is the only note of anything: after a
@@ -113,6 +153,11 @@ pub struct VimsState {
 struct Inner {
     silent_since: Option<Duration>,
     workspaces: HashMap<WorkspaceId, Known>,
+    /// What each workspace's create or start waits on, by the workspace's id, which a create
+    /// not yet made has too: it is worked out from the run and the role.
+    waits: HashMap<WorkspaceId, Wait>,
+    /// The time each run waited in waits that have ended.
+    waited: HashMap<RunId, Duration>,
 }
 
 #[derive(Debug, Default)]
@@ -232,7 +277,93 @@ impl VimsState {
 
     /// Forgets `workspace`, which Vims has removed.
     fn forget(&self, workspace: WorkspaceId) {
-        self.lock().workspaces.remove(&workspace);
+        let mut inner = self.lock();
+        inner.workspaces.remove(&workspace);
+        inner.waits.remove(&workspace);
+    }
+
+    /// Notes that the create or start of `workspace` is held back for `reason`, at `now`. A wait
+    /// that Vims's refusal began keeps Vims's reason.
+    fn hold(&self, workspace: WorkspaceId, run: &RunId, reason: &str, now: Duration) {
+        let mut inner = self.lock();
+        let wait = inner.waits.entry(workspace).or_insert_with(|| Wait {
+            run: run.clone(),
+            reason: reason.to_owned(),
+            since: now,
+            refused: None,
+        });
+        if wait.refused.is_none() {
+            reason.clone_into(&mut wait.reason);
+        }
+    }
+
+    /// Notes that Vims refused the create or start of `workspace` for `limit` at `now`, with
+    /// `reason`.
+    fn refuse(
+        &self,
+        workspace: WorkspaceId,
+        run: &RunId,
+        reason: &str,
+        limit: Limit,
+        now: Duration,
+    ) {
+        let mut inner = self.lock();
+        let wait = inner.waits.entry(workspace).or_insert_with(|| Wait {
+            run: run.clone(),
+            reason: reason.to_owned(),
+            since: now,
+            refused: None,
+        });
+        reason.clone_into(&mut wait.reason);
+        wait.refused = Some((limit, now));
+    }
+
+    /// Ends the wait of `workspace`: Vims took its step. Its time is kept for the run.
+    fn clear_wait(&self, workspace: WorkspaceId, now: Duration) {
+        let mut inner = self.lock();
+        if let Some(wait) = inner.waits.remove(&workspace) {
+            let waited = now.saturating_sub(wait.since);
+            let total = inner.waited.entry(wait.run).or_default();
+            *total = total.saturating_add(waited);
+        }
+    }
+
+    /// The limit and the time of the refusal `workspace` waits on, when Vims refused it.
+    fn refusal(&self, workspace: WorkspaceId) -> Option<(Limit, Duration)> {
+        self.lock().waits.get(&workspace)?.refused
+    }
+
+    /// What the run waits on: Vims's reason when a refusal began a wait, else the reason of a
+    /// step held back.
+    fn waits_of(&self, run: &RunId) -> Option<String> {
+        let inner = self.lock();
+        let mut of_run: Vec<&Wait> = inner.waits.values().filter(|w| w.run == *run).collect();
+        of_run.sort_by_key(|w| (w.refused.is_none(), w.since));
+        of_run.first().map(|w| w.reason.clone())
+    }
+
+    /// The reason of a refusal `run` waits on, if one.
+    fn refused_reason(&self, run: &RunId) -> Option<String> {
+        let inner = self.lock();
+        inner
+            .waits
+            .values()
+            .filter(|w| w.run == *run && w.refused.is_some())
+            .map(|w| (w.since, w.reason.clone()))
+            .min()
+            .map(|(_, reason)| reason)
+    }
+
+    /// How long `run` has waited at `now`: the waits that ended and the ones still open.
+    fn waited(&self, run: &RunId, now: Duration) -> Duration {
+        let inner = self.lock();
+        let open: Duration = inner
+            .waits
+            .values()
+            .filter(|w| w.run == *run)
+            .map(|w| now.saturating_sub(w.since))
+            .sum();
+        inner.waited.get(run).copied().unwrap_or_default() + open
     }
 
     fn keep_checkout(&self, workspace: WorkspaceId, path: &str) {
@@ -497,6 +628,14 @@ pub struct VimsWorker<'a> {
     tracker: &'a dyn Tracker,
     scope: Scope,
     runs: Mutex<Vec<HostRun>>,
+    /// What paces its creates and starts this pass: `None` is a worker that asks nothing of
+    /// the conditions or the room.
+    paced: Option<Room>,
+    /// The runs the pass took a run slot for, so a create Vims refused may be sent again.
+    granted: Mutex<HashSet<RunId>>,
+    /// The workspaces whose create or start this pass sent and Vims has not answered: they count
+    /// as running.
+    unanswered: Mutex<HashSet<WorkspaceId>>,
 }
 
 impl<'a> VimsWorker<'a> {
@@ -521,7 +660,23 @@ impl<'a> VimsWorker<'a> {
             tracker,
             scope,
             runs: Mutex::new(runs),
+            paced: None,
+            granted: Mutex::default(),
+            unanswered: Mutex::default(),
         }
+    }
+
+    /// The worker, paced by `room` for this pass: its creates, starts and retries wait for the
+    /// conditions and the room, and [`Worker::room`] says whether a claim or a gate has any.
+    #[must_use]
+    pub fn paced(mut self, room: Room) -> Self {
+        self.paced = Some(room);
+        self
+    }
+
+    /// Now on the sleep-counting clock, as the pass gave it.
+    fn now(&self) -> Duration {
+        self.paced.as_ref().map_or(Duration::ZERO, |room| room.now)
     }
 
     /// [`new`](Self::new) with the records read from `store` now, the lock let go after.
@@ -909,6 +1064,9 @@ impl<'a> VimsWorker<'a> {
                     &key(run, entry.role, step, attempt),
                     &operation.id,
                 );
+                if *step == Step::Create {
+                    self.state.clear_wait(workspace, self.now());
+                }
                 if *step == Step::Create
                     && let Some(vims_id) = operation.workspace
                 {
@@ -918,12 +1076,25 @@ impl<'a> VimsWorker<'a> {
             Err(VimsError::Refused { refusal, .. }) => match retry(step, &refusal) {
                 Retry::Again => {
                     self.next_attempt(run, entry.role, step, attempt)?;
+                    if let Some(limit) = refusal.limit {
+                        let reason = text::for_comment(&format!("Vims refused it: {refusal}"));
+                        self.state
+                            .refuse(workspace, run, &reason, limit, self.now());
+                    }
                 }
                 Retry::Fail(output) => self
                     .state
                     .set_setup(workspace, SetupState::Failed { code: None, output }),
             },
-            Err(_) => {}
+            Err(_) => {
+                // No answer: Vims may have taken the create, so this pass counts it as running.
+                if *step == Step::Create {
+                    self.unanswered
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .insert(workspace);
+                }
+            }
         }
         Ok(())
     }
@@ -1027,6 +1198,11 @@ impl<'a> VimsWorker<'a> {
             .op_for(vims, workspace, &key)
             .map_err(|e| from_vims(&format!("looking up the {step} step"), &e))?;
         let Some(operation) = found else {
+            // A create Vims refused for a limit is tried again under the next attempt, once it
+            // has a slot, its interval has passed and there is room (P2c, "Claiming").
+            if step == Step::Create && attempt > 1 && self.hold_retry(vims, run, workspace) {
+                return Ok(());
+            }
             // Vims never took it: sent now, under its key.
             let sent = self.send(vims, run, &entry, &step, attempt)?;
             return self.sent(run, &entry, &step, attempt, sent);
@@ -1162,6 +1338,8 @@ impl Worker for VimsWorker<'_> {
         }
         let shape = Shape::of(&request.checkout)?;
         let vims = self.client()?;
+        // The conditions and the room first: nothing is written or sent for a create that waits.
+        self.start_room(vims, &run, id, None, |sizes| sizes.build)?;
         // Read before every round's first create, never copied from another role's.
         let chosen = self.template(vims)?;
         let (commit, setup) = self.setup(&shape)?;
@@ -1279,6 +1457,37 @@ impl Worker for VimsWorker<'_> {
     fn to_remove(&self) -> Option<Vec<HostWorkspace>> {
         Some(VimsWorker::to_remove(self))
     }
+
+    /// The conditions of "Claiming" and room for the machine of the gate's template, or the
+    /// build template's.
+    fn room(&self, gate: bool) -> Result<(), String> {
+        let Some(room) = &self.paced else {
+            return Ok(());
+        };
+        let sizes = room.ready.clone().map_err(|why| why.reason().to_owned())?;
+        let vims = self.client().map_err(|error| match error {
+            WorkerError::Unreachable(why)
+            | WorkerError::Failed(why)
+            | WorkerError::NotWritten(why) => why,
+        })?;
+        let vcpu = if gate { sizes.gate } else { sizes.build };
+        self.room_for(vims, room, sizes, vcpu, None)
+    }
+
+    fn host_state(&self) -> Option<HostState> {
+        Some(self.state_of())
+    }
+
+    fn host_place(&self, run: &RunId) -> Option<HostPlace> {
+        self.place_of(run)
+    }
+
+    fn grant(&self, run: &RunId) {
+        self.granted
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(run.clone());
+    }
 }
 
 impl HostWorker for VimsWorker<'_> {
@@ -1305,6 +1514,7 @@ impl HostWorker for VimsWorker<'_> {
 #[derive(Debug, Default)]
 pub struct VimsView {
     online: bool,
+    ready: Option<Result<Sizes, NotReady>>,
     unreachable: Duration,
     workspaces: Vec<Record<Workspace>>,
     terminals: BTreeMap<TerminalId, (TerminalState, Option<i32>)>,
@@ -1327,8 +1537,41 @@ impl VimsView {
         me: MachineId,
         now: Duration,
     ) -> VimsView {
-        let online = vims
-            .is_some_and(|vims| matches!(vims.github(), Ok(_) | Err(VimsError::Refused { .. })));
+        Self::read_with(vims, state, runs, project, me, now, None)
+    }
+
+    /// [`read`](Self::read) that also checks the conditions of P2c's "Claiming" for the project
+    /// `ask` names, from the same one `vims github` and the templates' and the profile's reads:
+    /// [`readiness`](Self::readiness) says what they found.
+    pub fn read_asked(
+        vims: Option<&dyn Vims>,
+        state: &VimsState,
+        runs: &[HostRun],
+        project: ProjectId,
+        me: MachineId,
+        now: Duration,
+        ask: &Ask<'_>,
+    ) -> VimsView {
+        Self::read_with(vims, state, runs, project, me, now, Some(ask))
+    }
+
+    fn read_with(
+        vims: Option<&dyn Vims>,
+        state: &VimsState,
+        runs: &[HostRun],
+        project: ProjectId,
+        me: MachineId,
+        now: Duration,
+        ask: Option<&Ask<'_>>,
+    ) -> VimsView {
+        let github = vims.map(|vims| vims.github());
+        let online = matches!(github, Some(Ok(_) | Err(VimsError::Refused { .. })));
+        let ready = ask.map(|ask| match (vims, &github) {
+            (Some(vims), Some(github)) => room::ready(vims, ask, github),
+            _ => Err(NotReady::Unasked(
+                "this machine holds no Vims token, so Vims is not asked".into(),
+            )),
+        });
         let unreachable = state.heard(online, now);
         let mut workspaces = Vec::new();
         let mut terminals = BTreeMap::new();
@@ -1356,6 +1599,7 @@ impl VimsView {
         }
         VimsView {
             online,
+            ready,
             unreachable,
             workspaces,
             terminals,
@@ -1365,6 +1609,12 @@ impl VimsView {
     /// Whether `vims` answered this pass.
     pub fn online(&self) -> bool {
         self.online
+    }
+
+    /// Whether the conditions of "Claiming" held when the view was read, with the machines'
+    /// sizes, or why not. `None` for a view read with no project to ask about.
+    pub fn readiness(&self) -> Option<Result<Sizes, NotReady>> {
+        self.ready.clone()
     }
 
     /// How long `vims` has not answered: zero while it does.

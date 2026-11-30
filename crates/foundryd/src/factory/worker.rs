@@ -12,7 +12,7 @@ use std::str::FromStr;
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
-use foundry_proto::factory::{HostKind, HostWorkspace, MachineHeld, SessionTurn};
+use foundry_proto::factory::{HostKind, HostWorkspace, MachineHeld, RunId, SessionTurn};
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::record::{AnyRecord, MachineSample, Record, Session, Terminal, Workspace};
 use foundry_proto::state::{SessionState, TerminalState};
@@ -114,6 +114,37 @@ pub fn fleet_machine(target: Target) -> Result<MachineId, WorkerError> {
     }
 }
 
+/// What a pass reads of a host project's standing: why it may not start anything (a condition of
+/// "Claiming" that fails), and what some step of it waits on.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HostState {
+    /// Why a condition of the host fails (the sign-in, the login, a template, the profile's
+    /// skill): the project is left idle with it, and each pass checks again.
+    pub refused: Option<String>,
+    /// The host's reason for a refusal for quota, credit or a member's limit that some step of
+    /// the project waits on.
+    pub waits: Option<String>,
+}
+
+/// A run's place on its host, as its worker knows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HostPlace {
+    /// The name of the run's active workspace on the host: its newest workspace that is not
+    /// a gate's and not ending, else its build workspace's.
+    pub workspace: String,
+    /// What the run waits on, when it waits on the host.
+    pub waits_on: Option<String>,
+    /// Whether a workspace of the run is at rest: its newest pause is done, and no start has
+    /// been taken since. Its next start is a wake.
+    pub rested: bool,
+    /// Whether its create was refused for a limit and the next attempt is not yet taken: the
+    /// run has no workspace and holds no slot.
+    pub slotless: bool,
+    /// How long the run has waited on a refusal or for room, closed waits and the open one,
+    /// which `limits.minutes` leaves out.
+    pub waited: Duration,
+}
+
 /// What a run asks of the fleet. Every call is made after [`Guard::check`] passes.
 pub trait Worker: Send + Sync {
     /// Makes a workspace at `target`. A second create at the same target with the same tag and
@@ -187,6 +218,29 @@ pub trait Worker: Send + Sync {
     fn to_remove(&self) -> Option<Vec<HostWorkspace>> {
         None
     }
+
+    /// Whether the host has room for one more step that starts a workspace: the conditions of
+    /// "Claiming" hold, and the vCPU in use leaves room for the machine of the gate's template
+    /// when `gate`, else the build template's. `Err` says why not, and nothing was asked of the
+    /// host's machines. The fleet always has room.
+    fn room(&self, _gate: bool) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// What the host says of the project as a whole, this pass. `None` from the fleet.
+    fn host_state(&self) -> Option<HostState> {
+        None
+    }
+
+    /// Where `run` stands on its host. `None` from the fleet, and from a host with no record of
+    /// the run.
+    fn host_place(&self, _run: &RunId) -> Option<HostPlace> {
+        None
+    }
+
+    /// The pass took a run slot for `run` this pass, so a create the host refused may be sent
+    /// again. The fleet does nothing.
+    fn grant(&self, _run: &RunId) {}
 }
 
 /// Why the factory may no longer act.
@@ -658,6 +712,24 @@ impl Worker for Routed<'_> {
     fn to_remove(&self) -> Option<Vec<HostWorkspace>> {
         self.host.and_then(Worker::to_remove)
     }
+
+    fn room(&self, gate: bool) -> Result<(), String> {
+        self.host.map_or(Ok(()), |host| host.room(gate))
+    }
+
+    fn host_state(&self) -> Option<HostState> {
+        self.host.and_then(Worker::host_state)
+    }
+
+    fn host_place(&self, run: &RunId) -> Option<HostPlace> {
+        self.host.and_then(|host| host.host_place(run))
+    }
+
+    fn grant(&self, run: &RunId) {
+        if let Some(host) = self.host {
+            host.grant(run);
+        }
+    }
 }
 
 /// What a pass read of a host, once: the host's side of a [`HostedView`].
@@ -837,6 +909,16 @@ struct FakeState {
     homes: BTreeMap<SessionId, WorkspaceId>,
     /// What `to_remove` answers.
     to_remove: Option<Vec<HostWorkspace>>,
+    /// The answers of `room`, one a call; `Ok` when none is left.
+    room: VecDeque<Result<(), String>>,
+    /// Every call of `room`, with its `gate` argument.
+    rooms: Vec<bool>,
+    /// What `host_state` answers.
+    host_state: Option<HostState>,
+    /// What `host_place` answers for each run.
+    places: BTreeMap<RunId, HostPlace>,
+    /// Every run `grant` was called for, in order.
+    grants: Vec<RunId>,
 }
 
 impl FakeState {
@@ -944,6 +1026,34 @@ impl FakeWorker {
     pub fn on_keep(&self, answer: Result<(), WorkerError>) -> &Self {
         self.lock().keep.push_back(answer);
         self
+    }
+
+    /// Queues an answer for [`Worker::room`]; once none is left it answers `Ok`.
+    pub fn on_room(&self, answer: Result<(), String>) -> &Self {
+        self.lock().room.push_back(answer);
+        self
+    }
+
+    /// What [`Worker::host_state`] answers from now on.
+    pub fn on_host_state(&self, state: Option<HostState>) -> &Self {
+        self.lock().host_state = state;
+        self
+    }
+
+    /// What [`Worker::host_place`] answers for `run` from now on.
+    pub fn on_host_place(&self, run: &RunId, place: HostPlace) -> &Self {
+        self.lock().places.insert(run.clone(), place);
+        self
+    }
+
+    /// The `gate` argument of every call of [`Worker::room`], in order.
+    pub fn rooms(&self) -> Vec<bool> {
+        self.lock().rooms.clone()
+    }
+
+    /// Every run [`Worker::grant`] was called for, in order.
+    pub fn grants(&self) -> Vec<RunId> {
+        self.lock().grants.clone()
     }
 
     /// Records `call` and answers from its own queue, `Ok` when that is empty.
@@ -1108,6 +1218,24 @@ impl Worker for FakeWorker {
 
     fn to_remove(&self) -> Option<Vec<HostWorkspace>> {
         self.lock().to_remove.clone()
+    }
+
+    fn room(&self, gate: bool) -> Result<(), String> {
+        let mut state = self.lock();
+        state.rooms.push(gate);
+        state.room.pop_front().unwrap_or(Ok(()))
+    }
+
+    fn host_state(&self) -> Option<HostState> {
+        self.lock().host_state.clone()
+    }
+
+    fn host_place(&self, run: &RunId) -> Option<HostPlace> {
+        self.lock().places.get(run).cloned()
+    }
+
+    fn grant(&self, run: &RunId) {
+        self.lock().grants.push(run.clone());
     }
 }
 

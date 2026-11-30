@@ -14,8 +14,8 @@ use foundry_proto::state::TerminalState;
 use super::*;
 use crate::factory::github::{OtherKind, Tracker, TrackerError};
 use crate::factory::runs::progress::{build_name, resume_name};
-use crate::factory::vims::room::{Ask, NotReady, Sizes};
 use crate::factory::vims::ids::{session_id, setup_terminal, workspace_id};
+use crate::factory::vims::room::{Ask, NotReady, Sizes};
 use crate::factory::vims::{Call, FakeVims, Reply, Role, Vims, VimsError};
 use crate::factory::worker::{
     AlwaysHeld, CreateWorkspace, HostPlace, HostState, Lost, Target, Worker, WorkerError,
@@ -2674,7 +2674,12 @@ fn a_create_goes_ahead_when_the_running_workspaces_leave_room_for_its_machine() 
 
 impl Rig {
     fn entry_of(&self, run: &RunId) -> VimsWorkspace {
-        let held = self.store.lock().unwrap().host_runs("acme/widgets").unwrap();
+        let held = self
+            .store
+            .lock()
+            .unwrap()
+            .host_runs("acme/widgets")
+            .unwrap();
         held.into_iter()
             .filter(|h| h.run == *run)
             .flat_map(|h| {
@@ -2742,7 +2747,10 @@ fn a_wake_and_a_gate_in_one_pass_whose_two_sends_would_go_over_the_limit_send_on
     // 4 in use; the limit is 8: the wake (4) fits, and the gate (4) after it does not.
     rig.on("start", r#"{"id":"op_s1","status":"running"}"#);
     let worker = rig.paced(8, 100);
-    assert!(Worker::room(&worker, true).is_ok(), "the gate fits before the wake");
+    assert!(
+        Worker::room(&worker, true).is_ok(),
+        "the gate fits before the wake"
+    );
     let _ = worker.wake(build_id());
     assert_eq!(rig.calls_of("start").len(), 1);
     let Err(why) = Worker::room(&worker, true) else {
@@ -2758,10 +2766,10 @@ fn a_wake_and_a_gate_in_one_pass_whose_two_sends_would_go_over_the_limit_send_on
 fn a_start_this_pass_sent_with_no_answer_counts_as_running() {
     let rig = Rig::new();
     at_rest(&rig);
+    rig.running(8);
     rig.fake.on("start", Reply::timeout());
     let worker = rig.paced(8, 100);
     let _ = worker.wake(build_id());
-    rig.running(8);
     // Run 7's start has no answer yet and run 8 runs: 8 in use.
     assert!(Worker::room(&worker, false).is_err());
 }
@@ -2796,11 +2804,18 @@ fn a_create_refused_for_quota_waits_with_vims_s_reason_holds_no_slot_and_spends_
     let place = rig.place(&worker);
     assert!(place.slotless, "a refused create holds no slot");
     assert!(
-        place.waits_on.as_deref().unwrap().contains("QUOTA_EXCEEDED"),
+        place
+            .waits_on
+            .as_deref()
+            .unwrap()
+            .contains("QUOTA_EXCEEDED"),
         "{place:?}"
     );
     let state = Worker::host_state(&worker).unwrap();
-    assert!(state.waits.as_deref().unwrap().contains("QUOTA_EXCEEDED"), "{state:?}");
+    assert!(
+        state.waits.as_deref().unwrap().contains("QUOTA_EXCEEDED"),
+        "{state:?}"
+    );
     assert_eq!(state.refused, None);
 }
 
@@ -2827,10 +2842,7 @@ fn a_refused_create_is_sent_again_only_once_the_pass_grants_a_slot() {
     granted.advance(build_id()).unwrap();
     assert_eq!(
         keys_of(&rig, "new"),
-        [
-            format!("{KEY}/create/1"),
-            format!("{KEY}/create/2")
-        ]
+        [format!("{KEY}/create/1"), format!("{KEY}/create/2")]
     );
     assert_eq!(rig.entry().vims_id.as_deref(), Some("wsp_1"));
     assert!(!rig.place(&granted).slotless);
@@ -2865,10 +2877,8 @@ fn a_refused_create_waits_for_room_by_our_own_count_before_it_is_sent_again() {
 fn a_create_refused_for_credit_is_sent_again_only_after_feedback_seconds() {
     let rig = Rig::new();
     rig.on("templates show", TEMPLATE);
-    rig.fake.on(
-        "new",
-        Reply::refused("CREDIT_EXHAUSTED", "out of credit"),
-    );
+    rig.fake
+        .on("new", Reply::refused("CREDIT_EXHAUSTED", "out of credit"));
     rig.paced(100, 100)
         .create(VIMS, new_branch("fac/7-1", "main"))
         .unwrap();
@@ -2919,7 +2929,13 @@ fn a_wake_refused_for_credit_keeps_the_workspace_and_its_slot_and_is_sent_again_
     let place = rig.place(&first);
     assert!(!place.slotless, "a workspace that exists keeps its slot");
     assert!(place.rested);
-    assert!(Worker::host_state(&first).unwrap().waits.unwrap().contains("CREDIT_EXHAUSTED"));
+    assert!(
+        Worker::host_state(&first)
+            .unwrap()
+            .waits
+            .unwrap()
+            .contains("CREDIT_EXHAUSTED")
+    );
     // Before feedback_seconds: nothing is sent.
     let early = rig.paced(100, 130);
     assert!(early.wake(build_id()).is_err());
@@ -3026,7 +3042,10 @@ fn what_a_run_s_place_says_is_its_newest_live_workspace_and_whether_it_is_at_res
 #[test]
 fn a_view_read_with_the_project_asked_makes_one_read_of_github_and_says_if_the_project_is_ready() {
     let rig = Rig::new();
-    rig.on("github", r#"{"installations":[{"account":{"login":"acme"},"login":"tomkaczocha"}]}"#);
+    rig.on(
+        "github",
+        r#"{"installations":[{"account":{"login":"acme"},"login":"tomkaczocha"}]}"#,
+    );
     rig.on(
         "templates show",
         r#"{"name":"widgets","sourceKey":"golden:abc","vcpu":4,"sources":[{"repo":"acme/widgets","path":"/w"}]}"#,
