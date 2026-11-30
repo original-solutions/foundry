@@ -1,4 +1,4 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { focusManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, RouterProvider } from "@tanstack/react-router";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -10,6 +10,7 @@ import { Board, BOARD_BUSY_EVERY } from "./Board";
 import { fleet, withFactory, type MachineView } from "./fleet";
 import { factoryStatus, factoryStatuses, ME, onCommit, OTHER, sample, session, settings, terminal, workspace } from "./test-fixtures";
 import { RETRY_EVERY } from "./poll";
+import { SHIPPING_STALE } from "./Shipping";
 import { TerminalActions } from "./TerminalMenu";
 import { FakeSocket, json } from "./test-utils";
 
@@ -1575,6 +1576,89 @@ describe("A card's pull request", () => {
     await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
     expect(prOf("w8")).toBe(1);
     expect(within(card("on the laptop")).queryByRole("link", { name: /^PR #/ })).toBeNull();
+  });
+
+  it("does not read again a card answered 404 when it scrolls off screen and back", async () => {
+    answers["/api/workspaces/w8/pr"] = () => json(404, { error: "workspace w8 is not a live workspace of this machine" });
+    await show(fleet(peer(), two()), vi.fn(), {}, true);
+    await waitFor(() => expect(prOf("w8")).toBe(1));
+    scroll("on the laptop", false);
+    scroll("on the laptop", true);
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+    expect(prOf("w8")).toBe(1);
+  });
+
+  it("does not ask again a workspace answered 404 when its card comes back after a long while off the board", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    answers["/api/workspaces/w8/pr"] = () => json(404, { error: "workspace w8 is not a live workspace of this machine" });
+    const client = new QueryClient();
+    const first = await show(fleet(peer(), two()), vi.fn(), {}, true, "/", client);
+    await waitFor(() => expect(prOf("w8")).toBe(1));
+    first.unmount();
+    // Long past the cache's hold on reads no card shows.
+    await act(() => vi.advanceTimersByTimeAsync(10 * 60_000));
+    await show(fleet(peer(), two()), vi.fn(), {}, true, "/", client);
+    // This machine's card reads again, so the board came back and read what it reads.
+    await waitFor(() => expect(prOf("w1")).toBe(2));
+    await act(() => vi.advanceTimersByTimeAsync(50));
+    expect(prOf("w8")).toBe(1);
+  });
+
+  it("does not read a card's pull request again when the window comes back into focus", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    await show(fleet(peer(), two()), vi.fn(), {}, true);
+    await waitFor(() => expect(prOf("w8")).toBe(1));
+    await act(() => vi.advanceTimersByTimeAsync(SHIPPING_STALE + 1_000));
+    try {
+      act(() => {
+        focusManager.setFocused(false);
+        focusManager.setFocused(true);
+      });
+      await act(() => vi.advanceTimersByTimeAsync(50));
+      expect(prOf("w8")).toBe(1);
+    } finally {
+      focusManager.setFocused(undefined);
+    }
+  });
+
+  it("reads no pull request of a workspace being archived, even once its card comes on screen", async () => {
+    startOnScreen = false;
+    answers["/api/workspaces/w8/archive"] = () => new Promise<Response>(() => {});
+    const { client } = await show(fleet(peer(), two()), vi.fn(), {}, true);
+    void client.getMutationCache().build(client, archiveOf("w8")).execute(false);
+    scroll("on the laptop", true);
+    await waitFor(() => expect(within(card("on the laptop")).getByText("Archiving…")).toBeDefined());
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+    expect(prOf("w8")).toBe(0);
+  });
+
+  it("reads no pull request on a board served by a daemon until it knows its own machine", async () => {
+    let known: (answer: Response) => void = () => {};
+    answers["/api/machine"] = () => new Promise<Response>((resolve) => (known = resolve));
+    await show(fleet(peer(), two()), vi.fn(), {}, true);
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+    expect(prOf("w8")).toBe(0);
+    expect(prOf("w1")).toBe(0);
+    await act(async () => known(json(200, { id: ME })));
+    expect(await within(card("on the laptop")).findByRole("link", { name: "PR #7" })).toBeDefined();
+    // This machine's card is read once, by its head and its footer together.
+    await waitFor(() => expect(prOf("w1")).toBe(1));
+  });
+
+  it("links this machine's workspace's open pull request in its card's head too", async () => {
+    answers["/api/workspaces/w1/pr"] = () => json(200, { ...shipping(pr(5, "open")), branch: "fix-login" });
+    await show(fleet(peer(), two()), vi.fn(), {}, true);
+    const login = card("fix login");
+    const head = within(login).getByRole("heading").parentElement!;
+    expect((await within(head).findByRole("link", { name: "PR #5" })).getAttribute("href")).toBe("https://github.com/o/r/pull/5");
+  });
+
+  it("links the pull request its workspace's read finds on a factory run's line of the list, beside its issue", async () => {
+    localStorage.setItem("foundry.layout", "list");
+    const statuses = factoryStatus("p1", { "original-solutions__foundry__162__1": ["w8"] });
+    await show(withFactory(fleet([...records(), sample(OTHER, 1), workspace(OTHER, "w8", "fac 162"), terminal(OTHER, "t8", "w8"), session(OTHER, "s8", "w8", "t8", "working")], two()), statuses), vi.fn(), {}, true);
+    const beside = within(card("fac 162")).getByRole("link", { name: "factory #162" }).parentElement!;
+    expect((await within(beside).findByRole("link", { name: "PR #7" })).getAttribute("href")).toBe("https://github.com/o/r/pull/7");
   });
 
   it("links the open pull request on a line of the list, beside its title", async () => {
