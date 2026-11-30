@@ -100,6 +100,8 @@ function mockActions(...answers: (Response | Promise<Response>)[]): Call[] {
         return json(200, { requests: placements });
       }
       if (url.endsWith("/api/machines")) return json(200, { me: ME, machines: [] });
+      // The Machines page's Utilisation section reads each machine's usage: none recorded.
+      if (/\/api\/machines\/[^/]+\/usage$/.test(url)) return json(200, { bucket_seconds: 3600, from: 0, to: 3600, points: [] });
       if (url.endsWith("/api/factory") && factoryNow !== undefined && init.method === undefined) return json(200, factoryNow);
       calls.push({ url, method: init.method ?? "GET", body: init.body ? JSON.parse(String(init.body)) : undefined });
       const next = answers.shift();
