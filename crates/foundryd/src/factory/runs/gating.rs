@@ -2459,23 +2459,32 @@ impl Gate<'_, '_> {
                 // The session reported its pull request: its workspace is put at rest, so the
                 // gate has room. A create asked again rests it again, which is safe.
                 let (seen, _) = self.fresh()?;
+                // A gate at a host that is not made holds no gate slot (P2c, V9): one placed in
+                // this pass gives back the slot its placement took.
+                let host = matches!(target, Target::Host(_));
+                let waits = |slots: &mut Slots, reason: String| {
+                    if host && placed_now {
+                        slots.gates_free += 1;
+                    }
+                    Ok(GateStep::Waiting { reason })
+                };
                 if let Some(workspace) = self.build_workspace(&seen)? {
                     match ctx.rest(workspace) {
                         Ok(()) => {}
                         // A host's pause that has not finished: the gate is made on a pass
                         // that has seen it finish, and nothing is spent meanwhile.
                         Err(RunError::Worker(WorkerError::Unreachable(reason))) => {
-                            return Ok(GateStep::Waiting { reason });
+                            return waits(slots, reason);
                         }
                         Err(error) => return Err(error),
                     }
                 }
                 // A host with no room for the gate's machine keeps the gate where it is, and
                 // keeps the wait as the run's.
-                if matches!(target, Target::Host(_)) {
+                if host {
                     ctx.held()?;
                     if let Err(reason) = ctx.worker.gate_room(self.run, req.k) {
-                        return Ok(GateStep::Waiting { reason });
+                        return waits(slots, reason);
                     }
                     if !placed_now {
                         if slots.gates_free == 0 {
@@ -9734,6 +9743,38 @@ mod tests {
             let _ = advance(&rig.ctx(), &run, &shared(), &mut one_free);
             assert_eq!(creates(&rig), 1);
             assert_eq!(one_free.gates_free, 0, "the gate took the slot");
+        }
+
+        /// A gate at a host placed in this pass that then waits gives back the slot its
+        /// placement took, so the pass holds none for it (P2c, V9).
+        #[test]
+        fn a_gate_at_a_host_placed_this_pass_that_waits_gives_its_slot_back() {
+            let (rig, run) = requested();
+            rig.worker.on_room(Err(NO_ROOM.into()));
+            let ctx = rig.ctx();
+            let events = rig.events(&run);
+            let seen = read_progress(&events);
+            let gate = Gate {
+                ctx: &ctx,
+                run: &run,
+                shared: &shared(),
+                issue: run.issue(),
+                pr: seen.last_pr.clone().unwrap().pr,
+                url: seen.last_pr.unwrap().url,
+                session: session_id(&seen.thread_id.unwrap()).unwrap(),
+            };
+            let req = Log::read(&events).reqs.last().cloned().unwrap();
+            // Its placement took the one slot.
+            let mut slots = Slots {
+                runs_free: 0,
+                gates_free: 0,
+            };
+            assert!(matches!(
+                gate.read_gate(req, &mut slots, true).unwrap(),
+                GateStep::Waiting { .. }
+            ));
+            assert_eq!(slots.gates_free, 1, "the slot is given back");
+            assert_eq!(creates(&rig), 0);
         }
 
         #[test]

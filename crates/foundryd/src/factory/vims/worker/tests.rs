@@ -14,7 +14,7 @@ use foundry_proto::state::TerminalState;
 
 use super::*;
 use crate::factory::github::{OtherKind, Tracker, TrackerError};
-use crate::factory::runs::progress::{build_name, resume_name};
+use crate::factory::runs::progress::{build_name, feedback_name, resume_name};
 use crate::factory::vims::ids::{session_id, setup_terminal, workspace_id};
 use crate::factory::vims::room::{Ask, NotReady, Sizes};
 use crate::factory::vims::{Call, FakeVims, Reply, Role, Vims, VimsError};
@@ -4107,5 +4107,37 @@ fn a_wake_s_refusal_wait_ends_when_its_retry_settles_another_way() {
         let place = rig.place(&after);
         assert_eq!(place.waits_on, None);
         assert_eq!(place.excused, [(100_000, 200_000)]);
+    }
+}
+
+#[test]
+fn a_feedback_round_s_or_a_resume_s_create_refused_for_quota_holds_no_slot_and_is_sent_again_once_granted()
+ {
+    for name in [feedback_name(&run(), 1), resume_name(&run(), 1)] {
+        let rig = Rig::new();
+        rig.hub.tip("fac/7-1", BRANCH);
+        rig.on("templates show", TEMPLATE);
+        rig.fake.on(
+            "new",
+            Reply::refused("QUOTA_EXCEEDED", "the quota is spent"),
+        );
+        let id = rig
+            .paced(100, 100)
+            .create(VIMS, existing(&name, "fac/7-1"))
+            .unwrap();
+        let waiting = rig.place(&rig.paced(100, 150));
+        assert!(waiting.slotless, "{name}");
+        // A pass that gives it no slot sends nothing.
+        rig.paced(100, 160).advance(id).unwrap();
+        assert_eq!(rig.calls_of("new").len(), 1, "{name}");
+        // The pass that grants it a slot sends the next attempt.
+        rig.on("new", NEW_OP);
+        let granted = rig.paced(100, 200);
+        Worker::grant(&granted, &run());
+        granted.advance(id).unwrap();
+        let keys = keys_of(&rig, "new");
+        assert_eq!(keys.len(), 2, "{name}");
+        assert!(keys[1].ends_with("/create/2"), "{keys:?}");
+        assert!(!rig.place(&granted).slotless, "{name}");
     }
 }
