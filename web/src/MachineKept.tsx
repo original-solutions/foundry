@@ -70,11 +70,11 @@ export function MachineKept(props: { machine: MachineView; held?: MachineHeld; p
   );
 }
 
+/** Why a section or row is locked on a machine whose link speaks an older protocol, with the update hint when one is ready. */
+const olderText = (machine: MachineView) => `Changing this from here needs a newer Foundry on ${machine.name}.${machine.sample?.update_ready ? " Install the update above." : ""}`;
+
 function Banner({ machine, reason }: { machine: MachineView; reason?: "offline" | "older" }) {
-  const lead =
-    reason === "older"
-      ? `Changing this from here needs a newer Foundry on ${machine.name}.${machine.sample?.update_ready ? " Install the update above." : ""}`
-      : `${machine.name} is offline. Its tokens and keys can be changed when it is back.`;
+  const lead = reason === "older" ? olderText(machine) : `${machine.name} is offline. Its tokens and keys can be changed when it is back.`;
   return (
     <p role="status" className="mt-2 rounded border border-amber-400/40 bg-amber-400/10 px-2 py-1 text-xs text-amber-200">
       {lead} What it keeps shows as last reported.
@@ -260,9 +260,7 @@ function HostTokens({ machine, held, protocols, here }: { machine: MachineView; 
 
 function Older({ machine }: { machine: MachineView }) {
   return (
-    <p className="mt-1 text-xs text-amber-200">
-      Changing this from here needs a newer Foundry on {machine.name}.{machine.sample?.update_ready ? " Install the update above." : ""}
-    </p>
+    <p className="mt-1 text-xs text-amber-200">{olderText(machine)}</p>
   );
 }
 

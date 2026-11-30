@@ -1129,9 +1129,9 @@ pub fn set_command(name: &str) -> ExitCode {
     }
 }
 
-/// What `secret set` prints once `name` is stored: the Vims token is read by sessions the
-/// daemon starts after a restart, the gateway's management key by the next gateway check, and
-/// every other secret, a GitHub token or App among them, at each use, so it needs no restart.
+/// What `secret set` prints once `name` is stored: the gateway's management key is read by the
+/// next gateway check, and every other secret, a GitHub token or App and the Vims token among
+/// them, at each use, so it needs no restart.
 fn stored_message(name: &str) -> String {
     if name == GATEWAY_MANAGEMENT {
         // The gateway reader keeps a key the gateway takes, and reads the store again while it
