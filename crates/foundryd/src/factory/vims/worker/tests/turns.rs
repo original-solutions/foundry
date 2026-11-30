@@ -965,7 +965,8 @@ fn a_workspace_we_put_at_rest_is_not_started_for_its_turn_and_one_that_is_stoppe
         launched(&rig);
         if rest {
             rig.on("pause", r#"{"id":"op_p1","status":"running"}"#);
-            rig.worker().rest(build_id()).unwrap();
+            // The rest waits until the pause has finished (#364).
+            assert!(rig.worker().rest(build_id()).is_err());
         }
         let view = read(&rig, &rig.state, TURN1_DONE, state, None);
         assert_eq!(seen(&view).0, Some(SessionState::Working));
@@ -2365,4 +2366,100 @@ fn a_start_refused_for_a_limit_goes_under_the_next_attempt_and_one_refused_other
     assert_eq!(HostSource::session_refused(&view, session()), None);
     rig.worker().tidy();
     assert_eq!(rig.calls_of("start").len(), 1);
+}
+
+/// A start of a workspace Vims put to sleep is a start as a wake is (#364): Vims's refusal for
+/// credit is a wait with its reason, left out of `limits.minutes`, sent again only after
+/// `feedback_seconds`; and the start waits while Foundry's own count leaves no room.
+#[test]
+fn a_sleep_start_vims_refuses_for_credit_waits_with_its_reason_and_is_sent_again_after_feedback_seconds()
+ {
+    let rig = Rig::new();
+    asleep_with_a_turn(&rig);
+    rig.fake
+        .on("start", Reply::refused("CREDIT_EXHAUSTED", "out of credit"));
+    rig.paced(100, 100).tidy();
+    assert_eq!(keys_of(&rig, "start"), [format!("{KEY}/start:1/1")]);
+    let place = rig.place(&rig.paced(100, 130));
+    assert!(
+        place
+            .waits_on
+            .is_some_and(|why| why.contains("CREDIT_EXHAUSTED")),
+        "the wait says Vims's reason"
+    );
+    assert_eq!(place.excused, [(100_000, 130_000)]);
+    assert!(
+        Worker::host_state(&rig.paced(100, 130))
+            .unwrap()
+            .waits
+            .is_some_and(|why| why.contains("CREDIT_EXHAUSTED")),
+        "no new claim starts while it waits"
+    );
+    // Before feedback_seconds nothing is sent; after them the next attempt is.
+    read(&rig, &rig.state, TURN1_DONE, ASLEEP, None);
+    rig.paced(100, 130).tidy();
+    assert_eq!(rig.calls_of("start").len(), 1);
+    read(&rig, &rig.state, TURN1_DONE, ASLEEP, None);
+    rig.on("start", r#"{"id":"op_s1","status":"running"}"#);
+    rig.paced(100, 160).tidy();
+    assert_eq!(
+        keys_of(&rig, "start"),
+        [format!("{KEY}/start:1/1"), format!("{KEY}/start:1/2")]
+    );
+    assert_eq!(rig.place(&rig.paced(100, 200)).waits_on, None);
+}
+
+#[test]
+fn a_sleep_start_waits_while_foundry_s_own_count_leaves_no_room() {
+    let rig = Rig::new();
+    asleep_with_a_turn(&rig);
+    rig.running(8);
+    rig.running(9);
+    rig.paced(8, 100).tidy();
+    assert!(rig.calls_of("start").is_empty());
+    assert!(
+        rig.place(&rig.paced(8, 100))
+            .waits_on
+            .is_some_and(|why| why.contains("vcpu_limit"))
+    );
+}
+
+/// A sleep start leaves its own workspace out of the vCPU count: Vims put it to sleep, so it
+/// does not hold the room its start needs (#364).
+#[test]
+fn a_sleep_start_leaves_its_own_workspace_out_of_the_room_it_counts() {
+    let rig = Rig::new();
+    asleep_with_a_turn(&rig);
+    rig.running(8);
+    rig.on("start", r#"{"id":"op_s1","status":"running"}"#);
+    // 4 in use by run 8 under 8: the start's 4 fits once its own workspace is left out.
+    rig.paced(8, 100).tidy();
+    assert_eq!(keys_of(&rig, "start"), [format!("{KEY}/start:1/1")]);
+    assert_eq!(rig.place(&rig.paced(8, 100)).waits_on, None);
+}
+
+/// A sleep start's refusal wait ends when its retry settles some other way: refused for no
+/// limit, or failed (#364).
+#[test]
+fn a_sleep_start_s_refusal_wait_ends_when_its_retry_settles_another_way() {
+    for retry in [
+        Reply::refused("PRECONDITION_FAILED", "busy"),
+        Reply::ok(r#"{"id":"op_s1","status":"failed"}"#),
+    ] {
+        let rig = Rig::new();
+        asleep_with_a_turn(&rig);
+        rig.fake
+            .on("start", Reply::refused("CREDIT_EXHAUSTED", "out of credit"));
+        rig.paced(100, 100).tidy();
+        read(&rig, &rig.state, TURN1_DONE, ASLEEP, None);
+        rig.fake.on("start", retry);
+        rig.on("show", RUNNING);
+        rig.paced(100, 200).tidy();
+        assert_eq!(rig.calls_of("start").len(), 2);
+        let after = rig.paced(100, 400);
+        assert_eq!(Worker::host_state(&after).unwrap().waits, None);
+        let place = rig.place(&after);
+        assert_eq!(place.waits_on, None);
+        assert_eq!(place.excused, [(100_000, 200_000)]);
+    }
 }
