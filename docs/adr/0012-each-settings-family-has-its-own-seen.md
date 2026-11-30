@@ -1,0 +1,17 @@
+# 12. Each settings family after protocol 4 has its own seen map
+
+Status: accepted, 2026-12-01
+
+## Context
+
+`seen` holds the highest number each coordinator gave an edit that a copy includes. A machine on an older protocol passes `seen` on without the newer family's edits that it counts, so `seen` alone cannot say which of those edits a copy includes.
+
+## Decision
+
+`factory_seen`, `host_seen` and `schedule_seen` each count one family. Only numbering that family's edit, or a copy from a peer on that family's protocol or later, raises one. None is sent to an older peer or written when empty. A copy that holds a factory stamp but no `factory_seen` came from an earlier build, and its `seen` is read in its place. Each map is boxed so a settings message stays within the size other peer messages are held to.
+
+## Code
+
+- `crates/foundry-proto/src/settings.rs`: `SharedSettings::factory_seen`
+- `crates/foundry-proto/src/settings.rs`: `SharedSettings::host_seen`
+- `crates/foundry-proto/src/settings.rs`: `SharedSettings::schedule_seen`
