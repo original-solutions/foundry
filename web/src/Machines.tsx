@@ -8,6 +8,8 @@ import { heardAgo, scaled, span, spanWords, type History, type Point } from "./s
 import { rooms, type Room } from "./room";
 import { glyphFill, glyphText, StateGlyph } from "./StateGlyph";
 import { useNow } from "./StepsPanel";
+// The extension is spelled out: on a case-insensitive disk (macOS) "./Usage" finds usage.ts first.
+import { Usage } from "./Usage.tsx";
 
 const statusText = { online: "text-neutral-400", offline: "text-red-400", unknown: "text-neutral-400" };
 const statusDot = { online: "bg-emerald-400", offline: "bg-red-400", unknown: "bg-neutral-500" };
@@ -101,6 +103,7 @@ export function Machines({ machines, history, here, connected, onCreate }: Props
           />
         ))}
       </div>
+      <Usage machines={sorted.filter((m) => m.listed || m.id === here).map((m) => ({ id: m.id, name: m.name }))} />
     </section>
   );
 }
