@@ -3097,7 +3097,7 @@ fn worked_by(place: &HostPlace, now: u64) -> u64 {
         working_since: Some(now_ms - 120 * 60_000),
         ..Default::default()
     };
-    crate::factory::runs::building::worked_ms(&seen, now_ms, &place.excused)
+    crate::factory::runs::progress::worked_ms_at(&seen, now_ms, &place.excused)
 }
 
 #[test]
