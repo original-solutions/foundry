@@ -1942,7 +1942,7 @@ impl Launch<'_> {
             self.run.issue(),
             &messages::status(
                 State::Building,
-                &self.target.to_string(),
+                &ctx.machine_name(&self.target),
                 Some(&session.to_string()),
                 at.pr,
             ),

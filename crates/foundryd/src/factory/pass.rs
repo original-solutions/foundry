@@ -1179,6 +1179,7 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
             .get(&project)
             .cloned()
             .unwrap_or_default(),
+        machines: world.shared.machines.clone(),
     };
     let mut one = Pass {
         world,
@@ -2499,6 +2500,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                         sessions: sessions_of(&k.seen),
                         retryable: super::runs::retryable(&k.seen),
                         approved_at: k.seen.approved_at.clone(),
+                        machine: last_session_machine(&k.seen),
                     });
                 }
                 _ if k.info.unreadable || !k.info.confirmed => {}
@@ -2609,6 +2611,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                         sessions: progress.as_ref().map(sessions_of).unwrap_or_default(),
                         retryable: progress.as_ref().is_some_and(super::runs::retryable),
                         approved_at: progress.as_ref().and_then(|seen| seen.approved_at.clone()),
+                        machine: progress.as_ref().and_then(last_session_machine),
                     });
                 }
             }
@@ -2736,6 +2739,14 @@ fn live_machine_of(seen: &super::runs::progress::Seen) -> Option<MachineId> {
         .filter(|_| build != newest)
         .and_then(|round| round.machine.as_deref().and_then(machine_id));
     from_round.or_else(|| seen.machine.as_deref().and_then(machine_id))
+}
+
+/// The machine a run's last session ran on: `None` for a run that placed no session.
+pub(crate) fn last_session_machine(seen: &super::runs::progress::Seen) -> Option<MachineId> {
+    if sessions_of(seen).is_empty() {
+        return None;
+    }
+    live_machine_of(seen)
 }
 
 /// A machine id as the ledger writes one.

@@ -662,7 +662,14 @@ fn factory_items(
             let (kind, what, todo) = match held.kind {
                 HeldUpKind::Stuck => (
                     Kind::RunStuck,
-                    format!("The factory's run of {} is stuck", issue(&held.run)),
+                    match held.machine {
+                        Some(machine) => format!(
+                            "The factory's run of {} on {} is stuck",
+                            issue(&held.run),
+                            fleet.name(machine)
+                        ),
+                        None => format!("The factory's run of {} is stuck", issue(&held.run)),
+                    },
                     run_stuck_todo(&held.reason),
                 ),
                 HeldUpKind::NeedsInfo => (

@@ -2020,7 +2020,7 @@ impl Launched<'_> {
             self.run.issue(),
             &messages::status(
                 State::Building,
-                &self.target.to_string(),
+                &ctx.machine_name(&self.target),
                 Some(&session.to_string()),
                 at.pr,
             ),
@@ -2160,7 +2160,12 @@ fn moved_claim(
     }
     ctx.upsert_status(
         issue,
-        &messages::status(State::Triage, &target.to_string(), None, None),
+        &messages::status(
+            State::Triage,
+            &ctx.machine_name(&Target::Machine(target)),
+            None,
+            None,
+        ),
     )?;
     let checkout = match &seen.launch_resumed_from {
         Some(branch) => Checkout::Branch {

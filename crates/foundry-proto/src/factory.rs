@@ -685,6 +685,10 @@ pub struct HeldUp {
     /// retry checks the issue text against this approval.
     #[serde(default)]
     pub approved_at: Option<String>,
+    /// The machine the run's last session ran on. `None` for a run that placed no session and
+    /// in a status from a peer built before held-up runs named it.
+    #[serde(default)]
+    pub machine: Option<MachineId>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

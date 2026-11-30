@@ -43,6 +43,7 @@ use std::time::Duration;
 
 use foundry_proto::factory::{FactorySettings, ProjectFactory, RunId};
 use foundry_proto::ids::{ProjectId, SessionId, WorkspaceId};
+use foundry_proto::settings::Machine;
 
 use super::config::ProjectConfig;
 use super::github::read::{factory_state, gh_pages};
@@ -55,7 +56,7 @@ use super::ledger::{Ledger, LedgerError};
 use super::lifecycle::{Action, Event as LifecycleEvent, InvalidTransition, State, transition};
 use super::messages::{self, Message, WorkLeft};
 use super::text;
-use super::worker::{FleetView, Guard, LeaseLost, Worker, WorkerError};
+use super::worker::{FleetView, Guard, LeaseLost, Target, Worker, WorkerError};
 use crate::clock::Clock;
 use crate::sessions::factory::SendRefused;
 use crate::store::StoreError;
@@ -140,6 +141,8 @@ impl RunProject {
 pub struct RunSettings {
     pub fleet: FactorySettings,
     pub project: ProjectFactory,
+    /// The fleet's machines as the shared settings name them.
+    pub machines: Vec<Machine>,
 }
 
 /// What a step of a run calls. Everything is borrowed for one pass.
@@ -285,6 +288,23 @@ impl RunReads {
 }
 
 impl RunContext<'_> {
+    /// How the run's status comment names `target`: the machine's name in the shared settings,
+    /// else the target as it displays.
+    pub fn machine_name(&self, target: &Target) -> String {
+        messages::machine_name(target, &self.settings.machines)
+    }
+
+    /// The name of the machine the run's last session ran on, `None` for a run that placed no
+    /// session and for a machine the shared settings do not name.
+    fn last_session_machine_name(&self, seen: &progress::Seen) -> Option<String> {
+        let id = super::pass::last_session_machine(seen)?;
+        self.settings
+            .machines
+            .iter()
+            .find(|machine| machine.id == id)
+            .map(|machine| machine.name.clone())
+    }
+
     /// The issue numbered `issue` as the pass's snapshot holds it: `None` with no snapshot, or
     /// for an issue it does not hold.
     pub fn snapped(&self, issue: u64) -> Option<&SnapshotIssue> {
@@ -658,12 +678,19 @@ pub fn apply_actions(
                             base: ctx.config.base.clone(),
                         })
                     });
+                    let machine = ctx.last_session_machine_name(&at.seen);
                     let body = match &at.stop {
-                        None => messages::stuck("the factory stopped this run", None, None),
+                        None => messages::stuck(
+                            "the factory stopped this run",
+                            None,
+                            None,
+                            machine.as_deref(),
+                        ),
                         Some(stop) => messages::stuck(
                             &stop.reason,
                             stop.session_text.as_deref(),
                             work.as_ref(),
+                            machine.as_deref(),
                         ),
                     };
                     // The intent is found: the post may have landed, with text this pass no
@@ -782,10 +809,16 @@ pub fn apply_actions(
                 ctx.record_step(&at.run, step, cause)?;
             }
             Action::UpdateStatusComment => {
-                let machine = at.machine.as_deref().unwrap_or("none");
+                let machine = at.machine.as_deref().map_or_else(
+                    || "none".to_owned(),
+                    |text| match text.parse::<Target>() {
+                        Ok(target) => ctx.machine_name(&target),
+                        Err(_) => text.to_owned(),
+                    },
+                );
                 let body = messages::status(
                     moved_to.unwrap_or(at.state),
-                    machine,
+                    &machine,
                     at.thread_id.as_deref(),
                     at.pr,
                 );
@@ -2222,6 +2255,7 @@ pub(crate) mod testing {
                         paused: false,
                         ..Default::default()
                     },
+                    machines: Vec::new(),
                 },
                 machine: MachineId(uuid::Uuid::from_u128(0x2)),
                 snapshot: None,
@@ -3599,7 +3633,15 @@ mod tests {
             let mut at = progress(&rig, &run, State::Building);
             let cause = Cause::new(CauseStep::Start, "test");
             let actions = [Action::UpdateStatusComment];
-            apply_actions(&rig.ctx(), ISSUE, &mut at, &actions, &cause, &ActionPayload::default()).unwrap();
+            apply_actions(
+                &rig.ctx(),
+                ISSUE,
+                &mut at,
+                &actions,
+                &cause,
+                &ActionPayload::default(),
+            )
+            .unwrap();
             assert!(
                 rig.sim
                     .comments()

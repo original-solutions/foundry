@@ -25,8 +25,10 @@
 use super::lifecycle::State;
 use super::lifecycle::approval::{Refusal, unapproved_comment};
 use super::text::{command_line, sanitize, short_sha, tail};
+use super::worker::Target;
 use foundry_proto::factory::RunId;
 use foundry_proto::ids::SessionId;
+use foundry_proto::settings::Machine;
 
 /// A typed line is shorter than this many characters: Claude Code wraps a longer paste in
 /// `<pasted_content>` tags, and the line would not start with `/factory-build` (F12).
@@ -225,12 +227,34 @@ fn work_left_sentence(work: &WorkLeft) -> String {
     }
 }
 
+/// How a status comment names the machine `target`: its name in `machines` (the fleet as the
+/// shared settings list it) when it has one, else the target as it displays, which for a machine
+/// is its id and which the comment's hider then hides.
+pub fn machine_name(target: &Target, machines: &[Machine]) -> String {
+    match target {
+        Target::Machine(id) => machines
+            .iter()
+            .find(|machine| machine.id == *id)
+            .map_or_else(|| target.to_string(), |machine| machine.name.clone()),
+        Target::Host(_) => target.to_string(),
+    }
+}
+
 /// The comment that says why the factory gave up on an issue. `reason` is one of the factory's
 /// own fixed one-line strings, or one of the reasons this module builds, never session text.
 /// `prepared` comes from [`prepare_session_text`] or [`prepare_output_tail`]; without it the
 /// comment has no code block. `work`, when the session had a branch, adds a paragraph after the
-/// reason that says where the work is.
-pub fn stuck(reason: &str, prepared: Option<&str>, work: Option<&WorkLeft>) -> String {
+/// reason that says where the work is. `machine`, when the run placed a session, is the name of
+/// the machine its last session ran on, and gets a paragraph of its own right after the reason.
+pub fn stuck(
+    reason: &str,
+    prepared: Option<&str>,
+    work: Option<&WorkLeft>,
+    machine: Option<&str>,
+) -> String {
+    let on = machine.map_or(String::new(), |name| {
+        format!("Machine: {}\n\n", one_line(name, NAME_LIMIT))
+    });
     let at = work.map_or(String::new(), |work| {
         format!("{}\n\n", work_left_sentence(work))
     });
@@ -238,7 +262,7 @@ pub fn stuck(reason: &str, prepared: Option<&str>, work: Option<&WorkLeft>) -> S
         format!("{SESSION_TEXT_INTRO}\n\n{}\n\n", fenced(prepared))
     });
     format!(
-        "The factory could not finish this issue and has released it.\n\nReason: {reason}\n\n{at}{block}Fix the cause, then set the label back to `factory:ready`."
+        "The factory could not finish this issue and has released it.\n\nReason: {reason}\n\n{on}{at}{block}Fix the cause, then set the label back to `factory:ready`."
     )
 }
 
@@ -1482,7 +1506,12 @@ mod tests {
                 "@<!--".repeat(64 * 1024 / 5),
                 "é".repeat(64 * 512),
             ] {
-                let comment = stuck(&reason, Some(&prepare_output_tail(&output)), Some(&work), None);
+                let comment = stuck(
+                    &reason,
+                    Some(&prepare_output_tail(&output)),
+                    Some(&work),
+                    None,
+                );
                 assert!(
                     comment.chars().count() < 65_536,
                     "{}",
@@ -1524,7 +1553,8 @@ mod tests {
                 base: "main".to_string(),
             };
             assert!(
-                stuck("r", None, Some(&work), None).contains("on branch `fix@\u{200b}2<\u{200b}!--x`.")
+                stuck("r", None, Some(&work), None)
+                    .contains("on branch `fix@\u{200b}2<\u{200b}!--x`.")
             );
         }
 
@@ -2876,14 +2906,17 @@ mod tests {
         #[test]
         fn the_status_comment_shows_an_unnamed_machines_id_and_the_hider_hides_it() {
             let target = crate::factory::worker::Target::Machine(foundry_proto::ids::MachineId(
-                uuid::Uuid::from_u128(0x9),
+                uuid::Uuid::from_u128(0xa1b2_c3d4_e5f6_4718_a93a_4b5c_6d7e_8f90),
             ));
             let shown = machine_name(&target, &[named(0x2, "foundry-w2")]);
             assert_eq!(shown, target.to_string());
             let text = status(State::Building, &shown, None, None);
             assert!(text.contains(&format!("\n- Machine: {shown}\n")), "{text}");
             let hidden = crate::factory::text::for_comment(&text);
-            assert!(hidden.contains("\n- Machine: \u{2022}\u{2022}\u{2022}\n"), "{hidden}");
+            assert!(
+                hidden.contains("\n- Machine: \u{2022}\u{2022}\u{2022}\n"),
+                "{hidden}"
+            );
         }
 
         #[test]
