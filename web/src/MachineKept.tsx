@@ -1,7 +1,8 @@
 import { useId, useState, type ReactNode } from "react";
 import { ApiError, type MachineHeld } from "./api";
 import type { MachineView } from "./fleet";
-import { machineAccess } from "./machineAccess";
+import { hostTokenAccess, machineAccess } from "./machineAccess";
+import { integrations } from "./integrations";
 import { setDefaultLogin, storeSecret, Unconfirmed } from "./machineSecrets";
 import { button, field, fieldLook, primaryButton } from "./Modal";
 
@@ -47,7 +48,7 @@ function Line({ result }: { result: Result }) {
 
 /**
  * "Kept on this machine" on a machine's page: the GitHub logins it holds, with the default marked,
- * and whether each gateway key is set. While the machine can take a change, a token can be added,
+ * whether each gateway key is set, and whether each integration's token (the Vims token) is set. While the machine can take a change, a token can be added,
  * a login made the default and either key set or replaced; otherwise the values show as last
  * reported under one banner that says why. A typed value is cleared when it is sent, whatever the
  * answer, and is kept in no query cache, log or storage.
@@ -64,6 +65,7 @@ export function MachineKept(props: { machine: MachineView; held?: MachineHeld; p
       {!access.editable && <Banner machine={machine} reason={access.reason} />}
       <Logins machine={machine} held={held} editable={access.editable} />
       <Keys machine={machine} held={held} editable={access.editable} />
+      <HostTokens machine={machine} held={held} protocols={protocols} here={here} />
     </section>
   );
 }
@@ -222,12 +224,53 @@ function Keys({ machine, held, editable }: { machine: MachineView; held?: Machin
   );
 }
 
-function KeyRow({ machine, title, name, flag, editable }: { machine: MachineView; title: string; name: string; flag?: boolean; editable: boolean }) {
+/**
+ * One token row for each integration, as `integrations` lists them. A row is locked wherever the
+ * section is, and also on a machine whose link speaks below the integration's protocol, with
+ * the same reason; the rest of the section does not follow it.
+ */
+function HostTokens({ machine, held, protocols, here }: { machine: MachineView; held?: MachineHeld; protocols: Record<string, number>; here?: string }) {
+  const section = machineAccess(machine, protocols, here).kept;
+  return (
+    <Sub title="Integration tokens">
+      <div className="mt-1 flex flex-col gap-2">
+        {integrations.map((integration) => {
+          const access = hostTokenAccess(machine, protocols, here, integration.since);
+          const flag = (held as Record<string, unknown> | undefined)?.[integration.token];
+          return (
+            <KeyRow
+              key={integration.id}
+              machine={machine}
+              title={`${integration.label} token`}
+              name={integration.token}
+              flag={typeof flag === "boolean" ? flag : undefined}
+              editable={access.editable}
+              proper
+              // The section's banner already says why when it is the section that is locked.
+              lock={!access.editable && section.editable ? <Older machine={machine} /> : undefined}
+            />
+          );
+        })}
+      </div>
+    </Sub>
+  );
+}
+
+function Older({ machine }: { machine: MachineView }) {
+  return (
+    <p className="mt-1 text-xs text-amber-200">
+      Changing this from here needs a newer Foundry on {machine.name}.{machine.sample?.update_ready ? " Install the update above." : ""}
+    </p>
+  );
+}
+
+function KeyRow({ machine, title, name, flag, editable, lock, proper }: { machine: MachineView; title: string; name: string; flag?: boolean; editable: boolean; lock?: ReactNode; proper?: boolean }) {
   const [value, setValue] = useState("");
   const send = useSend(machine.name);
   if (!editable && value) setValue("");
   const state = flag === undefined ? "unknown" : flag ? "Set" : "Not set";
-  const lower = title.toLowerCase();
+  // A name with a proper noun in it keeps its capital.
+  const lower = proper ? title : title.toLowerCase();
   const verb = flag ? "Replace" : "Set";
   return (
     <form
@@ -267,6 +310,7 @@ function KeyRow({ machine, title, name, flag, editable }: { machine: MachineView
           </button>
         </div>
       )}
+      {lock}
       <Line result={send.result} />
     </form>
   );
