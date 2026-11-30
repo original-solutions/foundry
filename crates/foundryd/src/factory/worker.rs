@@ -44,7 +44,9 @@ pub struct CreateWorkspace {
 /// Why a call to a worker did not do its work. A reason never holds a secret.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum WorkerError {
-    /// The machine could not be reached, or did not answer in time.
+    /// The call could not be done now, and the caller waits and spends nothing: the machine
+    /// could not be reached or did not answer in time, or the host held the step back (no room,
+    /// a condition that fails, a pause still under way, a refusal waited out).
     #[error("the machine is unreachable: {0}")]
     Unreachable(String),
     /// The machine answered, and the call failed.
