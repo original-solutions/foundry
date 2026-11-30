@@ -3037,6 +3037,10 @@ fn vims_host_run() -> FactoryBody {
                 attempts: [("create".to_owned(), 1)].into(),
                 vims_id: Some("wsp_1".into()),
                 session: None,
+                model: None,
+                effort: None,
+                launch: None,
+                sleep_starts: Default::default(),
             }],
         }),
     })

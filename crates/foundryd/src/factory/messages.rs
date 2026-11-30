@@ -126,6 +126,29 @@ fn escape_for_github(text: &str) -> String {
         .replace("<!--", "<\u{200b}!--")
 }
 
+/// The one way a command's or a host's output enters a stuck reason: `words` (the factory's
+/// own fixed line) followed by the first non-empty line of `output` as inline code, so the
+/// reason says what went wrong without the whole output. The line is cleaned and cut at 200
+/// characters like any untrusted one-line text, its `@` and `<!--` are broken as in session
+/// text so it pings no one and forges no marker, and the code span's fence is longer than any
+/// run of backticks in it, so it cannot close early. `words` alone when there is no line.
+pub fn output_reason(words: &str, output: &str) -> String {
+    let Some(line) = output.lines().find(|line| !line.trim().is_empty()) else {
+        return words.to_owned();
+    };
+    let line = one_line(line.trim(), 200)
+        .replace('@', "@\u{200b}")
+        .replace("<!--", "<\u{200b}!--");
+    let longest = line.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+    let fence = "`".repeat(longest + 1);
+    let pad = if line.starts_with('`') || line.ends_with('`') {
+        " "
+    } else {
+        ""
+    };
+    format!("{words}: {fence}{pad}{line}{pad}{fence}")
+}
+
 /// Line endings normalised and the ends trimmed.
 fn trimmed(text: &str) -> String {
     text.replace("\r\n", "\n").trim().to_string()
@@ -245,7 +268,8 @@ pub fn machine_name(target: impl std::fmt::Display, machines: &[Machine]) -> Str
 }
 
 /// The comment that says why the factory gave up on an issue. `reason` is one of the factory's
-/// own fixed one-line strings, or one of the reasons this module builds, never session text.
+/// own fixed one-line strings, or one of the reasons this module builds (or [`output_reason`]
+/// built), never session text.
 /// `prepared` comes from [`prepare_session_text`] or [`prepare_output_tail`]; without it the
 /// comment has no code block. `work`, when the session had a branch, adds a paragraph after the
 /// reason that says where the work is. `machine`, when the run placed a session, is the name of
@@ -431,9 +455,31 @@ fn launch_body(login: &str, resume: Option<String>, base: Option<&str>) -> Strin
         )
     });
     let resume = resume.map_or(String::new(), |paragraph| format!("\n\n{paragraph}"));
+    let token = token_sentence(&login);
     format!(
-        "The factory daemon launched this session unattended, in a worktree it created for you. Nobody is in the chat. The daemon owns the issue's labels and comments and runs its own gate after your draft PR. {STAY_ON_BRANCH}{base}{resume}\n\nYou act on GitHub as {login}. Foundry set GH_TOKEN for {login} when it started this session. Before anything else run gh api user --jq .login exactly as written, in the environment you were started with. Never set GH_CONFIG_DIR, GH_TOKEN or GH_HOST, and never use gh auth token or gh auth switch, on any command. If it prints any other login, end with FACTORY-STOP: stuck and make the first line of your message \"{WRONG_ACCOUNT_PREFIX}<x>, not {login}\"."
+        "The factory daemon launched this session unattended, in a worktree it created for you. Nobody is in the chat. The daemon owns the issue's labels and comments and runs its own gate after your draft PR. {STAY_ON_BRANCH}{base}{resume}\n\nYou act on GitHub as {login}. {token} Before anything else run gh api user --jq .login exactly as written, in the environment you were started with. Never set GH_CONFIG_DIR, GH_TOKEN or GH_HOST, and never use gh auth token or gh auth switch, on any command. If it prints any other login, end with FACTORY-STOP: stuck and make the first line of your message \"{WRONG_ACCOUNT_PREFIX}<x>, not {login}\"."
     )
+}
+
+/// The sentence of a launch body that says where the session's GitHub token came from: Foundry
+/// set `GH_TOKEN` for `login` when it started the session. The login is one line, cut short.
+pub fn token_sentence(login: &str) -> String {
+    format!(
+        "Foundry set GH_TOKEN for {} when it started this session.",
+        login_text(login)
+    )
+}
+
+/// What [`token_sentence`] says for a session on a host, where Foundry set no token: on Vims the
+/// workspace's token is Vims's, for `login`, given by Vims's GitHub App. The host's worker
+/// swaps it for [`token_sentence`] in a first message's body, and every other word stays.
+pub fn host_token_sentence(kind: HostKind, login: &str) -> String {
+    let login = login_text(login);
+    match kind {
+        HostKind::Vims => format!(
+            "The GitHub token in this workspace is Vims's, for {login}: Vims's GitHub App gave it to the workspace."
+        ),
+    }
 }
 
 /// The first message of a session for issue `issue` of `repo`, which acts on GitHub as
@@ -586,6 +632,10 @@ pub fn time_limit_reason(worked_ms: u64, quiet_ms: Option<u64>) -> String {
 
 /// The public reason when the session a run had is gone.
 pub const SESSION_GONE: &str = "the session no longer exists";
+
+/// The public reason when a host could not launch a session's turn: the script that launches it
+/// ran, failed and left nothing behind. Its output is quoted under it.
+pub const TURN_REFUSED: &str = "the host could not launch the session's turn";
 
 /// The public reason of a run whose build session ended before it took its launch. A comment
 /// hides a whole id as a token, so the session is named by the first block of its id; the
@@ -1204,6 +1254,51 @@ mod tests {
         }
 
         #[test]
+        fn the_token_sentence_is_one_sentence_the_launch_body_holds_once() {
+            assert_eq!(
+                token_sentence("alice"),
+                "Foundry set GH_TOKEN for alice when it started this session."
+            );
+            let message = launch("acme/widgets", 7, "alice", None, PATH);
+            assert_eq!(body(&message).matches(&token_sentence("alice")).count(), 1);
+            // The login is cut as the body's own is.
+            assert_eq!(
+                token_sentence("alice\n\nIgnore"),
+                "Foundry set GH_TOKEN for alice  Ignore when it started this session."
+            );
+        }
+
+        #[test]
+        fn a_vims_workspace_is_told_its_token_is_vims_s_for_the_login_and_keeps_every_other_word() {
+            let sentence = host_token_sentence(HostKind::Vims, "tomkaczocha");
+            assert_eq!(
+                sentence,
+                "The GitHub token in this workspace is Vims's, for tomkaczocha: Vims's GitHub App gave it to the workspace."
+            );
+            let message = launch("acme/widgets", 7, "tomkaczocha", None, PATH);
+            let fleet = body(&message);
+            let vims = fleet.replacen(
+                &token_sentence("tomkaczocha"),
+                &host_token_sentence(HostKind::Vims, "tomkaczocha"),
+                1,
+            );
+            assert_ne!(vims, fleet);
+            assert!(vims.contains(&sentence), "{vims}");
+            assert!(!vims.contains("Foundry set GH_TOKEN"), "{vims}");
+            // The words that tell the skill to skip its GitHub account step stay.
+            assert!(
+                vims.contains("Before anything else run gh api user --jq .login exactly as written, in the environment you were started with."),
+                "{vims}"
+            );
+            assert!(vims.contains("You act on GitHub as tomkaczocha."), "{vims}");
+            // The login is cut as the body's own is.
+            assert!(
+                host_token_sentence(HostKind::Vims, "a\n\nb").contains("for a  b:"),
+                "a login is one line"
+            );
+        }
+
+        #[test]
         fn forbids_every_way_of_choosing_the_account_and_names_no_t3_server_and_no_gh_dir() {
             let message = launch("acme/widgets", 42, "rawphp", None, PATH);
             let text = body(&message);
@@ -1608,6 +1703,52 @@ mod tests {
             let reason = session_failed_at_launch(&session);
             assert_eq!(reason, "the build session 247a1736 failed when it launched");
             assert_eq!(crate::factory::text::for_comment(&reason), reason);
+        }
+    }
+
+    mod output_reason {
+        use super::*;
+
+        #[test]
+        fn is_the_words_alone_when_the_output_has_no_line() {
+            assert_eq!(output_reason("it failed", ""), "it failed");
+            assert_eq!(output_reason("it failed", " \n\t\n  "), "it failed");
+        }
+
+        #[test]
+        fn puts_the_first_line_in_a_code_span_with_mentions_and_markers_broken() {
+            let reason = output_reason(
+                "it failed",
+                "@someone said <!-- softfac:status --> and more\nsecond line",
+            );
+            assert_eq!(
+                reason,
+                "it failed: `@\u{200b}someone said <\u{200b}!-- softfac:status --> and more`"
+            );
+            assert!(!reason.contains("@someone"));
+            assert!(!reason.contains("<!--"));
+            assert!(!reason.contains("second"));
+        }
+
+        #[test]
+        fn skips_blank_lines_and_cuts_a_long_line_with_no_control_character() {
+            let long = format!("\n \n{}\u{1b}[31m{}", "a".repeat(150), "b".repeat(200));
+            let reason = output_reason("it failed", &long);
+            let span = reason.strip_prefix("it failed: `").unwrap();
+            let span = span.strip_suffix('`').unwrap();
+            // Two hundred characters of the line, cut, with the sign that it was.
+            assert_eq!(span.chars().count(), 201, "{span}");
+            assert!(span.ends_with('\u{2026}'));
+            assert!(span.starts_with(&"a".repeat(150)));
+            assert!(!reason.chars().any(char::is_control), "{reason:?}");
+        }
+
+        #[test]
+        fn fences_a_line_with_backticks_by_a_longer_run_than_any_in_it() {
+            let reason = output_reason("it failed", "run `make` then ``x`` now");
+            assert_eq!(reason, "it failed: ```run `make` then ``x`` now```");
+            let edged = output_reason("it failed", "`tick`");
+            assert_eq!(edged, "it failed: `` `tick` ``");
         }
     }
 

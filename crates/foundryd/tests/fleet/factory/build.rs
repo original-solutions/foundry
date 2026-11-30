@@ -375,6 +375,196 @@ fn a_run_stuck_on_vims_has_its_workspace_stopped_and_kept_and_its_comment_says_w
     );
 }
 
+/// A word of 24 or more mixed letters and digits, as a token Vims issued looks.
+const WORD: &str = "ghp_aB3dE5gH7jK9mN1pQ3rS5tU7vW9xY1zA3bC";
+
+/// A Vims whose build is set up and whose first turn publishes `result` as its result file: the
+/// body and the turn are launched, the supervisor has gone when it is first looked for, and every
+/// command after the stop of a stuck run answers.
+fn vims_with_a_turn(result: &str) -> std::sync::Arc<FakeVims> {
+    let done = |id: &str| format!(r#"{{"id":"{id}","status":"succeeded","exitCode":0}}"#);
+    let running = |id: &str| format!(r#"{{"id":"{id}","status":"running"}}"#);
+    let fake = vims();
+    fake.when("exec", "foundry:body", Reply::ok(running("op_body1")));
+    fake.when("operation show", "op_body1", Reply::ok(done("op_body1")));
+    fake.when("exec", "foundry:turn", Reply::ok(running("op_turn1")));
+    for _ in 0..60 {
+        fake.when("operation show", "op_turn1", Reply::ok(done("op_turn1")));
+        fake.on("show", Reply::ok(r#"{"id":"wsp_1","status":"running"}"#));
+    }
+    for n in 1..=8 {
+        let id = format!("op_probe{n}");
+        fake.when("exec", "foundry:probe", Reply::ok(running(&id)));
+        fake.when("operation show", &id, Reply::ok(done(&id)));
+        fake.when(
+            "operation logs",
+            &id,
+            Reply::ok(format!("gone published\n{result}\n")),
+        );
+    }
+    fake.when("exec", "foundry:end-turn", Reply::ok(running("op_end1")));
+    for _ in 0..60 {
+        fake.when("operation show", "op_end1", Reply::ok(done("op_end1")));
+    }
+    fake.on("stop", Reply::ok(r#"{"id":"wsp_1","status":"stopped"}"#));
+    fake
+}
+
+/// P2c, "How a run maps" and "Testing": the first turn of a run on Vims is its body written by
+/// `vims exec` with the bytes on standard input, then Claude Code launched with the factory's
+/// model and effort and the line on standard input; its result is read from the file the
+/// supervisor published. A turn's text that holds a word of 24 or more mixed letters and digits
+/// and a pull request link reaches the stuck comment and the run's events with the word hidden
+/// and the link whole, and the result line was read from the text as it came.
+#[test]
+fn a_turn_on_vims_is_launched_once_and_its_text_is_hidden_after_its_result_line_is_read() {
+    isolated(
+        module_path!(),
+        "a_turn_on_vims_is_launched_once_and_its_text_is_hidden_after_its_result_line_is_read",
+        || async {
+            let text = format!(
+                "I could not push with {WORD}; see https://github.com/acme/widgets/pull/9 for more.\nFACTORY-STOP: stuck"
+            );
+            let result = serde_json::json!({
+                "type": "result", "subtype": "success", "is_error": false,
+                "result": text, "session_id": "claude-sess-1"
+            })
+            .to_string();
+            let h = issue_12_ready(Options {
+                vims: Some(vims_with_a_turn(&result)),
+                config: config(&["make deps"], &["test -f feature.txt"], 2),
+                ..Options::default()
+            })
+            .await;
+            h.reaches(12, "factory:stuck").await;
+            let vims = h.vims.clone().unwrap();
+            let run = "foundry/acme__widgets__12__1/build";
+            let execs: Vec<_> = vims
+                .calls()
+                .into_iter()
+                .filter(|c| c.command() == "exec")
+                .collect();
+            let with = |marker: &str| {
+                execs
+                    .iter()
+                    .filter(|c| c.argv().iter().any(|arg| arg.contains(marker)))
+                    .cloned()
+                    .collect::<Vec<_>>()
+            };
+            // The body, then the turn: each once, under its key.
+            let (body, turn) = (with("foundry:body"), with("foundry:turn"));
+            assert_eq!(body.len(), 1, "{body:?}");
+            assert_eq!(turn.len(), 1, "{turn:?}");
+            assert_eq!(body[0].key(), Some(&format!("{run}/body:1/1")[..]));
+            assert_eq!(turn[0].key(), Some(&format!("{run}/turn:1/1")[..]));
+            let at = |key: Option<&str>| execs.iter().position(|c| c.key() == key).unwrap();
+            assert!(at(body[0].key()) < at(turn[0].key()));
+            // The body is on standard input, and the line too: neither is an argument.
+            let body_text = String::from_utf8_lossy(body[0].stdin()).into_owned();
+            assert!(
+                body_text.contains("The GitHub token in this workspace is Vims's, for"),
+                "{body_text}"
+            );
+            assert!(
+                body[0]
+                    .argv()
+                    .iter()
+                    .all(|arg| !arg.contains("launched this session"))
+            );
+            let line = String::from_utf8_lossy(turn[0].stdin()).into_owned();
+            assert!(
+                line.starts_with("/factory-build acme/widgets#12 /workspace/.foundry/")
+                    && line.trim_end().ends_with("/body-1.md"),
+                "{line}"
+            );
+            assert!(
+                turn[0]
+                    .argv()
+                    .iter()
+                    .all(|arg| !arg.contains("factory-build"))
+            );
+            let argv = turn[0].argv();
+            assert!(argv.iter().any(|arg| arg == "--model"), "{argv:?}");
+            assert!(argv.iter().any(|arg| arg == "--effort"), "{argv:?}");
+            assert!(!argv.iter().any(|arg| arg == "--resume"), "{argv:?}");
+            // The result line was read from the text as it came: the run is stuck on it.
+            let comments = h.github.comments_on(12).join("\n");
+            assert!(!comments.contains(WORD), "{comments}");
+            assert!(
+                comments.contains("https://github.com/acme/widgets/pull/9"),
+                "{comments}"
+            );
+            let events = serde_json::to_string(&h.events(12, 1)).unwrap();
+            assert!(!events.contains(WORD), "{events}");
+            assert!(
+                events.contains("https://github.com/acme/widgets/pull/9"),
+                "{events}"
+            );
+            // Stuck: the turn is ended before the stop, the workspace is never started or removed
+            // and no second turn is launched.
+            let calls = vims.calls();
+            assert!(
+                calls
+                    .iter()
+                    .all(|c| !matches!(c.command(), "start" | "remove")),
+                "{calls:?}"
+            );
+            assert_eq!(with("foundry:turn").len(), 1);
+            // The turn's processes are ended once, before the workspace is stopped.
+            let ends = with("foundry:end-turn");
+            assert_eq!(ends.len(), 1, "{ends:?}");
+            assert_eq!(ends[0].key(), Some(&format!("{run}/end-turn:1/1")[..]));
+            let ended_at = calls.iter().position(|c| c.key() == ends[0].key()).unwrap();
+            let stopped_at = calls.iter().position(|c| c.command() == "stop").unwrap();
+            assert!(
+                ended_at < stopped_at,
+                "the end of the turn comes before the stop"
+            );
+        },
+    );
+}
+
+/// The production wiring: a secret the coordinator's store holds is hidden in the body a run
+/// writes into a Vims workspace, as the fleet hides it in the body it types.
+#[test]
+fn a_secret_the_coordinator_holds_is_hidden_in_the_body_written_to_a_vims_workspace() {
+    isolated(
+        module_path!(),
+        "a_secret_the_coordinator_holds_is_hidden_in_the_body_written_to_a_vims_workspace",
+        || async {
+            const SECRET: &str = "Nobody is in the chat.";
+            let h = issue_12_ready(Options {
+                vims: Some(vims_with_a_turn("{}")),
+                config: config(&["make deps"], &["test -f feature.txt"], 2),
+                known_secrets: vec![SECRET.to_owned()],
+                ..Options::default()
+            })
+            .await;
+            let vims = h.vims.clone().unwrap();
+            until(WAIT, "the body is written", || {
+                vims.calls().iter().any(|c| {
+                    c.command() == "exec" && c.argv().iter().any(|a| a.contains("foundry:body"))
+                })
+            })
+            .await;
+            let body = vims
+                .calls()
+                .into_iter()
+                .find(|c| c.argv().iter().any(|a| a.contains("foundry:body")))
+                .unwrap();
+            let text = String::from_utf8_lossy(body.stdin()).into_owned();
+            assert!(!text.contains(SECRET), "{text}");
+            assert!(text.contains("***"), "{text}");
+            assert!(text.contains("launched this session unattended"), "{text}");
+            let record = lock(&h.fleet.daemons[0].store).host_runs(REPO).unwrap();
+            assert!(
+                !serde_json::to_string(&record).unwrap().contains(SECRET),
+                "the record holds the secret"
+            );
+        },
+    );
+}
+
 #[test]
 fn an_outcome_that_stays_unknown_on_vims_makes_the_run_stuck_with_that_in_its_comment() {
     isolated(
