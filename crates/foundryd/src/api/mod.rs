@@ -177,6 +177,7 @@ pub mod machine_update;
 mod machine_usage;
 mod pr;
 pub mod projects;
+pub mod schedules;
 pub mod terminals;
 #[cfg(test)]
 mod tests;
