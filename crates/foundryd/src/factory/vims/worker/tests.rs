@@ -1280,94 +1280,9 @@ fn the_ids_and_the_vims_id_stay_out_of_what_a_failure_says() {
     assert!(!tail.contains(&build_id().to_string()));
 }
 
-// A create tried again keeps no workspace of an earlier attempt.
-
-#[test]
-fn a_create_tried_again_uses_the_workspace_its_new_attempt_names() {
-    let rig = Rig::new();
-    rig.on("templates show", TEMPLATE);
-    rig.on(
-        "new",
-        r#"{"id":"op_a","status":"running","workspaceId":"wsp_A"}"#,
-    );
-    rig.on("operation show", r#"{"id":"op_a","status":"failed"}"#);
-    rig.on(
-        "new",
-        r#"{"id":"op_b","status":"running","workspaceId":"wsp_B"}"#,
-    );
-    rig.on(
-        "operation show",
-        r#"{"id":"op_b","status":"succeeded","workspaceId":"wsp_B"}"#,
-    );
-    rig.on("exec", r#"{"id":"op_1","status":"running"}"#);
-    rig.create_build().unwrap();
-    assert_eq!(rig.entry().vims_id.as_deref(), Some("wsp_A"));
-    rig.worker().advance(build_id()).unwrap();
-    let entry = rig.entry();
-    assert_eq!(entry.attempts["create"], 2);
-    assert_eq!(entry.vims_id.as_deref(), Some("wsp_B"));
-    rig.worker().advance(build_id()).unwrap();
-    assert_eq!(rig.entry().vims_id.as_deref(), Some("wsp_B"));
-    let argv = rig.calls_of("exec")[0].argv();
-    assert_eq!(argv[1], "wsp_B");
-}
-
-#[test]
-fn a_retried_create_whose_answer_names_no_workspace_is_never_sent_to_the_old_one() {
-    let rig = Rig::new();
-    rig.on("templates show", TEMPLATE);
-    rig.on(
-        "new",
-        r#"{"id":"op_a","status":"running","workspaceId":"wsp_A"}"#,
-    );
-    rig.on("operation show", r#"{"id":"op_a","status":"failed"}"#);
-    rig.fake.on("new", Reply::timeout());
-    rig.create_build().unwrap();
-    rig.worker().advance(build_id()).unwrap();
-    assert_eq!(rig.entry().attempts["create"], 2);
-    assert_eq!(rig.entry().vims_id, None);
-}
-
-// The one rule for what is tried again (P2c, "Keys" and V10).
+// The one rule for what is tried again: only a create refused for a limit (P2c, V10).
 
 const FETCH_1: &str = "foundry/acme__widgets__7__1/build/fetch/1";
-
-#[test]
-fn a_precondition_that_fails_every_time_ends_the_setup_after_three_attempts() {
-    let rig = Rig::new();
-    rig.script_build(0);
-    for _ in 0..3 {
-        rig.fake.on(
-            "exec",
-            Reply::refused("PRECONDITION_FAILED", "the workspace is busy"),
-        );
-    }
-    rig.create_build().unwrap();
-    for _ in 0..3 {
-        rig.worker().advance(build_id()).unwrap();
-    }
-    assert_eq!(
-        rig.exec_keys(),
-        [
-            FETCH_1.to_owned(),
-            FETCH_1.replace("/1", "/2"),
-            FETCH_1.replace("/1", "/3")
-        ]
-    );
-    let SetupState::Failed { output, .. } = rig.state.setup(build_id()) else {
-        panic!("setup failed");
-    };
-    assert!(output.contains("PRECONDITION_FAILED"), "{output}");
-    let before = rig.fake.calls().len();
-    rig.worker().advance(build_id()).unwrap();
-    assert_eq!(rig.fake.calls().len(), before);
-    let view = view_of(&rig, None, Duration::ZERO);
-    let terminal = setup_terminal(&run(), Role::Build);
-    assert_eq!(
-        view.terminal(terminal),
-        Some((TerminalState::Exited, Some(1)))
-    );
-}
 
 #[test]
 fn a_lasting_refusal_ends_the_setup_at_once_with_no_resend() {
@@ -1417,31 +1332,6 @@ fn a_create_refused_for_a_limit_waits_and_is_tried_again_under_each_next_attempt
     assert_eq!(rig.calls_of("new").len(), 5);
     assert_eq!(rig.entry().attempts["create"], 6);
     assert_eq!(rig.state.setup(build_id()), SetupState::Running);
-}
-
-#[test]
-fn a_create_that_could_not_run_three_times_ends_the_setup() {
-    let rig = Rig::new();
-    rig.on("templates show", TEMPLATE);
-    for n in 1..=3 {
-        rig.on(
-            "new",
-            &format!(r#"{{"id":"op_{n}","status":"running","workspaceId":"wsp_{n}"}}"#),
-        );
-        rig.on(
-            "operation show",
-            &format!(r#"{{"id":"op_{n}","status":"failed"}}"#),
-        );
-    }
-    rig.create_build().unwrap();
-    for _ in 0..3 {
-        rig.worker().advance(build_id()).unwrap();
-    }
-    assert_eq!(rig.calls_of("new").len(), 3);
-    assert!(matches!(
-        rig.state.setup(build_id()),
-        SetupState::Failed { .. }
-    ));
 }
 
 #[test]
@@ -1591,4 +1481,98 @@ fn a_worker_keeps_its_own_writes_for_the_pass() {
     assert!(!worker.owns_workspace(build_id()));
     worker.create(VIMS, new_branch("fac/7-1", "main")).unwrap();
     assert!(worker.owns_workspace(build_id()));
+}
+
+#[test]
+fn a_new_refused_for_a_quota_is_tried_again_under_create_2_and_its_workspace_set_up() {
+    let rig = Rig::new();
+    rig.on("templates show", TEMPLATE);
+    rig.fake.on(
+        "new",
+        Reply::refused("QUOTA_EXCEEDED", "the quota is spent"),
+    );
+    rig.on("new", NEW_OP);
+    rig.on("operation show", NEW_DONE);
+    rig.on("exec", r#"{"id":"op_1","status":"running"}"#);
+    rig.create_build().unwrap();
+    assert_eq!(rig.entry().vims_id, None);
+    rig.worker().advance(build_id()).unwrap();
+    rig.worker().advance(build_id()).unwrap();
+    let keys: Vec<String> = rig
+        .calls_of("new")
+        .iter()
+        .map(|c| c.key().unwrap().to_owned())
+        .collect();
+    assert_eq!(keys[1], "foundry/acme__widgets__7__1/build/create/2");
+    assert_eq!(rig.exec_keys(), [FETCH_1]);
+    assert_eq!(rig.entry().vims_id.as_deref(), Some("wsp_1"));
+}
+
+#[test]
+fn a_new_refused_with_a_precondition_fails_the_setup_with_no_second_new() {
+    let rig = Rig::new();
+    rig.on("templates show", TEMPLATE);
+    rig.fake
+        .on("new", Reply::refused("PRECONDITION_FAILED", "busy"));
+    rig.create_build().unwrap();
+    rig.worker().advance(build_id()).unwrap();
+    assert_eq!(rig.calls_of("new").len(), 1);
+    let SetupState::Failed { output, .. } = rig.state.setup(build_id()) else {
+        panic!("setup failed");
+    };
+    assert!(output.contains("PRECONDITION_FAILED"), "{output}");
+}
+
+#[test]
+fn an_exec_refused_with_a_reused_key_fails_the_setup_with_no_resend() {
+    let rig = Rig::new();
+    rig.script_build(0);
+    rig.fake
+        .on("exec", Reply::refused("IDEMPOTENCY_KEY_REUSED", "reused"));
+    rig.create_build().unwrap();
+    rig.worker().advance(build_id()).unwrap();
+    rig.worker().advance(build_id()).unwrap();
+    assert_eq!(rig.exec_keys(), [FETCH_1]);
+    assert!(matches!(
+        rig.state.setup(build_id()),
+        SetupState::Failed { .. }
+    ));
+}
+
+#[test]
+fn an_exec_refused_for_a_limit_fails_the_setup_with_no_resend() {
+    let rig = Rig::new();
+    rig.script_build(0);
+    rig.fake.on(
+        "exec",
+        Reply::refused("QUOTA_EXCEEDED", "the quota is spent"),
+    );
+    rig.create_build().unwrap();
+    rig.worker().advance(build_id()).unwrap();
+    rig.worker().advance(build_id()).unwrap();
+    assert_eq!(rig.exec_keys(), [FETCH_1]);
+    assert!(matches!(
+        rig.state.setup(build_id()),
+        SetupState::Failed { .. }
+    ));
+}
+
+#[test]
+fn a_create_op_that_failed_fails_the_setup_and_the_record_keeps_its_workspace() {
+    let rig = Rig::new();
+    rig.on("templates show", TEMPLATE);
+    rig.on(
+        "new",
+        r#"{"id":"op_a","status":"running","workspaceId":"wsp_A"}"#,
+    );
+    rig.on("operation show", r#"{"id":"op_a","status":"failed"}"#);
+    rig.create_build().unwrap();
+    rig.worker().advance(build_id()).unwrap();
+    assert_eq!(rig.calls_of("new").len(), 1);
+    assert!(matches!(
+        rig.state.setup(build_id()),
+        SetupState::Failed { .. }
+    ));
+    assert_eq!(rig.entry().vims_id.as_deref(), Some("wsp_A"));
+    assert_eq!(rig.entry().attempts["create"], 1);
 }
