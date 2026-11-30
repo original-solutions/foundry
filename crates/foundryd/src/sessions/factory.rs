@@ -3945,10 +3945,11 @@ exec "$agent" "$@""#;
         f.sessions.end_factory(WorkspaceId::random()).await.unwrap();
     }
 
-    /// A build session runs this suite in the shell a factory start gave it, so every variable
-    /// of that start is one the test binaries drop as they load (#601).
+    /// A build session runs this suite in the shell a factory start gave it, so every git and
+    /// token variable `factory_env` gives it is one the test binaries drop as they load (#601).
+    /// The gateway variables a start adds beside them are kept: tests that read them set them.
     #[test]
-    fn every_variable_a_factory_start_gives_is_one_the_test_binaries_drop() {
+    fn every_variable_factory_env_gives_is_one_the_test_binaries_drop() {
         let data = tempfile::tempdir().unwrap();
         let secrets = MemorySecrets::default();
         secrets.set(&format!("github:{LOGIN}"), TOKEN).unwrap();
