@@ -16,14 +16,18 @@ const calm = [sample(ME, 1), sample(OTHER, 1)];
 const asking: AnyRecord[] = [...calm, workspace(ME, "w1", "fix login"), terminal(ME, "t1", "w1"), session(ME, "s1", "w1", "t1", "waiting_for_you")];
 const askingTwice: AnyRecord[] = [...calm, workspace(ME, "w1", "fix login"), terminal(ME, "t1", "w1"), terminal(ME, "t2", "w1"), session(ME, "s1", "w1", "t1", "waiting_for_you"), session(ME, "s2", "w1", "t2", "waiting_for_you")];
 
-async function show(records: AnyRecord[], over: { stale?: boolean; online?: string[]; factory?: ReturnType<typeof factoryStatuses>; path?: string } = {}) {
-  const onMenu = vi.fn();
-  await renderApp(<PhoneNav machines={fleet(records, two, {}, over.online)} factory={over.factory} stale={over.stale} onMenu={onMenu} />, over.path);
-  return { onMenu, bar: () => within(screen.getByRole("navigation", { name: "Home" })) };
+async function show(records: AnyRecord[], over: { stale?: boolean; online?: string[]; factory?: ReturnType<typeof factoryStatuses>; path?: string; sessions?: boolean } = {}) {
+  const onSessions = vi.fn();
+  const onPage = vi.fn();
+  await renderApp(
+    <PhoneNav machines={fleet(records, two, {}, over.online)} factory={over.factory} stale={over.stale} sessions={over.sessions ?? false} onSessions={onSessions} onPage={onPage} />,
+    over.path,
+  );
+  return { onSessions, onPage, bar: () => within(screen.getByRole("navigation", { name: "Home" })) };
 }
 
 describe("PhoneNav", () => {
-  it("is a bar below md with the three places as links and Workspaces as a button", async () => {
+  it("is a bar below md with the three places as links and Sessions as a button", async () => {
     const { bar } = await show(calm);
     expect(screen.getByRole("navigation", { name: "Home" }).className.split(" ")).toContain("md:hidden");
     expect(bar().getAllByRole("link").map((l) => [l.textContent, l.getAttribute("href")])).toEqual([
@@ -31,7 +35,8 @@ describe("PhoneNav", () => {
       ["Factory", "/factory"],
       ["Machines", "/machines"],
     ]);
-    expect(bar().getByRole("button", { name: "Workspaces" }).getAttribute("aria-controls")).toBe("sidebar");
+    expect(bar().getByRole("button", { name: "Sessions" }).getAttribute("aria-controls")).toBeNull();
+    expect(bar().queryByRole("button", { name: "Workspaces" })).toBeNull();
   });
 
   it("carries data-stale on the bar itself only while stale", async () => {
@@ -46,10 +51,29 @@ describe("PhoneNav", () => {
     expect(screen.getByRole("navigation", { name: "Home" }).hasAttribute("data-stale")).toBe(false);
   });
 
-  it("opens the workspaces from Workspaces", async () => {
-    const { bar, onMenu } = await show(calm);
-    fireEvent.click(bar().getByRole("button", { name: "Workspaces" }));
-    expect(onMenu).toHaveBeenCalledOnce();
+  it("opens the Sessions list from Sessions", async () => {
+    const { bar, onSessions } = await show(calm);
+    fireEvent.click(bar().getByRole("button", { name: "Sessions" }));
+    expect(onSessions).toHaveBeenCalledOnce();
+  });
+
+  it("marks Sessions, and no place, as the current page while the list shows, whichever place the address is", async () => {
+    const { bar } = await show(calm, { sessions: true, path: "/machines" });
+    expect(bar().getByRole("button", { name: "Sessions" }).getAttribute("aria-current")).toBe("page");
+    for (const name of ["Board", "Factory", "Machines"]) expect(bar().getByRole("link", { name }).getAttribute("aria-current")).toBeNull();
+  });
+
+  it("draws Sessions lit and underlined while it is the page, and plain otherwise", async () => {
+    const { bar } = await show(calm, { sessions: true });
+    const tab = bar().getByRole("button", { name: "Sessions" });
+    expect(tab.className.split(" ")).toContain("text-neutral-50");
+    expect(tab.querySelector(".bg-neutral-100")).not.toBeNull();
+  });
+
+  it("tells the page a place was tapped, even the one the address already is", async () => {
+    const { bar, onPage } = await show(calm, { sessions: true, path: "/" });
+    for (const name of ["Board", "Factory", "Machines"]) fireEvent.click(bar().getByRole("link", { name }));
+    expect(onPage).toHaveBeenCalledTimes(3);
   });
 
   it.each([
@@ -61,7 +85,7 @@ describe("PhoneNav", () => {
   ])("on %s marks %s as the current tab", async (path, current) => {
     const { bar } = await show(calm, { path });
     for (const name of ["Board", "Factory", "Machines"]) expect(bar().getByRole("link", { name }).getAttribute("aria-current")).toBe(name === current ? "page" : null);
-    expect(bar().getByRole("button", { name: "Workspaces" }).getAttribute("aria-current")).toBeNull();
+    expect(bar().getByRole("button", { name: "Sessions" }).getAttribute("aria-current")).toBeNull();
   });
 
   it.each([

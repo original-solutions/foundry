@@ -1041,3 +1041,101 @@ describe("Filtered to one machine", () => {
     expect(screen.getByRole("button", { name: "Show every machine" })).toBeDefined();
   });
 });
+
+describe("The Quiet lane's sweep", () => {
+  const two = () => settings({ machines: [{ id: ME, name: "studio", address: "" }, { id: OTHER, name: "laptop", address: "" }] });
+  /** Two machines: three ended terminals (two here, one on the laptop) and two empty workspaces (one each). */
+  const swept = (): AnyRecord[] => [
+    ...records(),
+    terminal(ME, "t5", "w1", "exited", { exit_code: 0 }),
+    terminal(ME, "t6", "w1", "exited", { exit_code: 0 }),
+    workspace(ME, "w7", "empty here"),
+    sample(OTHER, 1),
+    workspace(OTHER, "w8", "far off"),
+    terminal(OTHER, "t9", "w8", "exited", { exit_code: 0 }),
+    workspace(OTHER, "w9", "far empty"),
+  ];
+  const quiet = () => within(screen.getByRole("region", { name: "Quiet" }));
+  const closed = () => reads.filter((u) => u.endsWith("/close")).sort();
+  const archived = () => reads.filter((u) => u.endsWith("/archive")).sort();
+
+  beforeEach(() => {
+    for (const id of ["t5", "t6", "t9"]) answers[`/api/terminals/${id}/close`] = () => new Response(null, { status: 204 });
+    for (const id of ["w7", "w9"]) answers[`/api/workspaces/${id}/archive`] = () => new Response(null, { status: 204 });
+  });
+
+  it("puts Clear N ended and Archive N empty in the Quiet lane's header, counted across every machine", async () => {
+    await show(fleet(swept(), two()), vi.fn(), {}, true);
+    const head = quiet().getByRole("heading", { name: "Quiet" }).closest("div")!.parentElement!;
+    expect(within(head).getByRole("button", { name: "Clear 3 ended" })).toBeDefined();
+    expect(within(head).getByRole("button", { name: "Archive 2 empty" })).toBeDefined();
+  });
+
+  it("clears every ended terminal of every machine in one click, asking nothing", async () => {
+    await show(fleet(swept(), two()), vi.fn(), {}, true);
+    fireEvent.click(quiet().getByRole("button", { name: "Clear 3 ended" }));
+    await waitFor(() => expect(closed()).toEqual(["/api/terminals/t5/close", "/api/terminals/t6/close", "/api/terminals/t9/close"]));
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("archives every empty workspace of every machine in one click, asking nothing, and says it is archiving", async () => {
+    answers["/api/workspaces/w7/archive"] = () => new Promise<Response>(() => {});
+    answers["/api/workspaces/w9/archive"] = () => new Promise<Response>(() => {});
+    await show(fleet(swept(), two()), vi.fn(), {}, true);
+    fireEvent.click(quiet().getByRole("button", { name: "Archive 2 empty" }));
+    const busy = await quiet().findByRole("button", { name: "Archiving 2…" });
+    expect(busy.hasAttribute("disabled")).toBe(true);
+    expect(archived()).toEqual(["/api/workspaces/w7/archive", "/api/workspaces/w9/archive"]);
+    await waitFor(() => expect(within(card("empty here")).getByText("Archiving…")).toBeDefined());
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("says how many it kept and could not archive, and why", async () => {
+    answers["/api/workspaces/w7/archive"] = () => json(409, { uncommitted: ["a.txt"], unpushed: [], submodules: [], detached: false });
+    answers["/api/workspaces/w9/archive"] = () => json(500, { error: "disk full" });
+    await show(fleet(swept(), two()), vi.fn(), {}, true);
+    fireEvent.click(quiet().getByRole("button", { name: "Archive 2 empty" }));
+    expect((await quiet().findByRole("status")).textContent).toBe(
+      "1 kept: it has work archiving would lose. Archive it from its row. Could not archive 1 of the 2 empty workspaces: disk full.",
+    );
+  });
+
+  it("waits while the fleet shown is stale, both buttons disabled", async () => {
+    await show(fleet(swept(), two()), vi.fn(), { stale: true }, true);
+    expect(quiet().getByRole("button", { name: "Clear 3 ended" }).hasAttribute("disabled")).toBe(true);
+    expect(quiet().getByRole("button", { name: "Archive 2 empty" }).hasAttribute("disabled")).toBe(true);
+  });
+
+  it("leaves a workspace of a live factory run out of Archive N empty, and counts a held-up run's", async () => {
+    const run = withFactory(fleet(swept(), two()), factoryStatus("p1", { "original-solutions__foundry__162__1": ["w7"] }));
+    await show(run, vi.fn(), {}, true);
+    expect(quiet().getByRole("button", { name: "Archive 1 empty" })).toBeDefined();
+  });
+
+  it("shows the Quiet lane, with no cards, while only a sweep has something to do", async () => {
+    // The one workspace works, so it sits in the Working lane; its shell ended.
+    const working = [sample(ME, 1), workspace(ME, "w1", "fix login"), terminal(ME, "t1", "w1"), session(ME, "s1", "w1", "t1", "working"), terminal(ME, "t5", "w1", "exited", { exit_code: 0 })];
+    await show(fleet(working, settings()), vi.fn(), {}, true);
+    expect(screen.queryByRole("article", { name: "fix login" })).not.toBeNull();
+    expect(within(quiet().getByRole("heading", { name: "Quiet" }).closest("section")!).queryAllByRole("article")).toEqual([]);
+    expect(quiet().getByRole("button", { name: "Clear 1 ended" })).toBeDefined();
+  });
+
+  it("shows no sweep, and no Quiet lane it has no cards for, when there is nothing to clear or archive", async () => {
+    await show(fleet([sample(ME, 1), workspace(ME, "w1", "fix login"), terminal(ME, "t1", "w1"), session(ME, "s1", "w1", "t1", "working")], settings()), vi.fn(), {}, true);
+    expect(screen.queryByRole("region", { name: "Quiet" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /ended$|empty$/ })).toBeNull();
+  });
+
+  it("narrows its counts to the machine the board is filtered to", async () => {
+    await show(fleet(swept(), two()), vi.fn(), {}, true, `/?machine=${OTHER}`);
+    expect(quiet().getByRole("button", { name: "Clear 1 ended" })).toBeDefined();
+    expect(quiet().getByRole("button", { name: "Archive 1 empty" })).toBeDefined();
+  });
+
+  it("is on the lanes only, not on the shipping grouping or the timeline", async () => {
+    await show(fleet(swept(), two()), vi.fn(), {}, true, "/shipping");
+    await screen.findAllByRole("article");
+    expect(screen.queryByRole("button", { name: /ended$|empty$/ })).toBeNull();
+  });
+});
