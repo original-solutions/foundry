@@ -27,9 +27,40 @@ export interface UsageAnswer {
 /** What the daemon answers (400) when a call is carried to an owner that does not know the route; see `crates/foundryd/src/sync/call.rs`. */
 export const NOT_CARRIED = "a carried call names a route that is not carried";
 
-/** Reads `machine`'s utilisation over the last `days`, with `points` empty when the body has none, or throws the daemon's refusal as an `ApiError`. */
-export async function fetchUsage(machine: string, days: Days): Promise<UsageAnswer> {
-  const { status, json } = await post(`/api/machines/${encodeURIComponent(machine)}/usage`, { days });
+/**
+ * How long a machine's usage read may go without an answer. A linked peer whose daemon stalls would
+ * otherwise hold the carried call open until the daemon's own limit, 15 minutes.
+ */
+export const USAGE_WAIT_MS = 30_000;
+
+/** The error of a read that got no answer within `USAGE_WAIT_MS`, as the machine's row shows it. */
+export const NO_ANSWER = `no answer in ${USAGE_WAIT_MS / 1000} s`;
+
+/**
+ * Reads `machine`'s utilisation over the last `days`, with `points` empty when the body has none, or throws the daemon's refusal as an `ApiError`.
+ * With no answer within `USAGE_WAIT_MS` it throws an `Error` saying so (`NO_ANSWER`). When `signal` (the caller's) aborts first, it throws that abort instead.
+ */
+export async function fetchUsage(machine: string, days: Days, signal?: AbortSignal): Promise<UsageAnswer> {
+  signal?.throwIfAborted();
+  const stop = new AbortController();
+  let late = false;
+  const timer = setTimeout(() => {
+    late = true;
+    stop.abort();
+  }, USAGE_WAIT_MS);
+  const follow = () => stop.abort(signal?.reason);
+  signal?.addEventListener("abort", follow, { once: true });
+  let answer: { status: number; json: Record<string, unknown> };
+  try {
+    answer = await post(`/api/machines/${encodeURIComponent(machine)}/usage`, { days }, { signal: stop.signal });
+  } catch (error) {
+    if (late && !signal?.aborted) throw new Error(NO_ANSWER, { cause: error });
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", follow);
+  }
+  const { status, json } = answer;
   if (status < 200 || status >= 300) throw refused(status, json);
   const points = Array.isArray(json.points) ? json.points : [];
   return { ...json, points } as unknown as UsageAnswer;
