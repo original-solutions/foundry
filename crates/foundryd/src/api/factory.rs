@@ -84,7 +84,9 @@
 //!   request reads it; one carried to a machine that no longer acts is `503`, never carried on. A
 //!   project that is on acts as its login, so an edit that keeps it on and names none is `422`, and
 //!   changes nothing: a turn-on sent again after its answer was lost gets that `422` when the first
-//!   was made, which `GET /api/factory` then shows. Any other edit goes through
+//!   was made, which `GET /api/factory` then shows. A turn-on that took the default login answers
+//!   it as `default_login`, in the clear even when the answer's strings are unreadable (a login is
+//!   no secret); an edit that named logins answers none. Any other edit goes through
 //!   [`Coordinator::edit`], which sends it to whichever machine acts.
 //!
 //!   These rules are checked when the request is read, not when the edit is numbered, which
@@ -1185,6 +1187,7 @@ async fn project_factory(
         .project_factory
         .get(&project)
         .is_some_and(|factory| factory.on);
+    let mut default_login = None;
     let logins = match named {
         named if !named.is_empty() => {
             if edit.on && !held_on && !on_github(&held_project.repo) {
@@ -1229,7 +1232,10 @@ async fn project_factory(
             // which `github_default` takes for the same thing.
             let secrets = view.secrets.clone();
             match blocking(move || secrets::try_github_default(&*secrets)).await? {
-                Ok(Some(login)) => vec![login],
+                Ok(Some(login)) => {
+                    default_login = Some(login.clone());
+                    vec![login]
+                }
                 Ok(None) => {
                     // #376 names the settings page here; its control to store a token is #377.
                     return Err(unprocessable(
@@ -1264,8 +1270,14 @@ async fn project_factory(
         factory: factory.clone(),
     })
     .await?;
-    view.answer_made(serde_json::json!({ "factory": to_json(&factory)? }))
-        .await
+    let mut answer = view
+        .made(serde_json::json!({ "factory": to_json(&factory)? }))
+        .await;
+    // A login is no secret, and is given in the clear when the rest of the answer is unreadable.
+    if let Some(login) = default_login.filter(|login| secrets::is_login(login)) {
+        answer["default_login"] = Value::String(login);
+    }
+    Ok(Json(answer).into_response())
 }
 
 /// `host:vims` as an edit sends it: every field, whole.
