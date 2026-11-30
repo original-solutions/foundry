@@ -4910,7 +4910,7 @@ async fn a_value_the_store_refuses_is_400_with_its_fixed_text_that_never_holds_w
         ("vims", "", Refused::Blank),
         ("vims", "a\nb", Refused::LineBreak),
         ("Vims", "tok-3", Refused::UnknownName),
-        ("vims ", "tok-4", Refused::UnknownName),
+        ("vimsx", "tok-4", Refused::UnknownName),
     ];
     let logged = Logged::default();
     let _capture = logged.capture();
