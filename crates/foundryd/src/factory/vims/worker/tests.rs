@@ -1793,6 +1793,8 @@ fn stop_is_pending_while_vims_cannot_be_reached_and_complete_only_after_every_st
     assert_eq!(entry.attempts.get("stop"), Some(&1));
     let waits = to_remove(&rig)[0].waits_on.clone().unwrap();
     assert!(waits.contains("may still be running"), "{waits}");
+    // And says why: this machine holds no Vims token.
+    assert!(waits.contains("no Vims token"), "{waits}");
     // The first pass that reaches Vims sends the cancel and the stop.
     rig.on("operation show", r#"{"id":"op_1","status":"running"}"#)
         .on("operation cancel", r#"{"id":"op_c","status":"running"}"#)
@@ -1918,6 +1920,7 @@ fn a_remove_whose_answer_is_lost_is_found_by_its_key_and_the_workspace_kept_unti
     assert_eq!(rig.record().len(), 1, "a timeout is no success");
     let waits = to_remove(&rig)[0].waits_on.clone().unwrap();
     assert!(waits.contains("may still be running"), "{waits}");
+    assert!(waits.contains("no answer within"), "{waits}");
     // A holder started again finds the setup's last step ended, and the remove by its key.
     rig.on(
         "operation show",
@@ -2100,11 +2103,19 @@ fn a_start_refused_for_anything_but_a_limit_stands_only_when_the_workspace_does_
 
 #[test]
 fn a_create_whose_outcome_cannot_be_told_keeps_its_workspace_listed_and_holds_back_a_resume() {
-    for (list, show) in [
-        (Reply::timeout(), None),
+    // No answer to the lookup, a create still running with no workspace, and a create Vims
+    // no longer knows.
+    for (list, show, says) in [
+        (Reply::timeout(), None, "may still be running"),
         (
             Reply::ok(r#"[{"id":"op_new","status":"running"}]"#),
-            Some(r#"{"id":"op_new","status":"running"}"#),
+            Some(Reply::ok(r#"{"id":"op_new","status":"running"}"#)),
+            "its create",
+        ),
+        (
+            Reply::ok(r#"[{"id":"op_new","status":"running"}]"#),
+            Some(Reply::refused("NOT_FOUND", "no such operation")),
+            "its create",
         ),
     ] {
         let rig = Rig::new();
@@ -2113,11 +2124,12 @@ fn a_create_whose_outcome_cannot_be_told_keeps_its_workspace_listed_and_holds_ba
         rig.create_build().unwrap();
         rig.fake.on("operation list", list);
         if let Some(show) = show {
-            rig.on("operation show", show);
+            rig.fake.on("operation show", show);
         }
         rig.worker().archive(build_id()).unwrap();
         assert_eq!(rig.record().len(), 1);
-        assert!(to_remove(&rig)[0].waits_on.is_some());
+        let waits = to_remove(&rig)[0].waits_on.clone().unwrap();
+        assert!(waits.contains(says), "{says}: {waits}");
         rig.hub.tip("fac/7-1", BRANCH);
         assert!(matches!(
             rig.worker()
@@ -2311,4 +2323,144 @@ fn a_new_holder_settles_a_removal_whose_lookups_cannot_be_read_once_vims_no_long
     tidy(&rig.worker_with(Arc::default()));
     assert!(rig.record().is_empty());
     assert_eq!(rig.calls_of("remove").len(), 1);
+}
+
+#[test]
+fn a_setup_lookup_that_cannot_be_read_holds_back_only_the_removal_and_the_stop_is_sent() {
+    let rig = Rig::new();
+    set_up(&rig);
+    // Stop is asked while Vims cannot be reached: the stop and the removal are recorded.
+    let away = rig.worker_without_vims();
+    away.keep(build_id()).unwrap();
+    away.archive(build_id()).unwrap();
+    assert!(rig.calls_of("stop").is_empty());
+    // A new holder reaches Vims, but the lookup of the setup's last step cannot be read, and
+    // Vims still has the workspace.
+    rig.fake.on("operation list", Reply::exit(1, "", "boom"));
+    rig.on("show", r#"{"id":"wsp_1","status":"running"}"#)
+        .on("stop", r#"{"id":"op_stop","status":"running"}"#);
+    let worker = rig.worker_with(Arc::default());
+    tidy(&worker);
+    // V7's stop waits for nothing; only the removal waits until what runs can be read.
+    assert_eq!(keys_of(&rig, "stop"), [format!("{KEY}/stop/1")]);
+    assert!(rig.calls_of("remove").is_empty());
+    let waits = Worker::to_remove(&worker).unwrap()[0]
+        .waits_on
+        .clone()
+        .unwrap();
+    assert!(waits.contains("cannot be read"), "{waits}");
+    assert!(!waits.contains("cannot be reached"), "{waits}");
+}
+
+#[test]
+fn a_remove_whose_operation_ends_failed_keeps_the_workspace_and_is_sent_again_under_the_next_attempt()
+ {
+    let rig = Rig::new();
+    set_up(&rig);
+    rig.on("remove", r#"{"id":"op_rm","status":"running"}"#);
+    rig.worker().archive(build_id()).unwrap();
+    rig.on(
+        "operation show",
+        r#"{"id":"op_rm","status":"failed","error":{"code":"PRECONDITION_FAILED"}}"#,
+    );
+    rig.worker().tidy();
+    // A failed remove is no removal: the record keeps the workspace, and a resume waits.
+    assert_eq!(rig.record().len(), 1);
+    assert_eq!(rig.entry().attempts.get("remove"), Some(&2));
+    let waits = to_remove(&rig)[0].waits_on.clone().unwrap();
+    assert!(waits.contains("removal failed"), "{waits}");
+    rig.hub.tip("fac/7-1", BRANCH);
+    assert!(matches!(
+        rig.worker()
+            .create(VIMS, existing(&resume_name(&run(), 1), "fac/7-1")),
+        Err(WorkerError::Unreachable(_))
+    ));
+    // The next pass sends it again under the next attempt.
+    rig.on("remove", "{}");
+    rig.worker().tidy();
+    assert_eq!(
+        keys_of(&rig, "remove"),
+        [format!("{KEY}/remove/1"), format!("{KEY}/remove/2")]
+    );
+    assert!(rig.record().is_empty());
+}
+
+#[test]
+fn a_stop_vims_refuses_on_a_running_workspace_or_whose_operation_fails_is_sent_again() {
+    // Refused while Vims shows the workspace running.
+    let rig = Rig::new();
+    set_up(&rig);
+    rig.fake
+        .on("stop", Reply::refused("PRECONDITION_FAILED", "busy"));
+    rig.on("show", r#"{"id":"wsp_1","status":"running"}"#);
+    rig.worker().keep(build_id()).unwrap();
+    assert_eq!(rig.entry().attempts.get("stop"), Some(&2));
+    let waits = to_remove(&rig)[0].waits_on.clone().unwrap();
+    assert!(waits.contains("PRECONDITION_FAILED"), "{waits}");
+    rig.on("stop", r#"{"id":"op_stop","status":"succeeded"}"#);
+    rig.worker().tidy();
+    assert_eq!(
+        keys_of(&rig, "stop"),
+        [format!("{KEY}/stop/1"), format!("{KEY}/stop/2")]
+    );
+    assert_eq!(to_remove(&rig)[0].waits_on, None);
+
+    // Its operation ends failed.
+    let rig = Rig::new();
+    set_up(&rig);
+    rig.on("stop", r#"{"id":"op_stop","status":"running"}"#);
+    rig.worker().keep(build_id()).unwrap();
+    rig.on("operation show", r#"{"id":"op_stop","status":"failed"}"#);
+    rig.worker().tidy();
+    assert_eq!(rig.entry().attempts.get("stop"), Some(&2));
+    let waits = to_remove(&rig)[0].waits_on.clone().unwrap();
+    assert!(waits.contains("stop failed"), "{waits}");
+    rig.on("stop", "{}");
+    rig.worker().tidy();
+    assert_eq!(
+        keys_of(&rig, "stop"),
+        [format!("{KEY}/stop/1"), format!("{KEY}/stop/2")]
+    );
+    assert_eq!(to_remove(&rig)[0].waits_on, None);
+    assert!(rig.calls_of("start").is_empty());
+}
+
+#[test]
+fn a_cancel_vims_refuses_or_whose_operation_fails_is_sent_again_and_the_removal_waits() {
+    let rig = Rig::new();
+    fetching(&rig);
+    rig.on("operation show", r#"{"id":"op_1","status":"running"}"#);
+    rig.fake.on(
+        "operation cancel",
+        Reply::refused("PRECONDITION_FAILED", "not now"),
+    );
+    rig.worker().archive(build_id()).unwrap();
+    assert_eq!(rig.entry().attempts.get("cancel:op_1"), Some(&2));
+    assert!(rig.calls_of("remove").is_empty());
+    let waits = to_remove(&rig)[0].waits_on.clone().unwrap();
+    assert!(waits.contains("refused to cancel"), "{waits}");
+    // The second cancel's operation ends failed: a third is owed, and the removal still waits.
+    rig.on("operation show", r#"{"id":"op_1","status":"running"}"#)
+        .on("operation cancel", r#"{"id":"op_c","status":"failed"}"#);
+    rig.worker().tidy();
+    assert_eq!(rig.entry().attempts.get("cancel:op_1"), Some(&3));
+    assert!(rig.calls_of("remove").is_empty());
+    let waits = to_remove(&rig)[0].waits_on.clone().unwrap();
+    assert!(
+        waits.contains("cancel of what runs in it failed"),
+        "{waits}"
+    );
+    // What ran has ended: no third cancel, and the workspace is removed.
+    rig.on("operation show", r#"{"id":"op_1","status":"cancelled"}"#)
+        .on("remove", "{}");
+    rig.worker().tidy();
+    assert_eq!(
+        keys_of(&rig, "operation cancel"),
+        [
+            format!("{KEY}/cancel:op_1/1"),
+            format!("{KEY}/cancel:op_1/2")
+        ]
+    );
+    assert_eq!(keys_of(&rig, "remove"), [format!("{KEY}/remove/1")]);
+    assert!(rig.record().is_empty());
 }

@@ -24,7 +24,7 @@ use super::*;
 /// life.
 const NOT_YET: &str = "its end has not been sent to Vims yet";
 
-/// What a workspace that is ending waits on while Vims cannot be reached.
+/// What a workspace that is ending waits on while Vims cannot be reached, before the reason.
 const AWAY: &str = "Vims cannot be reached, so the workspace may still be running";
 
 /// What one change step came to, this pass.
@@ -449,18 +449,24 @@ impl VimsWorker<'_> {
 
     /// One carry-on of the end of the workspace of `role`: what runs in it cancelled, its stop
     /// when owed, then its removal when owed and nothing runs. What is still owed is kept for
-    /// the status.
+    /// the status, with the reason when Vims gave no answer.
     fn end(&self, run: &RunId, role: Role) -> Result<(), WorkerError> {
         let Some(mut entry) = self.entry(run, role) else {
             return Ok(());
         };
         let workspace = workspace_id(run, role);
-        let away = || {
-            self.state.set_owed(workspace, Some(AWAY.to_owned()));
+        let away = |why: &str| {
+            self.state
+                .set_owed(workspace, Some(format!("{AWAY} ({why})")));
             Ok(())
         };
-        let Ok(vims) = self.client() else {
-            return away();
+        let vims = match self.client() {
+            Ok(vims) => vims,
+            Err(
+                WorkerError::Unreachable(why)
+                | WorkerError::Failed(why)
+                | WorkerError::NotWritten(why),
+            ) => return away(&why),
         };
         if entry.vims_id.is_none() {
             match self.made(vims, run, &entry) {
@@ -470,7 +476,7 @@ impl VimsWorker<'_> {
                 // Nothing to end: a workspace that is ending lets its record go.
                 Made::Nothing if ending(&entry) => return self.let_go(run, role),
                 Made::Nothing => return Ok(()),
-                Made::NoAnswer => return away(),
+                Made::NoAnswer(why) => return away(&why),
                 Made::Unsettled(why) => {
                     self.state.set_owed(workspace, Some(why));
                     return Ok(());
@@ -479,13 +485,17 @@ impl VimsWorker<'_> {
         }
         let mut owed = Vec::new();
         match self.running(vims, run, &entry) {
-            Err(()) => return away(),
+            // V7's steps wait for nothing (P2c, "Keys"): the stop is still sent, and only the
+            // removal waits until what runs in the workspace can be read.
+            Err(why) => owed.push(format!(
+                "whether its setup still runs cannot be read ({why}), so the workspace may still be running"
+            )),
             Ok(None) => {}
             Ok(Some(operation)) => {
                 let step = Step::Cancel(operation);
                 entry = self.owe(run, entry, &step)?;
                 match self.drive(vims, run, &entry, &step)? {
-                    Came::NoAnswer(_) => return away(),
+                    Came::NoAnswer(why) => return away(&why),
                     Came::Done | Came::Pending => {
                         owed.push("what runs in it is being cancelled".to_owned());
                     }
@@ -502,12 +512,13 @@ impl VimsWorker<'_> {
                 }
             }
         }
-        let cancelling = !owed.is_empty();
+        // Something is being cancelled, or whether anything runs cannot be read.
+        let may_run = !owed.is_empty();
         if entry.attempts.contains_key(&Step::Stop.to_string()) {
             match self.drive(vims, run, &entry, &Step::Stop)? {
                 Came::Done => {}
                 Came::Pending => owed.push("its stop is under way".to_owned()),
-                Came::NoAnswer(_) => return away(),
+                Came::NoAnswer(why) => return away(&why),
                 Came::Refused(_) if self.stopped(vims, &entry) => {
                     if let Some(key) = key_at(run, &entry, &Step::Stop) {
                         self.state.mark_done(workspace, &key);
@@ -526,7 +537,7 @@ impl VimsWorker<'_> {
             }
         }
         if entry.attempts.contains_key(&Step::Remove.to_string()) {
-            if cancelling {
+            if may_run {
                 owed.push("its removal waits until nothing runs in it".to_owned());
             } else {
                 match self.drive(vims, run, &entry, &Step::Remove)? {
@@ -535,7 +546,7 @@ impl VimsWorker<'_> {
                         return self.let_go(run, role);
                     }
                     Came::Pending => owed.push("its removal is under way".to_owned()),
-                    Came::NoAnswer(_) => return away(),
+                    Came::NoAnswer(why) => return away(&why),
                     Came::Refused(refusal) => {
                         self.again(run, &entry, &Step::Remove)?;
                         owed.push(text::for_comment(&format!(
@@ -579,13 +590,14 @@ impl VimsWorker<'_> {
     }
 
     /// The operation of the workspace's setup that still runs, if any: only the step under way
-    /// can, since each step is sent once the one before it has finished. `Err` is no answer.
+    /// can, since each step is sent once the one before it has finished. `Err` is no answer
+    /// that can be read, with what Vims said.
     fn running(
         &self,
         vims: &dyn Vims,
         run: &RunId,
         entry: &VimsWorkspace,
-    ) -> Result<Option<String>, ()> {
+    ) -> Result<Option<String>, String> {
         let workspace = workspace_id(run, entry.role);
         if matches!(
             self.state.setup(workspace),
@@ -607,7 +619,7 @@ impl VimsWorker<'_> {
             Ok(found) => found,
             // Nothing runs in a workspace Vims no longer has; any other answer is none.
             Err(VimsError::Unknown { .. }) if self.gone(vims, entry) => return Ok(None),
-            Err(_) => return Err(()),
+            Err(error) => return Err(said(&error)),
         };
         // Vims never took it, and an ending workspace never sends it.
         let Some(operation) = found else {
@@ -616,7 +628,7 @@ impl VimsWorker<'_> {
         let runs = match vims.operation(&operation) {
             Ok(shown) => matches!(shown.state, OpState::Running | OpState::Other(_)),
             Err(VimsError::Refused { .. }) => false,
-            Err(_) => return Err(()),
+            Err(error) => return Err(said(&error)),
         };
         if !runs {
             // Ended, and an operation that has ended does not run again.
@@ -625,7 +637,10 @@ impl VimsWorker<'_> {
         Ok(runs.then_some(operation))
     }
 
-    /// The workspace a create whose answer named none made, found by the create's key.
+    /// The workspace a create whose answer named none made, found by the create's key at the
+    /// attempt the record holds; following refusals to later attempts is the takeover's (#365).
+    /// A create that cannot be settled keeps its record, listed and holding back replacements,
+    /// until Vims settles it (P2c "Keys").
     fn made(&self, vims: &dyn Vims, run: &RunId, entry: &VimsWorkspace) -> Made {
         let workspace = workspace_id(run, entry.role);
         let Some(key) = key_at(run, entry, &Step::Create) else {
@@ -634,7 +649,7 @@ impl VimsWorker<'_> {
         let operation = match self.op_for(vims, workspace, &key) {
             Ok(Some(operation)) => operation,
             Ok(None) => return Made::Nothing,
-            Err(_) => return Made::NoAnswer,
+            Err(error) => return Made::NoAnswer(said(&error)),
         };
         match vims.operation(&operation) {
             Ok(shown) => match (shown.workspace, shown.state) {
@@ -652,7 +667,7 @@ impl VimsWorker<'_> {
                 "Vims no longer knows its create, so whether it made a workspace cannot be told"
                     .to_owned(),
             ),
-            Err(_) => Made::NoAnswer,
+            Err(error) => Made::NoAnswer(said(&error)),
         }
     }
 
@@ -671,8 +686,8 @@ enum Made {
     Named(String),
     /// None: Vims never took the create, or it ended without one.
     Nothing,
-    /// Vims gave no answer.
-    NoAnswer,
+    /// Vims gave no answer, with what it said.
+    NoAnswer(String),
     /// Vims answered, and whether a workspace was made cannot be told yet.
     Unsettled(String),
 }

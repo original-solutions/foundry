@@ -690,13 +690,7 @@ pub fn apply_actions(
                         ),
                     };
                     // A run claimed at a host keeps its stopped workspace for a while (P2c, V7).
-                    let host = at
-                        .machine
-                        .as_deref()
-                        .and_then(|claimed| match claimed.parse() {
-                            Ok(super::worker::Target::Host(kind)) => Some(kind),
-                            _ => None,
-                        });
+                    let host = super::worker::Target::claimed_host(at.machine.as_deref());
                     let body = match host {
                         Some(kind) if at.worktree.is_some() => format!(
                             "{body}\n\n{}",
@@ -3622,7 +3616,7 @@ mod tests {
                 assert!(stuck.starts_with(STUCK_HEADER), "{stuck}");
                 assert_eq!(
                     stuck.contains(
-                        "Its Vims workspace is stopped and kept. It is removed when this issue leaves `factory:stuck`, or 14 days after the stop, whichever comes first."
+                        "Its Vims workspace is being stopped and is kept. It is removed when this issue leaves `factory:stuck`, or 14 days after this run stopped, whichever comes first."
                     ),
                     says,
                     "{claimed:?} {worktree}: {stuck}"

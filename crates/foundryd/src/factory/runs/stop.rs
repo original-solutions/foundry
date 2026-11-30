@@ -989,11 +989,7 @@ pub const HOST_KEPT_FOR: Duration = Duration::from_secs(14 * 24 * 60 * 60);
 /// so a new lease holder counts from the same stop. A run claimed on the fleet keeps its
 /// workspaces while its issue is stuck, however long, whatever host the project has since.
 fn kept_long_enough(ctx: &RunContext<'_>, events: &[RunEvent], seen: &Seen) -> bool {
-    let on_host = seen
-        .machine
-        .as_deref()
-        .is_some_and(|claimed| matches!(claimed.parse(), Ok(Target::Host(_))));
-    if !on_host {
+    if Target::claimed_host(seen.machine.as_deref()).is_none() {
         return false;
     }
     let Some(stopped) = events.iter().rev().find(|e| e.event == names::FINISHED) else {

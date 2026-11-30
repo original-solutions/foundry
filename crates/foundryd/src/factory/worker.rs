@@ -90,6 +90,18 @@ impl FromStr for Target {
     }
 }
 
+impl Target {
+    /// The host a run's claim names, from its machine as the ledger writes it, or `None` for a
+    /// run claimed on the fleet or with no claim. The one reading of "claimed at a host", for
+    /// the stuck comment and the removal of a kept workspace.
+    pub fn claimed_host(claim: Option<&str>) -> Option<HostKind> {
+        match claim?.parse() {
+            Ok(Self::Host(kind)) => Some(kind),
+            _ => None,
+        }
+    }
+}
+
 /// The machine of the fleet a call is for. A worker that runs only on the fleet refuses a host
 /// with [`WorkerError::Failed`], naming its kind, and so does every path that needs a machine of
 /// the fleet.
@@ -922,13 +934,13 @@ impl FakeWorker {
         self
     }
 
-    /// Queues an answer for [`Worker::keep`].
     /// What [`Worker::to_remove`] answers from now on.
     pub fn on_to_remove(&self, left: Option<Vec<HostWorkspace>>) -> &Self {
         self.lock().to_remove = left;
         self
     }
 
+    /// Queues an answer for [`Worker::keep`].
     pub fn on_keep(&self, answer: Result<(), WorkerError>) -> &Self {
         self.lock().keep.push_back(answer);
         self

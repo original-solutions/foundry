@@ -357,7 +357,7 @@ fn a_run_stuck_on_vims_has_its_workspace_stopped_and_kept_and_its_comment_says_w
             let comments = h.github.comments_on(12).join("\n");
             assert!(
                 comments.contains(
-                    "Its Vims workspace is stopped and kept. It is removed when this issue leaves `factory:stuck`, or 14 days after the stop, whichever comes first."
+                    "Its Vims workspace is being stopped and is kept. It is removed when this issue leaves `factory:stuck`, or 14 days after this run stopped, whichever comes first."
                 ),
                 "{comments}"
             );
