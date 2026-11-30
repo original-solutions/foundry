@@ -11,14 +11,14 @@ use foundry_proto::factory::{
     HostRunBody, HostSettings, HostWorkspace, LiveRun, ProjectFactory, ProjectHost, RunId,
     RunOnHost, VimsOptions, VimsRun, VimsSettings, VimsWorkspace, WorkspaceRole,
 };
-use foundry_proto::ids::{MachineId, ProjectId, WorkspaceId};
+use foundry_proto::ids::{MachineId, ProjectId, ScheduleId, WorkspaceId};
 use foundry_proto::messages::{
     ANSWERS_SINCE, EDITS_SINCE, FACTORY_SINCE, HOSTS_SINCE, PROTOCOL, PeerMessage,
 };
 use foundry_proto::record::AnyRecord;
 use foundry_proto::settings::{
-    Edit, EditId, Limits, Outcome, Overwritten, Project, SettingKey, SettingValue, SharedSettings,
-    Stamp, StampKey,
+    Edit, EditId, Limits, Outcome, Overwritten, Project, Schedule, SettingKey, SettingValue,
+    SharedSettings, Stamp, StampKey, When,
 };
 use foundry_proto::state::TerminalState;
 use foundryd::coordinator::{Coordinator, CoordinatorError, merge};
@@ -657,6 +657,98 @@ async fn a_setting_removed_on_one_side_stays_removed_unless_the_other_side_edite
         settings.overwritten[&SettingKey::Project(project(8, "").id)].lost,
         None
     );
+}
+
+/// A schedule removed on one side of a split stays removed when the other side numbers a fired
+/// edit of it at a higher stamp: an edit on the far side cannot bring a deleted schedule back.
+#[tokio::test(start_paused = true)]
+async fn a_schedule_removed_on_one_side_stays_removed_after_a_fired_edit_on_the_other() {
+    let fleet = Fleet::start_coordinated(3);
+    settled(&fleet, fleet.daemons[0].id).await;
+    let first = fleet.daemons[0].coordinator();
+    first.edit(set_project(7, "seven")).await.unwrap();
+    let id = ScheduleId::random();
+    first
+        .edit(Edit::CreateSchedule {
+            schedule: Schedule {
+                id,
+                project: project(7, "").id,
+                base: String::new(),
+                name: "triage".into(),
+                model: "opus".into(),
+                prompt: "Triage the new issues.".into(),
+                when: When::Day { hour: 9, minute: 0 },
+                zone: "Australia/Brisbane".into(),
+                paused: true,
+                armed: 0,
+                fired: Some(1),
+            },
+        })
+        .await
+        .unwrap();
+    let held = agreed(&fleet, &[0, 1, 2], "the schedule reaches everyone").await;
+    // The coordinator armed it, and ran it unpaused, whatever the request said.
+    let armed = held.schedules[&id].armed;
+    assert!(armed > 1 && !held.schedules[&id].paused && held.schedules[&id].fired.is_none());
+    split(&fleet).await;
+
+    first.edit(Edit::RemoveSchedule { id }).await.unwrap();
+    let removed = Stamp {
+        seq: fleet.daemons[0].settings().seq,
+        by: fleet.daemons[0].id,
+    };
+    // The other side numbers more edits, then fires a slot after the schedule was armed, so the
+    // fired edit's stamp is the higher.
+    let other = fleet.daemons[1].coordinator();
+    for max in [1, 2] {
+        other
+            .edit(set_limits(fleet.daemons[2].id, max))
+            .await
+            .unwrap();
+    }
+    other
+        .edit(Edit::ScheduleFired {
+            id,
+            slot: armed + 60_000,
+        })
+        .await
+        .unwrap();
+    let fired = fleet.daemons[1].settings();
+    assert_eq!(fired.schedules[&id].fired, Some(armed + 60_000));
+    assert!(fired.stamps[&StampKey::Setting(SettingKey::Schedule(id))] > removed);
+    agreed(&fleet, &[1, 2], "the rest agree").await;
+
+    fleet.heal(0);
+    let settings = agreed(&fleet, &[0, 1, 2], "the sides rejoin").await;
+    assert!(settings.schedules.is_empty(), "{:?}", settings.schedules);
+    assert_eq!(
+        settings.stamps[&StampKey::Setting(SettingKey::Schedule(id))],
+        removed
+    );
+    // The project the schedule named and the other side's edits are all still held.
+    assert_eq!(project_named(&settings, 7).as_deref(), Some("seven"));
+    assert_eq!(settings.limits[&fleet.daemons[2].id].max_sessions, 2);
+    // The id is spent: a create of it is refused on every machine.
+    let coordinator = fleet.daemons[0].coordinator();
+    let again = coordinator.edit(Edit::CreateSchedule {
+        schedule: Schedule {
+            id,
+            project: project(7, "").id,
+            base: String::new(),
+            name: "triage".into(),
+            model: "opus".into(),
+            prompt: "Triage.".into(),
+            when: When::Day { hour: 9, minute: 0 },
+            zone: "Australia/Brisbane".into(),
+            paused: false,
+            armed: 0,
+            fired: None,
+        },
+    });
+    assert!(matches!(
+        again.await,
+        Err(CoordinatorError::Conflict { .. })
+    ));
 }
 
 #[tokio::test(start_paused = true)]
