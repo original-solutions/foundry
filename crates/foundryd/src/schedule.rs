@@ -435,3 +435,467 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod firing {
+    use std::collections::BTreeMap;
+    use std::path::Path;
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use foundry_proto::ids::{MachineId, ProjectId, ScheduleId};
+    use foundry_proto::settings::{Project, Schedule, SharedSettings, Stamp, When};
+
+    use super::*;
+    use crate::api::Api;
+    use crate::clock::FakeClock;
+    use crate::coordinator::{Coordinator, CoordinatorError, WallClock};
+    use crate::placement::Want;
+    use crate::store::{Store, StoreError};
+    use crate::test_log::Logged;
+
+    /// Milliseconds since the epoch of an RFC 3339 instant.
+    fn ms(text: &str) -> u64 {
+        text.parse::<jiff::Timestamp>()
+            .unwrap()
+            .as_millisecond()
+            .try_into()
+            .unwrap()
+    }
+
+    const SLOT: &str = "2026-12-01T09:00:00+10:00";
+    const PROMPT: &str = "Sweep the dependencies; the secret word is marmalade.";
+
+    struct FakeWall(AtomicU64);
+
+    impl FakeWall {
+        fn set(&self, now: u64) {
+            self.0.store(now, Ordering::SeqCst);
+        }
+    }
+
+    impl WallClock for FakeWall {
+        fn now(&self) -> u64 {
+            self.0.load(Ordering::SeqCst)
+        }
+    }
+
+    struct NoDial;
+
+    impl crate::sync::Dialer for NoDial {
+        fn dial(
+            &self,
+            _: &foundry_proto::settings::Machine,
+        ) -> futures::future::BoxFuture<'static, std::io::Result<crate::sync::Conn>> {
+            Box::pin(async { Err(std::io::Error::other("no peers in these tests")) })
+        }
+    }
+
+    fn project(n: u128) -> Project {
+        Project {
+            id: ProjectId(uuid::Uuid::from_u128(n)),
+            name: format!("p{n}"),
+            repo: format!("https://example.invalid/p{n}.git"),
+        }
+    }
+
+    /// Schedule `n` of project `p`, daily at 09:00 in Brisbane, armed the evening before
+    /// [`SLOT`] and never fired.
+    fn daily(n: u128, p: u128, name: &str) -> Schedule {
+        Schedule {
+            id: ScheduleId(uuid::Uuid::from_u128(n)),
+            project: project(p).id,
+            base: "main".into(),
+            name: name.into(),
+            model: "opus".into(),
+            prompt: PROMPT.into(),
+            when: When::Day { hour: 9, minute: 0 },
+            zone: "Australia/Brisbane".into(),
+            paused: false,
+            armed: ms("2026-11-30T20:00:00+10:00"),
+            fired: None,
+        }
+    }
+
+    /// This machine as the loop sees it, with the live coordinator and queue behind it, and
+    /// switches a test turns: the machine it reads as acting (`None` for this one, `Err` for a
+    /// read that fails) and whether the fired edit is refused.
+    struct Switched {
+        live: Live,
+        acting: Mutex<Option<Result<MachineId, ()>>>,
+        refuse: AtomicBool,
+    }
+
+    impl Here for Arc<Switched> {
+        fn me(&self) -> MachineId {
+            self.live.me()
+        }
+
+        async fn acting(&self) -> Result<MachineId, StoreError> {
+            let switched = *self.acting.lock().unwrap();
+            match switched {
+                None => self.live.acting().await,
+                Some(Ok(other)) => Ok(other),
+                Some(Err(())) => Err(StoreError::TooLarge {
+                    what: "a test's acting read",
+                    value: 0,
+                }),
+            }
+        }
+
+        async fn settings(&self) -> Result<SharedSettings, StoreError> {
+            self.live.settings().await
+        }
+
+        async fn fired(&self, id: ScheduleId, slot: u64) -> Result<Stamp, CoordinatorError> {
+            if self.refuse.load(Ordering::SeqCst) {
+                return Err(CoordinatorError::Conflict {
+                    reason: "refused by the test".into(),
+                });
+            }
+            self.live.fired(id, slot).await
+        }
+
+        fn place(&self, want: Want) {
+            self.live.place(want);
+        }
+    }
+
+    /// One machine alone, holding projects 1 and 2 and `schedules`, with its loop running on a
+    /// fake wall clock at `now` and a fake sleep-counting clock.
+    struct Rig {
+        _dir: tempfile::TempDir,
+        here: Arc<Switched>,
+        wall: Arc<FakeWall>,
+        sleep: Arc<FakeClock>,
+        api: Api,
+        looping: tokio::task::JoinHandle<()>,
+    }
+
+    impl Drop for Rig {
+        fn drop(&mut self) {
+            self.looping.abort();
+        }
+    }
+
+    impl Rig {
+        fn start(schedules: &[Schedule], now: u64) -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let me = MachineId::random();
+            let mut store = Store::open(dir.path().join("foundry.db")).unwrap();
+            let settings = SharedSettings {
+                seq: 1,
+                projects: vec![project(1), project(2)],
+                schedules: schedules
+                    .iter()
+                    .map(|s| (s.id, s.clone()))
+                    .collect::<BTreeMap<_, _>>(),
+                ..SharedSettings::default()
+            };
+            assert!(store.apply_settings(settings).unwrap());
+            let store = Arc::new(Mutex::new(store));
+            let api = api_over(me, store.clone(), dir.path());
+            let wall = Arc::new(FakeWall(AtomicU64::new(now)));
+            let coordinator = Arc::new(
+                Coordinator::new(me, store, api.peers.clone())
+                    .with_wall_clock(Arc::clone(&wall) as _),
+            );
+            let here = Arc::new(Switched {
+                live: Live {
+                    coordinator,
+                    api: api.clone(),
+                },
+                acting: Mutex::new(None),
+                refuse: AtomicBool::new(false),
+            });
+            let sleep = Arc::new(FakeClock::new());
+            let looping = tokio::spawn(run_with(
+                Arc::clone(&here),
+                Arc::clone(&wall) as Arc<dyn WallClock>,
+                Arc::clone(&sleep) as Arc<dyn crate::clock::Clock>,
+            ));
+            Self {
+                _dir: dir,
+                here,
+                wall,
+                sleep,
+                api,
+                looping,
+            }
+        }
+
+        /// The names of the requests placed, in the order they came.
+        fn placed(&self) -> Vec<String> {
+            self.api
+                .placements
+                .list()
+                .into_iter()
+                .map(|r| r.name)
+                .collect()
+        }
+
+        fn held(&self) -> SharedSettings {
+            self.api.store.lock().unwrap().settings().unwrap()
+        }
+
+        fn fired(&self, n: u128) -> Option<u64> {
+            self.held().schedules[&ScheduleId(uuid::Uuid::from_u128(n))].fired
+        }
+    }
+
+    fn api_over(me: MachineId, store: Arc<Mutex<Store>>, data: &Path) -> Api {
+        let terminals = Arc::new(crate::terminals::Terminals::new(
+            me,
+            store.clone(),
+            data,
+            "foundry-holder".into(),
+        ));
+        let workspaces = Arc::new(crate::workspaces::Workspaces::new(
+            me,
+            store.clone(),
+            data,
+            terminals.clone(),
+        ));
+        let sessions = Arc::new(crate::sessions::Sessions::new(
+            me,
+            store.clone(),
+            terminals.clone(),
+            data,
+            crate::sessions::Config {
+                claude: vec!["claude".into()],
+                claude_json: data.join(".claude.json"),
+                hook_port: 9,
+                gateway_url: Some("http://127.0.0.1:9/gateway".into()),
+            },
+        ));
+        let peers = crate::sync::Peers::new(me, store.clone(), Arc::new(NoDial));
+        Api::new(store, peers, terminals, workspaces, sessions, Vec::new())
+    }
+
+    /// Lets the loop run for `by` of tokio time.
+    async fn pass(by: Duration) {
+        tokio::time::sleep(by).await;
+    }
+
+    const TICK: Duration = Duration::from_secs(15);
+
+    /// Just past the tick the hold ends on after a start: the first tick at 15 s begins the
+    /// hold, and the tick at 45 s is 30 s into it.
+    const PAST_THE_HOLD: Duration = Duration::from_secs(46);
+
+    #[test]
+    fn the_loop_ticks_every_15_seconds_and_holds_for_30() {
+        assert_eq!(EVERY, Duration::from_secs(15));
+        assert_eq!(HOLD, Duration::from_secs(30));
+        assert_eq!(HOLD, crate::sync::OFFLINE_AFTER * 2);
+        assert_eq!(GAP, Duration::from_secs(30));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_due_schedule_is_placed_once_and_a_later_tick_in_its_slot_places_nothing() {
+        let rig = Rig::start(&[daily(1, 1, "nightly-deps")], ms(SLOT) + 30_000);
+        pass(PAST_THE_HOLD).await;
+        assert_eq!(rig.placed(), ["nightly-deps-261201-0900"]);
+        assert_eq!(rig.fired(1), Some(ms(SLOT)));
+        let listed = rig.api.placements.list();
+        assert_eq!(listed[0].project, project(1).id);
+        // Later ticks in the same slot place nothing more.
+        rig.wall.set(ms(SLOT) + 10 * 60_000);
+        pass(TICK * 8).await;
+        assert_eq!(rig.placed(), ["nightly-deps-261201-0900"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_request_carries_the_schedules_project_base_model_and_prompt() {
+        let placed = Arc::new(Mutex::new(Vec::<Want>::new()));
+        struct Recording {
+            inner: Arc<Switched>,
+            placed: Arc<Mutex<Vec<Want>>>,
+        }
+        impl Here for Recording {
+            fn me(&self) -> MachineId {
+                self.inner.me()
+            }
+            async fn acting(&self) -> Result<MachineId, StoreError> {
+                self.inner.acting().await
+            }
+            async fn settings(&self) -> Result<SharedSettings, StoreError> {
+                self.inner.settings().await
+            }
+            async fn fired(&self, id: ScheduleId, slot: u64) -> Result<Stamp, CoordinatorError> {
+                self.inner.fired(id, slot).await
+            }
+            fn place(&self, want: Want) {
+                self.placed.lock().unwrap().push(want);
+            }
+        }
+        let mut s = daily(1, 2, "nightly-deps");
+        s.base = "develop".into();
+        s.model = "sonnet".into();
+        let rig = Rig::start(&[s], ms(SLOT) + 30_000);
+        rig.looping.abort();
+        let recording = Recording {
+            inner: Arc::clone(&rig.here),
+            placed: placed.clone(),
+        };
+        let looping = tokio::spawn(run_with(
+            recording,
+            Arc::clone(&rig.wall) as Arc<dyn WallClock>,
+            Arc::clone(&rig.sleep) as Arc<dyn crate::clock::Clock>,
+        ));
+        pass(PAST_THE_HOLD).await;
+        looping.abort();
+        let placed = placed.lock().unwrap();
+        assert_eq!(placed.len(), 1);
+        let want = &placed[0];
+        assert_eq!(want.project, project(2).id);
+        assert_eq!(want.base, "develop");
+        assert_eq!(want.name, "nightly-deps-261201-0900");
+        assert_eq!(want.model, "sonnet");
+        assert_eq!(want.prompt.as_deref(), Some(PROMPT));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn nothing_is_placed_for_a_paused_schedule_or_one_whose_project_is_gone() {
+        let mut paused = daily(1, 1, "paused");
+        paused.paused = true;
+        let orphan = daily(2, 9, "orphan");
+        let due = daily(3, 1, "due");
+        let rig = Rig::start(&[paused, orphan, due], ms(SLOT) + 30_000);
+        pass(PAST_THE_HOLD + TICK * 4).await;
+        // The loop ran: the one due schedule went.
+        assert_eq!(rig.placed(), ["due-261201-0900"]);
+        assert_eq!(rig.fired(1), None);
+        assert_eq!(rig.fired(2), None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_machine_that_is_not_acting_or_cannot_read_the_role_places_nothing() {
+        let rig = Rig::start(&[daily(1, 1, "nightly-deps")], ms(SLOT) + 30_000);
+        *rig.here.acting.lock().unwrap() = Some(Ok(MachineId::random()));
+        pass(PAST_THE_HOLD + TICK * 4).await;
+        assert!(rig.placed().is_empty());
+        assert_eq!(rig.fired(1), None);
+        *rig.here.acting.lock().unwrap() = Some(Err(()));
+        pass(PAST_THE_HOLD + TICK * 4).await;
+        assert!(rig.placed().is_empty());
+        assert_eq!(rig.fired(1), None);
+        // The role comes to this machine: it holds 30 s from its first acting tick, then fires.
+        *rig.here.acting.lock().unwrap() = None;
+        pass(TICK * 2 + Duration::from_secs(1)).await;
+        assert!(rig.placed().is_empty());
+        pass(TICK).await;
+        assert_eq!(rig.placed(), ["nightly-deps-261201-0900"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_role_change_restarts_the_hold() {
+        // Nothing is due until the wall clock reaches the slot.
+        let rig = Rig::start(&[daily(1, 1, "nightly-deps")], ms(SLOT) - 60 * 60_000);
+        pass(PAST_THE_HOLD + TICK).await;
+        // One tick another machine acts, then this one acts again, as the slot comes.
+        *rig.here.acting.lock().unwrap() = Some(Ok(MachineId::random()));
+        pass(TICK).await;
+        *rig.here.acting.lock().unwrap() = None;
+        rig.wall.set(ms(SLOT) + 30_000);
+        pass(TICK * 2).await;
+        assert!(rig.placed().is_empty());
+        pass(TICK).await;
+        assert_eq!(rig.placed(), ["nightly-deps-261201-0900"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_refused_edit_places_nothing_and_the_next_tick_looks_at_the_slot_again() {
+        let rig = Rig::start(&[daily(1, 1, "nightly-deps")], ms(SLOT) + 30_000);
+        rig.here.refuse.store(true, Ordering::SeqCst);
+        pass(PAST_THE_HOLD + TICK * 4).await;
+        assert!(rig.placed().is_empty());
+        assert_eq!(rig.fired(1), None);
+        rig.here.refuse.store(false, Ordering::SeqCst);
+        pass(TICK).await;
+        assert_eq!(rig.placed(), ["nightly-deps-261201-0900"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn three_missed_daily_slots_place_one_request_named_for_the_latest() {
+        let mut s = daily(1, 1, "nightly-deps");
+        s.fired = Some(ms("2026-11-30T09:00:00+10:00"));
+        // Down over the mornings of 1, 2 and 3 December; back at 10:00 on the 3rd.
+        let rig = Rig::start(&[s], ms("2026-12-03T10:00:00+10:00"));
+        pass(PAST_THE_HOLD + TICK * 4).await;
+        assert_eq!(rig.placed(), ["nightly-deps-261203-0900"]);
+        assert_eq!(rig.fired(1), Some(ms("2026-12-03T09:00:00+10:00")));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn nothing_fires_during_the_hold_after_a_start() {
+        let rig = Rig::start(&[daily(1, 1, "nightly-deps")], ms(SLOT) + 30_000);
+        // The ticks at 15 s and 30 s.
+        pass(TICK * 2 + Duration::from_secs(1)).await;
+        assert!(rig.placed().is_empty());
+        assert_eq!(rig.fired(1), None);
+        // The tick at 45 s, 30 s after the first.
+        pass(TICK).await;
+        assert_eq!(rig.placed(), ["nightly-deps-261201-0900"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn nothing_fires_during_the_hold_after_a_ten_minute_gap_between_ticks() {
+        // Past the hold, with nothing due yet.
+        let rig = Rig::start(&[daily(1, 1, "nightly-deps")], ms(SLOT) - 60 * 60_000);
+        pass(PAST_THE_HOLD + TICK).await;
+        assert!(rig.placed().is_empty());
+        // The machine sleeps for ten minutes between two ticks: tokio time stands still, the
+        // sleep-counting clock does not, and it wakes after the slot.
+        rig.sleep.advance(Duration::from_secs(600));
+        rig.wall.set(ms(SLOT) + 30_000);
+        // The waking tick and the one after it are inside the new hold.
+        pass(TICK * 2).await;
+        assert!(rig.placed().is_empty());
+        assert_eq!(rig.fired(1), None);
+        pass(TICK).await;
+        assert_eq!(rig.placed(), ["nightly-deps-261201-0900"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn ticks_30_seconds_apart_by_the_sleep_clock_are_not_a_gap() {
+        let rig = Rig::start(&[daily(1, 1, "nightly-deps")], ms(SLOT) - 60 * 60_000);
+        pass(PAST_THE_HOLD + TICK).await;
+        rig.sleep.advance(Duration::from_secs(30));
+        rig.wall.set(ms(SLOT) + 30_000);
+        pass(TICK).await;
+        assert_eq!(rig.placed(), ["nightly-deps-261201-0900"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn each_firing_logs_one_line_with_the_slot_in_its_zone_and_never_the_prompt() {
+        let logged = Logged::default();
+        let _capture = logged.capture();
+        let rig = Rig::start(&[daily(1, 1, "nightly-deps")], ms(SLOT) + 30_000);
+        pass(PAST_THE_HOLD + TICK * 2).await;
+        assert_eq!(rig.placed().len(), 1);
+        let text = logged.text();
+        let id = ScheduleId(uuid::Uuid::from_u128(1));
+        let line = format!(
+            "schedule {id} fired for 2026-12-01T09:00:00+10:00, workspace nightly-deps-261201-0900"
+        );
+        assert_eq!(text.matches(&line).count(), 1, "{text}");
+        assert!(!text.contains("marmalade"), "{text}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_schedule_whose_zone_does_not_load_is_never_due_and_is_logged_once() {
+        let logged = Logged::default();
+        let _capture = logged.capture();
+        let mut lost = daily(1, 1, "lost");
+        lost.zone = "Mars/Olympus_Mons".into();
+        let rig = Rig::start(&[lost, daily(2, 1, "found")], ms(SLOT) + 30_000);
+        pass(PAST_THE_HOLD + TICK * 6).await;
+        assert_eq!(rig.placed(), ["found-261201-0900"]);
+        assert_eq!(rig.fired(1), None);
+        let text = logged.text();
+        assert_eq!(text.matches("Mars/Olympus_Mons").count(), 1, "{text}");
+        assert!(!text.contains("marmalade"), "{text}");
+    }
+}
