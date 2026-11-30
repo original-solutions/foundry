@@ -316,7 +316,8 @@ impl VimsState {
     /// Notes that the create or start of `workspace` is held back for `reason`, at `now` on the
     /// sleep-counting clock and `now_ms` on the ledger's wall clock. `excuse` says whether the
     /// hold is for room, which `limits.minutes` leaves out. A wait that Vims's refusal began
-    /// keeps Vims's reason and stays excused until the step is taken.
+    /// keeps Vims's reason and stays excused until the step is taken, but for the passes that
+    /// cannot ask Vims ([`outage`](Self::outage)).
     fn hold(
         &self,
         workspace: WorkspaceId,
@@ -378,6 +379,36 @@ impl VimsState {
         }
         reason.clone_into(&mut wait.reason);
         wait.refused = Some((limit, now));
+    }
+
+    /// Ends the excused span of every wait at `now_ms` on the ledger's wall clock: a pass could
+    /// not ask Vims, and `limits.minutes` counts the time Vims cannot be reached (P2c, V11), a
+    /// wait on a refusal included.
+    fn outage(&self, now_ms: u64) {
+        let mut inner = self.lock();
+        let closed: Vec<(RunId, (u64, u64))> = inner
+            .waits
+            .values_mut()
+            .filter(|wait| wait.excused)
+            .map(|wait| {
+                wait.excused = false;
+                (wait.run.clone(), (wait.since_ms, now_ms.max(wait.since_ms)))
+            })
+            .collect();
+        for (run, span) in closed {
+            inner.spans.entry(run).or_default().push(span);
+        }
+    }
+
+    /// Excuses again, from `now_ms`, every wait on a refusal that an outage stopped excusing: a
+    /// pass asked Vims again. A hold for room is excused again by the next hold for room.
+    fn reached(&self, now_ms: u64) {
+        for wait in self.lock().waits.values_mut() {
+            if wait.refused.is_some() && !wait.excused {
+                wait.excused = true;
+                wait.since_ms = now_ms;
+            }
+        }
     }
 
     /// Ends the wait of `workspace` at `now_ms` on the ledger's wall clock: its step was taken,
@@ -800,9 +831,17 @@ impl<'a> VimsWorker<'a> {
     }
 
     /// The worker, paced by `room` for this pass: its creates, starts and retries wait for the
-    /// conditions and the room, and [`Worker::room`] says whether a claim or a gate has any.
+    /// conditions and the room, and [`Worker::room`] says whether a claim or a gate has any. A
+    /// pass that could not ask Vims stops every wait's excused span, and one that could excuses
+    /// the waits on a refusal again ([`VimsState::outage`], [`VimsState::reached`]).
     #[must_use]
     pub fn paced(mut self, room: Room) -> Self {
+        let now_ms = self.now_ms();
+        if matches!(room.ready, Err(NotReady::Unasked(_))) {
+            self.state.outage(now_ms);
+        } else {
+            self.state.reached(now_ms);
+        }
         self.paced = Some(room);
         self
     }

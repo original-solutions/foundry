@@ -541,7 +541,7 @@ fn a_vcpu_limit_of_one_template_keeps_a_second_ready_issue_in_ready_while_the_fi
             let reason = h.waiting(13).unwrap();
             assert_eq!(
                 reason,
-                "Vims's quota: 4 of 4 vCPU in use, and the template takes 4"
+                "host:vims.vcpu_limit: 4 of 4 vCPU in use by running workspaces, and the template takes 4"
             );
             assert_eq!(
                 new_keys(&h),

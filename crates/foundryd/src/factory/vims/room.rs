@@ -161,7 +161,7 @@ pub fn room_left(limit: u32, used: u32, vcpu: u32) -> Result<(), String> {
         Ok(())
     } else {
         Err(format!(
-            "Vims's quota: {used} of {limit} vCPU in use, and the template takes {vcpu}"
+            "host:vims.vcpu_limit: {used} of {limit} vCPU in use by running workspaces, and the template takes {vcpu}"
         ))
     }
 }
@@ -435,7 +435,7 @@ mod tests {
         assert_eq!(room_left(8, 0, 8), Ok(()));
         assert_eq!(
             room_left(8, 5, 4),
-            Err("Vims's quota: 5 of 8 vCPU in use, and the template takes 4".to_owned())
+            Err("host:vims.vcpu_limit: 5 of 8 vCPU in use by running workspaces, and the template takes 4".to_owned())
         );
     }
 }

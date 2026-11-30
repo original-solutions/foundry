@@ -8575,7 +8575,7 @@ mod tests {
         fn a_claim_waits_when_the_host_has_no_room_for_its_machine() {
             let mut rig = on_vims();
             rig.hub.ready(5);
-            let no_room = "Vims's quota: 8 of 8 vCPU in use, and the template takes 4";
+            let no_room = "host:vims.vcpu_limit: 8 of 8 vCPU in use by running workspaces, and the template takes 4";
             rig.worker.inner.on_room(Err(no_room.into()));
             let report = rig.pass();
             assert!(rig.hub.writes().is_empty(), "{:?}", rig.hub.writes());

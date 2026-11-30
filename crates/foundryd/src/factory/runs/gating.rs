@@ -9604,7 +9604,7 @@ mod tests {
         use super::*;
 
         const PAUSING: &str = "the build workspace's pause is under way";
-        const NO_ROOM: &str = "Vims's quota: 8 of 8 vCPU in use, and the template takes 4";
+        const NO_ROOM: &str = "host:vims.vcpu_limit: 8 of 8 vCPU in use by running workspaces, and the template takes 4";
 
         /// A run whose gate 1 is requested at the host and not yet made.
         fn requested() -> (Rig, RunId) {

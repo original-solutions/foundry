@@ -2664,7 +2664,7 @@ fn a_create_held_back_for_room_sends_nothing_records_nothing_and_waits_with_the_
     };
     assert_eq!(
         said,
-        "Vims's quota: 8 of 8 vCPU in use, and the template takes 4"
+        "host:vims.vcpu_limit: 8 of 8 vCPU in use by running workspaces, and the template takes 4"
     );
     assert_eq!(rig.calls_of("new").len(), 2);
     assert_eq!(rig.record().len(), 2, "no record for the held create");
@@ -2772,7 +2772,7 @@ fn a_wake_and_a_gate_in_one_pass_whose_two_sends_would_go_over_the_limit_send_on
     };
     assert_eq!(
         why,
-        "Vims's quota: 8 of 8 vCPU in use, and the template takes 4"
+        "host:vims.vcpu_limit: 8 of 8 vCPU in use by running workspaces, and the template takes 4"
     );
 }
 
@@ -3421,7 +3421,8 @@ fn a_gate_held_back_for_room_waits_as_its_run_s_excused_wait_until_a_pass_finds_
     let rig = Rig::new();
     rig.running(8);
     rig.running(9);
-    let no_room = "Vims's quota: 8 of 8 vCPU in use, and the template takes 4";
+    let no_room =
+        "host:vims.vcpu_limit: 8 of 8 vCPU in use by running workspaces, and the template takes 4";
     let full = rig.paced(8, 100);
     assert_eq!(Worker::gate_room(&full, &run(), 1), Err(no_room.to_owned()));
     let waiting = rig.place(&rig.paced(8, 160));
@@ -3501,4 +3502,38 @@ fn a_rest_that_waits_on_its_pause_is_the_run_s_wait_and_counts_until_the_pause_i
     rig.on("pause", "{}");
     rig.paced(100, 200).rest(build_id()).unwrap();
     assert_eq!(rig.place(&rig.paced(100, 300)).waits_on, None);
+}
+
+#[test]
+fn a_refusal_s_excused_wait_stops_at_a_pass_that_cannot_ask_vims_and_goes_on_once_one_can() {
+    let rig = Rig::new();
+    rig.on("templates show", TEMPLATE);
+    rig.fake.on(
+        "new",
+        Reply::refused("QUOTA_EXCEEDED", "the quota is spent"),
+    );
+    rig.paced(100, 100)
+        .create(VIMS, new_branch("fac/7-1", "main"))
+        .unwrap();
+    // A pass that cannot ask Vims ends the excused span there: an outage counts (P2c, V11).
+    rig.wall.store(160_000, Ordering::SeqCst);
+    let mut room = paced_room(100, 160);
+    room.ready = Err(NotReady::Unasked("Vims could not be asked".into()));
+    let outage = rig.worker().paced(room);
+    assert_eq!(rig.place(&outage).excused, [(100_000, 160_000)]);
+    rig.wall.store(400_000, Ordering::SeqCst);
+    assert_eq!(rig.place(&outage).excused, [(100_000, 160_000)]);
+    // The first pass that asks Vims again excuses the refusal's wait from there.
+    let back = rig.paced(100, 500);
+    rig.wall.store(600_000, Ordering::SeqCst);
+    assert_eq!(
+        rig.place(&back).excused,
+        [(100_000, 160_000), (500_000, 600_000)]
+    );
+    assert!(
+        rig.place(&back)
+            .waits_on
+            .unwrap()
+            .contains("QUOTA_EXCEEDED")
+    );
 }
