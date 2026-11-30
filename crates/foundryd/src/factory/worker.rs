@@ -140,9 +140,10 @@ pub struct HostPlace {
     /// Whether its create was refused for a limit and the next attempt is not yet taken: the
     /// run has no workspace and holds no slot.
     pub slotless: bool,
-    /// How long the run has waited on a refusal or for room, closed waits and the open one,
-    /// which `limits.minutes` leaves out.
-    pub waited: Duration,
+    /// The spans, in milliseconds on the ledger's wall clock (start, end), in which the run
+    /// waited on a refusal for a limit or for room, closed waits and the open one. `limits.minutes`
+    /// leaves out the part of them that falls in the run's running stint.
+    pub excused: Vec<(u64, u64)>,
 }
 
 /// What a run asks of the fleet. Every call is made after [`Guard::check`] passes.
@@ -919,6 +920,8 @@ struct FakeState {
     places: BTreeMap<RunId, HostPlace>,
     /// Every run `grant` was called for, in order.
     grants: Vec<RunId>,
+    /// What `host_place` answers for a run from the call of `grant` for it on.
+    after_grant: BTreeMap<RunId, HostPlace>,
 }
 
 impl FakeState {
@@ -1043,6 +1046,13 @@ impl FakeWorker {
     /// What [`Worker::host_place`] answers for `run` from now on.
     pub fn on_host_place(&self, run: &RunId, place: HostPlace) -> &Self {
         self.lock().places.insert(run.clone(), place);
+        self
+    }
+
+    /// What [`Worker::host_place`] answers for `run` once [`Worker::grant`] was called for it:
+    /// a retry that was sent.
+    pub fn on_place_after_grant(&self, run: &RunId, place: HostPlace) -> &Self {
+        self.lock().after_grant.insert(run.clone(), place);
         self
     }
 
@@ -1235,7 +1245,11 @@ impl Worker for FakeWorker {
     }
 
     fn grant(&self, run: &RunId) {
-        self.lock().grants.push(run.clone());
+        let mut state = self.lock();
+        state.grants.push(run.clone());
+        if let Some(place) = state.after_grant.remove(run) {
+            state.places.insert(run.clone(), place);
+        }
     }
 }
 

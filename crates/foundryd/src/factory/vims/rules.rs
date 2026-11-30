@@ -92,6 +92,11 @@ fn settings(held: &SharedSettings) -> VimsSettings {
     }
 }
 
+/// The vCPU the lease holder counts its running Vims workspaces against: `host:vims.vcpu_limit`.
+pub fn vcpu_limit(held: &SharedSettings) -> u32 {
+    settings(held).vcpu_limit
+}
+
 /// The repo owners whose projects may be built on Vims: `host:vims.owners`.
 pub fn owners(held: &SharedSettings) -> Vec<String> {
     settings(held).owners
@@ -220,13 +225,7 @@ fn check_template(vims: &dyn Vims, ask: &VimsAsk, name: &str, which: &str) -> Re
     if template.retired {
         return Err(format!("{lead}: {which} is retired"));
     }
-    let sourced = template.sources.iter().any(|source| {
-        source
-            .repo
-            .as_deref()
-            .and_then(source_repo)
-            .is_some_and(|source| source.eq_ignore_ascii_case(&ask.repo))
-    });
+    let sourced = sources_repo(&template, &ask.repo);
     if !sourced {
         return Err(format!(
             "{lead}: {which} does not have the project's repo as its source"
@@ -235,9 +234,20 @@ fn check_template(vims: &dyn Vims, ask: &VimsAsk, name: &str, which: &str) -> Re
     Ok(())
 }
 
+/// Whether one of the template's sources is `repo`, without case.
+pub(super) fn sources_repo(template: &super::Template, repo: &str) -> bool {
+    template.sources.iter().any(|source| {
+        source
+            .repo
+            .as_deref()
+            .and_then(source_repo)
+            .is_some_and(|source| source.eq_ignore_ascii_case(repo))
+    })
+}
+
 /// The `owner/name` a template source names: a GitHub URL, or `owner/name` with or without a
 /// `.git` suffix.
-fn source_repo(source: &str) -> Option<String> {
+pub(super) fn source_repo(source: &str) -> Option<String> {
     if let Some(repo) = github_repo(source) {
         return Some(repo);
     }

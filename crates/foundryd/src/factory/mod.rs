@@ -1013,8 +1013,9 @@ fn one_pass<H: Host>(
         }
         None => Vec::new(),
     };
-    // The one read of Vims a pass makes: `vims github`, which says whether Vims answers and
-    // whether the sign-in works, and the conditions of P2c's "Claiming" from it.
+    // What a pass reads of Vims: `vims github`, once, which says whether Vims answers and
+    // whether the sign-in works, then `templates show` for each template and `profile show`,
+    // which with it give the conditions of P2c's "Claiming".
     let vims_view = watched.host.as_ref().map(|host| {
         let HostOptions::Vims(options) = &host.options;
         let ask = Ask {
@@ -1037,7 +1038,7 @@ fn one_pass<H: Host>(
         .and_then(VimsView::readiness)
         .map(|ready| Room {
             ready,
-            vcpu_limit: vims_vcpu_limit(&settings),
+            vcpu_limit: vims::rules::vcpu_limit(&settings),
             retry_after: Duration::from_secs(
                 settings
                     .factory
@@ -1096,14 +1097,6 @@ fn one_pass<H: Host>(
     };
     pass::run(&world, memo);
     Ok(poll)
-}
-
-/// `host:vims.vcpu_limit`: the vCPU the lease holder counts its running Vims workspaces against.
-fn vims_vcpu_limit(settings: &SharedSettings) -> u32 {
-    match settings.host.get(&HostKind::Vims) {
-        Some(foundry_proto::factory::HostSettings::Vims(vims)) => vims.vcpu_limit,
-        None => foundry_proto::factory::VimsSettings::default().vcpu_limit,
-    }
 }
 
 /// The project of a pass of `watched`: its repo, and who the factory is there, its login and

@@ -98,8 +98,6 @@
 //!   [`end_run`], [`abandon`] and [`end_own_merge`]; the cases
 //!   here are Foundry's own.
 
-use std::time::Duration;
-
 use foundry_proto::factory::{RunId, SessionTurn};
 use foundry_proto::ids::SessionId;
 use foundry_proto::state::SessionState;
@@ -961,19 +959,42 @@ impl Step<'_, '_> {
 /// (spec, `limits.minutes`), so the running stint ends at the wall clock, not at the
 /// sleep-counting clock of [`RunContext::clock`], whose readings are never compared with a
 /// stored record. See [`time_limit_at`].
+#[cfg(test)]
 pub fn time_limit(ctx: &RunContext<'_>, run: &RunId) -> Result<LimitStep, RunError> {
-    time_limit_excusing(ctx, run, Duration::ZERO)
+    time_limit_excusing(ctx, run, &[])
 }
 
-/// [`time_limit`] with `excused` left out of the time worked: the time a run on a host waited
-/// on a refusal for quota, credit or a member's limit, or for room (P2c, "Claiming"), which does
-/// not count toward `limits.minutes`.
+/// [`time_limit`] with the part of `excused` that falls in the running stint left out of the
+/// time worked. Each span is (start, end) in milliseconds on the ledger's stamping base: a time
+/// a run on a host waited on a refusal for quota, credit or a member's limit, or for room (P2c,
+/// "Claiming"), which does not count toward `limits.minutes`. A wait before the stint began, in
+/// `pr-open` or in an earlier stint, excuses nothing.
 pub fn time_limit_excusing(
     ctx: &RunContext<'_>,
     run: &RunId,
-    excused: Duration,
+    excused: &[(u64, u64)],
 ) -> Result<LimitStep, RunError> {
     time_limit_excusing_at(ctx, run, crate::factory::ledger::system_ms(), excused)
+}
+
+/// How much of `spans` falls in `from..to`, each part counted once however the spans overlap.
+fn overlap_ms(spans: &[(u64, u64)], from: u64, to: u64) -> u64 {
+    let mut clipped: Vec<(u64, u64)> = spans
+        .iter()
+        .map(|(start, end)| ((*start).max(from), (*end).min(to)))
+        .filter(|(start, end)| start < end)
+        .collect();
+    clipped.sort_unstable();
+    let mut total = 0;
+    let mut reached = from;
+    for (start, end) in clipped {
+        let start = start.max(reached);
+        if end > start {
+            total += end - start;
+            reached = end;
+        }
+    }
+    total
 }
 
 /// Whether `turn` ended and was not read yet, `read` being the newest turn read since the last
@@ -1023,7 +1044,7 @@ fn advance_can_finish_questions(ctx: &RunContext<'_>, seen: &Seen) -> bool {
 /// waited for are already left out of [`Seen::worked_ms`].
 #[cfg(test)]
 fn time_limit_at(ctx: &RunContext<'_>, run: &RunId, now_ms: u64) -> Result<LimitStep, RunError> {
-    time_limit_excusing_at(ctx, run, now_ms, Duration::ZERO)
+    time_limit_excusing_at(ctx, run, now_ms, &[])
 }
 
 /// [`time_limit_at`] with `excused` left out of the time worked.
@@ -1031,7 +1052,7 @@ fn time_limit_excusing_at(
     ctx: &RunContext<'_>,
     run: &RunId,
     now_ms: u64,
-    excused: Duration,
+    excused: &[(u64, u64)],
 ) -> Result<LimitStep, RunError> {
     let events = ctx.ledger.read(run)?;
     let seen = read_progress(&events);
@@ -1072,11 +1093,10 @@ fn time_limit_excusing_at(
     if seen.thread_id.is_none() && seen.launch_sent {
         return skipped("has a launch that was sent and no session recorded");
     }
-    let worked = (seen.worked_ms
-        + seen
-            .working_since
-            .map_or(0, |since| elapsed_ms(since, now_ms)))
-    .saturating_sub(u64::try_from(excused.as_millis()).unwrap_or(u64::MAX));
+    let worked = seen.worked_ms
+        + seen.working_since.map_or(0, |since| {
+            elapsed_ms(since, now_ms).saturating_sub(overlap_ms(excused, since, now_ms))
+        });
     if worked <= ctx.config.limits.minutes.saturating_mul(60_000) {
         return Ok(LimitStep::Within);
     }
@@ -3992,27 +4012,32 @@ mod tests {
         /// that ended before the stint began is not.
         #[test]
         fn leaves_out_only_the_waits_that_overlap_the_open_stint() {
-            let (rig, run, cell) = timed_built();
-            let step = |rig: &Rig, cell: &AtomicU64, spans: &[(u64, u64)]| {
-                time_limit_excusing_at(&rig.ctx(), &run, cell.load(Ordering::SeqCst), spans)
-                    .unwrap()
-            };
-            clock_to(&cell, LIMIT_MS + 5_000);
-            // The stint began at T0, so a span of 5 s inside it is excused...
-            let inside = [(T0 + 1_000, T0 + 6_000)];
-            assert_eq!(step(&rig, &cell, &inside), LimitStep::Within);
-            // ...a span that ended before it began is not...
-            let before = [(T0 - 9_000, T0 - 1_000)];
-            assert_eq!(step(&rig, &cell, &before), stopped(TIME_LIMIT));
-            // ...one that only partly overlaps is excused for the overlap...
-            let across = [(T0 - 9_000, T0 + 5_000)];
-            assert_eq!(step(&rig, &cell, &across), LimitStep::Within);
-            // ...and a shorter wait no longer covers the overrun.
-            let short = [(T0 + 1_000, T0 + 4_000)];
-            assert_eq!(step(&rig, &cell, &short), stopped(TIME_LIMIT));
-            // Spans that overlap each other are excused once.
-            let twice = [(T0 + 1_000, T0 + 4_000), (T0 + 2_000, T0 + 5_000)];
-            assert_eq!(step(&rig, &cell, &twice), stopped(TIME_LIMIT));
+            // Each case is a run of its own: a run stopped is finished.
+            let cases: [(&[(u64, u64)], bool); 5] = [
+                // A span of 5 s inside the stint is excused.
+                (&[(T0 + 1_000, T0 + 6_000)], true),
+                // One that ended before the stint began is not.
+                (&[(T0 - 9_000, T0 - 1_000)], false),
+                // One that overlaps it in part is excused for the overlap.
+                (&[(T0 - 9_000, T0 + 5_000)], true),
+                // A shorter wait no longer covers the overrun.
+                (&[(T0 + 1_000, T0 + 4_000)], false),
+                // Spans that overlap each other are excused once.
+                (&[(T0 + 1_000, T0 + 4_000), (T0 + 2_000, T0 + 5_000)], false),
+            ];
+            for (spans, within) in cases {
+                let (rig, run, cell) = timed_built();
+                clock_to(&cell, LIMIT_MS + 5_000);
+                let step =
+                    time_limit_excusing_at(&rig.ctx(), &run, cell.load(Ordering::SeqCst), spans)
+                        .unwrap();
+                let want = if within {
+                    LimitStep::Within
+                } else {
+                    stopped(TIME_LIMIT)
+                };
+                assert_eq!(step, want, "{spans:?}");
+            }
         }
 
         #[test]

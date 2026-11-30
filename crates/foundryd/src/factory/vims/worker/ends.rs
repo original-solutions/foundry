@@ -213,6 +213,7 @@ impl VimsWorker<'_> {
             .check()
             .map_err(|lost| WorkerError::Failed(lost.to_string()))?;
         let workspace = workspace_id(run, entry.role);
+        self.sending(key);
         let vims_id = entry.vims_id.as_deref();
         let on = || vims_id.ok_or_else(|| no_vims_id(run, entry.role));
         let answer = match step {
@@ -298,7 +299,9 @@ impl VimsWorker<'_> {
     /// Puts the workspace at rest with `vims pause`, once for each rest after a wake. A rest
     /// asked again of a workspace at rest sends nothing new. It answers `Ok` once the pause has
     /// finished, so a gate is made only on a pass that has seen it finish; a pause under way, and
-    /// no answer from Vims, wait. A pause Vims refused or that failed is logged and answers `Ok`.
+    /// no answer from Vims, wait. A pause Vims refused or whose operation failed is done when
+    /// Vims shows the workspace paused, asleep or stopped; otherwise it is sent again under the
+    /// next attempt, and the rest waits.
     pub(super) fn rest_of(&self, workspace: WorkspaceId) -> Result<(), WorkerError> {
         let Some((run, entry)) = self.located(workspace) else {
             return Ok(());
@@ -311,20 +314,33 @@ impl VimsWorker<'_> {
         let k = if pauses > starts { pauses } else { pauses + 1 };
         let step = Step::Pause(k);
         let entry = self.owe(&run, entry, &step)?;
-        let failed = |what: String| {
+        let not_done = |what: String| -> Result<(), WorkerError> {
             tracing::warn!(
                 "factory: the {} workspace of {run} was not put at rest: {}",
                 entry.role,
                 text::for_comment(&what)
             );
-            Ok(())
+            let resting = entry.vims_id.as_deref().is_some_and(|vims_id| {
+                vims.show(vims_id)
+                    .is_ok_and(|shown| reached(&step, &shown.state))
+            });
+            if resting {
+                if let Some(key) = key_at(&run, &entry, &step) {
+                    self.state.mark_done(workspace, &key);
+                }
+                return Ok(());
+            }
+            self.again(&run, &entry, &step)?;
+            Err(WorkerError::Unreachable(
+                "the build workspace's pause was refused and is sent again".into(),
+            ))
         };
         match self.drive(vims, &run, &entry, &step)? {
             Came::NoAnswer(why) => Err(WorkerError::Unreachable(format!(
                 "putting the workspace at rest: {why}"
             ))),
-            Came::Refused(refusal) => failed(format!("Vims refused it: {refusal}")),
-            Came::Failed(why) => failed(why),
+            Came::Refused(refusal) => not_done(format!("Vims refused it: {refusal}")),
+            Came::Failed(why) => not_done(why),
             Came::Done => Ok(()),
             Came::Pending => Err(WorkerError::Unreachable(PAUSE_UNDER_WAY.into())),
         }
@@ -356,11 +372,11 @@ impl VimsWorker<'_> {
         self.may_start(vims, &run, &entry, &step)?;
         match self.drive(vims, &run, &entry, &step)? {
             Came::Done => {
-                self.state.clear_wait(workspace, self.now());
+                self.state.clear_wait(workspace);
                 Ok(())
             }
             Came::Pending => {
-                self.state.clear_wait(workspace, self.now());
+                self.state.clear_wait(workspace);
                 Err(WorkerError::Unreachable(
                     "the workspace's start is under way".into(),
                 ))
@@ -435,6 +451,8 @@ impl VimsWorker<'_> {
         }
         let role = entry.role;
         self.owe(&run, entry, step)?;
+        // A workspace that is ending waits on no start or create.
+        self.state.clear_wait(workspace);
         self.end(&run, role)
     }
 
@@ -722,6 +740,13 @@ impl VimsWorker<'_> {
     fn let_go(&self, run: &RunId, role: Role) -> Result<(), WorkerError> {
         self.write(run, |vims| vims.workspaces.retain(|w| w.role != role))?;
         self.state.forget(workspace_id(run, role));
+        let held = self.snapshot().iter().any(|host| {
+            let HostRunBody::Vims(vims) = &host.body;
+            host.run == *run && !vims.workspaces.is_empty()
+        });
+        if !held {
+            self.state.drop_run(run);
+        }
         Ok(())
     }
 }
@@ -781,11 +806,23 @@ impl VimsWorker<'_> {
     /// is not at rest.
     fn runs_now(&self, vims: &dyn Vims, run: &RunId, entry: &VimsWorkspace) -> bool {
         let workspace = workspace_id(run, entry.role);
-        if self
-            .unanswered
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .contains(&workspace)
+        if let Some(known) = self.memo().running.get(&workspace) {
+            return *known;
+        }
+        let runs = self.runs_now_asked(vims, run, entry);
+        self.memo().running.insert(workspace, runs);
+        runs
+    }
+
+    /// [`runs_now`](Self::runs_now) as Vims answers it, asked afresh.
+    fn runs_now_asked(&self, vims: &dyn Vims, run: &RunId, entry: &VimsWorkspace) -> bool {
+        let workspace = workspace_id(run, entry.role);
+        if self.state.is_unanswered(workspace)
+            || self
+                .unanswered
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .contains(&workspace)
         {
             return true;
         }
@@ -880,12 +917,17 @@ impl VimsWorker<'_> {
         let Some(room) = &self.paced else {
             return Ok(());
         };
+        // Only a hold for room is excused from `limits.minutes`: a condition that fails is not.
+        let mut excuse = false;
         let checked = match &room.ready {
-            Ok(sizes) => self.room_for(vims, room, *sizes, size(sizes), exclude),
+            Ok(sizes) => {
+                excuse = true;
+                self.room_for(vims, room, *sizes, size(sizes), exclude)
+            }
             Err(why) => Err(why.reason().to_owned()),
         };
         checked.map_err(|why| {
-            self.state.hold(workspace, run, &why, room.now);
+            self.state.hold(workspace, run, &why, room.now, excuse);
             WorkerError::Unreachable(why)
         })
     }
@@ -905,7 +947,7 @@ impl VimsWorker<'_> {
         let workspace = workspace_id(run, entry.role);
         if self.waiting_out(workspace) {
             let why = "the workspace's start waits to be sent again after Vims refused it";
-            self.state.hold(workspace, run, why, self.now());
+            self.state.hold(workspace, run, why, self.now(), true);
             return Err(WorkerError::Unreachable(why.into()));
         }
         self.start_room(vims, run, workspace, Some(workspace), |sizes| sizes.build)
@@ -923,21 +965,26 @@ impl VimsWorker<'_> {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .contains(run);
+        // The reason, and whether it is a hold for room, which `limits.minutes` leaves out.
         let why = if !granted {
-            Some(NO_SLOT.to_owned())
+            Some((NO_SLOT.to_owned(), false))
         } else if self.waiting_out(workspace) {
-            Some("the create waits to be sent again after Vims refused it".to_owned())
+            Some((
+                "the create waits to be sent again after Vims refused it".to_owned(),
+                true,
+            ))
         } else {
             match &room.ready {
-                Err(why) => Some(why.reason().to_owned()),
+                Err(why) => Some((why.reason().to_owned(), false)),
                 Ok(sizes) => self
                     .room_for(vims, room, *sizes, sizes.build, Some(workspace))
-                    .err(),
+                    .err()
+                    .map(|why| (why, true)),
             }
         };
         match why {
-            Some(why) => {
-                self.state.hold(workspace, run, &why, room.now);
+            Some((why, excuse)) => {
+                self.state.hold(workspace, run, &why, room.now, excuse);
                 true
             }
             None => false,
@@ -956,7 +1003,12 @@ impl VimsWorker<'_> {
                 vims.workspaces.clone()
             })
             .collect();
-        let waits_on = self.state.waits_of(run);
+        let ignored: HashSet<WorkspaceId> = entries
+            .iter()
+            .filter(|w| ending(w))
+            .map(|w| workspace_id(run, w.role))
+            .collect();
+        let waits_on = self.state.waits_of(run, &ignored);
         if entries.is_empty() && waits_on.is_none() {
             return None;
         }
@@ -989,6 +1041,8 @@ impl VimsWorker<'_> {
                 && w.attempts
                     .get(&Step::Create.to_string())
                     .is_some_and(|a| *a > 1)
+                && self.state.has_refusal(workspace)
+                && !self.state.is_unanswered(workspace)
                 && key_at(run, w, &Step::Create)
                     .is_some_and(|key| self.state.op(workspace, &key).is_none())
                 && self.state.setup(workspace) == SetupState::Running
@@ -998,7 +1052,7 @@ impl VimsWorker<'_> {
             waits_on,
             rested,
             slotless,
-            waited: self.state.waited(run, self.now()),
+            excused: self.state.excused(run),
         })
     }
 
@@ -1017,12 +1071,22 @@ impl VimsWorker<'_> {
             runs.sort();
             runs
         };
+        // A step waits on a refusal while its workspace is not ending.
         let waits = runs.iter().find_map(|run| {
-            self.state.refused_reason(run).or_else(|| {
-                self.place_of(run)
-                    .filter(|place| place.slotless)
-                    .map(|_| RESTART_WAIT.to_owned())
-            })
+            let live: Vec<WorkspaceId> = self
+                .snapshot()
+                .iter()
+                .filter(|host| host.run == *run)
+                .flat_map(|host| {
+                    let HostRunBody::Vims(vims) = &host.body;
+                    vims.workspaces
+                        .iter()
+                        .filter(|w| !ending(w))
+                        .map(|w| workspace_id(run, w.role))
+                        .collect::<Vec<_>>()
+                })
+                .collect();
+            self.state.refused_reason(&live)
         });
         HostState { refused, waits }
     }

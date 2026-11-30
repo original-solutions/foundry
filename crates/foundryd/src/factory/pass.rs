@@ -1802,7 +1802,17 @@ impl<'a, 'w> Pass<'a, 'w> {
 
         for k in later {
             let step = booking(Some(Step::of(k)));
+            // As a run's: a round whose create the host refused takes a slot to be sent again.
+            let run = &k.info.id;
+            let took =
+                self.slotless(run) && world.book.take_run(ticket, self.settings.fleet.max_runs);
+            if took {
+                world.worker.grant(run);
+            }
             let fed = self.feedback(k, &mut Reserved::sharing(&step));
+            if took && self.slotless(run) {
+                world.book.give_run(ticket);
+            }
             let said = match fed {
                 Ok(said) => said,
                 Err(error) => ending(error)?,
@@ -1865,7 +1875,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                     2
                 }
             };
-            order.sort_by_key(class);
+            order.sort_by_cached_key(class);
         }
         order
     }
@@ -2044,11 +2054,12 @@ impl<'a, 'w> Pass<'a, 'w> {
             }
         }
         if matches!(state, None | Some(State::Triage | State::Building)) {
-            let waited = world
+            let excused = world
                 .worker
                 .host_place(run)
-                .map_or(Duration::ZERO, |place| place.waited);
-            match building::time_limit_excusing(&ctx, run, waited)? {
+                .map(|place| place.excused)
+                .unwrap_or_default();
+            match building::time_limit_excusing(&ctx, run, &excused)? {
                 LimitStep::Stopped { reason } => return Ok(format!("stuck: {reason}")),
                 step @ (LimitStep::Abandoned | LimitStep::Ended) => {
                     return Ok(format!("limit: {step:?}"));
@@ -2238,6 +2249,9 @@ impl<'a, 'w> Pass<'a, 'w> {
         // skipped, refused, abandoned or failed does not: keeping machines back for it would
         // not help it.
         let mut left = false;
+        // What the host says of the project is read before the loop and again after a claim,
+        // which may have left a step waiting.
+        let mut host_state = world.project.host.and(world.worker.host_state());
         for issue in issues {
             let n = issue.number;
             self.titles.insert(n, issue.title.clone());
@@ -2287,7 +2301,7 @@ impl<'a, 'w> Pass<'a, 'w> {
             // `ready`, with no comment and no workspace. These are waits and not
             // `leave`s: keeping a machine back for the project would not help it.
             if world.project.host.is_some() {
-                let state = world.worker.host_state().unwrap_or_default();
+                let state = host_state.clone().unwrap_or_default();
                 if let Some(why) = state.refused {
                     wait(self, why);
                     continue;
@@ -2302,10 +2316,6 @@ impl<'a, 'w> Pass<'a, 'w> {
                     );
                     continue;
                 }
-                if let Err(why) = world.worker.room(false) {
-                    wait(self, why);
-                    continue;
-                }
             }
             if stale {
                 wait(self, STALE_SNAPSHOT.into());
@@ -2317,6 +2327,14 @@ impl<'a, 'w> Pass<'a, 'w> {
                 .any(|l| l.eq_ignore_ascii_case(POSTPONED))
             {
                 wait(self, "labelled postponed, so it is not claimed".into());
+                continue;
+            }
+            // Room for the build template's machine is counted only for an issue that could be
+            // claimed, since each count asks Vims.
+            if world.project.host.is_some()
+                && let Err(why) = world.worker.room(false)
+            {
+                wait(self, why);
                 continue;
             }
             // The issue's own triage runs that have no session end with this claim, and leave
@@ -2477,6 +2495,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                         Err(error) => format!("claimed on {target}; {}", ending(error)?),
                     };
                     self.note(&run, said);
+                    host_state = world.project.host.and(world.worker.host_state());
                 }
                 ClaimOutcome::Skipped { reason } => {
                     book.unclaimed(ticket);
@@ -2648,21 +2667,17 @@ impl<'a, 'w> Pass<'a, 'w> {
                 _ if k.info.unreadable || !k.info.confirmed => {}
                 state => {
                     let machine = live_machine_of(&k.seen).unwrap_or(world.me);
-                    let place = world.project.host.map(|kind| {
+                    let host = world.project.host.map(|kind| {
                         let place = world.worker.host_place(&run);
-                        let host = RunOnHost {
+                        RunOnHost {
                             kind,
                             workspace: place.as_ref().map_or_else(
                                 || super::runs::progress::build_name(&run),
                                 |place| place.workspace.clone(),
                             ),
                             unreachable: !world.view.online(Target::Host(kind)),
-                            waits_on: place.as_ref().and_then(|place| place.waits_on.clone()),
-                        };
-                        (host, place.map_or(Duration::ZERO, |place| place.waited))
-                    });
-                    let waited_ms = place.as_ref().map_or(0, |(_, waited)| {
-                        u64::try_from(waited.as_millis()).unwrap_or(u64::MAX)
+                            waits_on: place.and_then(|place| place.waits_on),
+                        }
                     });
                     let used = super::runs::progress::next_gate_attempt(&k.seen).saturating_sub(1);
                     self.results.live(LiveRun {
@@ -2674,10 +2689,10 @@ impl<'a, 'w> Pass<'a, 'w> {
                             .to_owned(),
                         machine,
                         gate_retries_used: used,
-                        minutes_used: k.seen.worked_ms.saturating_sub(waited_ms) / 60_000,
+                        minutes_used: k.seen.worked_ms / 60_000,
                         workspaces: workspaces_of(&k.seen),
                         sessions: sessions_of(&k.seen),
-                        host: place.map(|(host, _)| host),
+                        host,
                         run,
                     });
                 }
@@ -8335,8 +8350,12 @@ mod tests {
             slotless.slotless = true;
             rig.worker.inner.on_host_place(&run, slotless);
             rig.pass();
-            assert_eq!(rig.worker.inner.grants(), [run.clone()]);
-            assert_eq!(rig.book.runs_free(1), 1, "the unsent retry gave its slot back");
+            assert_eq!(rig.worker.inner.grants(), std::slice::from_ref(&run));
+            assert_eq!(
+                rig.book.runs_free(1),
+                1,
+                "the unsent retry gave its slot back"
+            );
             // With no slot free it is not granted.
             let mut rig = on_vims();
             rig.fleet_settings(|f| f.max_runs = 0);

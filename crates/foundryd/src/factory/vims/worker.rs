@@ -134,6 +134,12 @@ struct Wait {
     since: Duration,
     /// The limit Vims last refused it for, and when.
     refused: Option<(Limit, Duration)>,
+    /// When the wait began, on the ledger's wall clock.
+    since_ms: u64,
+    /// Whether `limits.minutes` leaves the wait out: a refusal for a limit began it, or Foundry's
+    /// own count of the vCPU stands in for the quota Vims would refuse for. A wait for
+    /// anything else (Vims not answering, a condition that fails) counts, as P2c's V11 has it.
+    excused: bool,
 }
 
 /// What the state keeps of a run's waits and of a refused create that has no record of a wait:
@@ -156,8 +162,12 @@ struct Inner {
     /// What each workspace's create or start waits on, by the workspace's id, which a create
     /// not yet made has too: it is worked out from the run and the role.
     waits: HashMap<WorkspaceId, Wait>,
-    /// The time each run waited in waits that have ended.
-    waited: HashMap<RunId, Duration>,
+    /// The spans, in milliseconds on the ledger's wall clock, in which each run waited in waits
+    /// that `limits.minutes` leaves out and that have ended.
+    spans: HashMap<RunId, Vec<(u64, u64)>>,
+    /// The workspaces whose create this holder sent and Vims has not answered, and that no
+    /// lookup has settled: each holds its slot.
+    unanswered: HashSet<WorkspaceId>,
 }
 
 #[derive(Debug, Default)]
@@ -280,18 +290,31 @@ impl VimsState {
         let mut inner = self.lock();
         inner.workspaces.remove(&workspace);
         inner.waits.remove(&workspace);
+        inner.unanswered.remove(&workspace);
     }
 
-    /// Notes that the create or start of `workspace` is held back for `reason`, at `now`. A wait
-    /// that Vims's refusal began keeps Vims's reason.
-    fn hold(&self, workspace: WorkspaceId, run: &RunId, reason: &str, now: Duration) {
+    /// Forgets the spans of `run`, none of whose workspaces is held any more.
+    fn drop_run(&self, run: &RunId) {
+        self.lock().spans.remove(run);
+    }
+
+    /// Notes that the create or start of `workspace` is held back for `reason`, at `now`.
+    /// `excuse` says whether the hold is for room, which `limits.minutes` leaves out. A wait
+    /// that Vims's refusal began keeps Vims's reason and stays excused until the step is taken.
+    fn hold(&self, workspace: WorkspaceId, run: &RunId, reason: &str, now: Duration, excuse: bool) {
         let mut inner = self.lock();
         let wait = inner.waits.entry(workspace).or_insert_with(|| Wait {
             run: run.clone(),
             reason: reason.to_owned(),
             since: now,
             refused: None,
+            since_ms: crate::factory::ledger::system_ms(),
+            excused: excuse,
         });
+        if excuse && !wait.excused {
+            wait.excused = true;
+            wait.since_ms = crate::factory::ledger::system_ms();
+        }
         if wait.refused.is_none() {
             reason.clone_into(&mut wait.reason);
         }
@@ -313,19 +336,39 @@ impl VimsState {
             reason: reason.to_owned(),
             since: now,
             refused: None,
+            since_ms: crate::factory::ledger::system_ms(),
+            excused: true,
         });
+        if !wait.excused {
+            wait.excused = true;
+            wait.since_ms = crate::factory::ledger::system_ms();
+        }
         reason.clone_into(&mut wait.reason);
         wait.refused = Some((limit, now));
     }
 
-    /// Ends the wait of `workspace`: Vims took its step. Its time is kept for the run.
-    fn clear_wait(&self, workspace: WorkspaceId, now: Duration) {
+    /// Ends the wait of `workspace`: its step was taken, or it is no longer waiting. Its span is
+    /// kept for the run when `limits.minutes` leaves it out.
+    fn clear_wait(&self, workspace: WorkspaceId) {
         let mut inner = self.lock();
-        if let Some(wait) = inner.waits.remove(&workspace) {
-            let waited = now.saturating_sub(wait.since);
-            let total = inner.waited.entry(wait.run).or_default();
-            *total = total.saturating_add(waited);
+        if let Some(wait) = inner.waits.remove(&workspace)
+            && wait.excused
+        {
+            let end = crate::factory::ledger::system_ms();
+            inner
+                .spans
+                .entry(wait.run)
+                .or_default()
+                .push((wait.since_ms, end));
         }
+    }
+
+    /// Whether `workspace` waits on a refusal for a limit.
+    fn has_refusal(&self, workspace: WorkspaceId) -> bool {
+        self.lock()
+            .waits
+            .get(&workspace)
+            .is_some_and(|wait| wait.refused.is_some())
     }
 
     /// The limit and the time of the refusal `workspace` waits on, when Vims refused it.
@@ -333,37 +376,61 @@ impl VimsState {
         self.lock().waits.get(&workspace)?.refused
     }
 
-    /// What the run waits on: Vims's reason when a refusal began a wait, else the reason of a
-    /// step held back.
-    fn waits_of(&self, run: &RunId) -> Option<String> {
+    /// Notes that the create of `workspace` was sent and not answered, or that a lookup has
+    /// settled it.
+    fn set_unanswered(&self, workspace: WorkspaceId, unanswered: bool) {
+        let mut inner = self.lock();
+        if unanswered {
+            inner.unanswered.insert(workspace);
+        } else {
+            inner.unanswered.remove(&workspace);
+        }
+    }
+
+    fn is_unanswered(&self, workspace: WorkspaceId) -> bool {
+        self.lock().unanswered.contains(&workspace)
+    }
+
+    /// What the run waits on among the workspaces that are not `ignored`: Vims's reason when a
+    /// refusal began a wait, else the reason of a step held back.
+    fn waits_of(&self, run: &RunId, ignored: &HashSet<WorkspaceId>) -> Option<String> {
         let inner = self.lock();
-        let mut of_run: Vec<&Wait> = inner.waits.values().filter(|w| w.run == *run).collect();
+        let mut of_run: Vec<&Wait> = inner
+            .waits
+            .iter()
+            .filter(|(workspace, w)| w.run == *run && !ignored.contains(workspace))
+            .map(|(_, w)| w)
+            .collect();
         of_run.sort_by_key(|w| (w.refused.is_none(), w.since));
         of_run.first().map(|w| w.reason.clone())
     }
 
-    /// The reason of a refusal `run` waits on, if one.
-    fn refused_reason(&self, run: &RunId) -> Option<String> {
+    /// The reason of a refusal one of `workspaces` waits on, if one.
+    fn refused_reason(&self, workspaces: &[WorkspaceId]) -> Option<String> {
         let inner = self.lock();
-        inner
-            .waits
-            .values()
-            .filter(|w| w.run == *run && w.refused.is_some())
+        workspaces
+            .iter()
+            .filter_map(|workspace| inner.waits.get(workspace))
+            .filter(|w| w.refused.is_some())
             .map(|w| (w.since, w.reason.clone()))
             .min()
             .map(|(_, reason)| reason)
     }
 
-    /// How long `run` has waited at `now`: the waits that ended and the ones still open.
-    fn waited(&self, run: &RunId, now: Duration) -> Duration {
+    /// The spans `run` waited in that `limits.minutes` leaves out: the ones that ended and the
+    /// ones still open, which end now.
+    fn excused(&self, run: &RunId) -> Vec<(u64, u64)> {
         let inner = self.lock();
-        let open: Duration = inner
-            .waits
-            .values()
-            .filter(|w| w.run == *run)
-            .map(|w| now.saturating_sub(w.since))
-            .sum();
-        inner.waited.get(run).copied().unwrap_or_default() + open
+        let now = crate::factory::ledger::system_ms();
+        let mut spans = inner.spans.get(run).cloned().unwrap_or_default();
+        spans.extend(
+            inner
+                .waits
+                .values()
+                .filter(|w| w.run == *run && w.excused)
+                .map(|w| (w.since_ms, now.max(w.since_ms))),
+        );
+        spans
     }
 
     fn keep_checkout(&self, workspace: WorkspaceId, path: &str) {
@@ -636,6 +703,16 @@ pub struct VimsWorker<'a> {
     /// The workspaces whose create or start this pass sent and Vims has not answered: they count
     /// as running.
     unanswered: Mutex<HashSet<WorkspaceId>>,
+    /// What this pass has already asked Vims, so a pass counts once however often room is asked:
+    /// each workspace's answer to "does it run", and the keys looked up and found never taken. A
+    /// record written or a call sent clears it.
+    memo: Mutex<Memo>,
+}
+
+#[derive(Debug, Default)]
+struct Memo {
+    running: HashMap<WorkspaceId, bool>,
+    untaken: HashSet<String>,
 }
 
 impl<'a> VimsWorker<'a> {
@@ -663,6 +740,7 @@ impl<'a> VimsWorker<'a> {
             paced: None,
             granted: Mutex::default(),
             unanswered: Mutex::default(),
+            memo: Mutex::default(),
         }
     }
 
@@ -770,6 +848,7 @@ impl<'a> VimsWorker<'a> {
             .guard
             .check()
             .map_err(|lost| WorkerError::Failed(lost.to_string()))?;
+        self.memo().running.clear();
         let mut runs = self.snapshot();
         let mut body =
             runs.iter()
@@ -846,16 +925,34 @@ impl<'a> VimsWorker<'a> {
         if let Some(operation) = self.state.op(workspace, key) {
             return Ok(Some(operation));
         }
+        if self.memo().untaken.contains(key) {
+            return Ok(None);
+        }
         // An entry that is a workspace (`wsp_…`) is a change Vims answered with the workspace,
         // not an operation: it has none to read, and the key is seen through another way.
         let found = vims
             .operations_by_key(key)?
             .into_iter()
             .find(|operation| !operation.id.starts_with("wsp_"));
-        if let Some(operation) = &found {
-            self.state.keep_op(workspace, key, &operation.id);
+        match &found {
+            Some(operation) => self.state.keep_op(workspace, key, &operation.id),
+            None => {
+                self.memo().untaken.insert(key.to_owned());
+            }
         }
         Ok(found.map(|operation| operation.id))
+    }
+
+    fn memo(&self) -> MutexGuard<'_, Memo> {
+        self.memo.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// A call that changes something is about to be sent under `key`: what this pass has counted
+    /// is no longer so, and the key is no longer known untaken.
+    fn sending(&self, key: &str) {
+        let mut memo = self.memo();
+        memo.untaken.remove(key);
+        memo.running.clear();
     }
 
     /// The checkout path of the project's repo in `template`: the source that names it, or the
@@ -995,6 +1092,7 @@ impl<'a> VimsWorker<'a> {
         attempt: u32,
     ) -> Result<Sent, WorkerError> {
         let key = key(run, entry.role, step, attempt);
+        self.sending(&key);
         if *step == Step::Create {
             // Open on purpose: a build workspace (a new branch, an existing branch, a resume)
             // runs the run's own Claude Code session, which needs the network, and P2c's
@@ -1065,7 +1163,8 @@ impl<'a> VimsWorker<'a> {
                     &operation.id,
                 );
                 if *step == Step::Create {
-                    self.state.clear_wait(workspace, self.now());
+                    self.state.clear_wait(workspace);
+                    self.state.set_unanswered(workspace, false);
                 }
                 if *step == Step::Create
                     && let Some(vims_id) = operation.workspace
@@ -1075,6 +1174,7 @@ impl<'a> VimsWorker<'a> {
             }
             Err(VimsError::Refused { refusal, .. }) => match retry(step, &refusal) {
                 Retry::Again => {
+                    self.state.set_unanswered(workspace, false);
                     self.next_attempt(run, entry.role, step, attempt)?;
                     if let Some(limit) = refusal.limit {
                         let reason = text::for_comment(&format!("Vims refused it: {refusal}"));
@@ -1089,6 +1189,7 @@ impl<'a> VimsWorker<'a> {
             Err(_) => {
                 // No answer: Vims may have taken the create, so this pass counts it as running.
                 if *step == Step::Create {
+                    self.state.set_unanswered(workspace, true);
                     self.unanswered
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner)
@@ -1198,6 +1299,17 @@ impl<'a> VimsWorker<'a> {
             .op_for(vims, workspace, &key)
             .map_err(|e| from_vims(&format!("looking up the {step} step"), &e))?;
         let Some(operation) = found else {
+            if step == Step::Create {
+                // The lookup settles a create sent with no answer: Vims never took it.
+                self.state.set_unanswered(workspace, false);
+                // After a restart nothing is known of the refusal that moved the create on to
+                // this attempt: it is recorded as one, and sent from the next pass, with a slot.
+                if attempt > 1 && self.paced.is_some() && !self.state.has_refusal(workspace) {
+                    self.state
+                        .refuse(workspace, run, RESTART_WAIT, Limit::Quota, self.now());
+                    return Ok(());
+                }
+            }
             // A create Vims refused for a limit is tried again under the next attempt, once it
             // has a slot, its interval has passed and there is room (P2c, "Claiming").
             if step == Step::Create && attempt > 1 && self.hold_retry(vims, run, workspace) {
@@ -1207,6 +1319,11 @@ impl<'a> VimsWorker<'a> {
             let sent = self.send(vims, run, &entry, &step, attempt)?;
             return self.sent(run, &entry, &step, attempt, sent);
         };
+        // Vims took it: the create no longer waits to be sent.
+        if step == Step::Create {
+            self.state.clear_wait(workspace);
+            self.state.set_unanswered(workspace, false);
+        }
         let shown = match vims.operation(&operation) {
             Ok(shown) => shown,
             Err(VimsError::Refused { refusal, .. }) if refusal.code == "NOT_FOUND" => {
@@ -1430,7 +1547,12 @@ impl Worker for VimsWorker<'_> {
         if self.state.setup(workspace) != SetupState::Running || ending(&entry) {
             return Ok(());
         }
-        self.step(self.client()?, &run, entry)
+        let stepped = self.step(self.client()?, &run, entry);
+        // A setup that failed or whose outcome is unknown waits on nothing.
+        if self.state.setup(workspace) != SetupState::Running {
+            self.state.clear_wait(workspace);
+        }
+        stepped
     }
 
     /// `vims pause`, keyed `pause:<k>` for the workspace's k-th ([`ends`]).
@@ -1529,6 +1651,7 @@ impl VimsView {
     /// when `vims` has not answered. The workspaces are those of the newest `host_run` record
     /// of each run of `repo`, owned by `me`, so a run finds them by name as it finds a fleet
     /// workspace; a workspace's setup is read from `state`.
+    #[cfg(test)]
     pub fn read(
         vims: Option<&dyn Vims>,
         state: &VimsState,

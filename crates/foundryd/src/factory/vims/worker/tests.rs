@@ -2984,26 +2984,8 @@ fn a_wake_refused_for_quota_is_sent_again_on_the_first_pass_with_room() {
 }
 
 #[test]
-fn a_create_found_after_a_restart_with_no_slot_waits_to_be_sent_again() {
-    let rig = Rig::new();
-    rig.on("templates show", TEMPLATE);
-    rig.fake.on(
-        "new",
-        Reply::refused("QUOTA_EXCEEDED", "the quota is spent"),
-    );
-    rig.paced(100, 100)
-        .create(VIMS, new_branch("fac/7-1", "main"))
-        .unwrap();
-    let restarted = rig.worker_with(Arc::default()).paced(paced_room(100, 200));
-    let state = Worker::host_state(&restarted).unwrap();
-    assert_eq!(
-        state.waits.as_deref(),
-        Some("a create Vims refused waits to be sent again")
-    );
-    assert!(rig.place(&restarted).slotless);
-}
-
-fn a_create_found_after_a_restart_holds_its_slot_until_it_is_looked_up_then_waits_to_be_sent_again() {
+fn a_create_found_after_a_restart_holds_its_slot_until_it_is_looked_up_then_waits_to_be_sent_again()
+{
     let rig = Rig::new();
     rig.on("templates show", TEMPLATE);
     rig.fake.on(
@@ -3020,7 +3002,11 @@ fn a_create_found_after_a_restart_holds_its_slot_until_it_is_looked_up_then_wait
     assert_eq!(Worker::host_state(&first).unwrap().waits, None);
     Worker::grant(&first, &run());
     first.advance(build_id()).unwrap();
-    assert_eq!(rig.calls_of("new").len(), 1, "nothing is sent on the lookup pass");
+    assert_eq!(
+        rig.calls_of("new").len(),
+        1,
+        "nothing is sent on the lookup pass"
+    );
     // The lookup found it never taken: it waits, with no slot, to be sent again.
     let second = rig.worker_with(fresh.clone()).paced(paced_room(100, 201));
     assert!(rig.place(&second).slotless);
@@ -3050,9 +3036,16 @@ fn a_granted_retry_that_gets_no_answer_still_holds_its_slot_and_is_found_by_its_
     Worker::grant(&granted, &run());
     granted.advance(build_id()).unwrap();
     assert_eq!(rig.calls_of("new").len(), 2);
-    assert!(!rig.place(&granted).slotless, "Vims has not answered: the slot is held");
+    assert!(
+        !rig.place(&granted).slotless,
+        "Vims has not answered: the slot is held"
+    );
     assert!(!rig.place(&rig.paced(100, 151)).slotless);
     // The next pass finds the operation by its key: the wait ends and stops growing.
+    rig.on(
+        "operation show",
+        r#"{"id":"op_new","status":"running","workspaceId":"wsp_1"}"#,
+    );
     let found = rig.paced(100, 200);
     found.advance(build_id()).unwrap();
     assert_eq!(Worker::host_state(&found).unwrap().waits, None);
@@ -3097,8 +3090,10 @@ fn a_pause_vims_refused_is_sent_again_and_the_rest_waits_unless_the_workspace_is
     // A refusal for a workspace Vims shows paused is done.
     let rig = Rig::new();
     set_up(&rig);
-    rig.fake
-        .on("pause", Reply::refused("PRECONDITION_FAILED", "already paused"));
+    rig.fake.on(
+        "pause",
+        Reply::refused("PRECONDITION_FAILED", "already paused"),
+    );
     rig.on("show", r#"{"id":"wsp_1","status":"paused"}"#);
     rig.worker().rest(build_id()).unwrap();
     assert_eq!(rig.calls_of("pause").len(), 1);
@@ -3153,9 +3148,7 @@ fn a_stopped_workspace_and_a_create_vims_never_took_count_nothing() {
         "new",
         Reply::refused("QUOTA_EXCEEDED", "the quota is spent"),
     );
-    rig.worker()
-        .create(VIMS, request_of(&run_of(8)))
-        .unwrap();
+    rig.worker().create(VIMS, request_of(&run_of(8))).unwrap();
     assert_eq!(Worker::room(&rig.paced(4, 100), false), Ok(()));
 }
 
@@ -3165,7 +3158,11 @@ fn a_wake_takes_the_last_room_before_a_claim_can() {
     at_rest(&rig);
     rig.on("start", r#"{"id":"op_s1","status":"running"}"#);
     let worker = rig.paced(4, 100);
-    assert_eq!(Worker::room(&worker, false), Ok(()), "a claim has room before the wake");
+    assert_eq!(
+        Worker::room(&worker, false),
+        Ok(()),
+        "a claim has room before the wake"
+    );
     let _ = worker.wake(build_id());
     assert_eq!(rig.calls_of("start").len(), 1);
     let Err(why) = Worker::room(&worker, false) else {
@@ -3182,9 +3179,7 @@ fn a_pass_asks_vims_once_however_often_room_is_asked() {
         "new",
         Reply::refused("QUOTA_EXCEEDED", "the quota is spent"),
     );
-    rig.worker()
-        .create(VIMS, request_of(&run_of(8)))
-        .unwrap();
+    rig.worker().create(VIMS, request_of(&run_of(8))).unwrap();
     let worker = rig.paced(100, 100);
     for _ in 0..4 {
         assert_eq!(Worker::room(&worker, false), Ok(()));

@@ -12,7 +12,7 @@
 use foundry_proto::factory::VimsOptions;
 
 use super::{GithubLinks, Vims, VimsError};
-use crate::factory::{github_repo, text};
+use crate::factory::text;
 
 /// The skill the Vims profile must hold.
 pub const SKILL: &str = "factory-build";
@@ -142,13 +142,7 @@ fn vcpu_of(vims: &dyn Vims, name: &str, repo: &str, which: &str) -> Result<u32, 
     if template.retired {
         return Err(NotReady::Refused(format!("{which} is retired")));
     }
-    let sourced = template.sources.iter().any(|source| {
-        source
-            .repo
-            .as_deref()
-            .and_then(source_repo)
-            .is_some_and(|source| source.eq_ignore_ascii_case(repo))
-    });
+    let sourced = super::rules::sources_repo(&template, repo);
     if !sourced {
         return Err(NotReady::Refused(format!(
             "{which} does not have the project's repo as its source"
@@ -159,18 +153,6 @@ fn vcpu_of(vims: &dyn Vims, name: &str, repo: &str, which: &str) -> Result<u32, 
             "{which} gives no vCPU, so its room cannot be counted"
         ))
     })
-}
-
-/// The `owner/name` a template source names: a GitHub URL, or `owner/name` with or without a
-/// `.git` suffix.
-fn source_repo(source: &str) -> Option<String> {
-    if let Some(repo) = github_repo(source) {
-        return Some(repo);
-    }
-    let plain = source.trim().strip_suffix(".git").unwrap_or(source.trim());
-    let (owner, name) = plain.split_once('/')?;
-    (!owner.is_empty() && !name.is_empty() && !name.contains('/'))
-        .then(|| format!("{owner}/{name}"))
 }
 
 /// Whether `used` vCPU in use leave room under `limit` for a machine of `vcpu`.
