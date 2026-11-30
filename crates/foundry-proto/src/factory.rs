@@ -967,6 +967,17 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn every_host_kind_is_listed_in_all() {
+        // No wildcard arm: a new kind stops this compiling until it is named here.
+        let kinds = |kind: HostKind| match kind {
+            HostKind::Vims => [HostKind::Vims],
+        };
+        for kind in kinds(HostKind::Vims) {
+            assert!(HostKind::ALL.contains(&kind), "{kind:?} is not in ALL");
+        }
+    }
+
+    #[test]
     fn a_host_kind_is_written_in_lower_case_and_read_back() {
         assert_eq!(serde_json::to_string(&HostKind::Vims).unwrap(), "\"vims\"");
         let back: HostKind = serde_json::from_str("\"vims\"").unwrap();
