@@ -141,7 +141,10 @@ pub(super) fn newest(entry: &VimsWorkspace) -> u32 {
     entry
         .attempts
         .keys()
-        .filter_map(|step| step.strip_prefix("turn:")?.parse().ok())
+        .filter_map(|step| match Step::parse(step)? {
+            Step::Turn(n) => Some(n),
+            _ => None,
+        })
         .max()
         .unwrap_or(0)
 }
@@ -152,7 +155,7 @@ pub(super) fn turns_ending(entry: &VimsWorkspace) -> bool {
     entry
         .attempts
         .keys()
-        .any(|step| step.starts_with("end-turn:"))
+        .any(|step| matches!(Step::parse(step), Some(Step::EndTurn(_))))
 }
 
 /// Whether Vims put the workspace to sleep with its turn unfinished, as `vims show` gives it
@@ -502,7 +505,7 @@ impl VimsWorker<'_> {
             )));
         }
         let vims = self.client()?;
-        if entry.attempts.contains_key("turn:1") {
+        if entry.attempts.contains_key(&Step::Turn(1).to_string()) {
             // A session whose turns were ended will not run: it is no session to answer with.
             // A takeover never asks this of a launch P2 has not recorded: the view shows the
             // session from the record's `turn:1`, and P2 adopts it rather than ending it.

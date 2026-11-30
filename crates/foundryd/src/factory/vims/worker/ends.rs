@@ -62,21 +62,24 @@ pub(super) struct Rounds {
 
 impl Rounds {
     pub(super) fn of(entry: &VimsWorkspace) -> Self {
-        let ks = |prefix: &str| -> Vec<u32> {
-            entry
-                .attempts
-                .keys()
-                .filter_map(|step| step.strip_prefix(prefix)?.parse().ok())
-                .collect()
-        };
-        let starts = ks("start:");
+        let steps = || entry.attempts.keys().filter_map(|name| Step::parse(name));
+        let starts: Vec<u32> = steps()
+            .filter_map(|step| match step {
+                Step::Start(k) => Some(k),
+                _ => None,
+            })
+            .collect();
+        let pauses = steps().filter_map(|step| match step {
+            Step::Pause(k) => Some(k),
+            _ => None,
+        });
         let wakes: Vec<u32> = starts
             .iter()
             .copied()
             .filter(|k| !entry.sleep_starts.contains(k))
             .collect();
         Rounds {
-            pauses: ks("pause:").into_iter().max().unwrap_or(0),
+            pauses: pauses.max().unwrap_or(0),
             wakes: u32::try_from(wakes.len()).unwrap_or(u32::MAX),
             newest: starts.into_iter().max().unwrap_or(0),
             newest_wake: wakes.into_iter().max().unwrap_or(0),
