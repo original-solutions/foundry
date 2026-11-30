@@ -271,7 +271,7 @@ mod tests {
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
     use super::*;
-    use crate::coordinator::{Coordinator, SystemWall, WallClock as _};
+    use crate::coordinator::{Coordinator, SystemWall};
     use crate::schedule;
     use crate::store::Store;
     use crate::sync::{Conn, Dialer, Peers};
@@ -492,7 +492,7 @@ mod tests {
         ];
         schedules[1].id = ScheduleId(uuid::Uuid::from_u128(2));
         schedules[2].id = ScheduleId(uuid::Uuid::from_u128(1));
-        let (pid, all) = (p.id, schedules.clone());
+        let all = schedules.clone();
         let served = Served::new(move |_, s| {
             s.projects = vec![p];
             for schedule in all {
@@ -528,7 +528,6 @@ mod tests {
             rows[1]["when"],
             json!({ "every": "day", "hour": 9, "minute": 0 })
         );
-        let _ = pid;
     }
 
     #[tokio::test]
