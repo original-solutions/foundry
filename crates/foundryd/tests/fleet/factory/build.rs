@@ -427,8 +427,8 @@ fn a_refusal_keeps_a_ready_issue_in_ready_and_factory_idle_comes_on_the_third_pa
 }
 
 /// P2c, "Claiming": a create Vims refuses for credit is sent again under the next attempt once
-/// the factory's `feedback_seconds` have passed, here 60 against a pass every 10, and not on the
-/// next pass.
+/// the factory's `feedback_seconds` have passed, here 60 against a pass every 10: not on the next
+/// pass, and not at the default's 600.
 #[test]
 fn a_create_refused_for_credit_is_sent_again_once_the_factory_s_feedback_seconds_have_passed() {
     isolated(
@@ -451,12 +451,18 @@ fn a_create_refused_for_credit_is_sent_again_once_the_factory_s_feedback_seconds
             h.github.pull(101, "fac/12-1", 12);
             h.script(12, &builds_and_opens(101));
             h.ready(12, "Make the widgets faster");
+            // The refusal came after the last look that found no create sent, and no later than the
+            // first look that found one; the create was sent again after the last look that found
+            // it not yet sent, and no later than the first look that found it.
+            let mut before = h.clock_now();
             until(WAIT, "the first create is sent", || {
-                !new_keys(&h).is_empty()
+                let sent = !new_keys(&h).is_empty();
+                if !sent {
+                    before = h.clock_now();
+                }
+                sent
             })
             .await;
-            // The refusal came no later than this, and the create was sent again after the last
-            // look that found it not yet sent.
             let refused_by = h.clock_now();
             let mut not_yet = refused_by;
             until(WAIT, "the create is sent again", || {
@@ -467,6 +473,7 @@ fn a_create_refused_for_credit_is_sent_again_once_the_factory_s_feedback_seconds
                 again
             })
             .await;
+            let again_by = h.clock_now();
             let run = "foundry/acme__widgets__12__1/build";
             assert_eq!(
                 &new_keys(&h)[..2],
@@ -476,6 +483,12 @@ fn a_create_refused_for_credit_is_sent_again_once_the_factory_s_feedback_seconds
             assert!(
                 waited >= Duration::from_secs(50),
                 "sent again {waited:?} after the refusal"
+            );
+            // Well under the default's 600, with room for passes slowed by a loaded machine.
+            let waited_at_most = again_by.saturating_sub(before);
+            assert!(
+                waited_at_most < Duration::from_secs(300),
+                "sent again up to {waited_at_most:?} after the refusal"
             );
         },
     );

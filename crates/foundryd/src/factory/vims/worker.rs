@@ -171,9 +171,23 @@ struct Inner {
     /// while it goes on (a resume), and `limits.minutes` counts only their overlap with the
     /// periods the run's ledger counts.
     spans: HashMap<RunId, Vec<(u64, u64)>>,
-    /// The workspaces whose create this holder sent and Vims has not answered, and that no
-    /// lookup has settled: each holds its slot.
-    unanswered: HashSet<WorkspaceId>,
+    /// The workspaces whose create or start this holder sent and Vims has not answered: each
+    /// counts as running, since Vims may have taken it.
+    unanswered: HashMap<WorkspaceId, Unanswered>,
+    /// The passes of the workers made from this state so far.
+    passes: u64,
+}
+
+/// What a holder sent to a workspace and Vims has not answered, and how long it counts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Unanswered {
+    /// A create, until a lookup or an end settles it. It holds its slot.
+    Create,
+    /// A start, for the pass that sent it: the next pass looks the start up by its key.
+    Start {
+        /// The pass, as [`VimsState::begin_pass`] numbered it.
+        pass: u64,
+    },
 }
 
 #[derive(Debug, Default)]
@@ -395,19 +409,30 @@ impl VimsState {
         self.lock().waits.get(&workspace)?.refused
     }
 
-    /// Notes that the create of `workspace` was sent and not answered, or that a lookup has
-    /// settled it.
-    fn set_unanswered(&self, workspace: WorkspaceId, unanswered: bool) {
+    /// Numbers a new pass, for the starts it sends that Vims does not answer.
+    fn begin_pass(&self) -> u64 {
         let mut inner = self.lock();
-        if unanswered {
-            inner.unanswered.insert(workspace);
-        } else {
+        inner.passes += 1;
+        inner.passes
+    }
+
+    /// Notes that `sent`, to `workspace`, has no answer from Vims.
+    fn unanswered(&self, workspace: WorkspaceId, sent: Unanswered) {
+        self.lock().unanswered.insert(workspace, sent);
+    }
+
+    /// Notes that the create of `workspace` is settled: Vims answered it, a lookup found it or
+    /// found it never taken, or the workspace is ending.
+    fn create_settled(&self, workspace: WorkspaceId) {
+        let mut inner = self.lock();
+        if inner.unanswered.get(&workspace) == Some(&Unanswered::Create) {
             inner.unanswered.remove(&workspace);
         }
     }
 
-    fn is_unanswered(&self, workspace: WorkspaceId) -> bool {
-        self.lock().unanswered.contains(&workspace)
+    /// What was sent to `workspace` that Vims has not answered, if anything.
+    fn unanswered_of(&self, workspace: WorkspaceId) -> Option<Unanswered> {
+        self.lock().unanswered.get(&workspace).copied()
     }
 
     /// What the run waits on among the workspaces that are not `ignored`: Vims's reason when a
@@ -718,9 +743,9 @@ pub struct VimsWorker<'a> {
     paced: Option<Room>,
     /// The runs the pass took a run slot for, so a create Vims refused may be sent again.
     granted: Mutex<HashSet<RunId>>,
-    /// The workspaces whose create or start this pass sent and Vims has not answered: they count
-    /// as running.
-    unanswered: Mutex<HashSet<WorkspaceId>>,
+    /// This worker's pass, as [`VimsState::begin_pass`] numbered it: a start it sends that Vims
+    /// does not answer counts as running for this pass only.
+    pass: u64,
     /// What this pass has already asked Vims, so a pass counts once however often room is asked:
     /// each workspace's answer to "does it run", and the keys looked up and found never taken. A
     /// record written or a call sent clears it.
@@ -749,6 +774,7 @@ impl<'a> VimsWorker<'a> {
         scope: Scope,
         runs: Vec<HostRun>,
     ) -> Self {
+        let pass = state.begin_pass();
         Self {
             vims,
             state,
@@ -759,7 +785,7 @@ impl<'a> VimsWorker<'a> {
             runs: Mutex::new(runs),
             paced: None,
             granted: Mutex::default(),
-            unanswered: Mutex::default(),
+            pass,
             memo: Mutex::default(),
             wall: Arc::new(system_ms),
         }
@@ -815,6 +841,7 @@ impl<'a> VimsWorker<'a> {
         })
     }
 
+    /// The records, locked: read where they are, never copied whole.
     fn snapshot(&self) -> MutexGuard<'_, Vec<HostRun>> {
         self.runs.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -1198,7 +1225,7 @@ impl<'a> VimsWorker<'a> {
                 );
                 if *step == Step::Create {
                     self.state.clear_wait(workspace, self.now_ms());
-                    self.state.set_unanswered(workspace, false);
+                    self.state.create_settled(workspace);
                 }
                 if *step == Step::Create
                     && let Some(vims_id) = operation.workspace
@@ -1208,7 +1235,7 @@ impl<'a> VimsWorker<'a> {
             }
             Err(VimsError::Refused { refusal, .. }) => match retry(step, &refusal) {
                 Retry::Again => {
-                    self.state.set_unanswered(workspace, false);
+                    self.state.create_settled(workspace);
                     self.next_attempt(run, entry.role, step, attempt)?;
                     if let Some(limit) = refusal.limit {
                         let reason = text::for_comment(&format!("Vims refused it: {refusal}"));
@@ -1229,11 +1256,7 @@ impl<'a> VimsWorker<'a> {
             Err(_) => {
                 // No answer: Vims may have taken the create, so this pass counts it as running.
                 if *step == Step::Create {
-                    self.state.set_unanswered(workspace, true);
-                    self.unanswered
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .insert(workspace);
+                    self.state.unanswered(workspace, Unanswered::Create);
                 }
             }
         }
@@ -1341,7 +1364,7 @@ impl<'a> VimsWorker<'a> {
         let Some(operation) = found else {
             if step == Step::Create {
                 // The lookup settles a create sent with no answer: Vims never took it.
-                self.state.set_unanswered(workspace, false);
+                self.state.create_settled(workspace);
                 self.memo().running.remove(&workspace);
                 // After a restart nothing is known of the refusal that moved the create on to
                 // this attempt: it is recorded as one, and sent from the next pass, with a slot.
@@ -1369,7 +1392,7 @@ impl<'a> VimsWorker<'a> {
         // Vims took it: the create no longer waits to be sent.
         if step == Step::Create {
             self.state.clear_wait(workspace, self.now_ms());
-            self.state.set_unanswered(workspace, false);
+            self.state.create_settled(workspace);
         }
         let shown = match vims.operation(&operation) {
             Ok(shown) => shown,

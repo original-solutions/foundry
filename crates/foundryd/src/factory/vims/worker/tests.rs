@@ -2789,6 +2789,21 @@ fn a_start_this_pass_sent_with_no_answer_counts_as_running() {
 }
 
 #[test]
+fn a_start_with_no_answer_counts_as_running_for_its_own_pass_only() {
+    let rig = Rig::new();
+    at_rest(&rig);
+    rig.running(8);
+    rig.fake.on("start", Reply::timeout());
+    let worker = rig.paced(8, 100);
+    let _ = worker.wake(build_id());
+    // A worker made meanwhile, as another project's pass makes one, changes nothing for this one.
+    let _other = rig.paced(8, 100);
+    assert!(Worker::room(&worker, false).is_err());
+    // The next pass looks the start up by its key: Vims never took it, so it counts nothing.
+    assert_eq!(Worker::room(&rig.paced(8, 160), false), Ok(()));
+}
+
+#[test]
 fn a_create_this_pass_sent_with_no_answer_counts_as_running() {
     let rig = Rig::new();
     rig.on("templates show", TEMPLATE);

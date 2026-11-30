@@ -259,10 +259,8 @@ impl VimsWorker<'_> {
             Err(error) => {
                 // Vims may have taken the start: this pass counts the workspace as running.
                 if matches!(step, Step::Start(_)) {
-                    self.unanswered
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .insert(workspace);
+                    self.state
+                        .unanswered(workspace, Unanswered::Start { pass: self.pass });
                 }
                 Came::NoAnswer(said(&error))
             }
@@ -498,7 +496,7 @@ impl VimsWorker<'_> {
         self.owe(&run, entry, step)?;
         // A workspace that is ending waits on no start or create.
         self.state.clear_wait(workspace, self.now_ms());
-        self.state.set_unanswered(workspace, false);
+        self.state.create_settled(workspace);
         self.end(&run, role)
     }
 
@@ -758,11 +756,11 @@ impl VimsWorker<'_> {
         };
         let operation = match self.op_for(vims, workspace, &key) {
             Ok(Some(operation)) => {
-                self.state.set_unanswered(workspace, false);
+                self.state.create_settled(workspace);
                 operation
             }
             Ok(None) => {
-                self.state.set_unanswered(workspace, false);
+                self.state.create_settled(workspace);
                 return Made::Nothing;
             }
             Err(error) => return Made::NoAnswer(said(&error)),
@@ -864,13 +862,12 @@ impl VimsWorker<'_> {
     /// [`runs_now`](Self::runs_now) as Vims answers it, asked afresh.
     fn runs_now_asked(&self, vims: &dyn Vims, run: &RunId, entry: &VimsWorkspace) -> bool {
         let workspace = workspace_id(run, entry.role);
-        if (entry.vims_id.is_none() && !ending(entry) && self.state.is_unanswered(workspace))
-            || self
-                .unanswered
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .contains(&workspace)
-        {
+        let unanswered = match self.state.unanswered_of(workspace) {
+            Some(Unanswered::Create) => entry.vims_id.is_none() && !ending(entry),
+            Some(Unanswered::Start { pass }) => pass == self.pass,
+            None => false,
+        };
+        if unanswered {
             return true;
         }
         if entry.vims_id.is_none() {
@@ -1093,7 +1090,7 @@ impl VimsWorker<'_> {
                     .get(&Step::Create.to_string())
                     .is_some_and(|a| *a > 1)
                 && self.state.has_refusal(workspace)
-                && !self.state.is_unanswered(workspace)
+                && self.state.unanswered_of(workspace) != Some(Unanswered::Create)
                 && key_at(run, w, &Step::Create)
                     .is_some_and(|key| self.state.op(workspace, &key).is_none())
                 && self.state.setup(workspace) == SetupState::Running
