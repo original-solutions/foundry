@@ -775,6 +775,37 @@ fn a_read_while_the_supervisor_lives_spends_no_interruption_and_the_hold_is_rene
     assert_eq!(rig.calls_of("hold").len(), 2);
 }
 
+/// The pass reads the view, then tidies: what a read found of a turn is acted on by one tidy,
+/// and a tidy with no read since renews no hold and starts nothing.
+#[test]
+fn what_one_read_found_is_acted_on_by_one_tidy_and_never_again_without_a_fresh_read() {
+    let rig = Rig::new();
+    launched(&rig);
+    read(
+        &rig,
+        &rig.state,
+        TURN1_DONE,
+        RUNNING,
+        Some(("op_probe1", "alive\n")),
+    );
+    rig.fake.on("hold", Reply::ok("")).on("hold", Reply::ok(""));
+    rig.worker().tidy();
+    rig.worker().tidy();
+    assert_eq!(rig.calls_of("hold").len(), 1);
+
+    // A workspace read asleep once is started once, not again after its start has finished.
+    let rig = Rig::new();
+    asleep_with_a_turn(&rig);
+    rig.on("start", r#"{"id":"op_s1","status":"running"}"#)
+        .on("start", r#"{"id":"op_s2","status":"running"}"#);
+    rig.worker().tidy();
+    show_op(&rig, "op_s1", r#"{"id":"op_s1","status":"succeeded"}"#, 2);
+    rig.worker().tidy();
+    rig.worker().tidy();
+    assert_eq!(keys_of(&rig, "start"), [format!("{KEY}/start:1/1")]);
+    assert_eq!(rig.entry().sleep_starts, [1].into());
+}
+
 #[test]
 fn a_probe_still_running_is_read_again_next_pass_and_not_sent_twice() {
     let rig = Rig::new();
@@ -1192,6 +1223,59 @@ fn an_end_that_exits_with_a_failure_is_sent_again_under_the_next_attempt() {
 }
 
 #[test]
+fn an_end_that_fails_three_times_owes_the_workspace_s_stop_and_the_removal_goes_once_it_has_stopped()
+ {
+    let rig = Rig::new();
+    launched(&rig);
+    // The run is archived while a process of turn 1 outlives every `KILL` the end sends.
+    for attempt in 1..=3 {
+        say(&rig, "operation show", "op_turn1", TURN1_DONE);
+        rig.on("show", RUNNING);
+        probe(&rig, &format!("op_probe{attempt}"), "alive\n");
+        say(
+            &rig,
+            "exec",
+            "foundry:end-turn",
+            &format!(r#"{{"id":"op_end{attempt}","status":"running"}}"#),
+        );
+        if attempt == 1 {
+            rig.worker().archive(build_id()).unwrap();
+        } else {
+            rig.worker().tidy();
+        }
+        assert_eq!(execs(&rig, "foundry:end-turn").len(), attempt);
+        show_op(
+            &rig,
+            &format!("op_end{attempt}"),
+            &format!(r#"{{"id":"op_end{attempt}","status":"succeeded","exitCode":1}}"#),
+            1,
+        );
+        if attempt == 3 {
+            rig.on("stop", r#"{"id":"op_stop","status":"running"}"#);
+        }
+        rig.worker().tidy();
+        assert!(rig.calls_of("remove").is_empty());
+    }
+    // The third failure is the last: the workspace's one stop ends what the end could not.
+    assert_eq!(rig.entry().attempts.get("end-turn:1"), Some(&3));
+    assert_eq!(keys_of(&rig, "stop"), [format!("{KEY}/stop/1")]);
+    let waits = to_remove(&rig)[0].waits_on.clone().expect("pending");
+    assert!(waits.contains("stopped"), "{waits}");
+    // No fourth end is sent, and the removal goes once Vims shows the workspace stopped.
+    show_op(
+        &rig,
+        "op_stop",
+        r#"{"id":"op_stop","status":"succeeded"}"#,
+        1,
+    );
+    rig.on("show", STOPPED).on("show", STOPPED);
+    rig.on("remove", r#"{"id":"op_rm","status":"running"}"#);
+    rig.worker().tidy();
+    assert_eq!(execs(&rig, "foundry:end-turn").len(), 3);
+    assert_eq!(keys_of(&rig, "remove"), [format!("{KEY}/remove/1")]);
+}
+
+#[test]
 fn stop_with_no_supervisor_id_written_ends_in_vims_stop_and_stays_pending_until_compute_has_stopped()
  {
     let rig = Rig::new();
@@ -1428,6 +1512,37 @@ fn the_workspace_is_held_awake_while_a_probe_is_still_running_and_while_the_laun
     rig.fake.on("hold", Reply::ok(""));
     rig.worker().tidy();
     assert_eq!(rig.calls_of("hold").len(), 1);
+}
+
+/// P2's start ends a workspace's sessions and starts again only when the view shows no session
+/// for a launch that may have gone out (`runs/start.rs`, "adopted, never started twice"). A
+/// Vims workspace whose record holds `turn:1` always shows its session and turn, to a new
+/// holder too and whether or not Vims answers, so a takeover between the launch and P2's record
+/// of the session adopts the turn and never ends it.
+#[test]
+fn a_takeover_before_the_session_was_recorded_sees_the_session_and_its_turn_and_ends_nothing() {
+    let rig = Rig::new();
+    launched(&rig);
+    let fresh: Arc<VimsState> = Arc::default();
+    let runs = rig.store.lock().unwrap().host_runs("acme/widgets").unwrap();
+    let silent = VimsView::read(None, &fresh, &runs, project(), me(), Duration::ZERO);
+    let running = read(&rig, &fresh, OP_TURN1, RUNNING, None);
+    for view in [&silent, &running] {
+        let shown = HostSource::session_of(view, build_id()).expect("the session is shown");
+        assert_eq!(shown.body.id, session());
+        assert_eq!(
+            seen(view),
+            (Some(SessionState::Working), Some((0, 1, false)))
+        );
+    }
+    // A start asked again answers the same session and launches nothing new.
+    assert_eq!(
+        rig.worker_with(fresh)
+            .start_session(build_id(), start(), first()),
+        Ok(session())
+    );
+    assert_eq!(execs(&rig, "foundry:turn").len(), 1);
+    assert!(!rig.entry().attempts.contains_key("end-turn:1"));
 }
 
 #[test]

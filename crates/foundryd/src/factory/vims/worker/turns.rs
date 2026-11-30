@@ -102,8 +102,15 @@ impl VimsState {
         });
     }
 
-    fn flags(&self, workspace: WorkspaceId) -> (bool, bool) {
-        self.turns(workspace, |t| (t.running, t.asleep))
+    /// What this pass's read found, taken: a tidy acts on one read once, and a tidy with no
+    /// read since finds nothing to hold awake or start.
+    fn take_flags(&self, workspace: WorkspaceId) -> (bool, bool) {
+        self.turns(workspace, |t| {
+            (
+                std::mem::take(&mut t.running),
+                std::mem::take(&mut t.asleep),
+            )
+        })
     }
 }
 
@@ -124,6 +131,15 @@ pub(super) fn turns_ending(entry: &VimsWorkspace) -> bool {
         .attempts
         .keys()
         .any(|step| step.starts_with("end-turn:"))
+}
+
+/// Whether Vims put the workspace to sleep with its turn unfinished, as `vims show` gives it
+/// (`shown`): paused or asleep, not put at rest by the run, and its turns not ending. Such a
+/// workspace is started again for its turn.
+fn slept_by_vims(entry: &VimsWorkspace, shown: &WorkspaceState) -> bool {
+    matches!(shown, WorkspaceState::Paused | WorkspaceState::Asleep)
+        && !Rounds::of(entry).at_rest()
+        && !turns_ending(entry)
 }
 
 /// The key of `step` at the attempt the record holds, or attempt 1.
@@ -338,9 +354,8 @@ fn settle(
         WorkspaceState::Running => {}
         // Put to sleep by Vims, and not by our own pause: the holder starts it again. Nothing
         // runs in it, so nothing is held awake, and one the run put at rest is left alone.
-        WorkspaceState::Paused | WorkspaceState::Asleep => {
-            let asleep = !Rounds::of(entry).at_rest() && !turns_ending(entry);
-            state.set_flags(workspace, false, asleep);
+        shown @ (WorkspaceState::Paused | WorkspaceState::Asleep) => {
+            state.set_flags(workspace, false, slept_by_vims(entry, &shown));
             return None;
         }
         _ => {
@@ -432,6 +447,8 @@ impl VimsWorker<'_> {
         let vims = self.client()?;
         if entry.attempts.contains_key("turn:1") {
             // A session whose turns were ended will not run: it is no session to answer with.
+            // A takeover never asks this of a launch P2 has not recorded: the view shows the
+            // session from the record's `turn:1`, and P2 adopts it rather than ending it.
             if turns_ending(&entry) {
                 return Err(WorkerError::Failed(format!(
                     "the turns of the {} workspace of {run} were ended, so its session does not run",
@@ -811,12 +828,10 @@ impl VimsWorker<'_> {
             Held::Again => {
                 let moved = self.again(run, entry, step)?;
                 let asleep = moved.vims_id.as_deref().is_some_and(|id| {
-                    matches!(
-                        vims.show(id).map(|shown| shown.state),
-                        Ok(WorkspaceState::Paused | WorkspaceState::Asleep)
-                    )
+                    vims.show(id)
+                        .is_ok_and(|shown| slept_by_vims(&moved, &shown.state))
                 });
-                if asleep && !Rounds::of(&moved).at_rest() {
+                if asleep {
                     self.start_for_sleep(vims, run, moved)?;
                 }
                 Ok(())
@@ -832,9 +847,7 @@ impl VimsWorker<'_> {
         let ready = match entry.vims_id.as_deref().map(|id| vims.show(id)) {
             Some(Ok(shown)) => match shown.state {
                 WorkspaceState::Running => Ready::Run,
-                WorkspaceState::Paused | WorkspaceState::Asleep if !Rounds::of(entry).at_rest() => {
-                    Ready::Asleep
-                }
+                state if slept_by_vims(entry, &state) => Ready::Asleep,
                 _ => Ready::Wait,
             },
             _ => Ready::Wait,
@@ -941,7 +954,7 @@ impl VimsWorker<'_> {
         if turns_ending(&entry) {
             return Ok(());
         }
-        let (running, asleep) = self.state.flags(workspace);
+        let (running, asleep) = self.state.take_flags(workspace);
         // A hold lasts three minutes and lapses unless renewed (P2c, "Kept awake"), so it is
         // renewed each pass while a turn runs and never let go with `off`.
         if running

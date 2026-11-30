@@ -321,7 +321,8 @@ fn is_gate(role: Role) -> bool {
 
 /// Whether the workspace is ending: its stop or its removal is recorded, by `keep` or `archive`.
 /// An ending workspace is never started again and sends no further setup step. Ending its
-/// sessions alone does not make it ending: P2 does that before it starts a session there again.
+/// sessions alone does not make it ending, though it ends its turns for good
+/// ([`turns::turns_ending`]).
 fn ending(entry: &VimsWorkspace) -> bool {
     entry.attempts.contains_key(&Step::Stop.to_string())
         || entry.attempts.contains_key(&Step::Remove.to_string())
@@ -1362,14 +1363,19 @@ pub struct VimsView {
 }
 
 impl VimsView {
-    /// Reads Vims once, with `vims github`: `vims` answers when it gives an answer or a refusal,
+    /// Reads Vims with `vims github`: `vims` answers when it gives an answer or a refusal,
     /// and does not when it times out, cannot run, gives nothing readable, or this machine
-    /// holds no token (`vims` is `None`). A refusal, an unusable token's included, is an answer,
-    /// as P2c's `FleetView` has it; whether the sign-in works is a condition of "Claiming",
-    /// which #364 builds. `now` is the sleep-counting clock; `state` keeps since
-    /// when `vims` has not answered. The workspaces are those of the newest `host_run` record
-    /// of each run of `repo`, owned by `me`, so a run finds them by name as it finds a fleet
-    /// workspace; a workspace's setup is read from `state`.
+    /// holds no token (`vims` is `None`). A refusal, an unusable token's included, is an
+    /// answer, as P2c's `FleetView` has it; whether the sign-in works is a condition of
+    /// "Claiming", which #364 builds. While it answers, the newest turn of each workspace that
+    /// this holder has not settled is read too ([`turns::read_session`]): its launch's
+    /// operation, `vims show`, and one short probe `vims exec`, a few calls per workspace with
+    /// a turn under way. What that read finds of a turn that runs or sleeps is left in `state`
+    /// for the same pass's tidy, which takes it, so a tidy acts on one read once. `now` is the
+    /// sleep-counting clock; `state` keeps since when `vims` has not answered. The workspaces
+    /// are those of the newest `host_run` record of each run of `repo`, owned by `me`, so a run
+    /// finds them by name as it finds a fleet workspace; a workspace's setup is read from
+    /// `state`.
     pub fn read(
         vims: Option<&dyn Vims>,
         state: &VimsState,

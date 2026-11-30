@@ -698,6 +698,96 @@ esac
         assert!(!lives(child), "its command in a session of its own lives");
     }
 
+    /// The start time of the live process `pid`, as the scripts read it.
+    fn start_of(pid: u32) -> String {
+        read(Path::new(&format!("/proc/{pid}/stat")))
+            .rsplit_once(") ")
+            .unwrap()
+            .1
+            .split(' ')
+            .nth(19)
+            .unwrap()
+            .to_owned()
+    }
+
+    #[test]
+    fn the_end_leaves_alone_a_live_process_that_took_the_supervisor_s_id_and_what_is_in_its_session()
+     {
+        let rig = Rig::new();
+        // Someone else's process, leading a session of its own with a child in it, now has the
+        // id turn 1's supervisor had. Its start time is not the one written.
+        let mut other = Command::new("setsid")
+            .arg("bash")
+            .arg("-c")
+            .arg(format!(
+                "sleep {CHILD_SLEEP} & echo $! > \"$1\"; exec sleep {HELD_SLEEP}"
+            ))
+            .arg("other")
+            .arg(rig.fake("child.pid"))
+            .stdin(Stdio::null())
+            .spawn()
+            .unwrap();
+        let pid = other.id();
+        fs::write(rig.fake("held.pid"), pid.to_string()).unwrap();
+        rig.wait("the process and its child", || {
+            rig.fake("child.pid").exists() && cmdline(pid).contains(HELD_SLEEP)
+        });
+        let child: u32 = read(&rig.fake("child.pid")).trim().parse().unwrap();
+        let stat = read(Path::new(&format!("/proc/{child}/stat")));
+        let fields: Vec<&str> = stat.rsplit_once(") ").unwrap().1.split(' ').collect();
+        assert_eq!(
+            fields[3],
+            pid.to_string(),
+            "the child is in its session: {stat}"
+        );
+        let one = rig.turn(1);
+        fs::create_dir_all(&one).unwrap();
+        fs::write(one.join("pid"), pid.to_string()).unwrap();
+        assert_ne!(start_of(pid), "1");
+        fs::write(one.join("start"), "1").unwrap();
+        let out = rig.end(1);
+        assert!(out.status.success(), "{out:?}");
+        assert!(lives(pid), "a process that took the id was signalled");
+        assert!(lives(child), "a process in its session was signalled");
+        let _ = Command::new("kill")
+            .args([pid.to_string(), child.to_string()])
+            .status();
+        other.wait().unwrap();
+    }
+
+    #[test]
+    fn the_end_never_signals_itself_or_the_shell_it_runs_under_when_that_shell_has_the_id_written()
+    {
+        let rig = Rig::new();
+        let one = rig.turn(1);
+        fs::create_dir_all(&one).unwrap();
+        // The shell writes its own id and start time as turn 1's supervisor, then runs the end.
+        let shell = r#"t="$2/turn-1"
+IFS= read -r s < "/proc/$$/stat"
+s=${s##*) }
+read -ra f <<< "$s"
+printf '%s\n' "${f[19]}" > "$t/start"
+printf '%s\n' "$$" > "$t/pid"
+bash -c "$1" foundry-end-turn "$2" 1
+echo "the end exited $?"
+"#;
+        let out = Command::new("bash")
+            .arg("-c")
+            .arg(shell)
+            .arg("under")
+            .arg(END_SCRIPT)
+            .arg(rig.dir_text())
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "the shell was signalled: {out:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "the end exited 0\n",
+            "{out:?}"
+        );
+    }
+
     #[test]
     fn a_turn_before_with_a_dead_supervisor_and_no_result_is_no_reason_to_launch_the_next() {
         let rig = Rig::new();

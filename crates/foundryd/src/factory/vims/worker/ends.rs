@@ -32,6 +32,9 @@ const NOT_YET: &str = "its end has not been sent to Vims yet";
 /// What a workspace that is ending waits on while Vims cannot be reached, before the reason.
 const AWAY: &str = "Vims cannot be reached, so the workspace may still be running";
 
+/// How many attempts the end of a turn gets before the workspace is stopped instead.
+const END_ATTEMPTS: u32 = 3;
+
 /// What one change step came to, this pass.
 pub(super) enum Came {
     /// Vims did it.
@@ -441,8 +444,11 @@ impl VimsWorker<'_> {
         }
     }
 
-    /// Cancels what still runs in the workspace, and leaves it live: no stop or removal is
-    /// recorded, so a session may be started in it again.
+    /// Cancels what still runs in the workspace and ends its newest turn for good
+    /// (`end-turn:<n>`): no turn is launched in it after that. No removal is recorded, and a stop
+    /// only when the turn's processes cannot be ended otherwise. P2 ends a workspace's sessions
+    /// before it starts one again only when its view shows none, and a Vims workspace with a
+    /// turn always shows its session, so P2 adopts that session instead.
     pub(super) fn end_sessions_of(&self, workspace: WorkspaceId) -> Result<(), WorkerError> {
         let Some((run, entry)) = self.located(workspace) else {
             return Ok(());
@@ -723,18 +729,43 @@ impl VimsWorker<'_> {
                 "turn {last}'s processes may still run: its end has no answer to read ({why})"
             )),
             Came::Refused(refusal) => {
-                entry = self.again(run, &entry, &step)?;
-                owed.push(text::for_comment(&format!(
-                    "Vims refused to end turn {last}'s processes ({refusal}), which is sent again"
-                )));
+                let why = text::for_comment(&format!(
+                    "Vims refused to end turn {last}'s processes ({refusal})"
+                ));
+                entry = self.end_not_done(run, entry, &step, why, ", which is sent again", owed)?;
             }
             Came::Failed(why) => {
-                entry = self.again(run, &entry, &step)?;
-                owed.push(format!(
-                    "the end of turn {last}'s processes failed ({why}) and is sent again"
-                ));
+                let why = format!("the end of turn {last}'s processes failed ({why})");
+                entry = self.end_not_done(run, entry, &step, why, " and is sent again", owed)?;
             }
         }
+        Ok(entry)
+    }
+
+    /// An end of a turn that did not end its processes, for `why`: sent again under the next
+    /// attempt, up to [`END_ATTEMPTS`]. After the last, the workspace's one `stop` is owed
+    /// instead, which ends whatever still runs in it (P2c, `end_sessions`: what the end cannot
+    /// find, `vims stop` ends), so a process the end cannot kill never holds back the removal.
+    fn end_not_done(
+        &self,
+        run: &RunId,
+        entry: VimsWorkspace,
+        step: &Step,
+        why: String,
+        again: &str,
+        owed: &mut Vec<String>,
+    ) -> Result<VimsWorkspace, WorkerError> {
+        if attempt_of(&entry, step) < END_ATTEMPTS {
+            owed.push(format!("{why}{again}"));
+            return self.again(run, &entry, step);
+        }
+        let entry = self.owe(run, entry, &Step::Stop)?;
+        if let Some(key) = key_at(run, &entry, step) {
+            self.state.mark_done(workspace_id(run, entry.role), &key);
+        }
+        owed.push(format!(
+            "{why} {END_ATTEMPTS} times, so the workspace is stopped"
+        ));
         Ok(entry)
     }
 
