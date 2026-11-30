@@ -2692,8 +2692,9 @@ fn peer_session(owner: MachineId, version: u64, state: SessionState) -> AnyRecor
     })
 }
 
-/// A peer that comes online, writes a record and goes quiet: the UI gets the state again with
-/// the peer online, then its record, then the state again with its session unreachable.
+/// A peer that comes online, writes a record and goes quiet: the UI gets the state again when
+/// its link opens, again with the peer online once it is heard from, then its record, then the
+/// state again with its session unreachable.
 #[tokio::test]
 async fn events_follow_a_peer_that_comes_online_writes_and_goes_offline() {
     let daemon = Daemon::new(TURN).await;
@@ -2719,6 +2720,19 @@ async fn events_follow_a_peer_that_comes_online_writes_and_goes_offline() {
         .send(serde_json::to_string(&hello).unwrap())
         .await
         .unwrap();
+    // The hello opens the link, so the state comes again with the peer's protocol, but a hello
+    // is not hearing from the peer. The heartbeat goes only once that state is read, so no tick
+    // of the events loop can fall between the two.
+    let (online, protocols) = loop {
+        if let UiMessage::State {
+            online, protocols, ..
+        } = next_message(&mut socket).await
+        {
+            break (online.expect("the state carries the online set"), protocols);
+        }
+    };
+    assert_eq!(protocols.get(&peer), Some(&PROTOCOL), "{protocols:?}");
+    assert!(!online.contains(&peer), "{online:?}");
     // A message the daemon takes is hearing from the peer.
     let heartbeat = PeerMessage::Records {
         protocol: PROTOCOL,

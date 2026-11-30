@@ -681,6 +681,7 @@ mod tests {
             sessions: vec![],
             retryable: true,
             approved_at: Some("2026-11-20T10:00:00Z".into()),
+            machine: None,
         }];
         let foreign = vec![ForeignClaim {
             issue: 8,

@@ -95,7 +95,7 @@ use crate::api::edit_status;
 use crate::clock::Clock;
 use crate::coordinator::{self, Coordinator};
 use crate::factory::github::{OtherKind, Retried, Tracker, TrackerError};
-use crate::factory::messages::TIME_LIMIT;
+use crate::factory::messages::{TIME_LIMIT, machine_name};
 use crate::factory::runs::building::SESSION_WAITING;
 use crate::factory::status::{Freshness, believed};
 use crate::machine::{Over, over_limits};
@@ -190,13 +190,9 @@ pub struct Fleet {
 }
 
 impl Fleet {
-    /// `machine`'s name in the shared settings, else its id.
+    /// `machine`'s name in the shared settings, else its id, by [`machine_name`].
     pub fn name(&self, machine: MachineId) -> String {
-        self.settings
-            .machines
-            .iter()
-            .find(|m| m.id == machine)
-            .map_or_else(|| machine.to_string(), |m| m.name.clone())
+        machine_name(machine, &self.settings.machines)
     }
 
     /// An item of `kind` about `about` on `machine`.
@@ -662,7 +658,15 @@ fn factory_items(
             let (kind, what, todo) = match held.kind {
                 HeldUpKind::Stuck => (
                     Kind::RunStuck,
-                    format!("The factory's run of {} is stuck", issue(&held.run)),
+                    match &held.machine {
+                        Some(machine) => format!(
+                            "The factory's run of {} on {} is stuck",
+                            issue(&held.run),
+                            // A machine id, or the kind of a host as the ledger writes it.
+                            machine_name(machine, &fleet.settings.machines)
+                        ),
+                        None => format!("The factory's run of {} is stuck", issue(&held.run)),
+                    },
                     run_stuck_todo(&held.reason),
                 ),
                 HeldUpKind::NeedsInfo => (
@@ -2182,6 +2186,7 @@ mod tests {
             sessions: vec![],
             retryable: true,
             approved_at: Some(APPROVED.into()),
+            machine: None,
         }
     }
 
@@ -2218,6 +2223,107 @@ mod tests {
         );
         assert!(!item.todo.is_empty());
         assert!(world.of(Kind::RunNeedsInfo).is_empty());
+    }
+
+    #[test]
+    fn a_stuck_run_names_the_machine_its_last_session_ran_on() {
+        let mut world = World::new();
+        let project = world.factory_project(true);
+        let mut status = holding(project, 3, 7);
+        status.held_up.push(HeldUp {
+            machine: Some(world.peer.to_string()),
+            ..held_up(12, HeldUpKind::Stuck, "the gate failed 3 times")
+        });
+        world.status(world.peer, status);
+        let items = world.of(Kind::RunStuck);
+        assert_eq!(items.len(), 1, "{items:?}");
+        assert!(
+            items[0]
+                .what
+                .contains("The factory's run of o/foundry#12 on trilogy-mac is stuck: "),
+            "{}",
+            items[0].what
+        );
+    }
+
+    #[test]
+    fn a_stuck_run_names_the_machine_it_ran_on_not_the_peer_that_reports_it() {
+        let mut world = World::new();
+        let project = world.factory_project(true);
+        let mut status = holding(project, 3, 7);
+        status.held_up.push(HeldUp {
+            machine: Some(world.me.to_string()),
+            ..held_up(12, HeldUpKind::Stuck, "the gate failed 3 times")
+        });
+        world.status(world.peer, status);
+        let items = world.of(Kind::RunStuck);
+        assert_eq!(items.len(), 1, "{items:?}");
+        assert!(
+            items[0].what.contains("on this-mac is stuck"),
+            "{}",
+            items[0].what
+        );
+        assert!(!items[0].what.contains("trilogy-mac"), "{}", items[0].what);
+    }
+
+    #[test]
+    fn a_stuck_run_on_a_machine_the_settings_do_not_name_names_its_id() {
+        let mut world = World::new();
+        let project = world.factory_project(true);
+        let mut status = holding(project, 3, 7);
+        let gone = MachineId(uuid::Uuid::from_u128(
+            0xa1b2_c3d4_e5f6_4718_a93a_4b5c_6d7e_8f90,
+        ));
+        assert!(world.settings.machines.iter().all(|m| m.id != gone));
+        status.held_up.push(HeldUp {
+            machine: Some(gone.to_string()),
+            ..held_up(12, HeldUpKind::Stuck, "the gate failed 3 times")
+        });
+        world.status(world.peer, status);
+        let items = world.of(Kind::RunStuck);
+        assert_eq!(items.len(), 1, "{items:?}");
+        assert!(
+            items[0].what.contains(&format!("on {gone} is stuck: ")),
+            "{}",
+            items[0].what
+        );
+    }
+
+    #[test]
+    fn a_stuck_run_on_a_host_names_the_host_as_the_ledger_writes_it() {
+        let mut world = World::new();
+        let project = world.factory_project(true);
+        let mut status = holding(project, 3, 7);
+        status.held_up.push(HeldUp {
+            machine: Some("vims".into()),
+            ..held_up(12, HeldUpKind::Stuck, "the gate failed 3 times")
+        });
+        world.status(world.peer, status);
+        let items = world.of(Kind::RunStuck);
+        assert!(
+            items[0].what.contains("on vims is stuck"),
+            "{}",
+            items[0].what
+        );
+    }
+
+    #[test]
+    fn a_stuck_run_from_a_peer_that_names_no_machine_raises_the_item_as_before() {
+        let mut world = World::new();
+        let project = world.factory_project(true);
+        let mut status = holding(project, 3, 7);
+        status
+            .held_up
+            .push(held_up(12, HeldUpKind::Stuck, "the gate failed 3 times"));
+        world.status(world.peer, status);
+        let items = world.of(Kind::RunStuck);
+        assert!(
+            items[0]
+                .what
+                .starts_with("The factory's run of o/foundry#12 is stuck: "),
+            "{}",
+            items[0].what
+        );
     }
 
     /// The todo of the run-stuck item a run of issue 12 stuck for `reason` raises.
@@ -2279,6 +2385,7 @@ mod tests {
      {
         let unapproved = HeldUp {
             approved_at: None,
+            machine: None,
             ..held_up(12, HeldUpKind::Stuck, "no")
         };
         for (held, retryable) in [
@@ -4266,6 +4373,7 @@ mod tests {
         let retrier = FakeRetrier::new(Some(tracker.clone()));
         let unapproved = HeldUp {
             approved_at: None,
+            machine: None,
             ..held_up(12, HeldUpKind::Stuck, "no")
         };
         let (served, id) = served_holding(Some(retrier.clone()), unapproved, |_, _| {}).await;
