@@ -2058,6 +2058,8 @@ fn host_run(run: &RunId) -> FactoryBody {
                 effort: None,
                 launch: None,
                 sleep_starts: Default::default(),
+                gate_source: None,
+                provisions: None,
             }],
         }),
     })

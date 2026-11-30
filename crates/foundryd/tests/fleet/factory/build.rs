@@ -717,9 +717,8 @@ fn vims_gated(log: &str) -> std::sync::Arc<FakeVims> {
     let opened = turn_result(
         "Opened the pull request.\nFACTORY-DONE: https://github.com/acme/widgets/pull/102",
     );
-    let fixed = turn_result(
-        "Fixed the gate.\nFACTORY-DONE: https://github.com/acme/widgets/pull/102",
-    );
+    let fixed =
+        turn_result("Fixed the gate.\nFACTORY-DONE: https://github.com/acme/widgets/pull/102");
     for n in 1..=20 {
         let probe = format!("op_probe{n:03}");
         fake.when("exec", "foundry:probe", running(&probe));
@@ -737,7 +736,11 @@ fn vims_gated(log: &str) -> std::sync::Arc<FakeVims> {
     // out; gate 1's command fails with `log`, gate 2's passes.
     for k in 1..=2 {
         let (workspace, new) = (format!("wsp_g{k}"), format!("op_g{k}new"));
-        fake.when("new", &format!("/g{k}/create/"), made(&workspace, &new, false));
+        fake.when(
+            "new",
+            &format!("/g{k}/create/"),
+            made(&workspace, &new, false),
+        );
         often("operation show", &new, made(&workspace, &new, true));
         for (command, step) in [
             ("workspace turn-grant put", "grant"),

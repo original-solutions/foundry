@@ -88,10 +88,16 @@ fn script_gate(rig: &Rig, k: u32, codes: &[(&str, i32)]) {
             r#"{{"id":"{new}","status":"succeeded","workspaceId":"wsp_g{k}"}}"#
         )),
     );
-    rig.fake
-        .when("workspace turn-grant put", &key_of(k, "grant"), Reply::ok("{}"));
-    rig.fake
-        .when("workspace turn-grant rm", &key_of(k, "ungrant"), Reply::ok("{}"));
+    rig.fake.when(
+        "workspace turn-grant put",
+        &key_of(k, "grant"),
+        Reply::ok("{}"),
+    );
+    rig.fake.when(
+        "workspace turn-grant rm",
+        &key_of(k, "ungrant"),
+        Reply::ok("{}"),
+    );
     for step in ["fetch", "checkout", "provision:1", "gate:1"] {
         let op = format!("op_g{k}_{}", step.replace(':', ""));
         let code = codes
@@ -338,8 +344,8 @@ fn a_gate_is_made_closed_granted_fetched_ungranted_and_checked_out_with_no_branc
 fn a_gate_whose_grant_is_not_yet_seen_gone_sends_no_checkout_until_it_is() {
     let rig = Rig::new();
     round(&rig);
-    script_gate(&rig, 1, &[]);
-    // The removal is under way when it answers, and still under way when first read.
+    // The removal is under way when it answers, and still under way when first read. Scripted
+    // before the rest of the gate's replies, since the first reply of a key's queue answers.
     rig.fake.when(
         "workspace turn-grant rm",
         &key_of(1, "ungrant"),
@@ -352,6 +358,7 @@ fn a_gate_whose_grant_is_not_yet_seen_gone_sends_no_checkout_until_it_is() {
         "op_rm",
         Reply::ok(r#"{"id":"op_rm","status":"succeeded"}"#),
     );
+    script_gate(&rig, 1, &[]);
     rig.worker()
         .create(VIMS, gate_request(1, HEAD, commands()))
         .unwrap();
@@ -437,11 +444,9 @@ fn a_create_grant_fetch_or_checkout_that_fails_is_a_gate_that_could_not_run() {
                 rig.fake
                     .when("workspace turn-grant put", &key_of(1, "grant"), reply)
             }
-            (_, Some(reply)) => rig.fake.when(
-                "operation show",
-                &format!("op_g1_{failing}"),
-                reply,
-            ),
+            (_, Some(reply)) => rig
+                .fake
+                .when("operation show", &format!("op_g1_{failing}"), reply),
             _ => unreachable!(),
         };
         script_gate(&rig, 1, &[]);
@@ -460,7 +465,9 @@ fn a_create_grant_fetch_or_checkout_that_fails_is_a_gate_that_could_not_run() {
         );
         let steps = gate_steps(&rig, 1);
         assert!(
-            !steps.iter().any(|s| s.contains("provision") || s.contains("gate:")),
+            !steps
+                .iter()
+                .any(|s| s.contains("provision") || s.contains("gate:")),
             "{failing}: no command of the pull request runs: {steps:?}"
         );
     }
@@ -471,10 +478,12 @@ fn with_no_github_connection_no_gate_workspace_is_made() {
     let rig = Rig::new();
     round(&rig);
     rig.on("templates show", TEMPLATE);
-    rig.on("connection list", r#"[{"id":"conn_slack","provider":"slack"}]"#);
-    let Err(WorkerError::Failed(said)) = rig
-        .worker()
-        .create(VIMS, gate_request(1, HEAD, commands()))
+    rig.on(
+        "connection list",
+        r#"[{"id":"conn_slack","provider":"slack"}]"#,
+    );
+    let Err(WorkerError::Failed(said)) =
+        rig.worker().create(VIMS, gate_request(1, HEAD, commands()))
     else {
         panic!("a gate with no GitHub connection could not run");
     };
@@ -515,7 +524,13 @@ fn a_gate_command_that_fails_is_the_gate_s_result_and_its_log_is_hidden_with_the
     assert!(!output.contains(WORD), "{output}");
     // A result is never run again.
     rig.worker().advance(gate_id(1)).unwrap();
-    assert_eq!(rig.calls_of("exec").iter().filter(|c| c.key() == Some(&key_of(1, "gate:1")[..])).count(), 1);
+    assert_eq!(
+        rig.calls_of("exec")
+            .iter()
+            .filter(|c| c.key() == Some(&key_of(1, "gate:1")[..]))
+            .count(),
+        1
+    );
 }
 
 #[test]
@@ -594,7 +609,7 @@ fn a_second_gate_makes_a_second_workspace() {
 
 #[test]
 fn a_failed_gate_s_workspace_has_gone_before_the_build_is_woken_and_the_next_gate_pauses_it_again()
- {
+{
     let rig = Rig::new();
     round(&rig);
     // The session reported its pull request: the build is put at rest, then the gate made.
@@ -641,11 +656,7 @@ fn a_failed_gate_s_workspace_has_gone_before_the_build_is_woken_and_the_next_gat
     let started = calls.iter().position(|c| c == "start").unwrap();
     assert!(removed < started, "{calls:?}");
     // No gate workspace was ever woken.
-    assert!(
-        rig.calls_of("start")
-            .iter()
-            .all(|c| c.argv()[1] == "wsp_1")
-    );
+    assert!(rig.calls_of("start").iter().all(|c| c.argv()[1] == "wsp_1"));
     // The second gate round pauses the build again, and its gate is a second workspace.
     rig.on("pause", "{}");
     rig.worker().rest(build_id()).unwrap();
@@ -710,9 +721,8 @@ fn a_round_whose_gate_key_is_not_known_makes_no_gate() {
         .unwrap();
     rig.on("templates show", TEMPLATE);
     rig.on("connection list", CONNECTIONS);
-    let Err(WorkerError::Failed(said)) = rig
-        .worker()
-        .create(VIMS, gate_request(1, HEAD, commands()))
+    let Err(WorkerError::Failed(said)) =
+        rig.worker().create(VIMS, gate_request(1, HEAD, commands()))
     else {
         panic!("no gate key, no gate");
     };
@@ -721,8 +731,7 @@ fn a_round_whose_gate_key_is_not_known_makes_no_gate() {
     // With no round at all, none either.
     let rig = Rig::new();
     assert!(matches!(
-        rig.worker()
-            .create(VIMS, gate_request(1, HEAD, commands())),
+        rig.worker().create(VIMS, gate_request(1, HEAD, commands())),
         Err(WorkerError::Failed(_))
     ));
     assert!(rig.fake.calls().is_empty());
