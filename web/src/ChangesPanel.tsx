@@ -590,7 +590,8 @@ function FileDiff({ file, readOnly, state, kept, current, onViewed, notes, editi
             </span>
           )}
           {file.status === "untracked" && <span className="hidden rounded bg-violet-400/10 px-1.5 py-px text-violet-300 sm:inline">New</span>}
-          {file.uncommitted && <span className="rounded bg-amber-400/10 px-1.5 py-px text-amber-300 max-sm:hidden">Uncommitted</span>}
+          {/* At every width: the head counts the uncommitted files, and only this says which. */}
+          {file.uncommitted && <span className="shrink-0 rounded bg-amber-400/10 px-1.5 py-px text-amber-300">Uncommitted</span>}
           <Counts file={file} />
           <span className="hidden sm:flex">
             <Bar file={file} />

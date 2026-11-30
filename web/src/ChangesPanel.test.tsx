@@ -59,6 +59,8 @@ describe("ChangesPanel", () => {
     expect(added.map((r) => r.textContent)).toEqual(["5+const b = 3;", "6+const c = 4;"]);
     expect(within(file).getByRole("row", { name: /^removed/ }).textContent).toBe("5-const b = 2;");
     expect(file.textContent).toContain("Uncommitted");
+    // On a phone too: the head counts "1 uncommitted", and this is where it says which file.
+    expect(within(file).getByText("Uncommitted").className).not.toContain("hidden");
 
     const binary = within(panel).getByRole("region", { name: "logo.png" });
     expect(binary.textContent).toMatch(/not shown/i);

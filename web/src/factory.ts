@@ -82,16 +82,22 @@ export const SETTING_RANGES: Record<NumericSetting, { min: number; max: number }
   max_gates: { min: 0, max: 4294967295 },
 };
 
-/** The first thing wrong with `values`, as a message that names the field and what is allowed, or `null` when all is well. */
-export function checkSettings(values: FactorySettings): string | null {
-  for (const name of Object.keys(SETTING_RANGES) as NumericSetting[]) {
-    const { min, max } = SETTING_RANGES[name];
-    const value = values[name];
-    if (!Number.isInteger(value) || value < min || value > max) return `${name} must be a whole number from ${min} to ${max}`;
+/** A setting refused before it is sent, and what it has to be, for a form to say after the field's own name. */
+export interface SettingRefusal {
+  key: NumericSetting | "model" | "effort";
+  rest: string;
+}
+
+/** The first thing wrong with `values`: the setting and what is allowed, or `null` when all is well. */
+export function checkSettings(values: FactorySettings): SettingRefusal | null {
+  for (const key of Object.keys(SETTING_RANGES) as NumericSetting[]) {
+    const { min, max } = SETTING_RANGES[key];
+    const value = values[key];
+    if (!Number.isInteger(value) || value < min || value > max) return { key, rest: `must be a whole number from ${min} to ${max}` };
   }
-  for (const name of ["model", "effort"] as const) {
-    const value = values[name];
-    if (value === "" || /\s/.test(value) || value.startsWith("-")) return `${name} is one word that does not start with "-"`;
+  for (const key of ["model", "effort"] as const) {
+    const value = values[key];
+    if (value === "" || /\s/.test(value) || value.startsWith("-")) return { key, rest: `is one word that does not start with "-"` };
   }
   return null;
 }

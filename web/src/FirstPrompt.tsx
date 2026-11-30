@@ -14,7 +14,7 @@ export function promptOf(text: string): string | undefined {
  * an agent already working instead of an empty prompt. Grows with what is written; Cmd+Enter
  * (Ctrl+Enter elsewhere) sends the form it is in.
  */
-export function FirstPrompt({ id, value, onChange }: { id: string; value: string; onChange: (value: string) => void }) {
+export function FirstPrompt({ id, value, onChange, autoFocus }: { id: string; value: string; onChange: (value: string) => void; autoFocus?: boolean }) {
   return (
     <div className="group relative rounded-lg border border-neutral-700 bg-neutral-950 focus-within:border-neutral-400">
       <div className="flex items-center gap-1.5 px-3 pt-2 text-xs text-neutral-400">
@@ -25,6 +25,7 @@ export function FirstPrompt({ id, value, onChange }: { id: string; value: string
       <textarea
         id={id}
         name="prompt"
+        autoFocus={autoFocus}
         rows={3}
         value={value}
         onChange={(e) => onChange(e.target.value)}
