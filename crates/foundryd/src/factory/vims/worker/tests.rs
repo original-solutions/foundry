@@ -2244,3 +2244,21 @@ fn a_new_holder_sees_through_a_change_vims_answered_with_the_workspace_and_sends
     rig.worker_with(Arc::default()).wake(build_id()).unwrap();
     assert_eq!(keys_of(&rig, "start"), [format!("{KEY}/start:1/1")]);
 }
+
+#[test]
+fn a_rest_whose_key_cannot_be_looked_up_waits_and_is_not_taken_as_sent() {
+    let rig = Rig::new();
+    set_up(&rig);
+    // The pause is recorded and its key's lookup cannot be read; Vims shows the workspace awake.
+    rig.fake.on("operation list", Reply::exit(1, "", "boom"));
+    rig.on("show", r#"{"id":"wsp_1","status":"running"}"#);
+    assert!(matches!(
+        rig.worker().rest(build_id()),
+        Err(WorkerError::Unreachable(_))
+    ));
+    assert!(rig.calls_of("pause").is_empty());
+    // The next pass looks the key up, finds it never taken, and sends the pause.
+    rig.on("pause", "{}");
+    rig.worker_with(Arc::default()).rest(build_id()).unwrap();
+    assert_eq!(keys_of(&rig, "pause"), [format!("{KEY}/pause:1/1")]);
+}
