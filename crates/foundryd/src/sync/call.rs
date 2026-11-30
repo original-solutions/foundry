@@ -656,7 +656,11 @@ mod tests {
             format!("/api/machines/{id}/secrets"),
             format!("/api/machines/{id}/github/default"),
         ] {
-            assert_eq!(needs(&path, b"{}"), MACHINE_SETTINGS_SINCE, "{path}");
+            assert_eq!(
+                needs(&path, br#"{"name":"gateway","value":"k"}"#),
+                MACHINE_SETTINGS_SINCE,
+                "{path}"
+            );
         }
     }
 

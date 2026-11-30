@@ -3327,7 +3327,7 @@ mod view_tests {
             assert_eq!(status, 200, "{answer}");
             assert_eq!(answer["host"]["paused"], json!(paused), "round {round}");
             assert_eq!(
-                answer["host"]["options"]["template"],
+                answer["host"]["template"],
                 json!(template),
                 "round {round}: {answer}"
             );
@@ -3359,7 +3359,6 @@ mod view_tests {
             ("on", json!(token)),
             ("paused", json!(token)),
             ("template", json!(7)),
-            ("gate_template", json!(token)),
             ("kind", json!(7)),
             ("login", json!(7)),
             (token, json!(1)),
@@ -3374,7 +3373,7 @@ mod view_tests {
         cases.push((&host, number_with_token));
         for (path, body) in cases {
             let (status, answer) = alone.post(path, Some(body.clone())).await;
-            assert_eq!(status, 422, "{path}: {answer}");
+            assert_eq!(status, 422, "{path}: {body}: {answer}");
             assert!(
                 !answer.to_string().contains(token),
                 "{path}: {body}: {answer}"
