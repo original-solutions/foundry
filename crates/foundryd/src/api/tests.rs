@@ -3681,7 +3681,7 @@ async fn a_post_to_changes_a_commit_and_a_trail_answers_what_the_get_answers() {
         ],
     );
     let out = std::process::Command::new("git")
-        .args(["rev-parse", "HEAD"])
+        .args(["rev-parse", "--short", "HEAD"])
         .current_dir(&worktree)
         .output()
         .unwrap();

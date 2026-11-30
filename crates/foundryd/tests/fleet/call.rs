@@ -500,7 +500,7 @@ async fn a_reads_b_workspaces_changes_a_commits_diff_and_its_sessions_steps_as_b
     git(&worktree, &["add", "notes.txt"]);
     git(&worktree, &["commit", "-q", "-m", "Write the notes"]);
     let out = Command::new("git")
-        .args(["rev-parse", "HEAD"])
+        .args(["rev-parse", "--short", "HEAD"])
         .current_dir(&worktree)
         .output()
         .unwrap();
