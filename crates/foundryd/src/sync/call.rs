@@ -645,14 +645,25 @@ mod tests {
             br#"{"name":"gateway-management","value":"tok"}"#,
             br#"{"name":"github:octocat","value":"tok"}"#,
             br#"{"name":"Vims","value":"tok"}"#,
-            br#"{"name":7}"#,
+        ] {
+            assert_eq!(
+                needs(&path, body),
+                MACHINE_SETTINGS_SINCE,
+                "{}",
+                String::from_utf8_lossy(body)
+            );
+        }
+        // A body that does not read as a name fails closed: it needs what any token needs.
+        for body in [
+            br#"{"name":7}"#.as_slice(),
             br#"{"value":"tok"}"#,
+            br#"{"name":"gateway","name":"vims","value":"tok"}"#,
             b"not json",
             b"",
         ] {
             assert_eq!(
                 needs(&path, body),
-                MACHINE_SETTINGS_SINCE,
+                HOSTS_SINCE,
                 "{}",
                 String::from_utf8_lossy(body)
             );
@@ -674,6 +685,85 @@ mod tests {
             other => panic!("not refused as older: {other:?}"),
         }
         assert!(lock(&dialed).is_empty(), "the store was sent");
+    }
+
+    /// Records `held` as the one `owner` wrote, in `peers`' store.
+    fn holds(peers: &Peers, owner: MachineId, held: Option<foundry_proto::factory::MachineHeld>) {
+        use foundry_proto::factory::{FactoryBody, FactoryRecord};
+        let Some(held) = held else { return };
+        let record = FactoryRecord {
+            owner,
+            version: 1,
+            body: FactoryBody::Held(held),
+        };
+        lock(&peers.inner.store)
+            .apply_factory(&record, owner)
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_store_of_the_vims_token_for_a_protocol_8_peer_that_does_not_hold_the_flag_is_refused_and_never_dialled()
+     {
+        use foundry_proto::factory::MachineHeld;
+        use foundry_proto::messages::HOSTS_SINCE;
+        for held in [
+            None,
+            Some(MachineHeld {
+                vims: None,
+                ..MachineHeld::default()
+            }),
+        ] {
+            let (me, old) = (MachineId::random(), MachineId::random());
+            let (_dir, peers, dialed) = listing(me, old);
+            holds(&peers, old, held.clone());
+            peers.inner.heard_from(old);
+            let (link, _unread) = mpsc::channel(4);
+            let _open = peers.inner.opened(old, HOSTS_SINCE, link);
+            let path = format!("/api/machines/{old}/secrets");
+            let body = br#"{"name":"vims","value":"vims-tok-1"}"#;
+            match peers.call(old, &path, Some("application/json"), body).await {
+                Err(CallError::Older(name)) => assert_eq!(name, "peer", "{held:?}"),
+                other => panic!("{held:?}: not refused as older: {other:?}"),
+            }
+            assert!(lock(&dialed).is_empty(), "{held:?}: the store was sent");
+            // A secret that is no host's token needs no such flag.
+            let other = br#"{"name":"gateway","value":"gw-tok-1"}"#;
+            let sent = tokio::time::timeout(
+                Duration::from_millis(200),
+                peers.call(old, &path, Some("application/json"), other),
+            )
+            .await;
+            assert!(sent.is_err(), "{held:?}: still waiting on the answer");
+            assert_eq!(lock(&dialed).len(), 1, "{held:?}: not carried");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_store_of_the_vims_token_for_a_protocol_8_peer_that_holds_the_flag_is_carried() {
+        use foundry_proto::factory::MachineHeld;
+        use foundry_proto::messages::HOSTS_SINCE;
+        let (me, new) = (MachineId::random(), MachineId::random());
+        let (_dir, peers, dialed) = listing(me, new);
+        holds(
+            &peers,
+            new,
+            Some(MachineHeld {
+                vims: Some(false),
+                ..MachineHeld::default()
+            }),
+        );
+        peers.inner.heard_from(new);
+        let (link, _unread) = mpsc::channel(4);
+        let _open = peers.inner.opened(new, HOSTS_SINCE, link);
+        let path = format!("/api/machines/{new}/secrets");
+        let body = br#"{"name":"vims","value":"vims-tok-1"}"#;
+        let sent = tokio::time::timeout(
+            Duration::from_millis(200),
+            peers.call(new, &path, Some("application/json"), body),
+        )
+        .await;
+        assert!(sent.is_err(), "refused: {sent:?}");
+        assert_eq!(lock(&dialed).len(), 1, "the store was not sent");
     }
 
     #[tokio::test]

@@ -578,6 +578,7 @@ mod tests {
 
         assert_eq!(held.logins, ["octocat"]);
         assert_eq!(held.gateway, None);
+        assert_eq!(held.vims, None);
         assert_eq!(store.lock().unwrap().held(me).unwrap(), Some(held));
     }
 

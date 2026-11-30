@@ -3251,6 +3251,100 @@ mod view_tests {
         assert_eq!(host_of(coordinator), Some(wanted));
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_project_host_edit_answers_the_setting_it_wrote_over_an_older_one_from_a_machine_that_does_not_coordinate()
+     {
+        let fleet = fleet(2, &format!("https://github.com/{REPO}"), None).await;
+        let (coordinator, other) = (&fleet[0], &fleet[1]);
+        let (status, answer) = other
+            .post(
+                "/api/factory/hosts/vims",
+                Some(vims_body(json!(["rawphp"]), json!("softfac-bot"), json!(8))),
+            )
+            .await;
+        assert_eq!(status, 200, "{answer}");
+        until(|| other.settings().host.len() == 1).await;
+        // Each edit is accepted over the one before it; the answer is always the one just sent.
+        for round in 0..6 {
+            let paused = round % 2 == 0;
+            let template = format!("portal-{round}");
+            let (status, answer) = other
+                .post(&host_path(), Some(host_body(false, paused, &template, "")))
+                .await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(answer["host"]["paused"], json!(paused), "round {round}");
+            assert_eq!(
+                answer["host"]["options"]["template"],
+                json!(template),
+                "round {round}: {answer}"
+            );
+        }
+        until(|| host_of(coordinator).is_some_and(|h| !h.paused)).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_new_host_routes_never_echo_a_value_sent_in_the_wrong_place() {
+        let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
+        let alone = &fleet[0];
+        let token = "ghp_pasted0in0place0of0a0value00000000000";
+        let vims = "/api/factory/hosts/vims";
+        let host = host_path();
+        let whole_vims = vims_body(json!(["a"]), json!("bot"), json!(2));
+        let whole_host = host_body(false, true, "t", "g");
+        let mut cases: Vec<(&str, Value)> = Vec::new();
+        for (field, value) in [
+            ("owners", json!(token)),
+            ("login", json!(7)),
+            ("vcpu_limit", json!(token)),
+            (token, json!(1)),
+        ] {
+            let mut body = whole_vims.clone();
+            body[field] = value;
+            cases.push((vims, body));
+        }
+        for (field, value) in [
+            ("on", json!(token)),
+            ("paused", json!(token)),
+            ("template", json!(7)),
+            ("gate_template", json!(token)),
+            ("kind", json!(7)),
+            ("login", json!(7)),
+            (token, json!(1)),
+        ] {
+            let mut body = whole_host.clone();
+            body[field] = value;
+            cases.push((&host, body));
+        }
+        let mut number_with_token = whole_host.clone();
+        number_with_token["template"] = json!(7);
+        number_with_token["gate_template"] = json!(token);
+        cases.push((&host, number_with_token));
+        for (path, body) in cases {
+            let (status, answer) = alone.post(path, Some(body.clone())).await;
+            assert_eq!(status, 422, "{path}: {answer}");
+            assert!(
+                !answer.to_string().contains(token),
+                "{path}: {body}: {answer}"
+            );
+        }
+        for path in [vims, host.as_str()] {
+            let (status, answer) = alone.send("POST", path, None, &[]).await;
+            assert_eq!(status, 400, "{path}: {answer}");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_project_host_write_is_refused_while_the_secret_store_cannot_be_read() {
+        let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
+        let alone = &fleet[0];
+        alone.secrets.readable(false);
+        let (status, said) = alone
+            .post(&host_path(), Some(host_body(false, true, "t", "")))
+            .await;
+        assert_eq!(status, 503, "{said}");
+        assert_eq!(host_of(alone), None);
+    }
+
     // ----- secrets -----
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
