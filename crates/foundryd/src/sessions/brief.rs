@@ -170,12 +170,6 @@ fn tool(payload: &serde_json::Value) -> String {
         .get("tool_name")
         .and_then(|v| v.as_str())
         .unwrap_or("tool");
-    let input = |key: &str| {
-        payload
-            .get("tool_input")
-            .and_then(|i| i.get(key))
-            .and_then(|v| v.as_str())
-    };
     let cwd = payload.get("cwd").and_then(|v| v.as_str()).unwrap_or("");
     let path = |p: &str| {
         let inside = p
@@ -184,18 +178,35 @@ fn tool(payload: &serde_json::Value) -> String {
             .and_then(|rest| rest.strip_prefix('/'));
         inside.unwrap_or(p).to_string()
     };
-    let detail = match name {
-        "Bash" => input("command").map(|c| format!("$ {c}")),
-        "Grep" | "Glob" => input("pattern").map(|p| format!("{name} {p}")),
-        "WebFetch" => input("url").map(|u| format!("Fetch {u}")),
-        "WebSearch" => input("query").map(|q| format!("Search {q}")),
-        "Task" | "Agent" => input("description").map(|d| format!("Agent: {d}")),
-        _ => input("file_path")
-            .or_else(|| input("notebook_path"))
-            .or_else(|| input("path"))
-            .map(|p| format!("{name} {}", path(p))),
-    };
+    let detail = payload
+        .get("tool_input")
+        .and_then(|input| acts_on(name, input))
+        .map(|on| match name {
+            "Bash" => format!("$ {on}"),
+            "Grep" | "Glob" => format!("{name} {on}"),
+            "WebFetch" => format!("Fetch {on}"),
+            "WebSearch" => format!("Search {on}"),
+            "Task" | "Agent" => format!("Agent: {on}"),
+            _ => format!("{name} {}", path(on)),
+        });
     detail.unwrap_or_else(|| name.to_string())
+}
+
+/// What the tool `name` acts on, from its `input`: a `Bash` command, a `Grep` or `Glob`
+/// pattern, a `WebFetch` URL, a `WebSearch` query, an agent's description, or else the file,
+/// notebook or path any other tool names. `None` when the input holds none of those.
+pub(super) fn acts_on<'a>(name: &str, input: &'a serde_json::Value) -> Option<&'a str> {
+    let field = |key: &str| input.get(key).and_then(|v| v.as_str());
+    match name {
+        "Bash" => field("command"),
+        "Grep" | "Glob" => field("pattern"),
+        "WebFetch" => field("url"),
+        "WebSearch" => field("query"),
+        "Task" | "Agent" => field("description"),
+        _ => field("file_path")
+            .or_else(|| field("notebook_path"))
+            .or_else(|| field("path")),
+    }
 }
 
 /// `text` on one line, with `secrets`, token-shaped words and the password of any URL hidden,

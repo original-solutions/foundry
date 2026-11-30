@@ -369,10 +369,16 @@ impl Inner {
                     let next = self.tally(id).await?.want.after_question();
                     let asked = asked_file(&folder);
                     let read = asked.clone();
-                    let question = match blocking(move || std::fs::read_to_string(read).ok())
-                        .await?
-                        .filter(|asked| !asked.is_empty())
-                    {
+                    let kept = match blocking(move || std::fs::read_to_string(read)).await? {
+                        Ok(kept) => Some(kept),
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                        // The question still goes out, only without the call it names.
+                        Err(error) => {
+                            tracing::warn!(session = %id, %error, "the asked file: read it");
+                            None
+                        }
+                    };
+                    let question = match kept.filter(|asked| !asked.is_empty()) {
                         Some(asked) => format!("{text}\n\n{asked}"),
                         None => text.to_owned(),
                     };

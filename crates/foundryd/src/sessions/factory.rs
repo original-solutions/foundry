@@ -2463,6 +2463,28 @@ exec "$agent" "$@""#;
         );
     }
 
+    /// A prompt that comes with no `Stop` before it, as after an interrupted turn, drops a
+    /// refused request too: a question in the new turn does not name it.
+    #[tokio::test]
+    async fn a_refused_permission_request_is_not_named_by_a_question_after_a_new_prompt() {
+        let f = Fx::new(&format!(
+            "{IDLE}- wait_prompt\n\
+             - hook: {{event: PermissionRequest, tool_name: Bash, \
+             tool_input: {{command: \"rm -rf \\\"$(cat x)\\\"\"}}}}\n\
+             - hook: {{event: UserPromptSubmit, prompt: \"go on\"}}\n\
+             - notify: \"Which branch?\"\n- wait_input\n"
+        ))
+        .await;
+        let id = f
+            .start_factory(WorkspaceId::random(), ProjectId::random())
+            .await;
+
+        until("the question", || f.turn_of(id).is_some_and(|t| t.question)).await;
+
+        let asked = f.sessions.turn_text(id, 0).await.unwrap();
+        assert_eq!(asked.question.as_deref(), Some("Which branch?"));
+    }
+
     /// A turn that ends while a background agent works still drops a refused request: the
     /// session goes on working, and a dialog the agent raises later does not name it.
     #[tokio::test]

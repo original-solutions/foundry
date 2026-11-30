@@ -9,6 +9,7 @@ use axum::extract::{ConnectInfo, Path, State};
 use axum::http::{HeaderMap, StatusCode, header::AUTHORIZATION};
 use foundry_proto::ids::SessionId;
 
+use super::brief::acts_on;
 use super::state::{Event, Hook};
 use super::{Backoff, Inner, Live, lock};
 
@@ -80,41 +81,34 @@ fn text_of(hook: Hook, payload: &serde_json::Value) -> String {
         .to_owned()
 }
 
-/// The fields of a tool's input that say what it acts on, in the order they are looked for.
-const ACTS_ON: [&str; 6] = [
-    "file_path",
-    "notebook_path",
-    "path",
-    "url",
-    "query",
-    "pattern",
-];
-
 /// What a `PermissionRequest` asks about, one fact a line: `Tool:` and the tool's name, then
-/// `Command:` and a shell command, or `Input:` and what another tool acts on (its whole input
-/// when none of [`ACTS_ON`] is there), then `Asked by:` when a subagent made the call.
+/// `Command:` and a `Bash` command, or `Input:` and what another tool acts on ([`acts_on`], as
+/// the brief shows a call), or `Input fields:` and only the names of its input's fields when it
+/// names none of those, since the values can be anything, then `Asked by:` when a subagent made
+/// the call.
 fn asked(payload: &serde_json::Value) -> String {
-    let field = |value: &serde_json::Value, key: &str| {
-        value
+    let field = |key: &str| {
+        payload
             .get(key)
             .and_then(|v| v.as_str())
             .filter(|text| !text.is_empty())
-            .map(str::to_owned)
     };
-    let mut lines = vec![format!(
-        "Tool: {}",
-        field(payload, "tool_name").as_deref().unwrap_or("unknown")
-    )];
+    let name = field("tool_name").unwrap_or("unknown");
+    let mut lines = vec![format!("Tool: {name}")];
     if let Some(input) = payload.get("tool_input").filter(|input| !input.is_null()) {
-        lines.push(match field(input, "command") {
-            Some(command) => format!("Command: {command}"),
+        lines.push(match acts_on(name, input).filter(|on| !on.is_empty()) {
+            Some(command) if name == "Bash" => format!("Command: {command}"),
+            Some(on) => format!("Input: {on}"),
             None => {
-                let acts_on = ACTS_ON.iter().find_map(|key| field(input, key));
-                format!("Input: {}", acts_on.unwrap_or_else(|| input.to_string()))
+                let keys: Vec<&str> = input
+                    .as_object()
+                    .map(|fields| fields.keys().map(String::as_str).collect())
+                    .unwrap_or_default();
+                format!("Input fields: {}", keys.join(", "))
             }
         });
     }
-    if let Some(kind) = field(payload, "agent_type") {
+    if let Some(kind) = field("agent_type") {
         lines.push(format!("Asked by: a {kind} subagent"));
     }
     lines.join("\n")
@@ -217,10 +211,19 @@ mod tests {
             ),
             "Tool: WebFetch\nInput: https://example.com"
         );
-        // A tool whose input has none of the known fields keeps the input itself.
+        // What a tool acts on is chosen by its name, as the brief shows a call: a Grep's
+        // pattern, not the folder it searches.
         assert_eq!(
-            asked(json!({"tool_name": "mcp__x__y", "tool_input": {"n": 1}})),
-            "Tool: mcp__x__y\nInput: {\"n\":1}"
+            asked(json!({"tool_name": "Grep", "tool_input": {"pattern": "TODO", "path": "src"}})),
+            "Tool: Grep\nInput: TODO"
+        );
+        // A tool whose input has none of the known fields names only its fields, never their
+        // values, which can hold anything.
+        assert_eq!(
+            asked(
+                json!({"tool_name": "mcp__x__deploy", "tool_input": {"endpoint": "e", "api_key": "sk-live-1"}})
+            ),
+            "Tool: mcp__x__deploy\nInput fields: api_key, endpoint"
         );
         // A payload with no tool says so rather than nothing.
         assert_eq!(
