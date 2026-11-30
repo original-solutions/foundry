@@ -303,9 +303,9 @@ use serde_json::Value;
 
 use super::gating::{self, Interrupted};
 use super::progress::{
-    PlacementStep, RESULT_LINE_REMINDING, STUCK_DETAIL, STUCK_STOP, Seen, TEXT_CODE, TURN_READ,
-    UNREACHABLE_FOR, UNVERIFIED_CODE, WORKSPACE_CREATED, WORKSPACE_REQUESTED, build_name,
-    feedback_name, highest, numbered, parse_machine, pending_relaunch, placement_step,
+    self, PlacementStep, RESULT_LINE_REMINDING, STUCK_DETAIL, STUCK_STOP, Seen, TEXT_CODE,
+    TURN_READ, UNREACHABLE_FOR, UNVERIFIED_CODE, WORKSPACE_CREATED, WORKSPACE_REQUESTED,
+    build_name, feedback_name, highest, numbered, parse_machine, pending_relaunch, placement_step,
     read_progress, resume_name, step_text,
 };
 use super::start::{FIRST_PROMPT_COUNT, SETUP_FAILED};
@@ -927,10 +927,7 @@ fn pass(ctx: &RunContext<'_>, run: &RunId, placed: Option<Target>) -> Result<Res
         return Ok(ResumeStep::Skipped { reason });
     }
     let mut at = progress_from(run, CauseStep::Advance, &seen, State::Building);
-    let resume_owed = seen
-        .interruption
-        .as_ref()
-        .is_some_and(|interruption| !interruption.sent);
+    let resume_owed = progress::resume_owed(&seen);
     // A stuck path begun: the step that began it finishes it. Mine are finished here from the
     // ledger, as building finishes its own.
     // A decision is a `stuck-stop` line: a lone `stuck-detail` decided nothing, and is decided
