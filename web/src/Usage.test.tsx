@@ -110,6 +110,31 @@ describe("Usage", () => {
     expect(fleet.querySelector("svg")!.getAttribute("aria-label")).toBe("last 7 days: CPU from 20% to 50%, memory from 40% to 60%");
   });
 
+  it("says no machine's utilisation could be loaded when every machine fails", async () => {
+    stub(() => json(503, { error: "machine is offline" }));
+    await renderApp(<Usage machines={machines} />);
+    const fleet = await screen.findByRole("listitem", { name: "Fleet" });
+    expect(fleet.textContent).toBe("Fleet: no utilisation could be loaded · from 0 of 2 machines");
+    expect(fleet.querySelector("svg")).toBeNull();
+  });
+
+  it("says a machine that answered with no points recorded none", async () => {
+    stub((id) => json(200, body(id === "m2" ? [] : [0])));
+    await renderApp(<Usage machines={machines} />);
+    const row = await screen.findByRole("listitem", { name: "laptop" });
+    expect(row.textContent).toBe("laptopNo utilisation recorded in this range");
+    expect(row.querySelector("svg")).toBeNull();
+    expect(screen.getByRole("listitem", { name: "Fleet" }).textContent).toBe("Fleet: CPU average 20%, busiest 20% · memory average 40%");
+  });
+
+  it("shows the error of a read that fails without an answer, and counts that machine out", async () => {
+    stub((id) => (id === "m2" ? Promise.reject(new TypeError("Failed to fetch")) : json(200, body([0]))));
+    await renderApp(<Usage machines={machines} />);
+    const row = await screen.findByRole("listitem", { name: "laptop" });
+    expect(within(row).getByText("Usage could not be loaded: Failed to fetch")).toBeDefined();
+    expect(screen.getByText(/from 1 of 2 machines/)).toBeDefined();
+  });
+
   it("shows the daemon's message for another refusal", async () => {
     stub((id) => (id === "m2" ? json(400, { error: "bad days" }) : json(200, body([0]))));
     await renderApp(<Usage machines={machines} />);

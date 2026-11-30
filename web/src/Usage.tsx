@@ -78,7 +78,9 @@ export function Usage({ machines }: { machines: { id: string; name: string }[] }
             <p className="text-sm text-neutral-200">
               {summary
                 ? `Fleet: CPU average ${percent(summary.cpu)}%, busiest ${percent(summary.busiest)}% · memory average ${percent(summary.memory)}%`
-                : "Fleet: no utilisation recorded in this range"}
+                : answered.length === 0 && failed > 0
+                  ? "Fleet: no utilisation could be loaded"
+                  : "Fleet: no utilisation recorded in this range"}
               {failed > 0 && ` · from ${answered.length} of ${machines.length} machines`}
             </p>
             {summary && first && (
