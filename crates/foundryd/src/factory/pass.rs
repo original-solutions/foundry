@@ -217,7 +217,7 @@ use super::placing::{self, Reserved, Slots};
 use super::runs::building::{self, BuildStep, LimitStep};
 use super::runs::feedback::{self, FeedbackStep};
 use super::runs::gating::{self, GateStep};
-use super::runs::progress::read_progress;
+use super::runs::progress::{read_placement, read_progress};
 use super::runs::resume::{self, ResumeStep};
 use super::runs::start::{self, ClaimOutcome, StartStep};
 use super::runs::stop::{self, ReconcileStep, StopStep};
@@ -1493,68 +1493,12 @@ fn launched(
 /// up before its session started, and the newest's machine while it waits for its session
 /// (neither given up nor followed by a launch), with whether it is the claim's.
 ///
-/// Keep in step with the readers of the same steps: `progress::read_progress` (the claim's
-/// machine), `resume::moved_to` (`claim-moved`), `resume::read_round` and the feedback round
-/// reader (`resume-machine`, `feedback-machine` and their given-up steps).
+/// Read through `runs::progress::read_placement`, which owns the placement steps' format.
 fn placements(
     events: &[foundry_proto::factory::RunEvent],
 ) -> (usize, bool, Option<(MachineId, bool)>) {
-    /// What one event says of the run's placement.
-    enum Said {
-        /// A placement on the machine, if its id reads, and whether it is the claim's.
-        Placed(Option<MachineId>, bool),
-        GivenUp,
-        Launched,
-    }
-    let gave_up = [
-        resume::CLAIM_GIVEN_UP,
-        resume::MACHINE_GIVEN_UP,
-        feedback::MACHINE_GIVEN_UP,
-    ];
-    let mut count = 0;
-    let mut given_up = false;
-    let mut waiting = None;
-    for event in events {
-        let text = |key: &str| event.data.get(key).and_then(serde_json::Value::as_str);
-        let said = match (event.event.as_str(), text("step")) {
-            (names::SESSION_LAUNCHED, _) => Said::Launched,
-            ("claimed", _) => Said::Placed(text("machine").and_then(machine_id), true),
-            (names::STEP_CHANGED, Some(step)) => {
-                if let Some(machine) = step.strip_prefix(resume::CLAIM_MOVED) {
-                    Said::Placed(machine_id(machine), true)
-                } else if let Some(rest) = step
-                    .strip_prefix(resume::MACHINE)
-                    .or_else(|| step.strip_prefix(feedback::MACHINE))
-                {
-                    Said::Placed(
-                        rest.split_once(' ').and_then(|(_, id)| machine_id(id)),
-                        false,
-                    )
-                } else if gave_up.iter().any(|prefix| step.starts_with(prefix)) {
-                    Said::GivenUp
-                } else {
-                    continue;
-                }
-            }
-            _ => continue,
-        };
-        match said {
-            Said::Placed(machine, claim) => {
-                count += 1;
-                given_up = false;
-                waiting = machine.map(|machine| (machine, claim));
-            }
-            Said::GivenUp => {
-                given_up = true;
-                waiting = None;
-            }
-            Said::Launched => {
-                given_up = false;
-                waiting = None;
-            }
-        }
-    }
-    (count, given_up, waiting)
+    let placement = read_placement(events);
+    (placement.count, placement.given_up, placement.waiting)
 }
 
 /// One unfinished run with what its events say.
