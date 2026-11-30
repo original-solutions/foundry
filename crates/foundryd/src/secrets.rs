@@ -3922,19 +3922,29 @@ mod tests {
     }
 
     #[test]
-    fn store_value_stores_the_three_names_and_refuses_the_rest_with_no_value_in_the_text() {
+    fn host_token_names_the_host_a_secret_is_the_token_of() {
+        assert_eq!(host_token(VIMS), Some(HostKind::Vims));
+        assert_eq!(host_token("vims"), Some(HostKind::Vims));
+        for other in [
+            "",
+            "Vims",
+            "vims ",
+            GATEWAY,
+            GATEWAY_MANAGEMENT,
+            "github:vims",
+        ] {
+            assert_eq!(host_token(other), None, "{other:?}");
+        }
+    }
+
+    #[test]
+    fn store_value_stores_the_four_names_and_refuses_the_rest_with_no_value_in_the_text() {
         let secrets = MemorySecrets::default();
-        for name in [GATEWAY, GATEWAY_MANAGEMENT, "github:octocat"] {
+        for name in [GATEWAY, GATEWAY_MANAGEMENT, "github:octocat", VIMS] {
             store_value(&secrets, name, "sk-ok").unwrap();
             assert_eq!(secrets.get(name).unwrap().as_deref(), Some("sk-ok"));
         }
-        let bad_names = [
-            "machine",
-            VIMS,
-            GITHUB_DEFAULT,
-            "github:ghp_x",
-            "github:a_b",
-        ];
+        let bad_names = ["machine", GITHUB_DEFAULT, "github:ghp_x", "github:a_b"];
         let bad_values = ["", "  ", "a\nb", "a\tb", "a\0b", "a\rb"];
         for name in bad_names {
             let error = store_value(&secrets, name, "tok-secret-7").unwrap_err();
@@ -3956,6 +3966,9 @@ mod tests {
             );
             assert_eq!(secrets.get("github:new").unwrap(), None, "{value:?}");
         }
+        let error = store_value(&secrets, VIMS, "a\nb").unwrap_err();
+        assert!(matches!(error, StoreError::LineBreak));
+        assert_eq!(secrets.get(VIMS).unwrap().as_deref(), Some("sk-ok"));
         let error = store_value(&secrets, "github:ghp_x", "a\nb").unwrap_err();
         assert!(!error.to_string().contains("ghp_x"));
     }

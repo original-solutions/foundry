@@ -1575,6 +1575,11 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_host_kind_says_which_protocol_its_token_needs() {
+        assert_eq!(HostKind::Vims.since(), crate::messages::HOSTS_SINCE);
+    }
+
+    #[test]
     fn a_held_record_without_vims_parses_as_none_and_some_true_round_trips() {
         let held: MachineHeld = serde_json::from_str(r#"{"logins":[],"skill":false}"#).unwrap();
         assert_eq!(held.vims, None);

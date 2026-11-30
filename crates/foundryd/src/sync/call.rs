@@ -586,14 +586,17 @@ mod tests {
     #[test]
     fn only_the_install_needs_updates_since_and_every_other_route_calls_since() {
         let id = uuid::Uuid::new_v4();
-        assert_eq!(needs(&format!("/api/machines/{id}/update")), UPDATES_SINCE);
+        assert_eq!(
+            needs(&format!("/api/machines/{id}/update"), b""),
+            UPDATES_SINCE
+        );
         for other in [
             "/api/workspaces".to_owned(),
             format!("/api/workspaces/{id}/sessions"),
             format!("/api/terminals/{id}/close"),
             format!("/api/machines/{id}/remove"),
         ] {
-            assert_eq!(needs(&other), CALLS_SINCE, "{other}");
+            assert_eq!(needs(&other, br#"{"name":"vims"}"#), CALLS_SINCE, "{other}");
         }
     }
 
@@ -605,8 +608,56 @@ mod tests {
             format!("/api/machines/{id}/secrets"),
             format!("/api/machines/{id}/github/default"),
         ] {
-            assert_eq!(needs(&path), MACHINE_SETTINGS_SINCE, "{path}");
+            assert_eq!(needs(&path, b"{}"), MACHINE_SETTINGS_SINCE, "{path}");
         }
+    }
+
+    #[test]
+    fn a_hosts_token_needs_hosts_since_and_every_other_secret_machine_settings_since() {
+        use foundry_proto::messages::{HOSTS_SINCE, MACHINE_SETTINGS_SINCE};
+        let path = format!("/api/machines/{}/secrets", uuid::Uuid::new_v4());
+        let vims = br#"{"name":"vims","value":"tok"}"#;
+        assert_eq!(needs(&path, vims), HOSTS_SINCE);
+        assert_eq!(HOSTS_SINCE, 8);
+        // The order of the fields does not matter.
+        assert_eq!(
+            needs(&path, br#"{"value":"tok","name":"vims"}"#),
+            HOSTS_SINCE
+        );
+        for body in [
+            br#"{"name":"gateway","value":"tok"}"#.as_slice(),
+            br#"{"name":"gateway-management","value":"tok"}"#,
+            br#"{"name":"github:octocat","value":"tok"}"#,
+            br#"{"name":"Vims","value":"tok"}"#,
+            br#"{"name":7}"#,
+            br#"{"value":"tok"}"#,
+            b"not json",
+            b"",
+        ] {
+            assert_eq!(
+                needs(&path, body),
+                MACHINE_SETTINGS_SINCE,
+                "{}",
+                String::from_utf8_lossy(body)
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_store_of_the_vims_token_for_a_protocol_7_peer_is_refused_and_never_dialled() {
+        use foundry_proto::messages::MACHINE_SETTINGS_SINCE;
+        let (me, old) = (MachineId::random(), MachineId::random());
+        let (_dir, peers, dialed) = listing(me, old);
+        peers.inner.heard_from(old);
+        let (link, _unread) = mpsc::channel(4);
+        let _open = peers.inner.opened(old, MACHINE_SETTINGS_SINCE, link);
+        let path = format!("/api/machines/{old}/secrets");
+        let body = br#"{"name":"vims","value":"vims-tok-1"}"#;
+        match peers.call(old, &path, Some("application/json"), body).await {
+            Err(CallError::Older(name)) => assert_eq!(name, "peer"),
+            other => panic!("not refused as older: {other:?}"),
+        }
+        assert!(lock(&dialed).is_empty(), "the store was sent");
     }
 
     #[tokio::test]

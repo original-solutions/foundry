@@ -4863,7 +4863,7 @@ fn secret(name: &str, value: &str) -> String {
 #[tokio::test]
 async fn a_secret_stored_here_is_204_with_no_body_and_lands_in_the_store() {
     let daemon = Daemon::new(TURN).await;
-    for name in ["github:octocat", "gateway", "gateway-management"] {
+    for name in ["github:octocat", "gateway", "gateway-management", "vims"] {
         let reply = daemon
             .settings(&daemon.store_path("secrets"), &secret(name, TOKEN), false)
             .await;
@@ -4907,6 +4907,10 @@ async fn a_value_the_store_refuses_is_400_with_its_fixed_text_that_never_holds_w
         ("github:octocat", "a\nb", Refused::LineBreak),
         ("github:octocat", "a\tb", Refused::Control),
         ("github:octocat", "a\0b", Refused::Control),
+        ("vims", "", Refused::Blank),
+        ("vims", "a\nb", Refused::LineBreak),
+        ("Vims", "tok-3", Refused::UnknownName),
+        ("vims ", "tok-4", Refused::UnknownName),
     ];
     let logged = Logged::default();
     let _capture = logged.capture();
