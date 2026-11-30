@@ -31,7 +31,7 @@
 //! wait spends no retry and holds no slot for a create that was refused.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -180,9 +180,20 @@ struct Wait {
 /// a create found after a restart, whose refusal this holder never saw.
 pub const RESTART_WAIT: &str = "a create Vims refused waits to be sent again";
 
-/// Why a claim waits while a step of the project waits for room.
+/// Why a step waits while an earlier step of the project's pass waits for room.
 pub const HELD_FOR_ROOM: &str =
-    "a step of the project waits for room, which goes to it before a new claim";
+    "an earlier step of the project waits for room, which goes to it first";
+
+/// The order room goes in within a pass (P2c, "Claiming"): wakes, then gates, then resumes,
+/// feedback rounds and the retries of refused creates, then claims. A step held back for room
+/// keeps the steps of later turns back for the rest of the pass.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Turn {
+    Wake = 0,
+    Gate = 1,
+    Round = 2,
+    Claim = 3,
+}
 
 /// What a holder keeps in memory for the life of the factory service: since when `vims` has not
 /// answered, and for each workspace how its setup stands, the operation of each key it has seen
@@ -928,9 +939,9 @@ pub struct VimsWorker<'a> {
     /// This worker's pass, as [`VimsState::begin_pass`] numbered it: a start it sends that Vims
     /// does not answer counts as running for this pass only.
     pass: u64,
-    /// Whether a step of the project was held back for room this pass: room goes to it before a
-    /// new claim ([`Worker::room`]).
-    held_for_room: AtomicBool,
+    /// The earliest [`Turn`] of a step of the project held back for room this pass, as its
+    /// number, or `u8::MAX`: room goes to it before the steps of later turns.
+    held_for_room: AtomicU8,
     /// What this pass has already asked Vims, so a pass counts once however often room is asked:
     /// each workspace's answer to "does it run", and the keys looked up and found never taken. A
     /// record written or a call sent clears it.
@@ -971,7 +982,7 @@ impl<'a> VimsWorker<'a> {
             paced: None,
             granted: Mutex::default(),
             pass,
-            held_for_room: AtomicBool::new(false),
+            held_for_room: AtomicU8::new(u8::MAX),
             memo: Mutex::default(),
             wall: Arc::new(system_ms),
         }
@@ -1710,7 +1721,12 @@ impl Worker for VimsWorker<'_> {
         let shape = Shape::of(&request.checkout)?;
         let vims = self.client()?;
         // The conditions and the room first: nothing is written or sent for a create that waits.
-        self.start_room(vims, &run, id, None, |sizes| sizes.build)?;
+        let turn = if role == Role::Build {
+            Turn::Claim
+        } else {
+            Turn::Round
+        };
+        self.start_room(vims, &run, id, None, turn, |sizes| sizes.build)?;
         // Read before every round's first create, never copied from another role's.
         let chosen = self.template(vims)?;
         let (commit, setup) = self.setup(&shape)?;
@@ -1841,7 +1857,7 @@ impl Worker for VimsWorker<'_> {
         let sizes = room.ready.clone().map_err(|why| why.reason().to_owned())?;
         // Room goes to wakes, gates, resumes and feedback rounds before claims (P2c,
         // "Claiming"): while one of them waits for room, no claim takes it.
-        if !gate && self.held_for_room.load(Ordering::SeqCst) {
+        if !gate && self.behind(Turn::Claim) {
             return Err(HELD_FOR_ROOM.to_owned());
         }
         let vims = self.client().map_err(WorkerError::into_reason)?;
@@ -1861,7 +1877,9 @@ impl Worker for VimsWorker<'_> {
         let workspace = workspace_id(run, Role::Gate(k));
         self.state
             .end_gate_waits(run, Some(workspace), self.now_ms());
-        if let Err(error) = self.start_room(vims, run, workspace, None, |sizes| sizes.gate) {
+        if let Err(error) =
+            self.start_room(vims, run, workspace, None, Turn::Gate, |sizes| sizes.gate)
+        {
             self.state.mark_gate(workspace);
             return Err(error.into_reason());
         }

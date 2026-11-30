@@ -1187,6 +1187,31 @@ impl VimsWorker<'_> {
         room::room_left(room.vcpu_limit, self.used_vcpu(vims, sizes, exclude), vcpu)
     }
 
+    /// Whether a step earlier in the pass's order than `turn` was held back for room this pass.
+    pub(super) fn behind(&self, turn: Turn) -> bool {
+        self.held_for_room.load(Ordering::SeqCst) < turn as u8
+    }
+
+    /// [`room_for`](Self::room_for) for a step of `turn`: it waits while an earlier step of the
+    /// pass waits for room, and a step it holds back keeps later turns back.
+    fn room_in_turn(
+        &self,
+        vims: &dyn Vims,
+        room: &Room,
+        sizes: Sizes,
+        vcpu: u32,
+        exclude: Option<WorkspaceId>,
+        turn: Turn,
+    ) -> Result<(), String> {
+        if self.behind(turn) {
+            return Err(HELD_FOR_ROOM.to_owned());
+        }
+        self.room_for(vims, room, sizes, vcpu, exclude)
+            .inspect_err(|_| {
+                self.held_for_room.fetch_min(turn as u8, Ordering::SeqCst);
+            })
+    }
+
     /// Notes Vims's refusal of the create or start of `workspace` as the run's wait when it is
     /// for quota, credit or a member's limit (V10), and answers the reason in Vims's words.
     pub(super) fn refusal_waits(
@@ -1226,6 +1251,7 @@ impl VimsWorker<'_> {
         run: &RunId,
         workspace: WorkspaceId,
         exclude: Option<WorkspaceId>,
+        turn: Turn,
         size: impl Fn(&Sizes) -> u32,
     ) -> Result<(), WorkerError> {
         let Some(room) = &self.paced else {
@@ -1236,8 +1262,7 @@ impl VimsWorker<'_> {
         let checked = match &room.ready {
             Ok(sizes) => {
                 excuse = true;
-                self.room_for(vims, room, *sizes, size(sizes), exclude)
-                    .inspect_err(|_| self.held_for_room.store(true, Ordering::SeqCst))
+                self.room_in_turn(vims, room, *sizes, size(sizes), exclude, turn)
             }
             Err(why) => Err(why.reason().to_owned()),
         };
@@ -1270,7 +1295,9 @@ impl VimsWorker<'_> {
                 .hold(workspace, run, why, self.now(), self.now_ms(), ready);
             return Err(WorkerError::Unreachable(why.into()));
         }
-        self.start_room(vims, run, workspace, Some(workspace), |sizes| sizes.build)
+        self.start_room(vims, run, workspace, Some(workspace), Turn::Wake, |sizes| {
+            sizes.build
+        })
     }
 
     /// Whether the retry of a create Vims refused is held back this pass, which notes the wait:
@@ -1298,8 +1325,14 @@ impl VimsWorker<'_> {
             match &room.ready {
                 Err(why) => Some((why.reason().to_owned(), false)),
                 Ok(sizes) => self
-                    .room_for(vims, room, *sizes, sizes.build, Some(workspace))
-                    .inspect_err(|_| self.held_for_room.store(true, Ordering::SeqCst))
+                    .room_in_turn(
+                        vims,
+                        room,
+                        *sizes,
+                        sizes.build,
+                        Some(workspace),
+                        Turn::Round,
+                    )
                     .err()
                     .map(|why| (why, true)),
             }

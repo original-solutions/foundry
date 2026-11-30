@@ -3828,9 +3828,19 @@ fn a_hold_for_room_then_a_rest_that_waits_on_its_pause_ends_the_excused_span_the
     rig.running(9);
     // The wake waits for room at 100: excused.
     assert!(rig.paced(8, 100).wake(build_id()).is_err());
-    // On a ready pass at 200 the rest waits on a pause under way: that wait counts.
+    // On a ready pass at 200 the rest sends the next pause, `pause:2` (the wake owed `start:1`,
+    // so the workspace is no longer at rest), and waits on it under way: that wait counts.
     rig.on("pause", r#"{"id":"op_p2","status":"running"}"#);
-    assert!(rig.paced(8, 200).rest(build_id()).is_err());
+    assert_eq!(
+        rig.paced(8, 200).rest(build_id()),
+        Err(WorkerError::Unreachable(
+            "the build workspace's pause is under way".into()
+        ))
+    );
+    assert_eq!(
+        keys_of(&rig, "pause"),
+        [format!("{KEY}/pause:1/1"), format!("{KEY}/pause:2/1")]
+    );
     assert_eq!(rig.place(&rig.paced(8, 400)).excused, [(100_000, 200_000)]);
 }
 
@@ -3849,6 +3859,13 @@ fn a_step_held_back_for_room_keeps_this_pass_s_claims_back() {
         panic!("a claim waits while a gate waits for room");
     };
     assert!(why.contains("waits for room"), "{why}");
+    // Nor does a resume or a feedback round, which come after gates: its create waits too.
+    let resume = new_branch_for(&run_of(9), &resume_name(&run_of(9), 1));
+    let Err(WorkerError::Unreachable(said)) = worker.create(VIMS, resume) else {
+        panic!("a resume waits while a gate waits for room");
+    };
+    assert!(said.contains("waits for room"), "{said}");
+    assert_eq!(rig.calls_of("new").len(), 1, "only run 8's create was sent");
 }
 
 #[test]
