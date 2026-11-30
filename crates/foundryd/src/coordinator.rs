@@ -5679,7 +5679,9 @@ mod tests {
         for (template, gate, named) in [
             ("-x", "", "template"),
             ("--help", "", "template"),
+            ("-x", "gate", "template"),
             ("portal", "-gate", "gate_template"),
+            ("-x", "-gate", "gate_template"),
         ] {
             let edit = Edit::SetProjectHost {
                 project: portal().id,
@@ -5815,7 +5817,9 @@ mod tests {
         let h = hosted(on_already);
         for (template, gate, named) in [
             ("-x", "", "template"),
+            ("-x", "gate", "template"),
             ("portal", "--gate", "gate_template"),
+            ("-x", "--gate", "gate_template"),
         ] {
             let (why, field) = refusal(&h, &templates_edit(template, gate, false)).await;
             assert_eq!(field, Some(named));
