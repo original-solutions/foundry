@@ -292,7 +292,9 @@ pub struct RoundWorkspace {
 }
 
 /// The machine, machine-given-up and workspace step prefixes of the resume and the feedback rounds.
-/// Keep in step with `resume::read_round` and the feedback round reader.
+/// The machine and given-up steps are read through [`placement_step`], which every reader of
+/// them shares; keep the workspace steps in step with `resume::read_round`, the feedback round
+/// reader and [`read_placement`].
 const ROUND_STEPS: [(&str, &str, &str); 2] = [
     (
         super::resume::MACHINE,
@@ -845,18 +847,31 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                 }
                 // As in the round readers, a round holds one workspace: its machine step, its
                 // given-up step and a newer workspace step of it each drop the one it had.
-                for (machine, given_up, workspace) in ROUND_STEPS {
+                for (machine, _, workspace) in ROUND_STEPS {
                     let mut drop_round = |count: u32| {
                         seen.round_workspaces
                             .retain(|round| round.round != (machine, count));
                     };
-                    if let Some((count, id)) = counted(step, machine) {
-                        drop_round(count);
-                        round_machines.insert((machine, count), id.to_owned());
-                    } else if let Some((count, _)) = counted(step, given_up) {
-                        drop_round(count);
-                        round_machines.remove(&(machine, count));
-                    } else if let Some((count, id)) = counted(step, workspace) {
+                    match placement_step(step) {
+                        Some(PlacementStep::Round {
+                            round,
+                            count,
+                            target,
+                        }) if round == machine => {
+                            drop_round(count);
+                            round_machines.insert((machine, count), target.to_owned());
+                            continue;
+                        }
+                        Some(PlacementStep::RoundGivenUp { round, count, .. })
+                            if round == machine =>
+                        {
+                            drop_round(count);
+                            round_machines.remove(&(machine, count));
+                            continue;
+                        }
+                        _ => {}
+                    }
+                    if let Some((count, id)) = counted(step, workspace) {
                         drop_round(count);
                         seen.round_workspaces.push(RoundWorkspace {
                             workspace: id.to_owned(),
@@ -1571,6 +1586,114 @@ pub(super) fn step_text(event: &RunEvent) -> Option<&str> {
 fn counted<'a>(step: &'a str, prefix: &str) -> Option<(u32, &'a str)> {
     let (count, tail) = step.strip_prefix(prefix)?.split_once(' ')?;
     Some((canonical(count)?, tail))
+}
+
+/// One placement step of a run: a step that puts the run on a machine or gives that machine up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PlacementStep<'a> {
+    /// `claim-moved <machine>`: the claim moved to the machine.
+    ClaimMoved(&'a str),
+    /// `claim-moved-given-up <machine>`: the machine the claim moved to was given up.
+    ClaimGivenUp(&'a str),
+    /// `resume-machine <k> <target>` or `feedback-machine <n> <target>`: a round picked a machine.
+    /// `round` is the machine step prefix of the round's kind, as [`RoundWorkspace`] holds it.
+    Round {
+        /// The machine step prefix of the round's kind.
+        round: &'static str,
+        /// The round's count.
+        count: u32,
+        /// What follows the count: the machine's id, as written.
+        target: &'a str,
+    },
+    /// `resume-machine-given-up <k> <target>` or `feedback-machine-given-up <n> <target>`: a
+    /// round gave the machine it picked up.
+    RoundGivenUp {
+        /// The machine step prefix of the round's kind.
+        round: &'static str,
+        /// The round's count.
+        count: u32,
+        /// What follows the count: the machine's id, as written.
+        target: &'a str,
+    },
+}
+
+/// The count and what follows it in `step` after `prefix`: the rest up to the first space and
+/// after it, or the whole rest and `""` when it has no space. `None` for a step of another kind
+/// or a count that is not canonical.
+fn counted_or_bare<'a>(step: &'a str, prefix: &str) -> Option<(u32, &'a str)> {
+    let rest = step.strip_prefix(prefix)?;
+    let (count, tail) = rest.split_once(' ').unwrap_or((rest, ""));
+    Some((canonical(count)?, tail))
+}
+
+/// The placement step `step` is, or `None` for any other step.
+pub(super) fn placement_step(step: &str) -> Option<PlacementStep<'_>> {
+    if let Some(machine) = step.strip_prefix(super::resume::CLAIM_MOVED) {
+        return Some(PlacementStep::ClaimMoved(machine));
+    }
+    if let Some(machine) = step.strip_prefix(super::resume::CLAIM_GIVEN_UP) {
+        return Some(PlacementStep::ClaimGivenUp(machine));
+    }
+    ROUND_STEPS.iter().find_map(|&(round, given_up, _)| {
+        if let Some((count, target)) = counted_or_bare(step, round) {
+            Some(PlacementStep::Round {
+                round,
+                count,
+                target,
+            })
+        } else {
+            counted_or_bare(step, given_up).map(|(count, target)| PlacementStep::RoundGivenUp {
+                round,
+                count,
+                target,
+            })
+        }
+    })
+}
+
+/// What a run's events record of its placements, in the order they were read.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Placement {
+    /// How many placements: the claim, each machine the claim moved to, and each machine a
+    /// resume or a feedback round picked.
+    pub(crate) count: usize,
+    /// Whether the newest placement was given up before its session started.
+    pub(crate) given_up: bool,
+    /// The newest placement's machine while it waits for its session (neither given up nor
+    /// followed by a launch), with whether it is the claim's; `None` for none.
+    pub(crate) waiting: Option<(MachineId, bool)>,
+}
+
+/// The [`Placement`] of `events`: the newest placement step decides, a give-up means no machine,
+/// and a launched session means none is waiting. A placement whose target is not a machine id
+/// still counts, but names no machine.
+pub(crate) fn read_placement(events: &[RunEvent]) -> Placement {
+    let mut placement = Placement::default();
+    let machine = |text: &str| uuid::Uuid::parse_str(text).ok().map(MachineId);
+    for event in events {
+        let (waiting, claim) = match event.event.as_str() {
+            names::SESSION_LAUNCHED => {
+                placement.given_up = false;
+                placement.waiting = None;
+                continue;
+            }
+            "claimed" => (text(&event.data, "machine").and_then(machine), true),
+            _ => match step_text(event).and_then(placement_step) {
+                Some(PlacementStep::ClaimMoved(target)) => (machine(target), true),
+                Some(PlacementStep::Round { target, .. }) => (machine(target), false),
+                Some(PlacementStep::ClaimGivenUp(_) | PlacementStep::RoundGivenUp { .. }) => {
+                    placement.given_up = true;
+                    placement.waiting = None;
+                    continue;
+                }
+                None => continue,
+            },
+        };
+        placement.count += 1;
+        placement.given_up = false;
+        placement.waiting = waiting.map(|id| (id, claim));
+    }
+    placement
 }
 
 /// What follows `prefix` and the count `n` in `step`, or `None` for a step of another kind or

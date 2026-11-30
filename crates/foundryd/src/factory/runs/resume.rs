@@ -294,9 +294,10 @@ use serde_json::Value;
 
 use super::gating::{self, Interrupted};
 use super::progress::{
-    RESULT_LINE_REMINDING, STUCK_DETAIL, STUCK_STOP, Seen, TEXT_CODE, TURN_READ, UNREACHABLE_FOR,
-    UNVERIFIED_CODE, WORKSPACE_CREATED, WORKSPACE_REQUESTED, build_name, feedback_name, highest,
-    numbered, pending_relaunch, read_progress, resume_name, step_text,
+    PlacementStep, RESULT_LINE_REMINDING, STUCK_DETAIL, STUCK_STOP, Seen, TEXT_CODE, TURN_READ,
+    UNREACHABLE_FOR, UNVERIFIED_CODE, WORKSPACE_CREATED, WORKSPACE_REQUESTED, build_name,
+    feedback_name, highest, numbered, pending_relaunch, placement_step, read_progress, resume_name,
+    step_text,
 };
 use super::start::{FIRST_PROMPT_COUNT, SETUP_FAILED};
 use super::{
@@ -747,16 +748,28 @@ pub(super) fn read_round(events: &[RunEvent]) -> Option<Round> {
             round.archiving = Some(rest.to_owned());
         } else if numbered(step, ARCHIVE_ASKED, k).is_some() {
             round.archive_asked = true;
-        } else if let Some(rest) = numbered(step, MACHINE_GIVEN_UP, k) {
+        } else if let Some(PlacementStep::RoundGivenUp {
+            round: MACHINE,
+            count,
+            target,
+        }) = placement_step(step)
+            && count == k
+        {
             // What the machine was asked is its own: the next machine starts the round again.
-            round.gave_up.extend(parse_machine(rest));
+            round.gave_up.extend(parse_machine(target));
             round.target = None;
             round.requested = false;
             round.workspace = None;
             round.sending = false;
             round.ending_sessions = false;
-        } else if let Some(rest) = numbered(step, MACHINE, k) {
-            round.target = rest.parse().ok();
+        } else if let Some(PlacementStep::Round {
+            round: MACHINE,
+            count,
+            target,
+        }) = placement_step(step)
+            && count == k
+        {
+            round.target = target.parse().ok();
             round.requested = false;
             round.workspace = None;
             round.sending = false;
@@ -783,9 +796,9 @@ fn moved_to(events: &[RunEvent]) -> (Option<MachineId>, Vec<MachineId>) {
         if step.starts_with(WORKSPACE_REQUESTED) {
             moved = None;
             gave_up.clear();
-        } else if let Some(machine) = step.strip_prefix(CLAIM_MOVED) {
+        } else if let Some(PlacementStep::ClaimMoved(machine)) = placement_step(step) {
             moved = parse_machine(machine);
-        } else if let Some(machine) = step.strip_prefix(CLAIM_GIVEN_UP)
+        } else if let Some(PlacementStep::ClaimGivenUp(machine)) = placement_step(step)
             && let Some(machine) = parse_machine(machine)
         {
             gave_up.push(machine);

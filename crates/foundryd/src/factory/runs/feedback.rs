@@ -292,9 +292,9 @@ use foundry_proto::state::{SessionState, TerminalState};
 use serde_json::Value;
 
 use super::progress::{
-    BODY_EDIT_DROPPED, BODY_EDIT_FORWARDED, COMMENT_DROPPED, Fixes, Live, STUCK_DETAIL, STUCK_STOP,
-    Seen, UNREACHABLE_FOR, feedback_name, live_workspaces, numbered, pending_relaunch,
-    read_progress, step_text, text_stop,
+    BODY_EDIT_DROPPED, BODY_EDIT_FORWARDED, COMMENT_DROPPED, Fixes, Live, PlacementStep,
+    STUCK_DETAIL, STUCK_STOP, Seen, UNREACHABLE_FOR, feedback_name, live_workspaces, numbered,
+    pending_relaunch, placement_step, read_progress, step_text, text_stop,
 };
 use super::resume::BRANCH_REFUSED;
 use super::start::{FIRST_PROMPT_COUNT, SETUP_FAILED};
@@ -1011,13 +1011,25 @@ impl Round {
                 round.archiving = Some(rest.to_owned());
             } else if numbered(step, ARCHIVE_ASKED, n).is_some() {
                 round.archive_asked = true;
-            } else if numbered(step, MACHINE_GIVEN_UP, n).is_some() {
+            } else if let Some(PlacementStep::RoundGivenUp {
+                round: MACHINE,
+                count,
+                ..
+            }) = placement_step(step)
+                && count == n
+            {
                 round.target = None;
                 round.requested = false;
                 round.workspace = None;
                 round.sending = false;
-            } else if let Some(rest) = numbered(step, MACHINE, n) {
-                round.target = rest.parse().ok();
+            } else if let Some(PlacementStep::Round {
+                round: MACHINE,
+                count,
+                target,
+            }) = placement_step(step)
+                && count == n
+            {
+                round.target = target.parse().ok();
                 round.requested = false;
                 round.workspace = None;
                 round.sending = false;
