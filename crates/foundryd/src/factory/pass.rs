@@ -3124,6 +3124,14 @@ pub(crate) mod testing {
                     if rest == "/git/ref/heads/main" {
                         return Ok(json!({"object": {"sha": state.head, "type": "commit"}}).to_string());
                     }
+                    if rest.starts_with("/git/ref/heads/") {
+                        // A run's branch, pushed by no one in these tests.
+                        return Err(TrackerError::NotFound {
+                            command: format!("gh {}", args.join(" ")),
+                            status: 1,
+                            stderr: "HTTP 404: Not Found".into(),
+                        });
+                    }
                     if let Some(query) = rest.strip_prefix("/contents/.dw/config.yml?ref=") {
                         if query != state.head {
                             return Err(Self::other(args, "no such commit"));
@@ -5499,6 +5507,120 @@ mod tests {
             assert!(is_relaunching(&rig, &run));
             launched(&rig, &run);
             assert!(!is_relaunching(&rig, &run));
+        }
+
+        fn interrupted(rig: &Rig, run: &RunId, resumes: u32, relaunch: bool) {
+            write(
+                rig,
+                run,
+                &Event::SessionInterrupted {
+                    resumes,
+                    relaunch,
+                    run_ordinal: Some(1),
+                    branch: Some("fac/5-1".into()),
+                    t3_error: None,
+                    ended_in_pass: 1,
+                },
+            );
+        }
+
+        fn step(rig: &Rig, run: &RunId, text: &str) {
+            write(rig, run, &Event::StepChanged { step: text.into() });
+        }
+
+        #[test]
+        fn is_not_a_run_whose_interruption_was_resumed() {
+            let rig = Rig::new();
+            let run = rig.run_in(5, 1, State::Building);
+            launched(&rig, &run);
+            interrupted(&rig, &run, 1, false);
+            assert!(is_relaunching(&rig, &run));
+            step(&rig, &run, "interruption-sent 1");
+            assert!(!is_relaunching(&rig, &run));
+        }
+
+        #[test]
+        fn is_a_run_with_a_relaunch_decided_until_the_session_is_launched() {
+            let rig = Rig::new();
+            let run = rig.run_in(5, 1, State::Building);
+            launched(&rig, &run);
+            interrupted(&rig, &run, 1, true);
+            assert!(is_relaunching(&rig, &run));
+            launched(&rig, &run);
+            assert!(!is_relaunching(&rig, &run));
+            interrupted(&rig, &run, 2, false);
+            assert!(is_relaunching(&rig, &run));
+            launched(&rig, &run);
+            assert!(!is_relaunching(&rig, &run));
+        }
+
+        #[test]
+        fn is_a_run_rate_limited_until_its_resume_is_sent() {
+            let rig = Rig::new();
+            let run = rig.run_in(5, 1, State::Building);
+            launched(&rig, &run);
+            write(
+                &rig,
+                &run,
+                &Event::SessionRateLimited {
+                    run_ordinal: 1,
+                    branch: Some("fac/5-1".into()),
+                    resumes: 1,
+                    model: None,
+                },
+            );
+            assert!(is_relaunching(&rig, &run));
+            step(&rig, &run, "rate-limited-sent 1");
+            assert!(!is_relaunching(&rig, &run));
+        }
+
+        #[test]
+        fn is_a_run_with_a_regate_relaunch_and_no_launch_after_it() {
+            let rig = Rig::new();
+            let run = rig.run_in(5, 1, State::Building);
+            launched(&rig, &run);
+            write(
+                &rig,
+                &run,
+                &Event::RegateRelaunching {
+                    attempt: 1,
+                    branch: "fac/5-1".into(),
+                    message: "fix it".into(),
+                },
+            );
+            assert!(is_relaunching(&rig, &run));
+            launched(&rig, &run);
+            assert!(!is_relaunching(&rig, &run));
+        }
+
+        // #615: what the status says of a run, as the pass writes it.
+        #[test]
+        fn is_listed_so_by_a_pass_for_a_run_owed_a_session_only() {
+            let mut rig = Rig::new();
+            rig.fleet_settings(|f| f.max_runs = 5);
+            rig.hub.issue(3, &["factory:building"]);
+            let plain = rig.run_in(3, 1, State::Building);
+            launched(&rig, &plain);
+            rig.hub.issue(5, &["factory:building"]);
+            let owed = rig.run_in(5, 1, State::Building);
+            launched(&rig, &owed);
+            write(
+                &rig,
+                &owed,
+                &Event::FeedbackRelaunching {
+                    n: 1,
+                    branch: "fac/5-1".into(),
+                    items: vec!["a".into()],
+                    message: "fix it".into(),
+                },
+            );
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            let runs = rig.status().runs;
+            let owed = runs.iter().find(|r| r.run == owed).expect("the owed run");
+            assert!(owed.relaunching, "{runs:?}");
+            let plain = runs.iter().find(|r| r.run == plain).expect("the plain run");
+            assert!(!plain.relaunching, "{runs:?}");
         }
     }
 
