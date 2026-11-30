@@ -115,7 +115,7 @@ describe("SettingsMachine", () => {
     expect(shared.textContent).toContain("set Max sessions above 0 or clear the limits");
   });
 
-  it("says nothing of a pause for a machine with a session limit above 0, or with none", async () => {
+  it("says nothing of a pause for a machine with a session limit above 0", async () => {
     await show(OTHER);
     expect(screen.queryByText("Paused")).toBeNull();
   });
