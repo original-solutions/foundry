@@ -362,20 +362,15 @@ pub trait Vims: Send + Sync {
 
     /// `vims exec <workspace>`: runs `exec`'s argv, with its input on standard input.
     fn exec(&self, workspace: &str, exec: &Exec, key: &str) -> Result<Operation, VimsError> {
-        let mut call = Call::new("exec").arg(workspace);
-        if exec.no_wait {
-            call = call.arg("--no-wait");
-        }
-        if let Some(cwd) = &exec.cwd {
-            call = call.arg("--cwd").arg(cwd.trim_start_matches('/'));
-        }
-        if let Some(seconds) = exec.timeout_seconds {
-            call = call.arg("--timeout").arg(seconds.to_string());
-        }
-        let call = call
-            .keyed(key)
-            .after(exec.argv.iter().cloned())
-            .input(exec.stdin.clone());
+        let call = exec_call(workspace, exec).keyed(key);
+        read(&call, self.call(&call)?, Operation::read, "an operation")
+    }
+
+    /// `vims exec <workspace>` with no idempotency key: a read, which is safe to repeat, as
+    /// [`hold`](Vims::hold) is. It makes nothing, so a repeat is a new operation that reads the
+    /// same thing again.
+    fn run(&self, workspace: &str, exec: &Exec) -> Result<Operation, VimsError> {
+        let call = exec_call(workspace, exec);
         read(&call, self.call(&call)?, Operation::read, "an operation")
     }
 
@@ -548,6 +543,22 @@ pub trait Vims: Send + Sync {
 }
 
 /// `vims <command> <workspace>` with `key`, for a change with no other argument.
+/// The `exec` call for `exec` in `workspace`, with no key.
+fn exec_call(workspace: &str, exec: &Exec) -> Call {
+    let mut call = Call::new("exec").arg(workspace);
+    if exec.no_wait {
+        call = call.arg("--no-wait");
+    }
+    if let Some(cwd) = &exec.cwd {
+        call = call.arg("--cwd").arg(cwd.trim_start_matches('/'));
+    }
+    if let Some(seconds) = exec.timeout_seconds {
+        call = call.arg("--timeout").arg(seconds.to_string());
+    }
+    call.after(exec.argv.iter().cloned())
+        .input(exec.stdin.clone())
+}
+
 fn change<V: Vims + ?Sized>(
     vims: &V,
     command: &'static str,

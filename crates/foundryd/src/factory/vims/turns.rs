@@ -1,4 +1,509 @@
-//! A turn's scripts and what they print (P2c, "How a run maps" -> Turns).
+//! A turn's scripts and what they print (P2c, "How a run maps" → Turns, Messages).
+//!
+//! A Vims run's session is Claude Code run headless in the workspace, one `claude -p` per turn,
+//! and everything done there is one `vims exec` of a script in this file, run as
+//! `bash -lc <script> <name> <args…>` (a login shell, so `claude` and `node` are on the `PATH`
+//! as the setup commands find them). The first line of each script is a marker comment, so a
+//! test of the fake can tell the scripts apart. No script holds a flag of Claude Code's: the
+//! model, the effort and `--resume` arrive as arguments after it, and the line and the body
+//! arrive on standard input, never as an argument.
+//!
+//! What the workspace's disk holds, under [`SESSIONS_DIR`], outside the checkout:
+//!
+//! ```text
+//! <SESSIONS_DIR>/<foundry session id>/        mode 0700
+//!     body-<n>.md                             the body of turn n's message
+//!     turn-<n>/                               made by the launch of turn n, and only once
+//!         line                                the line, as it came on standard input
+//!         start, pid                          the supervisor's start time, then its process id
+//!         out.part                            Claude Code's output, the working file
+//!         err                                 its error stream, kept apart
+//!         result.json                         `out.part`, moved into place in one step
+//! ```
+//!
+//! The folder `turn-<n>` is the reservation of P2c's "Launched at most once": making a folder
+//! either happens or does not, so one launch is allowed and no second, whatever happens to the
+//! call or its answer.
+
+use foundry_proto::ids::SessionId;
+use serde_json::Value;
+
+use super::Exec;
+
+/// Where the workspace keeps a session's files: outside every checkout.
+pub const SESSIONS_DIR: &str = "/workspace/.foundry";
+
+/// The folder of the session `session` on the workspace's disk.
+pub fn session_dir(session: SessionId) -> String {
+    format!("{SESSIONS_DIR}/{session}")
+}
+
+/// The file the body of turn `n` of `session` is written to.
+pub fn body_path(session: SessionId, n: u32) -> String {
+    format!("{}/body-{n}.md", session_dir(session))
+}
+
+/// What the scripts share: the start time of a live process, which with its id names a process
+/// that was started once (field 22 of `/proc/<pid>/stat`, counted after the command's closing
+/// parenthesis, which the command's own name may hold). A zombie is gone.
+macro_rules! proc_helpers {
+    () => {
+        r#"
+starttime() {
+  local s
+  IFS= read -r s 2> /dev/null < "/proc/$1/stat" || return 1
+  s=${s##*) }
+  set -- $s
+  [ "$1" = Z ] && return 1
+  echo "${20}"
+}
+"#
+    };
+}
+
+/// Writes the body of a turn: `<dir> <n>`, the body's bytes on standard input. The file is made
+/// by a move, so a reader never sees half a body, and only its user can read it.
+pub const BODY_SCRIPT: &str = r#"# foundry:body
+umask 077
+dir=$1
+n=$2
+mkdir -p "$dir" && chmod 700 "$dir" || exit 5
+cat > "$dir/.body-$n.part" || exit 6
+mv -f "$dir/.body-$n.part" "$dir/body-$n.md" || exit 7
+"#;
+
+/// Launches a turn: `<dir> <n> <Claude Code's flags…>`, the line on standard input.
+///
+/// For a turn after the first it fails (exit 3, with its reason on standard output) unless the
+/// turn before has a published result and no process. It makes the folder `turn-<n>` and fails
+/// (exit 4) when that is already there. It then starts the supervisor in a session of its own,
+/// which outlives the `vims exec`, and writes the supervisor's start time and then its process
+/// id. The supervisor runs Claude Code with the line on its standard input and its output in a
+/// working file, and publishes the file as the result, in one move, only when it holds a JSON
+/// object: the whole file, or its last non-empty line, since a notice may come first.
+pub const LAUNCH_SCRIPT: &str = concat!(
+    "# foundry:turn\n",
+    proc_helpers!(),
+    r#"umask 077
+dir=$1
+n=$2
+shift 2
+mkdir -p "$dir" && chmod 700 "$dir" || { echo "the session folder could not be made"; exit 5; }
+if [ "$n" -gt 1 ]; then
+  before="$dir/turn-$((n - 1))"
+  if [ ! -s "$before/result.json" ]; then
+    echo "turn $((n - 1)) has no published result, so turn $n is not launched"
+    exit 3
+  fi
+  if [ -s "$before/pid" ] && [ -s "$before/start" ]; then
+    pid=$(cat "$before/pid")
+    start=$(cat "$before/start")
+    now=$(starttime "$pid")
+    if [ -n "$now" ] && [ "$now" = "$start" ]; then
+      echo "turn $((n - 1)) still has a process, so turn $n is not launched"
+      exit 3
+    fi
+  fi
+fi
+t="$dir/turn-$n"
+if ! mkdir "$t" 2> /dev/null; then
+  echo "turn $n was launched already"
+  exit 4
+fi
+cat > "$t/line" || exit 6
+cat > "$t/supervisor.sh" <<\FOUNDRY_SUPERVISOR
+t=$1
+shift
+claude -p --output-format json --dangerously-skip-permissions "$@" < "$t/line" > "$t/out.part" 2> "$t/err"
+f="$t/out.part"
+[ -s "$f" ] || exit 0
+valid() {
+  if command -v node > /dev/null 2>&1; then
+    node -e '
+const fs = require("fs");
+const text = fs.readFileSync(process.argv[1], "utf8");
+const object = (s) => {
+  try {
+    const v = JSON.parse(s);
+    return v !== null && typeof v === "object" && !Array.isArray(v);
+  } catch (e) {
+    return false;
+  }
+};
+const lines = text.split("\n").filter((l) => l.trim() !== "");
+process.exit(object(text) || (lines.length > 0 && object(lines[lines.length - 1])) ? 0 : 1);
+' "$1" > /dev/null 2>&1
+  elif command -v python3 > /dev/null 2>&1; then
+    python3 -c '
+import json, sys
+text = open(sys.argv[1], encoding="utf-8", errors="replace").read()
+def obj(s):
+    try:
+        return isinstance(json.loads(s), dict)
+    except Exception:
+        return False
+lines = [l for l in text.splitlines() if l.strip()]
+sys.exit(0 if (obj(text) or (lines and obj(lines[-1]))) else 1)
+' "$1" > /dev/null 2>&1
+  else
+    whole=$(tr -d " \t\r\n" < "$1")
+    last=$(grep -v "^[[:space:]]*$" "$1" | tail -n 1)
+    case "$whole" in "{"*"}") return 0 ;; esac
+    case "$last" in "{"*"}") return 0 ;; esac
+    return 1
+  fi
+}
+if valid "$f"; then
+  mv -f "$f" "$t/result.json"
+fi
+FOUNDRY_SUPERVISOR
+setsid bash "$t/supervisor.sh" "$t" "$@" < /dev/null > /dev/null 2>&1 &
+pid=$!
+start=$(starttime "$pid")
+printf '%s\n' "${start:-0}" > "$t/start"
+printf '%s\n' "$pid" > "$t/pid.part"
+mv -f "$t/pid.part" "$t/pid"
+"#
+);
+
+/// Says where a turn stands: `<dir> <n>`. Always exits 0. Its first line is `nofolder` (no
+/// `turn-<n>` folder), `nopid` (a folder and no process id), `alive` (a process with that id and
+/// that start time), `gone published` (the supervisor has gone and a result is there), or
+/// `gone none`. After `gone published` come the result's bytes. A result is looked for only once
+/// the supervisor has gone.
+pub const PROBE_SCRIPT: &str = concat!(
+    "# foundry:probe\n",
+    proc_helpers!(),
+    r#"t="$1/turn-$2"
+if [ ! -d "$t" ]; then
+  echo nofolder
+  exit 0
+fi
+if [ ! -s "$t/pid" ]; then
+  echo nopid
+  exit 0
+fi
+pid=$(cat "$t/pid")
+start=$(cat "$t/start" 2> /dev/null)
+now=$(starttime "$pid")
+if [ -n "$now" ] && [ "$now" = "$start" ]; then
+  echo alive
+  exit 0
+fi
+if [ -s "$t/result.json" ]; then
+  echo "gone published"
+  cat "$t/result.json"
+else
+  echo "gone none"
+fi
+exit 0
+"#
+);
+
+/// Prints the result of a turn: `<dir> <n>`. Exits 1 when none is published.
+pub const READ_SCRIPT: &str = r#"# foundry:read
+t="$1/turn-$2"
+[ -s "$t/result.json" ] || exit 1
+cat "$t/result.json"
+"#;
+
+/// Ends a turn: `<dir> <n>`. Lists the supervisor's descendants by parent (while the supervisor
+/// is there, matched by its id and start time) and the members of its session, signals them
+/// with `TERM`, waits until none is left, and kills what a `TERM` did not end. Claude Code runs
+/// each of its commands in a session of its own, so the supervisor's session does not hold
+/// them; the parent does. Exits 0 once none is left (or there is no supervisor to find), 1
+/// otherwise. It never signals process 1, itself or its own ancestors.
+pub const END_SCRIPT: &str = concat!(
+    "# foundry:end-turn\n",
+    proc_helpers!(),
+    r#"t="$1/turn-$2"
+[ -s "$t/pid" ] || exit 0
+pid=$(cat "$t/pid")
+case "$pid" in '' | *[!0-9]*) exit 0 ;; esac
+start=$(cat "$t/start" 2> /dev/null)
+declare -A parent state session
+snapshot() {
+  parent=()
+  state=()
+  session=()
+  local f p s
+  for f in /proc/[0-9]*/stat; do
+    p=${f#/proc/}
+    p=${p%/stat}
+    IFS= read -r s 2> /dev/null < "$f" || continue
+    s=${s##*) }
+    set -- $s
+    state[$p]=$1
+    parent[$p]=$2
+    session[$p]=$4
+  done
+}
+collect() {
+  snapshot
+  local found=" " p changed now
+  now=$(starttime "$pid")
+  if [ -n "$now" ] && [ "$now" = "$start" ]; then
+    found=" $pid "
+    changed=1
+    while [ "$changed" = 1 ]; do
+      changed=0
+      for p in "${!parent[@]}"; do
+        case "$found" in *" $p "*) continue ;; esac
+        case "$found" in *" ${parent[$p]} "*) found="$found$p "; changed=1 ;; esac
+      done
+    done
+  fi
+  for p in "${!session[@]}"; do
+    if [ "${session[$p]}" = "$pid" ] && [ "$p" != "$pid" ]; then
+      case "$found" in *" $p "*) ;; *) found="$found$p " ;; esac
+    fi
+  done
+  protect=" 1 $$ "
+  p=$$
+  while [ -n "${parent[$p]:-}" ] && [ "${parent[$p]}" != 0 ]; do
+    p=${parent[$p]}
+    protect="$protect$p "
+  done
+  targets=""
+  for p in $found; do
+    case "$protect" in *" $p "*) continue ;; esac
+    [ "${state[$p]:-Z}" = Z ] && continue
+    targets="$targets $p"
+  done
+}
+collect
+[ -n "$targets" ] || exit 0
+kill -TERM $targets 2> /dev/null
+for ((i = 0; i < 50; i++)); do
+  sleep 0.2
+  collect
+  [ -n "$targets" ] || exit 0
+done
+kill -KILL $targets 2> /dev/null
+for ((i = 0; i < 25; i++)); do
+  sleep 0.2
+  collect
+  [ -n "$targets" ] || exit 0
+  kill -KILL $targets 2> /dev/null
+done
+echo "still running:$targets"
+exit 1
+"#
+);
+
+/// A script as an exec: `bash -lc <script> <name> <args…>`.
+fn exec_of(script: &str, name: &str, args: &[String], stdin: Vec<u8>, seconds: u64) -> Exec {
+    let mut argv = vec![
+        "bash".to_owned(),
+        "-lc".to_owned(),
+        script.to_owned(),
+        name.to_owned(),
+    ];
+    argv.extend(args.iter().cloned());
+    Exec {
+        cwd: None,
+        timeout_seconds: Some(seconds),
+        no_wait: true,
+        argv,
+        stdin,
+    }
+}
+
+fn dir_and_turn(dir: &str, n: u32) -> Vec<String> {
+    vec![dir.to_owned(), n.to_string()]
+}
+
+/// The exec that writes the body of turn `n` to `<dir>/body-<n>.md`, the body on standard
+/// input and in no argument.
+pub fn body_exec(dir: &str, n: u32, body: &str) -> Exec {
+    exec_of(
+        BODY_SCRIPT,
+        "foundry-body",
+        &dir_and_turn(dir, n),
+        body.as_bytes().to_vec(),
+        60,
+    )
+}
+
+/// The exec that launches turn `n` in `checkout`: Claude Code with the model and the effort,
+/// and from the second turn on `--resume <session id>`. The line is on standard input.
+pub fn launch_exec(
+    dir: &str,
+    n: u32,
+    checkout: &str,
+    model: &str,
+    effort: &str,
+    resume: Option<&str>,
+    line: &str,
+) -> Exec {
+    let mut args = dir_and_turn(dir, n);
+    args.extend(["--model", model, "--effort", effort].map(str::to_owned));
+    if let Some(id) = resume {
+        args.extend(["--resume".to_owned(), id.to_owned()]);
+    }
+    let mut exec = exec_of(
+        LAUNCH_SCRIPT,
+        "foundry-turn",
+        &args,
+        format!("{line}\n").into_bytes(),
+        120,
+    );
+    exec.cwd = Some(checkout.to_owned());
+    exec
+}
+
+/// The exec that says where turn `n` stands ([`PROBE_SCRIPT`]).
+pub fn probe_exec(dir: &str, n: u32) -> Exec {
+    exec_of(
+        PROBE_SCRIPT,
+        "foundry-probe",
+        &dir_and_turn(dir, n),
+        Vec::new(),
+        60,
+    )
+}
+
+/// The exec that prints the result of turn `n` ([`READ_SCRIPT`]).
+pub fn read_exec(dir: &str, n: u32) -> Exec {
+    exec_of(
+        READ_SCRIPT,
+        "foundry-read",
+        &dir_and_turn(dir, n),
+        Vec::new(),
+        60,
+    )
+}
+
+/// The exec that ends turn `n`'s processes ([`END_SCRIPT`]).
+pub fn end_exec(dir: &str, n: u32) -> Exec {
+    exec_of(
+        END_SCRIPT,
+        "foundry-end-turn",
+        &dir_and_turn(dir, n),
+        Vec::new(),
+        120,
+    )
+}
+
+/// What [`PROBE_SCRIPT`] said.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Probe {
+    /// No `turn-<n>` folder: nothing was launched.
+    NoFolder,
+    /// A folder and no process id yet.
+    NoPid,
+    /// The supervisor is there.
+    Alive,
+    /// The supervisor has gone, with the result it published, if any.
+    Gone { result: Option<String> },
+}
+
+impl Probe {
+    /// Reads what the probe printed: the first line that is one of its words, and after
+    /// `gone published` the rest. `None` for anything else.
+    pub fn read(logs: &str) -> Option<Probe> {
+        let mut rest = logs;
+        while !rest.is_empty() {
+            let (line, after) = rest.split_once('\n').unwrap_or((rest, ""));
+            match line.trim() {
+                "nofolder" => return Some(Probe::NoFolder),
+                "nopid" => return Some(Probe::NoPid),
+                "alive" => return Some(Probe::Alive),
+                "gone none" => return Some(Probe::Gone { result: None }),
+                "gone published" => {
+                    return Some(Probe::Gone {
+                        result: Some(after.to_owned()),
+                    });
+                }
+                _ => rest = after,
+            }
+        }
+        None
+    }
+}
+
+/// Claude Code's `--output-format json` result, as far as a turn needs it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TurnResult {
+    /// The whole final message: empty when the result holds none.
+    pub result: String,
+    /// Claude Code's own session id.
+    pub session: Option<String>,
+    /// Whether the turn ended in an error: the flag, or a subtype that starts `error`.
+    pub error: bool,
+    /// Each permission that was denied, as one short line.
+    pub denied: Vec<String>,
+}
+
+/// The longest a denied permission's line is.
+const DENIED_LIMIT: usize = 120;
+
+impl TurnResult {
+    /// Reads a result from `text`: the whole text, else its last non-empty line, as the JSON
+    /// (a notice may come before it). An array of messages gives its last result message.
+    /// `None` when neither is Claude Code's result.
+    pub fn read(text: &str) -> Option<TurnResult> {
+        let last = text.lines().rev().find(|line| !line.trim().is_empty());
+        [Some(text), last]
+            .into_iter()
+            .flatten()
+            .find_map(|candidate| Self::from_json(&serde_json::from_str(candidate.trim()).ok()?))
+    }
+
+    fn from_json(value: &Value) -> Option<TurnResult> {
+        let object = match value {
+            Value::Object(_) => value,
+            Value::Array(items) => items
+                .iter()
+                .rev()
+                .find(|item| item.get("type").and_then(Value::as_str) == Some("result"))?,
+            _ => return None,
+        };
+        let get = |key: &str| object.get(key);
+        let error = get("is_error").and_then(Value::as_bool) == Some(true)
+            || get("subtype")
+                .and_then(Value::as_str)
+                .is_some_and(|subtype| subtype.starts_with("error"));
+        Some(TurnResult {
+            result: get("result")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+            session: get("session_id").and_then(Value::as_str).map(str::to_owned),
+            error,
+            denied: get("permission_denials")
+                .and_then(Value::as_array)
+                .map(|all| all.iter().map(describe_denial).collect())
+                .unwrap_or_default(),
+        })
+    }
+}
+
+/// One denied permission as a short line: the tool and the most telling part of its input.
+fn describe_denial(denial: &Value) -> String {
+    let tool = denial
+        .get("tool_name")
+        .and_then(Value::as_str)
+        .unwrap_or("a tool");
+    let input = denial.get("tool_input");
+    let said = [
+        "command",
+        "file_path",
+        "path",
+        "url",
+        "pattern",
+        "description",
+    ]
+    .iter()
+    .find_map(|key| input?.get(*key)?.as_str().map(str::to_owned))
+    .or_else(|| input.map(Value::to_string))
+    .unwrap_or_default();
+    let line = format!("{tool} {said}")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    line.chars().take(DENIED_LIMIT).collect()
+}
 
 #[cfg(test)]
 mod tests;

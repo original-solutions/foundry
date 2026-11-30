@@ -7,7 +7,13 @@ use super::*;
 
 #[test]
 fn the_scripts_hold_no_claude_flag_so_the_arguments_after_them_are_the_only_flags() {
-    for script in [LAUNCH_SCRIPT, BODY_SCRIPT, PROBE_SCRIPT, READ_SCRIPT, END_SCRIPT] {
+    for script in [
+        LAUNCH_SCRIPT,
+        BODY_SCRIPT,
+        PROBE_SCRIPT,
+        READ_SCRIPT,
+        END_SCRIPT,
+    ] {
         for flag in ["--resume", "--model", "--effort"] {
             assert!(!script.contains(flag), "{flag} is in a script");
         }
@@ -354,9 +360,7 @@ esac
         }
 
         fn wait_gone(&self, n: u32) {
-            self.wait("the supervisor to go", || {
-                self.probe(n).starts_with("gone")
-            });
+            self.wait("the supervisor to go", || self.probe(n).starts_with("gone"));
         }
     }
 
@@ -391,7 +395,7 @@ esac
             }
             for pid in pids {
                 let line = cmdline(pid);
-                if [SLEEP, CHILD_SLEEP, HELD_SLEEP, "foundry-supervisor", "claude"]
+                if [SLEEP, CHILD_SLEEP, HELD_SLEEP, "supervisor.sh"]
                     .iter()
                     .any(|marker| line.contains(marker))
                 {
@@ -431,9 +435,15 @@ esac
                 "high"
             ]
         );
-        assert_eq!(read(&rig.fake("stdin")), "/factory-build acme/widgets#7 /body\n");
+        assert_eq!(
+            read(&rig.fake("stdin")),
+            "/factory-build acme/widgets#7 /body\n"
+        );
         let turn = rig.turn(1);
-        assert_eq!(read(&turn.join("line")), "/factory-build acme/widgets#7 /body\n");
+        assert_eq!(
+            read(&turn.join("line")),
+            "/factory-build acme/widgets#7 /body\n"
+        );
         let pid: u32 = read(&turn.join("pid")).trim().parse().unwrap();
         assert!(pid > 1);
         assert!(read(&turn.join("start")).trim().parse::<u64>().unwrap() > 0);
@@ -512,7 +522,11 @@ esac
         rig.wait_gone(1);
         assert_eq!(rig.probe(1), "gone none\n");
 
-        for (n, mode, published) in [(2, "empty", false), (3, "garbage", false), (4, "notice", true)] {
+        for (n, mode, published) in [
+            (2, "empty", false),
+            (3, "garbage", false),
+            (4, "notice", true),
+        ] {
             let sub = Rig::new();
             assert!(sub.launch(1, &[], "x", mode).status.success());
             sub.wait_gone(1);
@@ -571,7 +585,10 @@ esac
         assert!(out.status.success(), "{out:?}");
         let file = rig.dir().join("body-1.md");
         assert_eq!(read(&file), "the body\nsecond line");
-        assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(
+            fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
         assert_eq!(
             fs::metadata(rig.dir()).unwrap().permissions().mode() & 0o777,
             0o700
