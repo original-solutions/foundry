@@ -1136,10 +1136,16 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
         );
         return report;
     }
-    // 1. The config, read again only when the default branch's head moved.
+    // 1. The config, read again only when the default branch's head moved. A host's owed stops
+    // and removals are carried on whatever the config read gave, while the lease is held.
     let config = match read_config(world, memo) {
         Ok(config) => config,
-        Err(error) => return failed(world, memo, report, pass, error),
+        Err(error) => {
+            if world.guard.check().is_ok() {
+                world.worker.tidy();
+            }
+            return failed(world, memo, report, pass, error);
+        }
     };
     // 2. The lease.
     let Ok(generation) = world.guard.check() else {
@@ -1405,9 +1411,10 @@ pub(super) fn store_status(
 /// Writes `status` as this machine's record, and keeps it on the report.
 fn write(world: &World<'_>, report: &mut PassReport, mut status: FactoryStatus) {
     status.credential = world.credential.clone();
-    // Only the holder's status speaks for the project's workspaces.
+    // Only the holder's status speaks for the project's workspaces, as they stand once the pass
+    // has acted.
     if status.holds {
-        status.to_remove = world.view.to_remove();
+        status.to_remove = world.worker.to_remove();
     }
     let mut store = world.store.lock().unwrap_or_else(PoisonError::into_inner);
     if let Err(error) = store_status(&mut store, world.me, status.clone()) {
@@ -3400,6 +3407,9 @@ mod tests {
             self.note("tidy");
             self.inner.tidy();
         }
+        fn to_remove(&self) -> Vec<HostWorkspace> {
+            self.inner.to_remove()
+        }
     }
 
     // ----- the rig -----
@@ -3772,19 +3782,20 @@ mod tests {
             assert_eq!(tidies(&rig), 1);
             rig.pass();
             assert_eq!(tidies(&rig), 2);
-            // Whatever the config says: one that does not load, and one that cannot be read.
-            rig.hub.lock().config = format!("{CONFIG}  autonomy: nonsense\n");
-            rig.pass();
-            assert!(rig.status().idle.is_some());
-            assert_eq!(tidies(&rig), 3);
-            rig.hub.lock().config = CONFIG.into();
+            // Whatever the config says: one that cannot be read.
             rig.hub.fail("git/ref/heads/main", 1);
             rig.pass();
-            assert_eq!(tidies(&rig), 4);
+            assert_eq!(tidies(&rig), 3);
             rig.lease = LeaseState::Unknown { reason: "x" };
             rig.guard = Box::new(Lost);
             rig.pass();
-            assert_eq!(tidies(&rig), 4);
+            assert_eq!(tidies(&rig), 3);
+            // And one that does not load.
+            let mut rig = Rig::new();
+            rig.hub.lock().config = format!("{CONFIG}  autonomy: nonsense\n");
+            rig.pass();
+            assert!(rig.status().idle.is_some());
+            assert_eq!(tidies(&rig), 1);
         }
 
         #[test]

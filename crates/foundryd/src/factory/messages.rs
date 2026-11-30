@@ -242,13 +242,14 @@ pub fn stuck(reason: &str, prepared: Option<&str>, work: Option<&WorkLeft>) -> S
     )
 }
 
-/// What a stuck comment adds for a run on a host: its workspace is stopped and kept, and when it
-/// is removed (P2c, V7). The days are [`HOST_KEPT_FOR`](crate::factory::runs::stop::HOST_KEPT_FOR)'s.
-pub fn kept_on_host(kind: HostKind) -> String {
+/// What a stuck comment adds for a run on a host that kept its workspace: the workspace is
+/// stopped and kept, and is removed when the issue leaves `factory:stuck` or `kept_for` after the
+/// stop (P2c, V7).
+pub fn kept_on_host(kind: HostKind, kept_for: std::time::Duration) -> String {
     let host = match kind {
         HostKind::Vims => "Vims",
     };
-    let days = crate::factory::runs::stop::HOST_KEPT_FOR.as_secs() / (24 * 60 * 60);
+    let days = kept_for.as_secs() / (24 * 60 * 60);
     format!(
         "Its {host} workspace is stopped and kept. It is removed when this issue leaves `factory:stuck`, or {days} days after the stop, whichever comes first."
     )

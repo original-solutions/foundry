@@ -1964,7 +1964,8 @@ fn a_lost_lease_sends_nothing() {
         Rig::scope(),
     )
     .unwrap();
-    assert!(lost.keep(build_id()).is_err());
+    // The stop is already owed, so keep records nothing; archive must write, and cannot.
+    lost.keep(build_id()).unwrap();
     assert!(lost.archive(build_id()).is_err());
     lost.tidy();
     assert_eq!(rig.fake.calls().len(), calls);

@@ -670,10 +670,20 @@ pub fn apply_actions(
                             work.as_ref(),
                         ),
                     };
-                    // A run on a host keeps its stopped workspace for a while (P2c, V7).
-                    let body = match ctx.project.host {
-                        Some(kind) => format!("{body}\n\n{}", messages::kept_on_host(kind)),
-                        None => body,
+                    // A run claimed at a host keeps its stopped workspace for a while (P2c, V7).
+                    let host = at
+                        .machine
+                        .as_deref()
+                        .and_then(|claimed| match claimed.parse() {
+                            Ok(super::worker::Target::Host(kind)) => Some(kind),
+                            _ => None,
+                        });
+                    let body = match host {
+                        Some(kind) if at.worktree.is_some() => format!(
+                            "{body}\n\n{}",
+                            messages::kept_on_host(kind, stop::HOST_KEPT_FOR)
+                        ),
+                        _ => body,
                     };
                     // The intent is found: the post may have landed, with text this pass no
                     // longer holds (the session's), so a newest comment of ours that opens as a

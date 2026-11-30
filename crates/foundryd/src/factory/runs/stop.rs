@@ -198,6 +198,7 @@ use crate::factory::ledger::Ledger;
 use crate::factory::ledger::events::{Cause, CauseStep, Event, names};
 use crate::factory::lifecycle::State;
 use crate::factory::messages::STOPPED_BY_HAND;
+use crate::factory::worker::Target;
 use crate::factory::worker::{Guard, WorkerError};
 
 /// How long a `pr-open` run's pull request, read open, is not read again: a pull request can
@@ -983,12 +984,16 @@ fn archive_one(
 /// stopped Vims workspace keeps its files, and Foundry's own rule removes it after 14 days.
 pub const HOST_KEPT_FOR: Duration = Duration::from_secs(14 * 24 * 60 * 60);
 
-/// Whether a finished run's workspaces on a host have been kept for [`HOST_KEPT_FOR`] since the
-/// run's `finished` event, on the wall clock events are stamped with: the time is the run's own,
-/// so a new lease holder counts from the same stop. A fleet run's are kept while its issue is
-/// stuck, however long.
-fn kept_long_enough(ctx: &RunContext<'_>, events: &[RunEvent]) -> bool {
-    if ctx.project.host.is_none() {
+/// Whether a finished run claimed at a host has kept its workspaces for [`HOST_KEPT_FOR`] since
+/// its `finished` event, on the wall clock events are stamped with: the time is the run's own,
+/// so a new lease holder counts from the same stop. A run claimed on the fleet keeps its
+/// workspaces while its issue is stuck, however long, whatever host the project has since.
+fn kept_long_enough(ctx: &RunContext<'_>, events: &[RunEvent], seen: &Seen) -> bool {
+    let on_host = seen
+        .machine
+        .as_deref()
+        .is_some_and(|claimed| matches!(claimed.parse(), Ok(Target::Host(_))));
+    if !on_host {
         return false;
     }
     let Some(stopped) = events.iter().rev().find(|e| e.event == names::FINISHED) else {
@@ -999,7 +1004,8 @@ fn kept_long_enough(ctx: &RunContext<'_>, events: &[RunEvent]) -> bool {
 }
 
 /// The workspaces of a run that is finished: a run that did not go stuck has none to keep, and
-/// a stuck run's are kept until its issue leaves `factory:stuck`, or is closed or gone. The
+/// a stuck run's are kept until its issue leaves `factory:stuck`, or is closed or gone, or, for
+/// a run claimed at a host, until [`HOST_KEPT_FOR`] after the stop. The
 /// ledger of a finished run takes no line, so nothing is recorded: the fleet no longer showing
 /// a workspace is what says it was archived, and a call asked twice before it does is answered
 /// "not a live workspace".
@@ -1013,7 +1019,7 @@ fn sweep(
     if live.is_empty() {
         return Ok(ReconcileStep::Unchanged);
     }
-    if (seen.state == Some(State::Stuck) || begun(seen)) && !kept_long_enough(ctx, events) {
+    if (seen.state == Some(State::Stuck) || begun(seen)) && !kept_long_enough(ctx, events, seen) {
         match ctx.tracker.issue(ctx.repo(), run.issue()) {
             Ok(detail)
                 if !detail.closed

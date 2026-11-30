@@ -3,24 +3,26 @@
 //!
 //! Each is a keyed step, recorded in the run's `host_run` record before it is sent: `pause:<k>`
 //! and `start:<k>` for the k-th pause and the start after it, `cancel:<operation>` for what
-//! still runs, `stop` and `remove`. `end_sessions`, `keep` and `archive` only record what is
-//! owed (the workspace is `ending`, its `stop` or its `remove`) and carry it on at once; what
-//! Vims has not yet done is carried on again by [`VimsWorker::tidy`] each pass, by a new holder
-//! too, since the record says what is owed. So a stop or a removal asked while Vims cannot be
-//! reached is sent on the first pass that reaches it, and a run that goes stuck or is stopped
-//! does not wait on Vims.
+//! still runs, `stop` and `remove`. `keep` and `archive` only record what is owed (the
+//! workspace's `stop`, or its `remove`) and carry it on once; what Vims has not yet done is
+//! carried on again by [`VimsWorker::tidy`] each pass, by a new holder too, since the record
+//! says what is owed. So a stop or a removal asked while Vims cannot be reached is sent on the
+//! first pass that reaches it, and a run that goes stuck or is stopped does not wait on Vims.
 //!
-//! Once a workspace is ending it is never started again and sends no further setup step. Its
-//! remove is sent once nothing runs in it, and its record entry goes only when Vims says it has
-//! gone: a remove that timed out is no success, and a remove Vims refused is sent again under
-//! the next attempt, each pass, without making the run stuck. Ending a turn is #362's, and the
-//! room a create or a start needs is #364's.
+//! A workspace whose stop or removal is recorded is ending: it is never started again and sends
+//! no further setup step. `end_sessions` alone cancels what runs and leaves the workspace live,
+//! since P2 ends a workspace's sessions before it starts one there again. A remove is sent once
+//! nothing runs in the workspace, and the record lets the workspace go only when Vims says it
+//! has gone: a remove that timed out, or one answered with the workspace still there, is no
+//! success, and a remove Vims refused is sent again under the next attempt, each pass, without
+//! making the run stuck. Ending a turn is #362's, and the room a create or a start needs is
+//! #364's.
 
 use super::*;
 
 /// What a workspace that is ending says it waits on before its first carry-on in this holder's
 /// life.
-pub(super) const NOT_YET: &str = "its end has not been sent to Vims yet";
+const NOT_YET: &str = "its end has not been sent to Vims yet";
 
 /// What a workspace that is ending waits on while Vims cannot be reached.
 const AWAY: &str = "Vims cannot be reached, so the workspace may still be running";
@@ -53,6 +55,26 @@ fn rounds(entry: &VimsWorkspace) -> (u32, u32) {
     (newest("pause:"), newest("start:"))
 }
 
+/// The key of `step` of the workspace of `entry` at the attempt the record holds.
+fn key_at(run: &RunId, entry: &VimsWorkspace, step: &Step) -> Option<String> {
+    let attempt = entry.attempts.get(&step.to_string())?;
+    Some(key(run, entry.role, step, *attempt))
+}
+
+/// Whether a workspace Vims shows in `state` has had `step` done to it. A removal is never seen
+/// in a workspace that is still there.
+fn reached(step: &Step, state: &WorkspaceState) -> bool {
+    match step {
+        Step::Pause(_) => matches!(
+            state,
+            WorkspaceState::Paused | WorkspaceState::Asleep | WorkspaceState::Stopped
+        ),
+        Step::Start(_) => *state == WorkspaceState::Running,
+        Step::Stop => *state == WorkspaceState::Stopped,
+        _ => false,
+    }
+}
+
 /// What the record's Vims id is needed for and missing.
 fn no_vims_id(run: &RunId, role: Role) -> WorkerError {
     WorkerError::Failed(format!(
@@ -61,9 +83,10 @@ fn no_vims_id(run: &RunId, role: Role) -> WorkerError {
 }
 
 impl VimsWorker<'_> {
-    /// `step` of the workspace of `entry`, at the attempt the record holds: done already, its
-    /// operation looked up by its key and read, or sent when Vims never took the key. Only a
-    /// lost lease or a step the record does not hold is an error.
+    /// `step` of the workspace of `entry`, at the attempt the record holds: done already, seen
+    /// through with `vims show` when Vims answered it with the workspace, its operation looked up
+    /// by its key and read, or sent when Vims never took the key. Only a lost lease or a step the
+    /// record does not hold is an error.
     fn drive(
         &self,
         vims: &dyn Vims,
@@ -72,25 +95,19 @@ impl VimsWorker<'_> {
         step: &Step,
     ) -> Result<Came, WorkerError> {
         let workspace = workspace_id(run, entry.role);
-        let attempt = *entry.attempts.get(&step.to_string()).ok_or_else(|| {
+        let key = key_at(run, entry, step).ok_or_else(|| {
             WorkerError::Failed(format!("the record of {run} has no attempt of {step}"))
         })?;
-        let key = key(run, entry.role, step, attempt);
         if self.state.is_done(workspace, &key) {
             return Ok(Came::Done);
         }
-        let operation = match self.state.op(workspace, &key) {
-            Some(operation) => operation,
-            None => match vims.operations_by_key(&key) {
-                Err(error) => return Ok(Came::NoAnswer(said(&error))),
-                Ok(found) => match found.into_iter().next() {
-                    Some(operation) => {
-                        self.state.keep_op(workspace, &key, &operation.id);
-                        operation.id
-                    }
-                    None => return self.send_change(vims, run, entry, step, &key),
-                },
-            },
+        if self.state.is_shown(workspace, &key) {
+            return Ok(self.by_show(vims, entry, workspace, &key, step));
+        }
+        let operation = match self.op_for(vims, workspace, &key) {
+            Ok(Some(operation)) => operation,
+            Ok(None) => return self.send_change(vims, run, entry, step, &key),
+            Err(error) => return Ok(Came::NoAnswer(said(&error))),
         };
         Ok(match vims.operation(&operation) {
             Ok(shown) => self.came(workspace, &key, &shown),
@@ -114,6 +131,37 @@ impl VimsWorker<'_> {
                 operation.state,
                 text::for_comment(operation.error.as_deref().unwrap_or("no error given"))
             )),
+        }
+    }
+
+    /// `step`, which Vims answered with the workspace, as `vims show` gives the workspace now: a
+    /// removal is done once Vims no longer has it, and any other change once the workspace is in
+    /// the change's end state.
+    fn by_show(
+        &self,
+        vims: &dyn Vims,
+        entry: &VimsWorkspace,
+        workspace: WorkspaceId,
+        key: &str,
+        step: &Step,
+    ) -> Came {
+        let Some(vims_id) = entry.vims_id.as_deref() else {
+            return Came::Pending;
+        };
+        match vims.show(vims_id) {
+            Ok(shown) if reached(step, &shown.state) => {
+                self.state.mark_done(workspace, key);
+                Came::Done
+            }
+            Ok(_) => Came::Pending,
+            Err(VimsError::Refused { refusal, .. })
+                if refusal.code == "NOT_FOUND" && matches!(step, Step::Remove | Step::Stop) =>
+            {
+                self.state.mark_done(workspace, key);
+                Came::Done
+            }
+            Err(VimsError::Refused { refusal, .. }) => Came::Refused(refusal),
+            Err(error) => Came::NoAnswer(said(&error)),
         }
     }
 
@@ -149,7 +197,21 @@ impl VimsWorker<'_> {
                 self.state.keep_op(workspace, key, &operation.id);
                 self.came(workspace, key, &operation)
             }
-            Ok(Change::Workspace(_) | Change::Done) => {
+            // A cancel answered with the workspace has nothing more to show.
+            Ok(Change::Workspace(_)) if matches!(step, Step::Cancel(_)) => {
+                self.state.mark_done(workspace, key);
+                Came::Done
+            }
+            Ok(Change::Workspace(shown)) if reached(step, &shown.state) => {
+                self.state.mark_done(workspace, key);
+                Came::Done
+            }
+            // The workspace is not there yet: later passes see it through with `vims show`.
+            Ok(Change::Workspace(_)) => {
+                self.state.mark_shown(workspace, key);
+                Came::Pending
+            }
+            Ok(Change::Done) => {
                 self.state.mark_done(workspace, key);
                 Came::Done
             }
@@ -158,8 +220,8 @@ impl VimsWorker<'_> {
         })
     }
 
-    /// Writes `step` of the workspace of `role` at attempt 1 when the record holds no attempt
-    /// of it, and answers the entry as it stands.
+    /// Writes `step` of the workspace at attempt 1 when the record holds no attempt of it, and
+    /// answers the entry as it stands.
     fn owe(
         &self,
         run: &RunId,
@@ -204,19 +266,21 @@ impl VimsWorker<'_> {
         let k = if pauses > starts { pauses } else { pauses + 1 };
         let step = Step::Pause(k);
         let entry = self.owe(&run, entry, &step)?;
+        let failed = |what: String| {
+            tracing::warn!(
+                "factory: the {} workspace of {run} was not put at rest: {}",
+                entry.role,
+                text::for_comment(&what)
+            );
+            Ok(())
+        };
         match self.drive(vims, &run, &entry, &step)? {
             Came::NoAnswer(why) => Err(WorkerError::Unreachable(format!(
                 "putting the workspace at rest: {why}"
             ))),
-            Came::Refused(refusal) => {
-                tracing::warn!(
-                    "factory: Vims refused to put the {} workspace of {run} at rest: {}",
-                    entry.role,
-                    text::for_comment(&refusal.to_string())
-                );
-                Ok(())
-            }
-            Came::Done | Came::Pending | Came::Failed(_) => Ok(()),
+            Came::Refused(refusal) => failed(format!("Vims refused it: {refusal}")),
+            Came::Failed(why) => failed(why),
+            Came::Done | Came::Pending => Ok(()),
         }
     }
 
@@ -265,8 +329,8 @@ impl VimsWorker<'_> {
                 if vims
                     .show(vims_id)
                     .is_ok_and(|shown| shown.state == WorkspaceState::Running)
+                    && let Some(key) = key_at(&run, &entry, &step)
                 {
-                    let key = key(&run, entry.role, &step, entry.attempts[&step.to_string()]);
                     self.state.mark_done(workspace, &key);
                     return Ok(());
                 }
@@ -280,42 +344,40 @@ impl VimsWorker<'_> {
         }
     }
 
-    /// Records that the workspace's sessions are to end, then carries that on.
+    /// Cancels what still runs in the workspace, and leaves it live: no stop or removal is
+    /// recorded, so a session may be started in it again.
     pub(super) fn end_sessions_of(&self, workspace: WorkspaceId) -> Result<(), WorkerError> {
-        self.owe_end(workspace, None)
-    }
-
-    /// Records the workspace's end and its `stop`, then carries them on.
-    pub(super) fn keep_of(&self, workspace: WorkspaceId) -> Result<(), WorkerError> {
-        self.owe_end(workspace, Some(Step::Stop))
-    }
-
-    /// Records the workspace's end and its `remove`, then carries them on.
-    pub(super) fn archive_of(&self, workspace: WorkspaceId) -> Result<(), WorkerError> {
-        self.owe_end(workspace, Some(Step::Remove))
-    }
-
-    /// Marks the workspace ending, with `then` owed at attempt 1 when the record holds none,
-    /// written before anything is sent, and carries its end on. A workspace the records do not
-    /// hold is not Foundry's, or has gone. What Vims answers is the carry-on's to keep: only a
-    /// record that cannot be written, or a lost lease, is an error.
-    fn owe_end(&self, workspace: WorkspaceId, then: Option<Step>) -> Result<(), WorkerError> {
         let Some((run, entry)) = self.located(workspace) else {
             return Ok(());
         };
-        let then = then.map(|step| step.to_string());
-        let owed = then
-            .as_ref()
-            .is_none_or(|step| entry.attempts.contains_key(step));
-        if !entry.ending || !owed {
-            self.write_entry(&run, entry.role, |e| {
-                e.ending = true;
-                if let Some(step) = then {
-                    e.attempts.entry(step).or_insert(1);
-                }
-            })?;
-        }
         self.end(&run, entry.role)
+    }
+
+    /// Records the workspace's `stop`, then carries it on.
+    pub(super) fn keep_of(&self, workspace: WorkspaceId) -> Result<(), WorkerError> {
+        self.owe_end(workspace, &Step::Stop)
+    }
+
+    /// Records the workspace's `remove`, then carries it on.
+    pub(super) fn archive_of(&self, workspace: WorkspaceId) -> Result<(), WorkerError> {
+        self.owe_end(workspace, &Step::Remove)
+    }
+
+    /// Records `step` at attempt 1, written before anything is sent, and carries the end on
+    /// once; one already owed is left to [`tidy`](Self::tidy), so a call asked again in a pass
+    /// spends no second attempt. A workspace the records do not hold is not Foundry's, or has
+    /// gone. What Vims answers is the carry-on's to keep: only a record that cannot be written,
+    /// or a lost lease, is an error.
+    fn owe_end(&self, workspace: WorkspaceId, step: &Step) -> Result<(), WorkerError> {
+        let Some((run, entry)) = self.located(workspace) else {
+            return Ok(());
+        };
+        if entry.attempts.contains_key(&step.to_string()) {
+            return Ok(());
+        }
+        let role = entry.role;
+        self.owe(&run, entry, step)?;
+        self.end(&run, role)
     }
 
     /// Carries on the end of every workspace of the records that is ending, as far as Vims
@@ -345,6 +407,30 @@ impl VimsWorker<'_> {
         }
     }
 
+    /// The workspaces that are ending, as the records stand now, each with what is still owed
+    /// on it: `None` once every step asked has been done.
+    pub fn to_remove(&self) -> Vec<HostWorkspace> {
+        self.snapshot()
+            .iter()
+            .flat_map(|host| {
+                let HostRunBody::Vims(vims) = &host.body;
+                vims.workspaces
+                    .iter()
+                    .filter(|w| ending(w))
+                    .map(|w| HostWorkspace {
+                        kind: HostKind::Vims,
+                        run: host.run.clone(),
+                        name: workspace_name(&host.run, w.role),
+                        waits_on: self
+                            .state
+                            .owed(workspace_id(&host.run, w.role))
+                            .unwrap_or_else(|| Some(NOT_YET.to_owned())),
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
     /// One carry-on of the end of the workspace of `role`: what runs in it cancelled, its stop
     /// when owed, then its removal when owed and nothing runs. What is still owed is kept for
     /// the status.
@@ -365,7 +451,9 @@ impl VimsWorker<'_> {
                 Made::Named(vims_id) => {
                     entry = self.write_entry(run, role, |e| e.vims_id = Some(vims_id))?;
                 }
-                Made::Nothing => return self.let_go(run, role),
+                // Nothing to end: a workspace that is ending lets its record go.
+                Made::Nothing if ending(&entry) => return self.let_go(run, role),
+                Made::Nothing => return Ok(()),
                 Made::NoAnswer => return away(),
                 Made::Unsettled(why) => {
                     self.state.set_owed(workspace, Some(why));
@@ -405,9 +493,9 @@ impl VimsWorker<'_> {
                 Came::Pending => owed.push("its stop is under way".to_owned()),
                 Came::NoAnswer(_) => return away(),
                 Came::Refused(_) if self.stopped(vims, &entry) => {
-                    let attempt = entry.attempts[&Step::Stop.to_string()];
-                    self.state
-                        .mark_done(workspace, &key(run, role, &Step::Stop, attempt));
+                    if let Some(key) = key_at(run, &entry, &Step::Stop) {
+                        self.state.mark_done(workspace, &key);
+                    }
                 }
                 Came::Refused(refusal) => {
                     entry = self.again(run, &entry, &Step::Stop)?;
@@ -479,30 +567,19 @@ impl VimsWorker<'_> {
         ) {
             return Ok(None);
         }
-        let Some(step) = steps_of(entry)
-            .into_iter()
+        let Some(key) = steps_of(entry)
+            .iter()
             .rev()
-            .find(|step| entry.attempts.contains_key(&step.to_string()))
+            .find_map(|step| key_at(run, entry, step))
         else {
             return Ok(None);
         };
-        let key = key(run, entry.role, &step, entry.attempts[&step.to_string()]);
         if self.state.is_done(workspace, &key) {
             return Ok(None);
         }
-        let operation = match self.state.op(workspace, &key) {
-            Some(operation) => operation,
-            None => match vims.operations_by_key(&key) {
-                Ok(found) => match found.into_iter().next() {
-                    Some(operation) => {
-                        self.state.keep_op(workspace, &key, &operation.id);
-                        operation.id
-                    }
-                    // Vims never took it, and an ending workspace never sends it.
-                    None => return Ok(None),
-                },
-                Err(_) => return Err(()),
-            },
+        // Vims never took it, and an ending workspace never sends it.
+        let Some(operation) = self.op_for(vims, workspace, &key).map_err(drop)? else {
+            return Ok(None);
         };
         let runs = match vims.operation(&operation) {
             Ok(shown) => matches!(shown.state, OpState::Running | OpState::Other(_)),
@@ -519,24 +596,13 @@ impl VimsWorker<'_> {
     /// The workspace a create whose answer named none made, found by the create's key.
     fn made(&self, vims: &dyn Vims, run: &RunId, entry: &VimsWorkspace) -> Made {
         let workspace = workspace_id(run, entry.role);
-        let attempt = entry
-            .attempts
-            .get(&Step::Create.to_string())
-            .copied()
-            .unwrap_or(1);
-        let key = key(run, entry.role, &Step::Create, attempt);
-        let operation = match self.state.op(workspace, &key) {
-            Some(operation) => operation,
-            None => match vims.operations_by_key(&key) {
-                Ok(found) => match found.into_iter().next() {
-                    Some(operation) => {
-                        self.state.keep_op(workspace, &key, &operation.id);
-                        operation.id
-                    }
-                    None => return Made::Nothing,
-                },
-                Err(_) => return Made::NoAnswer,
-            },
+        let Some(key) = key_at(run, entry, &Step::Create) else {
+            return Made::Nothing;
+        };
+        let operation = match self.op_for(vims, workspace, &key) {
+            Ok(Some(operation)) => operation,
+            Ok(None) => return Made::Nothing,
+            Err(_) => return Made::NoAnswer,
         };
         match vims.operation(&operation) {
             Ok(shown) => match (shown.workspace, shown.state) {

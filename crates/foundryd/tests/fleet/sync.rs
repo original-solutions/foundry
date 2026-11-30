@@ -2054,7 +2054,6 @@ fn host_run(run: &RunId) -> FactoryBody {
                 attempts: [("create".to_owned(), 1)].into(),
                 vims_id: Some("wsp_1".into()),
                 session: None,
-                ending: false,
             }],
         }),
     })

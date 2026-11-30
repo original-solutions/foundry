@@ -534,11 +534,6 @@ pub struct VimsWorkspace {
     /// Claude Code's own session id, once turn 1 has reported it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
-    /// Its run was stopped, went stuck or moved on, and its sessions were asked to end (P2c,
-    /// V7): what runs in it is cancelled, and it is never started again. Not written while
-    /// false, so a record from before it reads as it always has.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub ending: bool,
 }
 
 /// One project's factory as one machine sees it, written by the acting coordinator each pass.
@@ -1341,7 +1336,6 @@ pub(crate) mod tests {
                         attempts: [("create".to_owned(), 1), ("provision:1".to_owned(), 3)].into(),
                         vims_id: Some("wsp_01".into()),
                         session: Some("5f3c1c8e-claude".into()),
-                        ending: true,
                     },
                     VimsWorkspace {
                         role: WorkspaceRole::Gate(2),
@@ -1351,7 +1345,6 @@ pub(crate) mod tests {
                         attempts: [("create".to_owned(), 2)].into(),
                         vims_id: None,
                         session: None,
-                        ending: false,
                     },
                 ],
             }),
@@ -1997,9 +1990,6 @@ pub(crate) mod tests {
         let gate = json["workspaces"][1].as_object().unwrap();
         assert!(!gate.contains_key("vims_id"), "{json}");
         assert!(!gate.contains_key("session"), "{json}");
-        // A workspace whose sessions were asked to end says so, and one not yet does not.
-        assert_eq!(json["workspaces"][0]["ending"], true, "{json}");
-        assert!(!gate.contains_key("ending"), "{json}");
     }
 
     #[test]
@@ -2028,7 +2018,6 @@ pub(crate) mod tests {
                                     .into(),
                                 vims_id: Some("wsp_9".into()),
                                 session: Some("s-1".into()),
-                                ending: false,
                             },
                             VimsWorkspace {
                                 role: WorkspaceRole::Build,
@@ -2038,7 +2027,6 @@ pub(crate) mod tests {
                                 attempts: BTreeMap::new(),
                                 vims_id: None,
                                 session: None,
-                                ending: false,
                             },
                         ],
                     }),

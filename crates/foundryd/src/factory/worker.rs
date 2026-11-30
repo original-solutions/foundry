@@ -135,10 +135,14 @@ pub trait Worker: Send + Sync {
     /// The output of `terminal`, from its end.
     fn tail(&self, terminal: TerminalId) -> Result<String, WorkerError>;
 
-    /// Ends every factory session of `workspace`.
+    /// Ends every factory session of `workspace`. The workspace stays usable: a session may be
+    /// started in it again.
     fn end_sessions(&self, workspace: WorkspaceId) -> Result<(), WorkerError>;
 
-    /// Archives `workspace`, forced: uncommitted work is lost.
+    /// Archives `workspace`, forced: uncommitted work is lost. On a host, `Ok` says the removal
+    /// is recorded and under way: [`tidy`](Worker::tidy) carries it on each pass, the workspace
+    /// stays in the view and in [`to_remove`](Worker::to_remove) until the host says it has
+    /// gone, and no other workspace of the issue is made until then.
     fn archive(&self, workspace: WorkspaceId) -> Result<(), WorkerError>;
 
     /// Takes one more step of the setup of a workspace that is still being set up. A host whose
@@ -155,13 +159,20 @@ pub trait Worker: Send + Sync {
     fn wake(&self, workspace: WorkspaceId) -> Result<(), WorkerError>;
 
     /// Keeps the workspace of a run that went stuck, with its files, and ends what it runs. The
-    /// fleet does nothing.
+    /// fleet does nothing. On a host, `Ok` says the stop is recorded and under way, as for
+    /// [`archive`](Worker::archive); the workspace is never started again.
     fn keep(&self, workspace: WorkspaceId) -> Result<(), WorkerError>;
 
     /// Carries on, once a pass under the lease guard, what a host still owes on the workspaces
     /// of runs that ended, went stuck or moved on: each stop and removal asked, until the host
     /// has done it. The fleet does nothing: its archive is one call.
     fn tidy(&self) {}
+
+    /// The workspaces on a host whose stop or removal was asked and that the host has not yet
+    /// said have gone, each with what is still owed on it, as they stand now. None on the fleet.
+    fn to_remove(&self) -> Vec<HostWorkspace> {
+        Vec::new()
+    }
 }
 
 /// Why the factory may no longer act.
@@ -354,12 +365,6 @@ pub trait FleetView: Send + Sync {
 
     /// The logins `target` holds tokens for, when it has said.
     fn held(&self, target: Target) -> Option<&MachineHeld>;
-
-    /// The project's workspaces on a host still to be removed, each with what is still owed on
-    /// it. None on the fleet.
-    fn to_remove(&self) -> Vec<HostWorkspace> {
-        Vec::new()
-    }
 }
 
 impl FleetView for StoreView {
@@ -635,6 +640,10 @@ impl Worker for Routed<'_> {
             host.tidy();
         }
     }
+
+    fn to_remove(&self) -> Vec<HostWorkspace> {
+        self.host.map(Worker::to_remove).unwrap_or_default()
+    }
 }
 
 /// What a pass read of a host, once: the host's side of a [`HostedView`].
@@ -650,12 +659,6 @@ pub trait HostSource: Send + Sync {
 
     /// How long the host has not answered: zero while it does.
     fn unreachable_for(&self) -> Duration;
-
-    /// The host's workspaces of runs that ended or moved on, which it has not yet said have
-    /// gone, each with what is still owed on it. None by default.
-    fn to_remove(&self) -> Vec<HostWorkspace> {
-        Vec::new()
-    }
 }
 
 /// What a pass reads when its project may be on a host: the fleet's [`StoreView`] and, for a
@@ -735,12 +738,6 @@ impl FleetView for HostedView<'_> {
             Target::Machine(_) => self.fleet.held(target),
             Target::Host(_) => None,
         }
-    }
-
-    fn to_remove(&self) -> Vec<HostWorkspace> {
-        self.host
-            .map(|(_, host)| host.to_remove())
-            .unwrap_or_default()
     }
 }
 
@@ -824,6 +821,8 @@ struct FakeState {
     delivered: BTreeMap<SessionId, u64>,
     /// The workspace each started session belongs to.
     homes: BTreeMap<SessionId, WorkspaceId>,
+    /// What `to_remove` answers.
+    to_remove: Vec<HostWorkspace>,
 }
 
 impl FakeState {
@@ -922,6 +921,12 @@ impl FakeWorker {
     }
 
     /// Queues an answer for [`Worker::keep`].
+    /// What [`Worker::to_remove`] answers from now on.
+    pub fn on_to_remove(&self, left: Vec<HostWorkspace>) -> &Self {
+        self.lock().to_remove = left;
+        self
+    }
+
     pub fn on_keep(&self, answer: Result<(), WorkerError>) -> &Self {
         self.lock().keep.push_back(answer);
         self
@@ -1085,6 +1090,10 @@ impl Worker for FakeWorker {
     fn tidy(&self) {
         // Answers nothing: recorded only.
         let _ = self.host_call(HostCall::Tidy);
+    }
+
+    fn to_remove(&self) -> Vec<HostWorkspace> {
+        self.lock().to_remove.clone()
     }
 }
 
