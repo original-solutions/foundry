@@ -10,6 +10,7 @@ mod factory;
 mod join;
 mod machine_settings;
 mod relay;
+mod schedule;
 mod sync;
 #[path = "../../src/test_env.rs"]
 mod test_env;
