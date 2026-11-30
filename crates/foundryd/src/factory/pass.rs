@@ -3236,11 +3236,18 @@ pub(crate) mod testing {
 }
 
 /// Whether a newer session is owed or on its way, so that the run's listed session is the old
-/// one: an interruption carried on, a relaunch decided and not yet named by a launch, or a
-/// feedback round with no session launched. A run whose session was lost with nothing decided
-/// (a launch, then the move to building, then nothing) is not.
+/// one: a resume owed, a relaunch decided and not yet named by a launch, or a feedback round with
+/// no session launched. A run whose session was lost with nothing decided (a launch, then the
+/// move to building, then nothing) is not.
+///
+/// The interruption arm is `resume.rs`'s `resume_owed` rule: an interruption not yet `sent`.
+/// `stop.rs`'s `building` uses a wider rule (`relaunch || !sent`) on purpose, for its own skip;
+/// it must not be copied here, because `relaunch` stays true after the relaunched session has
+/// launched.
 fn relaunching(seen: &Seen, events: &[foundry_proto::factory::RunEvent]) -> bool {
-    seen.interruption.is_some()
+    seen.interruption
+        .as_ref()
+        .is_some_and(|interruption| !interruption.sent)
         || super::runs::progress::pending_relaunch(seen).is_some()
         || feedback::round_pending(events)
 }
@@ -5600,7 +5607,6 @@ mod tests {
             rig.fleet_settings(|f| f.max_runs = 5);
             rig.hub.issue(3, &["factory:building"]);
             let plain = rig.run_in(3, 1, State::Building);
-            launched(&rig, &plain);
             rig.hub.issue(5, &["factory:building"]);
             let owed = rig.run_in(5, 1, State::Building);
             launched(&rig, &owed);
