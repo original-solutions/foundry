@@ -111,7 +111,12 @@
 //!   (`resume-turn-answered <session> <turn>`).
 //! - A session that finished or failed with no prompt and no turn shown (no turn record, or turn
 //!   0 with no prompt), and none of its turns read, never got going (#484). Its first turn is
-//!   asked of the worker once a pass: one it answers was written and is waited for, as above.
+//!   asked of the worker once a pass: one it answers was written and is waited for, as above,
+//!   but for no longer than [`TURN_FAILING_FOR`] (#614). The first answer is recorded
+//!   (`resume-turn-waiting <session> <turn> <generation> <ms>`) on the same clock and with the
+//!   same rules as `resume-turn-failing`, so a takeover or a reset clock starts the count again;
+//!   a turn record that shows clears it (`resume-turn-shown <session> <turn>`), and the turn is
+//!   then read as any other. A turn that has not shown by the limit sends the run stuck as below.
 //!   Any other answer, an error included, sends the run stuck at once in that pass
 //!   (`session-failed-at-launch`), with no resume spent, so a probe that never decides cannot
 //!   leave the run to `limits.minutes`. Nothing more is asked of the session's machine (no
@@ -378,6 +383,15 @@ pub const TURN_ANSWERED: &str = "resume-turn-answered ";
 /// sleep-counting clock. An owner that runs an older Foundry, or answers with a body that is
 /// not JSON, fails the same way on every pass, and the run would otherwise never be decided.
 pub const TURN_FAILING_FOR: Duration = UNREACHABLE_FOR;
+/// The step written when the worker first answers the probe of the first turn of a session that
+/// never got going (no prompt, no turn shown, none read), whose turn record has not shown:
+/// `resume-turn-waiting <session> <turn> <generation> <ms>`, as [`TURN_FAILING`] is written. A
+/// turn that has not shown [`TURN_FAILING_FOR`] from it sends the run stuck as one that failed at
+/// launch (#614).
+pub const TURN_WAITING: &str = "resume-turn-waiting ";
+/// The step written when the turn record of a session whose first turn was waited for shows,
+/// which clears the wait: `resume-turn-shown <session> <turn>`.
+pub const TURN_SHOWN: &str = "resume-turn-shown ";
 
 /// What one pass of [`advance`] or [`placed`] did.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1271,20 +1285,32 @@ fn ended(
             };
             // A session shown with no prompt and no turn, and with no turn of it read, never got
             // going, unless its first turn was written and the records have not synced: the
-            // worker is asked for it, once a pass. One it answers is waited for. Any other answer
+            // worker is asked for it, once a pass. One it answers is waited for, for
+            // `TURN_FAILING_FOR` from the first answer (`turn_waited_out`). Any other answer
             // decides, an error included, so a call that never decides cannot hold the run until
-            // its time limit.
+            // its time limit, and neither can a turn whose record never shows.
+            let waiting = waiting_since(events, session, 1);
             if seen.turn_read.is_none()
                 && ctx
                     .view
                     .session_turn(session)
                     .is_none_or(|turn| turn.turn == 0 && turn.prompts == 0)
             {
-                ctx.held()?;
+                let generation = ctx.held()?;
                 return Ok(match ctx.worker.turn(session, 1) {
-                    Ok(_) => None,
-                    Err(_) => Some(Ended::AtLaunch { session, what }),
+                    Ok(_) if !turn_waited_out(ctx, run, waiting, generation, session, 1)? => None,
+                    Ok(_) | Err(_) => Some(Ended::AtLaunch { session, what }),
                 });
+            }
+            // Its turn has shown since the first one was waited for: the wait is cleared, and the
+            // turn is read as any other.
+            if waiting.is_some() {
+                note(
+                    ctx,
+                    run,
+                    &format!("{TURN_SHOWN}{session} 1"),
+                    "resume-turn-shown",
+                )?;
             }
             // The newest unread turn shown is read; with none shown, the turn after the newest
             // read is asked for, since a turn record syncs apart from its session's and can be
@@ -1345,10 +1371,29 @@ fn ended(
 /// `turn` of `session` that is still on record: the newest `resume-turn-failing` line of that
 /// turn with no `resume-turn-answered` line of it after, in the ledger's order.
 fn failing_since(events: &[RunEvent], session: SessionId, turn: u64) -> Option<(u64, u64)> {
+    first_since(events, TURN_FAILING, TURN_ANSWERED, session, turn)
+}
+
+/// The lease generation and clock reading of the first answer to the probe of turn `turn` of
+/// `session`, a session that never got going, that is still on record: the newest
+/// `resume-turn-waiting` line of that turn with no `resume-turn-shown` line of it after.
+fn waiting_since(events: &[RunEvent], session: SessionId, turn: u64) -> Option<(u64, u64)> {
+    first_since(events, TURN_WAITING, TURN_SHOWN, session, turn)
+}
+
+/// The lease generation and clock reading on the newest `first` line of turn `turn` of
+/// `session` with no `cleared` line of that turn after it, in the ledger's order.
+fn first_since(
+    events: &[RunEvent],
+    first: &str,
+    cleared: &str,
+    session: SessionId,
+    turn: u64,
+) -> Option<(u64, u64)> {
     let key = format!("{session} {turn}");
     let mut since = None;
     for step in events.iter().filter_map(step_text) {
-        if let Some(rest) = step.strip_prefix(TURN_FAILING) {
+        if let Some(rest) = step.strip_prefix(first) {
             let parts: Vec<&str> = rest.split(' ').collect();
             if let [id, n, generation, ms] = parts.as_slice()
                 && format!("{id} {n}") == key
@@ -1356,7 +1401,7 @@ fn failing_since(events: &[RunEvent], session: SessionId, turn: u64) -> Option<(
             {
                 since = Some((generation, ms));
             }
-        } else if step.strip_prefix(TURN_ANSWERED) == Some(key.as_str()) {
+        } else if step.strip_prefix(cleared) == Some(key.as_str()) {
             since = None;
         }
     }
@@ -1377,6 +1422,37 @@ fn probe_failed(
     session: SessionId,
     turn: u64,
 ) -> Result<bool, RunError> {
+    counted_out(ctx, run, since, generation, TURN_FAILING, session, turn)
+}
+
+/// An answer to the probe of turn `turn` of `session`, a session that never got going, whose
+/// turn has not shown: whether it has not shown for [`TURN_FAILING_FOR`], counted on the
+/// sleep-counting clock from the first answer on record (`since`), with the same rules as
+/// [`probe_failed`]: with none, or one of another lease generation or above the clock now, the
+/// first answer is recorded now (#614).
+fn turn_waited_out(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    since: Option<(u64, u64)>,
+    generation: u64,
+    session: SessionId,
+    turn: u64,
+) -> Result<bool, RunError> {
+    counted_out(ctx, run, since, generation, TURN_WAITING, session, turn)
+}
+
+/// Whether [`TURN_FAILING_FOR`] has passed since `since` under `generation`, on the
+/// sleep-counting clock. With no such reading, `line` is recorded now with the generation and
+/// the clock's reading, and the count starts.
+fn counted_out(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    since: Option<(u64, u64)>,
+    generation: u64,
+    line: &str,
+    session: SessionId,
+    turn: u64,
+) -> Result<bool, RunError> {
     let now = u64::try_from(ctx.clock.now().as_millis()).unwrap_or(u64::MAX);
     if let Some(waited) = super::time_waited(since, generation, now) {
         return Ok(waited >= TURN_FAILING_FOR);
@@ -1384,8 +1460,8 @@ fn probe_failed(
     note(
         ctx,
         run,
-        &format!("{TURN_FAILING}{session} {turn} {generation} {now}"),
-        "resume-turn-failing",
+        &format!("{line}{session} {turn} {generation} {now}"),
+        line.trim_end(),
     )?;
     Ok(false)
 }
