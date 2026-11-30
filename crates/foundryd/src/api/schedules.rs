@@ -472,12 +472,16 @@ mod tests {
         let served = Served::new(move |_, s| s.projects = vec![p]).await;
         // The edges the route accepts: a name of the most bytes, and the last minute of the day.
         let mut asked_body = request(id);
-        asked_body["name"] = json!(format!("  {}  ", "n".repeat(NAME_AT_MOST)));
+        // 41 bytes trimmed, which safe_branch maps to 40: the bound is on the stored name.
+        asked_body["name"] = json!(format!("  {}  {}  ", "n".repeat(20), "n".repeat(19)));
         asked_body["when"] = json!({ "every": "weekday", "hour": 23, "minute": 59 });
         let (status, body) = served.post("/api/schedules", Some(asked_body)).await;
         assert_eq!(status, 201, "{body}");
         let stored = served.settings().schedules[&id_of(&body)].clone();
-        assert_eq!(stored.name, "n".repeat(NAME_AT_MOST));
+        assert_eq!(
+            stored.name,
+            format!("{}-{}", "n".repeat(20), "n".repeat(19))
+        );
         assert_eq!(stored.base, "main");
         assert_eq!(stored.project, id);
         assert_eq!(stored.prompt, "update the dependencies");
@@ -491,7 +495,7 @@ mod tests {
         );
         assert_eq!(stored.zone, "Australia/Brisbane");
         assert!(!stored.paused);
-        let mut asked = held(id, &"n".repeat(NAME_AT_MOST), false);
+        let mut asked = held(id, &format!("{}-{}", "n".repeat(20), "n".repeat(19)), false);
         asked.when = When::Weekday {
             hour: 23,
             minute: 59,
@@ -511,7 +515,15 @@ mod tests {
         for good in ["sonnet", "claude-opus-5-5"] {
             assert!(one_word("model", good).is_ok(), "{good}");
         }
-        for bad in ["", "-x", "--dangerously", "two words", "tab\there", "nl\n"] {
+        for bad in [
+            "",
+            "-x",
+            "--dangerously",
+            "two words",
+            "tab\there",
+            "nl\n",
+            "a\u{7}b",
+        ] {
             assert!(one_word("model", bad).is_err(), "{bad:?}");
         }
     }
