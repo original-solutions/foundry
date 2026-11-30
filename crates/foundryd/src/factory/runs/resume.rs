@@ -1102,7 +1102,10 @@ const STUCK_TURN: &str = "turn-unreadable";
 const STUCK_AT_LAUNCH: &str = "session-failed-at-launch";
 /// The codes of a run that is a person's at once, with no resume spent and nothing more asked
 /// of the session's machine: its owner refused the probe, or the session has ended before it got
-/// going. `decide` and `finish_own_stuck` both read this list.
+/// going. `decide` and `finish_own_stuck` both read this list, and end no sessions for it. The
+/// one call `finish_own_stuck` makes for one of them is the read again of a first turn its
+/// machine answered and whose record did not show ([`first_turn_unshown`]), as the first try
+/// read it.
 const ASK_NOTHING_MORE: [&str; 2] = [STUCK_TURN, STUCK_AT_LAUNCH];
 const OWN_STUCK_CODES: [&str; 10] = [
     STUCK_GONE,
