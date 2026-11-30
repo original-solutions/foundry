@@ -244,6 +244,7 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
             { on: Boolean(values[keyOn(p.id)]), paused: Boolean(values[keyPaused(p.id)]), logins: parseLogins(String(values[keyLogins(p.id)])) },
             // Only a priority that differs from the saved one is sent; otherwise the stored one stays.
             changes.some((c) => c.key === keyPriority(p.id)) ? (String(values[keyPriority(p.id)]) as Priority) : undefined,
+            String(now[keyPriority(p.id)]) as Priority,
           );
           return true;
         } catch (e) {

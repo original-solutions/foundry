@@ -45,14 +45,16 @@ export const sameLogins = (a: string[], b: string[]): boolean => a.length === b.
  * the switch and pause it answers are what it holds, and each login is then the one sent at its
  * position, none when none was, and the default login the daemon named (which is no secret) when a
  * turn-on sent none. A priority is sent only when `priority` is given, so a save that leaves it out
- * keeps the stored one.
+ * keeps the stored one. `held` is the priority the caller holds for the project; it is used only
+ * when the answer is unreadable and no priority was sent, and the priority then given back is the
+ * one sent, else `held`, else the answer's.
  */
-export async function saveProjectFactory(id: string, factory: FactoryEdit, priority?: Priority): Promise<ProjectFactory> {
+export async function saveProjectFactory(id: string, factory: FactoryEdit, priority?: Priority, held?: Priority): Promise<ProjectFactory> {
   const logins = factory.logins.map((login) => login.trim()).filter((login) => login !== "");
   const { factory: answer, unreadable, defaultLogin } = await setProjectFactory(id, { on: factory.on, paused: factory.paused, ...(logins.length === 0 ? {} : { logins }), ...(priority === undefined ? {} : { priority }) });
   if (!unreadable) return answer;
   const shown = logins.length === 0 && defaultLogin !== undefined ? [defaultLogin] : answer.logins.map((_, i) => logins[i] ?? "").filter((login) => login !== "");
-  return { ...answer, logins: shown, login: shown[0] ?? "" };
+  return { ...answer, logins: shown, login: shown[0] ?? "", priority: priority ?? held ?? answer.priority };
 }
 
 /** The field of a project's factory setting a refusal is shown beside. */
