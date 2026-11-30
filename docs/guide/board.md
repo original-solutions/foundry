@@ -16,14 +16,20 @@ The colours keep clear of the state colours, so a face never reads as a state. E
 
 Each workspace is one card. The coloured bar on its left edge takes the colour of its most urgent terminal.
 
-- **Title.** The workspace name. Click it to open its most urgent terminal. Below it, the project and the branch, led by the project's face. A workspace that sits on a commit, with no branch, shows the first 7 characters of that commit instead, such as `demo · fedcba9`.
-- **Factory mark.** A workspace the factory builds in has a violet **factory #N** after its name, where N is the issue it builds. Click it to open the issue on GitHub. Its line in the board's list has the same mark. In the Sessions list the mark is short, **#N**, since the workspace's name already says it is a factory task.
+- **Title.** The workspace name. Click it to peek at its most urgent terminal (see [Peek at a session](#peek-at-a-session)). Below it, the project and the branch, led by the project's face. A workspace that sits on a commit, with no branch, shows the first 7 characters of that commit instead, such as `demo · fedcba9`.
+- **A factory run's card** is headed by its project instead, led by the project's face, since the workspace's name only repeats the issue. Below it are the issue as a violet **#N**, which opens the issue on GitHub, **PR #N** once the run has opened its pull request, which opens the pull request, and the machine it runs on. Where the run stands is the name of its lane, so the card does not repeat it. A screen reader still names the card by its workspace, so a run's gate card and its build card stay apart.
 - **Machine name.** Shown at the right of the title when the fleet has more than one machine.
-- **Terminals.** One row per session or shell, most urgent first. A row has its state glyph, its name, and its state label. For a session on this machine, the row also has the title it took from its first prompt, and underneath what it is doing right now, such as "Edit src/auth/redirect.ts" or the question it asked you. Click a row to open that terminal. A card shows four rows, then "+N more". A workspace with none says "No terminals", and on this machine offers **New session** and **New shell** beside it.
+- **Terminals.** One row per session or shell, most urgent first. A row has its state glyph, its name, and its state label. For a session on this machine, the row also has the title it took from its first prompt, and underneath what it is doing right now, such as "Edit src/auth/redirect.ts" or the question it asked you. Click a row to peek at that terminal; `⌘`-click it (`Ctrl`-click on Windows and Linux) to open it. A card shows four rows, then "+N more". A workspace with none says "No terminals", and on this machine offers **New session** and **New shell** beside it.
 - **What Claude said.** When a session on this machine is **Ready** or **Ended**, what Claude said at the end of its last turn shows under its row, three lines at a time. Click it to read it all.
 - **Reply.** For a **Ready** session, reading it all also opens a reply box. Type and press `Enter` to answer without leaving the board. The reply goes into the session's terminal as if you typed it there. Since what Claude said shows only for sessions on this machine, so does the box.
 - **Next step.** The first **Ready** session of a workspace on this machine also gets buttons under its row, such as **Commit 1 file**, **Push 1 commit**, **Open a PR**, **Fix failing checks** or **Address the review**. Press one and Foundry types that instruction to Claude for you. [Next steps for an idle session](sessions.md#next-steps-for-an-idle-session) lists them all.
 - **Archive.** The small box button at the top right of a card. With a mouse it shows when you point at the card. See [End, clear and archive](sessions.md#end-clear-and-archive).
+
+### Peek at a session
+
+Clicking a session or shell on a card, or a card's title, opens a panel at the right of the board instead of leaving it. It shows the terminal's state and workspace, what its session was asked, what it is doing now, its last turn's steps, what Claude said and what the workspace changed, live as the board is. The cards stay in view beside it: click another session to peek at that one instead. **Open terminal** opens the full terminal. `Esc`, the **✕** button, or a click anywhere outside the panel closes it. On a phone it covers the board.
+
+The steps and the changes are read only for terminals on this machine. For one on another machine the panel says where it runs, and **Open terminal** shows its screen.
 
 ### The changes line
 
@@ -72,8 +78,8 @@ Above the cards, a line counts each stage and sums the work, for example "3 only
 
 A card shows everything above. The list puts each workspace on one line, so a fleet of dozens fits on a screen, in the same groups and order:
 
-- **Glyphs.** One per terminal, in the same order as a card's rows. Click one to open that terminal, or right-click it for its menu. With more than three terminals, the line shows two and "+N".
-- **Name.** Click it to open the most urgent terminal. Below it, the project and the branch.
+- **Glyphs.** One per terminal, in the same order as a card's rows. Click one to peek at that terminal, `⌘`-click it to open it, or right-click it for its menu. With more than three terminals, the line shows two and "+N".
+- **Name.** Click it to peek at the most urgent terminal. Below it, the project and the branch. A factory run's line is named by its project, with its **#N**, **PR #N** and machine beside it, as its card is.
 - **What it is doing.** The most urgent terminal's state, then the question it asks you, the tool it runs, or the first line of what Claude said last. Point at that line to read all of it.
 - **Changes.** Lines added and removed and how many files are uncommitted, or "No changes". Click it to open the changes sheet. It is read the same way as a card's changes line, so a line for another machine's workspace has no changes, and says "Archiving…" there while that workspace is being archived. A failed read says "Not read".
 
