@@ -217,7 +217,9 @@ use super::placing::{self, Reserved, Slots};
 use super::runs::building::{self, BuildStep, LimitStep};
 use super::runs::feedback::{self, FeedbackStep};
 use super::runs::gating::{self, GateStep};
-use super::runs::progress::{read_placement, read_progress};
+use super::runs::progress::{
+    newest_round_machine, read_placement, read_progress, sessions_of, stuck_machine, workspaces_of,
+};
 use super::runs::resume::{self, ResumeStep};
 use super::runs::start::{self, ClaimOutcome, StartStep};
 use super::runs::stop::{self, ReconcileStep, StopStep};
@@ -2471,7 +2473,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                         sessions: sessions_of(&k.seen),
                         retryable: super::runs::retryable(&k.seen),
                         approved_at: k.seen.approved_at.clone(),
-                        machine: last_session_machine(&k.seen),
+                        machine: stuck_machine(&k.seen),
                     });
                 }
                 _ if k.info.unreadable || !k.info.confirmed => {}
@@ -2582,7 +2584,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                         sessions: progress.as_ref().map(sessions_of).unwrap_or_default(),
                         retryable: progress.as_ref().is_some_and(super::runs::retryable),
                         approved_at: progress.as_ref().and_then(|seen| seen.approved_at.clone()),
-                        machine: progress.as_ref().and_then(last_session_machine),
+                        machine: progress.as_ref().and_then(stuck_machine),
                     });
                 }
             }
@@ -2666,72 +2668,10 @@ impl PassResults {
     }
 }
 
-/// The session a run's progress says it launched last, as a list of at most one.
-fn sessions_of(seen: &super::runs::progress::Seen) -> Vec<SessionId> {
-    seen.thread_id
-        .as_deref()
-        .and_then(|s| s.parse().ok().map(SessionId))
-        .into_iter()
-        .collect()
-}
-
-/// The workspaces a run's progress names, oldest first: the build workspace, then each resume and
-/// feedback round's, none twice.
-fn workspaces_of(seen: &super::runs::progress::Seen) -> Vec<WorkspaceId> {
-    let mut listed: Vec<WorkspaceId> = seen
-        .workspace
-        .as_deref()
-        .and_then(|w| w.parse().ok().map(WorkspaceId))
-        .into_iter()
-        .collect();
-    for round in &seen.round_workspaces {
-        if let Some(id) = round.workspace.parse().ok().map(WorkspaceId)
-            && !listed.contains(&id)
-        {
-            listed.push(id);
-        }
-    }
-    listed
-}
-
-/// The machine its newest round named, when that round's workspace is the newest listed.
-fn newest_round_machine(seen: &super::runs::progress::Seen) -> Option<MachineId> {
-    let newest = workspaces_of(seen).pop();
-    let build = seen
-        .workspace
-        .as_deref()
-        .and_then(|w| w.parse().ok().map(WorkspaceId));
-    seen.round_workspaces
-        .iter()
-        .rev()
-        .find(|round| round.workspace.parse().ok().map(WorkspaceId) == newest)
-        .filter(|_| build != newest)
-        .and_then(|round| round.machine.as_deref().and_then(machine_id))
-}
-
 /// The machine of a run's newest workspace: the machine its newest round named, when that
 /// round's workspace is the newest listed; otherwise the claim's. `None` when neither parses.
 fn live_machine_of(seen: &super::runs::progress::Seen) -> Option<MachineId> {
     newest_round_machine(seen).or_else(|| seen.machine.as_deref().and_then(machine_id))
-}
-
-/// The machine of a run's newest workspace, where its last session ran or was to run, as the
-/// ledger writes it (a machine id, or the kind of a host): the machine its newest round named,
-/// when that round's workspace is the newest listed; else the machine its claim moved to; else
-/// the claim's. Placement reads [`live_machine_of`], which ignores a moved claim.
-pub(crate) fn run_machine(seen: &super::runs::progress::Seen) -> Option<String> {
-    newest_round_machine(seen)
-        .map(|machine| machine.to_string())
-        .or_else(|| seen.claim_moved.clone())
-        .or_else(|| seen.machine.clone())
-}
-
-/// [`run_machine`] for a run that placed a session; `None` for one that placed none.
-pub(crate) fn last_session_machine(seen: &super::runs::progress::Seen) -> Option<String> {
-    if sessions_of(seen).is_empty() {
-        return None;
-    }
-    run_machine(seen)
 }
 
 /// A machine id as the ledger writes one.
@@ -8507,6 +8447,21 @@ mod tests {
             let mut rig = Rig::new();
             let run = stuck_run_reporting(&rig, 5, false, None);
             steps(&rig, &run, &resumed(5));
+            assert_eq!(held_of(&mut rig, 5).machine, Some(mover().to_string()));
+        }
+
+        #[test]
+        fn a_stuck_run_whose_last_round_was_feedback_on_another_machine_names_that_machine() {
+            let mut rig = Rig::new();
+            let run = stuck_run_reporting(&rig, 5, false, None);
+            steps(
+                &rig,
+                &run,
+                &[
+                    format!("feedback-machine 1 {}", mover()),
+                    format!("feedback-workspace 1 {}", round_workspace(5, 2)),
+                ],
+            );
             assert_eq!(held_of(&mut rig, 5).machine, Some(mover().to_string()));
         }
 

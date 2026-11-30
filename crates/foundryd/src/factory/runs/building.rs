@@ -1364,10 +1364,11 @@ mod tests {
         assert_eq!(rig.sim.writes(), Vec::<String>::new());
     }
 
-    /// The machine a stuck comment of `run` names: its last session's, as the settings name it.
+    /// The machine a stuck comment of `run` names (`progress::stuck_machine`), as the settings
+    /// name it.
     fn stuck_machine(rig: &Rig, run: &RunId) -> Option<String> {
         let seen = rig.ctx().seen(run).unwrap();
-        crate::factory::pass::last_session_machine(&seen)
+        crate::factory::runs::progress::stuck_machine(&seen)
             .map(|machine| rig.ctx().machine_name(machine))
     }
 

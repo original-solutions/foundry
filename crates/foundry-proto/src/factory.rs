@@ -685,9 +685,9 @@ pub struct HeldUp {
     /// retry checks the issue text against this approval.
     #[serde(default)]
     pub approved_at: Option<String>,
-    /// The machine of the run's newest workspace, where its last session ran or was to run, as
-    /// the run's ledger writes it: a machine id, or the kind of a host. `None` for a run that
-    /// placed no session and in a status from a peer built before held-up runs named it.
+    /// The machine of the run's newest placed session or workspace, as the run's ledger writes
+    /// it: a machine id, or the kind of a host. `None` for a run that placed no session and in a
+    /// status from a peer built before held-up runs named it.
     #[serde(default)]
     pub machine: Option<String>,
 }

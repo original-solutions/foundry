@@ -507,8 +507,9 @@ pub struct Progress {
     pub thread_id: Option<String>,
     /// The id of the build workspace, once the worker answered its create.
     pub worktree: Option<String>,
-    /// The machine of the run's newest workspace as the ledger writes it ([`pass::run_machine`]),
-    /// which the status comment names; a relaunch sets it to its target.
+    /// The machine of the run's newest workspace as the ledger writes it
+    /// ([`progress::run_machine`]), which the status comment names; a relaunch sets it to its
+    /// target.
     pub machine: Option<String>,
     /// The run's newest pull request, for the status comment; none when absent.
     pub pr: Option<u64>,
@@ -558,7 +559,7 @@ pub fn progress_from(run: &RunId, step: CauseStep, seen: &Seen, fallback: State)
         state: seen.state.unwrap_or(fallback),
         thread_id: seen.thread_id.clone(),
         worktree: seen.worktree.clone().or_else(|| seen.workspace.clone()),
-        machine: super::pass::run_machine(seen),
+        machine: progress::run_machine(seen),
         pr: seen.last_pr.as_ref().map(|pull| pull.pr),
         stop: None,
         seen: seen.clone(),
@@ -673,8 +674,7 @@ pub fn apply_actions(
                             base: ctx.config.base.clone(),
                         })
                     });
-                    let machine =
-                        super::pass::last_session_machine(&at.seen).map(|m| ctx.machine_name(m));
+                    let machine = progress::stuck_machine(&at.seen).map(|m| ctx.machine_name(m));
                     let body = match &at.stop {
                         None => messages::stuck(
                             "the factory stopped this run",
@@ -3740,6 +3740,28 @@ mod tests {
                 .rfind(|c| c.contains("Factory status:"))
                 .unwrap();
             assert!(status.contains("- Machine: foundry-w7\n"), "{status}");
+        }
+
+        #[test]
+        fn a_run_whose_last_round_was_feedback_on_another_machine_names_it_in_the_stuck_comment() {
+            let mut rig = Rig::new();
+            let moved_to = MachineId(uuid::Uuid::from_u128(0x7));
+            rig.settings.machines = vec![
+                named_machine(machine(), "foundry-w2"),
+                named_machine(moved_to, "foundry-w7"),
+            ];
+            let run = run_id(1);
+            building(&rig, &run);
+            rig.step(&run, &format!("feedback-machine 1 {moved_to}"));
+            rig.step(
+                &run,
+                "feedback-workspace 1 00000000-0000-0000-0000-000000000b22",
+            );
+            let mut at = progress(&rig, &run, State::Building);
+            let _ = go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
+            let comment = stuck_comment(&rig);
+            assert!(comment.contains("Machine: foundry-w7\n\n"), "{comment}");
+            assert!(!comment.contains("foundry-w2"), "{comment}");
         }
 
         #[test]

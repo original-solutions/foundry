@@ -7,7 +7,8 @@
 //!
 //! It also holds the readers the run steps share, once: a step's text ([`step_text`],
 //! [`numbered`], [`highest`]), the names of a run's workspaces, the ones the fleet shows
-//! ([`live_workspaces`]) and whether the issue text still stands ([`text_stop`]).
+//! ([`live_workspaces`]), whether the issue text still stands ([`text_stop`]) and the machine
+//! a run's comments name ([`run_machine`]).
 //!
 //! Where it differs from the runner:
 //!
@@ -26,7 +27,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use foundry_proto::factory::{RunEvent, RunId};
-use foundry_proto::ids::{MachineId, WorkspaceId};
+use foundry_proto::ids::{MachineId, SessionId, WorkspaceId};
 use serde_json::Value;
 
 use super::{RunContext, RunError, TextAnswer};
@@ -1715,6 +1716,71 @@ pub(super) fn numbered<'a>(step: &'a str, prefix: &str, n: u32) -> Option<&'a st
 /// A machine id as the ledger writes one.
 pub(super) fn parse_machine(text: &str) -> Option<MachineId> {
     uuid::Uuid::parse_str(text).ok().map(MachineId)
+}
+
+/// The session a run's progress says it launched last, as a list of at most one.
+pub(crate) fn sessions_of(seen: &Seen) -> Vec<SessionId> {
+    seen.thread_id
+        .as_deref()
+        .and_then(|s| s.parse().ok().map(SessionId))
+        .into_iter()
+        .collect()
+}
+
+/// The workspaces a run's progress names, oldest first: the build workspace, then each resume and
+/// feedback round's, none twice.
+pub(crate) fn workspaces_of(seen: &Seen) -> Vec<WorkspaceId> {
+    let mut listed: Vec<WorkspaceId> = seen
+        .workspace
+        .as_deref()
+        .and_then(|w| w.parse().ok().map(WorkspaceId))
+        .into_iter()
+        .collect();
+    for round in &seen.round_workspaces {
+        if let Some(id) = round.workspace.parse().ok().map(WorkspaceId)
+            && !listed.contains(&id)
+        {
+            listed.push(id);
+        }
+    }
+    listed
+}
+
+/// The machine its newest round named, when that round's workspace is the newest listed.
+pub(crate) fn newest_round_machine(seen: &Seen) -> Option<MachineId> {
+    let newest = workspaces_of(seen).pop();
+    let build = seen
+        .workspace
+        .as_deref()
+        .and_then(|w| w.parse().ok().map(WorkspaceId));
+    seen.round_workspaces
+        .iter()
+        .rev()
+        .find(|round| round.workspace.parse().ok().map(WorkspaceId) == newest)
+        .filter(|_| build != newest)
+        .and_then(|round| round.machine.as_deref().and_then(parse_machine))
+}
+
+/// The machine of a run's newest placed session or workspace, as the ledger writes it (a
+/// machine id, or the kind of a host): the machine its newest round named, when that round's
+/// workspace is the newest listed; else the machine its claim moved to; else the claim's. A
+/// resume or a moved claim whose setup has not started a session yet is named by the machine it
+/// was placed on, the one whose setup is to look at. Placement reads `pass::live_machine_of`,
+/// which ignores a moved claim.
+pub(crate) fn run_machine(seen: &Seen) -> Option<String> {
+    newest_round_machine(seen)
+        .map(|machine| machine.to_string())
+        .or_else(|| seen.claim_moved.clone())
+        .or_else(|| seen.machine.clone())
+}
+
+/// The machine a stuck run's comment and attention item name: [`run_machine`], for a run that
+/// placed a session; `None` for one that placed none.
+pub(crate) fn stuck_machine(seen: &Seen) -> Option<String> {
+    if sessions_of(seen).is_empty() {
+        return None;
+    }
+    run_machine(seen)
 }
 
 /// The highest number `field` holds in the `event` lines of `events`, 0 for none.

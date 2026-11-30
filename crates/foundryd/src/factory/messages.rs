@@ -230,7 +230,8 @@ fn work_left_sentence(work: &WorkLeft) -> String {
 /// How a comment names the machine `target` (a [`Target`], or its text as a ledger writes it):
 /// a fleet machine by its name in `machines` (the fleet as the shared settings list it), else
 /// by its id, which the comment's hider then hides; a host as its kind displays; text that is
-/// neither as written. The one lookup of a machine's name in the factory's comments.
+/// neither as written. The one lookup of a machine's name, for the factory's comments and,
+/// through `Fleet::name`, for the attention list.
 pub fn machine_name(target: impl std::fmt::Display, machines: &[Machine]) -> String {
     let text = target.to_string();
     match text.parse::<Target>() {
@@ -248,7 +249,8 @@ pub fn machine_name(target: impl std::fmt::Display, machines: &[Machine]) -> Str
 /// `prepared` comes from [`prepare_session_text`] or [`prepare_output_tail`]; without it the
 /// comment has no code block. `work`, when the session had a branch, adds a paragraph after the
 /// reason that says where the work is. `machine`, when the run placed a session, is the name of
-/// the machine its last session ran on, and gets a paragraph of its own right after the reason.
+/// the machine of its newest placed session or workspace (`runs::progress::stuck_machine`), and
+/// gets a paragraph of its own right after the reason.
 pub fn stuck(
     reason: &str,
     prepared: Option<&str>,
@@ -2882,13 +2884,12 @@ mod tests {
             );
         }
 
+        /// The machine `id` of the fleet, named `name` in the shared settings.
         fn named(id: u128, name: &str) -> foundry_proto::settings::Machine {
-            foundry_proto::settings::Machine {
-                id: foundry_proto::ids::MachineId(uuid::Uuid::from_u128(id)),
-                name: name.into(),
-                address: String::new(),
-                key: String::new(),
-            }
+            crate::factory::runs::testing::named_machine(
+                foundry_proto::ids::MachineId(uuid::Uuid::from_u128(id)),
+                name,
+            )
         }
 
         #[test]

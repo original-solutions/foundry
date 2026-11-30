@@ -95,7 +95,7 @@ use crate::api::edit_status;
 use crate::clock::Clock;
 use crate::coordinator::{self, Coordinator};
 use crate::factory::github::{OtherKind, Retried, Tracker, TrackerError};
-use crate::factory::messages::TIME_LIMIT;
+use crate::factory::messages::{TIME_LIMIT, machine_name};
 use crate::factory::runs::building::SESSION_WAITING;
 use crate::factory::status::{Freshness, believed};
 use crate::machine::{Over, over_limits};
@@ -190,13 +190,9 @@ pub struct Fleet {
 }
 
 impl Fleet {
-    /// `machine`'s name in the shared settings, else its id.
+    /// `machine`'s name in the shared settings, else its id, by [`machine_name`].
     pub fn name(&self, machine: MachineId) -> String {
-        self.settings
-            .machines
-            .iter()
-            .find(|m| m.id == machine)
-            .map_or_else(|| machine.to_string(), |m| m.name.clone())
+        machine_name(machine, &self.settings.machines)
     }
 
     /// An item of `kind` about `about` on `machine`.
@@ -667,10 +663,7 @@ fn factory_items(
                             "The factory's run of {} on {} is stuck",
                             issue(&held.run),
                             // A machine id, or the kind of a host as the ledger writes it.
-                            crate::factory::messages::machine_name(
-                                machine,
-                                &fleet.settings.machines
-                            )
+                            machine_name(machine, &fleet.settings.machines)
                         ),
                         None => format!("The factory's run of {} is stuck", issue(&held.run)),
                     },
@@ -2271,6 +2264,29 @@ mod tests {
             items[0].what
         );
         assert!(!items[0].what.contains("trilogy-mac"), "{}", items[0].what);
+    }
+
+    #[test]
+    fn a_stuck_run_on_a_machine_the_settings_do_not_name_names_its_id() {
+        let mut world = World::new();
+        let project = world.factory_project(true);
+        let mut status = holding(project, 3, 7);
+        let gone = MachineId(uuid::Uuid::from_u128(
+            0xa1b2_c3d4_e5f6_4718_a93a_4b5c_6d7e_8f90,
+        ));
+        assert!(world.settings.machines.iter().all(|m| m.id != gone));
+        status.held_up.push(HeldUp {
+            machine: Some(gone.to_string()),
+            ..held_up(12, HeldUpKind::Stuck, "the gate failed 3 times")
+        });
+        world.status(world.peer, status);
+        let items = world.of(Kind::RunStuck);
+        assert_eq!(items.len(), 1, "{items:?}");
+        assert!(
+            items[0].what.contains(&format!("on {gone} is stuck: ")),
+            "{}",
+            items[0].what
+        );
     }
 
     #[test]
