@@ -728,6 +728,15 @@ describe("a factory run's stage", () => {
     expect([working.label, working.fullLabel]).toEqual(["Working", "Working"]);
   });
 
+  it("keeps a live run's starting and unreachable sessions in their own state", () => {
+    const fresh = [sample(ME, 1), workspace(ME, "w1", "fac/1027-2"), terminal(ME, "t1", "w1"), session(ME, "s1", "w1", "t1", "starting"), terminal(ME, "t2", "w1"), session(ME, "s2", "w1", "t2", "unreachable")];
+    const live = withFactory(fleet(fresh, settings()), factoryStatus("p1", { [run]: ["w1"] }))[0].workspaces[0];
+    expect(rows(live).map((r) => [r.label, r.fullLabel])).toEqual([
+      ["Starting", "Starting"],
+      ["Unreachable", "Unreachable"],
+    ]);
+  });
+
   it("leaves a workspace no run tends with its terminals' own labels", () => {
     const own = rows(fleet(records(), settings())[0].workspaces[0]);
     expect(own.map((r) => r.label)).toEqual(["Ended", "Working", "Needs you", "Ready", "Ended", "Failed · exit 2", "Open"]);
