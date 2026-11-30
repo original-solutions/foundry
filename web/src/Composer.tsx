@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
-import { cannotFetch, listMachines, type Project } from "./api";
+import { cannotFetch, listMachines, type Project, type When } from "./api";
 import { safeBranch, sameBranch } from "./branch";
 import { clearComposerDraft, forgetSentDraft, useComposerDraft, type Draft } from "./composerDraft";
 import { promptOf, sendKey, SparkIcon } from "./FirstPrompt";
@@ -12,6 +12,7 @@ import { Projects } from "./Projects";
 import { BranchIcon, leftOver, PlannedList, SplitButton, useStartEach, type Planned } from "./SplitTasks";
 import { ITEM, listOf } from "./tasks";
 import { ProjectFace } from "./ProjectFace";
+import { browserZone, createSchedule, days, slotText, type NewSchedule } from "./scheduleApi";
 
 /**
  * Makes a workspace, then starts a session in it (`makeWorkspace`), saying which `step` it is on
@@ -159,6 +160,13 @@ function planOf(items: string[], project: Project | undefined, workspaces: Works
  * keeping its project, base, model and machine. A box in a dialog passes `keep={false}`: each
  * opening starts from what it is given. The Projects chip and "Add a project" open the Projects
  * dialog, and a project added there is the one chosen.
+ *
+ * A `schedulable` box (the New task dialog's) has a Repeat control. With a repeat chosen the task
+ * is not started but scheduled: a time (and a day, for Every week) is asked for, it runs on any
+ * machine with room, it is one task (no split), and its name is a stem each run adds its date to,
+ * so it is sent as the task names it, with no check against the open workspaces. Schedule sends it
+ * to `POST /api/schedules` in the browser's zone, and the box stays to say its next run, with the
+ * `doneLabel` button, or the daemon's refusal.
  */
 export function Composer({
   mode,
@@ -173,6 +181,7 @@ export function Composer({
   keep = true,
   initialTask = "",
   initialMachine = "",
+  schedulable = false,
 }: {
   mode: "page" | "bar";
   /** The task box's id, so a heading elsewhere can label it. */
@@ -195,6 +204,8 @@ export function Composer({
   initialTask?: string;
   /** The machine the box opens set to: empty for this machine, `"choose"`, or another machine's id. */
   initialMachine?: string;
+  /** Whether the task can repeat on a schedule instead of starting now. */
+  schedulable?: boolean;
 }) {
   const [draft, change] = useComposerDraft(id, { task: initialTask, machine: initialMachine }, keep);
   const { task, name, base, model, projectId, machine } = draft;
@@ -216,14 +227,22 @@ export function Composer({
   /** Whether a task written as a list makes a workspace per item. */
   const [split, setSplit] = useState(false);
   const each = useStartEach();
+  /** How the task repeats, when it is scheduled: empty to start it now. */
+  const [repeat, setRepeat] = useState<"" | When["every"]>("");
+  /** The time a repeat runs at, as `HH:MM`, and the day of a weekly one. */
+  const [time, setTime] = useState("09:00");
+  const [day, setDay] = useState<Extract<When, { every: "week" }>["day"]>("mon");
+  const schedule = useMutation({ mutationFn: createSchedule });
+  const repeating = schedulable && repeat !== "";
   const project = projects.find((p) => p.id === projectId) ?? projects[0];
   const prompt = promptOf(task);
-  const suggestions = freeNames(taskName(task), project, workspaces);
+  // A schedule's name is a stem each run adds its date and time to: it is not checked against the open workspaces, nor numbered.
+  const suggestions = repeating ? [taskName(task)].filter(Boolean) : freeNames(taskName(task), project, workspaces);
   const suggested = suggestions[0] ?? "";
   const chosen = name.trim() || suggested;
   // A suggested name is taken only when no number frees it: its branch is cut before the number.
   const unfree = !suggested && taskName(task) ? taskName(task) : "";
-  const taken = name.trim() ? holder(name.trim(), project, workspaces) : unfree ? holder(unfree, project, workspaces) : undefined;
+  const taken = repeating ? undefined : name.trim() ? holder(name.trim(), project, workspaces) : unfree ? holder(unfree, project, workspaces) : undefined;
   const { create, step, made } = launch;
   const warning = create.data?.warning ?? null;
   const models = [...new Set(["opus", "sonnet", ...workspaces.flatMap((w) => w.sessions.map((s) => s.model))])];
@@ -235,14 +254,33 @@ export function Composer({
   // While a split start runs, the plan is the one sent, so workspaces arriving do not renumber it.
   const sent = each.run.isPending ? each.run.variables : undefined;
   const plan = sent ? sent.map((input) => ({ name: input.name, then: input.then, prompt: input.prompt ?? "" })) : split && items ? planOf(items, project, workspaces) : undefined;
-  const busy = create.isPending || each.run.isPending;
-  const ready = plan
-    ? Boolean(project && model.trim()) && plan.every((p) => p.name) && !busy
-    : Boolean(project && chosen && model.trim()) && !taken && !busy && !made;
+  const busy = create.isPending || each.run.isPending || schedule.isPending;
+  /** When a schedule runs, from the Repeat, time and day chosen; undefined with no repeat or no time. */
+  const when = repeating ? whenOf(repeat, time, day) : undefined;
+  const ready = repeating
+    ? Boolean(project && prompt && chosen && model.trim() && when) && !busy && !schedule.isSuccess
+    : plan
+      ? Boolean(project && model.trim()) && plan.every((p) => p.name) && !busy
+      : Boolean(project && chosen && model.trim()) && !taken && !busy && !made;
   // Why Start is off, on its tooltip, for the gaps the box does not already point at (a taken name has its amber line, and no project its own).
-  const startOff = ready || busy || made || !project ? undefined : !plan && !chosen ? "Write a task, or name the workspace, to start" : !model.trim() ? "Name the model to run" : undefined;
+  const startOff =
+    ready || busy || made || !project || schedule.isSuccess
+      ? undefined
+      : repeating
+        ? !prompt
+          ? "Write the task to schedule"
+          : !model.trim()
+            ? "Name the model to run"
+            : !when
+              ? "Set the time it runs at"
+              : undefined
+        : !plan && !chosen
+          ? "Write a task, or name the workspace, to start"
+          : !model.trim()
+            ? "Name the model to run"
+            : undefined;
   const bar = mode === "bar";
-  const open = !bar || focused || managing || task !== "" || name !== "" || busy || create.isError || each.run.isSuccess;
+  const open = !bar || focused || managing || task !== "" || name !== "" || busy || create.isError || each.run.isSuccess || schedule.isError || schedule.isSuccess;
   const ended = each.run.data;
   const trouble = ended && (ended.missed.length > 0 || ended.warned.length > 0) ? ended : undefined;
   // Read only once the box is open: the board's closed bar shows no machine.
@@ -290,6 +328,12 @@ export function Composer({
 
   const submit = () => {
     if (!ready || !project) return;
+    if (repeating) {
+      if (!prompt || !when) return;
+      const sending: NewSchedule = { project: project.id, base: base.trim(), name: chosen, model: model.trim(), prompt, when, zone: browserZone() };
+      schedule.mutate(sending);
+      return;
+    }
     sentDraft.current = draft;
     each.run.reset();
     if (plan) {
@@ -334,6 +378,7 @@ export function Composer({
       change({ task: "", name: "" });
       create.reset();
       each.run.reset();
+      schedule.reset();
       setSplit(false);
     }
   };
@@ -446,7 +491,49 @@ export function Composer({
                   ))}
                 </datalist>
               </label>
-              {others.length === 0 ? (
+              {schedulable && (
+                <label className="flex items-center gap-1.5">
+                  <select
+                    name="repeat"
+                    aria-label="Repeat"
+                    value={repeat}
+                    onChange={(e) => {
+                      const next = e.target.value as typeof repeat;
+                      setRepeat(next);
+                      schedule.reset();
+                      // A repeated task is one task: the split is hidden, and cleared so it does not come back on its own.
+                      if (next !== "") setSplit(false);
+                    }}
+                    className={`${inlineField} font-sans`}
+                  >
+                    <option value="">Don't repeat</option>
+                    <option value="day">Every day</option>
+                    <option value="weekday">Weekdays</option>
+                    <option value="week">Every week</option>
+                  </select>
+                </label>
+              )}
+              {repeating && repeat === "week" && (
+                <label className="flex items-center gap-1.5">
+                  on
+                  <select name="day" aria-label="Day" value={day} onChange={(e) => setDay(e.target.value as typeof day)} className={`${inlineField} font-sans`}>
+                    {days.map((d) => (
+                      <option key={d.day} value={d.day}>
+                        {d.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+              {repeating && (
+                <label className="flex items-center gap-1.5">
+                  at
+                  <input type="time" name="time" aria-label="Time" required value={time} onChange={(e) => setTime(e.target.value)} className={inlineField} />
+                </label>
+              )}
+              {repeating ? (
+                <span>Runs on any machine with room</span>
+              ) : others.length === 0 ? (
                 <span>on this machine</span>
               ) : (
                 <label className="flex items-center gap-1.5">
@@ -465,7 +552,7 @@ export function Composer({
               <span className="ml-auto flex items-center gap-2">
                 <kbd className="rounded border border-neutral-700 px-1.5 py-0.5 text-[10px] text-neutral-500 pointer-coarse:hidden">{sendKey}</kbd>
                 <button type="submit" disabled={!ready} title={startOff} className={`${primaryButton} px-3 py-1`}>
-                  {plan ? `Start ${plan.length}` : "Start"}
+                  {repeating ? "Schedule" : plan ? `Start ${plan.length}` : "Start"}
                 </button>
               </span>
             </div>
@@ -503,7 +590,7 @@ export function Composer({
                 </code>
               </>
             )}
-            {items && <SplitButton count={items.length} split={false} disabled={busy} onToggle={() => setSplit(true)} />}
+            {items && !repeating && <SplitButton count={items.length} split={false} disabled={busy} onToggle={() => setSplit(true)} />}
           </div>
         )}
 
@@ -564,10 +651,33 @@ export function Composer({
             )}
           </div>
         )}
+        {repeating && schedule.isSuccess && (
+          <div role="status" className="flex flex-wrap items-center gap-2 px-1 text-sm text-emerald-300">
+            <span className="min-w-0 flex-1">{schedule.data.next === null ? "Scheduled." : `Scheduled. Next run ${slotText(schedule.data.next, schedule.variables?.zone ?? browserZone())}.`}</span>
+            <button type="button" onClick={done} className="text-neutral-300 underline decoration-neutral-600 underline-offset-4 hover:text-neutral-100">
+              {doneLabel}
+            </button>
+          </div>
+        )}
+        {repeating && schedule.isError && (
+          <p role="alert" className="px-1 text-sm text-red-400">
+            {schedule.error.message}
+          </p>
+        )}
       </form>
       <Projects open={managing} onOpenChange={setManaging} projects={projects} onAdded={(added) => change({ projectId: added })} />
     </>
   );
+}
+
+/** The `When` a Repeat, a time as `HH:MM` and a day give; undefined for a time that is blank or not a time. */
+function whenOf(every: When["every"], time: string, day: Extract<When, { every: "week" }>["day"]): When | undefined {
+  const at = /^(\d{2}):(\d{2})/.exec(time);
+  if (!at) return undefined;
+  const hour = Number(at[1]);
+  const minute = Number(at[2]);
+  if (hour > 23 || minute > 59) return undefined;
+  return every === "week" ? { every, day, hour, minute } : { every, hour, minute };
 }
 
 /** Items that failed, one entry per reason, in the order each reason first came. */

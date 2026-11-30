@@ -495,12 +495,28 @@ describe("NewTask repeat", () => {
     expect(within(dialog).queryByRole("button", { name: "Start 2" })).toBeNull();
   });
 
-  it("skips the open-workspace name check: a schedule's name is a stem, sent as the task names it", async () => {
+  it("skips the renumbering past the open workspaces: a schedule's name is a stem, sent as the task names it", async () => {
     inZone("Australia/Brisbane");
     const calls = mockFetch(json(201, { id: "s9", next: TUE_9AM_BRISBANE }));
     await renderApp(<Harness />);
     const dialog = await show();
     fireEvent.change(taskBox(dialog), { target: { value: "Fix login" } });
+    expect(within(dialog).getByLabelText("Branch").textContent).toBe("fix-login-2");
+
+    choose(dialog, "weekday");
+    expect(within(dialog).getByLabelText("Branch").textContent).toBe("fix-login");
+    fireEvent.click(button(dialog, "Schedule"));
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect((calls[0].body as { name: string }).name).toBe("fix login");
+  });
+
+  it("skips the open-workspace name check on a typed name", async () => {
+    inZone("Australia/Brisbane");
+    const calls = mockFetch(json(201, { id: "s9", next: TUE_9AM_BRISBANE }));
+    await renderApp(<Harness />);
+    const dialog = await show();
+    fireEvent.change(taskBox(dialog), { target: { value: "Bump the deps" } });
+    fireEvent.change(within(dialog).getByLabelText("Workspace name"), { target: { value: "fix login" } });
     expect(within(dialog).getByText(/already has a workspace on/)).toBeDefined();
 
     choose(dialog, "weekday");
