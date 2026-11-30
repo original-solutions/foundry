@@ -86,7 +86,7 @@ use foundry_proto::factory::{
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::record::{AnyRecord, Session, Terminal};
 use foundry_proto::settings::{
-    Edit, Project, SettingKey, SettingValue, SharedSettings, Stamp, StampKey,
+    Day, Edit, Project, SettingKey, SettingValue, SharedSettings, Stamp, StampKey, When,
 };
 use foundry_proto::state::{SessionState, TerminalState};
 use serde::Serialize;
@@ -593,6 +593,21 @@ pub fn fleet_items(fleet: &Fleet, factory: &FactoryFleet<'_>) -> Vec<Item> {
                     None => "the host of a project".to_owned(),
                 }
             }
+            SettingKey::Schedule(id) => {
+                let held = fleet.settings.schedules.get(id).or_else(|| {
+                    [&overwritten.kept, &overwritten.lost]
+                        .into_iter()
+                        .flatten()
+                        .find_map(|value| match value {
+                            SettingValue::Schedule(schedule) => Some(schedule),
+                            _ => None,
+                        })
+                });
+                match held {
+                    Some(schedule) => format!("the schedule {}", schedule.name),
+                    None => "a schedule".to_owned(),
+                }
+            }
         };
         items.push(fleet.item(
             Kind::SettingOverwritten,
@@ -902,6 +917,39 @@ fn value_text(fleet: &Fleet, value: Option<&SettingValue>) -> String {
                 text.push_str(", claims paused");
             }
             text
+        }
+        Some(SettingValue::Schedule(schedule)) => {
+            let mut text = format!(
+                "{} \u{b7} {} \u{b7} {}",
+                schedule.name,
+                when_in_words(&schedule.when),
+                schedule.zone
+            );
+            if schedule.paused {
+                text.push_str(" \u{b7} paused");
+            }
+            text
+        }
+    }
+}
+
+/// When a schedule runs, in words: `Every day at 09:00`, `Weekdays at 09:00` or
+/// `Every Monday at 09:00`. The prompt is never part of it.
+fn when_in_words(when: &When) -> String {
+    match when {
+        When::Day { hour, minute } => format!("Every day at {hour:02}:{minute:02}"),
+        When::Weekday { hour, minute } => format!("Weekdays at {hour:02}:{minute:02}"),
+        When::Week { day, hour, minute } => {
+            let day = match day {
+                Day::Mon => "Monday",
+                Day::Tue => "Tuesday",
+                Day::Wed => "Wednesday",
+                Day::Thu => "Thursday",
+                Day::Fri => "Friday",
+                Day::Sat => "Saturday",
+                Day::Sun => "Sunday",
+            };
+            format!("Every {day} at {hour:02}:{minute:02}")
         }
     }
 }
