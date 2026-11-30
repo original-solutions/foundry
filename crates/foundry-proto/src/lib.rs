@@ -6,6 +6,8 @@ pub mod messages;
 pub mod record;
 pub mod settings;
 pub mod state;
+#[cfg(test)]
+mod wire_ts;
 
 /// Serializes a finite `f64`, and refuses NaN and infinity, which JSON cannot carry:
 /// serde_json would write them as `null`, and the receiver would reject the whole message.
