@@ -4,8 +4,10 @@
 //!
 //! - `POST /api/machines/{id}/limits` `{max_sessions, max_load_per_core, min_free_disk_gb}`:
 //!   sets a listed machine's limits, `204`. The disk limit is stored in bytes, rounded down. A
-//!   `max_sessions` that is not a whole number of at least 1, a `max_load_per_core` that is not
-//!   finite and above 0, or a `min_free_disk_gb` that is not finite and at least 0 is `422`.
+//!   `max_sessions` of 0 pauses the machine: placement starts no new session there, while a
+//!   gate, which has none, still goes to it. A `max_sessions` that is not a whole number of at
+//!   least 0, a `max_load_per_core` that is not finite and above 0, or a `min_free_disk_gb` that
+//!   is not finite and at least 0 is `422`.
 //! - `POST /api/machines/{id}/limits/clear`: removes the machine's limits, `204`.
 //!
 //! An id the machine list does not hold is `404`. Nothing is sent when a request is refused,
@@ -79,11 +81,11 @@ fn checked(wanted: &Wanted) -> Result<Limits, ApiError> {
     let sessions = wanted.max_sessions.unwrap_or(f64::NAN);
     if !sessions.is_finite()
         || sessions.fract() != 0.0
-        || sessions < 1.0
+        || sessions < 0.0
         || sessions > f64::from(u32::MAX)
     {
         return Err(unprocessable(format!(
-            "the maximum sessions is a whole number from 1 to {}",
+            "the maximum sessions is a whole number from 0 to {}",
             u32::MAX
         )));
     }
@@ -441,6 +443,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn no_sessions_is_taken_and_pauses_the_machine_for_placement() {
+        let other = MachineId::random();
+        let served = Served::new(|_, _| {}).await;
+
+        let (status, body) = served
+            .limit(served.me, &wanted(json!(0), json!(1.5), json!(20)))
+            .await;
+
+        assert_eq!(status, 204, "{body}");
+        assert_eq!(served.settings().limits[&served.me].max_sessions, 0);
+        // Idle, and still passed over for a busier machine with no limits.
+        served.sample(served.me, 0, 0.1, 100_000_000_000);
+        served.sample(other, 3, 0.9, 100_000_000_000);
+        let online = BTreeSet::from([served.me, other]);
+        let placed = crate::placement::place(
+            &served.samples(&[served.me, other]),
+            &served.settings().limits,
+            &online,
+        );
+        assert_eq!(placed, Ok(other));
+    }
+
+    #[tokio::test]
     async fn the_most_sessions_a_u32_holds_is_taken() {
         let served = Served::new(|_, _| {}).await;
 
@@ -489,7 +514,6 @@ mod tests {
         let served = Served::new(|_, _| {}).await;
         let seq = served.settings().seq;
         let bad = [
-            wanted(json!(0), json!(1), json!(1)),
             wanted(json!(2.5), json!(1), json!(1)),
             wanted(json!(-1), json!(1), json!(1)),
             wanted(json!(4_294_967_296_u64), json!(1), json!(1)),
@@ -542,6 +566,22 @@ mod tests {
             );
         }
         assert_eq!(served.settings().seq, seq);
+    }
+
+    #[tokio::test]
+    async fn a_session_limit_out_of_range_is_refused_with_the_range_from_0() {
+        let served = Served::new(|_, _| {}).await;
+        for sessions in [json!(-1), json!(4_294_967_296_u64), json!(0.5)] {
+            let (status, answer) = served
+                .limit(served.me, &wanted(sessions.clone(), json!(1), json!(1)))
+                .await;
+            assert_eq!(status, 422, "{sessions}: {answer}");
+            assert_eq!(
+                error_of(&answer),
+                "the maximum sessions is a whole number from 0 to 4294967295",
+                "{sessions}"
+            );
+        }
     }
 
     #[tokio::test]

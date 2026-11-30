@@ -165,6 +165,19 @@ describe("Machines", () => {
       expect(within(card("studio")).getByRole("heading", { name: "studio" })).toBeDefined();
     });
 
+    it("says Paused on the card of a machine whose session limit is 0, and on no other", async () => {
+      const paused = settings({ ...limited, limits: { [ME]: { max_sessions: 0, max_load_per_core: 1.5, min_free_disk: 4_355_500_000 } } });
+      await renderApp(<Machines machines={fleet(records, paused)} history={{}} here={ME} connected />);
+
+      expect(within(card("studio")).getByText("Paused")).toBeDefined();
+      expect(within(card("laptop")).queryByText("Paused")).toBeNull();
+    });
+
+    it("says nothing of a pause for a machine with room under its limits", async () => {
+      await renderApp(<Machines machines={fleet(records, limited)} history={{}} here={ME} connected />);
+      expect(screen.queryByText("Paused")).toBeNull();
+    });
+
     it("keeps the status, the version and starting a task on each card", async () => {
       await renderApp(<Machines machines={fleet(records, limited)} history={{}} here={ME} connected onCreate={() => {}} />);
 
