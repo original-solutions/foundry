@@ -1,6 +1,6 @@
-//! When a schedule runs: three pure functions over a [`Schedule`] and a time. A slot is an
-//! instant, in milliseconds since the epoch, that a schedule's [`When`] gives on one civil date
-//! of its own zone.
+//! When a schedule runs, and the loop that starts it. A slot is an instant, in milliseconds since
+//! the epoch, that a schedule's [`When`] gives on one civil date of its own zone. Three pure
+//! functions over a [`Schedule`] and a time say which slots there are:
 //!
 //! - [`latest_due`] gives the latest slot at or before `now` that is later than both `armed` and
 //!   `fired`, or `None`. Several missed slots give one run: only the latest is returned, and
@@ -16,7 +16,7 @@
 //! Every zone lookup goes through [`jiff::tz::TimeZoneDatabase::bundled`], never jiff's global
 //! database, which prefers the system's zoneinfo, so every machine agrees on each slot. [`zone`]
 //! is the one lookup, and the schedule routes validate a zone with it. A zone that does not load
-//! makes a schedule never due. Nothing here reads the clock or does I/O.
+//! makes a schedule never due. These three functions read no clock and do no I/O; [`run`] does.
 //!
 //! [`run`] is the firing loop, on every machine; only the acting coordinator fires. Every
 //! [`EVERY`] of tokio time, starting one tick after it starts, it looks at each schedule that is
@@ -32,8 +32,9 @@
 //! **The hold.** The loop fires only once this machine has acted on every tick for the last
 //! [`HOLD`] of tokio time, and no two ticks were more than [`GAP`] apart by [`crate::clock`],
 //! which counts through sleep while tokio time does not. A start, a wake or a role change
-//! restarts the hold, and a tick whose acting state cannot be read fires nothing. A Mac first in
-//! priority wakes believing it acts, on a copy from before it slept, because
+//! restarts the hold, and a tick whose acting state cannot be read fires nothing. A pass that
+//! finds the clock moved more than [`GAP`] since its tick slept on the way, and stops there. A
+//! Mac first in priority wakes believing it acts, on a copy from before it slept, because
 //! [`Peers::online`](crate::sync::Peers::online) ages peers on tokio time; the hold gives the
 //! other machine's copy, holding the slot it fired, time to land first.
 //!
@@ -248,19 +249,27 @@ pub(crate) async fn run_with(here: impl Here, wall: Arc<dyn WallClock>, clock: A
                 continue;
             }
         };
-        fire_due(&here, &settings, wall.now(), &mut lost).await;
+        let slept = || clock.now().saturating_sub(read) > GAP;
+        fire_due(&here, &settings, wall.now(), slept, &mut lost).await;
     }
 }
 
 /// Fires each schedule in `settings` with a slot due at `now`: not paused, its project held,
 /// and its zone loaded. A zone that does not load is logged once for each schedule, in `lost`.
+/// Once `slept` says the machine slept since the tick, it fires no more: the copy it holds may be
+/// from before the sleep, and the next tick sees the gap and restarts the hold.
 async fn fire_due(
     here: &impl Here,
     settings: &SharedSettings,
     now: u64,
+    slept: impl Fn() -> bool,
     lost: &mut BTreeSet<ScheduleId>,
 ) {
     for s in settings.schedules.values() {
+        if slept() {
+            tracing::info!("schedules: this machine slept during a pass, so it holds again");
+            return;
+        }
         if s.paused || !settings.projects.iter().any(|p| p.id == s.project) {
             continue;
         }
