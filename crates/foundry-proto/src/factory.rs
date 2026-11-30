@@ -131,6 +131,13 @@ impl HostKind {
         }
     }
 
+    /// The kind's name in words a person reads, as a reason gives it.
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::Vims => "Vims",
+        }
+    }
+
     /// The protocol a machine must speak to be sent this host's token, or to take part in the
     /// host's work: the one place that says so.
     pub fn since(self) -> u16 {

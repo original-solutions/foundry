@@ -467,6 +467,10 @@ pub enum GateStep {
     Queued,
     /// A gate could not run; `passes_left` more passes pass before it is tried again.
     BackingOff { passes_left: u32 },
+    /// The gate's workspace waits on its host: the build workspace's pause is not done, or the
+    /// host has no room for the gate's machine. Nothing was asked of the host's workspaces,
+    /// nothing was written, and no retry was spent.
+    Waiting { reason: String },
 }
 
 /// The `merge` command line a conflict is recorded under.
@@ -525,6 +529,24 @@ pub fn gate_running(events: &[RunEvent]) -> bool {
         .is_some_and(|req| !req.archived && req.left.is_none() && !req.cnr)
 }
 
+/// Whether `events` show a gate that holds one of the fleet's gate slots: one in flight
+/// ([`gate_running`]) that is made, or that was placed on a machine of the fleet. A gate placed
+/// at a host holds none while it waits for room or for its build workspace's pause, before its
+/// workspace is made (P2c, V9: a slot is held by a step whose workspace exists): it takes one
+/// when it is made.
+pub fn gate_holds_slot(events: &[RunEvent]) -> bool {
+    Log::read(events).reqs.last().is_some_and(|req| {
+        !req.archived
+            && req.left.is_none()
+            && !req.cnr
+            && (req.created.is_some()
+                || !matches!(req.machine.parse::<Target>(), Ok(Target::Host(_))))
+    })
+}
+
+/// Why a gate at a host that waited is not made yet: no gate slot is free for it.
+pub const NO_GATE_SLOT: &str = "no gate slot is free, so the gate waits for one";
+
 /// Why a gate in flight on a machine that is not gone could not run when the interruption of
 /// its run's session stopped it: the words of its `gate-could-not-run` step.
 pub const GATE_CUT_OFF: &str = "the build session was interrupted";
@@ -573,7 +595,8 @@ fn stuck_path_end(step: GateStep) -> Result<Interrupted, RunError> {
         | GateStep::Running
         | GateStep::ChecksPending
         | GateStep::Queued
-        | GateStep::BackingOff { .. } => Err(RunError::Invalid(
+        | GateStep::BackingOff { .. }
+        | GateStep::Waiting { .. } => Err(RunError::Invalid(
             "the gate's stuck path did not end the run".into(),
         )),
     }
@@ -1833,7 +1856,9 @@ impl Gate<'_, '_> {
                 || log.moved.contains(&attempt)
         };
         match log.reqs.last() {
-            Some(req) if !req.cnr && req.ended.is_none() => return self.read_gate(req.clone()),
+            Some(req) if !req.cnr && req.ended.is_none() => {
+                return self.read_gate(req.clone(), slots, false);
+            }
             Some(req) if req.ended.is_some() && !closed(req.attempt) => {
                 return self.settle(req.clone(), turn);
             }
@@ -1972,7 +1997,7 @@ impl Gate<'_, '_> {
             machine: target.to_string(),
             ..Req::default()
         };
-        self.read_gate(req)
+        self.read_gate(req, slots, true)
     }
 
     // ----- an attempt gated in CI -----
@@ -2415,8 +2440,15 @@ impl Gate<'_, '_> {
         }
     }
 
-    /// The gate `req` placed: asked for if it was not, then its terminal read.
-    fn read_gate(&self, req: Req) -> Result<GateStep, RunError> {
+    /// The gate `req` placed: asked for if it was not, then its terminal read. A gate at a host
+    /// that was not placed in this pass held no gate slot while it waited, so it takes one from
+    /// `slots` when it is made, or waits for one.
+    fn read_gate(
+        &self,
+        req: Req,
+        slots: &mut Slots,
+        placed_now: bool,
+    ) -> Result<GateStep, RunError> {
         let ctx = self.ctx;
         let bad_machine = || RunError::Invalid(format!("the gate's machine {:?}", req.machine));
         let target: Target = req.machine.parse().map_err(|_| bad_machine())?;
@@ -2437,8 +2469,41 @@ impl Gate<'_, '_> {
                 // The session reported its pull request: its workspace is put at rest, so the
                 // gate has room. A create asked again rests it again, which is safe.
                 let (seen, _) = self.fresh()?;
+                // A gate at a host that is not made holds no gate slot (P2c, V9): one placed in
+                // this pass gives back the slot its placement took.
+                let host = matches!(target, Target::Host(_));
+                let waits = |slots: &mut Slots, reason: String| {
+                    if host && placed_now {
+                        slots.gates_free += 1;
+                    }
+                    Ok(GateStep::Waiting { reason })
+                };
                 if let Some(workspace) = self.build_workspace(&seen)? {
-                    ctx.rest(workspace)?;
+                    match ctx.rest(workspace) {
+                        Ok(()) => {}
+                        // A host's pause that has not finished: the gate is made on a pass
+                        // that has seen it finish, and nothing is spent meanwhile.
+                        Err(RunError::Worker(WorkerError::Unreachable(reason))) => {
+                            return waits(slots, reason);
+                        }
+                        Err(error) => return Err(error),
+                    }
+                }
+                // A host with no room for the gate's machine keeps the gate where it is, and
+                // keeps the wait as the run's.
+                if host {
+                    ctx.held()?;
+                    if let Err(reason) = ctx.worker.gate_room(self.run, req.k) {
+                        return waits(slots, reason);
+                    }
+                    if !placed_now {
+                        if slots.gates_free == 0 {
+                            return Ok(GateStep::Waiting {
+                                reason: NO_GATE_SLOT.into(),
+                            });
+                        }
+                        slots.gates_free -= 1;
+                    }
                 }
                 return match ctx.create(target, request) {
                     Ok(id) => {
@@ -9596,6 +9661,202 @@ mod tests {
                 panic!("a gate at a host is refused");
             };
             assert!(said.contains("vims"), "{said}");
+        }
+    }
+
+    /// A gate at a host waits where it is for the host's room and for the pause of the build
+    /// workspace, and neither wait is a failure to run (P2c, "Claiming").
+    mod a_gate_that_waits_on_its_host {
+        use super::*;
+
+        const PAUSING: &str = "the build workspace's pause is under way";
+        const NO_ROOM: &str = "host:vims.vcpu_limit: 8 of 8 vCPU in use by running workspaces, and the template takes 4";
+
+        /// A run whose gate 1 is requested at the host and not yet made.
+        fn requested() -> (Rig, RunId) {
+            let (rig, run, _hub) = built();
+            rig.step(&run, &format!("{GATE_REQUESTED}1 1 {HEAD} {BASE_TIP} vims"));
+            (rig, run)
+        }
+
+        fn spent_no_retry(rig: &Rig, run: &RunId) -> bool {
+            !has_step(rig, run, GATE_COULD_NOT_RUN) && !has_step(rig, run, GATE_LEFT)
+        }
+
+        #[test]
+        fn a_gate_is_not_made_while_the_build_workspaces_pause_is_under_way() {
+            let (rig, run) = requested();
+            rig.worker
+                .on_rest(Err(WorkerError::Unreachable(PAUSING.into())));
+            assert_eq!(
+                go(&rig, &run),
+                GateStep::Waiting {
+                    reason: PAUSING.into()
+                }
+            );
+            assert_eq!(creates(&rig), 0);
+            assert!(
+                rig.worker.rooms().is_empty(),
+                "the room is asked after the pause"
+            );
+            assert!(spent_no_retry(&rig, &run));
+        }
+
+        #[test]
+        fn a_gate_waits_for_room_and_spends_no_gate_retry() {
+            let (rig, run) = requested();
+            rig.worker.on_room(Err(NO_ROOM.into()));
+            assert_eq!(
+                go(&rig, &run),
+                GateStep::Waiting {
+                    reason: NO_ROOM.into()
+                }
+            );
+            assert_eq!(creates(&rig), 0);
+            assert_eq!(rig.worker.rooms(), [true]);
+            assert_eq!(rig.worker.gate_rooms(), [(run.clone(), 1)]);
+            assert!(spent_no_retry(&rig, &run));
+            // A pass with room asks for the gate.
+            let _ = try_go(&rig, &run);
+            assert_eq!(creates(&rig), 1);
+        }
+
+        #[test]
+        fn a_gate_is_made_only_on_a_pass_that_has_seen_the_pause_finish() {
+            let (rig, run) = requested();
+            rig.worker
+                .on_rest(Err(WorkerError::Unreachable(PAUSING.into())));
+            assert!(matches!(go(&rig, &run), GateStep::Waiting { .. }));
+            assert_eq!(creates(&rig), 0);
+            let _ = try_go(&rig, &run);
+            assert_eq!(creates(&rig), 1);
+            let rests = host_calls(&rig)
+                .into_iter()
+                .filter(|call| matches!(call, HostCall::Rest { .. }))
+                .count();
+            assert_eq!(rests, 2);
+        }
+
+        #[test]
+        fn a_gate_on_a_machine_asks_the_host_for_no_room() {
+            let (mut rig, run, _hub) = built();
+            place(&mut rig, &run, 1, 1);
+            assert!(rig.worker.rooms().is_empty());
+        }
+
+        /// A gate at a host holds no gate slot while it waits, so one that waited takes a slot
+        /// when it is made, and waits for one when none is free (P2c, V9).
+        #[test]
+        fn a_gate_that_waited_takes_a_gate_slot_when_it_is_made_and_waits_for_one() {
+            let (rig, run) = requested();
+            let mut none_free = Slots {
+                runs_free: 0,
+                gates_free: 0,
+            };
+            assert_eq!(
+                advance(&rig.ctx(), &run, &shared(), &mut none_free).unwrap(),
+                GateStep::Waiting {
+                    reason: NO_GATE_SLOT.into()
+                }
+            );
+            assert_eq!(creates(&rig), 0);
+            assert!(spent_no_retry(&rig, &run));
+            let mut one_free = open_slots();
+            let _ = advance(&rig.ctx(), &run, &shared(), &mut one_free);
+            assert_eq!(creates(&rig), 1);
+            assert_eq!(one_free.gates_free, 0, "the gate took the slot");
+        }
+
+        /// A gate at a host placed in this pass that then waits gives back the slot its
+        /// placement took, so the pass holds none for it (P2c, V9).
+        #[test]
+        fn a_gate_at_a_host_placed_this_pass_that_waits_gives_its_slot_back() {
+            let (rig, run) = requested();
+            rig.worker.on_room(Err(NO_ROOM.into()));
+            let ctx = rig.ctx();
+            let events = rig.events(&run);
+            let seen = read_progress(&events);
+            let gate = Gate {
+                ctx: &ctx,
+                run: &run,
+                shared: &shared(),
+                issue: run.issue(),
+                pr: seen.last_pr.clone().unwrap().pr,
+                url: seen.last_pr.unwrap().url,
+                session: session_id(&seen.thread_id.unwrap()).unwrap(),
+            };
+            let req = Log::read(&events).reqs.last().cloned().unwrap();
+            // Its placement took the one slot.
+            let mut slots = Slots {
+                runs_free: 0,
+                gates_free: 0,
+            };
+            assert!(matches!(
+                gate.read_gate(req, &mut slots, true).unwrap(),
+                GateStep::Waiting { .. }
+            ));
+            assert_eq!(slots.gates_free, 1, "the slot is given back");
+            assert_eq!(creates(&rig), 0);
+        }
+
+        /// The same for a gate whose build workspace's pause is still under way: the slot goes
+        /// back, and no room is asked.
+        #[test]
+        fn a_gate_at_a_host_placed_this_pass_that_waits_on_its_pause_gives_its_slot_back() {
+            let (rig, run) = requested();
+            rig.worker
+                .on_rest(Err(WorkerError::Unreachable(PAUSING.into())));
+            let ctx = rig.ctx();
+            let events = rig.events(&run);
+            let seen = read_progress(&events);
+            let gate = Gate {
+                ctx: &ctx,
+                run: &run,
+                shared: &shared(),
+                issue: run.issue(),
+                pr: seen.last_pr.clone().unwrap().pr,
+                url: seen.last_pr.unwrap().url,
+                session: session_id(&seen.thread_id.unwrap()).unwrap(),
+            };
+            let req = Log::read(&events).reqs.last().cloned().unwrap();
+            let mut slots = Slots {
+                runs_free: 0,
+                gates_free: 0,
+            };
+            assert_eq!(
+                gate.read_gate(req, &mut slots, true).unwrap(),
+                GateStep::Waiting {
+                    reason: PAUSING.into()
+                }
+            );
+            assert_eq!(slots.gates_free, 1, "the slot is given back");
+            assert!(rig.worker.gate_rooms().is_empty(), "no room is asked");
+            assert_eq!(creates(&rig), 0);
+        }
+
+        #[test]
+        fn a_gate_at_a_host_holds_a_gate_slot_only_once_it_is_made() {
+            let (rig, run) = requested();
+            assert!(gate_running(&rig.events(&run)));
+            assert!(!gate_holds_slot(&rig.events(&run)));
+            // Its workspace is made: it holds the slot from then on.
+            rig.step(&run, &format!("{GATE_CREATED}1 {}", gate_ws(1).0));
+            assert!(gate_holds_slot(&rig.events(&run)));
+            // A gate on a machine of the fleet holds its slot from the moment it is placed.
+            let (rig, run, _hub) = built();
+            rig.step(
+                &run,
+                &format!("{GATE_REQUESTED}1 1 {HEAD} {BASE_TIP} {}", machine()),
+            );
+            assert!(gate_holds_slot(&rig.events(&run)));
+        }
+
+        #[test]
+        fn a_gate_that_waits_is_not_a_step_that_ends_a_stuck_path() {
+            let waiting = GateStep::Waiting {
+                reason: NO_ROOM.into(),
+            };
+            assert!(matches!(stuck_path_end(waiting), Err(RunError::Invalid(_))));
         }
     }
 

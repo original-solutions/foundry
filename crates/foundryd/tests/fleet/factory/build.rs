@@ -121,20 +121,30 @@ fn an_issue_reaches_pr_open_with_its_build_session_ended_and_its_workspace_gone(
 }
 
 /// The template the project names, with its source key and the checkout of the project's repo.
-const TEMPLATE: &str = r#"{"name":"widgets","sourceKey":"golden:abc123","sources":[{"repo":"acme/widgets","path":"/workspace/widgets"}]}"#;
+const TEMPLATE: &str = r#"{"name":"widgets","sourceKey":"golden:abc123","vcpu":4,"sources":[{"repo":"acme/widgets","path":"/workspace/widgets"}]}"#;
 
-/// A Vims that answers every step of a build's setup: `vims github` answers, the template is
-/// read, `new` gives an operation that names the workspace, each `exec` gives an operation, and
-/// `operation show` says each of the create, the fetch and the checkout succeeded with exit code
-/// 0. The provision's `operation show` is `provision`.
+/// The Vims profile, which holds the skill the factory's builds need.
+const PROFILE: &str = r#"{"skills":["factory-build"]}"#;
+
+/// A Vims that answers every step of a build's setup: `vims github` answers, the template and the
+/// profile are read each pass, `new` gives an operation that names the workspace, each `exec`
+/// gives an operation, and `operation show` says each of the create, the fetch and the checkout
+/// succeeded with exit code 0. The provision's `operation show` is `provision`.
 fn vims_ending(provision: Reply) -> std::sync::Arc<FakeVims> {
+    vims_after(Vec::new(), provision)
+}
+
+/// [`vims_ending`] whose `new` answers each of `refusals` first, one a call.
+fn vims_after(refusals: Vec<Reply>, provision: Reply) -> std::sync::Arc<FakeVims> {
     const OK: &str = r#"{"id":"op_x","status":"succeeded","exitCode":0,"workspaceId":"wsp_1"}"#;
     let fake = std::sync::Arc::new(FakeVims::new());
     for _ in 0..600 {
         fake.on("github", Reply::ok(format!(r#"{{"login":"{LOGIN}"}}"#)));
-    }
-    for _ in 0..3 {
         fake.on("templates show", Reply::ok(TEMPLATE));
+        fake.on("profile show", Reply::ok(PROFILE));
+    }
+    for refusal in refusals {
+        fake.on("new", refusal);
     }
     fake.on(
         "new",
@@ -154,6 +164,91 @@ fn vims_ending(provision: Reply) -> std::sync::Arc<FakeVims> {
         fake.on("operation show", Reply::ok(OK));
     }
     fake
+}
+
+/// A Vims whose sign-in answers and whose profile and template reads answer `profile` and
+/// `template` on every pass: the conditions of P2c's "Claiming".
+fn vims_conditions(profile: Reply, template: Reply) -> std::sync::Arc<FakeVims> {
+    let fake = std::sync::Arc::new(FakeVims::new());
+    for _ in 0..600 {
+        fake.on("github", Reply::ok(format!(r#"{{"login":"{LOGIN}"}}"#)));
+        fake.on("templates show", template.clone());
+        fake.on("profile show", profile.clone());
+    }
+    fake
+}
+
+/// P2c, "Claiming": a Vims profile without the `factory-build` skill is a condition that fails.
+/// A ready issue stays in `ready` with no claim comment and no create, and the project is idle
+/// with the reason at once.
+#[test]
+fn a_vims_profile_without_the_skill_keeps_a_ready_issue_in_ready_and_says_why() {
+    isolated(
+        module_path!(),
+        "a_vims_profile_without_the_skill_keeps_a_ready_issue_in_ready_and_says_why",
+        || async {
+            let fake = vims_conditions(Reply::ok(r#"{"skills":[]}"#), Reply::ok(TEMPLATE));
+            let h = issue_12_ready(Options {
+                vims: Some(fake),
+                config: config(&["make deps"], &["test -f feature.txt"], 2),
+                ..Options::default()
+            })
+            .await;
+            until(WAIT, "the project is idle with the missing skill", || {
+                h.statuses()
+                    .into_iter()
+                    .any(|(_, _, idle)| idle.is_some_and(|idle| idle.contains("factory-build")))
+            })
+            .await;
+            assert_eq!(h.state(12), BTreeSet::from(["factory:ready".to_owned()]));
+            assert!(h.github.comments_on(12).is_empty());
+            assert!(new_keys(&h).is_empty());
+        },
+    );
+}
+
+/// P2c, "Claiming" and V11: a template read Vims never answers holds a ready issue in `ready`,
+/// and the project raises "factory idle" on the third pass of it and not before, though its
+/// sign-in answers.
+#[test]
+fn a_template_read_vims_never_answers_keeps_a_ready_issue_in_ready_and_idles_on_the_third_pass() {
+    isolated(
+        module_path!(),
+        "a_template_read_vims_never_answers_keeps_a_ready_issue_in_ready_and_idles_on_the_third_pass",
+        || async {
+            let fake = vims_conditions(Reply::ok(PROFILE), Reply::timeout());
+            let h = issue_12_ready(Options {
+                vims: Some(fake),
+                config: config(&["make deps"], &["test -f feature.txt"], 2),
+                ..Options::default()
+            })
+            .await;
+            let mut seen: Vec<(u64, Option<String>)> = Vec::new();
+            until(WAIT, "the project is idle for the unanswered reads", || {
+                let statuses = h.statuses();
+                seen.extend(statuses.iter().map(|(pass, _, idle)| (*pass, idle.clone())));
+                statuses.into_iter().any(|(_, _, idle)| idle.is_some())
+            })
+            .await;
+            let idle = seen
+                .iter()
+                .find_map(|(pass, idle)| idle.clone().map(|idle| (*pass, idle)))
+                .unwrap();
+            assert!(
+                idle.1.contains("Vims has not answered for 3 passes"),
+                "{idle:?}"
+            );
+            assert!(
+                seen.iter()
+                    .filter(|(_, idle)| idle.is_some())
+                    .all(|(pass, _)| *pass >= 3),
+                "idle before the third pass: {seen:?}"
+            );
+            assert_eq!(h.state(12), BTreeSet::from(["factory:ready".to_owned()]));
+            assert!(h.github.comments_on(12).is_empty());
+            assert!(new_keys(&h).is_empty());
+        },
+    );
 }
 
 /// A Vims whose every step succeeds.
@@ -203,14 +298,13 @@ fn an_issue_on_vims_is_claimed_and_its_build_workspace_set_up_one_step_per_pass(
             let sent: Vec<(String, Option<String>)> = vims
                 .calls()
                 .iter()
-                .filter(|c| matches!(c.command(), "templates show" | "new" | "exec"))
+                .filter(|c| matches!(c.command(), "new" | "exec"))
                 .map(|c| (c.command().to_owned(), c.key().map(str::to_owned)))
                 .collect();
             let exec = |step: &str| ("exec".to_owned(), Some(format!("{run}/{step}/1")));
             assert_eq!(
                 sent,
                 vec![
-                    ("templates show".to_owned(), None),
                     ("new".to_owned(), Some(format!("{run}/create/1"))),
                     exec("fetch"),
                     exec("checkout"),
@@ -223,6 +317,15 @@ fn an_issue_on_vims_is_claimed_and_its_build_workspace_set_up_one_step_per_pass(
                 .filter(|c| c.command() == "new")
                 .collect();
             assert_eq!(news[0].argv()[1], "golden:abc123");
+            // The template and the profile are read before the first workspace is asked for.
+            let commands: Vec<String> = vims
+                .calls()
+                .iter()
+                .map(|c| c.command().to_owned())
+                .collect();
+            let first = |name: &str| commands.iter().position(|c| c == name).unwrap();
+            assert!(first("templates show") < first("new"), "{commands:?}");
+            assert!(first("profile show") < first("new"), "{commands:?}");
             // Each changing call was sent after a record that holds its attempt.
             let changing = vims.changing();
             assert_eq!(changing.len(), 4);
@@ -270,6 +373,267 @@ fn an_issue_on_vims_is_claimed_and_its_build_workspace_set_up_one_step_per_pass(
             let events = serde_json::to_string(&h.events(12, 1)).unwrap();
             assert!(!events.contains("wsp_1"), "{events}");
             h.no_unknown_calls();
+        },
+    );
+}
+
+/// The key of every `new` the Vims host was sent, in order.
+fn new_keys(h: &Harness) -> Vec<String> {
+    h.vims
+        .as_ref()
+        .expect("the project is on Vims")
+        .calls()
+        .iter()
+        .filter(|c| c.command() == "new")
+        .filter_map(|c| c.key().map(str::to_owned))
+        .collect()
+}
+
+fn quota() -> Reply {
+    Reply::refused("QUOTA_EXCEEDED", "the quota is spent")
+}
+
+/// P2c, "Claiming": a create Vims refuses for quota waits where it is. The run stays in `triage`
+/// with its one claim comment and its one workspace, the create is sent again under the next
+/// attempt on each pass, and Vims's own count of the quota is never read for room.
+#[test]
+fn a_claim_that_waits_on_quota_across_passes_stays_in_triage_with_one_comment_and_one_workspace() {
+    isolated(
+        module_path!(),
+        "a_claim_that_waits_on_quota_across_passes_stays_in_triage_with_one_comment_and_one_workspace",
+        || async {
+            let fake = vims_after(
+                vec![quota(), quota()],
+                Reply::ok(
+                    r#"{"id":"op_x","status":"succeeded","exitCode":0,"workspaceId":"wsp_1"}"#,
+                ),
+            );
+            let h = issue_12_ready(Options {
+                vims: Some(fake),
+                config: config(&["make deps"], &["test -f feature.txt"], 2),
+                ..Options::default()
+            })
+            .await;
+            let vims = h.vims.clone().expect("the project is on Vims");
+            until(WAIT, "the create is sent under its third attempt", || {
+                new_keys(&h).len() >= 3
+            })
+            .await;
+            let run = "foundry/acme__widgets__12__1/build";
+            assert_eq!(
+                &new_keys(&h)[..3],
+                [
+                    format!("{run}/create/1"),
+                    format!("{run}/create/2"),
+                    format!("{run}/create/3")
+                ]
+            );
+            // Waiting on the quota, the run is claimed and has no session: it is still in triage.
+            assert_eq!(h.state(12), BTreeSet::from(["factory:triage".to_owned()]));
+            let claims = h
+                .github
+                .comments_on(12)
+                .into_iter()
+                .filter(|c| c.contains("foundry:claim"))
+                .count();
+            assert_eq!(claims, 1, "{:#?}", h.github.comments_on(12));
+            until(WAIT, "the workspace Vims made is in the record", || {
+                let record = lock(&h.fleet.daemons[0].store).host_runs(REPO).unwrap();
+                let [host] = record.as_slice() else {
+                    return false;
+                };
+                let foundry_proto::factory::HostRunBody::Vims(held) = &host.body;
+                matches!(held.workspaces.as_slice(), [w] if w.vims_id.as_deref() == Some("wsp_1"))
+            })
+            .await;
+            let record = lock(&h.fleet.daemons[0].store).host_runs(REPO).unwrap();
+            assert_eq!(record.len(), 1);
+            let foundry_proto::factory::HostRunBody::Vims(held) = &record[0].body;
+            assert_eq!(held.workspaces.len(), 1);
+            assert_eq!(held.workspaces[0].attempts.get("create"), Some(&3));
+            assert!(
+                vims.calls().iter().all(|c| c.command() != "quota show"),
+                "room is Foundry's own count"
+            );
+        },
+    );
+}
+
+/// P2c, "Claiming": while a step waits on a refusal, a ready issue stays in `ready` with no
+/// claim comment, and the project raises "factory idle" with Vims's reason on the third pass of
+/// the wait and not the second.
+#[test]
+fn a_refusal_keeps_a_ready_issue_in_ready_and_factory_idle_comes_on_the_third_pass_of_the_wait() {
+    isolated(
+        module_path!(),
+        "a_refusal_keeps_a_ready_issue_in_ready_and_factory_idle_comes_on_the_third_pass_of_the_wait",
+        || async {
+            let fake = vims_after(
+                (0..300).map(|_| quota()).collect(),
+                Reply::ok(
+                    r#"{"id":"op_x","status":"succeeded","exitCode":0,"workspaceId":"wsp_1"}"#,
+                ),
+            );
+            let h = Harness::start(Options {
+                vims: Some(fake),
+                config: config(&["make deps"], &["test -f feature.txt"], 2),
+                ..Options::default()
+            })
+            .await;
+            h.ready(12, "Make the widgets faster");
+            h.ready(13, "Make the gadgets faster");
+            // Each pass sends the create again under the next attempt before it writes its
+            // status, so the creates sent say which pass of the wait a status is from: the first
+            // pass of the wait sent one, the second two, and the third three.
+            let mut seen: Vec<(usize, Option<String>)> = Vec::new();
+            until(WAIT, "the project is idle with Vims's reason", || {
+                let sent = new_keys(&h).len();
+                let idle = h.statuses().into_iter().find_map(|(_, _, idle)| idle);
+                seen.push((sent, idle.clone()));
+                idle.is_some()
+            })
+            .await;
+            let (sent, idle) = seen.last().cloned().unwrap();
+            let idle = idle.unwrap();
+            assert!(sent >= 3, "idle came before the third pass: {seen:?}");
+            assert!(
+                seen.iter()
+                    .filter(|(sent, _)| *sent < 3)
+                    .all(|(_, idle)| idle.is_none()),
+                "idle on the second pass: {seen:?}"
+            );
+            assert!(idle.contains("QUOTA_EXCEEDED"), "{idle}");
+            // The other issue stays in `ready` with no comment, and only one claim was made.
+            assert_eq!(h.state(13), BTreeSet::from(["factory:ready".to_owned()]));
+            assert!(h.github.comments_on(13).is_empty());
+            assert_eq!(h.state(12), BTreeSet::from(["factory:triage".to_owned()]));
+        },
+    );
+}
+
+/// P2c, "Claiming": a create Vims refuses for credit is sent again under the next attempt once
+/// the factory's `feedback_seconds` have passed, here 60 against a pass every 10: not on the next
+/// pass, and not at the default's 600.
+#[test]
+fn a_create_refused_for_credit_is_sent_again_once_the_factory_s_feedback_seconds_have_passed() {
+    isolated(
+        module_path!(),
+        "a_create_refused_for_credit_is_sent_again_once_the_factory_s_feedback_seconds_have_passed",
+        || async {
+            let fake = vims_after(
+                vec![Reply::refused("CREDIT_EXHAUSTED", "out of credit")],
+                Reply::ok(
+                    r#"{"id":"op_x","status":"succeeded","exitCode":0,"workspaceId":"wsp_1"}"#,
+                ),
+            );
+            let h = Harness::start(Options {
+                vims: Some(fake),
+                config: config(&["make deps"], &["test -f feature.txt"], 2),
+                ..Options::default()
+            })
+            .await;
+            h.edit_settings(|settings| {
+                if let Some(factory) = settings.factory.as_mut() {
+                    factory.feedback_seconds = 60;
+                }
+            })
+            .await;
+            h.github.pull(101, "fac/12-1", 12);
+            h.script(12, &builds_and_opens(101));
+            h.ready(12, "Make the widgets faster");
+            // The refusal came after the last look that found no create sent, and no later than the
+            // first look that found one; the create was sent again after the last look that found
+            // it not yet sent, and no later than the first look that found it.
+            let mut before = h.clock_now();
+            until(WAIT, "the first create is sent", || {
+                let sent = !new_keys(&h).is_empty();
+                if !sent {
+                    before = h.clock_now();
+                }
+                sent
+            })
+            .await;
+            let refused_by = h.clock_now();
+            let mut not_yet = refused_by;
+            until(WAIT, "the create is sent again", || {
+                let again = new_keys(&h).len() >= 2;
+                if !again {
+                    not_yet = h.clock_now();
+                }
+                again
+            })
+            .await;
+            let again_by = h.clock_now();
+            let run = "foundry/acme__widgets__12__1/build";
+            assert_eq!(
+                &new_keys(&h)[..2],
+                [format!("{run}/create/1"), format!("{run}/create/2")]
+            );
+            let waited = not_yet.saturating_sub(refused_by);
+            assert!(
+                waited >= Duration::from_secs(50),
+                "sent again {waited:?} after the refusal"
+            );
+            // Well under the default's 600, with room for passes slowed by a loaded machine.
+            let waited_at_most = again_by.saturating_sub(before);
+            assert!(
+                waited_at_most < Duration::from_secs(300),
+                "sent again up to {waited_at_most:?} after the refusal"
+            );
+        },
+    );
+}
+
+/// P2c, "Claiming": room is Foundry's own count against `host:vims.vcpu_limit`. With the limit
+/// set to 4, one 4-vCPU workspace fills it: a second ready issue stays in `ready`, with no claim
+/// comment and no create, and says why.
+#[test]
+fn a_vcpu_limit_of_one_template_keeps_a_second_ready_issue_in_ready_while_the_first_runs() {
+    isolated(
+        module_path!(),
+        "a_vcpu_limit_of_one_template_keeps_a_second_ready_issue_in_ready_while_the_first_runs",
+        || async {
+            use foundry_proto::factory::{HostKind, HostSettings, VimsSettings};
+            let fake = vims_ending(Reply::ok(
+                r#"{"id":"op_x","status":"succeeded","exitCode":0,"workspaceId":"wsp_1"}"#,
+            ));
+            let h = issue_12_ready(Options {
+                vims: Some(fake),
+                config: config(&["make deps"], &["test -f feature.txt"], 2),
+                ..Options::default()
+            })
+            .await;
+            until(WAIT, "issue 12's create is sent", || {
+                !new_keys(&h).is_empty()
+            })
+            .await;
+            h.edit_settings(|settings| {
+                let mut vims = match settings.host.get(&HostKind::Vims) {
+                    Some(HostSettings::Vims(vims)) => vims.clone(),
+                    None => VimsSettings::default(),
+                };
+                vims.vcpu_limit = 4;
+                settings
+                    .host
+                    .insert(HostKind::Vims, HostSettings::Vims(vims));
+            })
+            .await;
+            h.ready(13, "Make the gadgets faster");
+            until(WAIT, "issue 13 waits for room", || {
+                h.waiting(13).is_some_and(|reason| reason.contains("vCPU"))
+            })
+            .await;
+            let reason = h.waiting(13).unwrap();
+            assert_eq!(
+                reason,
+                "host:vims.vcpu_limit: 4 of 4 vCPU in use by running workspaces, and the template takes 4"
+            );
+            assert_eq!(
+                new_keys(&h),
+                ["foundry/acme__widgets__12__1/build/create/1"]
+            );
+            assert_eq!(h.state(13), BTreeSet::from(["factory:ready".to_owned()]));
+            assert!(h.github.comments_on(13).is_empty());
         },
     );
 }
@@ -681,11 +1045,13 @@ fn vims_gated_with(log: &str, grant1: Option<Reply>) -> std::sync::Arc<FakeVims>
             fake.when(command, needle, reply.clone());
         }
     };
+    // The sign-in and the conditions of P2c's "Claiming", read each pass.
     for _ in 0..5000 {
         fake.on("github", Reply::ok(format!(r#"{{"login":"{LOGIN}"}}"#)));
+        fake.on("templates show", Reply::ok(TEMPLATE));
+        fake.on("profile show", Reply::ok(PROFILE));
     }
     for _ in 0..10 {
-        fake.on("templates show", Reply::ok(TEMPLATE));
         fake.on(
             "connection list",
             Reply::ok(r#"[{"id":"conn_gh","provider":"github"}]"#),
