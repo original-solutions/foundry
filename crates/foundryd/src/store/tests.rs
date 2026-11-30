@@ -986,7 +986,9 @@ fn no_column_in_the_schema_holds_a_time() {
 
 /// Review focus 3, checked in the queries themselves: every `ORDER BY` in `mod.rs` (P1's
 /// queries) orders by a version. The factory table's queries are in `factory.rs`; see
-/// `the_factory_queries_order_only_by_a_generation_a_version_or_an_owner`.
+/// `the_factory_queries_order_only_by_a_generation_a_version_or_an_owner`. The one exception
+/// is the `usage` table: this machine's own utilisation, not records, never synced, and read
+/// by the minute it was recorded (`crate::usage`).
 #[test]
 fn every_query_that_orders_orders_by_version() {
     let source = include_str!("mod.rs").to_uppercase();
@@ -994,6 +996,18 @@ fn every_query_that_orders_orders_by_version() {
     for (at, _) in source.match_indices("ORDER BY") {
         found += 1;
         let rest = source[at + "ORDER BY".len()..].trim_start();
+        let table = source[..at]
+            .rsplit("FROM ")
+            .next()
+            .and_then(|query| query.split_whitespace().next());
+        if table == Some("USAGE") {
+            assert!(
+                rest.starts_with("AT"),
+                "usage orders by {}",
+                &rest[..rest.len().min(40)]
+            );
+            continue;
+        }
         assert!(
             rest.starts_with("VERSION"),
             "orders by {}",
