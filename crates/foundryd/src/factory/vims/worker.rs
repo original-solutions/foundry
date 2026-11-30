@@ -1728,8 +1728,8 @@ impl<'a> VimsWorker<'a> {
         Ok(id)
     }
 
-    /// Sends the grant, or its removal, on the first GitHub connection Vims gives. With none
-    /// the gate could not run.
+    /// Sends the grant, or its removal, on the connection the gate's create recorded: the first
+    /// GitHub connection Vims gave then. With none recorded the gate could not run.
     fn send_grant(
         &self,
         vims: &dyn Vims,

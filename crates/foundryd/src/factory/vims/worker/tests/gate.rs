@@ -1162,3 +1162,111 @@ fn a_gate_ended_while_its_fetch_runs_under_the_grant_checks_nothing_out_and_runs
         "{steps:?}"
     );
 }
+
+#[test]
+fn a_gate_after_a_later_round_is_made_from_that_round_s_gate_key_and_checked_out_at_its_path() {
+    let moved = |key: &str, path: &str| {
+        GATE_TEMPLATE
+            .replace("golden:gate9", key)
+            .replace("/workspace/gated", path)
+    };
+    let rig = Rig::new();
+    rig.script_build(0);
+    rig.fake
+        .when("templates show", "widgets-gate", Reply::ok(GATE_TEMPLATE));
+    with_gate_template(&rig)
+        .create(VIMS, new_branch("fac/7-1", "main"))
+        .unwrap();
+    assert_eq!(rig.entry().gate_source.as_deref(), Some("golden:gate9"));
+    removed_build(&rig);
+    // The gate template moved before the feedback round, which reads it again.
+    rig.on("templates show", TEMPLATE).on(
+        "new",
+        r#"{"id":"op_f","status":"running","workspaceId":"wsp_2"}"#,
+    );
+    rig.fake.when(
+        "templates show",
+        "widgets-gate",
+        Reply::ok(moved("golden:moved", "/workspace/moved")),
+    );
+    with_gate_template(&rig)
+        .create(VIMS, existing("fac/7-1-f1", "feature/x"))
+        .unwrap();
+    let round = rig.entry();
+    assert_eq!(round.role, Role::Feedback(1));
+    assert_eq!(round.gate_source.as_deref(), Some("golden:moved"));
+    assert_eq!(round.gate_path.as_deref(), Some("workspace/moved"));
+    // It moves again before the round's gate: the gate is the feedback round's, from the key and
+    // at the path that round recorded.
+    rig.fake.when(
+        "templates show",
+        "widgets-gate",
+        Reply::ok(moved("golden:third", "/workspace/third")),
+    );
+    script_gate(&rig, 1, &[]);
+    with_gate_template(&rig)
+        .create(VIMS, gate_request(1, HEAD, commands()))
+        .unwrap();
+    assert_eq!(
+        call_keyed(&rig, &key_of(1, "create")).argv()[1],
+        "golden:moved"
+    );
+    assert_eq!(gate_entry(&rig, 1).source, "golden:moved");
+    for _ in 0..2 {
+        with_gate_template(&rig).advance(gate_id(1)).unwrap();
+    }
+    let fetch = call_keyed(&rig, &key_of(1, "fetch")).argv();
+    let at = fetch.iter().position(|a| a == "--cwd").unwrap();
+    assert_eq!(fetch[at + 1], "workspace/moved");
+}
+
+#[test]
+fn a_failed_gate_whose_removal_vims_keeps_refusing_holds_the_build_s_wake_listed_and_counted() {
+    let rig = Rig::new();
+    round(&rig);
+    rig.on("pause", "{}");
+    rig.worker().rest(build_id()).unwrap();
+    script_gate(&rig, 1, &[("gate:1", 1)]);
+    rig.worker()
+        .create(VIMS, gate_request(1, HEAD, commands()))
+        .unwrap();
+    assert_eq!(
+        as_terminal(&settle(&rig, 1, 10)),
+        (TerminalState::Exited, Some(1))
+    );
+    // Vims refuses the gate workspace's removal on every pass.
+    for _ in 0..4 {
+        rig.fake
+            .on("remove", Reply::refused("PRECONDITION_FAILED", "in use"));
+    }
+    rig.worker().archive(gate_id(1)).unwrap();
+    rig.on("start", "{}");
+    for _ in 0..3 {
+        let Err(WorkerError::Unreachable(said)) = rig.worker().wake(build_id()) else {
+            panic!("the wake waits for the gate's workspace to go");
+        };
+        assert!(said.contains("gate"), "{said}");
+        tidy(&rig.worker());
+    }
+    // The build is never started, and the removal is sent again under each next attempt.
+    assert!(rig.calls_of("start").is_empty());
+    let removes = keys_of(&rig, "remove");
+    assert_eq!(removes.len(), 4, "{removes:?}");
+    for (n, key) in removes.iter().enumerate() {
+        assert_eq!(
+            *key,
+            format!("foundry/acme__widgets__7__1/g1/remove/{}", n + 1)
+        );
+    }
+    // The status lists the gate's workspace as still to be removed, with Vims's refusal.
+    let listed = to_remove(&rig);
+    let gate = listed
+        .iter()
+        .find(|w| w.name == "fac/7-1-g1")
+        .expect("the gate listed");
+    let waits = gate.waits_on.clone().expect("still to be removed");
+    assert!(waits.contains("PRECONDITION_FAILED"), "{waits}");
+    // `limits.minutes` counts the wait, so the run goes stuck once it runs out rather than
+    // waiting for ever: none of it is left out.
+    assert!(rig.place(&rig.paced(100, 900)).excused.is_empty());
+}
