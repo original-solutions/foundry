@@ -1,4 +1,4 @@
-//! UUID newtypes for machines, projects, workspaces, terminals and sessions.
+//! UUID newtypes for machines, projects, schedules, workspaces, terminals and sessions.
 
 use std::fmt;
 
@@ -34,6 +34,10 @@ uuid_id!(
 uuid_id!(
     /// A project: a repo URL and a name.
     ProjectId
+);
+uuid_id!(
+    /// A scheduled task: a prompt a project runs at set times.
+    ScheduleId
 );
 uuid_id!(
     /// A workspace: a worktree and branch on one machine.

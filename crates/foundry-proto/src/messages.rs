@@ -10,7 +10,7 @@ use crate::record::AnyRecord;
 use crate::settings::{Edit, EditId, Outcome, SharedSettings};
 
 /// The protocol number this build speaks.
-pub const PROTOCOL: u16 = 8;
+pub const PROTOCOL: u16 = 9;
 
 /// The first protocol whose links carry the shared settings and edits. A link in an older
 /// protocol carries neither: a machine on it has no coordinator, and refuses a message whose
@@ -49,6 +49,12 @@ pub const MACHINE_SETTINGS_SINCE: u16 = 7;
 /// does not know. Its settings copy goes through [`SharedSettings::for_protocol`], and a copy it
 /// sends back leaves the host settings held as they are.
 pub const HOSTS_SINCE: u16 = 8;
+
+/// The first protocol whose links carry a scheduled task (`schedule:<id>`). A machine sends
+/// none on a link in an older protocol: such a peer refuses a settings key it does not know.
+/// Its settings copy goes through [`SharedSettings::for_protocol`], and a copy it sends back
+/// leaves the schedules held as they are.
+pub const SCHEDULES_SINCE: u16 = 9;
 
 /// A message between two machines' daemons, tagged by `type`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

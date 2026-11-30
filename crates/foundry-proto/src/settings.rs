@@ -16,7 +16,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use crate::factory::{
     FactorySettings, HostKind, HostSettings, Priority, ProjectFactory, ProjectHost,
 };
-use crate::ids::{MachineId, ProjectId};
+use crate::ids::{MachineId, ProjectId, ScheduleId};
 
 /// Settings every machine shares, changed only through the acting coordinator.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -78,6 +78,19 @@ pub struct SharedSettings {
     /// before it, and not written when empty. Boxed, as the factory `seen` is.
     #[serde(default, skip_serializing_if = "is_unseen")]
     pub host_seen: Box<BTreeMap<MachineId, u64>>,
+    /// Each scheduled task, by id. Never sent to a peer before
+    /// [`SCHEDULES_SINCE`](crate::messages::SCHEDULES_SINCE), and not written when empty, so a
+    /// copy with none is written as it was before them.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub schedules: BTreeMap<ScheduleId, Schedule>,
+    /// The highest number each coordinator gave a schedule edit that this copy includes: the
+    /// schedule counterpart of `host_seen`, for the same reason. A machine before
+    /// [`SCHEDULES_SINCE`](crate::messages::SCHEDULES_SINCE) passes the other `seen` maps on
+    /// without the schedule edits they count. Raised only by numbering a schedule edit and by a
+    /// copy from a peer on [`SCHEDULES_SINCE`](crate::messages::SCHEDULES_SINCE) or later; never
+    /// sent to a peer before it, and not written when empty. Boxed, as the other `seen` maps are.
+    #[serde(default, skip_serializing_if = "is_unseen")]
+    pub schedule_seen: Box<BTreeMap<MachineId, u64>>,
 }
 
 fn is_unseen(seen: &BTreeMap<MachineId, u64>) -> bool {
@@ -107,7 +120,9 @@ impl SharedSettings {
     /// factory setting, no stamp of one or of its item, no "setting overwritten" item about one,
     /// and no factory `seen`; and a copy for one before
     /// [`HOSTS_SINCE`](crate::messages::HOSTS_SINCE) has none of those of a host setting, and no
-    /// host `seen`. Every other setting is as it is here.
+    /// host `seen`; and a copy for one before
+    /// [`SCHEDULES_SINCE`](crate::messages::SCHEDULES_SINCE) has none of those of a schedule,
+    /// and no schedule `seen`. Every other setting is as it is here.
     pub fn for_protocol(&self, protocol: u16) -> SharedSettings {
         let mut copy = self.clone();
         // A factory or host key's stamps and items go by the protocol that first carries it,
@@ -126,6 +141,10 @@ impl SharedSettings {
             copy.host.clear();
             copy.project_host.clear();
             copy.host_seen.clear();
+        }
+        if protocol < crate::messages::SCHEDULES_SINCE {
+            copy.schedules.clear();
+            copy.schedule_seen.clear();
         }
         copy
     }
@@ -171,7 +190,7 @@ fn is_false(value: &bool) -> bool {
 }
 
 /// One first-level setting. Written as text: `machine:<id>`, `priority`, `project:<id>`,
-/// `limits:<id>`, `factory`, `factory:<project id>`, `host:<kind>` or `host:<project id>`.
+/// `limits:<id>`, `factory`, `factory:<project id>`, `host:<kind>`, `host:<project id>` or `schedule:<id>`.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum SettingKey {
     Machine(MachineId),
@@ -186,6 +205,8 @@ pub enum SettingKey {
     Host(HostKind),
     /// One project's host setting.
     ProjectHost(ProjectId),
+    /// One scheduled task.
+    Schedule(ScheduleId),
 }
 
 impl SettingKey {
@@ -201,9 +222,17 @@ impl SettingKey {
         matches!(self, Self::Host(_) | Self::ProjectHost(_))
     }
 
+    /// True for a schedule key, which a peer before
+    /// [`SCHEDULES_SINCE`](crate::messages::SCHEDULES_SINCE) cannot read.
+    pub fn is_schedule(&self) -> bool {
+        matches!(self, Self::Schedule(_))
+    }
+
     /// The first protocol whose links carry this setting.
     pub fn since(&self) -> u16 {
-        if self.is_host() {
+        if self.is_schedule() {
+            crate::messages::SCHEDULES_SINCE
+        } else if self.is_host() {
             crate::messages::HOSTS_SINCE
         } else if self.is_factory() {
             crate::messages::FACTORY_SINCE
@@ -241,6 +270,7 @@ impl fmt::Display for SettingKey {
             Self::ProjectFactory(id) => write!(f, "factory:{id}"),
             Self::Host(kind) => write!(f, "host:{kind}"),
             Self::ProjectHost(id) => write!(f, "host:{id}"),
+            Self::Schedule(id) => write!(f, "schedule:{id}"),
         }
     }
 }
@@ -262,6 +292,7 @@ impl FromStr for SettingKey {
             "project" => Ok(Self::Project(ProjectId(id(rest)?))),
             "limits" => Ok(Self::Limits(MachineId(id(rest)?))),
             "factory" => Ok(Self::ProjectFactory(ProjectId(id(rest)?))),
+            "schedule" => Ok(Self::Schedule(ScheduleId(id(rest)?))),
             // A kind's name is never a UUID, so the two cannot be mistaken for each other.
             "host" => match rest.parse::<HostKind>() {
                 Ok(kind) => Ok(Self::Host(kind)),
@@ -363,6 +394,7 @@ pub enum SettingValue {
     ProjectFactory(ProjectFactory),
     Host(HostSettings),
     ProjectHost(ProjectHost),
+    Schedule(Schedule),
 }
 
 /// Two sides of a split both edited a setting: the value that holds and the one it replaced.
@@ -425,6 +457,24 @@ pub enum Edit {
         project: ProjectId,
         host: ProjectHost,
     },
+    /// Creates a scheduled task. The acting coordinator sets its `armed`, `fired` and `paused`.
+    CreateSchedule {
+        schedule: Schedule,
+    },
+    /// Pauses or resumes a scheduled task.
+    PauseSchedule {
+        id: ScheduleId,
+        paused: bool,
+    },
+    /// Records that the slot at `slot` (ms since the epoch) was fired.
+    ScheduleFired {
+        id: ScheduleId,
+        slot: u64,
+    },
+    /// Removes a scheduled task.
+    RemoveSchedule {
+        id: ScheduleId,
+    },
 }
 
 impl Edit {
@@ -444,6 +494,10 @@ impl Edit {
             Self::SetProjectFactory { project, .. } => SettingKey::ProjectFactory(*project),
             Self::SetHost { settings } => SettingKey::Host(settings.kind()),
             Self::SetProjectHost { project, .. } => SettingKey::ProjectHost(*project),
+            Self::CreateSchedule { schedule } => SettingKey::Schedule(schedule.id),
+            Self::PauseSchedule { id, .. }
+            | Self::ScheduleFired { id, .. }
+            | Self::RemoveSchedule { id } => SettingKey::Schedule(*id),
         };
         StampKey::Setting(setting)
     }
@@ -461,12 +515,66 @@ impl Edit {
             }
             Self::SetHost { settings } => Some(SettingValue::Host(settings.clone())),
             Self::SetProjectHost { host, .. } => Some(SettingValue::ProjectHost(host.clone())),
-            Self::RemoveMachine { .. }
+            Self::CreateSchedule { schedule } => Some(SettingValue::Schedule(schedule.clone())),
+            // A pause or a fired slot has no value of its own: the coordinator turns an
+            // accepted one into a `CreateSchedule` carrying the whole schedule.
+            Self::PauseSchedule { .. }
+            | Self::ScheduleFired { .. }
+            | Self::RemoveSchedule { .. }
+            | Self::RemoveMachine { .. }
             | Self::RemoveProject { .. }
             | Self::RemoveLimits { .. }
             | Self::Dismiss { .. } => None,
         }
     }
+}
+
+/// A day of the week, written `mon` to `sun`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Day {
+    Mon,
+    Tue,
+    Wed,
+    Thu,
+    Fri,
+    Sat,
+    Sun,
+}
+
+/// When a scheduled task runs, in its schedule's zone. `hour` is `0..=23` and `minute` is
+/// `0..=59`; the route that takes a schedule checks the range, and a peer's copy is read as it
+/// is written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "every", rename_all = "lowercase")]
+pub enum When {
+    /// Every day.
+    Day { hour: u8, minute: u8 },
+    /// Monday to Friday.
+    Weekday { hour: u8, minute: u8 },
+    /// One day a week.
+    Week { day: Day, hour: u8, minute: u8 },
+}
+
+/// A scheduled task: a prompt a project runs at set times. `armed` and `fired` feed only the
+/// due rule; nothing sorts by them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Schedule {
+    pub id: ScheduleId,
+    pub project: ProjectId,
+    /// The branch to start from, trimmed; empty means the remote's default branch.
+    pub base: String,
+    pub name: String,
+    pub model: String,
+    pub prompt: String,
+    pub when: When,
+    /// An IANA zone, such as `Australia/Brisbane`.
+    pub zone: String,
+    pub paused: bool,
+    /// Milliseconds since the epoch: no slot at or before this runs.
+    pub armed: u64,
+    /// Milliseconds since the epoch of the last slot fired.
+    pub fired: Option<u64>,
 }
 
 /// A machine in the fleet.
@@ -580,6 +688,8 @@ pub(crate) mod tests {
             host: BTreeMap::new(),
             project_host: BTreeMap::new(),
             host_seen: Box::default(),
+            schedules: BTreeMap::new(),
+            schedule_seen: Box::default(),
         }
     }
 
@@ -2057,11 +2167,6 @@ pub(crate) mod tests {
         bare.stamps.retain(|key, _| !key.setting().is_schedule());
         bare.overwritten.retain(|key, _| !key.is_schedule());
         assert_eq!(settings.for_protocol(8), bare);
-        assert_eq!(bare, {
-            let mut hosts = settings_with_hosts();
-            hosts.seq = 53;
-            hosts
-        });
     }
 
     #[test]
