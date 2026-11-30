@@ -10,4 +10,4 @@ To use the web UI, start with the [user guide](docs/guide/README.md).
 
 **P3 Settings is built in part.** The Settings page holds the factory, notification, appearance and keyboard settings, and Settings → Machines has a page per machine. Settings → Projects is still a pointer to the Projects dialog, and storing a token or key from the UI is not built. P3 is specified in [docs/specs/P3-settings.md](docs/specs/P3-settings.md).
 
-**P4 Scheduled tasks is specified, not built.** A task set to repeat from the New task dialog starts a fresh workspace and session for its project at each due time, fired by the acting coordinator. See [docs/specs/P4-schedules.md](docs/specs/P4-schedules.md).
+**P4 Scheduled tasks is built.** A task set to repeat with **Repeat** in the New task dialog starts a fresh workspace and session for its project at each due time, fired by the acting coordinator. Settings → Schedules lists the schedules, and pauses, resumes or removes one. See [docs/specs/P4-schedules.md](docs/specs/P4-schedules.md).
