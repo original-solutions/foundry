@@ -137,6 +137,12 @@ export function issueUrl(of: Repo & { issue: number }): string {
   return `https://github.com/${of.owner}/${of.repo}/issues/${of.issue}`;
 }
 
+/** The number of the pull request `url` names (`…/pull/12`), if it names one. */
+export function prNumber(url: string | null | undefined): number | undefined {
+  const number = /\/pull\/(\d+)/.exec(url ?? "")?.[1];
+  return number === undefined ? undefined : Number(number);
+}
+
 /** The GitHub owner and repo a project's repo URL names, when it is an https one; any user or hidden password is ignored. */
 export function githubRepo(url: string): Repo | undefined {
   const match = /^https:\/\/(?:[^@/]*@)?github\.com\/([^/]+)\/([^/]+?)(?:\.git)?\/?$/.exec(url.trim());

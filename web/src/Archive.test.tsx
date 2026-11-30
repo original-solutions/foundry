@@ -315,9 +315,9 @@ describe("ArchiveDialog", () => {
       expect(regions[0]).toBe(factory);
       const issue = within(factory).getByRole("link", { name: "#524" });
       expect(issue.getAttribute("href")).toBe("https://github.com/original-solutions/foundry/issues/524");
-      expect(factory.textContent).toContain("PR open");
+      expect(factory.textContent).toContain("Ready for review");
       expect(factory.textContent).toContain(
-        "The factory is still running this. It ends the session and archives this workspace itself when the pull request is ready for review, or when the run ends. You don't need to archive it.",
+        "The factory is still running this. It ends the session and archives this workspace itself after the run's gate passes, or when the run ends. You don't need to archive it.",
       );
 
       const leave = within(dialog).getByRole("button", { name: "Leave it running" });
@@ -508,9 +508,11 @@ describe("ArchiveDialog", () => {
       expect(onArchive).toHaveBeenCalledWith(true);
     });
 
-    it("gives today's dialog to a held-up run's workspace, one whose factory status has not arrived, and one with no run", async () => {
+    it("gives today's dialog to a held-up run's workspace, a live run's gate workspace, one whose factory status has not arrived, and one with no run", async () => {
       for (const view of [
         withFactory(fixLoginFleet(), factoryStatus("p1", {}, { [RUN]: { kind: "stuck", workspaces: ["w1"] } }))[0].workspaces[0],
+        // A gate workspace carries its run's mark by its name; the factory part speaks of the build's workspace, not of it.
+        { ...built(), factory: { ...built().factory!, gate: true as const } },
         withFactory(fixLoginFleet(), factoryStatus("p1", {}, { [RUN]: { kind: "needs_info", workspaces: ["w1"] } }))[0].workspaces[0],
         { ...fixLogin(), statusUnknown: true as const },
         fixLogin(),
