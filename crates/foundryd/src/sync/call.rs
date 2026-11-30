@@ -16,8 +16,9 @@
 //! A call goes only to a machine in the machine list, heard from within [`OFFLINE_AFTER`], with
 //! an open record link that speaks the protocol its route needs ([`needs`]): [`UPDATES_SINCE`]
 //! for a machine's install, [`MACHINE_SETTINGS_SINCE`] for its secret or default login (a
-//! host's token needs the host's protocol, [`HOSTS_SINCE`](foundry_proto::messages::HOSTS_SINCE)),
-//! [`CALLS_SINCE`] for every other. Any other is refused before a link opens, so the refusal
+//! host's token needs the host's protocol, [`HOSTS_SINCE`](foundry_proto::messages::HOSTS_SINCE),
+//! and the machine's own record must report that host's token flag, which a build that refuses
+//! the name never writes), [`CALLS_SINCE`] for every other. Any other is refused before a link opens, so the refusal
 //! changes nothing anywhere and an older machine is never sent one. No end ever logs a body.
 //!
 //! A route whose answer must leave before this daemon stops, a machine's install, asks for the
@@ -72,27 +73,41 @@ pub const STOP_AFTER: &str = "x-foundry-stop-after";
 /// be sent.
 pub const STOP_WITHIN: Duration = Duration::from_secs(5);
 
+/// The hosts whose token a call to `path` with `body` may carry: the host a store of a secret
+/// is named for ([`host_token`]), none for any other secret, and every host for a secret's body
+/// that does not read as `{name}`, which fails closed.
+fn tokens_in(path: &str, body: &[u8]) -> Vec<HostKind> {
+    let parts: Vec<&str> = path.split('/').collect();
+    if !matches!(parts.as_slice(), ["", "api", "machines", _, "secrets"]) {
+        return Vec::new();
+    }
+    /// The one field read of a store's body; the value is never parsed out.
+    #[derive(Deserialize)]
+    struct Named {
+        name: String,
+    }
+    match serde_json::from_slice::<Named>(body) {
+        Ok(named) => host_token(&named.name).into_iter().collect(),
+        Err(_) => HostKind::ALL.to_vec(),
+    }
+}
+
 /// The protocol a link must speak for a call to `path` with `body`: [`UPDATES_SINCE`] for a
 /// machine's install and [`MACHINE_SETTINGS_SINCE`] for a machine's secret or default login,
-/// which an older machine does not serve, except that a secret named for a host's token
-/// ([`host_token`]) needs that host's protocol ([`HostKind::since`]); [`CALLS_SINCE`] for every
-/// other route. The secret's name is read from `body` leniently: a body that does not read as
-/// a name keeps [`MACHINE_SETTINGS_SINCE`].
+/// which an older machine does not serve, except that a secret that may be a host's token
+/// ([`tokens_in`]) needs that host's protocol ([`HostKind::since`]); [`CALLS_SINCE`] for every
+/// other route. A secret's body that does not read as `{name}` fails closed: it needs the
+/// highest protocol any host's token needs. A machine at that protocol may still be a build
+/// that refuses the name, so [`Peers::call`] also asks its own record whether it holds the
+/// token's flag.
 fn needs(path: &str, body: &[u8]) -> u16 {
     let parts: Vec<&str> = path.split('/').collect();
     match parts.as_slice() {
         ["", "api", "machines", _, "update"] => UPDATES_SINCE,
-        ["", "api", "machines", _, "secrets"] => {
-            /// The one field read of a store's body; the value is never parsed out.
-            #[derive(Deserialize)]
-            struct Named {
-                name: String,
-            }
-            serde_json::from_slice::<Named>(body)
-                .ok()
-                .and_then(|named| host_token(&named.name))
-                .map_or(MACHINE_SETTINGS_SINCE, HostKind::since)
-        }
+        ["", "api", "machines", _, "secrets"] => tokens_in(path, body)
+            .into_iter()
+            .map(HostKind::since)
+            .fold(MACHINE_SETTINGS_SINCE, u16::max),
         ["", "api", "machines", _, "github", "default"] => MACHINE_SETTINGS_SINCE,
         _ => CALLS_SINCE,
     }
@@ -238,7 +253,10 @@ impl Peers {
     }
 
     /// Carries a `POST` of `body` to `path`, with `content_type`, to machine `owner`'s API, and
-    /// gives back its answer once this machine holds what the call wrote, as the module says.
+    /// gives back its answer once this machine holds what the call wrote, as the module says. A
+    /// store of a host's token goes only to a machine that speaks the host's protocol and whose
+    /// held record reports the host's token flag ([`MachineHeld::token`](foundry_proto::factory::MachineHeld::token)); any other is
+    /// [`CallError::Older`], with nothing dialled.
     pub async fn call(
         &self,
         owner: MachineId,
@@ -260,6 +278,20 @@ impl Peers {
             Some(_) => return Err(CallError::Older(peer.name)),
             // Nothing says the machine can take a call until a record link agrees a protocol.
             None => return Err(CallError::Down(peer.name)),
+        }
+        // A machine at a host's protocol may be a build that still refuses the token's name: its
+        // own record must say it holds the token's flag (set or not) before the token is sent.
+        let tokens = tokens_in(path, body);
+        if !tokens.is_empty() {
+            let held = on_store(&self.inner.store, move |store| store.held(owner))
+                .await
+                .map_err(|e| {
+                    CallError::Refused(format!("cannot read the machine's record: {e}"))
+                })?;
+            let takes = |kind| held.as_ref().and_then(|held| held.token(kind)).is_some();
+            if !tokens.into_iter().all(takes) {
+                return Err(CallError::Older(peer.name));
+            }
         }
         let open = PeerMessage::Call {
             protocol: PROTOCOL,

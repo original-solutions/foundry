@@ -16,7 +16,8 @@
 //! speaks a protocol below
 //! [`MACHINE_SETTINGS_SINCE`](foundry_proto::messages::MACHINE_SETTINGS_SINCE), or for a host's
 //! token below that host's ([`HostKind::since`](foundry_proto::factory::HostKind::since), 8 for
-//! `vims`), is `503` and
+//! `vims`) or whose own held record does not report that host's token flag (a build that
+//! refuses the name never writes it), is `503` and
 //! names the cause, and one whose link went down after it was sent is `504`. On the machine itself:
 //!
 //! - an id that is not this machine's, which only a carried call reaches, is `421`;

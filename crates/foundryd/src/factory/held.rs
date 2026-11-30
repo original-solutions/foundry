@@ -18,7 +18,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use foundry_proto::factory::{FactoryBody, FactoryRecord, GatewayKeys, MachineHeld};
+use foundry_proto::factory::{FactoryBody, FactoryRecord, GatewayKeys, HostKind, MachineHeld};
 use foundry_proto::ids::MachineId;
 
 use crate::clock::Clock;
@@ -157,9 +157,11 @@ fn check(
             key: names.iter().any(|name| name == secrets::GATEWAY),
             management: names.iter().any(|name| name == secrets::GATEWAY_MANAGEMENT),
         }),
-        vims: names
-            .as_ref()
-            .map(|names| names.iter().any(|name| name == secrets::VIMS)),
+        vims: names.as_ref().map(|names| {
+            names
+                .iter()
+                .any(|name| secrets::host_token(name) == Some(HostKind::Vims))
+        }),
     };
     if last.as_ref() == Some(&held) {
         return Ok(held);

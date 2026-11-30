@@ -162,6 +162,15 @@ pub fn host_token(name: &str) -> Option<HostKind> {
     (name == VIMS).then_some(HostKind::Vims)
 }
 
+/// Whether `name` is a secret this machine stores: `gateway`, `gateway-management`, a host's
+/// token ([`host_token`]) or `github:<login>` with a login that [`is_login`].
+fn storable(name: &str) -> bool {
+    name == GATEWAY
+        || name == GATEWAY_MANAGEMENT
+        || host_token(name).is_some()
+        || name.strip_prefix(GITHUB_PREFIX).is_some_and(is_login)
+}
+
 /// The prefix of the secret a GitHub token is held under: `github:<login>`.
 pub const GITHUB_PREFIX: &str = "github:";
 
@@ -1089,8 +1098,7 @@ fn check_value(value: &str) -> Result<(), StoreError> {
 /// break or holds a control character is refused, and so is any other name, and nothing is
 /// stored. No refusal holds the name or the value.
 pub fn store_value(secrets: &dyn Secrets, name: &str, value: &str) -> Result<(), StoreError> {
-    let github = name.strip_prefix(GITHUB_PREFIX).is_some_and(is_login);
-    if name != GATEWAY && name != GATEWAY_MANAGEMENT && host_token(name).is_none() && !github {
+    if !storable(name) {
         return Err(StoreError::UnknownName);
     }
     check_value(value)?;
@@ -1182,8 +1190,7 @@ pub fn set_from(
     if name.starts_with(GITHUB_APP_PREFIX) {
         return set_app_from(secrets, name, input);
     }
-    let github = name.strip_prefix(GITHUB_PREFIX).is_some_and(is_login);
-    if name != GATEWAY && name != GATEWAY_MANAGEMENT && host_token(name).is_none() && !github {
+    if !storable(name) {
         return Err(SetError::UnknownName);
     }
     let mut line = String::new();

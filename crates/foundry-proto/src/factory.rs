@@ -121,6 +121,9 @@ pub enum HostKind {
 }
 
 impl HostKind {
+    /// Every kind this build knows.
+    pub const ALL: [Self; 1] = [Self::Vims];
+
     /// The kind's name, as a claim marker and the ledger write it.
     pub fn as_str(self) -> &'static str {
         match self {
@@ -756,6 +759,16 @@ pub struct MachineHeld {
     /// it, and when the names could not be read.
     #[serde(default)]
     pub vims: Option<bool>,
+}
+
+impl MachineHeld {
+    /// Whether the machine holds `kind`'s token: None when its record does not say (a peer that
+    /// predates the flag, or names that could not be read).
+    pub fn token(&self, kind: HostKind) -> Option<bool> {
+        match kind {
+            HostKind::Vims => self.vims,
+        }
+    }
 }
 
 /// Which gateway keys a machine holds.
