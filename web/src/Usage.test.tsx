@@ -1,4 +1,5 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { focusManager } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Usage } from "./Usage";
 import { json, renderApp } from "./test-utils";
@@ -28,7 +29,10 @@ function stub(answer: (id: string, days: number) => Response | Promise<Response>
   return calls;
 }
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
 
 describe("Usage", () => {
   it("shows 7 days pressed and asks for 7 days first", async () => {
@@ -84,5 +88,57 @@ describe("Usage", () => {
     await renderApp(<Usage machines={machines} />);
     const row = await screen.findByRole("listitem", { name: "laptop" });
     expect(within(row).getByText("Usage could not be loaded: machine is offline")).toBeDefined();
+  });
+
+  it("shows the whole fleet row when CPU and memory differ, and no count when all answered", async () => {
+    stub((id) => json(200, { bucket_seconds: 3600, from: 0, to: 7200, points: [{ at: 0, minutes: 60, cpu_mean: id === "m1" ? 20 : 40, cpu_max: 90, memory_mean: 70, memory_max: 80 }] }));
+    await renderApp(<Usage machines={machines} />);
+    const fleet = await screen.findByRole("listitem", { name: "Fleet" });
+    expect(fleet.textContent).toBe("Fleet: CPU average 30%, busiest 30% · memory average 70%");
+    expect(screen.queryByText(/ of 2 machines/)).toBeNull();
+  });
+
+  it("labels each chart with every series' low and high, and plots 50% halfway", async () => {
+    stub(() => json(200, { bucket_seconds: 3600, from: 0, to: 7200, points: [point(0, 20), { ...point(3600, 50), memory_mean: 60 }] }));
+    await renderApp(<Usage machines={machines} />);
+    const row = await screen.findByRole("listitem", { name: "studio" });
+    expect(row.querySelector("svg")!.getAttribute("aria-label")).toBe("last 7 days: CPU mean from 20% to 50%, CPU max from 30% to 60%, memory mean from 40% to 60%");
+    expect(row.querySelector('polyline[data-series="cpu-mean"]')!.getAttribute("points")).toBe("0.00,24.00 50.00,15.00");
+    const fleet = screen.getByRole("listitem", { name: "Fleet" });
+    expect(fleet.querySelector("svg")!.getAttribute("aria-label")).toBe("last 7 days: CPU from 20% to 50%, memory from 40% to 60%");
+  });
+
+  it("shows the daemon's message for another refusal", async () => {
+    stub((id) => (id === "m2" ? json(400, { error: "bad days" }) : json(200, body([0]))));
+    await renderApp(<Usage machines={machines} />);
+    const row = await screen.findByRole("listitem", { name: "laptop" });
+    expect(within(row).getByText("Usage could not be loaded: bad days")).toBeDefined();
+  });
+
+  it("lets a failed refresh win over the earlier answer", async () => {
+    let n = 0;
+    stub((id) => (id === "m2" && ++n > 1 ? json(503, { error: "machine is offline" }) : json(200, body([0]))));
+    const { client } = await renderApp(<Usage machines={machines} />);
+    await screen.findByText(/^Fleet: CPU average/);
+    expect(screen.queryByText(/ of 2 machines/)).toBeNull();
+    await client.refetchQueries({ queryKey: ["usage"] });
+    const row = await screen.findByRole("listitem", { name: "laptop" });
+    await waitFor(() => expect(within(row).getByText("Usage could not be loaded: machine is offline")).toBeDefined());
+    expect(within(row).queryByText(/CPU average/)).toBeNull();
+    expect(screen.getByText(/from 1 of 2 machines/)).toBeDefined();
+  });
+
+  it("reads every machine again after five minutes, and not when the window is focused", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const calls = stub(() => json(200, body([0])));
+    await renderApp(<Usage machines={machines} />);
+    await screen.findByText(/^Fleet: CPU average/);
+    expect(calls).toHaveLength(2);
+    focusManager.setFocused(false);
+    focusManager.setFocused(true);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(calls).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    await waitFor(() => expect(calls.map((c) => c.id).sort()).toEqual(["m1", "m1", "m2", "m2"]));
   });
 });

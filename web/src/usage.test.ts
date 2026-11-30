@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "./api";
-import { fetchUsage, fleetLine, fleetSummary, machineSummary, percent, runs, type Usage, type UsagePoint } from "./usage";
+import { fetchUsage, fleetLine, fleetSummary, machineSummary, percent, runs, type UsageAnswer, type UsagePoint } from "./usage";
 import { json } from "./test-utils";
 
 const point = (at: number, minutes: number, cpu_mean: number, cpu_max: number, memory_mean: number): UsagePoint => ({ at, minutes, cpu_mean, cpu_max, memory_mean, memory_max: memory_mean });
-const usage = (points: UsagePoint[]): Usage => ({ bucket_seconds: 3600, from: 0, to: 7200, points });
+const usage = (points: UsagePoint[]): UsageAnswer => ({ bucket_seconds: 3600, from: 0, to: 7200, points });
 
 const a = usage([point(0, 60, 20, 50, 40), point(3600, 60, 80, 100, 60)]);
 const b = usage([point(0, 30, 50, 70, 50)]);
@@ -16,20 +16,35 @@ describe("summaries", () => {
     expect(machineSummary(a.points)).toEqual({ cpu: 50, peak: 100, memory: 50 });
   });
 
+  it("weights a machine's mean by minutes, not by bucket", () => {
+    const u = usage([point(0, 10, 0, 0, 0), point(3600, 50, 60, 60, 60)]);
+    expect(machineSummary(u.points)).toEqual({ cpu: 50, peak: 60, memory: 50 });
+  });
+
+  it("weights the fleet's mean by minutes over every point", () => {
+    expect(fleetSummary([usage([point(0, 10, 0, 0, 0)]), usage([point(3600, 50, 60, 60, 60)])])).toMatchObject({ cpu: 50, memory: 50 });
+  });
+
+  it("takes the busiest bucket from the fleet line, not the highest raw point", () => {
+    const x = usage([point(0, 60, 90, 90, 0), point(3600, 60, 70, 70, 0)]);
+    const y = usage([point(0, 60, 10, 10, 0)]);
+    expect(fleetSummary([x, y])?.busiest).toBe(70);
+  });
+
   it("has no summary for no points", () => {
     expect(machineSummary([])).toBeUndefined();
     expect(fleetSummary([])).toBeUndefined();
   });
 
   it("means the machines that have a point in each bucket", () => {
-    expect(fleetLine([a, b]).map((p) => [p.at, p.cpu])).toEqual([
-      [0, 35],
-      [3600, 80],
+    expect(fleetLine([a, b])).toEqual([
+      { at: 0, cpu: 35, memory: 45 },
+      { at: 3600, cpu: 80, memory: 60 },
     ]);
   });
 
   it("averages the fleet by minutes and finds its busiest bucket", () => {
-    expect(fleetSummary([a, b])).toMatchObject({ cpu: 50, busiest: 80 });
+    expect(fleetSummary([a, b])).toEqual({ cpu: 50, busiest: 80, memory: 50 });
   });
 
   it("rounds half up to whole numbers", () => {
@@ -53,6 +68,11 @@ describe("fetchUsage", () => {
     expect(url).toBe("/api/machines/m1/usage");
     expect(init.method).toBe("POST");
     expect(JSON.parse(init.body as string)).toEqual({ days: 30 });
+  });
+
+  it("reads a body without points as no points", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => json(200, {})));
+    expect((await fetchUsage("m1", 7)).points).toEqual([]);
   });
 
   it("throws an ApiError with the status on a refusal", async () => {
