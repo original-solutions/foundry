@@ -34,11 +34,11 @@ export const NOT_CARRIED = "a carried call names a route that is not carried";
 export const USAGE_WAIT_MS = 30_000;
 
 /** The error of a read that got no answer within `USAGE_WAIT_MS`, as the machine's row shows it. */
-export const NO_ANSWER = "no answer in 30 s";
+export const NO_ANSWER = `no answer in ${USAGE_WAIT_MS / 1000} s`;
 
 /**
  * Reads `machine`'s utilisation over the last `days`, with `points` empty when the body has none, or throws the daemon's refusal as an `ApiError`.
- * With no answer within 30 seconds it throws an `Error` saying so. When `signal` (the caller's) aborts first, it throws that abort instead.
+ * With no answer within `USAGE_WAIT_MS` it throws an `Error` saying so (`NO_ANSWER`). When `signal` (the caller's) aborts first, it throws that abort instead.
  */
 export async function fetchUsage(machine: string, days: Days, signal?: AbortSignal): Promise<UsageAnswer> {
   signal?.throwIfAborted();
