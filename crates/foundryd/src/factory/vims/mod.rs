@@ -542,7 +542,6 @@ pub trait Vims: Send + Sync {
     }
 }
 
-/// `vims <command> <workspace>` with `key`, for a change with no other argument.
 /// The `exec` call for `exec` in `workspace`, with no key.
 fn exec_call(workspace: &str, exec: &Exec) -> Call {
     let mut call = Call::new("exec").arg(workspace);
@@ -559,6 +558,7 @@ fn exec_call(workspace: &str, exec: &Exec) -> Call {
         .input(exec.stdin.clone())
 }
 
+/// `vims <command> <workspace>` with `key`, for a change with no other argument.
 fn change<V: Vims + ?Sized>(
     vims: &V,
     command: &'static str,

@@ -502,6 +502,21 @@ fn op_by_key(
     Ok(found.map(|operation| operation.id))
 }
 
+/// What an operation printed as words for a reason: its logs through P2's comment rule, or
+/// `fallback` when it printed nothing or its logs cannot be read. Vims's output is not known to
+/// hold no secret, so nothing else reaches an event or a comment.
+fn logs_reason(vims: &dyn Vims, operation: &str, fallback: String) -> String {
+    let logs = vims
+        .operation_logs(operation)
+        .map(|logs| text::for_comment(&logs))
+        .unwrap_or_default();
+    if logs.trim().is_empty() {
+        fallback
+    } else {
+        logs
+    }
+}
+
 /// What a send answered, for the caller to settle.
 enum Sent {
     /// Vims answered, or did not.
@@ -999,15 +1014,11 @@ impl<'a> VimsWorker<'a> {
         operation: &str,
         code: i32,
     ) {
-        let logs = vims
-            .operation_logs(operation)
-            .map(|logs| text::for_comment(&logs))
-            .unwrap_or_default();
-        let output = if logs.trim().is_empty() {
-            format!("the {step} step of the {role} workspace ended with exit code {code}")
-        } else {
-            logs
-        };
+        let output = logs_reason(
+            vims,
+            operation,
+            format!("the {step} step of the {role} workspace ended with exit code {code}"),
+        );
         self.state.set_setup(
             workspace_id(run, role),
             SetupState::Failed {

@@ -25,6 +25,15 @@ use crate::sessions::factory::BODY_PATH;
 /// The name of the hold the holder renews while a turn runs.
 const HOLD: &str = "foundry";
 
+/// Which of the two short keyless execs a held operation is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Slot {
+    /// [`scripts::probe_exec`].
+    Probe,
+    /// [`scripts::read_exec`].
+    Read,
+}
+
 /// What this holder has settled of one turn.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum TurnSeen {
@@ -41,10 +50,9 @@ pub(super) enum TurnSeen {
 #[derive(Debug, Default)]
 pub(super) struct Turns {
     seen: BTreeMap<u32, TurnSeen>,
-    /// The operation of a probe that was sent and not yet read, by turn.
-    probes: HashMap<u32, String>,
-    /// The operation of a read of a result file that was sent and not yet read, by turn.
-    reads: HashMap<u32, String>,
+    /// The operation of a probe or of a read of a result file that was sent and not yet read,
+    /// by what it is and the turn.
+    polls: HashMap<(Slot, u32), String>,
     /// This pass's read found the workspace put to sleep with a turn unfinished.
     asleep: bool,
     /// This pass's read found a turn launching or running in a workspace that runs.
@@ -67,21 +75,17 @@ impl VimsState {
         });
     }
 
-    fn set_op(&self, workspace: WorkspaceId, n: u32, read: bool, op: Option<String>) {
+    fn set_op(&self, workspace: WorkspaceId, n: u32, slot: Slot, op: Option<String>) {
         self.turns(workspace, |t| {
-            let held = if read { &mut t.reads } else { &mut t.probes };
             match op {
-                Some(op) => held.insert(n, op),
-                None => held.remove(&n),
+                Some(op) => t.polls.insert((slot, n), op),
+                None => t.polls.remove(&(slot, n)),
             };
         });
     }
 
-    fn get_op(&self, workspace: WorkspaceId, n: u32, read: bool) -> Option<String> {
-        self.turns(workspace, |t| {
-            let held = if read { &t.reads } else { &t.probes };
-            held.get(&n).cloned()
-        })
+    fn get_op(&self, workspace: WorkspaceId, n: u32, slot: Slot) -> Option<String> {
+        self.turns(workspace, |t| t.polls.get(&(slot, n)).cloned())
     }
 
     fn set_flags(&self, workspace: WorkspaceId, running: bool, asleep: bool) {
@@ -106,8 +110,9 @@ pub(super) fn newest(entry: &VimsWorkspace) -> u32 {
         .unwrap_or(0)
 }
 
-/// Whether the record says the workspace's turns are to end: from then on no turn is launched.
-fn turn_ending(entry: &VimsWorkspace) -> bool {
+/// Whether the record says the workspace's turns are to end (`end-turn:<n>`): from then on no
+/// turn is launched or sent, and the end of the newest turn is carried on.
+pub(super) fn turns_ending(entry: &VimsWorkspace) -> bool {
     entry
         .attempts
         .keys()
@@ -115,7 +120,7 @@ fn turn_ending(entry: &VimsWorkspace) -> bool {
 }
 
 /// The key of `step` at the attempt the record holds, or attempt 1.
-fn key_of(run: &RunId, entry: &VimsWorkspace, step: &Step) -> String {
+pub(super) fn key_of(run: &RunId, entry: &VimsWorkspace, step: &Step) -> String {
     key_at(run, entry, step).unwrap_or_else(|| key(run, entry.role, step, 1))
 }
 
@@ -148,6 +153,50 @@ fn text_of(n: u32, result: &TurnResult) -> Result<TurnText, WorkerError> {
     })
 }
 
+/// What a short keyless exec said.
+enum Polled {
+    /// Still running: read again next pass.
+    Pending,
+    /// It finished with exit code 0, and printed this.
+    Done(String),
+    /// It ended with no output to read.
+    Ended,
+}
+
+/// The keyless exec `exec` of turn `n` in the workspace `vims_id`, sent now or read from the one
+/// still held in `slot`. An answer that cannot be had is an error, and the held operation is
+/// kept for the next pass.
+fn poll_exec(
+    vims: &dyn Vims,
+    state: &VimsState,
+    workspace: WorkspaceId,
+    vims_id: &str,
+    n: u32,
+    slot: Slot,
+    exec: &Exec,
+) -> Result<Polled, VimsError> {
+    let op = match state.get_op(workspace, n, slot) {
+        Some(op) => op,
+        None => {
+            let sent = vims.run(vims_id, exec)?;
+            state.set_op(workspace, n, slot, Some(sent.id.clone()));
+            sent.id
+        }
+    };
+    let shown = vims.operation(&op)?;
+    match shown.state {
+        OpState::Running | OpState::Other(_) => Ok(Polled::Pending),
+        OpState::Finished if shown.exit_code == Some(0) => {
+            state.set_op(workspace, n, slot, None);
+            Ok(Polled::Done(vims.operation_logs(&op)?))
+        }
+        _ => {
+            state.set_op(workspace, n, slot, None);
+            Ok(Polled::Ended)
+        }
+    }
+}
+
 /// A probe of turn `n`, sent now or read from the one still running: what it printed. `None` is
 /// no answer yet, or none that can be read: the next pass asks again.
 pub(super) fn probe_turn(
@@ -158,25 +207,10 @@ pub(super) fn probe_turn(
     dir: &str,
     n: u32,
 ) -> Option<Probe> {
-    let op = match state.get_op(workspace, n, false) {
-        Some(op) => op,
-        None => {
-            let sent = vims.run(vims_id, &scripts::probe_exec(dir, n)).ok()?;
-            state.set_op(workspace, n, false, Some(sent.id.clone()));
-            sent.id
-        }
-    };
-    let shown = vims.operation(&op).ok()?;
-    match shown.state {
-        OpState::Running | OpState::Other(_) => None,
-        OpState::Finished if shown.exit_code == Some(0) => {
-            state.set_op(workspace, n, false, None);
-            Probe::read(&vims.operation_logs(&op).ok()?)
-        }
-        _ => {
-            state.set_op(workspace, n, false, None);
-            None
-        }
+    let exec = scripts::probe_exec(dir, n);
+    match poll_exec(vims, state, workspace, vims_id, n, Slot::Probe, &exec) {
+        Ok(Polled::Done(logs)) => Probe::read(&logs),
+        _ => None,
     }
 }
 
@@ -275,7 +309,7 @@ fn settle(
         WorkspaceState::Running => {}
         // Put to sleep by Vims, and not by our own pause: the holder starts it again.
         WorkspaceState::Paused | WorkspaceState::Asleep => {
-            if !Rounds::of(entry).at_rest() && !turn_ending(entry) {
+            if !Rounds::of(entry).at_rest() && !turns_ending(entry) {
                 state.set_flags(workspace, false, true);
             }
             return None;
@@ -291,24 +325,13 @@ fn settle(
         // A reservation with no process id is waited on.
         Probe::NoPid => None,
         Probe::NoFolder => {
-            let ran = matches!(
-                launched.state,
-                OpState::Finished | OpState::Failed | OpState::Cancelled
-            );
             let code = launched.exit_code.filter(|code| *code != 0)?;
             // Nothing was launched and the script said why: a result, never run again.
-            if !ran {
-                return None;
-            }
-            let logs = vims
-                .operation_logs(&op)
-                .map(|logs| text::for_comment(&logs))
-                .unwrap_or_default();
-            let why = if logs.trim().is_empty() {
-                format!("turn {n} was not launched: its script exited with code {code}")
-            } else {
-                logs
-            };
+            let why = logs_reason(
+                vims,
+                &op,
+                format!("turn {n} was not launched: its script exited with code {code}"),
+            );
             let seen = TurnSeen::Refused(why);
             state.see_turn(workspace, n, seen.clone());
             Some(seen)
@@ -420,7 +443,7 @@ impl VimsWorker<'_> {
         };
         let last = newest(&entry);
         // Stop was asked, or the sessions ended: no further turn is launched.
-        if ending(&entry) || last == 0 || turn_ending(&entry) {
+        if ending(&entry) || last == 0 || turns_ending(&entry) {
             return Err(SendRefused::NoSuchSession);
         }
         if only_if_prompts.is_some_and(|count| u64::from(last) > count) {
@@ -509,28 +532,14 @@ impl VimsWorker<'_> {
             .as_deref()
             .ok_or_else(|| no_vims_id(run, entry.role))?;
         let dir = scripts::session_dir(session_id(run, entry.role));
-        let op = match self.state.get_op(workspace, n, true) {
-            Some(op) => op,
-            None => {
-                let sent = vims
-                    .run(vims_id, &scripts::read_exec(&dir, n))
-                    .map_err(|e| wait(&said(&e)))?;
-                self.state.set_op(workspace, n, true, Some(sent.id.clone()));
-                sent.id
-            }
-        };
-        let shown = vims.operation(&op).map_err(|e| wait(&said(&e)))?;
-        match shown.state {
-            OpState::Running | OpState::Other(_) => Err(wait("it is still running")),
-            OpState::Finished if shown.exit_code == Some(0) => {
-                self.state.set_op(workspace, n, true, None);
-                let logs = vims.operation_logs(&op).map_err(|e| wait(&said(&e)))?;
+        let exec = scripts::read_exec(&dir, n);
+        match poll_exec(vims, &self.state, workspace, vims_id, n, Slot::Read, &exec) {
+            Err(error) => Err(wait(&said(&error))),
+            Ok(Polled::Pending) => Err(wait("it is still running")),
+            Ok(Polled::Done(logs)) => {
                 TurnResult::read(&logs).ok_or_else(|| wait("what it printed is no result"))
             }
-            _ => {
-                self.state.set_op(workspace, n, true, None);
-                Err(wait("no result is published"))
-            }
+            Ok(Polled::Ended) => Err(wait("no result is published")),
         }
     }
 
@@ -583,7 +592,7 @@ impl VimsWorker<'_> {
             return Ok(());
         };
         let n = launch.turn;
-        if ending(entry) || turn_ending(entry) {
+        if ending(entry) || turns_ending(entry) {
             return Ok(());
         }
         let workspace = workspace_id(run, entry.role);
@@ -628,15 +637,11 @@ impl VimsWorker<'_> {
                     })?;
                 }
                 _ => {
-                    let logs = vims
-                        .operation_logs(&op)
-                        .map(|logs| text::for_comment(&logs))
-                        .unwrap_or_default();
-                    let why = if logs.trim().is_empty() {
-                        format!("the body of turn {n} could not be written")
-                    } else {
-                        logs
-                    };
+                    let why = logs_reason(
+                        vims,
+                        &op,
+                        format!("the body of turn {n} could not be written"),
+                    );
                     self.state.see_turn(workspace, n, TurnSeen::Refused(why));
                     return Ok(());
                 }
@@ -756,10 +761,12 @@ impl VimsWorker<'_> {
             entry = self.write_entry(run, role, |e| e.session = Some(claude))?;
         }
         self.carry_launch(vims, run, &entry)?;
-        if turn_ending(&entry) {
+        if turns_ending(&entry) {
             return Ok(());
         }
         let (running, asleep) = self.state.flags(workspace);
+        // A hold lasts three minutes and lapses unless renewed (P2c, "Kept awake"), so it is
+        // renewed each pass while a turn runs and never let go with `off`.
         if running
             && let Some(vims_id) = entry.vims_id.as_deref()
             && let Err(error) = vims.hold(vims_id, HOLD, true)

@@ -20,18 +20,10 @@
 //! ended by one command, or the workspace's one `stop` is owed when no supervisor id was
 //! written. The room a create or a start needs is #364's.
 
-use super::turns::{newest, probe_turn};
+use super::turns::{key_of, newest, probe_turn, turns_ending};
 use super::*;
 use crate::factory::vims::turns as scripts;
 use crate::factory::vims::turns::Probe;
-
-/// Whether the sessions of the workspace were ended, which records the end of its newest turn:
-/// the workspace itself is not ending, and the end of the turn is carried on all the same.
-fn is_ending_turn(entry: &VimsWorkspace) -> bool {
-    entry
-        .attempts
-        .contains_key(&Step::EndTurn(newest(entry)).to_string())
-}
 
 /// What a workspace that is ending says it waits on before its first carry-on in this holder's
 /// life.
@@ -488,7 +480,7 @@ impl VimsWorker<'_> {
                 let HostRunBody::Vims(vims) = &host.body;
                 vims.workspaces
                     .iter()
-                    .filter(|w| ending(w) || is_ending_turn(w))
+                    .filter(|w| ending(w) || turns_ending(w))
                     .map(|w| (host.run.clone(), w.role))
                     .collect::<Vec<_>>()
             })
@@ -740,8 +732,7 @@ impl VimsWorker<'_> {
     /// workspace runs, and one short `vims exec` that says whether a supervisor id was written.
     fn to_end(&self, vims: &dyn Vims, run: &RunId, entry: &VimsWorkspace, last: u32) -> ToEnd {
         let workspace = workspace_id(run, entry.role);
-        let launch = key_at(run, entry, &Step::Turn(last))
-            .unwrap_or_else(|| key(run, entry.role, &Step::Turn(last), 1));
+        let launch = key_of(run, entry, &Step::Turn(last));
         let operation = match self.op_for(vims, workspace, &launch) {
             // Vims never took it: nothing ran, and it is never sent now.
             Ok(None) => return ToEnd::Nothing,
