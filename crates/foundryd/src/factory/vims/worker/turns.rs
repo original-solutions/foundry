@@ -152,8 +152,8 @@ pub(super) fn turns_ending(entry: &VimsWorkspace) -> bool {
 /// Whether Vims put the workspace to sleep with its turn unfinished, as `vims show` gives it
 /// (`shown`): paused or asleep, not put at rest by the run, and its turns not ending. Such a
 /// workspace is started again for its turn. A wake of ours still under way after a takeover
-/// reads as such a sleep too; that case is left to #364 (a wake waiting on quota) and #363 (the
-/// gate rounds that rest a workspace), as #362's review decided.
+/// reads as such a sleep too: a build workspace is put at rest only before a gate's create,
+/// which #363 builds, and a wake that waits on quota is #364's, so that case is theirs.
 fn slept_by_vims(entry: &VimsWorkspace, shown: &WorkspaceState) -> bool {
     matches!(shown, WorkspaceState::Paused | WorkspaceState::Asleep)
         && !Rounds::of(entry).at_rest()
@@ -1116,9 +1116,8 @@ impl VimsWorker<'_> {
                 }
             }
             // Vims shows the workspace at rest in a state of its own, or no longer has it: the
-            // turn cannot go on. It goes stuck under P2's turn-refused line with Vims's words
-            // under it; a reason of its own for a start that failed was left out of #362 in its
-            // review.
+            // turn cannot go on. It goes stuck as a refused launch does (P2c, "Turns"), under
+            // P2's turn-refused line with Vims's words quoted under it.
             Ok(shown)
                 if matches!(
                     shown.state,

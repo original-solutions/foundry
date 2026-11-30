@@ -1460,7 +1460,7 @@ fn a_launch_whose_outcome_cannot_be_told_is_ended_by_vims_stop_and_one_never_tak
     );
 }
 
-// Review cycle 1.
+// A turn's text as it reaches an event or a comment.
 
 const TOKEN: &str = "ghp_aB3dE5gH7jK9mN1pQ3rS5tU7vW9xY1zA3bC";
 const LONG_REPO: &str = "acme/WidgetsAbCdEfGhIjKlMnOpQ0123456789";
@@ -1523,6 +1523,8 @@ fn a_pull_request_line_on_the_projects_repo_is_kept_byte_for_byte_whatever_its_n
         "{other:?}"
     );
 }
+
+// What a pass reads of a launch under way, and a launch Vims refuses.
 
 #[test]
 fn the_workspace_is_held_awake_while_a_probe_is_still_running_and_while_the_launch_is() {
@@ -1909,6 +1911,8 @@ fn a_probe_whose_operation_vims_no_longer_knows_is_sent_again_next_pass() {
     assert_eq!(execs(&rig, "foundry:probe").len(), 2);
 }
 
+// The secret store.
+
 /// A worker whose secret store says `hide`.
 fn worker_hiding<'a>(
     rig: &'a Rig,
@@ -2021,6 +2025,8 @@ fn a_reminder_with_no_body_is_sent_while_the_secret_store_cannot_be_read() {
         b"Please end with FACTORY-DONE: <url>\n"
     );
 }
+
+// A start of a workspace Vims put to sleep.
 
 /// A launched turn whose workspace Vims put to sleep, as the view reads it.
 fn asleep_with_a_turn(rig: &Rig) {
