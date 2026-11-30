@@ -1167,7 +1167,7 @@ fn host_refusal(
                     "cannot remove a project while its {} switch is on",
                     host.kind()
                 ))
-            } else if left_on_host(store, *id)? {
+            } else if left_on_host(store, held, *id)? {
                 Some(still_to_remove(
                     "remove a project",
                     held.project_host.get(id),
@@ -1232,7 +1232,8 @@ fn keeps_repo(
             host.kind()
         )));
     }
-    Ok(left_on_host(store, project)?.then(|| still_to_remove("change a project's repo", host)))
+    Ok(left_on_host(store, held, project)?
+        .then(|| still_to_remove("change a project's repo", host)))
 }
 
 /// Whether `new` takes out of the owners Vims builds for one that a project with Vims on has.
@@ -1260,9 +1261,30 @@ fn run_not_ended(store: &Store, url: &str) -> Result<bool, StoreError> {
     Ok(false)
 }
 
-/// Whether a workspace of `project` is still to be removed from a host, as the lease holder says:
-/// the statuses that hold the lease at the highest generation among those that hold it.
-fn left_on_host(store: &Store, project: ProjectId) -> Result<bool, StoreError> {
+/// Whether a workspace of `project` is still to be removed from a host: a `host_run` record of
+/// its repo still holds one, since the records keep a workspace until the host has said it has
+/// gone (P2c, "Workspaces left behind"), or the lease holder says so, in the statuses that hold
+/// the lease at the highest generation among those that hold it. The records answer even when
+/// the newest status was written by a pass that could not read the host.
+fn left_on_host(
+    store: &Store,
+    held: &SharedSettings,
+    project: ProjectId,
+) -> Result<bool, StoreError> {
+    let repo = held
+        .projects
+        .iter()
+        .find(|p| p.id == project)
+        .and_then(|p| github_repo(&p.repo));
+    if let Some(repo) = repo {
+        let held_one = store.host_runs(&repo)?.iter().any(|host| {
+            let foundry_proto::factory::HostRunBody::Vims(vims) = &host.body;
+            !vims.workspaces.is_empty()
+        });
+        if held_one {
+            return Ok(true);
+        }
+    }
     let statuses = store.statuses(project)?;
     let newest = statuses
         .iter()
@@ -1339,7 +1361,7 @@ fn project_host(
                  that has not ended"
             ));
         }
-        if left_on_host(store, project)? {
+        if left_on_host(store, held, project)? {
             return breaks(still_to_remove(
                 &format!("turn {kind} off or change its templates"),
                 Some(prev),
@@ -4438,6 +4460,7 @@ mod tests {
                 kind: HostKind::Vims,
                 run: RunId::new("Trilogy-Care/portal", 9, 1).unwrap(),
                 name: "portal-9-build".into(),
+                waits_on: None,
             }];
         }
         lock(&h.coordinator.store)
@@ -5071,6 +5094,68 @@ mod tests {
         let why = refused(&h, &set_repo("https://github.com/Trilogy-Care/other")).await;
         assert!(why.contains("change a project's repo"), "{why}");
         assert!(why.contains("still to be removed"), "{why}");
+    }
+
+    /// This machine stores a `host_run` record of `portal`'s run 9 holding `workspaces` build
+    /// workspaces: none once the host has removed them all.
+    fn store_host_run(h: &Hosted, workspaces: usize) {
+        use foundry_proto::factory::{HostRun, HostRunBody, VimsRun, VimsWorkspace, WorkspaceRole};
+        let me = h.coordinator.me;
+        let mut store = lock(&h.coordinator.store);
+        let version = store.own_next_factory_version().unwrap();
+        let workspace = VimsWorkspace {
+            role: WorkspaceRole::Build,
+            source: "golden:aa".into(),
+            commit: "0123456789abcdef0123456789abcdef01234567".into(),
+            setup: vec![],
+            attempts: [("create".to_owned(), 1), ("stop".to_owned(), 1)].into(),
+            vims_id: Some("wsp_1".into()),
+            session: None,
+        };
+        store
+            .apply_factory(
+                &FactoryRecord {
+                    owner: me,
+                    version,
+                    body: FactoryBody::HostRun(HostRun {
+                        run: RunId::new("Trilogy-Care/portal", 9, 1).unwrap(),
+                        generation: 3,
+                        body: HostRunBody::Vims(VimsRun {
+                            workspaces: vec![workspace; workspaces],
+                        }),
+                    }),
+                },
+                me,
+            )
+            .unwrap();
+    }
+
+    /// The records keep a workspace until the host has said it has gone, so a status that lists
+    /// nothing (one written by a pass that could not read the host, or before a finished run's
+    /// workspace was archived) does not let Vims go off, the project go or its repo change.
+    #[tokio::test]
+    async fn a_workspace_the_host_run_records_still_hold_is_left_on_the_host_whatever_the_status_says()
+     {
+        let h = hosted(on_already);
+        run_event(&h, 9, "finished");
+        store_status(&h, h.coordinator.me, 1, true, 3, false);
+        store_host_run(&h, 1);
+        for edit in [host_edit(false, "portal", ""), host_edit(true, "other", "")] {
+            let why = refused(&h, &edit).await;
+            assert!(why.contains("still to be removed"), "{why}");
+        }
+        let h = hosted(|_| {});
+        store_host_run(&h, 1);
+        for edit in [
+            remove_project(1),
+            set_repo("https://github.com/Trilogy-Care/other"),
+        ] {
+            let why = refused(&h, &edit).await;
+            assert!(why.contains("still to be removed"), "{why}");
+        }
+        // Once the records hold none, nothing is left.
+        store_host_run(&h, 0);
+        numbered_ok(&h, &set_repo("https://github.com/Trilogy-Care/other")).await;
     }
 
     #[tokio::test]
