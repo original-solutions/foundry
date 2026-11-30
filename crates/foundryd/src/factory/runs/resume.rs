@@ -116,9 +116,10 @@
 //!   (`resume-turn-waiting <session> <turn> <generation> <ms>`) on the same clock and with the
 //!   same rules as `resume-turn-failing`, so a takeover or a reset clock starts the count again;
 //!   a turn record that shows clears it (`resume-turn-shown <session> <turn>`), and the turn is
-//!   then read as any other. A turn that has not shown by the limit sends the run stuck as below,
-//!   with the text its machine answered kept for the person and a ledger detail that says the
-//!   turn record did not show.
+//!   then read as any other. A turn that has not shown by the limit sends the run stuck under the
+//!   code below, with its own public reason ([`first_turn_unshown`]) and the text its machine
+//!   answered kept for the person; a stuck path cut short after that decision asks for the turn
+//!   once more when it is finished, as a session that ended badly has its turn read again.
 //!   Any other answer, an error included, sends the run stuck at once in that pass
 //!   (`session-failed-at-launch`), with no resume spent, so a probe that never decides cannot
 //!   leave the run to `limits.minutes`. Nothing more is asked of the session's machine (no
@@ -337,6 +338,20 @@ pub const MACHINE_UNREACHABLE: &str = "the session's machine has been unreachabl
 /// [`TURN_FAILING_FOR`]. The call's error stays in the ledger.
 pub const TURN_UNREADABLE: &str =
     "the session's last turn could not be read from its machine for 15 minutes";
+
+/// The public reason of a run whose build session never got going as the fleet shows it (no
+/// prompt, no turn shown), while its machine answered its first turn: the turn's record did not
+/// show for [`TURN_FAILING_FOR`] from the first answer (#614). It goes stuck under the code of a
+/// session that failed at launch. A comment hides a whole id as a token, so the session is named
+/// by the first block of its id, as [`messages::session_failed_at_launch`] names it.
+pub fn first_turn_unshown(session: &SessionId) -> String {
+    let id = session.to_string();
+    let short = id.split('-').next().unwrap_or(&id);
+    format!(
+        "the build session {short} wrote its first turn, and its turn record did not show for 15 \
+         minutes"
+    )
+}
 
 /// The detail of the stop of a run whose pull request's branch is not a plain branch name: the
 /// runner's `branchRefused` words.
@@ -714,7 +729,7 @@ impl Ended {
             } => (
                 STUCK_AT_LAUNCH,
                 Stop {
-                    reason: messages::session_failed_at_launch(session),
+                    reason: first_turn_unshown(session),
                     detail: Some(format!(
                         "the build session {session} ended as {what} with no turn shown: its \
                          machine answered its first turn, and its turn record did not show for 15 \
@@ -1230,6 +1245,19 @@ fn finish_own_stuck(
         if let Some(turn) = unread_turn(ctx, seen, session) {
             ctx.held()?;
             if let Ok(said) = ctx.worker.turn(session, turn.turn) {
+                stop.session_text = prepared(&said.message);
+            }
+        }
+    }
+    // A first turn its machine answered and whose record did not show, read again as the first
+    // try read it (#614). A session that failed at launch otherwise is asked nothing more.
+    if decision.code == STUCK_AT_LAUNCH
+        && let Some(thread) = &seen.thread_id
+    {
+        let session = session_id(thread)?;
+        if stop.reason == first_turn_unshown(&session) {
+            ctx.held()?;
+            if let Ok(said) = ctx.worker.turn(session, 1) {
                 stop.session_text = prepared(&said.message);
             }
         }
