@@ -3463,24 +3463,21 @@ pub(crate) mod testing {
 /// no session launched. A run whose session was lost with nothing decided (a launch, then the
 /// move to building, then nothing) is not.
 ///
-/// The interruption arm is the rule `resume::pass` keeps in its local `resume_owed`: an
-/// interruption not yet `sent`. It is written out here too; #621 moves it into `runs::progress`
-/// for both. `stop.rs`'s `building` uses a wider rule (`relaunch || !sent`) on purpose, for its
-/// own skip; it must not be copied here, because `relaunch` stays true after the relaunched
-/// session has launched.
+/// The interruption arm is `progress::resume_owed`, the rule the resume step sends a resume by:
+/// an interruption not yet `sent`. `stop.rs`'s `building` uses a wider rule (`relaunch || !sent`)
+/// on purpose, for its own skip; it must not be copied here, because `relaunch` stays true after
+/// the relaunched session has launched.
 fn relaunching(seen: &Seen, events: &[foundry_proto::factory::RunEvent]) -> bool {
-    seen.interruption
-        .as_ref()
-        .is_some_and(|interruption| !interruption.sent)
+    super::runs::progress::resume_owed(seen)
         || super::runs::progress::pending_relaunch(seen).is_some()
         || feedback::round_pending(events)
 }
 
 /// The minutes a run has worked: its finished stretches and the one under way at `now_ms`, less
-/// the part of them in the `excused` spans a host left out (P2c, "Claiming"), by the rule
-/// `limits.minutes` is held to ([`building::worked_ms`]).
+/// the part of them in the `excused` spans a host left out (P2c, "Claiming"), by
+/// `progress::worked_ms_at`, the measure `building::time_limit_at` holds a run to.
 fn minutes_used(seen: &Seen, now_ms: u64, excused: &[(u64, u64)]) -> u64 {
-    building::worked_ms(seen, now_ms, excused) / 60_000
+    super::runs::progress::worked_ms_at(seen, now_ms, excused) / 60_000
 }
 
 #[cfg(test)]
