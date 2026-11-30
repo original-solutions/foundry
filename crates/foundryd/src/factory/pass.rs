@@ -1592,7 +1592,16 @@ impl<'a, 'w> Pass<'a, 'w> {
     }
 
     fn title(&self, issue: u64) -> String {
-        self.titles.get(&issue).cloned().unwrap_or_default()
+        // The listings read name the runs in `ready`, `triage` and `building`; a run in
+        // `pr-open` is named from the snapshot, which holds every open issue the pass read.
+        self.titles
+            .get(&issue)
+            .cloned()
+            .or_else(|| {
+                let snapshot = self.memo.snapshot.as_ref()?;
+                snapshot.issue(issue).map(|i| i.title.clone())
+            })
+            .unwrap_or_default()
     }
 
     /// The unfinished runs of the project, each with its events.
@@ -5259,6 +5268,21 @@ mod tests {
                 "the label stays building through the gate"
             );
             assert!(live.gating, "{live:?}");
+        }
+
+        #[test]
+        fn a_run_whose_pull_request_is_open_carries_its_issue_title_in_its_status() {
+            let mut rig = Rig::new();
+            rig.hub.issue(7, &["factory:pr-open"]);
+            rig.hub
+                .edit(7, |issue| issue.assignees = vec![LOGIN.into()]);
+            let run = rig.run_in(7, 1, State::PrOpen);
+            rig.pass();
+            let status = rig.status();
+            let live = status.runs.iter().find(|r| r.run == run);
+            let live = live.unwrap_or_else(|| panic!("the run is live: {status:?}"));
+            assert_eq!(live.step, "pr-open");
+            assert_eq!(live.title, "Issue 7");
         }
 
         #[test]
