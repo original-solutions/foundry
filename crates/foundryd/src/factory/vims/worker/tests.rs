@@ -3263,7 +3263,7 @@ fn a_condition_that_fails_holds_back_a_create_and_a_wake_and_is_the_projects_rea
         Worker::host_state(&worker),
         Some(HostState {
             refused: Some(why.into()),
-            waits: None
+            ..HostState::default()
         })
     );
     // A pass that could not ask holds back the same, but is no refusal of a condition.
@@ -3595,4 +3595,111 @@ fn a_room_hold_then_a_pass_whose_condition_fails_ends_the_excused_span_there() {
     assert_eq!(rig.place(&refused).excused, [(100_000, 200_000)]);
     rig.wall.store(400_000, Ordering::SeqCst);
     assert_eq!(rig.place(&refused).excused, [(100_000, 200_000)]);
+}
+
+#[test]
+fn a_holder_with_no_vims_token_is_idle_with_that_reason_at_once_and_its_waits_are_not_excused() {
+    let rig = Rig::new();
+    let options = VimsOptions {
+        template: "widgets".into(),
+        gate_template: String::new(),
+    };
+    let ask = Ask {
+        login: "tomkaczocha",
+        repo: "acme/widgets",
+        options: &options,
+    };
+    let view = VimsView::read_asked(None, &rig.state, &[], project(), me(), Duration::ZERO, &ask);
+    let no_token = "this machine holds no Vims token, so Vims is not asked";
+    assert_eq!(
+        view.readiness(),
+        Some(Err(NotReady::Refused(no_token.into())))
+    );
+    // A room hold made while Vims could be asked stops being excused at the pass with no token.
+    rig.running(8);
+    rig.running(9);
+    assert!(
+        rig.paced(8, 100)
+            .create(VIMS, new_branch("fac/7-1", "main"))
+            .is_err()
+    );
+    rig.wall.store(160_000, Ordering::SeqCst);
+    let mut room = paced_room(8, 160);
+    room.ready = view.readiness().unwrap();
+    let holder = rig.worker_without_vims().paced(room);
+    assert_eq!(
+        Worker::host_state(&holder).unwrap().refused.as_deref(),
+        Some(no_token)
+    );
+    rig.wall.store(400_000, Ordering::SeqCst);
+    assert_eq!(rig.place(&holder).excused, [(100_000, 160_000)]);
+}
+
+#[test]
+fn a_pass_that_cannot_ask_vims_for_one_project_leaves_another_project_s_waits_excused() {
+    let rig = Rig::new();
+    rig.on("templates show", TEMPLATE);
+    rig.fake.on(
+        "new",
+        Reply::refused("QUOTA_EXCEEDED", "the quota is spent"),
+    );
+    rig.paced(100, 100)
+        .create(VIMS, new_branch("fac/7-1", "main"))
+        .unwrap();
+    // Another project's wait, in the same daemon's state.
+    let other = RunId::new("acme/gadgets", 3, 1).unwrap();
+    let theirs = workspace_id(&other, Role::Build);
+    rig.state.refuse(
+        theirs,
+        &other,
+        "QUOTA_EXCEEDED: the quota is spent",
+        Limit::Quota,
+        Duration::from_secs(100),
+        100_000,
+    );
+    rig.wall.store(160_000, Ordering::SeqCst);
+    let mut room = paced_room(100, 160);
+    room.ready = Err(NotReady::Unasked("Vims could not be asked".into()));
+    let outage = rig.worker().paced(room);
+    rig.wall.store(400_000, Ordering::SeqCst);
+    assert_eq!(rig.place(&outage).excused, [(100_000, 160_000)]);
+    assert_eq!(rig.state.excused(&other, 400_000), [(100_000, 400_000)]);
+}
+
+#[test]
+fn a_pass_that_cannot_ask_vims_says_so_in_the_project_s_standing() {
+    let rig = Rig::new();
+    let mut room = paced_room(100, 100);
+    room.ready = Err(NotReady::Unasked("Vims could not be asked".into()));
+    let worker = rig.worker().paced(room);
+    assert_eq!(
+        Worker::host_state(&worker).unwrap().unasked.as_deref(),
+        Some("Vims could not be asked")
+    );
+    assert_eq!(
+        Worker::host_state(&rig.paced(100, 160)).unwrap().unasked,
+        None
+    );
+}
+
+#[test]
+fn a_run_that_ended_leaves_nothing_of_its_waits_behind() {
+    let rig = Rig::new();
+    rig.on("templates show", TEMPLATE);
+    rig.fake.on(
+        "new",
+        Reply::refused("QUOTA_EXCEEDED", "the quota is spent"),
+    );
+    rig.paced(100, 100)
+        .create(VIMS, new_branch("fac/7-1", "main"))
+        .unwrap();
+    rig.fake
+        .on("remove", Reply::refused("NOT_FOUND", "no such workspace"));
+    rig.paced(100, 200).archive(build_id()).unwrap();
+    assert_eq!(
+        rig.place(&rig.paced(100, 300)).excused,
+        [(100_000, 200_000)]
+    );
+    Worker::ended(&rig.paced(100, 300), &run());
+    assert_eq!(Worker::host_place(&rig.paced(100, 400), &run()), None);
 }

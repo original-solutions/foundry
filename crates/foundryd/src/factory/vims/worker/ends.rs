@@ -568,11 +568,7 @@ impl VimsWorker<'_> {
         };
         let vims = match self.client() {
             Ok(vims) => vims,
-            Err(
-                WorkerError::Unreachable(why)
-                | WorkerError::Failed(why)
-                | WorkerError::NotWritten(why),
-            ) => return away(&why),
+            Err(error) => return away(&error.into_reason()),
         };
         if entry.vims_id.is_none() {
             match self.made(vims, run, &entry) {
@@ -1138,7 +1134,18 @@ impl VimsWorker<'_> {
                 .collect();
             self.state.refused_reason(&live)
         });
-        HostState { refused, waits }
+        let unasked = match &self.paced {
+            Some(Room {
+                ready: Err(NotReady::Unasked(why)),
+                ..
+            }) => Some(why.clone()),
+            _ => None,
+        };
+        HostState {
+            refused,
+            waits,
+            unasked,
+        }
     }
 }
 

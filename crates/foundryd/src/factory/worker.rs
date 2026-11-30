@@ -56,6 +56,15 @@ pub enum WorkerError {
     NotWritten(String),
 }
 
+impl WorkerError {
+    /// The reason alone, whatever kind of failure it is.
+    pub fn into_reason(self) -> String {
+        match self {
+            Self::Unreachable(why) | Self::Failed(why) | Self::NotWritten(why) => why,
+        }
+    }
+}
+
 /// Where a run's workspace goes: a machine of the fleet, or a host.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Target {
@@ -124,6 +133,9 @@ pub struct HostState {
     /// The host's reason for a refusal for quota, credit or a member's limit that some step of
     /// the project waits on.
     pub waits: Option<String>,
+    /// Why the host could not be asked this pass, though it may have answered its sign-in: a
+    /// pass like this counts toward "factory idle" as one on which the host did not answer.
+    pub unasked: Option<String>,
 }
 
 /// A run's place on its host, as its worker knows it.
@@ -250,6 +262,10 @@ pub trait Worker: Send + Sync {
     /// The pass took a run slot for `run` this pass, so a create the host refused may be sent
     /// again. The fleet does nothing.
     fn grant(&self, _run: &RunId) {}
+
+    /// The pass saw `run` finished: the host forgets what it kept of the run in memory, its
+    /// waits and the spans `limits.minutes` left out. The fleet keeps nothing.
+    fn ended(&self, _run: &RunId) {}
 }
 
 /// Why the factory may no longer act.
@@ -743,6 +759,12 @@ impl Worker for Routed<'_> {
             host.grant(run);
         }
     }
+
+    fn ended(&self, run: &RunId) {
+        if let Some(host) = self.host {
+            host.ended(run);
+        }
+    }
 }
 
 /// What a pass read of a host, once: the host's side of a [`HostedView`].
@@ -934,6 +956,8 @@ struct FakeState {
     places: BTreeMap<RunId, HostPlace>,
     /// Every run `grant` was called for, in order.
     grants: Vec<RunId>,
+    /// Every run `ended` was called for, in order.
+    ended: Vec<RunId>,
     /// What `host_place` answers for a run from the call of `grant` for it on.
     after_grant: BTreeMap<RunId, HostPlace>,
     /// What `host_state` answers once a workspace has been created.
@@ -1086,6 +1110,11 @@ impl FakeWorker {
     /// The run and the gate of every call of [`Worker::gate_room`], in order.
     pub fn gate_rooms(&self) -> Vec<(RunId, u32)> {
         self.lock().gate_rooms.clone()
+    }
+
+    /// Every run [`Worker::ended`] was called for, in order.
+    pub fn ended_runs(&self) -> Vec<RunId> {
+        self.lock().ended.clone()
     }
 
     /// Every run [`Worker::grant`] was called for, in order.
@@ -1285,6 +1314,9 @@ impl Worker for FakeWorker {
         if let Some(place) = state.after_grant.remove(run) {
             state.places.insert(run.clone(), place);
         }
+    }
+    fn ended(&self, run: &RunId) {
+        self.lock().ended.push(run.clone());
     }
 }
 
@@ -2750,6 +2782,9 @@ mod tests {
         fn grant(&self, run: &RunId) {
             self.worker.grant(run);
         }
+        fn ended(&self, run: &RunId) {
+            self.worker.ended(run);
+        }
     }
 
     impl HostWorker for HostFake {
@@ -2791,8 +2826,8 @@ mod tests {
             excused: vec![(1_000, 4_000)],
         };
         let state = HostState {
-            refused: None,
             waits: Some("the quota".into()),
+            ..HostState::default()
         };
         host.worker.on_room(Err("no room".into()));
         host.worker.on_host_state(Some(state.clone()));
@@ -2814,6 +2849,8 @@ mod tests {
         assert_eq!(routed.host_place(&a_run()), Some(place));
         routed.grant(&a_run());
         assert_eq!(host.worker.grants(), [a_run()]);
+        routed.ended(&a_run());
+        assert_eq!(host.worker.ended_runs(), [a_run()]);
         // A fleet project has no host: there is always room, and nothing to say or grant.
         let none = Routed {
             fleet: &fleet,

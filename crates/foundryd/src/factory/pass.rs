@@ -1903,7 +1903,7 @@ impl<'a, 'w> Pass<'a, 'w> {
             return;
         };
         let state = world.worker.host_state().unwrap_or_default();
-        let answering = world.view.online(Target::Host(kind));
+        let answering = world.view.online(Target::Host(kind)) && state.unasked.is_none();
         self.memo.waiting_passes = if state.waits.is_some() {
             self.memo.waiting_passes.saturating_add(1)
         } else {
@@ -2848,6 +2848,8 @@ impl<'a, 'w> Pass<'a, 'w> {
             if !summary.finished {
                 continue;
             }
+            // The host forgets what it kept of the run in memory.
+            world.worker.ended(&summary.id);
             let at = finishing(
                 &world.store.lock().unwrap_or_else(PoisonError::into_inner),
                 &summary.id,
@@ -3641,6 +3643,9 @@ mod tests {
         }
         fn grant(&self, run: &RunId) {
             self.inner.grant(run);
+        }
+        fn ended(&self, run: &RunId) {
+            self.inner.ended(run);
         }
     }
 
@@ -8612,8 +8617,8 @@ mod tests {
 
         fn waits(why: &str) -> Option<HostState> {
             Some(HostState {
-                refused: None,
                 waits: Some(why.into()),
+                ..HostState::default()
             })
         }
 
@@ -8649,7 +8654,7 @@ mod tests {
             rig.hub.ready(5);
             rig.worker.inner.on_host_state(Some(HostState {
                 refused: Some(REFUSED.into()),
-                waits: None,
+                ..HostState::default()
             }));
             let report = rig.pass();
             assert_eq!(report.failed, None, "{report:?}");
@@ -8723,6 +8728,50 @@ mod tests {
             rig.pass();
             rig.pass();
             assert_eq!(rig.status().idle, None);
+        }
+
+        #[test]
+        fn three_passes_that_could_not_ask_vims_raise_idle_though_its_sign_in_answered() {
+            let mut rig = on_vims();
+            rig.worker.inner.on_host_state(Some(HostState {
+                unasked: Some("Vims did not answer `templates show`".into()),
+                ..HostState::default()
+            }));
+            rig.pass();
+            rig.pass();
+            assert_eq!(rig.status().idle, None);
+            rig.pass();
+            let idle = rig.status().idle.expect("idle on the third pass");
+            assert!(
+                idle.contains("Vims has not answered for 3 passes"),
+                "{idle}"
+            );
+            rig.worker.inner.on_host_state(None);
+            rig.pass();
+            assert_eq!(rig.status().idle, None);
+        }
+
+        #[test]
+        fn a_run_seen_finished_is_told_to_the_worker_once() {
+            let mut rig = on_vims();
+            let run = rig.run_in(4, 1, State::Building);
+            rig.ledger
+                .write(
+                    &run,
+                    &Event::Finished {
+                        outcome: crate::factory::ledger::events::Outcome::PrOpen,
+                        total_ms: 0,
+                        gate_attempts: 0,
+                        review_cycles: None,
+                        pr_url: None,
+                        pr_end: None,
+                    },
+                    &Cause::new(CauseStep::Start, "test"),
+                )
+                .unwrap();
+            rig.pass();
+            rig.pass();
+            assert_eq!(rig.worker.inner.ended_runs(), [run]);
         }
 
         #[test]
@@ -8861,8 +8910,8 @@ mod tests {
             rig.hub.ready(5);
             rig.hub.ready(6);
             rig.worker.inner.on_host_state_after_create(HostState {
-                refused: None,
                 waits: Some(QUOTA.into()),
+                ..HostState::default()
             });
             let report = rig.pass();
             assert_eq!(report.claimed.len(), 1, "{report:?}");

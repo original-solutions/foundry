@@ -169,10 +169,9 @@ struct Inner {
     /// not yet made has too: it is worked out from the run and the role.
     waits: HashMap<WorkspaceId, Wait>,
     /// The spans, in milliseconds on the ledger's wall clock, in which each run waited in waits
-    /// that `limits.minutes` leaves out and that have ended. They are kept for the life of the
-    /// service, a few numbers for each run that waited: a run's workspaces can all be let go
-    /// while it goes on (a resume), and `limits.minutes` counts only their overlap with the
-    /// periods the run's ledger counts.
+    /// that `limits.minutes` leaves out and that have ended. They are kept until the pass sees
+    /// the run finished ([`Worker::ended`]), not when its workspaces are let go: a run's
+    /// workspaces can all be let go while it goes on (a resume).
     spans: HashMap<RunId, Vec<(u64, u64)>>,
     /// The workspaces whose create or start this holder sent and Vims has not answered: each
     /// counts as running, since Vims may have taken it.
@@ -386,6 +385,13 @@ impl VimsState {
         wait.refused = Some((limit, now));
     }
 
+    /// Forgets `run`, which has finished: its waits and its spans.
+    fn drop_run(&self, run: &RunId) {
+        let mut inner = self.lock();
+        inner.waits.retain(|_, wait| wait.run != *run);
+        inner.spans.remove(run);
+    }
+
     /// Notes that the wait of `workspace` is a gate's.
     fn mark_gate(&self, workspace: WorkspaceId) {
         if let Some(wait) = self.lock().waits.get_mut(&workspace) {
@@ -409,15 +415,16 @@ impl VimsState {
         }
     }
 
-    /// Ends the excused span of every wait at `now_ms` on the ledger's wall clock: a pass could
-    /// not ask Vims, and `limits.minutes` counts the time Vims cannot be reached (P2c, V11), a
-    /// wait on a refusal included.
-    fn outage(&self, now_ms: u64) {
+    /// Ends the excused span of every wait of the runs of `repo` at `now_ms` on the ledger's
+    /// wall clock: a pass of its project could not ask Vims, and `limits.minutes` counts the time
+    /// Vims cannot be reached (P2c, V11), a wait on a refusal included. Other projects' waits are
+    /// theirs to end.
+    fn outage(&self, repo: &str, now_ms: u64) {
         let mut inner = self.lock();
         let closed: Vec<(RunId, (u64, u64))> = inner
             .waits
             .values_mut()
-            .filter(|wait| wait.excused)
+            .filter(|wait| wait.excused && of_repo(&wait.run, repo))
             .map(|wait| {
                 wait.excused = false;
                 (wait.run.clone(), (wait.since_ms, now_ms.max(wait.since_ms)))
@@ -428,11 +435,12 @@ impl VimsState {
         }
     }
 
-    /// Excuses again, from `now_ms`, every wait on a refusal that an outage stopped excusing: a
-    /// pass asked Vims again. A hold for room is excused again by the next hold for room.
-    fn reached(&self, now_ms: u64) {
+    /// Excuses again, from `now_ms`, every wait of the runs of `repo` on a refusal that an
+    /// outage stopped excusing: a pass of its project asked Vims again. A hold for room is
+    /// excused again by the next hold for room.
+    fn reached(&self, repo: &str, now_ms: u64) {
         for wait in self.lock().waits.values_mut() {
-            if wait.refused.is_some() && !wait.excused {
+            if wait.refused.is_some() && !wait.excused && of_repo(&wait.run, repo) {
                 wait.excused = true;
                 wait.since_ms = now_ms;
             }
@@ -587,6 +595,11 @@ fn role_of(run: &RunId, name: &str) -> Result<Role, WorkerError> {
         Some(Role::Build) | None => Err(refuse()),
         Some(role) => Ok(role),
     }
+}
+
+/// Whether `run` is of `repo`, `owner/name` without case.
+fn of_repo(run: &RunId, repo: &str) -> bool {
+    run.repo().eq_ignore_ascii_case(repo)
 }
 
 /// Whether `role` is a gate's.
@@ -865,10 +878,11 @@ impl<'a> VimsWorker<'a> {
     #[must_use]
     pub fn paced(mut self, room: Room) -> Self {
         let now_ms = self.now_ms();
-        if matches!(room.ready, Err(NotReady::Unasked(_))) {
-            self.state.outage(now_ms);
+        let repo = &self.scope.repo;
+        if self.vims.is_none() || matches!(room.ready, Err(NotReady::Unasked(_))) {
+            self.state.outage(repo, now_ms);
         } else {
-            self.state.reached(now_ms);
+            self.state.reached(repo, now_ms);
         }
         self.paced = Some(room);
         self
@@ -1726,11 +1740,7 @@ impl Worker for VimsWorker<'_> {
             return Ok(());
         };
         let sizes = room.ready.clone().map_err(|why| why.reason().to_owned())?;
-        let vims = self.client().map_err(|error| match error {
-            WorkerError::Unreachable(why)
-            | WorkerError::Failed(why)
-            | WorkerError::NotWritten(why) => why,
-        })?;
+        let vims = self.client().map_err(WorkerError::into_reason)?;
         let vcpu = if gate { sizes.gate } else { sizes.build };
         self.room_for(vims, room, sizes, vcpu, None)
     }
@@ -1743,18 +1753,13 @@ impl Worker for VimsWorker<'_> {
         if self.paced.is_none() {
             return Ok(());
         }
-        let said = |error: WorkerError| match error {
-            WorkerError::Unreachable(why)
-            | WorkerError::Failed(why)
-            | WorkerError::NotWritten(why) => why,
-        };
-        let vims = self.client().map_err(said)?;
+        let vims = self.client().map_err(WorkerError::into_reason)?;
         let workspace = workspace_id(run, Role::Gate(k));
         self.state
             .end_gate_waits(run, Some(workspace), self.now_ms());
         if let Err(error) = self.start_room(vims, run, workspace, None, |sizes| sizes.gate) {
             self.state.mark_gate(workspace);
-            return Err(said(error));
+            return Err(error.into_reason());
         }
         self.state.clear_wait(workspace, self.now_ms());
         Ok(())
@@ -1773,6 +1778,11 @@ impl Worker for VimsWorker<'_> {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(run.clone());
+    }
+
+    /// Forgets the run's waits and spans ([`VimsState`]).
+    fn ended(&self, run: &RunId) {
+        self.state.drop_run(run);
     }
 }
 
@@ -1855,7 +1865,8 @@ impl VimsView {
         let online = matches!(github, Some(Ok(_) | Err(VimsError::Refused { .. })));
         let ready = ask.map(|ask| match (vims, &github) {
             (Some(vims), Some(github)) => room::ready(vims, ask, github),
-            _ => Err(NotReady::Unasked(
+            // The holder's sign-in cannot work: a condition that fails, said at once.
+            _ => Err(NotReady::Refused(
                 "this machine holds no Vims token, so Vims is not asked".into(),
             )),
         });
