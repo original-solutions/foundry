@@ -66,7 +66,10 @@ export function useStaged(cards: Card[], here: string | undefined, on: boolean, 
   mine.forEach((c, i) => {
     const read = changes[i];
     const ship = shipping[i];
-    if (read.data && !ship.isPending) {
+    // A branch read that failed and is read again is pending, with no data, while in flight. The
+    // card keeps the place it had when that read failed (as if its branch were unknown), so it is
+    // not dropped and remounted, which would read its branch again at once.
+    if (read.data && (!ship.isPending || ship.errorUpdatedAt > 0)) {
       const stage = stageOf(read.data, ship.data);
       stageFor.set(c.workspace.id, stage);
       if (stage === "none") return;
@@ -75,8 +78,12 @@ export function useStaged(cards: Card[], here: string | undefined, on: boolean, 
       sum.added += t.added;
       sum.removed += t.removed;
       sum.commits += read.data.commits.length;
-    } else if (read.isError) stageFor.set(c.workspace.id, "unread");
-    else reading += 1;
+    } else if (read.isError || (!read.data && read.errorUpdatedAt > 0)) {
+      // A read that failed and is being read again has no error while in flight (React Query
+      // resets a query with no data to pending), but it still could not be read: it keeps its
+      // lane, so its card is not dropped and remounted, which would read it again at once.
+      stageFor.set(c.workspace.id, "unread");
+    } else reading += 1;
   });
   for (const c of cards) if (on && here !== undefined && c.machine.id !== here) stageFor.set(c.workspace.id, "unread");
 
