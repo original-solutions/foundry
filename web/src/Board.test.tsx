@@ -582,6 +582,18 @@ describe("Grouped by shipping", () => {
     answers["/api/workspaces/w5/pr"] = () => json(200, shipping());
   });
 
+  it("keeps a workspace whose changes could not be read in Not read from here, and does not read it again and again", async () => {
+    // Answered after a moment, as over the network, so the grouping sees the read in flight.
+    answers["/api/workspaces/w1/changes"] = () => new Promise((resolve) => setTimeout(() => resolve(json(500, { error: "git hiccup" })), 5));
+    // An agent works in it, so its card and the grouping both read its changes on a timer.
+    await show(fleet(fleetOf("working"), listed()), vi.fn(), {}, true, "/shipping");
+    await waitFor(() => expect(within(lane("Not read from here")).getByRole("article", { name: "draft login" })).toBeDefined());
+    // A failed read is tried again on the timer, not each time its card comes back into a lane.
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(reads.filter((url) => url === "/api/workspaces/w1/changes").length).toBeLessThanOrEqual(2);
+    expect(within(lane("Not read from here")).getByRole("article", { name: "draft login" })).toBeDefined();
+  });
+
   it("puts the cards in lanes by how far their work has gone, counts each, and sums the fleet's work", async () => {
     await show(fleet(fleetOf(), listed()), vi.fn(), {}, true, "/shipping");
     await waitFor(() => expect(within(lane("Merged")).getByRole("article", { name: "rename api" })).toBeDefined());

@@ -75,8 +75,12 @@ export function useStaged(cards: Card[], here: string | undefined, on: boolean, 
       sum.added += t.added;
       sum.removed += t.removed;
       sum.commits += read.data.commits.length;
-    } else if (read.isError) stageFor.set(c.workspace.id, "unread");
-    else reading += 1;
+    } else if (read.isError || (!read.data && read.errorUpdatedAt > 0)) {
+      // A read that failed and is being read again has no error while in flight (React Query
+      // resets a query with no data to pending), but it still could not be read: it keeps its
+      // lane, so its card is not dropped and remounted, which would read it again at once.
+      stageFor.set(c.workspace.id, "unread");
+    } else reading += 1;
   });
   for (const c of cards) if (on && here !== undefined && c.machine.id !== here) stageFor.set(c.workspace.id, "unread");
 
