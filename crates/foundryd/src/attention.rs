@@ -2903,6 +2903,9 @@ mod tests {
         assert_eq!(items.len(), 1, "{items:?}");
         let item = &items[0];
         assert_eq!(item.id, format!("factory_idle:{project}"));
+        assert_eq!(item.project, Some(project));
+        let json = serde_json::to_value(item).unwrap();
+        assert_eq!(json["project"], serde_json::json!(project.to_string()));
         assert_eq!(item.machine, world.peer);
         assert!(item.what.contains("foundry"), "{}", item.what);
         assert!(

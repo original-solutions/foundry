@@ -236,6 +236,7 @@ describe("Factory", () => {
     const quiet = {
       id: "factory_idle:p1",
       kind: "factory_idle",
+      project: "p1",
       machine: OTHER,
       machine_name: "laptop",
       what: "The factory of foundry has had no word for 10 minutes from laptop, which holds its lease at generation 4",
@@ -263,7 +264,7 @@ describe("Factory", () => {
     });
 
     it("shows nothing of another project's item, or of another kind", async () => {
-      const other = { ...quiet, id: "factory_idle:p2", what: "The factory of docs has had no word" };
+      const other = { ...quiet, id: "factory_idle:p2", project: "p2", what: "The factory of docs has had no word" };
       const offline = { ...quiet, id: "machine_offline:" + OTHER, kind: "machine_offline", what: "laptop has not been heard from for 15 seconds" };
       const { project } = await showWith([other, offline], { status: null }, heldBy);
       await waitFor(() => expect(within(project).getByText(/Idle here/)).toBeDefined());
@@ -271,6 +272,14 @@ describe("Factory", () => {
       expect(within(project).queryByText(other.what)).toBeNull();
       expect(within(project).queryByText(offline.what)).toBeNull();
       expect(within(project).queryByText(quiet.todo)).toBeNull();
+    });
+
+    it("places the item by its project field, not by the form of its id", async () => {
+      const named = { ...quiet, id: "idle-of-a-project", project: "p1" };
+      const elsewhere = { ...quiet, id: "factory_idle:p1", project: "p2", what: "The factory of docs has had no word" };
+      const { project } = await showWith([named, elsewhere], { status: null }, heldBy);
+      expect(await within(project).findByText(named.what)).toBeDefined();
+      expect(within(project).queryByText(elsewhere.what)).toBeNull();
     });
 
     it("shows nothing on a project whose factory is off", async () => {
