@@ -1694,6 +1694,49 @@ fn the_project_routes_refuse_a_request_from_another_site() {
     assert_eq!(ask(&remove, "evil.example", None, ""), 403);
 }
 
+#[test]
+fn the_schedule_routes_refuse_a_request_from_another_site() {
+    use std::io::{Read as _, Write as _};
+    let mut fixture = Fixture::new();
+    fixture.start();
+    // As in the project routes' test: only a request the route serves sends a body.
+    let ask = |method: &str, path: &str, host: &str, origin: Option<&str>, body: &str| {
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", fixture.port)).unwrap();
+        let origin = origin.map_or_else(String::new, |o| format!("Origin: {o}\r\n"));
+        write!(
+            stream,
+            "{method} {path} HTTP/1.1\r\nHost: {host}\r\n{origin}Connection: close\r\n\
+             Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).unwrap();
+        response.split(' ').nth(1).unwrap().parse::<u16>().unwrap()
+    };
+    let here = format!("127.0.0.1:{}", fixture.port);
+    let foreign = Some("http://evil.example");
+    assert_eq!(ask("GET", "/api/schedules", &here, None, ""), 200);
+    assert_eq!(ask("GET", "/api/schedules", &here, foreign, ""), 403);
+    // Served here: a schedule for a project this machine does not hold is refused by the route.
+    let create = format!(
+        r#"{{"project": "{}", "name": "nightly", "model": "sonnet", "prompt": "go",
+            "when": {{"every": "day", "hour": 9, "minute": 0}}, "zone": "Australia/Brisbane"}}"#,
+        ProjectId::random()
+    );
+    assert_eq!(ask("POST", "/api/schedules", &here, None, &create), 422);
+    assert_eq!(ask("POST", "/api/schedules", &here, foreign, ""), 403);
+    assert_eq!(ask("POST", "/api/schedules", "evil.example", None, ""), 403);
+    let id = "00000000-0000-0000-0000-000000000001";
+    for path in [
+        format!("/api/schedules/{id}/pause"),
+        format!("/api/schedules/{id}/remove"),
+    ] {
+        assert_eq!(ask("POST", &path, &here, foreign, ""), 403, "{path}");
+        assert_eq!(ask("POST", &path, "evil.example", None, ""), 403, "{path}");
+    }
+}
+
 /// `GET /api/machines` once it answers 200: which machine is this one, and the list.
 fn machines(fixture: &Fixture) -> (String, Vec<serde_json::Value>) {
     let (status, body) = fixture.call("GET", "/api/machines", None);
