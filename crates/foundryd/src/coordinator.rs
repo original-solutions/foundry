@@ -6285,6 +6285,134 @@ mod tests {
             assert_eq!(out.schedules[&sid(1)].fired, Some(400));
         }
 
+        const C: u128 = 3;
+
+        /// Every way of merging three copies, each as `((x y) z)` and as `((x z) (y z))`.
+        fn every_order(copies: [&SharedSettings; 3]) -> Vec<(String, SharedSettings)> {
+            let mut results = Vec::new();
+            for [x, y, z] in [
+                [0, 1, 2],
+                [0, 2, 1],
+                [1, 0, 2],
+                [1, 2, 0],
+                [2, 0, 1],
+                [2, 1, 0],
+            ] {
+                let (cx, cy, cz) = (copies[x], copies[y], copies[z]);
+                results.push((format!("({x} {y}) {z}"), merge(&merge(cx, cy), cz)));
+                results.push((
+                    format!("({x} {z}) ({y} {z})"),
+                    merge(&merge(cx, cz), &merge(cy, cz)),
+                ));
+            }
+            results
+        }
+
+        #[test]
+        fn three_sides_pause_fire_fire_reach_one_result_in_any_order() {
+            let start = numbered(&holding(&[]), &create(sched(1, 1, "daily")), id(A));
+            let mut pause = sched(1, 1, "daily");
+            pause.paused = true;
+            let mut f300 = sched(1, 1, "daily");
+            f300.fired = Some(300);
+            let mut f400 = sched(1, 1, "daily");
+            f400.fired = Some(400);
+            // C pauses (one above the start), A fires (two above), B fires (three above).
+            let c = numbered(&start, &create(pause.clone()), id(C));
+            let a = numbered(
+                &numbered(&start, &create(f300.clone()), id(A)),
+                &create(f300),
+                id(A),
+            );
+            let b = numbered(&start, &create(f400.clone()), id(B));
+            let b = numbered(
+                &numbered(&b, &create(f400.clone()), id(B)),
+                &create(f400.clone()),
+                id(B),
+            );
+            let results = every_order([&a, &b, &c]);
+            let (_, first) = &results[0];
+            for (order, result) in &results {
+                assert!(
+                    same_settings(result, first),
+                    "{order} gives {:?}, not {:?}",
+                    result.overwritten,
+                    first.overwritten
+                );
+            }
+            let item = &first.overwritten[&key(1)];
+            assert_eq!(item.kept, Some(SettingValue::Schedule(f400)));
+            assert_eq!(item.lost, Some(SettingValue::Schedule(pause)));
+            assert_eq!(item.lost_stamp, c.stamps[&StampKey::Setting(key(1))]);
+        }
+
+        #[test]
+        fn three_sides_fire_fire_pause_reach_one_result_in_any_order() {
+            let start = numbered(&holding(&[]), &create(sched(1, 1, "daily")), id(A));
+            let mut pause = sched(1, 1, "daily");
+            pause.paused = true;
+            pause.fired = Some(400);
+            let mut f300 = sched(1, 1, "daily");
+            f300.fired = Some(300);
+            let mut f400 = sched(1, 1, "daily");
+            f400.fired = Some(400);
+            // A fires (one above the start), B fires (two above), C pauses (three above).
+            let a = numbered(&start, &create(f300), id(A));
+            let b = numbered(
+                &numbered(&start, &create(f400.clone()), id(B)),
+                &create(f400.clone()),
+                id(B),
+            );
+            let mut c = numbered(&start, &create(pause.clone()), id(C));
+            c = numbered(
+                &numbered(&c, &create(pause.clone()), id(C)),
+                &create(pause.clone()),
+                id(C),
+            );
+            let results = every_order([&a, &b, &c]);
+            let (_, first) = &results[0];
+            for (order, result) in &results {
+                assert!(
+                    same_settings(result, first),
+                    "{order} gives {:?}, not {:?}",
+                    result.overwritten,
+                    first.overwritten
+                );
+            }
+            let item = &first.overwritten[&key(1)];
+            assert_eq!(item.kept, Some(SettingValue::Schedule(pause)));
+            assert_eq!(item.lost, Some(SettingValue::Schedule(f400)));
+            assert_eq!(item.lost_stamp, b.stamps[&StampKey::Setting(key(1))]);
+        }
+
+        #[test]
+        fn two_resumes_that_differ_only_in_armed_raise_no_item_in_either_order() {
+            let mut paused = sched(1, 1, "daily");
+            paused.paused = true;
+            let start = numbered(&holding(&[]), &create(paused), id(A));
+            let mut r1 = sched(1, 1, "daily");
+            r1.armed = 1000;
+            let mut r2 = sched(1, 1, "daily");
+            r2.armed = 2000;
+            let (a, b) = split(&start, &create(r1), &create(r2));
+            let out = merged(&a, &b);
+            assert!(out.overwritten.is_empty(), "{:?}", out.overwritten);
+            // A resume against a fire is the same value but for `armed` and `fired`.
+            let mut fire = sched(1, 1, "daily");
+            fire.fired = Some(500);
+            let (a, b) = split(&start, &create(sched(1, 1, "daily")), &create(fire));
+            let out = merged(&a, &b);
+            assert!(out.overwritten.is_empty(), "{:?}", out.overwritten);
+            // A pause against a fire still shows: `paused` is shown.
+            let mut pause = sched(1, 1, "daily");
+            pause.paused = true;
+            let mut fire = sched(1, 1, "daily");
+            fire.fired = Some(500);
+            let start = numbered(&holding(&[]), &create(sched(1, 1, "daily")), id(A));
+            let (a, b) = split(&start, &create(pause), &create(fire));
+            assert_eq!(merged(&a, &b).overwritten.len(), 1);
+        }
+
         #[test]
         fn a_merge_that_takes_the_later_fired_from_the_losing_side_takes_a_new_number() {
             let start = numbered(&holding(&[]), &create(sched(1, 1, "daily")), id(A));
