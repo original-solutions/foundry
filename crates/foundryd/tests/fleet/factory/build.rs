@@ -510,6 +510,72 @@ fn a_turn_on_vims_is_launched_once_and_its_text_is_hidden_after_its_result_line_
                 "{calls:?}"
             );
             assert_eq!(with("foundry:turn").len(), 1);
+            // The turn's processes are ended once, before the workspace is stopped.
+            let ends = with("foundry:end-turn");
+            assert_eq!(ends.len(), 1, "{ends:?}");
+            assert_eq!(ends[0].key(), Some(&format!("{run}/end-turn:1/1")[..]));
+            let ended_at = calls.iter().position(|c| c.key() == ends[0].key()).unwrap();
+            let stopped_at = calls.iter().position(|c| c.command() == "stop").unwrap();
+            assert!(
+                ended_at < stopped_at,
+                "the end of the turn comes before the stop"
+            );
+        },
+    );
+}
+
+/// P2c, "Turns": a reservation with no process id is waited on, with no interruption spent and
+/// no second launch, until `limits.minutes` has passed and the run is stuck on its time limit.
+#[test]
+fn a_turn_whose_folder_holds_no_process_id_is_waited_on_until_the_time_limit() {
+    isolated(
+        module_path!(),
+        "a_turn_whose_folder_holds_no_process_id_is_waited_on_until_the_time_limit",
+        || async {
+            let done = |id: &str| format!(r#"{{"id":"{id}","status":"succeeded","exitCode":0}}"#);
+            let running = |id: &str| format!(r#"{{"id":"{id}","status":"running"}}"#);
+            let fake = vims();
+            fake.when("exec", "foundry:body", Reply::ok(running("op_body1")));
+            fake.when("operation show", "op_body1", Reply::ok(done("op_body1")));
+            fake.when("exec", "foundry:turn", Reply::ok(running("op_turn1")));
+            for _ in 0..3000 {
+                fake.on("github", Reply::ok(format!(r#"{{"login":"{LOGIN}"}}"#)));
+                fake.when("operation show", "op_turn1", Reply::ok(done("op_turn1")));
+                fake.on("show", Reply::ok(r#"{"id":"wsp_1","status":"running"}"#));
+            }
+            for n in 1..=3000 {
+                let id = format!("op_probe{n}");
+                fake.when("exec", "foundry:probe", Reply::ok(running(&id)));
+                fake.when("operation show", &id, Reply::ok(done(&id)));
+                fake.when("operation logs", &id, Reply::ok("nopid\n"));
+            }
+            fake.when("exec", "foundry:end-turn", Reply::ok(running("op_end1")));
+            for _ in 0..100 {
+                fake.when("operation show", "op_end1", Reply::ok(done("op_end1")));
+            }
+            fake.on("stop", Reply::ok(r#"{"id":"wsp_1","status":"stopped"}"#));
+            // Two minutes on the factory's clock, which runs ten times as fast as the wall's.
+            let config = config(&["make deps"], &["test -f feature.txt"], 2)
+                .replace("minutes: 180", "minutes: 2");
+            let h = issue_12_ready(Options {
+                vims: Some(fake),
+                config,
+                ..Options::default()
+            })
+            .await;
+            h.reaches(12, "factory:stuck").await;
+            let events = serde_json::to_string(&h.events(12, 1)).unwrap();
+            assert!(events.contains("time limit"), "{events}");
+            assert!(!events.contains("session_interrupted"), "{events}");
+            let vims = h.vims.clone().unwrap();
+            let turns = vims
+                .calls()
+                .into_iter()
+                .filter(|c| {
+                    c.command() == "exec" && c.argv().iter().any(|a| a.contains("foundry:turn"))
+                })
+                .count();
+            assert_eq!(turns, 1, "the turn is launched once");
         },
     );
 }

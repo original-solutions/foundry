@@ -191,6 +191,7 @@ impl Rig {
                 template: "widgets".into(),
                 gate_template: String::new(),
             },
+            hide: Arc::new(|text: &str| text.replace("hunter2-known", "\u{2022}\u{2022}\u{2022}")),
         }
     }
 

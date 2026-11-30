@@ -219,11 +219,13 @@ mod scripts {
     const SLEEP: &str = "7.123";
     const CHILD_SLEEP: &str = "7.321";
     const HELD_SLEEP: &str = "7.456";
+    const STUBBORN_SLEEP: &str = "7.789";
 
     /// A fake `claude` that records its argv and its standard input, and then does what
     /// `FAKE_MODE` says.
     const FAKE_CLAUDE: &str = r#"#!/bin/bash
 out="$FAKE_OUT"
+echo $$ > "$out/claude.pid"
 printf '%s\n' "$@" > "$out/argv"
 cat > "$out/stdin"
 echo x >> "$out/runs"
@@ -239,6 +241,12 @@ case "$FAKE_MODE" in
   sleep)
     echo started > "$out/started"
     exec sleep 7.123
+    ;;
+  stubborn)
+    setsid bash -c 'trap "" TERM; exec sleep 7.789' &
+    echo $! > "$out/stubborn.pid"
+    echo started > "$out/started"
+    wait
     ;;
   child)
     setsid sleep 7.321 &
@@ -385,7 +393,13 @@ esac
         /// markers this module gives its own `sleep`s and its supervisors.
         fn drop(&mut self) {
             let mut pids = self.pids.borrow().clone();
-            for name in ["child.pid", "sleep.pid", "held.pid"] {
+            for name in [
+                "child.pid",
+                "sleep.pid",
+                "held.pid",
+                "stubborn.pid",
+                "claude.pid",
+            ] {
                 if let Some(pid) = fs::read_to_string(self.fake(name))
                     .ok()
                     .and_then(|text| text.trim().parse().ok())
@@ -395,9 +409,16 @@ esac
             }
             for pid in pids {
                 let line = cmdline(pid);
-                if [SLEEP, CHILD_SLEEP, HELD_SLEEP, "supervisor.sh"]
-                    .iter()
-                    .any(|marker| line.contains(marker))
+                if [
+                    SLEEP,
+                    CHILD_SLEEP,
+                    HELD_SLEEP,
+                    STUBBORN_SLEEP,
+                    "supervisor.sh",
+                    "bin/claude",
+                ]
+                .iter()
+                .any(|marker| line.contains(marker))
                 {
                     let _ = Command::new("kill").arg(pid.to_string()).status();
                 }
@@ -625,5 +646,81 @@ esac
         // nothing to end.
         assert!(rig.end(1).status.success());
         assert!(rig.end(2).status.success());
+    }
+
+    #[test]
+    fn the_end_kills_what_ignores_term_and_returns_only_once_it_is_gone() {
+        let rig = Rig::new();
+        assert!(rig.launch(1, &[], "one", "stubborn").status.success());
+        rig.wait("the stubborn child to start", || {
+            rig.fake("stubborn.pid").exists()
+        });
+        // `exec` replaces the shell, so the pid is the one that ignores `TERM`.
+        rig.wait("the child to exec", || {
+            cmdline(read(&rig.fake("stubborn.pid")).trim().parse().unwrap())
+                .contains(STUBBORN_SLEEP)
+        });
+        let stubborn: u32 = read(&rig.fake("stubborn.pid")).trim().parse().unwrap();
+        let supervisor: u32 = read(&rig.turn(1).join("pid")).trim().parse().unwrap();
+        let out = rig.end(1);
+        assert!(out.status.success(), "{out:?}");
+        assert!(!lives(stubborn), "a process that ignores TERM lives");
+        assert!(!lives(supervisor));
+    }
+
+    #[test]
+    fn the_end_finds_claude_and_its_children_after_the_supervisor_was_killed_first() {
+        let rig = Rig::new();
+        assert!(rig.launch(1, &[], "one", "child").status.success());
+        rig.wait("the children to start", || {
+            rig.fake("started").exists() && rig.fake("sleep.pid").exists()
+        });
+        let supervisor: u32 = read(&rig.turn(1).join("pid")).trim().parse().unwrap();
+        let claude: u32 = read(&rig.fake("claude.pid")).trim().parse().unwrap();
+        let child: u32 = read(&rig.fake("child.pid")).trim().parse().unwrap();
+        // The supervisor goes and Claude Code runs on, a child of nobody's.
+        assert!(cmdline(supervisor).contains("supervisor.sh"));
+        let _ = Command::new("kill")
+            .args(["-KILL", &supervisor.to_string()])
+            .status();
+        rig.wait("the supervisor to go", || !lives(supervisor));
+        assert!(lives(claude) && lives(child));
+        let out = rig.end(1);
+        assert!(out.status.success(), "{out:?}");
+        assert!(!lives(claude), "claude lives");
+        assert!(!lives(child), "its command in a session of its own lives");
+    }
+
+    #[test]
+    fn a_turn_before_with_a_dead_supervisor_and_no_result_is_no_reason_to_launch_the_next() {
+        let rig = Rig::new();
+        let one = rig.turn(1);
+        fs::create_dir_all(&one).unwrap();
+        // A process that is not there: the turn has no process and no result.
+        fs::write(one.join("pid"), "4194000").unwrap();
+        fs::write(one.join("start"), "1").unwrap();
+        let refused = rig.launch(2, &["--resume", "x"], "two", "ok");
+        assert_eq!(refused.status.code(), Some(3), "{refused:?}");
+        assert!(
+            String::from_utf8_lossy(&refused.stdout).contains("no published result"),
+            "{refused:?}"
+        );
+        assert!(!rig.turn(2).exists());
+    }
+
+    #[test]
+    fn the_supervisor_is_its_own_session_leader_and_outlives_the_launching_shell() {
+        let rig = Rig::new();
+        assert!(rig.launch(1, &[], "one", "sleep").status.success());
+        // The launching bash has exited: `launch` waited for it.
+        let pid: u32 = read(&rig.turn(1).join("pid")).trim().parse().unwrap();
+        rig.wait("claude to start", || rig.fake("started").exists());
+        assert!(lives(pid), "the supervisor outlives the launch");
+        let stat = read(Path::new(&format!("/proc/{pid}/stat")));
+        let fields: Vec<&str> = stat.rsplit_once(") ").unwrap().1.split(' ').collect();
+        // After the command: state, parent, group, session.
+        assert_eq!(fields[3], pid.to_string(), "its session is its own: {stat}");
+        assert_eq!(fields[2], pid.to_string(), "and its group: {stat}");
+        rig.end(1);
     }
 }

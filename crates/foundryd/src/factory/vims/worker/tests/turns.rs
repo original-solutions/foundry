@@ -108,6 +108,7 @@ fn launched(rig: &Rig) -> SessionId {
     say(rig, "exec", "foundry:body", OP_BODY1);
     say(rig, "operation show", "op_body1", BODY1_DONE);
     say(rig, "exec", "foundry:turn", OP_TURN1);
+    rig.on("show", RUNNING);
     rig.worker()
         .start_session(build_id(), start(), first())
         .expect("the session starts")
@@ -269,7 +270,7 @@ fn a_turn_2_after_a_failed_gate_carries_the_model_effort_and_resume_with_turn_1_
     let rig = Rig::new();
     ended_with(
         &rig,
-        &result_json("done\nFACTORY-DONE https://github.com/acme/widgets/pull/9"),
+        &result_json("done\nFACTORY-DONE: https://github.com/acme/widgets/pull/9"),
     );
     // The holder writes Claude Code's session id into the record once turn 1 has reported it.
     rig.worker().tidy();
@@ -664,7 +665,7 @@ fn a_denied_permission_wins_over_the_error_flag_and_over_a_result_line() {
         (true, "I could not."),
         (
             false,
-            "all done\nFACTORY-DONE https://github.com/acme/widgets/pull/9",
+            "all done\nFACTORY-DONE: https://github.com/acme/widgets/pull/9",
         ),
     ] {
         let rig = Rig::new();
@@ -695,14 +696,14 @@ fn a_turn_that_ended_well_is_idle_and_its_text_is_read_by_the_run() {
     let rig = Rig::new();
     ended_with(
         &rig,
-        &result_json("built it\nFACTORY-DONE https://github.com/acme/widgets/pull/9"),
+        &result_json("built it\nFACTORY-DONE: https://github.com/acme/widgets/pull/9"),
     );
     let view = view_with(&rig, &rig.state);
     assert_eq!(seen(&view), (Some(SessionState::Idle), Some((1, 1, false))));
     let said = rig.worker().turn(session(), 1).unwrap();
     assert_eq!(
         said.message,
-        "built it\nFACTORY-DONE https://github.com/acme/widgets/pull/9"
+        "built it\nFACTORY-DONE: https://github.com/acme/widgets/pull/9"
     );
     assert_eq!(said.question, None);
     // A turn that was never launched is no turn.
@@ -946,11 +947,23 @@ fn a_takeover_reads_the_same_turns_and_a_record_without_claude_s_session_id_take
     assert_eq!(rig.entry().session.as_deref(), Some("claude-sess-1"));
 }
 
+/// Turn 1 ended, and turn 2 sent, so turn 1 is an earlier turn.
+fn two_turns(rig: &Rig) {
+    ended_with(rig, &result_json("said it"));
+    rig.worker().tidy();
+    rig.on("show", RUNNING);
+    say(rig, "exec", "foundry:body", OP_BODY2);
+    say(rig, "operation show", "op_body2", BODY2_DONE);
+    say(rig, "exec", "foundry:turn", OP_TURN2);
+    assert_eq!(rig.worker().send(session(), gate_failed(), Some(1)), Ok(1));
+}
+
 #[test]
-fn a_turn_not_read_by_this_holder_is_read_from_its_result_file() {
+fn an_earlier_turn_this_holder_has_not_read_is_read_from_its_result_file() {
     let rig = Rig::new();
-    launched(&rig);
-    let result = result_json("said it");
+    two_turns(&rig);
+    let fresh: Arc<VimsState> = Arc::default();
+    let worker = rig.worker_with(fresh);
     say(
         &rig,
         "exec",
@@ -963,9 +976,12 @@ fn a_turn_not_read_by_this_holder_is_read_from_its_result_file() {
         "op_read1",
         r#"{"id":"op_read1","status":"succeeded","exitCode":0}"#,
     );
-    rig.fake
-        .when("operation logs", "op_read1", Reply::ok(result.clone()));
-    let said = rig.worker().turn(session(), 1).unwrap();
+    rig.fake.when(
+        "operation logs",
+        "op_read1",
+        Reply::ok(result_json("said it")),
+    );
+    let said = worker.turn(session(), 1).unwrap();
     assert_eq!(said.message, "said it");
     assert_eq!(
         script_args(&execs(&rig, "foundry:read")[0]),
@@ -973,11 +989,12 @@ fn a_turn_not_read_by_this_holder_is_read_from_its_result_file() {
     );
     assert_eq!(execs(&rig, "foundry:read")[0].key(), None);
     // Kept: the same turn is not read twice.
-    assert_eq!(rig.worker().turn(session(), 1).unwrap(), said);
+    assert_eq!(worker.turn(session(), 1).unwrap(), said);
     assert_eq!(execs(&rig, "foundry:read").len(), 1);
-    // A result that is not there (the read exits 1), or whose read is still going, decides nothing.
+
+    // A result that is not there (the read exits 1) decides nothing.
     let rig = Rig::new();
-    launched(&rig);
+    two_turns(&rig);
     say(
         &rig,
         "exec",
@@ -991,16 +1008,27 @@ fn a_turn_not_read_by_this_holder_is_read_from_its_result_file() {
         r#"{"id":"op_read1","status":"succeeded","exitCode":1}"#,
     );
     assert!(matches!(
+        rig.worker_with(Arc::default()).turn(session(), 1),
+        Err(WorkerError::Unreachable(_))
+    ));
+}
+
+#[test]
+fn the_newest_turn_is_settled_by_the_view_and_the_worker_reads_no_file_for_it() {
+    let rig = Rig::new();
+    launched(&rig);
+    assert!(matches!(
         rig.worker().turn(session(), 1),
         Err(WorkerError::Unreachable(_))
     ));
+    assert!(execs(&rig, "foundry:read").is_empty());
 }
 
 #[test]
 fn a_turn_s_text_hides_a_long_mixed_word_and_keeps_a_pull_request_link_whole_after_the_result_line_is_read()
  {
     let rig = Rig::new();
-    let text = "pushed with token ghp_aB3dE5gH7jK9mN1pQ3rS5tU7vW9xY1zA3bC to https://github.com/acme/widgets/pull/9\nFACTORY-DONE https://github.com/acme/widgets/pull/9";
+    let text = "pushed with token ghp_aB3dE5gH7jK9mN1pQ3rS5tU7vW9xY1zA3bC to https://github.com/acme/widgets/pull/9\nFACTORY-DONE: https://github.com/acme/widgets/pull/9";
     ended_with(&rig, &result_json(text));
     let said = rig.worker().turn(session(), 1).unwrap();
     assert!(
@@ -1014,7 +1042,7 @@ fn a_turn_s_text_hides_a_long_mixed_word_and_keeps_a_pull_request_link_whole_aft
     // The result line is the text's last line, as it came.
     assert_eq!(
         said.message.lines().last(),
-        Some("FACTORY-DONE https://github.com/acme/widgets/pull/9")
+        Some("FACTORY-DONE: https://github.com/acme/widgets/pull/9")
     );
     // A message with no result line is hidden whole.
     let rig = Rig::new();
@@ -1272,4 +1300,334 @@ fn a_launch_whose_outcome_cannot_be_told_is_ended_by_vims_stop_and_one_never_tak
         1,
         "never sent after the end was asked"
     );
+}
+
+// Review cycle 1.
+
+const TOKEN: &str = "ghp_aB3dE5gH7jK9mN1pQ3rS5tU7vW9xY1zA3bC";
+const LONG_REPO: &str = "acme/WidgetsAbCdEfGhIjKlMnOpQ0123456789";
+
+#[test]
+fn a_last_line_that_is_not_a_well_formed_result_line_is_hidden_with_the_rest_of_the_text() {
+    for last in [
+        format!("FACTORY-DONE: not a url {TOKEN}"),
+        format!("FACTORY-STOP: stuck {TOKEN}"),
+        format!("FACTORY-DONE: https://github.com/other/repo/pull/9 {TOKEN}"),
+        format!("FACTORY-DONE https://github.com/acme/widgets/pull/9 {TOKEN}"),
+    ] {
+        let rig = Rig::new();
+        ended_with(&rig, &result_json(&format!("it went\n{last}")));
+        let said = rig.worker().turn(session(), 1).unwrap();
+        assert!(!said.message.contains(TOKEN), "{last}: {said:?}");
+    }
+    // The exact result lines are read as they came.
+    for last in [
+        "FACTORY-STOP: stuck",
+        "FACTORY-STOP: needs-info",
+        "FACTORY-DONE: https://github.com/acme/widgets/pull/9",
+    ] {
+        let rig = Rig::new();
+        ended_with(&rig, &result_json(&format!("it went\n{last}")));
+        let said = rig.worker().turn(session(), 1).unwrap();
+        assert_eq!(said.message.lines().last(), Some(last), "{said:?}");
+    }
+}
+
+#[test]
+fn a_pull_request_line_on_the_projects_repo_is_kept_byte_for_byte_whatever_its_name_holds() {
+    let rig = Rig::new();
+    let text = format!("built\nFACTORY-DONE: https://github.com/{LONG_REPO}/pull/9");
+    ended_with(&rig, &result_json(&text));
+    let runs = rig.store.lock().unwrap().host_runs("acme/widgets").unwrap();
+    let scope = Scope {
+        repo: LONG_REPO.into(),
+        ..Rig::scope()
+    };
+    let worker = VimsWorker::new(
+        Some(rig.spy.clone()),
+        rig.state.clone(),
+        &rig.store,
+        &AlwaysHeld(3),
+        &rig.hub,
+        scope,
+        runs,
+    );
+    let said = worker.turn(session(), 1).unwrap();
+    assert_eq!(said.message, text);
+    assert!(matches!(
+        crate::factory::lifecycle::result_line::read(Some(&said.message), LONG_REPO),
+        crate::factory::lifecycle::result_line::SessionResult::Done { pr: 9, .. }
+    ));
+    // On another project's repo the same line is not a result line, and its word is hidden.
+    let other = rig.worker().turn(session(), 1).unwrap();
+    assert!(
+        !other.message.contains("AbCdEfGhIjKlMnOpQ0123456789"),
+        "{other:?}"
+    );
+}
+
+#[test]
+fn the_workspace_is_held_awake_while_a_probe_is_still_running_and_while_the_launch_is() {
+    // A probe that has not finished when it is first looked at.
+    let rig = Rig::new();
+    launched(&rig);
+    rig.fake.on("github", Reply::ok(r#"{"login":"tom"}"#));
+    say(&rig, "operation show", "op_turn1", TURN1_DONE);
+    rig.fake.on("show", Reply::ok(RUNNING));
+    say(
+        &rig,
+        "exec",
+        "foundry:probe",
+        r#"{"id":"op_probe1","status":"running"}"#,
+    );
+    say(
+        &rig,
+        "operation show",
+        "op_probe1",
+        r#"{"id":"op_probe1","status":"running"}"#,
+    );
+    let view = view_with(&rig, &rig.state);
+    assert_eq!(seen(&view).0, Some(SessionState::Working));
+    rig.fake.on("hold", Reply::ok(""));
+    rig.worker().tidy();
+    assert_eq!(rig.calls_of("hold").len(), 1);
+
+    // A launch whose operation still runs: nothing is probed, the turn works, and it is held.
+    let rig = Rig::new();
+    launched(&rig);
+    let view = read(&rig, &rig.state, OP_TURN1, RUNNING, None);
+    assert_eq!(seen(&view).0, Some(SessionState::Working));
+    assert!(execs(&rig, "foundry:probe").is_empty());
+    rig.fake.on("hold", Reply::ok(""));
+    rig.worker().tidy();
+    assert_eq!(rig.calls_of("hold").len(), 1);
+
+    // A reservation with no process id is held too, and a settled turn is not.
+    let rig = Rig::new();
+    launched(&rig);
+    read(
+        &rig,
+        &rig.state,
+        TURN1_DONE,
+        RUNNING,
+        Some(("op_probe1", "nopid\n")),
+    );
+    rig.fake.on("hold", Reply::ok(""));
+    rig.worker().tidy();
+    assert_eq!(rig.calls_of("hold").len(), 1);
+}
+
+#[test]
+fn a_session_started_again_after_its_turns_ended_is_a_failure_and_launches_nothing() {
+    let rig = Rig::new();
+    launched(&rig);
+    say(&rig, "operation show", "op_turn1", OP_TURN1);
+    rig.worker().end_sessions(build_id()).unwrap();
+    assert!(rig.entry().attempts.contains_key("end-turn:1"));
+    let Err(WorkerError::Failed(said)) = rig.worker().start_session(build_id(), start(), first())
+    else {
+        panic!("a session that will not run is no session");
+    };
+    assert!(said.contains("ended"), "{said}");
+    assert_eq!(execs(&rig, "foundry:turn").len(), 1);
+}
+
+#[test]
+fn a_workspace_that_sleeps_is_started_and_not_sent_a_launch() {
+    let rig = Rig::new();
+    set_up(&rig);
+    rig.on("show", ASLEEP);
+    rig.on("start", r#"{"id":"op_s1","status":"running"}"#);
+    rig.worker()
+        .start_session(build_id(), start(), first())
+        .unwrap();
+    assert!(execs(&rig, "foundry:body").is_empty());
+    assert!(execs(&rig, "foundry:turn").is_empty());
+    assert_eq!(keys_of(&rig, "start"), [format!("{KEY}/start:1/1")]);
+    assert_eq!(rig.entry().sleep_starts, [1].into());
+    // Once it runs the launch goes on.
+    rig.on("show", RUNNING);
+    say(&rig, "exec", "foundry:body", OP_BODY1);
+    say(&rig, "operation show", "op_body1", BODY1_DONE);
+    say(&rig, "exec", "foundry:turn", OP_TURN1);
+    say(
+        &rig,
+        "operation show",
+        "op_s1",
+        r#"{"id":"op_s1","status":"succeeded"}"#,
+    );
+    rig.worker().tidy();
+    assert_eq!(execs(&rig, "foundry:body").len(), 1);
+    assert_eq!(execs(&rig, "foundry:turn").len(), 1);
+}
+
+#[test]
+fn a_launch_vims_refuses_for_a_precondition_is_sent_again_under_the_next_attempt_not_stuck() {
+    // The body.
+    let rig = Rig::new();
+    set_up(&rig);
+    rig.on("show", RUNNING).on("show", ASLEEP);
+    rig.on("start", r#"{"id":"op_s1","status":"running"}"#);
+    rig.fake.when(
+        "exec",
+        "foundry:body",
+        Reply::refused("PRECONDITION_FAILED", "the workspace is not running"),
+    );
+    rig.worker()
+        .start_session(build_id(), start(), first())
+        .unwrap();
+    assert_eq!(rig.entry().attempts.get("body:1"), Some(&2));
+    assert_eq!(keys_of(&rig, "start"), [format!("{KEY}/start:1/1")]);
+    rig.fake.on("github", Reply::ok(r#"{"login":"tom"}"#));
+    let view = view_with(&rig, &rig.state);
+    assert_eq!(HostSource::session_refused(&view, session()), None);
+    // It runs again: the body goes under its next attempt, then the turn.
+    rig.on("show", RUNNING);
+    say(&rig, "exec", "foundry:body", OP_BODY1);
+    say(&rig, "operation show", "op_body1", BODY1_DONE);
+    say(&rig, "exec", "foundry:turn", OP_TURN1);
+    say(
+        &rig,
+        "operation show",
+        "op_s1",
+        r#"{"id":"op_s1","status":"succeeded"}"#,
+    );
+    rig.worker().tidy();
+    let bodies: Vec<_> = execs(&rig, "foundry:body")
+        .iter()
+        .map(|call| call.key().unwrap().to_owned())
+        .collect();
+    assert_eq!(
+        bodies,
+        [format!("{KEY}/body:1/1"), format!("{KEY}/body:1/2")]
+    );
+    assert_eq!(execs(&rig, "foundry:turn").len(), 1);
+
+    // The turn, refused for a limit.
+    let rig = Rig::new();
+    set_up(&rig);
+    rig.on("show", RUNNING).on("show", RUNNING);
+    say(&rig, "exec", "foundry:body", OP_BODY1);
+    say(&rig, "operation show", "op_body1", BODY1_DONE);
+    rig.fake.when(
+        "exec",
+        "foundry:turn",
+        Reply::refused("QUOTA_EXCEEDED", "no room"),
+    );
+    rig.worker()
+        .start_session(build_id(), start(), first())
+        .unwrap();
+    assert_eq!(rig.entry().attempts.get("turn:1"), Some(&2));
+    rig.fake.on("github", Reply::ok(r#"{"login":"tom"}"#));
+    let view = view_with(&rig, &rig.state);
+    assert_eq!(HostSource::session_refused(&view, session()), None);
+    say(&rig, "exec", "foundry:turn", OP_TURN1);
+    rig.worker().tidy();
+    let turns: Vec<_> = execs(&rig, "foundry:turn")
+        .iter()
+        .map(|call| call.key().unwrap().to_owned())
+        .collect();
+    assert_eq!(
+        turns,
+        [format!("{KEY}/turn:1/1"), format!("{KEY}/turn:1/2")]
+    );
+}
+
+#[test]
+fn any_other_refusal_of_a_launch_is_a_refused_launch_and_a_body_that_ended_without_a_code_is_repeated()
+ {
+    let rig = Rig::new();
+    set_up(&rig);
+    rig.on("show", RUNNING).on("show", RUNNING);
+    say(&rig, "exec", "foundry:body", OP_BODY1);
+    say(&rig, "operation show", "op_body1", BODY1_DONE);
+    rig.fake.when(
+        "exec",
+        "foundry:turn",
+        Reply::refused("INVALID_ARGUMENT", "no such flag"),
+    );
+    rig.worker()
+        .start_session(build_id(), start(), first())
+        .unwrap();
+    rig.fake.on("github", Reply::ok(r#"{"login":"tom"}"#));
+    let view = view_with(&rig, &rig.state);
+    let reason = HostSource::session_refused(&view, session()).expect("refused");
+    assert!(reason.contains("INVALID_ARGUMENT"), "{reason}");
+    rig.worker().tidy();
+    assert_eq!(execs(&rig, "foundry:turn").len(), 1);
+
+    // A body whose operation ended with no exit code may be written again: the next attempt.
+    let rig = Rig::new();
+    set_up(&rig);
+    rig.on("show", RUNNING);
+    say(&rig, "exec", "foundry:body", OP_BODY1);
+    say(
+        &rig,
+        "operation show",
+        "op_body1",
+        r#"{"id":"op_body1","status":"failed","error":{"code":"HOST_COMMAND_TIMEOUT"}}"#,
+    );
+    rig.worker()
+        .start_session(build_id(), start(), first())
+        .unwrap();
+    assert_eq!(rig.entry().attempts.get("body:1"), Some(&2));
+    rig.fake.on("github", Reply::ok(r#"{"login":"tom"}"#));
+    let view = view_with(&rig, &rig.state);
+    assert_eq!(HostSource::session_refused(&view, session()), None);
+}
+
+#[test]
+fn a_body_holding_a_secret_the_machine_knows_is_stored_and_sent_with_it_hidden() {
+    let rig = Rig::new();
+    set_up(&rig);
+    rig.on("show", RUNNING);
+    say(&rig, "exec", "foundry:body", OP_BODY1);
+    // The body is still being written, so the record still holds it.
+    say(&rig, "operation show", "op_body1", OP_BODY1);
+    let message = Message::new(
+        format!("/factory-build acme/widgets#7 {BODY_PATH} hunter2-known"),
+        "the issue says hunter2-known and more".into(),
+    );
+    rig.worker()
+        .start_session(build_id(), start(), message)
+        .unwrap();
+    let launch = rig.entry().launch.unwrap();
+    assert!(!launch.line.contains("hunter2-known"), "{launch:?}");
+    let body = launch.body.expect("the body is still owed");
+    assert!(!body.contains("hunter2-known"), "{body}");
+    assert!(body.contains("the issue says"));
+    let sent = String::from_utf8(execs(&rig, "foundry:body")[0].stdin().to_vec()).unwrap();
+    assert!(!sent.contains("hunter2-known"), "{sent}");
+    let record = serde_json::to_string(&rig.record()).unwrap();
+    assert!(!record.contains("hunter2-known"), "{record}");
+}
+
+#[test]
+fn a_probe_whose_operation_vims_no_longer_knows_is_sent_again_next_pass() {
+    let rig = Rig::new();
+    launched(&rig);
+    rig.fake.on("github", Reply::ok(r#"{"login":"tom"}"#));
+    say(&rig, "operation show", "op_turn1", TURN1_DONE);
+    rig.fake.on("show", Reply::ok(RUNNING));
+    say(
+        &rig,
+        "exec",
+        "foundry:probe",
+        r#"{"id":"op_probe1","status":"running"}"#,
+    );
+    rig.fake.when(
+        "operation show",
+        "op_probe1",
+        Reply::refused("NOT_FOUND", "no such operation"),
+    );
+    view_with(&rig, &rig.state);
+    let view = read(
+        &rig,
+        &rig.state,
+        TURN1_DONE,
+        RUNNING,
+        Some(("op_probe2", &published(&result_json("ok")))),
+    );
+    assert_eq!(seen(&view).0, Some(SessionState::Idle));
+    assert_eq!(execs(&rig, "foundry:probe").len(), 2);
 }

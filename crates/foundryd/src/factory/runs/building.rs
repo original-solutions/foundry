@@ -5111,20 +5111,49 @@ mod tests {
             let (mut rig, run) = built();
             // The session reads as working: the host launched nothing.
             show_with(&mut rig, SessionState::Working, 0, 1, false);
-            let reason = "turn 1 could not be launched: no space left on device";
+            let output = "turn 1 was not launched: no space left on device";
             let refusing = Refusing {
                 inner: &rig.view,
-                reason,
+                reason: output,
             };
             let ctx = RunContext {
                 view: &refusing,
                 ..rig.ctx()
             };
             let step = advance(&ctx, &run).unwrap();
-            assert_stuck(&rig, &run, &step, "turn-refused", reason, None, None);
-            // No interruption, so no resume: the run is stuck on the first pass.
+            // The public reason is the factory's own line, as a failed setup's is; the host's
+            // output is quoted under it and recorded.
+            let BuildStep::Stuck { reason } = &step else {
+                panic!("{step:?}");
+            };
+            assert!(reason.starts_with(messages::TURN_REFUSED), "{reason}");
+            assert!(reason.contains("no space left on device"), "{reason}");
+            let comment = rig
+                .sim
+                .comments()
+                .into_iter()
+                .find(|comment| comment.contains("could not finish"))
+                .expect("a stuck comment");
             assert!(
-                rig.events(&run)
+                comment.contains(&format!("Reason: {}", messages::TURN_REFUSED)),
+                "{comment}"
+            );
+            assert!(comment.contains("no space left on device"), "{comment}");
+            let events = rig.events(&run);
+            let stuck = events.iter().find(|e| e.event == "stuck").unwrap();
+            assert!(
+                stuck.data["reason"]
+                    .as_str()
+                    .unwrap()
+                    .contains("no space left")
+            );
+            let last = events.last().unwrap();
+            assert_eq!(last.event, "finished");
+            assert_eq!(last.cause.as_ref().unwrap()["reason"], "turn-refused");
+            assert_eq!(rig.sim.labels(), ["factory:stuck"]);
+            // No interruption, so no resume.
+            assert!(
+                events
                     .iter()
                     .all(|event| event.event != "session_interrupted")
             );
