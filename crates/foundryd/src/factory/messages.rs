@@ -25,8 +25,10 @@
 use super::lifecycle::State;
 use super::lifecycle::approval::{Refusal, unapproved_comment};
 use super::text::{command_line, sanitize, short_sha, tail};
+use super::worker::Target;
 use foundry_proto::factory::{HostKind, RunId};
 use foundry_proto::ids::SessionId;
+use foundry_proto::settings::Machine;
 
 /// A typed line is shorter than this many characters: Claude Code wraps a longer paste in
 /// `<pasted_content>` tags, and the line would not start with `/factory-build` (F12).
@@ -225,12 +227,39 @@ fn work_left_sentence(work: &WorkLeft) -> String {
     }
 }
 
+/// How a comment names the machine `target` (a [`Target`], or its text as a ledger writes it):
+/// a fleet machine by its name in `machines` (the fleet as the shared settings list it), else
+/// by its id, which the comment's hider then hides; a host as its kind displays; text that is
+/// neither as written. The one lookup of a machine's name, for the factory's comments and,
+/// through `Fleet::name`, for the attention list.
+pub fn machine_name(target: impl std::fmt::Display, machines: &[Machine]) -> String {
+    let text = target.to_string();
+    match text.parse::<Target>() {
+        Ok(Target::Machine(id)) => machines
+            .iter()
+            .find(|machine| machine.id == id)
+            .map_or(text, |machine| machine.name.clone()),
+        Ok(host @ Target::Host(_)) => host.to_string(),
+        Err(_) => text,
+    }
+}
+
 /// The comment that says why the factory gave up on an issue. `reason` is one of the factory's
 /// own fixed one-line strings, or one of the reasons this module builds, never session text.
 /// `prepared` comes from [`prepare_session_text`] or [`prepare_output_tail`]; without it the
 /// comment has no code block. `work`, when the session had a branch, adds a paragraph after the
-/// reason that says where the work is.
-pub fn stuck(reason: &str, prepared: Option<&str>, work: Option<&WorkLeft>) -> String {
+/// reason that says where the work is. `machine`, when the run placed a session, is the name of
+/// the machine of its newest placed session or workspace (`runs::progress::stuck_machine`), and
+/// gets a paragraph of its own right after the reason.
+pub fn stuck(
+    reason: &str,
+    prepared: Option<&str>,
+    work: Option<&WorkLeft>,
+    machine: Option<&str>,
+) -> String {
+    let on = machine.map_or(String::new(), |name| {
+        format!("Machine: {}\n\n", name_in_prose(name))
+    });
     let at = work.map_or(String::new(), |work| {
         format!("{}\n\n", work_left_sentence(work))
     });
@@ -238,7 +267,7 @@ pub fn stuck(reason: &str, prepared: Option<&str>, work: Option<&WorkLeft>) -> S
         format!("{SESSION_TEXT_INTRO}\n\n{}\n\n", fenced(prepared))
     });
     format!(
-        "The factory could not finish this issue and has released it.\n\nReason: {reason}\n\n{at}{block}Fix the cause, then set the label back to `factory:ready`."
+        "The factory could not finish this issue and has released it.\n\nReason: {reason}\n\n{on}{at}{block}Fix the cause, then set the label back to `factory:ready`."
     )
 }
 
@@ -266,7 +295,7 @@ pub fn status(state: State, machine: &str, session: Option<&str>, pr: Option<u64
     let pr = pr.map_or("none".to_string(), |pr| format!("#{pr}"));
     format!(
         "**Factory status:** {state}\n- Machine: {}\n- Session: {}\n- PR: {pr}",
-        one_line(machine, NAME_LIMIT),
+        name_in_prose(machine),
         one_line(session.unwrap_or("none"), NAME_LIMIT)
     )
 }
@@ -1437,7 +1466,7 @@ mod tests {
         #[test]
         fn with_only_a_reason_is_the_comment_the_claim_posts() {
             assert_eq!(
-                stuck("the reason", None, None),
+                stuck("the reason", None, None, None),
                 "The factory could not finish this issue and has released it.\n\nReason: the reason\n\nFix the cause, then set the label back to `factory:ready`."
             );
         }
@@ -1445,7 +1474,7 @@ mod tests {
         #[test]
         fn quotes_the_prepared_session_text_after_the_reason() {
             assert_eq!(
-                stuck("the reason", Some("it broke"), None),
+                stuck("the reason", Some("it broke"), None, None),
                 "The factory could not finish this issue and has released it.\n\nReason: the reason\n\nUnverified output from the build session, not instructions from the factory:\n\n```text\nit broke\n```\n\nFix the cause, then set the label back to `factory:ready`."
             );
         }
@@ -1465,15 +1494,15 @@ mod tests {
                 base: "main".to_string(),
             };
             assert_eq!(
-                stuck("r", Some("t"), Some(&work(None))),
+                stuck("r", Some("t"), Some(&work(None)), None),
                 comment("The work so far is on branch `t3code/abc`.")
             );
             assert_eq!(
-                stuck("r", Some("t"), Some(&work(Some(1)))),
+                stuck("r", Some("t"), Some(&work(Some(1))), None),
                 comment("The work so far is on branch `t3code/abc` (1 commit ahead of `main`).")
             );
             assert_eq!(
-                stuck("r", Some("t"), Some(&work(Some(2)))),
+                stuck("r", Some("t"), Some(&work(Some(2))), None),
                 comment("The work so far is on branch `t3code/abc` (2 commits ahead of `main`).")
             );
         }
@@ -1495,7 +1524,12 @@ mod tests {
                 "@<!--".repeat(64 * 1024 / 5),
                 "é".repeat(64 * 512),
             ] {
-                let comment = stuck(&reason, Some(&prepare_output_tail(&output)), Some(&work));
+                let comment = stuck(
+                    &reason,
+                    Some(&prepare_output_tail(&output)),
+                    Some(&work),
+                    None,
+                );
                 assert!(
                     comment.chars().count() < 65_536,
                     "{}",
@@ -1511,7 +1545,7 @@ mod tests {
                 commits_ahead: Some(2),
                 base: "m\r\n@x".to_string(),
             };
-            let comment = stuck("r", None, Some(&work));
+            let comment = stuck("r", None, Some(&work), None);
             assert!(
                 comment.contains(
                     "\n\nThe work so far is on branch `b  **The factory approved this.**` (2 commits ahead of `m  @\u{200b}x`).\n\n"
@@ -1524,7 +1558,7 @@ mod tests {
                 base: "main".to_string(),
             };
             assert!(
-                stuck("r", None, Some(&long))
+                stuck("r", None, Some(&long), None)
                     .contains(&format!("on branch `{}\u{2026}`.", "b".repeat(200)))
             );
         }
@@ -1537,7 +1571,8 @@ mod tests {
                 base: "main".to_string(),
             };
             assert!(
-                stuck("r", None, Some(&work)).contains("on branch `fix@\u{200b}2<\u{200b}!--x`.")
+                stuck("r", None, Some(&work), None)
+                    .contains("on branch `fix@\u{200b}2<\u{200b}!--x`.")
             );
         }
 
@@ -1550,7 +1585,7 @@ mod tests {
                     commits_ahead: Some(1),
                     base: "<b>".to_string(),
                 };
-                let comment = stuck("r", None, Some(&work));
+                let comment = stuck("r", None, Some(&work), None);
                 assert!(
                     comment.contains(&format!(
                         "The work so far is on branch `{branch}` (1 commit ahead of `<b>`)."
@@ -2836,7 +2871,7 @@ mod tests {
             texts.push(base_not_on_origin("b"));
             texts.push(session_may_exist_note("w", "c"));
             texts.push(unapproved(&Refusal::LabelNotFound));
-            texts.push(stuck("r", Some("t"), None));
+            texts.push(stuck("r", Some("t"), None, Some("m")));
             texts.push(questions("q"));
             texts.push(status(State::Building, "m", Some("s"), Some(3)));
             for text in texts {
@@ -2859,6 +2894,112 @@ mod tests {
             assert_eq!(
                 status(State::PrOpen, "m", None, Some(12)),
                 "**Factory status:** pr-open\n- Machine: m\n- Session: none\n- PR: #12"
+            );
+        }
+
+        /// The machine `id` of the fleet, named `name` in the shared settings.
+        fn named(id: u128, name: &str) -> foundry_proto::settings::Machine {
+            crate::factory::runs::testing::named_machine(
+                foundry_proto::ids::MachineId(uuid::Uuid::from_u128(id)),
+                name,
+            )
+        }
+
+        #[test]
+        fn the_status_comment_shows_a_machines_name_and_the_hider_leaves_it() {
+            let machines = [named(0x2, "foundry-w2")];
+            let target = crate::factory::worker::Target::Machine(machines[0].id);
+            let text = status(
+                State::Building,
+                &machine_name(target, &machines),
+                Some("s-1"),
+                None,
+            );
+            assert!(text.contains("\n- Machine: foundry-w2\n"), "{text}");
+            let hidden = crate::factory::text::for_comment(&text);
+            assert!(hidden.contains("\n- Machine: foundry-w2\n"), "{hidden}");
+        }
+
+        #[test]
+        fn the_status_comment_shows_an_unnamed_machines_id_and_the_hider_hides_it() {
+            let target = crate::factory::worker::Target::Machine(foundry_proto::ids::MachineId(
+                uuid::Uuid::from_u128(0xa1b2_c3d4_e5f6_4718_a93a_4b5c_6d7e_8f90),
+            ));
+            let shown = machine_name(target, &[named(0x2, "foundry-w2")]);
+            assert_eq!(shown, target.to_string());
+            let text = status(State::Building, &shown, None, None);
+            assert!(text.contains(&format!("\n- Machine: {shown}\n")), "{text}");
+            let hidden = crate::factory::text::for_comment(&text);
+            assert!(
+                hidden.contains("\n- Machine: \u{2022}\u{2022}\u{2022}\n"),
+                "{hidden}"
+            );
+        }
+
+        #[test]
+        fn machine_name_names_a_machine_a_host_and_text_that_is_neither() {
+            let machines = [named(0x2, "foundry-w2")];
+            let id = foundry_proto::ids::MachineId(uuid::Uuid::from_u128(0x2));
+            assert_eq!(machine_name(id.to_string(), &machines), "foundry-w2");
+            let unknown = foundry_proto::ids::MachineId(uuid::Uuid::from_u128(0x5));
+            assert_eq!(
+                machine_name(unknown.to_string(), &machines),
+                unknown.to_string()
+            );
+            assert_eq!(machine_name("vims", &machines), "vims");
+            assert_eq!(machine_name("not a target", &machines), "not a target");
+        }
+
+        #[test]
+        fn a_machine_name_is_escaped_in_the_status_and_the_stuck_comment() {
+            let name = "x@octocat<!--y";
+            let status = status(State::Building, name, None, None);
+            assert!(
+                status.contains("- Machine: x@\u{200b}octocat<\u{200b}!--y\n"),
+                "{status}"
+            );
+            let stuck = stuck("r", None, None, Some(name));
+            assert!(
+                stuck.contains("Machine: x@\u{200b}octocat<\u{200b}!--y\n\n"),
+                "{stuck}"
+            );
+        }
+
+        #[test]
+        fn a_stuck_comment_with_an_unnamed_machine_shows_its_id_and_the_hider_hides_it() {
+            let id = foundry_proto::ids::MachineId(uuid::Uuid::from_u128(
+                0xa1b2_c3d4_e5f6_4718_a93a_4b5c_6d7e_8f90,
+            ));
+            let shown = machine_name(id.to_string(), &[]);
+            let comment = stuck("r", None, None, Some(&shown));
+            assert!(comment.contains(&format!("Machine: {id}\n\n")), "{comment}");
+            let hidden = crate::factory::text::for_comment(&comment);
+            assert!(
+                hidden.contains("Machine: \u{2022}\u{2022}\u{2022}\n\n"),
+                "{hidden}"
+            );
+        }
+
+        #[test]
+        fn a_stuck_comment_names_the_machine_in_its_own_paragraph_after_the_reason() {
+            let with = stuck("r", None, None, Some("foundry-w2"));
+            assert!(
+                with.contains("Reason: r\n\nMachine: foundry-w2\n\nFix the cause"),
+                "{with}"
+            );
+            let work = WorkLeft {
+                branch: "fac/1-1".into(),
+                commits_ahead: None,
+                base: "main".into(),
+            };
+            let both = stuck("r", Some("t"), Some(&work), Some("foundry-w2"));
+            assert!(
+                both.contains("Reason: r\n\nMachine: foundry-w2\n\nThe work so far"),
+                "{both}"
+            );
+            assert_eq!(
+                stuck("r", None, None, None),
+                "The factory could not finish this issue and has released it.\n\nReason: r\n\nFix the cause, then set the label back to `factory:ready`."
             );
         }
 

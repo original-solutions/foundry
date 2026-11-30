@@ -248,7 +248,7 @@ pub fn claim(ctx: &RunContext<'_>, issue: u64, target: Target) -> Result<ClaimOu
     )?;
     ctx.upsert_status(
         issue,
-        &messages::status(State::Triage, &target.to_string(), None, None),
+        &messages::status(State::Triage, &ctx.machine_name(target), None, None),
     )?;
     Ok(ClaimOutcome::Claimed { run })
 }
@@ -1827,7 +1827,23 @@ mod tests {
                 paused: project_paused,
                 ..Default::default()
             },
+            machines: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_claim_names_the_machine_in_the_status_comment_by_its_name() {
+        let mut rig = Rig::new();
+        rig.settings.machines = vec![named_machine(rig.machine, "foundry-w2")];
+        claimed(&rig);
+        assert!(
+            rig.sim
+                .comments()
+                .iter()
+                .any(|c| c.contains("- Machine: foundry-w2\n")),
+            "{:?}",
+            rig.sim.comments()
+        );
     }
 
     fn claim_it(rig: &Rig) -> Result<ClaimOutcome, RunError> {
