@@ -1,0 +1,109 @@
+//! The variables of a Foundry build session's shell, which no test may inherit.
+//!
+//! A factory build session runs this suite in the shell Foundry started it in, and that shell
+//! carries the session's git and token variables: its token, its askpass, git config that turns
+//! credential helpers off, `GIT_ALLOW_PROTOCOL=https`, and the daemon's own `FOUNDRY_HOME` and
+//! gateway. The tests assume a clean parent: a git a fixture runs, or one the code under test
+//! runs in this process, would refuse a `file://` remote, and a check that a child gets no
+//! token or askpass from Foundry would find the shell's (#601). Each test binary that includes
+//! this file drops them from its own environment as it loads, before any test runs.
+//!
+//! Unit tests have it as `crate::test_env`. An integration test binary takes it with
+//! `#[path = "…/src/test_env.rs"] mod test_env;` at its root.
+
+use std::ffi::OsStr;
+
+/// What a build session's shell carries that the tests must not inherit: what
+/// `sessions::factory::factory_env` gives a factory session, and the daemon's `FOUNDRY_*`
+/// variables, which every session inherits. `GIT_CONFIG_KEY_<n>` and `GIT_CONFIG_VALUE_<n>`
+/// are matched by [`CONFIG_PREFIXES`].
+const VARS: [&str; 12] = [
+    "FOUNDRY_GIT_TOKEN",
+    "GH_TOKEN",
+    "GITHUB_TOKEN",
+    "GH_ENTERPRISE_TOKEN",
+    "GITHUB_ENTERPRISE_TOKEN",
+    "GIT_ASKPASS",
+    "GIT_ALLOW_PROTOCOL",
+    "GIT_CONFIG_COUNT",
+    "GIT_CONFIG_PARAMETERS",
+    "FOUNDRY_HOME",
+    "FOUNDRY_GATEWAY_URL",
+    "FOUNDRY_PORT",
+];
+
+/// The numbered config variables that go with `GIT_CONFIG_COUNT`.
+const CONFIG_PREFIXES: [&str; 2] = ["GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"];
+
+/// Whether `name` is one of a build session's variables.
+fn carried(name: &OsStr) -> bool {
+    let Some(name) = name.to_str() else {
+        return false;
+    };
+    VARS.contains(&name)
+        || CONFIG_PREFIXES
+            .iter()
+            .any(|prefix| name.strip_prefix(prefix).is_some_and(is_index))
+}
+
+fn is_index(rest: &str) -> bool {
+    !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::process::Command;
+
+    use super::*;
+
+    /// The test the next one starts in a child: it fails naming each of the variables this
+    /// process holds. Names only, since a value may be a token.
+    #[test]
+    fn this_test_process_holds_none_of_a_build_sessions_variables() {
+        let held: Vec<String> = std::env::vars_os()
+            .map(|(name, _)| name)
+            .filter(|name| carried(name))
+            .map(|name| name.to_string_lossy().into_owned())
+            .collect();
+        assert!(held.is_empty(), "the test process holds {held:?}");
+    }
+
+    #[test]
+    fn a_test_binary_started_with_a_build_sessions_variables_drops_them_before_its_tests_run() {
+        let probe = "test_env::tests::this_test_process_holds_none_of_a_build_sessions_variables";
+        let out = Command::new(std::env::current_exe().unwrap())
+            .args([probe, "--exact", "--test-threads=1"])
+            .envs(VARS.map(|name| (name, "made-up")))
+            .env("GIT_CONFIG_COUNT", "1")
+            .env("GIT_CONFIG_KEY_0", "credential.helper")
+            .env("GIT_CONFIG_VALUE_0", "!false")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success(),
+            "{stdout}{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        // It ran the one test, rather than passing with none.
+        assert!(stdout.contains("1 passed"), "{stdout}");
+    }
+
+    #[test]
+    fn the_numbered_config_variables_are_carried_and_names_that_only_start_alike_are_not() {
+        for name in ["GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_12", "GH_TOKEN"] {
+            assert!(carried(OsStr::new(name)), "{name}");
+        }
+        for name in [
+            "GIT_CONFIG_KEY_",
+            "GIT_CONFIG_KEY_x",
+            "GIT_CONFIG_GLOBAL",
+            "GIT_CONFIG_NOSYSTEM",
+            "GH_TOKENS",
+            "HOME",
+            "PATH",
+        ] {
+            assert!(!carried(OsStr::new(name)), "{name}");
+        }
+    }
+}
