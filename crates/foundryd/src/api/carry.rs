@@ -440,14 +440,23 @@ mod tests {
     fn only_the_carried_routes_have_a_target() {
         let id = uuid::Uuid::new_v4();
         assert!(matches!(target("/api/workspaces"), Some(Target::Create)));
-        for action in ["sessions", "shells", "archive", "pr"] {
+        for action in [
+            "sessions",
+            "shells",
+            "archive",
+            "pr",
+            "changes",
+            "commits/abc1234",
+        ] {
             let path = format!("/api/workspaces/{id}/{action}");
             assert!(matches!(target(&path), Some(Target::Workspace(w)) if w.0 == id));
         }
         let path = format!("/api/terminals/{id}/close");
         assert!(matches!(target(&path), Some(Target::Terminal(t)) if t.0 == id));
-        let path = format!("/api/sessions/{id}/rename");
-        assert!(matches!(target(&path), Some(Target::Session(s)) if s.0 == id));
+        for action in ["rename", "trail"] {
+            let path = format!("/api/sessions/{id}/{action}");
+            assert!(matches!(target(&path), Some(Target::Session(s)) if s.0 == id));
+        }
         let at = |path: String| worker(&path);
         assert_eq!(worker("/api/factory/workspaces"), Some(Worker::Create));
         let (w, s, t) = (WorkspaceId(id), SessionId(id), TerminalId(id));
@@ -465,16 +474,18 @@ mod tests {
         );
         for other in [
             "/api/state".to_owned(),
-            format!("/api/workspaces/{id}/changes"),
             format!("/api/workspaces/{id}"),
             "/api/workspaces/not-an-id/shells".to_owned(),
+            "/api/workspaces/not-an-id/changes".to_owned(),
+            format!("/api/workspaces/{id}/commits"),
+            format!("/api/workspaces/{id}/commits/abc1234/more"),
+            "/api/sessions/not-an-id/trail".to_owned(),
             format!("/api/terminals/{id}"),
             format!("/elsewhere/workspaces/{id}/shells"),
             "/api/factory".to_owned(),
             format!("/api/factory/runs/{id}"),
             format!("/api/workspaces/{id}/factory"),
             format!("/api/workspaces/{id}/factory/archive"),
-            format!("/api/sessions/{id}/trail"),
             format!("/api/sessions/{id}/factory"),
             "/api/sessions/not-an-id/factory/turn".to_owned(),
             "/api/sessions/not-an-id/rename".to_owned(),
@@ -546,8 +557,11 @@ mod tests {
             format!("/api/workspaces/{id}/shells"),
             format!("/api/workspaces/{id}/archive"),
             format!("/api/workspaces/{id}/pr"),
+            format!("/api/workspaces/{id}/changes"),
+            format!("/api/workspaces/{id}/commits/abc1234"),
             format!("/api/terminals/{id}/close"),
             format!("/api/sessions/{id}/rename"),
+            format!("/api/sessions/{id}/trail"),
         ] {
             assert!(carries(&path), "{path}");
             assert!(worker(&path).is_none(), "{path}");
