@@ -285,6 +285,16 @@ mod tests {
                 outcome: Outcome::Refused {
                     reason: "it could not be stored".into(),
                     conflict: false,
+                    field: None,
+                },
+            },
+            PeerMessage::Answer {
+                protocol: PROTOCOL,
+                id: EditId::random(),
+                outcome: Outcome::Refused {
+                    reason: "the template is retired".into(),
+                    conflict: true,
+                    field: Some("template".into()),
                 },
             },
             PeerMessage::Call {
@@ -313,7 +323,7 @@ mod tests {
     fn factory_records_are_carried_from_protocol_5_and_this_build_speaks_the_newest_protocol() {
         assert_eq!(FACTORY_SINCE, ANSWERS_SINCE + 1);
         assert_eq!(FACTORY_SINCE, 5);
-        assert_eq!(PROTOCOL, SCHEDULES_SINCE);
+        assert_eq!(PROTOCOL, REFUSED_FIELDS_SINCE);
     }
 
     #[test]
@@ -335,10 +345,17 @@ mod tests {
     }
 
     #[test]
-    fn schedules_are_carried_from_protocol_9_the_protocol_after_hosts_and_this_build_speaks_it() {
+    fn schedules_are_carried_from_protocol_9_the_protocol_after_hosts() {
         assert_eq!(SCHEDULES_SINCE, HOSTS_SINCE + 1);
         assert_eq!(SCHEDULES_SINCE, 9);
-        assert_eq!(PROTOCOL, 9);
+    }
+
+    #[test]
+    fn refused_fields_are_carried_from_protocol_10_the_protocol_after_schedules_and_this_build_speaks_it()
+     {
+        assert_eq!(REFUSED_FIELDS_SINCE, SCHEDULES_SINCE + 1);
+        assert_eq!(REFUSED_FIELDS_SINCE, 10);
+        assert_eq!(PROTOCOL, 10);
     }
 
     #[test]
@@ -724,6 +741,7 @@ mod tests {
                     outcome: Outcome::Refused {
                         reason: "no".into(),
                         conflict: false,
+                        field: None,
                     },
                 },
             ),

@@ -1045,6 +1045,7 @@ pub(crate) mod tests {
                 Outcome::Refused {
                     reason: "it could not be stored".into(),
                     conflict: false,
+                    field: None,
                 },
             ),
             (
@@ -1052,6 +1053,15 @@ pub(crate) mod tests {
                 Outcome::Refused {
                     reason: "another has that name".into(),
                     conflict: true,
+                    field: None,
+                },
+            ),
+            (
+                r#"{"kind":"refused","reason":"no","conflict":true,"field":"template"}"#.to_owned(),
+                Outcome::Refused {
+                    reason: "no".into(),
+                    conflict: true,
+                    field: Some("template".into()),
                 },
             ),
         ];
@@ -1064,6 +1074,42 @@ pub(crate) mod tests {
             // Written as it is read, so a machine before `conflict` reads every refusal.
             assert_eq!(serde_json::to_string(&expected).unwrap(), json);
         }
+    }
+
+    #[test]
+    fn a_refusal_names_its_field_only_on_a_link_at_protocol_10_or_later() {
+        let refused = Outcome::Refused {
+            reason: "no".into(),
+            conflict: false,
+            field: Some("owners".into()),
+        };
+        assert_eq!(refused.clone().for_protocol(crate::messages::REFUSED_FIELDS_SINCE), refused);
+        assert_eq!(refused.clone().for_protocol(u16::MAX), refused);
+        let older = refused.clone().for_protocol(crate::messages::REFUSED_FIELDS_SINCE - 1);
+        assert_eq!(
+            older,
+            Outcome::Refused {
+                reason: "no".into(),
+                conflict: false,
+                field: None,
+            }
+        );
+        // The older form is the sentence alone, as a machine before the field wrote it.
+        assert_eq!(
+            serde_json::to_string(&older).unwrap(),
+            r#"{"kind":"refused","reason":"no"}"#
+        );
+        assert_eq!(
+            serde_json::from_str::<Outcome>(r#"{"kind":"refused","reason":"no"}"#).unwrap(),
+            older
+        );
+        let numbered = Outcome::Numbered {
+            stamp: Stamp {
+                seq: 1,
+                by: MachineId::random(),
+            },
+        };
+        assert_eq!(numbered.clone().for_protocol(1), numbered);
     }
 
     #[test]

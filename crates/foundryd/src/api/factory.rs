@@ -3461,6 +3461,147 @@ mod view_tests {
         assert_eq!(host_of(alone), None);
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_project_host_refusal_names_its_field_answered_here_and_carried_from_another_machine()
+     {
+        let fleet = fleet(2, &format!("https://github.com/{REPO}"), None).await;
+        let (coordinator, other) = (&fleet[0], &fleet[1]);
+        // The owner is not listed yet.
+        for machine in [coordinator, other] {
+            let (status, answer) = machine
+                .post(&host_path(), Some(host_body(false, true, "t", "")))
+                .await;
+            assert_eq!(status, 409, "{answer}");
+            assert_eq!(answer["field"], json!("owners"), "{answer}");
+        }
+        let (status, answer) = other
+            .post(
+                "/api/factory/hosts/vims",
+                Some(vims_body(json!(["rawphp"]), json!("softfac-bot"), json!(8))),
+            )
+            .await;
+        assert_eq!(status, 200, "{answer}");
+        until(|| coordinator.settings().host.len() == 1 && other.settings().host.len() == 1).await;
+        let mut named = host_body(false, true, "portal", "");
+        named["login"] = json!("someone-else");
+        for machine in [coordinator, other] {
+            let (status, answer) = machine
+                .post(&host_path(), Some(host_body(true, false, " ", "")))
+                .await;
+            assert_eq!(status, 409, "{answer}");
+            assert_eq!(answer["field"], json!("template"), "{answer}");
+            let (status, answer) = machine.post(&host_path(), Some(named.clone())).await;
+            assert_eq!(status, 409, "{answer}");
+            assert_eq!(answer["field"], json!("login"), "{answer}");
+            // The sentence is still there beside it.
+            assert!(answer["error"].as_str().unwrap().contains("login"));
+            // A kind this build does not know is a 422 that names the kind.
+            let mut kind = host_body(false, false, "", "");
+            kind["kind"] = json!("nope");
+            let (status, answer) = machine.post(&host_path(), Some(kind)).await;
+            assert_eq!(status, 422, "{answer}");
+            assert_eq!(answer["field"], json!("kind"), "{answer}");
+            // A body of another shape names no field.
+            let (status, answer) = machine
+                .post(&host_path(), Some(json!({ "kind": "vims" })))
+                .await;
+            assert_eq!(status, 422, "{answer}");
+            assert!(answer.get("field").is_none(), "{answer}");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_vims_settings_422_names_its_field_and_a_body_of_another_shape_names_none() {
+        let fleet = fleet(2, &format!("https://github.com/{REPO}"), None).await;
+        for machine in &fleet {
+            for (body, field) in [
+                (vims_body(json!(["a"]), json!("bad/login"), json!(2)), "login"),
+                (vims_body(json!(["a"]), json!(""), json!(2)), "login"),
+                (vims_body(json!(["a"]), json!("bot"), json!(0)), "vcpu_limit"),
+            ] {
+                let (status, answer) = machine
+                    .post("/api/factory/hosts/vims", Some(body.clone()))
+                    .await;
+                assert_eq!(status, 422, "{body}: {answer}");
+                assert_eq!(answer["field"], json!(field), "{body}: {answer}");
+            }
+            let (status, answer) = machine
+                .post(
+                    "/api/factory/hosts/vims",
+                    Some(json!({ "owners": ["a"], "login": "bot" })),
+                )
+                .await;
+            assert_eq!(status, 422, "{answer}");
+            assert!(answer.get("field").is_none(), "{answer}");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_vims_settings_edit_the_coordinator_refuses_is_409_with_its_field_from_either_machine()
+     {
+        use crate::factory::vims::{FakeVims, Reply};
+        use foundry_proto::factory::{FactoryBody, FactoryRecord, MachineHeld};
+        let vims = Arc::new(FakeVims::new());
+        vims.on(
+            "github",
+            Reply::ok(r#"{"installations":[{"account":{"login":"rawphp"},"login":"fleet-bot"}]}"#),
+        );
+        vims.on(
+            "templates show",
+            Reply::ok(
+                r#"{"template":{"name":"portal","sources":[{"repo":"rawphp/softfac","path":"/w/softfac"}]}}"#,
+            ),
+        );
+        let project = (project_id(), &*format!("https://github.com/{REPO}"), None);
+        let fleet = fleet_asking(2, &[project], Some(vims.clone())).await;
+        let (coordinator, other) = (&fleet[0], &fleet[1]);
+        {
+            let mut store = coordinator.store.lock().unwrap();
+            let version = store.own_next_factory_version().unwrap();
+            store
+                .apply_factory(
+                    &FactoryRecord {
+                        owner: coordinator.me,
+                        version,
+                        body: FactoryBody::Held(MachineHeld {
+                            vims: None,
+                            logins: vec!["fleet-bot".to_owned()],
+                            skill: false,
+                            default: None,
+                            gateway: None,
+                        }),
+                    },
+                    coordinator.me,
+                )
+                .unwrap();
+        }
+        let (status, answer) = other
+            .post(
+                "/api/factory/hosts/vims",
+                Some(vims_body(json!(["rawphp"]), json!("fleet-bot"), json!(8))),
+            )
+            .await;
+        assert_eq!(status, 200, "{answer}");
+        until(|| other.settings().host.len() == 1).await;
+        let (status, answer) = other
+            .post(&host_path(), Some(host_body(true, false, "portal", "")))
+            .await;
+        assert_eq!(status, 200, "{answer}");
+        // Taking the owner of a project with Vims on out of the owners is refused, answered over
+        // the peer link to the machine that sent it and here to the coordinator.
+        for machine in [other, coordinator] {
+            let (status, answer) = machine
+                .post(
+                    "/api/factory/hosts/vims",
+                    Some(vims_body(json!(["acme"]), json!("fleet-bot"), json!(8))),
+                )
+                .await;
+            assert_eq!(status, 409, "{answer}");
+            assert_eq!(answer["field"], json!("owners"), "{answer}");
+            assert!(answer["error"].as_str().unwrap().contains("owner"));
+        }
+    }
+
     // ----- secrets -----
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

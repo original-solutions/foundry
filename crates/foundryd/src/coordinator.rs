@@ -3961,6 +3961,7 @@ mod tests {
         let outcome = Outcome::Refused {
             reason: "no".into(),
             conflict: false,
+            field: None,
         };
         coordinator.take_answer(id, outcome.clone());
         let held = coordinator
@@ -4048,7 +4049,7 @@ mod tests {
             .unwrap_err();
         let reason = format!("{} could not store it", coordinator.me);
         assert!(
-            matches!(&error, CoordinatorError::Refused { reason: given } if *given == reason),
+            matches!(&error, CoordinatorError::Refused { reason: given, field: None } if *given == reason),
             "{error}"
         );
     }
@@ -4079,22 +4080,39 @@ mod tests {
         assert_eq!(outcome(Ok(stamp)), Some(Outcome::Numbered { stamp }));
         let refused = CoordinatorError::Refused {
             reason: "no".into(),
+            field: None,
         };
         assert_eq!(
             outcome(Err(refused)),
             Some(Outcome::Refused {
                 reason: "no".into(),
                 conflict: false,
+                field: None,
             })
         );
         let broken = CoordinatorError::Conflict {
             reason: "no".into(),
+            field: None,
         };
         assert_eq!(
             outcome(Err(broken)),
             Some(Outcome::Refused {
                 reason: "no".into(),
                 conflict: true,
+                field: None,
+            })
+        );
+        // The field the refusal names goes with it.
+        let named = CoordinatorError::Conflict {
+            reason: "no".into(),
+            field: Some("template".into()),
+        };
+        assert_eq!(
+            outcome(Err(named)),
+            Some(Outcome::Refused {
+                reason: "no".into(),
+                conflict: true,
+                field: Some("template".into()),
             })
         );
         // Each of these leaves open whether the edit was numbered.
@@ -4253,6 +4271,7 @@ mod tests {
             Outcome::Refused {
                 reason: "no".into(),
                 conflict: false,
+                field: None,
             },
         );
         let made = coordinator
@@ -4294,6 +4313,7 @@ mod tests {
             Outcome::Refused {
                 reason: "no".into(),
                 conflict: false,
+                field: None,
             },
         );
         let again = coordinator
@@ -4348,7 +4368,7 @@ mod tests {
     /// The reason of a rule refusal, failing on any other end.
     fn conflict(made: Result<Stamp, CoordinatorError>) -> String {
         match made {
-            Err(CoordinatorError::Conflict { reason }) => reason,
+            Err(CoordinatorError::Conflict { reason, .. }) => reason,
             other => panic!("not a rule refusal: {other:?}"),
         }
     }
@@ -4518,6 +4538,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_refusal_answered_with_its_field_ends_the_edit_with_that_field_and_one_without_has_none() {
+        for (field, conflict) in [
+            (Some("template"), true),
+            (None, true),
+            (Some("owners"), false),
+            (None, false),
+        ] {
+            let (_dir, coordinator) = alone();
+            let (peer, id) = (MachineId::random(), EditId::random());
+            let _waiting = coordinator.wait_on(id);
+            coordinator.sent_to(id, peer);
+            coordinator.take_answer(
+                id,
+                Outcome::Refused {
+                    reason: "no".into(),
+                    conflict,
+                    field: field.map(str::to_owned),
+                },
+            );
+            let made = coordinator
+                .run_edit(None, Instant::now(), id, set_project(7, "p"))
+                .await;
+            match (made, conflict) {
+                (Err(CoordinatorError::Conflict { field: given, .. }), true)
+                | (Err(CoordinatorError::Refused { field: given, .. }), false) => {
+                    assert_eq!(given.as_deref(), field);
+                }
+                (other, _) => panic!("not that refusal: {other:?}"),
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn a_rule_refusal_answered_to_this_machine_ends_its_edit_as_a_rule_refusal() {
         let (_dir, coordinator) = alone();
         let (peer, id) = (MachineId::random(), EditId::random());
@@ -4526,6 +4579,7 @@ mod tests {
         let refused = Outcome::Refused {
             reason: format!("{peer} holds another project with that name"),
             conflict: true,
+            field: None,
         };
         coordinator.take_answer(id, refused);
         // It acts here too, but the answer is read first.
@@ -4771,24 +4825,30 @@ mod tests {
         store_status(h, me, version, holds, generation, true);
     }
 
-    /// The reason `edit` is refused for, which names no value the settings hold.
-    async fn refused(h: &Hosted, edit: &Edit) -> String {
+    /// The reason `edit` is refused for, which names no value the settings hold, and the key of
+    /// the field it names.
+    async fn refusal(h: &Hosted, edit: &Edit) -> (String, Option<&'static str>) {
         match h.coordinator.number(Some(EditId::random()), edit).await {
-            Err(Unnumbered::Breaks(why)) => {
+            Err(Unnumbered::Breaks(Refusal { why, field })) => {
                 for value in ["Trilogy-Care", "trilogy-care", "tomkaczocha", "portal"] {
                     assert!(!why.contains(value), "{value} in {why}");
                 }
-                why
+                (why, field)
             }
             Err(Unnumbered::Store { .. }) => panic!("a store error"),
             Ok(_) => panic!("numbered an edit that breaks a rule"),
         }
     }
 
+    /// The reason `edit` is refused for.
+    async fn refused(h: &Hosted, edit: &Edit) -> String {
+        refusal(h, edit).await.0
+    }
+
     async fn numbered_ok(h: &Hosted, edit: &Edit) {
         match h.coordinator.number(Some(EditId::random()), edit).await {
             Ok(_) => {}
-            Err(Unnumbered::Breaks(why)) => panic!("refused: {why}"),
+            Err(Unnumbered::Breaks(Refusal { why, .. })) => panic!("refused: {why}"),
             Err(Unnumbered::Store { .. }) => panic!("a store error"),
         }
     }
@@ -4849,7 +4909,8 @@ mod tests {
     async fn turning_vims_on_is_refused_while_a_listed_machine_speaks_a_protocol_below_8() {
         let h = hosted(|held| held.machines = vec![machine(5)]);
         lock(&h.coordinator.speaks).insert(id(5), HOSTS_SINCE - 1);
-        let why = refused(&h, &turn_on("portal")).await;
+        let (why, field) = refusal(&h, &turn_on("portal")).await;
+        assert_eq!(field, Some("on"));
         assert!(why.contains("cannot turn vims on"), "{why}");
         assert!(why.contains(&id(5).to_string()), "{why}");
         assert!(why.contains("protocol 7"), "{why}");
@@ -4859,7 +4920,8 @@ mod tests {
     #[tokio::test]
     async fn turning_vims_on_is_refused_while_a_listed_machines_protocol_is_not_known() {
         let h = hosted(|held| held.machines = vec![machine(5)]);
-        let why = refused(&h, &turn_on("portal")).await;
+        let (why, field) = refusal(&h, &turn_on("portal")).await;
+        assert_eq!(field, Some("on"));
         assert!(why.contains("protocol"), "{why}");
         assert!(why.contains("not known"), "{why}");
         assert!(h.vims.calls().is_empty());
@@ -4921,7 +4983,8 @@ mod tests {
     async fn turning_vims_on_with_a_blank_template_is_refused() {
         let h = hosted(|_| {});
         for blank in ["", "  "] {
-            let why = refused(&h, &turn_on(blank)).await;
+            let (why, field) = refusal(&h, &turn_on(blank)).await;
+            assert_eq!(field, Some("template"));
             assert!(why.contains("blank template"), "{why}");
         }
         assert!(h.vims.calls().is_empty());
@@ -4930,7 +4993,8 @@ mod tests {
     #[tokio::test]
     async fn an_edit_that_leaves_vims_on_with_a_blank_template_is_refused() {
         let h = hosted(on_already);
-        let why = refused(&h, &host_edit(true, "", "")).await;
+        let (why, field) = refusal(&h, &host_edit(true, "", "")).await;
+        assert_eq!(field, Some("template"));
         assert!(why.contains("blank template"), "{why}");
     }
 
@@ -4946,7 +5010,8 @@ mod tests {
             );
         });
         for edit in [turn_on("portal"), host_edit(false, "portal", "")] {
-            let why = refused(&h, &edit).await;
+            let (why, field) = refusal(&h, &edit).await;
+            assert_eq!(field, Some("owners"));
             assert!(why.contains("host:vims.owners"), "{why}");
         }
         assert!(h.vims.calls().is_empty());
@@ -4957,7 +5022,8 @@ mod tests {
         let h = hosted(|held| {
             held.projects[0].repo = "https://example.invalid/portal.git".into();
         });
-        let why = refused(&h, &host_edit(false, "portal", "")).await;
+        let (why, field) = refusal(&h, &host_edit(false, "portal", "")).await;
+        assert_eq!(field, Some("owners"));
         assert!(why.contains("host:vims.owners"), "{why}");
     }
 
@@ -4982,7 +5048,8 @@ mod tests {
             project: project(9, "").id,
             host: host(false, "portal", "", ""),
         };
-        let why = refused(&h, &edit).await;
+        let (why, field) = refusal(&h, &edit).await;
+        assert_eq!(field, None);
         assert!(
             why.contains("holds no project for that host setting"),
             "{why}"
@@ -4994,7 +5061,8 @@ mod tests {
         let h = hosted(|_| {});
         run_event(&h, 3, "step_changed");
         run_event(&h, 4, "finished");
-        let why = refused(&h, &turn_on("portal")).await;
+        let (why, field) = refusal(&h, &turn_on("portal")).await;
+        assert_eq!(field, Some("on"));
         assert!(why.contains("a fleet run that has not ended"), "{why}");
         assert!(h.vims.calls().is_empty());
     }
@@ -5003,7 +5071,8 @@ mod tests {
     async fn turning_vims_on_is_refused_while_this_machine_holds_no_token_for_the_fleet_login() {
         let h = hosted(|_| {});
         held_for(&h.coordinator, &["someone-else"]);
-        let why = refused(&h, &turn_on("portal")).await;
+        let (why, field) = refusal(&h, &turn_on("portal")).await;
+        assert_eq!(field, Some("login"));
         assert!(why.contains("github:<login>"), "{why}");
         assert!(why.contains("host:vims.login"), "{why}");
         assert!(h.vims.calls().is_empty());
@@ -5024,7 +5093,8 @@ mod tests {
                 }),
             );
         });
-        let why = refused(&h, &turn_on("portal")).await;
+        let (why, field) = refusal(&h, &turn_on("portal")).await;
+        assert_eq!(field, Some("login"));
         assert!(why.contains("host:vims.login"), "{why}");
     }
 
@@ -5032,7 +5102,8 @@ mod tests {
     async fn turning_vims_on_is_refused_unless_vims_names_the_fleet_login_for_the_owner() {
         let h = hosted(|_| {});
         linked(&h.vims, "someone-else");
-        let why = refused(&h, &turn_on("portal")).await;
+        let (why, field) = refusal(&h, &turn_on("portal")).await;
+        assert_eq!(field, Some("login"));
         assert!(why.contains("host:vims.login"), "{why}");
         assert!(why.contains("Vims"), "{why}");
         assert!(stored_host(&h).await.is_none());
@@ -5049,7 +5120,8 @@ mod tests {
         );
         h.vims
             .on("templates show", Reply::refused("NOT_FOUND", "no such"));
-        let why = refused(&h, &turn_on("portal")).await;
+        let (why, field) = refusal(&h, &turn_on("portal")).await;
+        assert_eq!(field, Some("template"));
         assert!(why.contains("the template does not exist on Vims"), "{why}");
     }
 
@@ -5073,7 +5145,8 @@ mod tests {
                 ),
             );
             h.vims.on("templates show", Reply::ok(answer));
-            let why = refused(&h, &turn_on("portal")).await;
+            let (why, field) = refusal(&h, &turn_on("portal")).await;
+            assert_eq!(field, Some("template"));
             assert!(why.contains(words), "{why}");
         }
     }
@@ -5105,7 +5178,8 @@ mod tests {
             project: portal().id,
             host: host(true, "portal", "gate", ""),
         };
-        let why = refused(&h, &edit).await;
+        let (why, field) = refusal(&h, &edit).await;
+        assert_eq!(field, Some("gate_template"));
         assert!(
             why.contains("the gate template does not exist on Vims"),
             "{why}"
@@ -5116,7 +5190,8 @@ mod tests {
     async fn a_vims_that_cannot_be_asked_refuses_the_turn_on_without_its_error() {
         let h = hosted(|_| {});
         h.vims.on("github", Reply::not_run("vims is gone"));
-        let why = refused(&h, &turn_on("portal")).await;
+        let (why, field) = refusal(&h, &turn_on("portal")).await;
+        assert_eq!(field, Some("on"));
         assert!(why.contains("Vims could not be asked"), "{why}");
         assert!(!why.contains("vims is gone"), "{why}");
     }
@@ -5136,7 +5211,10 @@ mod tests {
             .number(Some(EditId::random()), &turn_on("portal"))
             .await
         {
-            Err(Unnumbered::Breaks(why)) => assert!(why.contains("no Vims client"), "{why}"),
+            Err(Unnumbered::Breaks(Refusal { why, field })) => {
+                assert!(why.contains("no Vims client"), "{why}");
+                assert_eq!(field, Some("on"));
+            }
             _ => panic!("not refused"),
         }
     }
@@ -5176,9 +5254,15 @@ mod tests {
             &store,
             &held,
             &turn_on("portal"),
-            &rules(Some((asks, Err("cannot turn vims on: no".into())))),
+            &rules(Some((
+                asks,
+                Err(Refusal::of("cannot turn vims on: no", Some("login"))),
+            ))),
         );
-        assert!(matches!(verdict.unwrap(), Verdict::Breaks(why) if why.contains("no")));
+        assert!(matches!(
+            verdict.unwrap(),
+            Verdict::Breaks(Refusal { why, field: Some("login") }) if why.contains("no")
+        ));
     }
 
     #[tokio::test]
@@ -5189,12 +5273,13 @@ mod tests {
             project: portal().id,
             host: host(true, "portal", "gate", "tomkaczocha"),
         };
-        for edit in [
-            host_edit(false, "portal", ""),
-            host_edit(true, "other", ""),
-            gate,
+        for (edit, named) in [
+            (host_edit(false, "portal", ""), "on"),
+            (host_edit(true, "other", ""), "template"),
+            (gate, "gate_template"),
         ] {
-            let why = refused(&h, &edit).await;
+            let (why, field) = refusal(&h, &edit).await;
+            assert_eq!(field, Some(named));
             assert!(why.contains("a run that has not ended"), "{why}");
         }
         assert!(h.vims.calls().is_empty());
@@ -5205,8 +5290,12 @@ mod tests {
     {
         let h = hosted(on_already);
         store_to_remove(&h, true, 3);
-        for edit in [host_edit(false, "portal", ""), host_edit(true, "other", "")] {
-            let why = refused(&h, &edit).await;
+        for (edit, named) in [
+            (host_edit(false, "portal", ""), "on"),
+            (host_edit(true, "other", ""), "template"),
+        ] {
+            let (why, field) = refusal(&h, &edit).await;
+            assert_eq!(field, Some(named));
             assert!(why.contains("still to be removed"), "{why}");
         }
     }
@@ -5283,7 +5372,8 @@ mod tests {
     async fn taking_an_owner_out_of_the_owners_is_refused_while_a_project_of_it_has_vims_on() {
         let h = hosted(on_already);
         for edit in [owners(&[]), owners(&["Acme"])] {
-            let why = refused(&h, &edit).await;
+            let (why, field) = refusal(&h, &edit).await;
+            assert_eq!(field, Some("owners"));
             assert!(why.contains("host:vims.owners"), "{why}");
         }
     }
@@ -5321,7 +5411,8 @@ mod tests {
     #[tokio::test]
     async fn the_vims_switch_cannot_be_turned_on_while_the_fleet_switch_is_on() {
         let h = hosted(fleet_on);
-        let why = refused(&h, &turn_on("portal")).await;
+        let (why, field) = refusal(&h, &turn_on("portal")).await;
+        assert_eq!(field, Some("factory"));
         assert!(why.contains("factory:<project>"), "{why}");
         assert!(why.contains("fleet switch"), "{why}");
         assert!(h.vims.calls().is_empty());
@@ -5330,11 +5421,15 @@ mod tests {
     #[tokio::test]
     async fn a_vims_projects_login_cannot_be_edited_directly() {
         let h = hosted(on_already);
-        let why = refused(&h, &host_edit(true, "portal", "mallory")).await;
+        let (why, field) = refusal(&h, &host_edit(true, "portal", "mallory")).await;
+        assert_eq!(field, Some("login"));
         assert!(why.contains("login"), "{why}");
         assert!(why.contains("host:vims.login"), "{why}");
         // Turning off with another login is refused as well, and so is a turn-on.
-        refused(&h, &host_edit(false, "portal", "mallory")).await;
+        assert_eq!(
+            refusal(&h, &host_edit(false, "portal", "mallory")).await.1,
+            Some("login")
+        );
         let fresh = hosted(|_| {});
         let why = refused(&fresh, &host_edit(true, "portal", "mallory")).await;
         assert!(why.contains("host:vims.login"), "{why}");
@@ -5524,12 +5619,17 @@ mod tests {
     #[tokio::test]
     async fn a_template_name_that_starts_with_a_dash_is_refused_without_asking_vims() {
         let h = hosted(|_| {});
-        for (template, gate) in [("-x", ""), ("--help", ""), ("portal", "-gate")] {
+        for (template, gate, named) in [
+            ("-x", "", "template"),
+            ("--help", "", "template"),
+            ("portal", "-gate", "gate_template"),
+        ] {
             let edit = Edit::SetProjectHost {
                 project: portal().id,
                 host: host(true, template, gate, ""),
             };
-            let why = refused(&h, &edit).await;
+            let (why, field) = refusal(&h, &edit).await;
+            assert_eq!(field, Some(named));
             assert!(why.contains("starts with `-`"), "{why}");
             assert!(why.contains("template"), "{why}");
         }
@@ -5551,7 +5651,8 @@ mod tests {
             },
         );
         let started = std::time::Instant::now();
-        let why = refused(&h, &turn_on("portal")).await;
+        let (why, field) = refusal(&h, &turn_on("portal")).await;
+        assert_eq!(field, Some("on"));
         assert!(started.elapsed() < Duration::from_millis(500));
         assert!(why.contains("did not answer in time"), "{why}");
         assert!(stored_host(&h).await.is_none());
@@ -5599,7 +5700,8 @@ mod tests {
                 })
             },
         );
-        let why = refused(&h, &turn_on("portal")).await;
+        let (why, field) = refusal(&h, &turn_on("portal")).await;
+        assert_eq!(field, Some("factory"));
         assert!(why.contains("fleet switch (factory:<project>)"), "{why}");
         assert!(stored_host(&h).await.is_none());
     }
@@ -5629,7 +5731,8 @@ mod tests {
                 })
             },
         );
-        let why = refused(&h, &turn_on("portal")).await;
+        let (why, field) = refusal(&h, &turn_on("portal")).await;
+        assert_eq!(field, Some("on"));
         assert!(why.contains("changed while Vims was asked"), "{why}");
         let asks = h
             .vims
@@ -5653,8 +5756,9 @@ mod tests {
     #[tokio::test]
     async fn a_template_name_that_starts_with_a_dash_is_refused_while_vims_is_on_without_asking() {
         let h = hosted(on_already);
-        for (template, gate) in [("-x", ""), ("portal", "--gate")] {
-            let why = refused(&h, &templates_edit(template, gate, false)).await;
+        for (template, gate, named) in [("-x", "", "template"), ("portal", "--gate", "gate_template")] {
+            let (why, field) = refusal(&h, &templates_edit(template, gate, false)).await;
+            assert_eq!(field, Some(named));
             assert!(why.contains("starts with `-`"), "{why}");
         }
         assert!(h.vims.calls().is_empty());
@@ -5683,7 +5787,8 @@ mod tests {
                 ),
             );
             h.vims.on("templates show", answer);
-            let why = refused(&h, &templates_edit("other", "", false)).await;
+            let (why, field) = refusal(&h, &templates_edit("other", "", false)).await;
+            assert_eq!(field, Some("template"));
             assert!(why.contains(words), "{why}");
             let held = stored_host(&h).await.unwrap();
             assert_eq!(
@@ -5721,7 +5826,8 @@ mod tests {
                 .into(),
             })
         });
-        let why = refused(&h, &templates_edit("portal", "gate", false)).await;
+        let (why, field) = refusal(&h, &templates_edit("portal", "gate", false)).await;
+        assert_eq!(field, Some("gate_template"));
         assert!(
             why.contains("the gate template does not exist on Vims"),
             "{why}"
@@ -5743,7 +5849,8 @@ mod tests {
         let h = hosted(on_already);
         store_status(&h, id(7), 1, false, 5, false);
         store_status(&h, id(8), 1, true, 2, true);
-        let why = refused(&h, &host_edit(false, "portal", "")).await;
+        let (why, field) = refusal(&h, &host_edit(false, "portal", "")).await;
+        assert_eq!(field, Some("on"));
         assert!(why.contains("still to be removed"), "{why}");
     }
 
@@ -5757,6 +5864,16 @@ mod tests {
             calls.iter().all(|call| call.command() == "templates show"),
             "{calls:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn a_template_change_vims_cannot_be_asked_about_names_the_template() {
+        let h = hosted(on_already);
+        h.vims
+            .on("templates show", Reply::not_run("vims is gone"));
+        let (why, field) = refusal(&h, &templates_edit("other", "", false)).await;
+        assert!(why.contains("Vims could not be asked"), "{why}");
+        assert_eq!(field, Some("template"));
     }
 
     #[tokio::test]
@@ -5793,7 +5910,8 @@ mod tests {
                 r#"{"template":{"name":"t","retired":true,"sources":[{"repo":"Trilogy-Care/portal","path":"/w"}]}}"#,
             ),
         );
-        let why = refused(&h, &templates_edit("other", "", false)).await;
+        let (why, field) = refusal(&h, &templates_edit("other", "", false)).await;
+        assert_eq!(field, Some("template"));
         assert_eq!(
             why,
             "cannot change the vims templates: the template is retired"

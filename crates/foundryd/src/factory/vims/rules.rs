@@ -346,13 +346,15 @@ mod tests {
     }
 
     /// Asks `vims` about `ask`, far from any deadline.
-    async fn check(vims: impl Vims + 'static, ask: &VimsAsk) -> Result<(), String> {
+    async fn check(vims: impl Vims + 'static, ask: &VimsAsk) -> Result<(), Refusal> {
         let until = tokio::time::Instant::now() + std::time::Duration::from_secs(60);
         ask_vims(Arc::new(vims), ask.clone(), until).await
     }
 
-    async fn refusal(vims: impl Vims + 'static, ask: &VimsAsk) -> String {
-        check(vims, ask).await.expect_err("refused")
+    /// What `vims` refuses `ask` for, and the field it names.
+    async fn refusal(vims: impl Vims + 'static, ask: &VimsAsk) -> (String, Option<&'static str>) {
+        let Refusal { why, field } = check(vims, ask).await.expect_err("refused");
+        (why, field)
     }
 
     #[tokio::test]
@@ -382,7 +384,8 @@ mod tests {
                 r#"{"installations":[{"account":{"login":"Trilogy-Care"},"login":"someone"}]}"#,
             ),
         );
-        let why = refusal(fake, &ask()).await;
+        let (why, field) = refusal(fake, &ask()).await;
+        assert_eq!(field, Some("login"));
         assert!(why.contains("host:vims.login"), "{why}");
         assert!(!why.contains("someone"), "{why}");
     }
@@ -396,14 +399,16 @@ mod tests {
                 r#"{"installations":[{"account":{"login":"Other-Org"},"login":"tomkaczocha"}]}"#,
             ),
         );
-        let why = refusal(fake, &ask()).await;
+        let (why, field) = refusal(fake, &ask()).await;
+        assert_eq!(field, Some("login"));
         assert!(why.contains("host:vims.login"), "{why}");
     }
 
     #[tokio::test]
     async fn a_missing_template_is_refused_as_not_on_vims() {
         let fake = fake(&[Reply::refused("NOT_FOUND", "no template portal-secret")]);
-        let why = refusal(fake, &ask()).await;
+        let (why, field) = refusal(fake, &ask()).await;
+        assert_eq!(field, Some("template"));
         assert!(why.contains("the template does not exist on Vims"), "{why}");
         assert!(!why.contains("portal-secret"), "{why}");
     }
@@ -411,14 +416,16 @@ mod tests {
     #[tokio::test]
     async fn a_retired_template_is_refused() {
         let fake = fake(&[template("Trilogy-Care/portal", r#","retired":true"#)]);
-        let why = refusal(fake, &ask()).await;
+        let (why, field) = refusal(fake, &ask()).await;
+        assert_eq!(field, Some("template"));
         assert!(why.contains("the template is retired"), "{why}");
     }
 
     #[tokio::test]
     async fn a_template_without_the_repo_as_a_source_is_refused() {
         let fake = fake(&[template("Trilogy-Care/other", "")]);
-        let why = refusal(fake, &ask()).await;
+        let (why, field) = refusal(fake, &ask()).await;
+        assert_eq!(field, Some("template"));
         assert!(
             why.contains("the template does not have the project's repo as its source"),
             "{why}"
@@ -457,8 +464,9 @@ mod tests {
                 "the gate template does not have the project's repo as its source",
             ),
         ] {
-            let why = refusal(by_template(second), &gated).await;
+            let (why, field) = refusal(by_template(second), &gated).await;
             assert!(why.contains(words), "{why}");
+            assert_eq!(field, Some("gate_template"));
         }
         let good = by_template(template("Trilogy-Care/portal", ""));
         assert_eq!(check(good, &gated).await, Ok(()));
@@ -475,15 +483,19 @@ mod tests {
             "Trilogy-Care/portal",
             r#","retired":true"#,
         )));
-        let why = ask_vims(retired, gated, until())
+        let refused = ask_vims(retired, gated, until())
             .await
             .expect_err("refused");
-        assert!(why.contains("the gate template is retired"), "{why}");
-        let none = ask_vims(Arc::new(FakeVims::new()), ask(), until()).await;
         assert!(
-            none.expect_err("refused")
-                .contains("Vims could not be asked")
+            refused.why.contains("the gate template is retired"),
+            "{refused:?}"
         );
+        assert_eq!(refused.field, Some("gate_template"));
+        let none = ask_vims(Arc::new(FakeVims::new()), ask(), until())
+            .await
+            .expect_err("refused");
+        assert!(none.why.contains("Vims could not be asked"), "{none:?}");
+        assert_eq!(none.field, Some("on"));
     }
 
     #[tokio::test]
@@ -494,10 +506,11 @@ mod tests {
         };
         let until = tokio::time::Instant::now() + std::time::Duration::from_millis(30);
         let started = std::time::Instant::now();
-        let why = ask_vims(Arc::new(slow), ask(), until)
+        let Refusal { why, field } = ask_vims(Arc::new(slow), ask(), until)
             .await
             .expect_err("refused");
         assert!(why.contains("did not answer in time"), "{why}");
+        assert_eq!(field, Some("on"));
         assert!(started.elapsed() < std::time::Duration::from_millis(250));
     }
 
@@ -538,14 +551,17 @@ mod tests {
         );
         assert_eq!(
             refusal(retired, &change).await,
-            "cannot change the vims templates: the template is retired"
+            (
+                "cannot change the vims templates: the template is retired".to_owned(),
+                Some("template")
+            )
         );
         let slow = testing::Slow {
             inner: Arc::new(FakeVims::new()),
             delay: std::time::Duration::from_millis(300),
         };
         let until = tokio::time::Instant::now() + std::time::Duration::from_millis(30);
-        let why = ask_vims(Arc::new(slow), change.clone(), until)
+        let Refusal { why, field } = ask_vims(Arc::new(slow), change.clone(), until)
             .await
             .expect_err("refused");
         assert!(
@@ -553,13 +569,30 @@ mod tests {
             "{why}"
         );
         assert!(why.contains("did not answer in time"), "{why}");
-        let why = refusal(FakeVims::new(), &change).await;
+        assert_eq!(field, Some("template"));
+        let (why, field) = refusal(FakeVims::new(), &change).await;
         assert!(
             why.starts_with("cannot change the vims templates: "),
             "{why}"
         );
+        assert_eq!(field, Some("template"));
         assert_eq!(change.lead(), "cannot change the vims templates");
         assert_eq!(ask().lead(), "cannot turn vims on");
+    }
+
+    #[test]
+    fn the_field_keys_are_the_names_the_settings_json_gives_the_fields() {
+        assert_eq!(field::OWNERS, "owners");
+        assert_eq!(field::LOGIN, "login");
+        assert_eq!(field::VCPU_LIMIT, "vcpu_limit");
+        assert_eq!(field::ON, "on");
+        assert_eq!(field::PAUSED, "paused");
+        assert_eq!(field::TEMPLATE, "template");
+        assert_eq!(field::GATE_TEMPLATE, "gate_template");
+        assert_eq!(field::FACTORY, "factory");
+        assert_eq!(field::KIND, "kind");
+        let plain = Refusal::of("no", None);
+        assert_eq!((plain.why.as_str(), plain.field), ("no", None));
     }
 
     #[test]
@@ -577,12 +610,14 @@ mod tests {
             "PRECONDITION_FAILED",
             "token tok_secret rejected",
         )]);
-        let why = refusal(fake, &ask()).await;
+        let (why, field) = refusal(fake, &ask()).await;
         assert!(why.contains("Vims could not be asked"), "{why}");
         assert!(!why.contains("tok_secret"), "{why}");
+        assert_eq!(field, Some("on"));
         let none = FakeVims::new();
-        let why = refusal(none, &ask()).await;
+        let (why, field) = refusal(none, &ask()).await;
         assert!(why.contains("Vims could not be asked"), "{why}");
+        assert_eq!(field, Some("on"));
     }
 
     fn held_with(owners: &[&str], login: &str) -> SharedSettings {
