@@ -689,6 +689,15 @@ pub fn apply_actions(
                             machine.as_deref(),
                         ),
                     };
+                    // A run claimed at a host keeps its stopped workspace for a while (P2c, V7).
+                    let host = super::worker::Target::claimed_host(at.machine.as_deref());
+                    let body = match host {
+                        Some(kind) if at.worktree.is_some() => format!(
+                            "{body}\n\n{}",
+                            messages::kept_on_host(kind, stop::HOST_KEPT_FOR)
+                        ),
+                        _ => body,
+                    };
                     // The intent is found: the post may have landed, with text this pass no
                     // longer holds (the session's), so a newest comment of ours that opens as a
                     // stuck comment does is taken as it.
@@ -2334,6 +2343,7 @@ pub(crate) mod testing {
 
 #[cfg(test)]
 mod tests {
+    use foundry_proto::factory::HostKind;
     use foundry_proto::ids::MachineId;
 
     use super::testing::*;
@@ -3575,6 +3585,43 @@ mod tests {
             let intent = names.iter().rposition(|n| n == "step_changed").unwrap();
             let stuck = names.iter().position(|n| n == "stuck").unwrap();
             assert!(intent < stuck);
+        }
+
+        #[test]
+        fn a_stuck_comment_says_when_a_kept_host_workspace_is_removed_and_only_then() {
+            // A run claimed at Vims with a workspace kept says so; a fleet run, and a Vims run
+            // that has no workspace, do not.
+            for (claimed, worktree, says) in [
+                (None, true, false),
+                (Some("vims"), true, true),
+                (Some("vims"), false, false),
+            ] {
+                let mut rig = Rig::new();
+                rig.project.host = Some(HostKind::Vims);
+                let run = run_id(1);
+                building(&rig, &run);
+                let mut at = progress(&rig, &run, State::Building);
+                if let Some(claimed) = claimed {
+                    at.machine = Some(claimed.into());
+                }
+                if !worktree {
+                    at.worktree = None;
+                }
+                let _ = go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
+                let comments = rig.sim.comments();
+                let stuck = comments
+                    .iter()
+                    .find(|c| c.contains("Reason: the session said stuck"))
+                    .expect("a stuck comment");
+                assert!(stuck.starts_with(STUCK_HEADER), "{stuck}");
+                assert_eq!(
+                    stuck.contains(
+                        "Its Vims workspace is being stopped and is kept. It is removed when this issue leaves `factory:stuck`, or 14 days after this run stopped, whichever comes first."
+                    ),
+                    says,
+                    "{claimed:?} {worktree}: {stuck}"
+                );
+            }
         }
 
         #[test]
