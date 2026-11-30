@@ -21,7 +21,7 @@ const boardShows = (page: Page) => expect(page.getByText(/\b1 machine\b/).or(pag
 async function sessions(page: Page) {
   const button = page.getByRole("button", { name: "Sessions" });
   if ((await button.getAttribute("aria-expanded")) !== "true") await button.click();
-  const list = page.getByRole("region", { name: "Sessions" });
+  const list = page.getByRole("region", { name: "Sessions", exact: true });
   await expect(list).toBeVisible();
   return list;
 }
@@ -41,7 +41,7 @@ test("start a task, use its workspace's shell, and see the same screen after a r
   // the Sessions list holds its terminals.
   await expect(page).toHaveURL(/\/terminals\/[0-9a-f-]+$/);
   await page.getByRole("navigation", { name: "Foundry" }).getByRole("link", { name: /^Board/ }).click();
-  await expect(page.getByRole("article", { name: "e2e work" })).toBeVisible();
+  await expect(page.getByRole("article", { name: "e2e work", exact: true })).toBeVisible();
   // The fake agent takes the task as its first prompt and ends its turn.
   const session = (await sessions(page)).getByRole("link", { name: idle });
   await expect(session).toBeVisible({ timeout: 60_000 });

@@ -20,6 +20,7 @@ pub mod ids;
 pub mod keys;
 pub mod room;
 pub mod rules;
+pub mod turns;
 pub mod worker;
 
 use std::fmt;
@@ -247,6 +248,10 @@ impl Refusal {
     }
 }
 
+/// The code Vims refuses a call with when the workspace is not in a state to take it, such as
+/// one that is not running.
+pub const PRECONDITION_FAILED: &str = "PRECONDITION_FAILED";
+
 /// The codes read as Vims's refusal, besides those of a [`Limit`]: each says Vims answered
 /// and took nothing. P2c saw the first two; the rest are guesses at codes that only an answer
 /// from Vims can carry. Any other code says nothing of whether Vims took the call: a server's
@@ -254,7 +259,7 @@ impl Refusal {
 /// `CONFLICT`, `ALREADY_EXISTS`).
 const REFUSALS: [&str; 10] = [
     "IDEMPOTENCY_KEY_REUSED",
-    "PRECONDITION_FAILED",
+    PRECONDITION_FAILED,
     "NOT_FOUND",
     "UNAUTHORIZED",
     "UNAUTHENTICATED",
@@ -362,20 +367,15 @@ pub trait Vims: Send + Sync {
 
     /// `vims exec <workspace>`: runs `exec`'s argv, with its input on standard input.
     fn exec(&self, workspace: &str, exec: &Exec, key: &str) -> Result<Operation, VimsError> {
-        let mut call = Call::new("exec").arg(workspace);
-        if exec.no_wait {
-            call = call.arg("--no-wait");
-        }
-        if let Some(cwd) = &exec.cwd {
-            call = call.arg("--cwd").arg(cwd.trim_start_matches('/'));
-        }
-        if let Some(seconds) = exec.timeout_seconds {
-            call = call.arg("--timeout").arg(seconds.to_string());
-        }
-        let call = call
-            .keyed(key)
-            .after(exec.argv.iter().cloned())
-            .input(exec.stdin.clone());
+        let call = exec_call(workspace, exec).keyed(key);
+        read(&call, self.call(&call)?, Operation::read, "an operation")
+    }
+
+    /// `vims exec <workspace>` with no idempotency key: a read, which is safe to repeat, as
+    /// [`hold`](Vims::hold) is. It makes nothing, so a repeat is a new operation that reads the
+    /// same thing again.
+    fn run(&self, workspace: &str, exec: &Exec) -> Result<Operation, VimsError> {
+        let call = exec_call(workspace, exec);
         read(&call, self.call(&call)?, Operation::read, "an operation")
     }
 
@@ -547,6 +547,22 @@ pub trait Vims: Send + Sync {
     }
 }
 
+/// The `exec` call for `exec` in `workspace`, with no key.
+fn exec_call(workspace: &str, exec: &Exec) -> Call {
+    let mut call = Call::new("exec").arg(workspace);
+    if exec.no_wait {
+        call = call.arg("--no-wait");
+    }
+    if let Some(cwd) = &exec.cwd {
+        call = call.arg("--cwd").arg(cwd.trim_start_matches('/'));
+    }
+    if let Some(seconds) = exec.timeout_seconds {
+        call = call.arg("--timeout").arg(seconds.to_string());
+    }
+    call.after(exec.argv.iter().cloned())
+        .input(exec.stdin.clone())
+}
+
 /// `vims <command> <workspace>` with `key`, for a change with no other argument.
 fn change<V: Vims + ?Sized>(
     vims: &V,
@@ -678,6 +694,42 @@ mod tests {
                 "true"
             ])
         );
+    }
+
+    #[test]
+    fn run_is_an_exec_with_no_key_and_the_same_argv() {
+        let fake = FakeVims::new();
+        fake.on("exec", Reply::ok(r#"{"id":"op_1"}"#))
+            .on("exec", Reply::ok(r#"{"id":"op_2"}"#));
+        let exec = Exec {
+            cwd: Some("/workspace/widgets".into()),
+            timeout_seconds: Some(60),
+            no_wait: true,
+            argv: strings(&["bash", "-lc", "cat result"]),
+            stdin: Vec::new(),
+        };
+        assert_eq!(fake.run("wsp_1", &exec).unwrap().id, "op_1");
+        let plain = fake.calls()[0].argv();
+        assert_eq!(
+            plain,
+            strings(&[
+                "exec",
+                "wsp_1",
+                "--no-wait",
+                "--cwd",
+                "workspace/widgets",
+                "--timeout",
+                "60",
+                "--json",
+                "--",
+                "bash",
+                "-lc",
+                "cat result",
+            ])
+        );
+        assert_eq!(fake.calls()[0].key(), None);
+        // A read is safe to repeat: the same call again is a new call, and is answered afresh.
+        assert_eq!(fake.run("wsp_1", &exec).unwrap().id, "op_2");
     }
 
     #[test]

@@ -446,6 +446,16 @@ pub trait FleetView: Send + Sync {
     /// The newest turn of `session`, when it is a factory session.
     fn session_turn(&self, session: SessionId) -> Option<&SessionTurn>;
 
+    /// Why the host cannot go on with the newest turn of `session`, through P2's rule for
+    /// comments: the turn's script ran, failed and left nothing behind, so nothing was
+    /// launched, or (on Vims) the workspace put to sleep under the turn could not be started
+    /// again. Nothing is sent again. The run goes stuck with it at once, spending no resume.
+    /// `None` for the fleet, which never refuses a launch, and for a turn that can go on.
+    fn session_refused(&self, session: SessionId) -> Option<String> {
+        let _ = session;
+        None
+    }
+
     /// Whether `target` has been heard from.
     fn online(&self, target: Target) -> bool;
 
@@ -780,13 +790,40 @@ pub trait HostSource: Send + Sync {
 
     /// How long the host has not answered: zero while it does.
     fn unreachable_for(&self) -> Duration;
+
+    /// The state of `session` when it is one of the host's: what its newest turn shows. `None`
+    /// for a session the host does not know, which the fleet answers.
+    fn session_state(&self, session: SessionId) -> Option<SessionState> {
+        let _ = session;
+        None
+    }
+
+    /// The newest turn of `session` when it is one of the host's.
+    fn session_turn(&self, session: SessionId) -> Option<&SessionTurn> {
+        let _ = session;
+        None
+    }
+
+    /// The session of `workspace` when the workspace is the host's and has one.
+    fn session_of(&self, workspace: WorkspaceId) -> Option<Record<Session>> {
+        let _ = workspace;
+        None
+    }
+
+    /// Why the host refused to launch `session`'s newest turn, when it did
+    /// ([`FleetView::session_refused`]).
+    fn session_refused(&self, session: SessionId) -> Option<String> {
+        let _ = session;
+        None
+    }
 }
 
 /// What a pass reads when its project may be on a host: the fleet's [`StoreView`] and, for a
 /// project on a host, the one read of that host it made. A workspace is looked for in the fleet
 /// and then the host; a terminal is the host's when the host knows it; a host's reachability is
-/// the host's and a machine's is the fleet's. Sessions, archives and samples are the fleet's:
-/// a host's sessions are #362's, and a host's workspace is gone once its records let it go.
+/// the host's and a machine's is the fleet's. A session is the host's when the host knows it
+/// (a host's session is read from the host's own turns) and the fleet's otherwise. Archives and
+/// samples are the fleet's: a host's workspace is gone once its records let it go.
 pub struct HostedView<'a> {
     /// The fleet, read from the store.
     pub fleet: &'a StoreView,
@@ -817,11 +854,15 @@ impl FleetView for HostedView<'_> {
     }
 
     fn session_of(&self, workspace: WorkspaceId) -> Option<Record<Session>> {
-        self.fleet.session_of(workspace)
+        self.host
+            .and_then(|(_, host)| host.session_of(workspace))
+            .or_else(|| self.fleet.session_of(workspace))
     }
 
     fn session_state(&self, session: SessionId) -> Option<SessionState> {
-        self.fleet.session_state(session)
+        self.host
+            .and_then(|(_, host)| host.session_state(session))
+            .or_else(|| self.fleet.session_state(session))
     }
 
     fn terminal(&self, terminal: TerminalId) -> Option<(TerminalState, Option<i32>)> {
@@ -831,7 +872,15 @@ impl FleetView for HostedView<'_> {
     }
 
     fn session_turn(&self, session: SessionId) -> Option<&SessionTurn> {
-        self.fleet.session_turn(session)
+        self.host
+            .and_then(|(_, host)| host.session_turn(session))
+            .or_else(|| self.fleet.session_turn(session))
+    }
+
+    fn session_refused(&self, session: SessionId) -> Option<String> {
+        self.host
+            .and_then(|(_, host)| host.session_refused(session))
+            .or_else(|| self.fleet.session_refused(session))
     }
 
     fn online(&self, target: Target) -> bool {
@@ -3128,6 +3177,110 @@ mod tests {
         assert!(!none.online(vims));
         assert_eq!(none.unreachable_for(vims), Duration::ZERO);
         assert_eq!(none.held(vims), None);
+    }
+
+    /// A host that has one session, of the workspace `id(5)`, which it says refused its launch.
+    struct SessionSource {
+        session: SessionId,
+        turn: SessionTurn,
+    }
+
+    impl SessionSource {
+        fn new() -> Self {
+            Self {
+                session: SessionId(id(77)),
+                turn: SessionTurn {
+                    session: SessionId(id(77)),
+                    workspace: WorkspaceId(id(5)),
+                    project: project(1),
+                    turn: 2,
+                    prompts: 3,
+                    question: true,
+                },
+            }
+        }
+    }
+
+    impl HostSource for SessionSource {
+        fn workspaces_named(&self, _: ProjectId, _: &str) -> Vec<&Record<Workspace>> {
+            Vec::new()
+        }
+        fn terminal(&self, _: TerminalId) -> Option<(TerminalState, Option<i32>)> {
+            None
+        }
+        fn online(&self) -> bool {
+            true
+        }
+        fn unreachable_for(&self) -> Duration {
+            Duration::ZERO
+        }
+        fn session_state(&self, session: SessionId) -> Option<SessionState> {
+            (session == self.session).then_some(SessionState::WaitingForYou)
+        }
+        fn session_turn(&self, session: SessionId) -> Option<&SessionTurn> {
+            (session == self.session).then_some(&self.turn)
+        }
+        fn session_of(&self, workspace: WorkspaceId) -> Option<Record<Session>> {
+            (workspace == WorkspaceId(id(5)))
+                .then(|| session_record(machine(9), 4, false, 77, 5, SessionState::WaitingForYou))
+        }
+        fn session_refused(&self, session: SessionId) -> Option<String> {
+            (session == self.session).then(|| "the script said no".to_owned())
+        }
+    }
+
+    #[test]
+    fn a_hosted_view_asks_the_host_for_its_sessions_first_and_the_fleet_for_the_rest() {
+        let fleet = StoreView::builder()
+            .online(machine(1))
+            .session(session_record(
+                machine(1),
+                1,
+                false,
+                40,
+                6,
+                SessionState::Working,
+            ))
+            .build();
+        let host = SessionSource::new();
+        let hosted = HostedView {
+            fleet: &fleet,
+            host: Some((VIMS, &host)),
+        };
+        assert_eq!(
+            hosted.session_state(SessionId(id(77))),
+            Some(SessionState::WaitingForYou)
+        );
+        assert_eq!(hosted.session_turn(SessionId(id(77))), Some(&host.turn));
+        assert_eq!(
+            hosted.session_of(WorkspaceId(id(5))).unwrap().body.id,
+            SessionId(id(77))
+        );
+        assert_eq!(
+            hosted.session_refused(SessionId(id(77))),
+            Some("the script said no".to_owned())
+        );
+        // What the host does not know is the fleet's.
+        assert_eq!(
+            hosted.session_state(SessionId(id(40))),
+            Some(SessionState::Working)
+        );
+        assert!(hosted.session_of(WorkspaceId(id(6))).is_some());
+        assert_eq!(hosted.session_refused(SessionId(id(40))), None);
+        assert!(hosted.session_turn(SessionId(id(40))).is_none());
+        // The fleet never refuses a launch.
+        assert_eq!(fleet.session_refused(SessionId(id(77))), None);
+        // A host that answers nothing for sessions (the trait's defaults) leaves them to the fleet.
+        let plain = the_source(true);
+        let hosted = HostedView {
+            fleet: &fleet,
+            host: Some((VIMS, &plain)),
+        };
+        assert_eq!(
+            hosted.session_state(SessionId(id(40))),
+            Some(SessionState::Working)
+        );
+        assert_eq!(hosted.session_refused(SessionId(id(40))), None);
     }
 
     #[test]

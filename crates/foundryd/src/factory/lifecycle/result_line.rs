@@ -9,9 +9,9 @@
 /// The last line of a finished session: `FACTORY-DONE: <PR URL>`.
 const DONE_MARKER: &str = "FACTORY-DONE: ";
 /// The last line of a session that needs answers, after its numbered questions.
-const NEEDS_INFO_LINE: &str = "FACTORY-STOP: needs-info";
+pub const NEEDS_INFO_LINE: &str = "FACTORY-STOP: needs-info";
 /// The last line of a session that gave up.
-const STUCK_LINE: &str = "FACTORY-STOP: stuck";
+pub const STUCK_LINE: &str = "FACTORY-STOP: stuck";
 
 /// The public reason when the session's run ended with no assistant message at all.
 pub const NO_MESSAGE: &str = "the session ended without a final message";
