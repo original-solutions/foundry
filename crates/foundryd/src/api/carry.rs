@@ -17,9 +17,9 @@
 //!
 //! Each goes to its owner over [`Peers::call`](crate::sync::Peers::call), its body passed as
 //! bytes, and the owner's status and body come back unchanged. A call for a machine not in the
-//! machine list is `404`; one for a machine that is offline, whose link is down, or that runs
-//! an older Foundry is `503` and names it, and was never sent. One whose link went down after it
-//! was sent may have run there, and is `504`. A request marked [`CARRIED`] arrived from another
+//! machine list, offline, whose link is down, or that runs an older Foundry is `503` and names
+//! the cause, and was never sent. One whose link went down after it was sent may have run there,
+//! and is `504`. A request marked [`CARRIED`] arrived from another
 //! machine: it runs here, where a handler refuses anything this machine does not own, and is
 //! never carried on. Every other request, and one that names nothing elsewhere, runs here.
 //!
@@ -357,10 +357,12 @@ pub(crate) fn answered(answer: Answer) -> Response {
 /// The answer to a call that its owner did not answer.
 pub(crate) fn not_carried(refused: &CallError) -> Response {
     let status = match refused {
-        CallError::NotListed(_) => StatusCode::NOT_FOUND,
-        CallError::Offline(_) | CallError::Older(_) | CallError::Down(_) => {
-            StatusCode::SERVICE_UNAVAILABLE
-        }
+        // Never sent, so it changed nothing; a machine stays unlisted until someone lists it
+        // again, so no `Retry-After` goes with it.
+        CallError::NotListed(_)
+        | CallError::Offline(_)
+        | CallError::Older(_)
+        | CallError::Down(_) => StatusCode::SERVICE_UNAVAILABLE,
         // Sent, so it may have run: not the 503 of a call that changed nothing.
         CallError::Lost(_) => StatusCode::GATEWAY_TIMEOUT,
         CallError::Refused(_) => StatusCode::BAD_GATEWAY,

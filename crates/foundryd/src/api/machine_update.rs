@@ -5,9 +5,9 @@
 //!   stops, and the service starts the installed version on trial.
 //!
 //! A call naming another machine is carried there ([`carry`](super::carry)): a machine not in
-//! the machine list is `404`, one offline, whose link is down or that speaks a protocol below
-//! [`UPDATES_SINCE`](foundry_proto::messages::UPDATES_SINCE) is `503` and names it, and one whose
-//! link went down after it was sent is `504`. On the machine itself:
+//! the machine list, offline, whose link is down or that speaks a protocol below
+//! [`UPDATES_SINCE`](foundry_proto::messages::UPDATES_SINCE) is `503` and names the cause, and one
+//! whose link went down after it was sent is `504`. On the machine itself:
 //!
 //! - an id that is not this machine's, which only a carried call reaches, is `421`, as a
 //!   carried create naming another machine is;
