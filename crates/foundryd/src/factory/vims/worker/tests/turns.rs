@@ -1615,7 +1615,7 @@ fn a_launch_refused_for_a_limit_is_a_refused_launch_and_the_one_rule_of_retry_is
 
     // The rule, by step: where P2c allows a retry, and nowhere else.
     let again =
-        |step: Step, code: &str| matches!(retry(&step, &Refusal::new(code, "no")), Retry::Again);
+        |step: Step, code: &str| matches!(retry(&step, 1, &Refusal::new(code, "no")), Retry::Again);
     assert!(again(Step::Create, "QUOTA_EXCEEDED"));
     assert!(again(Step::Start(2), "QUOTA_EXCEEDED"));
     assert!(again(Step::Body(1), "PRECONDITION_FAILED"));
@@ -1626,6 +1626,55 @@ fn a_launch_refused_for_a_limit_is_a_refused_launch_and_the_one_rule_of_retry_is
     assert!(!again(Step::Create, "INVALID_ARGUMENT"));
     assert!(!again(Step::Fetch, "QUOTA_EXCEEDED"));
     assert!(!again(Step::Create, "PRECONDITION_FAILED"));
+    // The retry of a launch refused because the workspace does not run is bounded: the third
+    // refused attempt is a refused launch.
+    let at = |step: Step, attempt: u32| {
+        matches!(
+            retry(&step, attempt, &Refusal::new("PRECONDITION_FAILED", "no")),
+            Retry::Again
+        )
+    };
+    assert!(at(Step::Body(1), 2) && at(Step::Turn(1), 2));
+    assert!(!at(Step::Body(1), 3) && !at(Step::Turn(1), 3));
+}
+
+#[test]
+fn a_launch_refused_three_times_for_a_precondition_is_a_refused_launch_with_no_fourth_send() {
+    let rig = Rig::new();
+    set_up(&rig);
+    for _ in 0..8 {
+        rig.on("show", RUNNING);
+    }
+    for _ in 0..4 {
+        rig.fake.when(
+            "exec",
+            "foundry:body",
+            Reply::refused("PRECONDITION_FAILED", "the workspace is not running"),
+        );
+    }
+    rig.worker()
+        .start_session(build_id(), start(), first())
+        .unwrap();
+    rig.worker().tidy();
+    rig.worker().tidy();
+    rig.worker().tidy();
+    rig.worker().tidy();
+    let keys: Vec<_> = execs(&rig, "foundry:body")
+        .iter()
+        .map(|call| call.key().unwrap().to_owned())
+        .collect();
+    assert_eq!(
+        keys,
+        [
+            format!("{KEY}/body:1/1"),
+            format!("{KEY}/body:1/2"),
+            format!("{KEY}/body:1/3")
+        ]
+    );
+    rig.fake.on("github", Reply::ok(r#"{"login":"tom"}"#));
+    let view = view_with(&rig, &rig.state);
+    let reason = HostSource::session_refused(&view, session()).expect("refused");
+    assert!(reason.contains("PRECONDITION_FAILED"), "{reason}");
 }
 
 #[test]
@@ -1774,4 +1823,86 @@ fn a_send_is_refused_while_the_secret_store_cannot_be_read_and_hides_what_it_kno
     let line = String::from_utf8(execs(&rig, "foundry:turn")[1].stdin().to_vec()).unwrap();
     assert!(!line.contains("hunter2-known"), "{line}");
     assert!(line.contains("body-2.md"), "{line}");
+}
+
+#[test]
+fn a_reminder_with_no_body_is_sent_while_the_secret_store_cannot_be_read() {
+    let rig = Rig::new();
+    ended_with(&rig, &result_json("ok"));
+    rig.worker().tidy();
+    rig.on("show", RUNNING);
+    say(&rig, "exec", "foundry:turn", OP_TURN2);
+    let reminder = Message {
+        line: "Please end with FACTORY-DONE: <url>".into(),
+        body: None,
+    };
+    assert_eq!(
+        worker_hiding(&rig, unreadable).send(session(), reminder, Some(1)),
+        Ok(1)
+    );
+    assert_eq!(
+        execs(&rig, "foundry:turn")[1].stdin(),
+        b"Please end with FACTORY-DONE: <url>\n"
+    );
+}
+
+/// A launched turn whose workspace Vims put to sleep, as the view reads it.
+fn asleep_with_a_turn(rig: &Rig) {
+    launched(rig);
+    let view = read(rig, &rig.state, TURN1_DONE, ASLEEP, None);
+    assert_eq!(seen(&view).0, Some(SessionState::Working));
+}
+
+#[test]
+fn a_start_refused_for_a_limit_goes_under_the_next_attempt_and_one_refused_otherwise_is_a_refused_turn()
+ {
+    let rig = Rig::new();
+    asleep_with_a_turn(&rig);
+    rig.fake
+        .on("start", Reply::refused("QUOTA_EXCEEDED", "no room"));
+    rig.worker().tidy();
+    assert_eq!(rig.entry().attempts.get("start:1"), Some(&2));
+    let view = read(&rig, &rig.state, TURN1_DONE, ASLEEP, None);
+    assert_eq!(HostSource::session_refused(&view, session()), None);
+    rig.on("start", r#"{"id":"op_s1","status":"running"}"#);
+    rig.worker().tidy();
+    assert_eq!(
+        keys_of(&rig, "start"),
+        [format!("{KEY}/start:1/1"), format!("{KEY}/start:1/2")]
+    );
+
+    // Refused for good: the workspace is not running, so the turn is a refused launch, and the
+    // run is stuck with Vims's words.
+    let rig = Rig::new();
+    asleep_with_a_turn(&rig);
+    rig.fake.on(
+        "start",
+        Reply::refused("UNAUTHORIZED", "the token is not valid"),
+    );
+    rig.on("show", ASLEEP);
+    rig.worker().tidy();
+    assert_eq!(rig.entry().attempts.get("start:1"), Some(&1));
+    let view = read(&rig, &rig.state, TURN1_DONE, ASLEEP, None);
+    let reason = HostSource::session_refused(&view, session()).expect("refused");
+    assert!(reason.contains("UNAUTHORIZED"), "{reason}");
+    rig.worker().tidy();
+    assert_eq!(rig.calls_of("start").len(), 1, "no second start");
+
+    // Refused, and the workspace runs after all: the start is done and nothing more is sent.
+    let rig = Rig::new();
+    asleep_with_a_turn(&rig);
+    rig.fake
+        .on("start", Reply::refused("UNAUTHORIZED", "already running"));
+    rig.on("show", RUNNING);
+    rig.worker().tidy();
+    let view = read(
+        &rig,
+        &rig.state,
+        TURN1_DONE,
+        RUNNING,
+        Some(("op_probe1", "alive\n")),
+    );
+    assert_eq!(HostSource::session_refused(&view, session()), None);
+    rig.worker().tidy();
+    assert_eq!(rig.calls_of("start").len(), 1);
 }

@@ -1682,6 +1682,52 @@ mod tests {
         }
     }
 
+    mod output_reason {
+        use super::*;
+
+        #[test]
+        fn is_the_words_alone_when_the_output_has_no_line() {
+            assert_eq!(output_reason("it failed", ""), "it failed");
+            assert_eq!(output_reason("it failed", " \n\t\n  "), "it failed");
+        }
+
+        #[test]
+        fn puts_the_first_line_in_a_code_span_with_mentions_and_markers_broken() {
+            let reason = output_reason(
+                "it failed",
+                "@someone said <!-- softfac:status --> and more\nsecond line",
+            );
+            assert_eq!(
+                reason,
+                "it failed: `@\u{200b}someone said <\u{200b}!-- softfac:status --> and more`"
+            );
+            assert!(!reason.contains("@someone"));
+            assert!(!reason.contains("<!--"));
+            assert!(!reason.contains("second"));
+        }
+
+        #[test]
+        fn skips_blank_lines_and_cuts_a_long_line_with_no_control_character() {
+            let long = format!("\n \n{}\u{1b}[31m{}", "a".repeat(150), "b".repeat(200));
+            let reason = output_reason("it failed", &long);
+            let span = reason.strip_prefix("it failed: `").unwrap();
+            let span = span.strip_suffix('`').unwrap();
+            // Two hundred characters of the line, cut, with the sign that it was.
+            assert_eq!(span.chars().count(), 201, "{span}");
+            assert!(span.ends_with('\u{2026}'));
+            assert!(span.starts_with(&"a".repeat(150)));
+            assert!(!reason.chars().any(char::is_control), "{reason:?}");
+        }
+
+        #[test]
+        fn fences_a_line_with_backticks_by_a_longer_run_than_any_in_it() {
+            let reason = output_reason("it failed", "run `make` then ``x`` now");
+            assert_eq!(reason, "it failed: ```run `make` then ``x`` now```");
+            let edged = output_reason("it failed", "`tick`");
+            assert_eq!(edged, "it failed: `` `tick` ``");
+        }
+    }
+
     mod the_fixed_reasons_of_a_building_run {
         use super::*;
 
