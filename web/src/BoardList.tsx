@@ -7,7 +7,7 @@ import type { Card } from "./lanes";
 import { words } from "./labels";
 import { Now } from "./Now";
 import { glyphFill, glyphText, StateGlyph, StateLabel } from "./StateGlyph";
-import { TerminalMenu } from "./TerminalMenu";
+import { TerminalMenu, useTerminalActions } from "./TerminalMenu";
 import { readStored, store } from "./storage";
 import { ProjectFace } from "./ProjectFace";
 import { branchOf } from "./fleet";
@@ -60,16 +60,18 @@ export function LayoutSwitch({ layout, onPick }: { layout: Layout; onPick: (layo
  * A workspace on one line of the board's list: a glyph for each terminal, which opens it; the
  * workspace's name, which opens its most urgent terminal, over its project and branch; what that
  * terminal is doing (the question it asks, the tool it runs, or the first line Claude said); and
- * what the workspace changed, which opens the changes sheet. Its changes are read as a card's are.
- * On a phone, what the terminal is doing and the changes take a second line, so the name has the first.
+ * what the workspace changed, which opens the changes sheet. Its changes are read as a card's are,
+ * so only a line of this machine's workspace has them. On a phone, what the terminal is doing and
+ * the changes take a second line, so the name has the first.
  */
 export function WorkspaceLine({ card, showMachine, onChanges, arrived = false }: { card: Card; showMachine: boolean; onChanges: (workspace: string) => void; arrived?: boolean }) {
   const id = useId();
   const [ref, onScreen] = useOnScreen<HTMLElement>();
   const { workspace, machine, rows, lead } = card;
-  const changes = useCardChanges(card, onScreen);
-  // A phone gives the line's second row to what its terminal is doing when there is nothing to count.
-  const none = !changes.leaving && !changes.error && changes.data !== undefined && changes.data.files.length === 0 && changes.data.commits.length === 0;
+  const here = useTerminalActions()?.here === machine.id;
+  const changes = useCardChanges(card, here && onScreen);
+  // A phone gives the line's second row to what its terminal is doing when there is nothing to count, or no peer's archive to show.
+  const none = here ? !changes.leaving && !changes.error && changes.data !== undefined && changes.data.files.length === 0 && changes.data.commits.length === 0 : !changes.leaving;
   const shown = rows.slice(0, rows.length > GLYPHS_ROOM ? GLYPHS_ROOM - 1 : GLYPHS_ROOM);
   return (
     <article
@@ -130,7 +132,12 @@ export function WorkspaceLine({ card, showMachine, onChanges, arrived = false }:
           <span className="text-neutral-500">No terminals</span>
         )}
       </span>
-      <LineChanges name={workspace.name} changes={changes} none={none} onOpen={() => onChanges(workspace.id)} />
+      {here ? (
+        <LineChanges name={workspace.name} changes={changes} none={none} onOpen={() => onChanges(workspace.id)} />
+      ) : (
+        // Another machine's workspace: nothing of it is read from here, but its archive shows.
+        changes.leaving && <span className="col-start-3 row-start-2 justify-self-end px-2 text-xs text-neutral-500 md:col-start-4 md:row-start-1">Archiving…</span>
+      )}
     </article>
   );
 }
