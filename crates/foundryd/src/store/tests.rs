@@ -3107,3 +3107,40 @@ fn a_catch_up_finished_on_a_link_never_noted_notes_that_link() {
         }
     );
 }
+
+#[test]
+fn usage_rows_are_one_a_minute_read_in_order_and_forgotten_before_a_time() {
+    let (_dir, mut store) = open();
+    store.record_usage(180, 30.0, 33.0).unwrap();
+    store.record_usage(60, 10.0, 11.0).unwrap();
+    store.record_usage(120, 20.0, 22.0).unwrap();
+    store.record_usage(120, 99.0, 99.0).unwrap();
+    let row = |at, cpu, memory| UsageRow { at, cpu, memory };
+    assert_eq!(
+        store.usage_since(i64::MIN).unwrap(),
+        vec![
+            row(60, 10.0, 11.0),
+            row(120, 20.0, 22.0),
+            row(180, 30.0, 33.0)
+        ],
+        "a second row in a minute is ignored"
+    );
+    assert_eq!(
+        store.usage_since(120).unwrap(),
+        vec![row(120, 20.0, 22.0), row(180, 30.0, 33.0)]
+    );
+    store.forget_usage_before(120).unwrap();
+    assert_eq!(
+        store.usage_since(i64::MIN).unwrap(),
+        vec![row(120, 20.0, 22.0), row(180, 30.0, 33.0)]
+    );
+}
+
+#[test]
+fn usage_rows_are_not_records_and_never_sync() {
+    let (_dir, mut store) = open();
+    let me = MachineId::random();
+    store.record_usage(60, 10.0, 11.0).unwrap();
+    assert!(store.since(me, 0).unwrap().is_empty());
+    assert!(store.versions().unwrap().is_empty());
+}
