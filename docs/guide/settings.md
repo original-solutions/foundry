@@ -120,13 +120,21 @@ A machine that has not joined the machine list yet cannot be renamed or given li
 
 Limits keep a machine from taking more work than you want. They apply when Foundry picks the machine for a task. See [Let Foundry choose a machine](machines.md#let-foundry-choose-a-machine).
 
-- **Max sessions**. Foundry skips the machine while it has this many sessions or more.
+- **Max sessions**. Foundry skips the machine while it has this many sessions or more. 0 pauses the machine: see [Pause a machine](#pause-a-machine).
 - **Max load per core**. Foundry skips it at this load per core or more.
 - **Min free disk (GB)**. Foundry skips it with less free disk than this.
 
-Give all three, then save them from the bar. **Clear limits** empties the fields, and the bar shows that as one change, `Limits … → none`. Foundry refuses a value that does not fit, such as 0 sessions, a load of 0 or a blank field, and the row says why. You can change the limits while the machine is offline, because the fleet's coordinator keeps them.
+Give all three, then save them from the bar. **Clear limits** empties the fields, and the bar shows that as one change, `Limits … → none`. Foundry refuses a value that does not fit, such as a fraction of a session, a load of 0 or a blank field, and the row says why. You can change the limits while the machine is offline, because the fleet's coordinator keeps them.
 
 The machine's card then shows them, such as `At most 3 sessions · load 1.5 per core · 10 GB disk free`, or **No limits**.
+
+### Pause a machine
+
+Pause a machine when runs placed on it keep failing, for example because its service lost a setting, or when you want it to finish its work and take no more. Set **Max sessions** to 0, give the other two limits, and save. Placement then starts no new runs there, and no task you let Foundry choose a machine for. A task you start on the machine by name still starts. Runs already on the machine carry on, and the factory still sends gates to it, since a gate starts no session.
+
+The machine's card and its page say **Paused** while its session limit is 0.
+
+To resume, set **Max sessions** back to what it was, or click **Clear limits** and save. Foundry does not remember the limit from before the pause, so note it first.
 
 ### What a machine keeps
 
