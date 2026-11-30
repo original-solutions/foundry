@@ -1064,11 +1064,17 @@ describe("The Quiet lane's sweep", () => {
     for (const id of ["w7", "w9"]) answers[`/api/workspaces/${id}/archive`] = () => new Response(null, { status: 204 });
   });
 
-  it("puts Clear N ended and Archive N empty in the Quiet lane's header, counted across every machine", async () => {
+  it("puts Clear N ended and Archive N empty in the Quiet lane's header, counted across every machine, before its cards", async () => {
     await show(fleet(swept(), two()), vi.fn(), {}, true);
-    const head = quiet().getByRole("heading", { name: "Quiet" }).closest("div")!.parentElement!.parentElement!;
-    expect(within(head).getByRole("button", { name: "Clear 3 ended" })).toBeDefined();
-    expect(within(head).getByRole("button", { name: "Archive 2 empty" })).toBeDefined();
+    const heading = quiet().getByRole("heading", { name: "Quiet" });
+    const head = heading.closest("section > div")!;
+    const cards = quiet().getAllByRole("article");
+    expect(cards.length).toBeGreaterThan(0);
+    for (const name of ["Clear 3 ended", "Archive 2 empty"]) {
+      const button = quiet().getByRole("button", { name });
+      expect(head.contains(button)).toBe(true);
+      expect(button.compareDocumentPosition(cards[0]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    }
   });
 
   it("clears every ended terminal of every machine in one click, asking nothing", async () => {
@@ -1133,9 +1139,12 @@ describe("The Quiet lane's sweep", () => {
     expect(quiet().getByRole("button", { name: "Archive 1 empty" })).toBeDefined();
   });
 
-  it("is on the lanes only, not on the shipping grouping or the timeline", async () => {
-    await show(fleet(swept(), two()), vi.fn(), {}, true, "/shipping");
-    await screen.findAllByRole("article");
+  it.each([
+    ["/shipping", "article"],
+    ["/timeline", "region"],
+  ] as const)("is on the lanes only, not on %s", async (path, role) => {
+    await show(fleet(swept(), two()), vi.fn(), {}, true, path);
+    await screen.findAllByRole(role);
     expect(screen.queryByRole("button", { name: /^(Clear \d+ ended|Archive \d+ empty)$/ })).toBeNull();
   });
 });

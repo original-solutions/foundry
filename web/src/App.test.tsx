@@ -900,8 +900,11 @@ describe("App", () => {
       phone();
       mockActions();
       const router = await open(to, live);
+      if (name !== "Board") expect(await screen.findByRole("heading", { name: heading })).toBeDefined();
       fireEvent.click(tab());
       expect(page()).not.toBeNull();
+      // The place's own content is gone while the page shows.
+      if (name !== "Board") expect(screen.queryByRole("heading", { name: heading })).toBeNull();
 
       fireEvent.click(bar().getByRole("link", { name }));
 
@@ -977,9 +980,33 @@ describe("App", () => {
       mockActions();
       await open("/", { ...live, records: [sample(ME, 1)] });
       // Launchpad's own button, which is not ours to rename: it opens the same page.
+      expect(screen.getByRole("heading", { name: "What should Claude work on?" })).toBeDefined();
       fireEvent.click(screen.getByRole("button", { name: "Show the sidebar" }));
       expect(page()).not.toBeNull();
       expect(tab().getAttribute("aria-current")).toBe("page");
+      expect(screen.queryByRole("heading", { name: "What should Claude work on?" })).toBeNull();
+    });
+
+    it("takes Settings' own content away while the page shows", async () => {
+      phone();
+      factoryNow = { settings: { paused: false, poll_seconds: 30, feedback_seconds: 300, max_runs: 3, max_gates: 2, model: "opus", effort: "high" }, projects: [] };
+      mockActions();
+      await open("/settings", live);
+      expect(await screen.findByLabelText("Max runs")).toBeDefined();
+      fireEvent.click(tab());
+      expect(page()).not.toBeNull();
+      expect(screen.queryByLabelText("Max runs")).toBeNull();
+      expect(screen.queryByRole("navigation", { name: "Settings" })).toBeNull();
+    });
+
+    it("does not dock the list on a phone, whatever the stored preference says: the page is the only list", async () => {
+      localStorage.setItem("foundry.sessions", "docked");
+      phone();
+      mockActions();
+      await open("/", live);
+      expect(page()).toBeNull();
+      fireEvent.click(tab());
+      expect(screen.getAllByRole("region", { name: "Sessions" })).toHaveLength(1);
     });
 
     it("opens from Cmd+B and the palette's Sessions entry, and Cmd+B again closes it", async () => {
