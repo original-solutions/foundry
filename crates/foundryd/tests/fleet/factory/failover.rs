@@ -373,6 +373,7 @@ impl Rig {
             builders: options.skills.clone(),
             max_runs: 3,
             config: options.config,
+            vims: None,
         })
         .await;
         let project = h.fleet.daemons[0].settings().projects[0].id;
@@ -696,6 +697,7 @@ async fn rig_machine(h: &Harness, i: usize, token: bool) -> (Machine, Part) {
             data: data.path().to_path_buf(),
             runtime: tokio::runtime::Handle::current(),
             sent: h.sent.clone(),
+            vims: None,
         },
         trap: trap.clone(),
     });

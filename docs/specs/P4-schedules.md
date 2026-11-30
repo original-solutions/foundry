@@ -1,0 +1,301 @@
+# P4: Scheduled tasks
+
+Product: Foundry, a dark software factory that also runs manual sessions.
+
+Status: approved by council 2026-11-30 (claude, gemini and grok approve; sol approved with changes, and its dissent is recorded under Risks), third version with the round 3 notes applied. Version 2 closed round 1's gaps: the edit-to-value path, pause and resume, protocol 9's family, slot identity, and the file lists. Version 3 answers round 2:
+
+- the rollout rule gates create only;
+- the coordinator gets a wall-clock seam;
+- routes mount in `daemon.rs`;
+- names are normalised and unique per project, enforced in `breaks`;
+- zones come only from the bundled database;
+- a removed schedule stays removed.
+
+Nothing is built.
+
+## Why
+
+Some work repeats. A dependency sweep every Monday. A nightly "triage the new issues" pass. A morning summary of what the factory shipped. Today each one needs a person to open New task and type the same prompt again. Foundry already makes a workspace and starts Claude Code in it on whichever machine has room. What it lacks is a clock.
+
+## Goal
+
+A person sets a task to repeat from the New task dialog. At each due time, the fleet makes a fresh workspace for the project and starts a Claude Code session on the task's prompt. No browser needs to be open and nobody needs to be at the keyboard.
+
+- A schedule lives in the shared settings, so every machine sees it and it survives any one machine sleeping.
+- The acting coordinator starts it. A slot runs at most once, except across a split or a failover before replication (see Risks).
+- A slot missed while Foundry was down runs once when Foundry is back. Three missed mornings give one run, not three.
+- Settings → Schedules lists every schedule, and pauses, resumes or removes one.
+
+Exit criterion: on a two-machine fleet, a schedule set to every day at 09:00 in `Australia/Brisbane` starts one session a day for a week. During that week, the first-priority Mac sleeps over a 09:00 slot that the other machine runs. When the Mac wakes, it starts no second run. Stopping both daemons for a day and then starting them gives one catch-up run.
+
+## Scope
+
+In:
+
+- A `Schedule` shared setting on protocol 9, with edits to create, pause or resume, remove, and record a fired slot.
+- Three presets, each in the schedule's own IANA time zone:
+  - every day at HH:MM;
+  - weekdays at HH:MM;
+  - every week on a day at HH:MM.
+- Routes to create, list, pause and resume, and remove.
+- A firing loop on the acting coordinator. It hands each due run to the existing placement queue.
+- A Repeat control in the New task dialog and a Settings → Schedules page.
+
+Out:
+
+- Hourly schedules. The three presets give each civil date at most one slot. Hourly breaks that on DST days, and it makes 24 workspaces a day. A later spec can add it with its own fold rule.
+- Cron expressions.
+- Editing a schedule's time or prompt. Remove it and make a new one.
+- Pinning a schedule to one machine. Placement picks, as it does for "Any machine" today.
+- Durable dispatch. A run recorded as fired but lost before its session starts is not retried (see Risks).
+- Skipping a run while the last run's session still works. Each run gets its own workspace.
+- Marking scheduled workspaces in the sidebar.
+- Notifications.
+- A general toast system.
+
+## Design
+
+### The setting
+
+`foundry-proto` gains `ScheduleId`, a UUID newtype shaped like `ProjectId`, and this struct:
+
+```rust
+pub struct Schedule {
+    pub id: ScheduleId,
+    pub project: ProjectId,
+    pub base: String,        // trimmed; "" = the remote's default branch, resolved when the run is placed
+    pub name: String,        // stored as safe_branch(input.trim()), 1..=40 bytes
+    pub model: String,
+    pub prompt: String,
+    pub when: When,
+    pub zone: String,        // IANA, e.g. "Australia/Brisbane"
+    pub paused: bool,
+    pub armed: u64,          // ms since epoch: no slot at or before this runs
+    pub fired: Option<u64>,  // ms since epoch of the last slot fired
+}
+```
+
+`When` has exactly three JSON shapes:
+
+- `weekday` means Monday to Friday in the schedule's zone.
+- `day` is one of `mon`, `tue`, `wed`, `thu`, `fri`, `sat` or `sun`.
+- `hour` is `0..=23` and `minute` is `0..=59`.
+
+```json
+{"every":"day","hour":9,"minute":0}
+{"every":"weekday","hour":9,"minute":0}
+{"every":"week","day":"mon","hour":9,"minute":0}
+```
+
+`SharedSettings.schedules` is a `BTreeMap<ScheduleId, Schedule>`, skipped when empty. The setting key is `schedule:<uuid>`. `armed` and `fired` feed only the due rule. Nothing sorts by them, which keeps the `AGENTS.md` rule that nothing orders records by wall-clock time.
+
+### Edits and the coordinator rules
+
+There are four edits, and each one stamps `SettingKey::Schedule(id)`:
+
+- `CreateSchedule { schedule }`
+- `PauseSchedule { id, paused }`
+- `ScheduleFired { id, slot }`
+- `RemoveSchedule { id }`
+
+**Wall clock.** Issue A gives `Coordinator` an injected wall clock, `with_wall_clock`, beside `with_vims`. It also adds `now: u64` to `Facts`. `Coordinator::new` defaults to the system clock, so issue A needs no `daemon.rs` edit. Tests pass a fake one, and issue C passes that same fake clock to the firing loop.
+
+The acting machine checks each edit in `breaks`, beside the project rules:
+
+- **Create.** Refused when:
+  - this copy does not hold the project;
+  - it holds a stamp for the id, live or removed, so a create never revives a removed schedule;
+  - or another schedule in the same project has a name equal under `fold` (`workspaces/mod.rs:553`). `fold` is private there, so A keeps a `pub(crate)` copy in `coordinator.rs`, and `schedules.rs` calls that copy. Do not substitute `project_named`'s lowercase-only comparison.
+
+  Otherwise `armed` is `facts.now`, `fired` is `None` and `paused` is `false`, whatever the request carried.
+- **Pause.** Refused when the schedule is not held. It keeps every held field but `paused`. A resume (`paused: false` on a paused schedule) also sets `armed` to `facts.now`, so slots that passed while paused are skipped. It is not refused when the project is gone, so an orphan can still be paused.
+- **Fired.** Refused when:
+  - the schedule is not held;
+  - it is paused;
+  - its project is not held;
+  - its `fired` is already at or past `slot`;
+  - or `slot` is at or before `armed`.
+
+  Otherwise it keeps every held field and sets `fired` to `slot`.
+- **Remove.** Refused when the schedule is not held.
+
+Refusals are `CoordinatorError::Conflict`.
+
+`breaks` rewrites every accepted create, pause and fired edit to `Verdict::Holds(Edit::CreateSchedule { schedule })`, carrying the full value it computed. That way `Edit::value` always yields `Some(SettingValue::Schedule(..))`. The host turn-on uses the same rewrite (`coordinator.rs:1349-1356`).
+
+If `numbered` is ever handed a raw `PauseSchedule` or `ScheduleFired`, it leaves the held value in place. It never removes. A test pins this. Schedule edits exist only from protocol 9, so they always carry an edit id and never take the no-id path.
+
+**Merge.** The existing rule keeps the higher stamp's whole value. Schedules add two exceptions:
+
+- When both copies hold the same schedule, the merged `fired` is the later of the two. A stale pause can never roll back a fired slot. `merge` already gives a new `seq` to a result that differs from both copies (`coordinator.rs:1741-1754`), so the later `fired` spreads.
+- A removed schedule stays removed, whatever the stamps, as a machine removal does (`coordinator.rs:1682-1685`). An edit numbered on the far side of a split cannot bring a deleted schedule back.
+
+Other fields follow the higher stamp. Across a split, a pause on one side can lose to a fire on the other. The overwritten item then shows both values (see Risks).
+
+**Protocol 9.** `PROTOCOL` becomes 9, and `SCHEDULES_SINCE = 9` is added beside `HOSTS_SINCE`, which stays 8. `SettingKey` gains `is_schedule()`, and `since()` returns 9 for it. The family copies #499's host pattern at each site:
+
+- A `schedule_seen` map. `numbered` raises it (`coordinator.rs:1514-1516`). `merge` judges a schedule key by it, not by `seen` (`coordinator.rs:1663-1670`). The `is_top` rebuild copies it the way it copies `host_seen` (`coordinator.rs:1744-1752`). This stops a protocol 8 relay from hiding a split.
+- `for_protocol` drops schedule values, stamps, overwritten items and `schedule_seen` below 9.
+- `keep_schedules`, so a copy merged from an older peer leaves the held schedules as they are.
+- A schedule branch in the older-peer text (`coordinator.rs:169-184`). Another goes in the refusal to forward a schedule edit to an acting machine below protocol 9 (`coordinator.rs:550-560`).
+- The `messages.rs` asserts at lines 310 and 329.
+- A frozen protocol 8 parser test.
+
+**Rollout.** Only `CreateSchedule` is refused unless every machine in the machine list speaks protocol 9. This matches the host turn-on (`coordinator.rs:1370-1388`). Pause, fired and remove need only the acting machine to speak 9. After a restart the protocol cache is empty, and a sleeping peer's protocol is unknown. That gap must not stop a catch-up run.
+
+A protocol 8 machine that takes the coordinator role numbers no schedule edits, and it has no firing loop. Schedules wait until a protocol 9 machine acts again. Downgrading below protocol 9 once a schedule exists is not supported, as with hosts at 8.
+
+**The overwritten item.** Its label is the schedule's name, not its prompt. `value_text` in `attention.rs` prints `<name> · <schedule in words> · <zone>`, plus `paused` when the schedule is paused.
+
+### Timing
+
+`crates/foundryd/src/schedule.rs` holds three pure functions. A slot is an instant.
+
+- `latest_due(s, now)` gives the latest slot at or before `now` that is later than both `armed` and `fired`, or `None`.
+- `next(s, now)` gives the first slot strictly after `now`, `armed` and `fired`, or `None` when paused. A wall clock stepped back never shows a spent slot.
+- `workspace_name(s, slot)` gives `<name>-<YYMMDD>-<HHMM>`, with the date and time in the schedule's zone.
+
+A civil date gives at most one slot, and equal resolved instants count once:
+
+- A time that does not exist that day, in the spring-forward gap, resolves with jiff's `Disambiguation::Compatible`. 02:30 becomes 03:30.
+- A time that happens twice resolves to its first instant.
+
+`latest_due` is what turns "missed three mornings" into one run. It returns only the latest slot, and recording that slot moves `fired` past all three.
+
+**Time zones.** Each schedule carries its own zone, and every zone lookup, for validation and for slots, goes through `jiff::tz::TimeZoneDatabase::bundled()`. No lookup goes through jiff's global database, which prefers the system zoneinfo, so a Mac and a Linux VPS always agree on each slot. The workspace declares nothing that reads IANA zones; `time` is only in the lockfile, with no zone data. `POST /api/schedules` refuses a zone the bundled database does not have. In the firing loop, a zone that fails to load makes that schedule never due, and the loop logs it once.
+
+### Firing
+
+`schedule::run(coordinator: Arc<Coordinator>, api: Api, wall: Arc<dyn WallClock>)` runs beside `placement::run` in `daemon.rs`. `crate::clock` measures ages through sleep, not wall time, so it is not the seam here. The tick is every 15 seconds on tokio time and starts one tick after start.
+
+**The hold.** A machine fires only after two things:
+
+- It has been acting on every tick for the last 30 seconds of tokio time, which is 2 × `OFFLINE_AFTER`.
+- No two ticks were more than 30 seconds apart by `crate::clock`, which counts through sleep while tokio time does not. A larger gap is a wake from sleep. A wall clock stepped by NTP neither triggers nor hides one.
+
+A start, a wake or a role change restarts the hold. This closes the common double fire. A Mac first in priority wakes believing it is acting, on a copy from before it slept. `Peers::online` ages peers on `tokio::time::Instant`, which stops while macOS sleeps (`sync/mod.rs:445-450`). Redial is 1 s and the dial timeout is 5 s (`sync/mod.rs:90,96`), so a reachable peer's copy, holding the other machine's fired slot, lands well inside the hold.
+
+Once the hold has passed, the loop takes each schedule that is not paused, whose project is held, and where `latest_due` gives a slot. For each one it:
+
+1. sends `ScheduleFired { id, slot }` through `Coordinator::edit`;
+2. if that returns a stamp, calls `api.placements.wait(Want { project, base, name: workspace_name(s, slot), model, prompt: Some(prompt) }, vec![])`.
+
+The loop does not use the `"machine": "choose"` HTTP path, which hands session start back to the caller when a machine is free (`api/mod.rs:1126-1128`). The queue's `run` places the request and starts the session itself.
+
+A refused edit places nothing, and the next tick looks at the slot again. If the slot is now recorded, it is skipped. On `NoAnswer` the loop places nothing either. The slot may have been recorded with no run, which is the at-most-once side of the trade.
+
+Each firing logs `schedule <id> fired for <slot, RFC 3339 in its zone>, workspace <name>`. The prompt is never logged.
+
+### API
+
+The routes live in `crates/foundryd/src/api/schedules.rs`. They are built as `schedules::router(coordinator, store)`, the same pattern as `projects::router` (`api/projects.rs:56-61`), and mounted in `daemon.rs` with `api::same_site` beside it (`daemon.rs:333-334`). `Api` holds no coordinator. Every machine answers `GET` from its own copy of the settings, so no carry is needed.
+
+- `GET /api/schedules` returns `{"schedules":[...]}`. Each entry has the schedule's fields plus `next`: milliseconds, or `null` when the schedule is paused or its project is gone. Entries are sorted by `name`, then `id`.
+- `POST /api/schedules` takes `{project, base, name, model, prompt, when, zone}` and answers `201 {id, next}`. Its checks:
+  - An unknown project is `422`, like a workspace create (`api/mod.rs:495`).
+  - The prompt must not be blank (the route checks this itself) and must pass `check_prompt`: no NUL, at most 20,000 characters.
+  - The model must pass a copy of `one_word` (`api/factory.rs:349-359`), kept in `schedules.rs` because the original is private.
+  - A blank trimmed name is `422`, because `safe_branch("")` returns `workspace`. The name is stored as `safe_branch(name.trim())`, which must be 1 to 40 bytes. That leaves room for the 12-byte suffix under the 100-byte branch limit (`workspaces/mod.rs:135`).
+  - A name equal under `fold` to another schedule's in the same project is `409`. `breaks` checks this again, so two machines racing still get one schedule.
+  - An unknown zone, or an hour or minute out of range, is `422`, naming the field.
+  - `next` comes from the schedule in the local copy if it has arrived, and otherwise from the request with `armed` set to this machine's clock. On a machine that is not acting, the stamp can arrive before the copy.
+- `POST /api/schedules/{id}/pause` takes `{"paused": bool}` and answers `204`.
+- `POST /api/schedules/{id}/remove` answers `204`.
+
+An unknown id is `404`. Coordinator refusals go through `edit_status` (`api/mod.rs:554-566`), so a conflict is `409`.
+
+Run names do not collide between schedules: stems are unique per project under `fold`, and the suffix carries the date and time. A run name can still collide with a branch someone made by hand. That run's create fails with `409`, the queue lists it as failed and raises the waiting item, and nothing retries it. The slot stays fired.
+
+### UI
+
+New calls live in `web/src/scheduleApi.ts`, following P3's rule of one API file per area. `web/src/api.ts` gains only the `schedules` field on `SharedSettings` and the `Schedule` and `When` types.
+
+`Composer` gains an optional `schedulable` prop that defaults to `false`. Only `NewTask` sets it. The bar (`Board.tsx`) and the first-run box (`Launchpad.tsx`) are untouched. With `schedulable`, a Repeat select shows Don't repeat (the default), Every day, Weekdays and Every week. With a repeat chosen:
+
+- A time field appears, plus a day select for Every week.
+- The whole machine block, both the one-machine line and the select, becomes "Runs on any machine with room".
+- The split control is hidden and its state is cleared.
+- The open-workspace name check and renumbering are skipped, because the name is a stem.
+- The start button reads Schedule and needs a task. It submits through its own path to `POST /api/schedules`, with the browser's zone.
+
+On success the dialog stays open and shows `Scheduled. Next run Tue 1 Dec, 09:00.` with a Close button. On an error it shows the API's message. With Don't repeat, the dialog works as it does today.
+
+Settings gains a Schedules category after Projects. Its nav summary is counted from `state.settings.schedules`: `2 schedules`, `2 schedules · 1 paused`, or `None`. `SettingsSchedules.tsx` fetches `GET /api/schedules`, and fetches again whenever `state.settings.seq` changes. Each row shows:
+
+- the prompt's first line;
+- the project, or "project removed";
+- the schedule in words with its zone, such as `Weekdays at 09:00 · Australia/Brisbane`;
+- `Next run <date>`, or `Paused`, or `—` when the project is gone;
+- `Last fired <date>` or `Never fired`. "Fired" is the honest word, because the run may still wait for room;
+- Pause or Resume, hidden on an orphaned row;
+- Remove, after a confirm.
+
+A project removed while it has schedules leaves them in place. The loop skips them and the page marks them.
+
+## Risks
+
+- **A run can be lost.** `fired` is recorded before the run is placed, and the placement queue is in memory. If a coordinator stops between the two, or while the run waits for room, that run is lost. The next slot runs as normal. Persisting pending runs would need a store table, recovery, and dedupe on the receiving machine. For a run a day, losing one does less harm than a duplicate branch and a second session, so P4 does not build it.
+- **A slot can run twice in two narrow cases.** Two sides of a split that cannot reach each other each act. A laptop that is awake but offline runs its schedules on itself. Separately, a handoff can repeat a slot if the new acting machine has not merged `fired` yet. That can happen when the old coordinator dies after placing a run, or, more rarely, when both daemons stay up and the copy takes longer than the hold. Copies replicate in milliseconds, and a new coordinator waits 15 s offline plus the 30 s hold, so this window is small. When the sides meet, `fired` merges to the later slot, so no slot runs a third time. The hold covers the common case, a wake from sleep.
+- **Two schedules can share a stem after a split.** The `fold` check runs on each side, so both creates can pass. Different ids survive the merge, and their runs collide at every shared slot. Each collision is a failed placement in the list, and the person removes one of the two.
+- **A pause can lose to a fire across a split.** The overwritten item shows both values, and the person pauses again.
+- **A full fleet stacks runs.** Each slot adds a waiting request. A broken base leaves one failed request per slot until someone cancels it. Both show in the existing placement list and its waiting item.
+- **The browser's zone is wrong.** A laptop that travels sets schedules in whatever zone it is in at the time. Every Schedules row prints the zone.
+- **The protocol bump.** No schedule can be created until every listed machine runs protocol 9.
+
+**Council dissent, not adopted.** Sol (round 3) still asks for four changes:
+
+- a local-only fire path that never forwards;
+- a protocol check on the actual sending link for each forwarded schedule edit;
+- the schedule UUID in every run name;
+- prompts left out of browser responses and `/api/state`.
+
+The other three seats held that a forwarded fire is still numbered once per slot. They held that a prompt is the person's own text, not a secret, and that the UUID suffix and the per-link gate add machinery for rare cases. Revisit these if the fleet test shows a forwarded fire placing twice, or if prompts start to carry secrets.
+
+## Cut
+
+Four issues in a straight line. Each one merges on its own. D waits for C, so the UI cannot make a schedule before something fires it. A schedule made through the API between B and C fires once, as a catch-up, when C ships.
+
+| # | Issue | Files | Blocked by |
+|---|-------|-------|------------|
+| A | Protocol 9 schedule setting: types, edits, the wall-clock seam, the `breaks` rules and rewrite, the merge exceptions, the gating family at each site, and the create-only rollout rule | `foundry-proto/src/{ids,messages,settings}.rs`, `foundryd/src/coordinator.rs`, `foundryd/src/attention.rs` (its `SettingKey` and `SettingValue` matches are exhaustive), `foundryd/tests/fleet/coordinator.rs` | none |
+| B | Timing and API: `jiff` with the bundled tzdb, `schedule.rs` (three functions), the routes and their mount | `Cargo.toml`, `crates/foundryd/Cargo.toml`, `Cargo.lock`, `foundryd/src/lib.rs`, `foundryd/src/schedule.rs`, `foundryd/src/api/mod.rs` (`pub mod schedules;`), `foundryd/src/api/schedules.rs`, `foundryd/src/daemon.rs` (mount) | A |
+| C | Firing: `schedule::run`, the hold, its spawn, and the two-machine fleet test | `foundryd/src/schedule.rs`, `foundryd/src/daemon.rs` (spawn and wall clock), `foundryd/tests/fleet/main.rs` (`mod schedule;`), a new `foundryd/tests/fleet/schedule.rs` | B |
+| D | UI: Repeat in the dialog, and Settings → Schedules | `web/src/{api,scheduleApi,Composer,NewTask,settingsNav,SettingsPage,SettingsSchedules}.ts(x)` and their tests, including `settingsNav.test.ts` | C |
+
+No open issue or PR bumps the protocol. #571 and #569 touch `api/mod.rs` and `daemon.rs` at other anchors, so these issues do not wait on them.
+
+## Tests
+
+- **Unit.**
+  - Each `breaks` rule and refusal, including create over a removed id, a create whose name folds to an existing one, and a fired edit while paused.
+  - The rewrite to `CreateSchedule`, and the raw-delta guard in `numbered`.
+  - Resume rearming.
+  - Both merge exceptions.
+  - The protocol gating, at every site.
+  - The create-only rollout rule. Pause, fired and remove still pass with a listed peer whose protocol is unknown.
+  - The serde shapes.
+- **Timing.** Every example is in the schedule's zone and uses the bundled database:
+  - Daily 09:00 `Australia/Brisbane`, armed 2026-12-01 08:00. At 09:00:30, `latest_due` gives 2026-12-01 09:00.
+  - With `fired` at that slot, at 2026-12-04 10:00, `latest_due` gives 2026-12-04 09:00. That is one catch-up run.
+  - Armed at 10:00 for daily 09:00, at 10:01, `latest_due` gives `None`.
+  - Weekdays 09:00, at Saturday 2026-12-05 12:00 with `fired` on Friday at 09:00: `latest_due` gives `None`, and `next` gives Monday 2026-12-07 09:00.
+  - `next` with `now` stepped back before `fired` still gives the slot after `fired`.
+  - Daily 02:30 `America/New_York` gives 03:30 EDT on 2027-03-14.
+  - Daily 01:30 in the same zone gives one slot on 2027-11-07, the EDT one.
+  - `workspace_name` gives `nightly-deps-261201-0900`.
+- **Firing,** with a fake wall clock:
+  - once per slot;
+  - nothing while paused, for a removed project, or when not acting;
+  - nothing when the edit is refused;
+  - three missed slots fire once, named for the latest;
+  - nothing during the hold after a start, or after a 10-minute wall gap between ticks.
+- **Route.** One test per route, one `422`, one `409` for a duplicate folded name, and one create on a machine that is not acting, where `next` comes from the fallback.
+- **Component.**
+  - `schedulable` defaults off, and the bar and the first-run box are unchanged.
+  - The Repeat control.
+  - Choosing a repeat clears split and skips the name check.
+  - The request body, the success line and the error.
+  - Each Schedules row state.
+- **Fleet.** With two machines:
+  - The acting machine fires a slot. The role then moves to a machine that rejoins after a gap, and that machine fires nothing for that slot.
+  - A removal on one side of a split survives a fire numbered on the other side.
