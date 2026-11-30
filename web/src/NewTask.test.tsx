@@ -49,7 +49,7 @@ describe("NewTask", () => {
     fireEvent.keyDown(taskBox(dialog), { key: "Enter", metaKey: true });
 
     await waitFor(() => expect(calls).toHaveLength(2));
-    expect(calls[0]).toEqual({ url: "/api/workspaces", method: "POST", body: { project: "p2", base: "main", name: "add search to the board" } });
+    expect(calls[0]).toEqual({ url: "/api/workspaces", method: "POST", body: { project: "p2", base: "", name: "add search to the board" } });
     expect(calls[1]).toEqual({ url: "/api/workspaces/w9/sessions", method: "POST", body: { model: "opus", prompt: "Add search to the board." } });
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(created).toHaveBeenCalledWith("s9");
@@ -122,7 +122,7 @@ describe("NewTask", () => {
     expect(within(dialog).getByLabelText("Branch").textContent).toBe("fix-auth");
   });
 
-  it("says why Start is off: there is no task or name yet, then a base or a model is blank", async () => {
+  it("says why Start is off: there is no task or name yet, then a model is blank; a blank base starts from the default branch", async () => {
     mockFetch();
     await renderApp(<Harness />);
     const dialog = await show();
@@ -131,8 +131,8 @@ describe("NewTask", () => {
     fireEvent.change(taskBox(dialog), { target: { value: "fix auth" } });
     expect(start.hasAttribute("title")).toBe(false);
     fireEvent.change(within(dialog).getByLabelText("Base"), { target: { value: " " } });
-    expect(start.getAttribute("title")).toBe("Name the branch to start from");
-    fireEvent.change(within(dialog).getByLabelText("Base"), { target: { value: "main" } });
+    expect(start.hasAttribute("title")).toBe(false);
+    expect((start as HTMLButtonElement).disabled).toBe(false);
     fireEvent.change(within(dialog).getByLabelText("Model"), { target: { value: "" } });
     expect(start.getAttribute("title")).toBe("Name the model to run");
   });
@@ -149,7 +149,7 @@ describe("NewTask", () => {
     fireEvent.click(start);
 
     await waitFor(() => expect(calls).toHaveLength(2));
-    expect(calls[0].body).toEqual({ project: "p1", base: "main", name: "e2e work" });
+    expect(calls[0].body).toEqual({ project: "p1", base: "", name: "e2e work" });
     expect(calls[1].body).toEqual({ model: "sonnet" });
   });
 
@@ -206,7 +206,7 @@ describe("NewTask", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Start" }));
 
     await waitFor(() => expect(calls).toHaveLength(2));
-    expect(calls[0].body).toEqual({ project: "p1", base: "main", name: "far work", machine: "m2" });
+    expect(calls[0].body).toEqual({ project: "p1", base: "", name: "far work", machine: "m2" });
     expect(calls[1]).toEqual({ url: "/api/workspaces/w9/sessions", method: "POST", body: { model: "opus", prompt: "Far work" } });
   });
 
@@ -243,7 +243,7 @@ describe("NewTask", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Start" }));
 
     await waitFor(() => expect(calls).toHaveLength(2));
-    expect(calls[0].body).toEqual({ project: "p1", base: "main", name: "fix the footer", machine: "choose", model: "opus", prompt: "Fix the footer." });
+    expect(calls[0].body).toEqual({ project: "p1", base: "", name: "fix the footer", machine: "choose", model: "opus", prompt: "Fix the footer." });
     expect(calls[1]).toEqual({ url: "/api/workspaces/w9/sessions", method: "POST", body: { model: "opus", prompt: "Fix the footer." } });
     await waitFor(() => expect(created).toHaveBeenCalledWith("s9"));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
@@ -277,7 +277,7 @@ describe("NewTask", () => {
 
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(calls).toHaveLength(1);
-    expect(calls[0].body).toEqual({ project: "p1", base: "main", name: "later work", machine: "choose", model: "opus", prompt: "Later work" });
+    expect(calls[0].body).toEqual({ project: "p1", base: "", name: "later work", machine: "choose", model: "opus", prompt: "Later work" });
     expect(created).not.toHaveBeenCalled();
     expect(refreshed).toHaveBeenCalledWith({ queryKey: ["placements"] });
   });
