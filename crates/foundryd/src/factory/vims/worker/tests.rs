@@ -1523,3 +1523,73 @@ fn a_create_op_that_failed_fails_the_setup_and_the_record_keeps_its_workspace() 
     assert_eq!(rig.entry().vims_id.as_deref(), Some("wsp_A"));
     assert_eq!(rig.entry().attempts["create"], 1);
 }
+
+// A workspace a create's operation names is recorded before anything else is decided.
+
+#[test]
+fn a_create_found_failed_naming_a_workspace_the_record_lacks_records_it_and_fails_the_setup() {
+    let rig = Rig::new();
+    rig.on("templates show", TEMPLATE);
+    // The answer is lost, and the operation Vims took names a workspace.
+    rig.fake.on(
+        "new",
+        Reply::ok(r#"{"id":"op_a","status":"running"}"#).dropped(),
+    );
+    rig.on(
+        "operation list",
+        r#"[{"id":"op_a","status":"running","workspaceId":"wsp_A"}]"#,
+    );
+    rig.on(
+        "operation show",
+        r#"{"id":"op_a","status":"failed","workspaceId":"wsp_A"}"#,
+    );
+    rig.create_build().unwrap();
+    assert_eq!(rig.entry().vims_id, None);
+    rig.worker().advance(build_id()).unwrap();
+    assert!(matches!(
+        rig.state.setup(build_id()),
+        SetupState::Failed { .. }
+    ));
+    assert_eq!(rig.entry().vims_id.as_deref(), Some("wsp_A"));
+    assert_eq!(rig.calls_of("new").len(), 1);
+}
+
+#[test]
+fn a_create_still_running_naming_a_workspace_the_record_lacks_records_it_and_waits() {
+    let rig = Rig::new();
+    rig.on("templates show", TEMPLATE);
+    rig.fake.on(
+        "new",
+        Reply::ok(r#"{"id":"op_a","status":"running"}"#).dropped(),
+    );
+    rig.on(
+        "operation list",
+        r#"[{"id":"op_a","status":"running","workspaceId":"wsp_A"}]"#,
+    );
+    rig.on(
+        "operation show",
+        r#"{"id":"op_a","status":"running","workspaceId":"wsp_A"}"#,
+    );
+    rig.create_build().unwrap();
+    rig.worker().advance(build_id()).unwrap();
+    assert_eq!(rig.entry().vims_id.as_deref(), Some("wsp_A"));
+    assert_eq!(rig.state.setup(build_id()), SetupState::Running);
+}
+
+#[test]
+fn a_template_read_that_vims_refuses_fails_the_setup_and_one_with_no_answer_waits() {
+    let rig = Rig::new();
+    rig.script_build(1);
+    rig.create_build().unwrap();
+    rig.fake.on(
+        "templates show",
+        Reply::refused("NOT_FOUND", "no such template"),
+    );
+    let state: Arc<VimsState> = Arc::default();
+    rig.worker_with(state.clone()).advance(build_id()).unwrap();
+    let SetupState::Failed { output, .. } = state.setup(build_id()) else {
+        panic!("setup failed");
+    };
+    assert!(output.contains("NOT_FOUND"), "{output}");
+    assert!(rig.exec_keys().is_empty());
+}
