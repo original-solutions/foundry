@@ -163,6 +163,21 @@ fn asked_file(folder: &Path) -> PathBuf {
     folder.join(ASKED)
 }
 
+/// What the asked file at `path` holds, `None` when it is not there or empty. Any other failure
+/// to read it is logged for session `id` and also gives `None`: the question still goes out,
+/// only without the call it names.
+async fn read_asked(id: SessionId, path: PathBuf) -> Result<Option<String>, SessionError> {
+    let kept = match blocking(move || std::fs::read_to_string(path)).await? {
+        Ok(kept) => Some(kept),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => {
+            tracing::warn!(session = %id, %error, "the asked file: read it");
+            None
+        }
+    };
+    Ok(kept.filter(|kept| !kept.is_empty()))
+}
+
 /// The file that holds the newest question, in the session's `folder`.
 pub(super) fn question_file(folder: &Path) -> PathBuf {
     folder.join(QUESTION)
@@ -357,7 +372,10 @@ impl Inner {
                 self.write_file(asked_file(&folder), text).await?;
             }
             // A new call: the request before it is over, so a dialog from here on is not about
-            // it. Claude Code posts a call's `PreToolUse` before its `PermissionRequest`.
+            // it. Claude Code posts a call's `PreToolUse` before its `PermissionRequest`. One
+            // request is kept per session, whichever agent made it, and any agent's call drops
+            // it: keeping one per agent was left out of #624, as no run has shown `agent_id` on
+            // a subagent's `PreToolUse`.
             Hook::PreToolUse => remove(asked_file(&folder), "the asked file").await?,
             // Claude Code's notice after a minute idle is `Hook::IdleNotice`, which asks
             // nothing and writes no question.
@@ -368,17 +386,7 @@ impl Inner {
                 if asks {
                     let next = self.tally(id).await?.want.after_question();
                     let asked = asked_file(&folder);
-                    let read = asked.clone();
-                    let kept = match blocking(move || std::fs::read_to_string(read)).await? {
-                        Ok(kept) => Some(kept),
-                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-                        // The question still goes out, only without the call it names.
-                        Err(error) => {
-                            tracing::warn!(session = %id, %error, "the asked file: read it");
-                            None
-                        }
-                    };
-                    let question = match kept.filter(|asked| !asked.is_empty()) {
+                    let question = match read_asked(id, asked.clone()).await? {
                         Some(asked) => format!("{text}\n\n{asked}"),
                         None => text.to_owned(),
                     };
