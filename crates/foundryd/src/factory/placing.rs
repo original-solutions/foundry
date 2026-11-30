@@ -43,9 +43,9 @@ use crate::placement;
 /// nowhere else, so a run placed by an earlier pass, or by another project's, still keeps the
 /// machine's limit.
 ///
-/// A clone counts what the original counts and holds nothing: a pick made with it to see
-/// whether a machine could take a run reserves nothing anywhere. The feedback step's check that
-/// a round could start (`runs::feedback`) picks with a clone for that reason.
+/// It has no `Clone`: a copy that is not the same as its original would be a trap. A copy that
+/// counts what the original counts and holds nothing is asked for by name, with
+/// [`Reserved::counting`].
 #[derive(Default)]
 pub struct Reserved<'a> {
     held: BTreeMap<MachineId, u32>,
@@ -82,6 +82,23 @@ impl<'a> Reserved<'a> {
         Reserved {
             held: BTreeMap::new(),
             sharing: Some(Sharing { by, holds: true }),
+        }
+    }
+
+    /// A copy that counts the same sessions on each machine as this one and holds nothing: a
+    /// pick made with it reserves no machine, in this one or in its [`Shares`], so it can see
+    /// whether a machine could take a run without taking it. A copy of a `Reserved` that does
+    /// not share still counts its own picks for its later picks; a copy of a sharing one counts
+    /// only what its [`Shares`] holds, so each of its picks sees none of its earlier ones. The
+    /// feedback step's check that a round could start (`runs::feedback`) makes one copy per
+    /// check and picks with it once.
+    pub(crate) fn counting(&self) -> Reserved<'a> {
+        Reserved {
+            held: self.held.clone(),
+            sharing: self.sharing.map(|sharing| Sharing {
+                holds: false,
+                ..sharing
+            }),
         }
     }
 
@@ -127,21 +144,6 @@ impl<'a> Reserved<'a> {
             // A `Shares` that never called back: the pick is made on nothing held.
             (None, Some(pick)) => pick(&|_| 0),
             (None, None) => unreachable!("a pick that was made answered"),
-        }
-    }
-}
-
-/// A clone counts the same sessions as the original but holds nothing: a pick made with it
-/// reserves no machine, in the original or in its [`Shares`]. It exists for the dry-run pick
-/// of `runs::feedback`'s check that a round could start.
-impl Clone for Reserved<'_> {
-    fn clone(&self) -> Self {
-        Reserved {
-            held: self.held.clone(),
-            sharing: self.sharing.map(|sharing| Sharing {
-                holds: false,
-                ..sharing
-            }),
         }
     }
 }
@@ -764,7 +766,42 @@ mod tests {
     }
 
     #[test]
-    fn a_clone_of_a_sharing_reserved_counts_what_its_shares_hold_and_holds_nothing() {
+    fn a_counting_copy_counts_what_the_original_holds_and_its_picks_leave_the_original_alone() {
+        let (mac, _, settings) = two();
+        let view = StoreView::builder()
+            .sample(sample(mac, 2, 0.1))
+            .held(mac, holds(&[LOGIN], true))
+            .online(mac)
+            .build();
+        let mut reserved = Reserved::default();
+        assert_eq!(
+            place_run(&view, &settings, LOGIN, &mut reserved),
+            Ok(Target::Machine(mac))
+        );
+        let mut copy = reserved.counting();
+        assert_eq!(copy.on(mac), reserved.on(mac), "the copy counts the same");
+        // Two sessions sampled and the original's one held: the copy has room for one more.
+        assert_eq!(
+            place_run(&view, &settings, LOGIN, &mut copy),
+            Ok(Target::Machine(mac))
+        );
+        assert_eq!(
+            place_run(&view, &settings, LOGIN, &mut copy),
+            Err(vec!["mac: sessions 4 at limit 4".to_owned()])
+        );
+        assert_eq!(
+            reserved.on(mac),
+            1,
+            "the copy's pick holds nothing in the original"
+        );
+        assert_eq!(
+            place_run(&view, &settings, LOGIN, &mut reserved),
+            Ok(Target::Machine(mac))
+        );
+    }
+
+    #[test]
+    fn a_counting_copy_of_a_sharing_reserved_counts_what_its_shares_hold_and_holds_nothing() {
         let (mac, _, settings) = two();
         let view = StoreView::builder()
             .sample(sample(mac, 2, 0.1))
@@ -774,7 +811,7 @@ mod tests {
         let book = Book::default();
         let mut reserved = Reserved::sharing(&book);
         assert_eq!(
-            place_run(&view, &settings, LOGIN, &mut reserved.clone()),
+            place_run(&view, &settings, LOGIN, &mut reserved.counting()),
             Ok(Target::Machine(mac))
         );
         assert_eq!(
@@ -782,16 +819,16 @@ mod tests {
             Ok(Target::Machine(mac))
         );
         assert_eq!(
-            place_run(&view, &settings, LOGIN, &mut reserved.clone()),
+            place_run(&view, &settings, LOGIN, &mut reserved.counting()),
             Ok(Target::Machine(mac))
         );
         assert_eq!(
             place_run(&view, &settings, LOGIN, &mut reserved),
             Ok(Target::Machine(mac))
         );
-        // Two sessions sampled and two held: the clone counts them all.
+        // Two sessions sampled and two held: the copy counts them all.
         assert_eq!(
-            place_run(&view, &settings, LOGIN, &mut reserved.clone()),
+            place_run(&view, &settings, LOGIN, &mut reserved.counting()),
             Err(vec!["mac: sessions 4 at limit 4".to_owned()])
         );
         let state = book.state.lock().unwrap();
