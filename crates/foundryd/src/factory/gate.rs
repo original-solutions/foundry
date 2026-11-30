@@ -979,11 +979,12 @@ mod tests {
             // `sleep` in the script's own shell returns once the command has printed, so its
             // watcher stops the command then, not 30 minutes from now, and never before the
             // command's line is out however late a loaded machine starts it. The command runs in
-            // a shell of its own, with the real `sleep`. The wait gives up after 30 s, so a
-            // command that never prints fails the test rather than hanging it.
+            // a shell of its own, with the real `sleep`, which it execs, so the watcher stops one
+            // process and not a shell with a child. The wait gives up after 30 s, so a command
+            // that never prints fails the test rather than hanging it.
             let dir = tempfile::tempdir().unwrap();
             let printed = dir.path().join("printed");
-            let command = format!("echo before; : > '{}'; sleep 3187", printed.display());
+            let command = format!("echo before; : > '{}'; exec sleep 3187", printed.display());
             let stub = format!(
                 "sleep() {{ n=0; while [ ! -e '{}' ] && [ $n -lt 3000 ]; do command sleep 0.01; n=$((n + 1)); done; }}",
                 printed.display()
