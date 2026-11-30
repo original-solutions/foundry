@@ -2262,3 +2262,33 @@ fn a_rest_whose_key_cannot_be_looked_up_waits_and_is_not_taken_as_sent() {
     rig.worker_with(Arc::default()).rest(build_id()).unwrap();
     assert_eq!(keys_of(&rig, "pause"), [format!("{KEY}/pause:1/1")]);
 }
+
+#[test]
+fn a_remove_or_stop_whose_lookup_cannot_be_read_is_settled_once_vims_no_longer_has_the_workspace() {
+    // The remove was sent and its answer lost; the next pass's lookup of the key cannot be
+    // read, and Vims no longer has the workspace.
+    let rig = Rig::new();
+    set_up(&rig);
+    rig.fake.on("remove", Reply::timeout());
+    rig.worker().archive(build_id()).unwrap();
+    rig.fake.on("operation list", Reply::exit(1, "", "boom"));
+    rig.fake
+        .on("show", Reply::refused("NOT_FOUND", "no such workspace"));
+    tidy(&rig.worker());
+    assert!(rig.record().is_empty());
+    assert_eq!(rig.calls_of("remove").len(), 1);
+
+    // The same for a stop: it is done, with no second stop sent.
+    let rig = Rig::new();
+    set_up(&rig);
+    rig.fake.on("stop", Reply::timeout());
+    rig.worker().keep(build_id()).unwrap();
+    rig.fake.on("operation list", Reply::exit(1, "", "boom"));
+    rig.fake
+        .on("show", Reply::refused("NOT_FOUND", "no such workspace"))
+        .on("show", Reply::refused("NOT_FOUND", "no such workspace"));
+    let worker = rig.worker();
+    tidy(&worker);
+    assert_eq!(Worker::to_remove(&worker).unwrap()[0].waits_on, None);
+    assert_eq!(rig.calls_of("stop").len(), 1);
+}
