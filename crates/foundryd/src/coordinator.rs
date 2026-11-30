@@ -4813,6 +4813,18 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_turn_on_is_numbered_with_a_listed_machine_above_protocol_8() {
+        for speaks in [HOSTS_SINCE + 1, SCHEDULES_SINCE] {
+            let h = hosted(|held| held.machines = vec![machine(5)]);
+            lock(&h.coordinator.speaks).insert(id(5), speaks);
+            linked(&h.vims, "tomkaczocha");
+            run_event(&h, 3, "finished");
+            numbered_ok(&h, &turn_on("portal")).await;
+            assert!(stored_host(&h).await.unwrap().on);
+        }
+    }
+
+    #[tokio::test]
     async fn the_login_written_at_turn_on_is_the_fleets_not_the_edits() {
         let h = hosted(|held| {
             held.host.insert(
@@ -6030,6 +6042,29 @@ mod tests {
             let why = judged(&held, &edit, &facts(&[(A, SCHEDULES_SINCE)])).unwrap_err();
             assert!(why.contains(&id(B).to_string()), "{why}");
             assert!(why.contains("not known"), "{why}");
+        }
+
+        #[test]
+        fn behind_names_the_first_listed_peer_below_the_protocol_or_not_known() {
+            let mut held = base();
+            held.machines = vec![machine(A), machine(5), machine(6)];
+            // A peer above `needs` and one at it are not behind; this machine is skipped.
+            let both = facts(&[(5, SCHEDULES_SINCE), (6, HOSTS_SINCE)]);
+            assert_eq!(behind(&held, &both, HOSTS_SINCE), None);
+            // Below: named with its protocol.
+            let below = facts(&[(5, HOSTS_SINCE - 1), (6, SCHEDULES_SINCE)]);
+            assert_eq!(
+                behind(&held, &below, HOSTS_SINCE),
+                Some((id(5), Some(HOSTS_SINCE - 1)))
+            );
+            // Unknown: named with no protocol.
+            let unknown = facts(&[(5, SCHEDULES_SINCE)]);
+            assert_eq!(behind(&held, &unknown, HOSTS_SINCE), Some((id(6), None)));
+            // This machine, unknown or below, is skipped.
+            let mut me_below = facts(&[(5, SCHEDULES_SINCE), (6, SCHEDULES_SINCE)]);
+            assert_eq!(behind(&held, &me_below, HOSTS_SINCE), None);
+            me_below.protocols.insert(id(A), HOSTS_SINCE - 1);
+            assert_eq!(behind(&held, &me_below, HOSTS_SINCE), None);
         }
 
         #[test]
