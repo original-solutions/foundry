@@ -101,7 +101,10 @@
 //! - `POST /api/projects/{id}/host` `{kind, on, paused, template, gate_template}` and an
 //!   optional `login`: the project's host setting for the host `kind` (`vims`; any other is
 //!   `422`), sent through the coordinator, `200 {host}` with the setting as the coordinator
-//!   wrote it. The templates are trimmed. A field left out or one it does not have is `422`, a
+//!   wrote it: on a machine that does not coordinate, once its own copy holds the edit (waited
+//!   for up to five seconds; when it does not in time, the setting sent, with the login the
+//!   store held for the project before the edit, which may then be stale). The templates are
+//!   trimmed. A field left out or one it does not have is `422`, a
 //!   project not held is `404`, and an edit that breaks a project rule (a blank template while
 //!   on, an owner not listed, a host turned on beside the fleet switch, and so on) is `409`
 //!   with that rule's reason in the coordinator's words.
@@ -118,6 +121,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use axum::Json;
 use axum::Router;
@@ -132,7 +136,7 @@ use foundry_proto::factory::{
     ProjectHost, RunId, VimsOptions, VimsSettings,
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
-use foundry_proto::settings::{Edit, SharedSettings};
+use foundry_proto::settings::{Edit, SettingKey, SharedSettings, Stamp, StampKey};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
@@ -211,6 +215,19 @@ fn read<T: DeserializeOwned>(body: &Bytes) -> Result<T, ApiError> {
             status,
             format!("the body is not what this route takes: {e}"),
         )
+    })
+}
+
+/// [`read`] for a route whose answer must not quote the body: serde's text may hold a string
+/// sent in a field of another type or an unknown key, which may be a token pasted in its place.
+/// The status is [`read`]'s; the sentence is fixed and names the `fields` the route takes.
+fn read_fields<T: DeserializeOwned>(body: &Bytes, fields: &str) -> Result<T, ApiError> {
+    read(body).map_err(|error| match error {
+        ApiError::Rejected(status, _) => ApiError::Rejected(
+            status,
+            format!("the body must be exactly a JSON object of {fields}, each of the type it has"),
+        ),
+        other => other,
     })
 }
 
@@ -862,9 +879,9 @@ impl View {
 
     /// Sends `edit` through the coordinator, answering a failure as every shared-settings route
     /// does.
-    async fn edit(&self, edit: Edit) -> Result<(), ApiError> {
+    async fn edit(&self, edit: Edit) -> Result<Stamp, ApiError> {
         match self.coordinator.edit(edit).await {
-            Ok(_) => Ok(()),
+            Ok(stamp) => Ok(stamp),
             Err(e) => Err(ApiError::Rejected(edit_status(&e), e.to_string())),
         }
     }
@@ -1231,7 +1248,7 @@ struct VimsEdit {
 }
 
 async fn vims_settings(State(view): State<Arc<View>>, body: Bytes) -> Result<Response, ApiError> {
-    let sent: VimsEdit = read(&body)?;
+    let sent: VimsEdit = read_fields(&body, "owners, login and vcpu_limit")?;
     let mut owners: Vec<String> = Vec::new();
     for owner in sent.owners.iter().map(|owner| owner.trim()) {
         if !owner.is_empty() && !owners.iter().any(|kept| kept.eq_ignore_ascii_case(owner)) {
@@ -1285,7 +1302,10 @@ async fn project_host(
     body: Bytes,
 ) -> Result<Response, ApiError> {
     let project = parse_id(&id, "project", ProjectId)?;
-    let sent: ProjectHostEdit = read(&body)?;
+    let sent: ProjectHostEdit = read_fields(
+        &body,
+        "kind, on, paused, template, gate_template and an optional login",
+    )?;
     let Ok(kind) = sent.kind.parse::<HostKind>() else {
         return Err(unprocessable(
             "the kind is not a host kind this build knows".to_owned(),
@@ -1295,6 +1315,12 @@ async fn project_host(
     if !settings.projects.iter().any(|p| p.id == project) {
         return Err(ApiError::NotFound(format!("no project {project} here")));
     }
+    // The login the store held for the project before this edit: the answer's, when the edit's
+    // own copy does not arrive in time.
+    let before = settings
+        .project_host
+        .get(&project)
+        .map(|held| held.login.clone());
     let template = sent.template.trim().to_owned();
     let gate_template = sent.gate_template.trim().to_owned();
     let options = match kind {
@@ -1303,7 +1329,7 @@ async fn project_host(
             gate_template,
         }),
     };
-    let host = ProjectHost {
+    let mut host = ProjectHost {
         on: sent.on,
         paused: sent.paused,
         login: sent
@@ -1313,20 +1339,47 @@ async fn project_host(
         options,
     };
     view.readable().await?;
-    view.edit(Edit::SetProjectHost {
-        project,
-        host: host.clone(),
-    })
-    .await?;
-    // The coordinator writes the login, so the answer is the setting as it was stored; the one
-    // sent when the store cannot say.
-    let stored = on_store(&view.store, |store| store.settings())
+    let stamp = view
+        .edit(Edit::SetProjectHost {
+            project,
+            host: host.clone(),
+        })
+        .await?;
+    // The coordinator writes the login, so the answer is the setting as it was stored. On a
+    // machine that does not coordinate, its answer arrives before this machine's copy holds the
+    // edit: wait for the copy to hold the edit's stamp. When it does not in time, the answer is
+    // the setting sent, with the login the store held before the edit, which may be stale.
+    match held_at(&view, project, stamp).await {
+        Some(stored) => host = stored,
+        None => {
+            if let Some(login) = before {
+                host.login = login;
+            }
+        }
+    }
+    view.answer_made(serde_json::json!({ "host": to_json(&host)? }))
         .await
-        .ok()
-        .and_then(|settings| settings.project_host.get(&project).cloned())
-        .unwrap_or(host);
-    view.answer_made(serde_json::json!({ "host": to_json(&stored)? }))
-        .await
+}
+
+/// How long [`held_at`] waits for this machine's copy of the settings to hold an edit.
+const HOLD_WITHIN: Duration = Duration::from_secs(5);
+
+/// The host setting of `project` once this machine's copy of the settings holds the edit
+/// stamped `stamp` or a later one, polled for at most [`HOLD_WITHIN`]; `None` when it does not
+/// in time, or the store cannot be read.
+async fn held_at(view: &View, project: ProjectId, stamp: Stamp) -> Option<ProjectHost> {
+    let key = StampKey::Setting(SettingKey::ProjectHost(project));
+    let until = tokio::time::Instant::now() + HOLD_WITHIN;
+    loop {
+        let settings = on_store(&view.store, |store| store.settings()).await.ok()?;
+        if settings.stamps.get(&key).is_some_and(|held| *held >= stamp) {
+            return settings.project_host.get(&project).cloned();
+        }
+        if tokio::time::Instant::now() >= until {
+            return None;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }
 
 #[cfg(test)]
