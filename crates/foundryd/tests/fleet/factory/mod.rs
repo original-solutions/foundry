@@ -893,6 +893,26 @@ impl Harness {
         self.clock.now()
     }
 
+    /// What the statuses of the project that the daemons hold say now: each one's pass, whether
+    /// it lists a live run, and why it says the factory is idle, if it does.
+    pub fn statuses(&self) -> Vec<(u64, bool, Option<String>)> {
+        let mut seen = Vec::new();
+        for daemon in &self.fleet.daemons {
+            let store = lock(&daemon.store);
+            let Ok(settings) = store.settings() else {
+                continue;
+            };
+            for project in settings.project_host.keys() {
+                for (_, status) in store.statuses(*project).unwrap_or_default() {
+                    seen.push((status.pass, !status.runs.is_empty(), status.idle));
+                }
+            }
+        }
+        seen.sort();
+        seen.dedup();
+        seen
+    }
+
     /// Every message the factory gave a session so far.
     pub fn sent(&self) -> Vec<Sent> {
         lock(&self.sent).clone()
