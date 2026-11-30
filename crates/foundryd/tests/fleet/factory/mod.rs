@@ -579,6 +579,9 @@ pub struct Options {
     /// `widgets`, acting as the project's login) and its factory setting is off. The
     /// coordinator calls Vims through [`Watching`], which keeps what each call saw.
     pub vims: Option<Arc<FakeVims>>,
+    /// Values the coordinator's secret store holds besides the project login's token, which
+    /// the factory must hide wherever it writes or sends text.
+    pub known_secrets: Vec<String>,
 }
 
 impl Default for Options {
@@ -588,6 +591,7 @@ impl Default for Options {
             max_runs: 3,
             config: config(&[], &["test -f feature.txt"], 2),
             vims: None,
+            known_secrets: Vec::new(),
         }
     }
 }
@@ -793,9 +797,15 @@ impl Harness {
         let mut machines = Vec::new();
         for (i, daemon) in fleet.daemons.iter().enumerate() {
             let builds = options.builders.contains(&i);
+            let held = Held::new(i == 0 || builds);
+            if i == 0 {
+                for (n, value) in options.known_secrets.iter().enumerate() {
+                    held.set(&format!("known:{n}"), value).unwrap();
+                }
+            }
             let machine = Machine::start(
                 daemon,
-                Held::new(i == 0 || builds),
+                held,
                 &scripts,
                 &marks,
                 github.clone(),

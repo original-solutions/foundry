@@ -524,6 +524,47 @@ fn a_turn_on_vims_is_launched_once_and_its_text_is_hidden_after_its_result_line_
     );
 }
 
+/// The production wiring: a secret the coordinator's store holds is hidden in the body a run
+/// writes into a Vims workspace, as the fleet hides it in the body it types.
+#[test]
+fn a_secret_the_coordinator_holds_is_hidden_in_the_body_written_to_a_vims_workspace() {
+    isolated(
+        module_path!(),
+        "a_secret_the_coordinator_holds_is_hidden_in_the_body_written_to_a_vims_workspace",
+        || async {
+            const SECRET: &str = "Nobody is in the chat.";
+            let h = issue_12_ready(Options {
+                vims: Some(vims_with_a_turn("{}")),
+                config: config(&["make deps"], &["test -f feature.txt"], 2),
+                known_secrets: vec![SECRET.to_owned()],
+                ..Options::default()
+            })
+            .await;
+            let vims = h.vims.clone().unwrap();
+            until(WAIT, "the body is written", || {
+                vims.calls().iter().any(|c| {
+                    c.command() == "exec" && c.argv().iter().any(|a| a.contains("foundry:body"))
+                })
+            })
+            .await;
+            let body = vims
+                .calls()
+                .into_iter()
+                .find(|c| c.argv().iter().any(|a| a.contains("foundry:body")))
+                .unwrap();
+            let text = String::from_utf8_lossy(body.stdin()).into_owned();
+            assert!(!text.contains(SECRET), "{text}");
+            assert!(text.contains("***"), "{text}");
+            assert!(text.contains("launched this session unattended"), "{text}");
+            let record = lock(&h.fleet.daemons[0].store).host_runs(REPO).unwrap();
+            assert!(
+                !serde_json::to_string(&record).unwrap().contains(SECRET),
+                "the record holds the secret"
+            );
+        },
+    );
+}
+
 #[test]
 fn an_outcome_that_stays_unknown_on_vims_makes_the_run_stuck_with_that_in_its_comment() {
     isolated(

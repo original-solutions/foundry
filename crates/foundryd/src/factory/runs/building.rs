@@ -5133,7 +5133,7 @@ mod tests {
             let (mut rig, run) = built();
             // The session reads as working: the host launched nothing.
             show_with(&mut rig, SessionState::Working, 0, 1, false);
-            let output = "turn 1 was not launched: no space left on device";
+            let output = "turn 1 was not launched: no space left on device\nmkdir: cannot create";
             let refusing = Refusing {
                 inner: &rig.view,
                 reason: output,
@@ -5148,19 +5148,20 @@ mod tests {
             let BuildStep::Stuck { reason } = &step else {
                 panic!("{step:?}");
             };
-            assert!(reason.starts_with(messages::TURN_REFUSED), "{reason}");
-            assert!(reason.contains("no space left on device"), "{reason}");
+            let first = format!(
+                "{}: turn 1 was not launched: no space left on device",
+                messages::TURN_REFUSED
+            );
+            assert!(reason.starts_with(&first), "{reason}");
             let comment = rig
                 .sim
                 .comments()
                 .into_iter()
                 .find(|comment| comment.contains("could not finish"))
                 .expect("a stuck comment");
-            assert!(
-                comment.contains(&format!("Reason: {}", messages::TURN_REFUSED)),
-                "{comment}"
-            );
-            assert!(comment.contains("no space left on device"), "{comment}");
+            assert!(comment.contains(&format!("Reason: {first}")), "{comment}");
+            // The whole output is quoted in the fenced text.
+            assert!(comment.contains("mkdir: cannot create"), "{comment}");
             let events = rig.events(&run);
             let stuck = events.iter().find(|e| e.event == "stuck").unwrap();
             assert!(

@@ -219,7 +219,7 @@ mod scripts {
     const SLEEP: &str = "7.123";
     const CHILD_SLEEP: &str = "7.321";
     const HELD_SLEEP: &str = "7.456";
-    const STUBBORN_SLEEP: &str = "7.789";
+    const STUBBORN_SLEEP: &str = "60.789";
 
     /// A fake `claude` that records its argv and its standard input, and then does what
     /// `FAKE_MODE` says.
@@ -243,7 +243,7 @@ case "$FAKE_MODE" in
     exec sleep 7.123
     ;;
   stubborn)
-    setsid bash -c 'trap "" TERM; exec sleep 7.789' &
+    setsid bash -c 'trap "" TERM; exec sleep 60.789' &
     echo $! > "$out/stubborn.pid"
     echo started > "$out/started"
     wait
@@ -662,7 +662,14 @@ esac
         });
         let stubborn: u32 = read(&rig.fake("stubborn.pid")).trim().parse().unwrap();
         let supervisor: u32 = read(&rig.turn(1).join("pid")).trim().parse().unwrap();
+        let began = Instant::now();
         let out = rig.end(1);
+        // It would sleep for a minute: only a `KILL` ends it sooner, and the end waits for it.
+        assert!(
+            began.elapsed() < Duration::from_secs(30),
+            "{:?}",
+            began.elapsed()
+        );
         assert!(out.status.success(), "{out:?}");
         assert!(!lives(stubborn), "a process that ignores TERM lives");
         assert!(!lives(supervisor));

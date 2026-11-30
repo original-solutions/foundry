@@ -887,6 +887,8 @@ fn a_workspace_we_put_at_rest_is_not_started_for_its_turn_and_one_that_is_stoppe
         assert_eq!(seen(&view).0, Some(SessionState::Working));
         rig.worker().tidy();
         assert!(rig.calls_of("start").is_empty(), "{state}");
+        // Nothing runs in it that the run did not pause, so it is not held awake.
+        assert!(rig.calls_of("hold").is_empty(), "{state}");
     }
 }
 
@@ -1514,7 +1516,7 @@ fn a_launch_vims_refuses_for_a_precondition_is_sent_again_under_the_next_attempt
     );
     assert_eq!(execs(&rig, "foundry:turn").len(), 1);
 
-    // The turn, refused for a limit.
+    // The turn, refused for a precondition too.
     let rig = Rig::new();
     set_up(&rig);
     rig.on("show", RUNNING).on("show", RUNNING);
@@ -1523,7 +1525,7 @@ fn a_launch_vims_refuses_for_a_precondition_is_sent_again_under_the_next_attempt
     rig.fake.when(
         "exec",
         "foundry:turn",
-        Reply::refused("QUOTA_EXCEEDED", "no room"),
+        Reply::refused("PRECONDITION_FAILED", "the workspace is not running"),
     );
     rig.worker()
         .start_session(build_id(), start(), first())
@@ -1546,8 +1548,8 @@ fn a_launch_vims_refuses_for_a_precondition_is_sent_again_under_the_next_attempt
 }
 
 #[test]
-fn any_other_refusal_of_a_launch_is_a_refused_launch_and_a_body_that_ended_without_a_code_is_repeated()
- {
+fn any_other_refusal_of_a_launch_is_a_refused_launch_and_so_is_a_body_whose_outcome_cannot_be_told()
+{
     let rig = Rig::new();
     set_up(&rig);
     rig.on("show", RUNNING).on("show", RUNNING);
@@ -1568,7 +1570,8 @@ fn any_other_refusal_of_a_launch_is_a_refused_launch_and_a_body_that_ended_witho
     rig.worker().tidy();
     assert_eq!(execs(&rig, "foundry:turn").len(), 1);
 
-    // A body whose operation ended with no exit code may be written again: the next attempt.
+    // A body whose operation ended with no exit code is an outcome that cannot be told: the
+    // launch is refused with that said, and not repeated.
     let rig = Rig::new();
     set_up(&rig);
     rig.on("show", RUNNING);
@@ -1582,10 +1585,47 @@ fn any_other_refusal_of_a_launch_is_a_refused_launch_and_a_body_that_ended_witho
     rig.worker()
         .start_session(build_id(), start(), first())
         .unwrap();
-    assert_eq!(rig.entry().attempts.get("body:1"), Some(&2));
+    assert_eq!(rig.entry().attempts.get("body:1"), Some(&1));
     rig.fake.on("github", Reply::ok(r#"{"login":"tom"}"#));
     let view = view_with(&rig, &rig.state);
-    assert_eq!(HostSource::session_refused(&view, session()), None);
+    let reason = HostSource::session_refused(&view, session()).expect("refused");
+    assert!(reason.contains("could not be told"), "{reason}");
+}
+
+#[test]
+fn a_launch_refused_for_a_limit_is_a_refused_launch_and_the_one_rule_of_retry_is_stated_by_step() {
+    let rig = Rig::new();
+    set_up(&rig);
+    rig.on("show", RUNNING);
+    say(&rig, "exec", "foundry:body", OP_BODY1);
+    say(&rig, "operation show", "op_body1", BODY1_DONE);
+    rig.fake.when(
+        "exec",
+        "foundry:turn",
+        Reply::refused("QUOTA_EXCEEDED", "no room"),
+    );
+    rig.worker()
+        .start_session(build_id(), start(), first())
+        .unwrap();
+    assert_eq!(rig.entry().attempts.get("turn:1"), Some(&1));
+    rig.fake.on("github", Reply::ok(r#"{"login":"tom"}"#));
+    let view = view_with(&rig, &rig.state);
+    let reason = HostSource::session_refused(&view, session()).expect("refused");
+    assert!(reason.contains("QUOTA_EXCEEDED"), "{reason}");
+
+    // The rule, by step: where P2c allows a retry, and nowhere else.
+    let again =
+        |step: Step, code: &str| matches!(retry(&step, &Refusal::new(code, "no")), Retry::Again);
+    assert!(again(Step::Create, "QUOTA_EXCEEDED"));
+    assert!(again(Step::Start(2), "QUOTA_EXCEEDED"));
+    assert!(again(Step::Body(1), "PRECONDITION_FAILED"));
+    assert!(again(Step::Turn(1), "PRECONDITION_FAILED"));
+    assert!(!again(Step::Body(1), "QUOTA_EXCEEDED"));
+    assert!(!again(Step::Turn(1), "QUOTA_EXCEEDED"));
+    assert!(!again(Step::Turn(1), "INVALID_ARGUMENT"));
+    assert!(!again(Step::Create, "INVALID_ARGUMENT"));
+    assert!(!again(Step::Fetch, "QUOTA_EXCEEDED"));
+    assert!(!again(Step::Create, "PRECONDITION_FAILED"));
 }
 
 #[test]
@@ -1642,4 +1682,96 @@ fn a_probe_whose_operation_vims_no_longer_knows_is_sent_again_next_pass() {
     );
     assert_eq!(seen(&view).0, Some(SessionState::Idle));
     assert_eq!(execs(&rig, "foundry:probe").len(), 2);
+}
+
+/// A worker whose secret store says `hide`.
+fn worker_hiding<'a>(
+    rig: &'a Rig,
+    hide: impl Fn(&str) -> String + Send + Sync + 'static,
+) -> VimsWorker<'a> {
+    VimsWorker::read(
+        Some(rig.spy.clone()),
+        rig.state.clone(),
+        &rig.store,
+        &AlwaysHeld(3),
+        &rig.hub,
+        Scope {
+            hide: Arc::new(hide),
+            ..Rig::scope()
+        },
+    )
+    .unwrap()
+}
+
+fn unreadable(_: &str) -> String {
+    crate::secrets::HIDDEN_UNREADABLE.to_owned()
+}
+
+#[test]
+fn a_session_is_not_started_while_the_secret_store_cannot_be_read_and_is_once_it_can() {
+    let rig = Rig::new();
+    set_up(&rig);
+    let calls = rig.fake.calls().len();
+    let Err(WorkerError::Unreachable(said)) =
+        worker_hiding(&rig, unreadable).start_session(build_id(), start(), first())
+    else {
+        panic!("the run waits for the store");
+    };
+    assert!(said.contains("secret"), "{said}");
+    assert!(rig.entry().launch.is_none());
+    assert!(!rig.entry().attempts.contains_key("turn:1"));
+    assert_eq!(rig.fake.calls().len(), calls, "nothing was sent");
+    // A later pass with the store readable launches the real line.
+    rig.on("show", RUNNING);
+    say(&rig, "exec", "foundry:body", OP_BODY1);
+    say(&rig, "operation show", "op_body1", BODY1_DONE);
+    say(&rig, "exec", "foundry:turn", OP_TURN1);
+    rig.worker()
+        .start_session(build_id(), start(), first())
+        .unwrap();
+    let line = String::from_utf8(execs(&rig, "foundry:turn")[0].stdin().to_vec()).unwrap();
+    assert!(line.starts_with("/factory-build acme/widgets#7 "), "{line}");
+    assert!(!line.contains("hidden"), "{line}");
+}
+
+#[test]
+fn a_send_is_refused_while_the_secret_store_cannot_be_read_and_hides_what_it_knows_once_it_can() {
+    let rig = Rig::new();
+    ended_with(&rig, &result_json("ok"));
+    rig.worker().tidy();
+    let message = || {
+        Message::new(
+            format!("The factory gate failed. Read {BODY_PATH} hunter2-known"),
+            "make failed with hunter2-known".into(),
+        )
+    };
+    let calls = rig.fake.calls().len();
+    assert_eq!(
+        worker_hiding(&rig, unreadable).send(session(), message(), Some(1)),
+        Err(SendRefused::SecretsUnreadable)
+    );
+    assert_eq!(rig.fake.calls().len(), calls);
+    assert_eq!(rig.entry().launch.unwrap().turn, 1);
+    // Readable: the record, the body and the line hold none of what the machine knows.
+    rig.on("show", RUNNING);
+    say(&rig, "exec", "foundry:body", OP_BODY2);
+    say(&rig, "operation show", "op_body2", OP_BODY2);
+    assert_eq!(rig.worker().send(session(), message(), Some(1)), Ok(1));
+    let launch = rig.entry().launch.unwrap();
+    assert_eq!(launch.turn, 2);
+    assert!(!launch.line.contains("hunter2-known"), "{launch:?}");
+    assert!(!launch.body.as_deref().unwrap().contains("hunter2-known"));
+    let body = String::from_utf8(execs(&rig, "foundry:body")[1].stdin().to_vec()).unwrap();
+    assert!(
+        !body.contains("hunter2-known") && body.contains("make failed with"),
+        "{body}"
+    );
+    // The body is still being written, so no turn is sent yet; once it is, its line is hidden too.
+    say(&rig, "operation show", "op_body2", BODY2_DONE);
+    say(&rig, "exec", "foundry:turn", OP_TURN2);
+    rig.on("show", RUNNING);
+    rig.worker().tidy();
+    let line = String::from_utf8(execs(&rig, "foundry:turn")[1].stdin().to_vec()).unwrap();
+    assert!(!line.contains("hunter2-known"), "{line}");
+    assert!(line.contains("body-2.md"), "{line}");
 }
