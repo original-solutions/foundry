@@ -234,11 +234,13 @@ export function cannotFetch(error: unknown): boolean {
   return error instanceof ApiError && error.reason === "git_fetch";
 }
 
-export async function post(path: string, body?: unknown): Promise<{ status: number; json: Record<string, unknown> }> {
+/** Posts `body` as JSON to `path` and gives back the status and JSON body; `signal`, when given, aborts the request and the read of its body. */
+export async function post(path: string, body?: unknown, { signal }: { signal?: AbortSignal } = {}): Promise<{ status: number; json: Record<string, unknown> }> {
   const response = await fetch(path, {
     method: "POST",
     headers: body === undefined ? undefined : { "content-type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
+    signal,
   });
   return answered(response);
 }
