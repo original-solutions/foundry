@@ -14,7 +14,7 @@
 //! is written before a call, so a holder that dies after Vims took the call finds it by its key,
 //! and one that dies before sends it once. The waits themselves stay in memory, but their
 //! excused spans, which `limits.minutes` leaves out, are written to the record too
-//! ([`VimsWorker::keep_excused`]), so a holder that restarts or takes the lease over counts them.
+//! ([`VimsWorker::keep_excused`]), so a holder that restarts or takes the lease over leaves them out of `limits.minutes` too.
 //!
 //! [`VimsView`] is what the pass reads of Vims, once: whether `vims` answers, how long it has
 //! not, the workspaces the `host_run` records hold, and how each one's setup stands.
@@ -707,6 +707,28 @@ impl VimsState {
                 .map(|w| (w.since_ms, now.max(w.since_ms))),
         );
         spans
+    }
+
+    /// The runs with a span that `limits.minutes` leaves out: one that ended, or a wait still
+    /// open that is excused.
+    fn excused_runs(&self) -> Vec<RunId> {
+        let inner = self.lock();
+        let mut runs: Vec<RunId> = inner
+            .spans
+            .iter()
+            .filter(|(_, spans)| !spans.is_empty())
+            .map(|(run, _)| run.clone())
+            .chain(
+                inner
+                    .waits
+                    .values()
+                    .filter(|w| w.excused)
+                    .map(|w| w.run.clone()),
+            )
+            .collect();
+        runs.sort();
+        runs.dedup();
+        runs
     }
 
     /// The spans `run` waited in that `limits.minutes` leaves out and that have ended.

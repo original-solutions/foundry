@@ -19,19 +19,20 @@ use super::*;
 const NO_SLOT: &str = "no run slot is free to send the create again";
 
 /// How far a run's record may fall behind on a wait still open: the least growth of the
-/// excused time that is written. A holder that dies loses at most this much of it, and its own
-/// downtime counts as `limits.minutes` has it (P2c, "Claiming").
+/// excused time that is written. A holder that dies loses at most this much of it, and the time
+/// no holder ran counts as `limits.minutes` has it (P2c, "Keys").
 const KEEP_EVERY: u64 = 5 * 60_000;
 
 impl VimsWorker<'_> {
     /// Writes the spans each run waited in that `limits.minutes` leaves out to its record, so a
-    /// holder that restarts or takes the lease over counts them. A pass writes a run's record
+    /// holder that restarts or takes the lease over leaves them out of `limits.minutes` too. A pass writes a run's record
     /// when a wait has ended and its span is not in the record, or the open waits have grown the
-    /// excused time by [`KEEP_EVERY`]; otherwise it writes nothing. A run with no record gets
-    /// none. A record that cannot be written is told of and the pass goes on.
+    /// excused time by [`KEEP_EVERY`]; otherwise it writes nothing. A run whose first create is
+    /// held for room has no record yet: it gets one with no workspaces, and the create that
+    /// follows adds its workspace to it. A record that cannot be written is told of and the pass goes on.
     pub(super) fn keep_excused(&self) {
         let now = self.now_ms();
-        let runs: Vec<(RunId, Vec<(u64, u64)>)> = self
+        let mut runs: Vec<(RunId, Vec<(u64, u64)>)> = self
             .snapshot()
             .iter()
             .map(|host| {
@@ -39,6 +40,13 @@ impl VimsWorker<'_> {
                 (host.run.clone(), vims.excused.clone())
             })
             .collect();
+        let known: HashSet<RunId> = runs.iter().map(|(run, _)| run.clone()).collect();
+        let unrecorded = self
+            .state
+            .excused_runs()
+            .into_iter()
+            .filter(|run| of_repo(run, &self.scope.repo) && !known.contains(run));
+        runs.extend(unrecorded.map(|run| (run, Vec::new())));
         for (run, recorded) in runs {
             let spans = self.state.excused(&run, now);
             if spans.is_empty() {
