@@ -780,16 +780,32 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_asks_for_three_calls_run_together_inside_one_limit() {
+    async fn the_asks_for_four_calls_run_together_inside_one_limit() {
         let mut gated = ask();
         gated.gate_template = Some("gate".into());
         let slow = testing::Slow {
             inner: Arc::new(by_template(template("Trilogy-Care/portal", ""))),
             delay: std::time::Duration::from_millis(200),
         };
-        // Three calls of 200 ms one after the other would take 600 ms.
-        let until = tokio::time::Instant::now() + std::time::Duration::from_millis(450);
+        // Four calls (login, template, gate, profile) of 200 ms one after the other would take
+        // 800 ms, and any one run after another takes 400 ms, so 350 ms holds only if all run
+        // together.
+        let until = tokio::time::Instant::now() + std::time::Duration::from_millis(350);
         assert_eq!(ask_vims(Arc::new(slow), gated, until).await, Ok(()));
+    }
+
+    #[tokio::test]
+    async fn a_change_of_templates_is_refused_for_a_template_with_no_vcpu() {
+        let mut change = ask();
+        change.login = None;
+        assert_eq!(
+            refusal(fake(&[no_vcpu("Trilogy-Care/portal")]), &change).await,
+            (
+                "cannot change the vims templates: the template gives no vCPU, so its room cannot be counted"
+                    .to_owned(),
+                Some("template")
+            )
+        );
     }
 
     #[tokio::test]

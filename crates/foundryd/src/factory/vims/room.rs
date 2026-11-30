@@ -114,8 +114,8 @@ pub fn ready(
     Ok(Sizes { build, gate })
 }
 
-/// The vCPU of the machine of template `name`, which must exist, not be retired and have `repo`
-/// as a source. `which` names it in a reason.
+/// The vCPU of the machine of template `name`, which must exist, not be retired, have `repo`
+/// as a source and give a vCPU. `which` names it in a reason.
 fn vcpu_of(vims: &dyn Vims, name: &str, repo: &str, which: &str) -> Result<u32, NotReady> {
     super::rules::usable_template(vims, name, repo).map_err(|problem| match problem {
         TemplateProblem::Unread(VimsError::Refused { refusal, .. }) => NotReady::Refused(
@@ -394,6 +394,35 @@ mod tests {
         silent.on("profile show", Reply::timeout());
         let why = not_ready(ready(&silent, &ask(&options), &links("tomkaczocha")));
         assert!(matches!(why, NotReady::Unasked(_)), "{why:?}");
+    }
+
+    #[test]
+    fn a_refused_read_of_the_template_or_the_profile_is_refused_not_unasked() {
+        let options = options("w", "");
+        let profile = FakeVims::new();
+        profile.on(
+            "templates show",
+            Reply::ok(template("w", 4, "acme/widgets")),
+        );
+        profile.on(
+            "profile show",
+            Reply::refused("UNAUTHORIZED", "not signed in"),
+        );
+        let why = not_ready(ready(&profile, &ask(&options), &links("tomkaczocha")));
+        assert!(
+            matches!(&why, NotReady::Refused(t) if t.starts_with("Vims refused to show its profile")),
+            "{why:?}"
+        );
+        let build = FakeVims::new();
+        build.on(
+            "templates show",
+            Reply::refused("UNAUTHORIZED", "not signed in"),
+        );
+        let why = not_ready(ready(&build, &ask(&options), &links("tomkaczocha")));
+        assert!(
+            matches!(&why, NotReady::Refused(t) if t.starts_with("Vims refused to show the build template")),
+            "{why:?}"
+        );
     }
 
     #[test]
