@@ -3,7 +3,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { Dialog } from "radix-ui";
 import { Fragment, useEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
 import { startShell } from "./api";
-import { couldNot } from "./labels";
+import { couldNot, plural } from "./labels";
 import { locate, type MachineView } from "./fleet";
 import { useReturnFocus, viewLook } from "./Modal";
 import { destinations, newWorkspace, search, type Command, type Destination } from "./jump";
@@ -382,7 +382,7 @@ function Panel({
             <span>↵ {besideOnly ? "open beside" : "open"}</span>
             {onBeside && !besideOnly && <span>⇧↵ open beside</span>}
             {actable && <span>⇥ actions</span>}
-            <span className="ml-auto">{all.filter((d) => d.kind === "terminal").length} terminals</span>
+            <span className="ml-auto">{plural(all.filter((d) => d.kind === "terminal").length, "terminal")}</span>
           </>
         )}
       </div>

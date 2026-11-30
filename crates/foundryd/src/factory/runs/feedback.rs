@@ -292,9 +292,9 @@ use foundry_proto::state::{SessionState, TerminalState};
 use serde_json::Value;
 
 use super::progress::{
-    BODY_EDIT_DROPPED, BODY_EDIT_FORWARDED, COMMENT_DROPPED, Fixes, Live, STUCK_DETAIL, STUCK_STOP,
-    Seen, UNREACHABLE_FOR, feedback_name, live_workspaces, numbered, pending_relaunch,
-    read_progress, step_text, text_stop,
+    BODY_EDIT_DROPPED, BODY_EDIT_FORWARDED, COMMENT_DROPPED, Fixes, Live, PlacementStep,
+    STUCK_DETAIL, STUCK_STOP, Seen, UNREACHABLE_FOR, feedback_name, live_workspaces, numbered,
+    pending_relaunch, placement_step, read_progress, step_text, text_stop,
 };
 use super::resume::BRANCH_REFUSED;
 use super::start::{FIRST_PROMPT_COUNT, SETUP_FAILED};
@@ -1011,13 +1011,25 @@ impl Round {
                 round.archiving = Some(rest.to_owned());
             } else if numbered(step, ARCHIVE_ASKED, n).is_some() {
                 round.archive_asked = true;
-            } else if numbered(step, MACHINE_GIVEN_UP, n).is_some() {
+            } else if let Some(PlacementStep::RoundGivenUp {
+                round: MACHINE,
+                count,
+                ..
+            }) = placement_step(step)
+                && count == n
+            {
                 round.target = None;
                 round.requested = false;
                 round.workspace = None;
                 round.sending = false;
-            } else if let Some(rest) = numbered(step, MACHINE, n) {
-                round.target = rest.parse().ok();
+            } else if let Some(PlacementStep::Round {
+                round: MACHINE,
+                count,
+                target,
+            }) = placement_step(step)
+                && count == n
+            {
+                round.target = target.parse().ok();
                 round.requested = false;
                 round.workspace = None;
                 round.sending = false;
@@ -7182,5 +7194,30 @@ mod tests {
             allow(&world, 1);
             assert_eq!(forward_in(&world), outcome(1, false));
         }
+    }
+    /// Green already: guards the `round: MACHINE` filter `Round::read` matches on. A resume's
+    /// machine steps are the same shape as a feedback round's and name another machine.
+    #[test]
+    fn the_feedback_round_reader_ignores_the_machine_steps_of_a_resume() {
+        let (a, b, w) = (0xa, 0xb, 0xc);
+        let id = |n: u128| uuid::Uuid::from_u128(n);
+        let rig = Rig::new();
+        let run = run_id(1);
+        rig.write(
+            &run,
+            Event::FeedbackRelaunching {
+                n: 1,
+                branch: BRANCH.into(),
+                items: vec!["review:11".into()],
+                message: "m".into(),
+            },
+        );
+        rig.step(&run, &format!("feedback-machine 1 {}", id(a)));
+        rig.step(&run, &format!("feedback-workspace 1 {}", id(w)));
+        rig.step(&run, &format!("resume-machine 1 {}", id(b)));
+        rig.step(&run, &format!("resume-machine-given-up 1 {}", id(b)));
+        let round = Round::read(&rig.events(&run)).unwrap();
+        assert_eq!(round.target, Some(Target::Machine(MachineId(id(a)))));
+        assert_eq!(round.workspace, Some(WorkspaceId(id(w))));
     }
 }

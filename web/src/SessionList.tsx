@@ -1,5 +1,5 @@
 import { Link } from "@tanstack/react-router";
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import { byUrgency, rows, type MachineView, type Row, type WorkspaceView } from "./fleet";
 import type { Glyph } from "./labels";
 import { factoryBadge } from "./FactoryMark";
@@ -9,7 +9,7 @@ import { glyphText, StateGlyph, StateLabel } from "./StateGlyph";
 import { TerminalMenu, useTerminalActions } from "./TerminalMenu";
 import { readStored, store } from "./storage";
 
-/** Whether the sessions list is docked beside the rail, kept in this browser only. */
+/** Whether the Sessions list is docked beside the page, kept in this browser only. */
 const DOCK_KEY = "foundry.sessions";
 
 export const loadDocked = () => readStored(DOCK_KEY) === "docked";
@@ -38,7 +38,7 @@ interface Item {
 
 /**
  * Every terminal in the fleet, grouped by state. "Needs you" holds exactly what the board's
- * needs-you lane and the rail's count hold (`needing`); a factory run's quiet session that
+ * needs-you lane and the top bar's count hold (`needing`); a factory run's quiet session that
  * does not need you sits with the working ones. Empty groups are left out.
  */
 export function sessionGroups(machines: MachineView[]): { group: Group; items: Item[] }[] {
@@ -54,29 +54,102 @@ export function sessionGroups(machines: MachineView[]): { group: Group; items: I
   return GROUPS.map((group) => ({ group, items: all.get(group)! })).filter((g) => g.items.length > 0);
 }
 
+/** Three lines with a dot before each: a list of sessions. */
+export function SessionsIcon({ className }: { className?: string }) {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" className={className}>
+      <path d="M6 4h7.5M6 8h7.5M6 12h7.5" />
+      <path d="M2.5 4h.01M2.5 8h.01M2.5 12h.01" strokeWidth="2" />
+    </svg>
+  );
+}
+
+/**
+ * Whether the list shows on a wide screen, and how: docked beside the page, which keeps it open,
+ * or floating over it, which closes it when a session is picked, when another terminal opens, on
+ * Escape (the focus goes back to `button`, the top bar's Sessions button) and on a press in the page. A docked list
+ * shows at load without taking the focus; opened by a person (`toggle`) it takes it.
+ */
+export function useSessionsList(selected: string | undefined, button: RefObject<HTMLButtonElement | null>) {
+  const [docked, setDocked] = useState(loadDocked);
+  const [open, setOpen] = useState(docked);
+  // The floating list closes when another terminal opens, by a pick or from a row's menu, so it never covers that terminal.
+  const [was, setWas] = useState(selected);
+  if (was !== selected) {
+    setWas(selected);
+    if (!docked) setOpen(false);
+  }
+  // A docked list that shows by itself leaves the focus where it is; opened by a person, it takes it.
+  const [asked, setAsked] = useState(false);
+  const flying = open && !docked;
+
+  useEffect(() => {
+    if (!flying) return;
+    const close = () => setOpen(false);
+    const onKey = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      close();
+      button.current?.focus();
+    };
+    const onDown = (event: PointerEvent) => {
+      if (event.target instanceof Element && event.target.closest("main")) close();
+    };
+    document.addEventListener("keydown", onKey);
+    document.addEventListener("pointerdown", onDown);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      document.removeEventListener("pointerdown", onDown);
+    };
+  }, [flying, button]);
+
+  return {
+    docked,
+    open,
+    asked,
+    /** Opens the list, or closes it. */
+    toggle: () => {
+      setAsked(true);
+      setOpen(!open);
+    },
+    dock: (on: boolean) => {
+      saveDocked(on);
+      setDocked(on);
+    },
+    /** Called when a session is picked: a floating list goes. */
+    pick: () => {
+      if (!docked) setOpen(false);
+    },
+  };
+}
+
 interface Props {
   machines: MachineView[];
   selected?: string;
   docked: boolean;
+  /** Shown as the phone's page between the top bar and the bottom bar: the width of the page, with no Dock toggle. */
+  page?: boolean;
   /** Whether the list takes the focus when it shows: when a person opened it, not when a docked list shows by itself. */
   focus: boolean;
-  onDock: (on: boolean) => void;
+  /** What the Dock toggle does; the page has no toggle, so it passes none. */
+  onDock?: (on: boolean) => void;
   /** Called when a session is picked. */
   onPick: () => void;
 }
 
 /**
- * The fleet's sessions and shells as one list beside the rail: grouped by state, each row its
- * workspace, its factory issue, what it is doing and, with more than one machine, where. Opened by
- * a person, it focuses the open terminal's row, and the arrows walk it. Ended terminals clear from their group.
+ * The fleet's sessions and shells as one list, the only one: grouped by state, each row its
+ * workspace, its factory issue, what it is doing and, with more than one machine, where. Docked
+ * beside the page, floating over it (`useSessionsList`), or, on a phone, the page itself (`page`).
+ * Opened by a person, it focuses the open terminal's row, and the arrows walk it. Ended terminals
+ * clear from their group.
  */
-export function SessionList({ machines, selected, docked, focus, onDock, onPick }: Props) {
+export function SessionList({ machines, selected, docked, page = false, focus, onDock, onPick }: Props) {
   const groups = sessionGroups(machines);
   const many = machines.length > 1;
   const terminals = useTerminalActions();
   const ref = useRef<HTMLElement>(null);
   const count = groups.reduce((n, g) => n + g.items.length, 0);
-  // One Tab stop, as the sidebar's list: the row last focused, else the open terminal's, else the first.
+  // One Tab stop: the row last focused, else the open terminal's, else the first.
   const [focused, setFocused] = useState<string>();
   const ids = groups.flatMap((g) => g.items.map((i) => i.row.terminal));
   const stop = [focused, selected].find((id) => id !== undefined && ids.includes(id)) ?? ids[0];
@@ -104,21 +177,23 @@ export function SessionList({ machines, selected, docked, focus, onDock, onPick 
       ref={ref}
       aria-label="Sessions"
       onKeyDown={keys}
-      className={`flex h-full w-72 shrink-0 flex-col border-r border-neutral-800 bg-neutral-900 text-sm text-neutral-100 ${
-        docked ? "" : "absolute inset-y-0 left-12 z-30 shadow-2xl shadow-black/50"
+      className={`flex h-full flex-col bg-neutral-900 text-sm text-neutral-100 ${
+        page ? "w-full" : `w-72 shrink-0 border-r border-neutral-800 ${docked ? "" : "shadow-2xl shadow-black/50"}`
       }`}
     >
       <div className="flex shrink-0 items-center gap-2 px-3 pt-3 pb-2">
         <h2 className="font-semibold">Sessions</h2>
         <span className="text-xs text-neutral-500 tabular-nums">{count}</span>
-        <button
-          type="button"
-          onClick={() => onDock(!docked)}
-          title={docked ? "Float the list over the terminal, closing when you pick a session" : "Keep the list open beside the rail"}
-          className="ml-auto rounded px-1 text-[11px] text-neutral-500 hover:bg-neutral-800 hover:text-neutral-200"
-        >
-          {docked ? "Undock" : "Dock beside the rail"}
-        </button>
+        {!page && (
+          <button
+            type="button"
+            onClick={() => onDock?.(!docked)}
+            title={docked ? "Float the list over the page, closing when you pick a session" : "Keep the list open beside the page"}
+            className="ml-auto rounded px-1 text-[11px] text-neutral-500 hover:bg-neutral-800 hover:text-neutral-200"
+          >
+            {docked ? "Undock" : "Dock beside the page"}
+          </button>
+        )}
       </div>
       <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-1.5 pb-3">
         {count === 0 && <p className="px-2 text-xs text-neutral-500">No sessions or shells yet. Start one with New task.</p>}
@@ -182,7 +257,7 @@ function SessionRow({
 }) {
   const name = `${workspace.name} / ${row.name}: ${row.fullLabel}`;
   const quiet = row.glyph === "done" || row.glyph === "away";
-  // No place for the menu: its Rename opens the terminal and edits the name in its tab, since the sidebar's row is not shown beside the rail.
+  // No place for the menu: its Rename opens the terminal and edits the name in its tab, since the list has no field of its own.
   return (
     <TerminalMenu id={row.terminal}>
       <Link

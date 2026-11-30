@@ -1,14 +1,14 @@
-import { useMutation } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { useState, type ReactNode } from "react";
-import { stopRun, type FactoryOverview, type FactoryStatus, type FactoryWaiting, type FinishedRun, type HeldUp, type LiveRun, type SharedSettings } from "./api";
+import { type ReactNode } from "react";
+import { type FactoryOverview, type FactoryStatus, type FactoryWaiting, type FinishedRun, type HeldUp, type LiveRun, type SharedSettings } from "./api";
 import { credentialText, githubRepo, issueUrl, parseRun, projectLine, tally, useFactoryOverview, type Repo, type Tally } from "./factory";
 import { Intro, Line, LineNote, SettingsFold, STATIONS } from "./FactoryLine";
 import { rows, type MachineView, type WorkspaceView } from "./fleet";
 import { couldNot } from "./labels";
 import { useFactoryIdle } from "./attention/AttentionList";
 import { Ticks } from "./Ticks";
-import { button, dangerButton } from "./Modal";
+import { button } from "./Modal";
+import { Stop } from "./FactoryStop";
 
 /** How many finished runs a project shows. */
 const FINISHED_SHOWN = 20;
@@ -70,52 +70,6 @@ function WorkspaceLink({ workspaces, sessions = [], machines, missing }: { works
     <Link to="/terminals/$terminalId" params={{ terminalId: terminal }} className="text-sky-300 hover:underline">
       {workspace.name}
     </Link>
-  );
-}
-
-/**
- * A Stop button that asks once more before it sends, then says what the daemon answered. `label`
- * names the button where "Stop" alone would not say what it stops, as in the archive dialog's
- * "Stop the run instead".
- */
-export function Stop({ run, issue, label }: { run: string; issue: number; label?: string }) {
-  const [asking, setAsking] = useState(false);
-  const stop = useMutation({
-    mutationFn: stopRun,
-    onSettled: () => setAsking(false),
-  });
-  return (
-    <span className="inline-flex flex-wrap items-center gap-2">
-      {asking ? (
-        <>
-          <span className="text-xs text-amber-200">Stop run #{issue}? It goes stuck on the holder&apos;s next pass.</span>
-          <button type="button" onClick={() => setAsking(false)} className={button}>
-            Cancel
-          </button>
-          <button type="button" onClick={() => stop.mutate(run)} disabled={stop.isPending} className={dangerButton}>
-            Stop the run
-          </button>
-        </>
-      ) : (
-        <button
-          type="button"
-          aria-label={label === undefined ? `Stop #${issue}` : undefined}
-          onClick={() => {
-            stop.reset();
-            setAsking(true);
-          }}
-          className={button}
-        >
-          {label ?? "Stop"}
-        </button>
-      )}
-      {stop.isSuccess && <span className="text-xs text-emerald-300">{stop.data}</span>}
-      {stop.isError && (
-        <span role="alert" className="text-xs text-red-400">
-          {stop.error.message}
-        </span>
-      )}
-    </span>
   );
 }
 

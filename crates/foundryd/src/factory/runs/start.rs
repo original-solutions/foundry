@@ -875,13 +875,17 @@ fn takeover(ctx: &RunContext<'_>, run: &RunId) -> Result<Option<StartStep>, RunE
     }
     let comments = ctx.tracker.issue_comments(repo, issue)?;
     let target = match newest_claim(&comments, &ctx.project.login, ctx.project.bot.as_deref()) {
-        // A claim at a host is another factory's, as the pass reads it (`found_claim`): this
-        // build makes no workspace on a host. #360 lifts this.
-        Some(Claim::Foreign { .. })
-        | Some(Claim::Foundry {
-            target: Target::Host(_),
+        // A claim at a host is the project's own when it is on that kind of host, and another
+        // factory's otherwise, as the pass reads it (`found_claim`). Its own claim at a machine
+        // is a fleet run from before the host was turned on (#555 refuses that turn-on while
+        // one has not ended), carried on at that machine.
+        Some(Claim::Foreign { .. }) => {
+            return skipped("the issue's newest claim is another factory's".into());
+        }
+        Some(Claim::Foundry {
+            target: Target::Host(kind),
             ..
-        }) => {
+        }) if ctx.project.host != Some(kind) => {
             return skipped("the issue's newest claim is another factory's".into());
         }
         Some(Claim::Foundry { run: named, target }) if named == *run => target,
@@ -1424,9 +1428,21 @@ fn build(
             Some((TerminalState::Exited, _)) => {
                 // A machine that cannot be reached is asked again; one that answered it has no
                 // tail gives the reason alone, which ends the run.
+                //
+                // On a host, a setup that exited with no code is an outcome that stays
+                // unknown: its reason is that outcome itself, the first line of the tail.
+                // #362 reworks this path for turns and gives the outcome a type of its own.
+                let unknown = matches!(target, Target::Host(_))
+                    && matches!(ctx.view.terminal(terminal), Some((_, None)));
                 let stop = match ctx.tail(terminal) {
                     Ok(tail) => Stop {
-                        reason: SETUP_FAILED.into(),
+                        reason: match tail.lines().find(|line| !line.trim().is_empty()) {
+                            Some(line) if unknown => {
+                                let line: String = line.trim().chars().take(200).collect();
+                                format!("{SETUP_FAILED}: {}", text::sanitize(&line, false))
+                            }
+                            _ => SETUP_FAILED.into(),
+                        },
                         session_text: Some(messages::prepare_output_tail(&tail)),
                         recorded_text: Some(text::sanitize(&tail, true)),
                         ..Stop::default()
@@ -1434,13 +1450,9 @@ fn build(
                     Err(RunError::Worker(WorkerError::Failed(_))) => Stop::new(SETUP_FAILED),
                     Err(error) => return Err(error),
                 };
+                let reason = stop.reason.clone();
                 let end = go_stuck(ctx, issue, at, "setup-failed", stop, None)?;
-                return Ok(stuck_step(
-                    end,
-                    StartStep::Stuck {
-                        reason: SETUP_FAILED.into(),
-                    },
-                ));
+                return Ok(stuck_step(end, StartStep::Stuck { reason }));
             }
             _ => {
                 ctx.advance(workspace)?;
@@ -3452,6 +3464,52 @@ mod tests {
                 assert!(rig.ledger.read(&run_id(1)).unwrap().is_empty());
             }
 
+            /// On a project that is on Vims, the claim of this run at its host is the project's
+            /// own: the takeover goes on from it instead of leaving it as another factory's.
+            #[test]
+            fn a_claim_at_the_projects_own_host_is_taken_over() {
+                let mut rig = Rig::new();
+                rig.project.host = Some(foundry_proto::factory::HostKind::Vims);
+                rig.sim.set_labels(&["factory:triage"]);
+                rig.sim.set_assignees(&[LOGIN]);
+                rig.sim.comment_as(
+                    LOGIN,
+                    &crate::factory::github::claim_comment(
+                        &run_id(1),
+                        &Target::Host(foundry_proto::factory::HostKind::Vims),
+                    ),
+                );
+                // The fake fleet worker refuses a create at a host, so the step may end in
+                // that refusal: it must not end as the claim of another factory.
+                let step = advance(&rig.ctx(), &run_id(1));
+                assert!(
+                    !matches!(&step, Ok(StartStep::Skipped { reason }) if reason.contains("another factory's")),
+                    "{step:?}"
+                );
+            }
+
+            /// On a project now on Vims, its own claim of this run at a fleet machine is a fleet
+            /// run from before Vims was turned on (#555 refuses the turn-on while one has not
+            /// ended). It is carried on where it was claimed: the takeover records that machine
+            /// and the workspace is asked of it, not of the host.
+            #[test]
+            fn a_vims_projects_own_claim_at_a_machine_is_carried_on_at_that_machine() {
+                let mut rig = Rig::new();
+                rig.project.host = Some(foundry_proto::factory::HostKind::Vims);
+                rig.worker.on_create(Ok(ws_id()));
+                let run = taken_over(&rig, elsewhere());
+                assert_eq!(pass(&rig, &run), StartStep::Waiting(Wait::Workspace));
+                let events = rig.events(&run);
+                let claimed = events.iter().find(|e| e.event == "claimed").unwrap();
+                assert_eq!(claimed.data["machine"], elsewhere().to_string());
+                match &creates(&rig)[..] {
+                    [Call::Create { target, .. }] => {
+                        assert_eq!(*target, Target::Machine(elsewhere()));
+                    }
+                    other => panic!("one create at the machine: {other:?}"),
+                }
+            }
+
             /// The runner's case "never claims an issue put back to ready: that is the claim
             /// step's": a cut-short claim's comment is on an issue still `ready`.
             #[test]
@@ -4110,6 +4168,51 @@ mod tests {
                 pass(&rig, &run);
                 show_setup(&mut rig, TerminalState::Exited, Some(0));
                 assert_eq!(pass(&rig, &run), StartStep::Started { session: session() });
+            }
+
+            /// On a host, a setup that exited with no code is an outcome that stays unknown:
+            /// the stuck reason is that outcome itself, in one line, and the code is the same.
+            /// A machine's setup keeps the fixed reason.
+            #[test]
+            fn on_a_host_that_stays_unknown_makes_the_run_stuck_with_that_as_its_reason() {
+                let host = Target::Host(foundry_proto::factory::HostKind::Vims);
+                let rig = Rig::new();
+                let run = match claim(&rig.ctx(), ISSUE, host).unwrap() {
+                    ClaimOutcome::Claimed { run } => run,
+                    other => panic!("{other:?}"),
+                };
+                let view_owner = elsewhere();
+                let mut rig = rig;
+                rig.view = StoreView::builder()
+                    .online(view_owner)
+                    .workspace(workspace_record(
+                        view_owner,
+                        "fac/8-1",
+                        Some(setup_terminal()),
+                    ))
+                    .terminal(terminal_record(view_owner, TerminalState::Exited, None))
+                    .build();
+                rig.worker.on_tail(Ok(
+                    "the fetch step of the build workspace ended without an exit code\nmore".into(),
+                ));
+                let step = pass(&rig, &run);
+                let StartStep::Stuck { reason } = step else {
+                    panic!("stuck: {step:?}");
+                };
+                assert_eq!(
+                    reason,
+                    "the build workspace's setup failed: the fetch step of the build workspace ended without an exit code"
+                );
+                assert!(!reason.contains('\n'));
+                let comment = stuck_comment(&rig);
+                assert!(comment.contains(&format!("Reason: {reason}")), "{comment}");
+                assert!(
+                    rig.events(&run)
+                        .iter()
+                        .any(|e| e.data.to_string().contains("setup-failed")
+                            || e.event.contains("setup-failed")),
+                    "the same code"
+                );
             }
 
             /// The spec: a failed setup makes the run stuck, with the tail of the setup

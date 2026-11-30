@@ -217,7 +217,7 @@ use super::placing::{self, Reserved, Slots};
 use super::runs::building::{self, BuildStep, LimitStep};
 use super::runs::feedback::{self, FeedbackStep};
 use super::runs::gating::{self, GateStep};
-use super::runs::progress::read_progress;
+use super::runs::progress::{read_placement, read_progress};
 use super::runs::resume::{self, ResumeStep};
 use super::runs::start::{self, ClaimOutcome, StartStep};
 use super::runs::stop::{self, ReconcileStep, StopStep};
@@ -226,7 +226,7 @@ use super::runs::{
     run_config,
 };
 use super::status::{self, PassResults};
-use super::worker::{FleetView, Guard, Target, Worker, fleet_machine};
+use super::worker::{FleetView, Guard, Target, Worker};
 use crate::clock::Clock;
 use crate::store::{Applied, Store, StoreError};
 
@@ -1173,12 +1173,24 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
     let ledger = world.ledger.at(generation);
     let settings = RunSettings {
         fleet: world.shared.factory.clone().unwrap_or_default(),
-        project: world
-            .shared
-            .project_factory
-            .get(&project)
-            .cloned()
-            .unwrap_or_default(),
+        // A project on a host is paused by its host setting, where a fleet project is paused by
+        // its factory setting.
+        project: match world.project.host {
+            Some(_) => foundry_proto::factory::ProjectFactory {
+                paused: world
+                    .shared
+                    .project_host
+                    .get(&project)
+                    .is_some_and(|host| host.paused),
+                ..Default::default()
+            },
+            None => world
+                .shared
+                .project_factory
+                .get(&project)
+                .cloned()
+                .unwrap_or_default(),
+        },
         machines: world.shared.machines.clone(),
     };
     let mut one = Pass {
@@ -1482,68 +1494,12 @@ fn launched(
 /// up before its session started, and the newest's machine while it waits for its session
 /// (neither given up nor followed by a launch), with whether it is the claim's.
 ///
-/// Keep in step with the readers of the same steps: `progress::read_progress` (the claim's
-/// machine), `resume::moved_to` (`claim-moved`), `resume::read_round` and the feedback round
-/// reader (`resume-machine`, `feedback-machine` and their given-up steps).
+/// Read through `runs::progress::read_placement`, which owns the placement steps' format.
 fn placements(
     events: &[foundry_proto::factory::RunEvent],
 ) -> (usize, bool, Option<(MachineId, bool)>) {
-    /// What one event says of the run's placement.
-    enum Said {
-        /// A placement on the machine, if its id reads, and whether it is the claim's.
-        Placed(Option<MachineId>, bool),
-        GivenUp,
-        Launched,
-    }
-    let gave_up = [
-        resume::CLAIM_GIVEN_UP,
-        resume::MACHINE_GIVEN_UP,
-        feedback::MACHINE_GIVEN_UP,
-    ];
-    let mut count = 0;
-    let mut given_up = false;
-    let mut waiting = None;
-    for event in events {
-        let text = |key: &str| event.data.get(key).and_then(serde_json::Value::as_str);
-        let said = match (event.event.as_str(), text("step")) {
-            (names::SESSION_LAUNCHED, _) => Said::Launched,
-            ("claimed", _) => Said::Placed(text("machine").and_then(machine_id), true),
-            (names::STEP_CHANGED, Some(step)) => {
-                if let Some(machine) = step.strip_prefix(resume::CLAIM_MOVED) {
-                    Said::Placed(machine_id(machine), true)
-                } else if let Some(rest) = step
-                    .strip_prefix(resume::MACHINE)
-                    .or_else(|| step.strip_prefix(feedback::MACHINE))
-                {
-                    Said::Placed(
-                        rest.split_once(' ').and_then(|(_, id)| machine_id(id)),
-                        false,
-                    )
-                } else if gave_up.iter().any(|prefix| step.starts_with(prefix)) {
-                    Said::GivenUp
-                } else {
-                    continue;
-                }
-            }
-            _ => continue,
-        };
-        match said {
-            Said::Placed(machine, claim) => {
-                count += 1;
-                given_up = false;
-                waiting = machine.map(|machine| (machine, claim));
-            }
-            Said::GivenUp => {
-                given_up = true;
-                waiting = None;
-            }
-            Said::Launched => {
-                given_up = false;
-                waiting = None;
-            }
-        }
-    }
-    (count, given_up, waiting)
+    let placement = read_placement(events);
+    (placement.count, placement.given_up, placement.waiting)
 }
 
 /// One unfinished run with what its events say.
@@ -1875,12 +1831,14 @@ impl<'a, 'w> Pass<'a, 'w> {
             }
         };
         match claim {
-            // A claim at a host is left alone, as before a claim could name one: this build
-            // makes no workspace on a host. #360 lifts this.
+            // A claim at a host is the project's own when the project is on that kind of host,
+            // and another factory's otherwise. A project on a host whose own claim names a
+            // machine has a fleet run from before the host was turned on, which the coordinator
+            // refuses while such a run has not ended (#555): it is carried on at that machine.
             Some(Claim::Foundry {
-                target: Target::Host(_),
+                target: Target::Host(kind),
                 ..
-            }) => Ok(Found::Foreign),
+            }) if world.project.host != Some(kind) => Ok(Found::Foreign),
             Some(Claim::Foundry { run, .. })
                 if run.repo().eq_ignore_ascii_case(repo) && run.issue() == issue.number =>
             {
@@ -2167,6 +2125,17 @@ impl<'a, 'w> Pass<'a, 'w> {
                 wait(self, pause.reason().into());
                 continue;
             }
+            // A project on a host claims only while the host answers: its workspace is made
+            // there, and a claim now would only wait on it (a part of #364's rules).
+            if let Some(kind) = world.project.host
+                && !world.view.online(Target::Host(kind))
+            {
+                wait(
+                    self,
+                    format!("host {kind} does not answer, so nothing is claimed"),
+                );
+                continue;
+            }
             if stale {
                 wait(self, STALE_SNAPSHOT.into());
                 continue;
@@ -2279,15 +2248,20 @@ impl<'a, 'w> Pass<'a, 'w> {
                     name: name.clone(),
                 })
                 .collect();
-            // Picked and held under the book's lock: another project's pass may have placed a
-            // run on the machine since this one began.
-            let target = match placing::place_claim(
-                world.view,
-                world.shared,
-                &world.project.login,
-                reserved,
-                &kept,
-            ) {
+            // Placement is not asked for a project on a host: its claim is at the host. A
+            // machine of the fleet is picked and held under the book's lock: another project's
+            // pass may have placed a run on it since this one began.
+            let placed = match world.project.host {
+                Some(kind) => Ok(Target::Host(kind)),
+                None => placing::place_claim(
+                    world.view,
+                    world.shared,
+                    &world.project.login,
+                    reserved,
+                    &kept,
+                ),
+            };
+            let target = match placed {
                 Ok(target) => target,
                 Err(refused) => {
                     give_back(book);
@@ -2319,14 +2293,11 @@ impl<'a, 'w> Pass<'a, 'w> {
                 ClaimOutcome::Claimed { run } => {
                     book.grant(ticket);
                     self.report.claimed.push(run.clone());
-                    // Its machine is held now, whatever the ledger shows of it later.
+                    // Its machine is held now, whatever the ledger shows of it later. A host
+                    // has no machine to hold.
                     book.claimed(ticket, &run);
-                    // Placement answers a machine of the fleet: a host is refused as the fleet
-                    // worker refuses one.
                     let ctx = self.ctx(self.config);
-                    let started = fleet_machine(target)
-                        .map_err(RunError::from)
-                        .and_then(|_| start::advance(&ctx, &run));
+                    let started = start::advance(&ctx, &run);
                     let said = match started {
                         Ok(step) => match step {
                             StartStep::Started { .. } => "claimed, session started".to_owned(),
@@ -3305,7 +3276,7 @@ mod tests {
     use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
     use foundry_proto::record::{MachineSample, Record, Session, Workspace};
     use foundry_proto::settings::{Limits, Machine, SharedSettings};
-    use foundry_proto::state::SessionState;
+    use foundry_proto::state::{SessionState, TerminalState};
 
     use super::*;
     use crate::clock::FakeClock;
@@ -3463,6 +3434,48 @@ mod tests {
         book: Arc<Book>,
         memo: Memo,
         credential: Option<ActingAs>,
+        /// Whether the host of a project on one answers this pass; `None` leaves the fleet's
+        /// view as it is, which reads every host as not answering.
+        host_online: Option<bool>,
+    }
+
+    /// The fleet's view with a host that answers, or does not.
+    struct HostOnline<'a>(&'a StoreView, bool);
+
+    impl FleetView for HostOnline<'_> {
+        fn workspaces_named(&self, p: ProjectId, n: &str) -> Vec<&Record<Workspace>> {
+            self.0.workspaces_named(p, n)
+        }
+        fn archived(&self, w: WorkspaceId) -> bool {
+            self.0.archived(w)
+        }
+        fn session_of(&self, w: WorkspaceId) -> Option<Record<Session>> {
+            self.0.session_of(w)
+        }
+        fn session_state(&self, s: SessionId) -> Option<SessionState> {
+            self.0.session_state(s)
+        }
+        fn terminal(&self, t: TerminalId) -> Option<(TerminalState, Option<i32>)> {
+            self.0.terminal(t)
+        }
+        fn session_turn(&self, s: SessionId) -> Option<&SessionTurn> {
+            self.0.session_turn(s)
+        }
+        fn online(&self, target: Target) -> bool {
+            match target {
+                Target::Host(_) => self.1,
+                Target::Machine(_) => self.0.online(target),
+            }
+        }
+        fn unreachable_for(&self, target: Target) -> Duration {
+            self.0.unreachable_for(target)
+        }
+        fn samples(&self) -> &[Record<MachineSample>] {
+            self.0.samples()
+        }
+        fn held(&self, target: Target) -> Option<&MachineHeld> {
+            self.0.held(target)
+        }
     }
 
     fn limits(max_sessions: u32) -> Limits {
@@ -3567,11 +3580,13 @@ mod tests {
                     login: LOGIN.into(),
                     logins: vec![LOGIN.into()],
                     bot: None,
+                    host: None,
                 },
                 shared,
                 book: Arc::new(Book::default()),
                 memo: Memo::default(),
                 credential: None,
+                host_online: None,
             }
         }
 
@@ -3595,6 +3610,11 @@ mod tests {
         }
 
         fn pass(&mut self) -> PassReport {
+            let hosted = HostOnline(&self.view, self.host_online.unwrap_or(false));
+            let view: &dyn FleetView = match self.host_online {
+                Some(_) => &hosted,
+                None => &self.view,
+            };
             let world = World {
                 credential: self.credential.clone(),
                 project: &self.project,
@@ -3602,7 +3622,7 @@ mod tests {
                 guard: self.guard.as_ref(),
                 tracker: &self.tracker,
                 worker: &self.worker,
-                view: &self.view,
+                view,
                 ledger: &self.ledger,
                 store: &self.store,
                 me: me(),
@@ -4338,6 +4358,168 @@ mod tests {
                 "{:?}",
                 rig.hub.writes()
             );
+        }
+
+        /// On a project that is on Vims, Foundry's claim at the host is the project's own: no
+        /// foreign claim is reported, and the run is carried on from it.
+        #[test]
+        fn a_foundry_claim_at_the_projects_own_host_is_not_foreign() {
+            let mut rig = Rig::new();
+            rig.project.host = Some(foundry_proto::factory::HostKind::Vims);
+            let run = RunId::new(REPO, 5, 1).unwrap();
+            rig.hub.issue(5, &["factory:triage"]);
+            rig.hub
+                .edit(5, |issue| issue.assignees = vec![LOGIN.into()]);
+            rig.hub.comment_as(
+                5,
+                LOGIN,
+                &crate::factory::github::claim_comment(
+                    &run,
+                    &Target::Host(foundry_proto::factory::HostKind::Vims),
+                ),
+            );
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            assert_eq!(report.foreign, vec![], "{report:?}");
+        }
+
+        /// On a project now on Vims, its own claim at a fleet machine is a fleet run from
+        /// before Vims was turned on (#555 refuses the turn-on while one has not ended). It is
+        /// the project's own, not foreign, and its workspace is asked of that machine.
+        #[test]
+        fn a_vims_projects_own_claim_at_a_machine_is_its_own_and_carried_on_there() {
+            let mut rig = Rig::new();
+            rig.project.host = Some(foundry_proto::factory::HostKind::Vims);
+            rig.host_online = Some(true);
+            let run = RunId::new(REPO, 5, 1).unwrap();
+            rig.hub.issue(5, &["factory:triage"]);
+            rig.hub
+                .edit(5, |issue| issue.assignees = vec![LOGIN.into()]);
+            rig.hub.comment_as(
+                5,
+                LOGIN,
+                &crate::factory::github::claim_comment(&run, &Target::Machine(builder_machine())),
+            );
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            assert_eq!(report.foreign, vec![], "{report:?}");
+            let targets: Vec<Target> = rig
+                .worker
+                .inner
+                .calls()
+                .into_iter()
+                .filter_map(|call| match call {
+                    Call::Create { target, .. } => Some(target),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                targets,
+                vec![Target::Machine(builder_machine())],
+                "{report:?}"
+            );
+        }
+
+        /// A claim at another kind of host than the project's own is still another factory's.
+        #[test]
+        fn a_fleet_project_still_reads_a_claim_at_a_host_as_foreign() {
+            let mut rig = Rig::new();
+            assert_eq!(rig.project.host, None);
+            let run = RunId::new(REPO, 5, 1).unwrap();
+            rig.hub.issue(5, &["factory:triage"]);
+            rig.hub
+                .edit(5, |issue| issue.assignees = vec![LOGIN.into()]);
+            rig.hub.comment_as(
+                5,
+                LOGIN,
+                &crate::factory::github::claim_comment(
+                    &run,
+                    &Target::Host(foundry_proto::factory::HostKind::Vims),
+                ),
+            );
+            let report = rig.pass();
+            assert_eq!(report.foreign.len(), 1, "{report:?}");
+        }
+
+        /// A project on Vims claims at its host, and placement is asked of no machine: a
+        /// machine of the fleet is online and would be placed on if it were asked, and the claim
+        /// names `vims` and no machine.
+        #[test]
+        fn a_vims_project_claims_at_its_host_with_no_placement() {
+            let mut rig = Rig::new();
+            rig.project.host = Some(foundry_proto::factory::HostKind::Vims);
+            rig.host_online = Some(true);
+            rig.hub.ready(5);
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            assert_eq!(rig.claimed_issues(), vec![5], "{:?}", rig.hub.writes());
+            assert_eq!(report.claimed.len(), 1);
+            let claim: Vec<String> = rig
+                .hub
+                .writes()
+                .into_iter()
+                .filter(|w| w.contains("foundry:claim"))
+                .collect();
+            assert!(claim.iter().all(|w| w.contains(" vims -->")), "{claim:?}");
+            let machine = builder_machine().to_string();
+            assert!(
+                rig.hub.writes().iter().all(|w| !w.contains(&machine)),
+                "{:?}",
+                rig.hub.writes()
+            );
+        }
+
+        /// A project on a host claims nothing while the host does not answer, and each ready
+        /// issue says so.
+        #[test]
+        fn a_vims_project_claims_nothing_while_vims_does_not_answer() {
+            let mut rig = Rig::new();
+            rig.project.host = Some(foundry_proto::factory::HostKind::Vims);
+            rig.host_online = Some(false);
+            rig.hub.ready(5);
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            assert!(rig.claimed_issues().is_empty());
+            let reason = waiting_reason(&report, 5).expect("a reason");
+            assert!(reason.contains("does not answer"), "{reason}");
+        }
+
+        /// A project on a host is paused by its own host setting, as a fleet project is by its
+        /// factory setting.
+        #[test]
+        fn a_paused_vims_project_claims_nothing_and_says_why() {
+            use foundry_proto::factory::{HostOptions, ProjectHost, VimsOptions};
+            let mut rig = Rig::new();
+            rig.project.host = Some(foundry_proto::factory::HostKind::Vims);
+            rig.host_online = Some(true);
+            rig.shared.project_host.insert(
+                project_id(),
+                ProjectHost {
+                    on: true,
+                    paused: true,
+                    login: LOGIN.into(),
+                    options: HostOptions::Vims(VimsOptions::default()),
+                },
+            );
+            rig.hub.ready(5);
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            assert!(rig.claimed_issues().is_empty());
+            assert_eq!(
+                waiting_reason(&report, 5).as_deref(),
+                Some("claims are paused for this project")
+            );
+        }
+
+        /// A fleet project with no machine to place on claims nothing, as before.
+        #[test]
+        fn a_fleet_project_with_no_machine_still_claims_nothing() {
+            let mut rig = Rig::new();
+            rig.view = StoreView::default();
+            rig.hub.ready(5);
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            assert!(rig.claimed_issues().is_empty());
         }
 
         /// The project's GitHub App bot posts claim comments as the factory's login did: the
@@ -10285,7 +10467,7 @@ mod tests {
         /// The builder's sample at `version` shows `sessions`, and, with `ready`, the
         /// workspace of issue 5 is set up, so a run of 5 starts its session in its claim's
         /// own advance.
-        fn builder_at(version: u64, sessions: u32, ready: bool) -> StoreView {
+        pub(super) fn builder_at(version: u64, sessions: u32, ready: bool) -> StoreView {
             builder_of(version, sessions, ready).build()
         }
 
@@ -10343,13 +10525,13 @@ mod tests {
         }
 
         /// The session a run of issue 5 starts, in the workspace `builder_at` sets up.
-        fn session_5() -> SessionId {
+        pub(super) fn session_5() -> SessionId {
             SessionId(uuid::Uuid::from_u128(0x79))
         }
 
         /// As `builder_at`, and the record of `session_5` on the builder at `session_at`: the
         /// builder's samples newer than it count the session.
-        fn builder_showing(version: u64, sessions: u32, session_at: u64) -> StoreView {
+        pub(super) fn builder_showing(version: u64, sessions: u32, session_at: u64) -> StoreView {
             builder_of(version, sessions, false)
                 .session(Record {
                     owner: builder_machine(),
@@ -10898,6 +11080,195 @@ mod tests {
             y.hub.ready(7);
             let theirs = y.pass();
             assert_eq!(y.claimed_issues(), vec![7], "{theirs:?}");
+        }
+    }
+
+    /// #503: one project's own passes, run one after another before the builder samples again,
+    /// place no more runs on it than its `max_sessions` leaves room for.
+    mod one_project_s_passes_and_a_machine_s_session_limit {
+        use super::*;
+
+        /// The six issues the tests make ready or place.
+        const READY: [u64; 6] = [11, 12, 13, 14, 15, 16];
+
+        /// One project whose only machine is the builder, which takes four sessions and whose
+        /// newest sample shows none, with the fleet's run slots not the limit.
+        fn one_project() -> Rig {
+            let mut rig = Rig::new();
+            rig.fleet_settings(|f| f.max_runs = 20);
+            rig.shared.limits.insert(builder_machine(), limits(4));
+            rig
+        }
+
+        /// The issues of `issues` claimed on the builder, as the ledger records them.
+        fn placed_on_the_builder(rig: &Rig, issues: &[u64]) -> Vec<u64> {
+            issues
+                .iter()
+                .copied()
+                .filter(|issue| {
+                    rig.ledger
+                        .read(&RunId::new(REPO, *issue, 1).unwrap())
+                        .is_ok_and(|events| {
+                            events.iter().any(|e| {
+                                e.event == "claimed"
+                                    && e.data["machine"].as_str()
+                                        == Some(&builder_machine().to_string())
+                            })
+                        })
+                })
+                .collect()
+        }
+
+        /// The ready issues the passes left waiting, each with "no machine can take it now".
+        fn waiting_for_a_machine(report: &PassReport, issues: &[u64]) -> Vec<u64> {
+            issues
+                .iter()
+                .copied()
+                .filter(|issue| {
+                    waiting_reason(report, *issue)
+                        .is_some_and(|reason| reason.starts_with("no machine can take it now"))
+                })
+                .collect()
+        }
+
+        /// Six issues made ready two at a time, a pass after each two, then two passes more, all
+        /// before the builder's next sample: each pass's claims count the runs the passes before
+        /// it placed. Four runs are placed on the builder, and the other two wait for a machine.
+        #[test]
+        fn several_passes_before_the_next_sample_place_four_runs_on_a_machine_of_four() {
+            let mut rig = one_project();
+            let mut last = None;
+            for pass in 0..5 {
+                for issue in READY.chunks(2).nth(pass).unwrap_or_default() {
+                    rig.hub.ready(*issue);
+                }
+                let report = rig.pass();
+                assert_eq!(report.failed, None, "{report:?}");
+                last = Some(report);
+            }
+            let last = last.unwrap();
+            let placed = placed_on_the_builder(&rig, &READY);
+            assert_eq!(placed.len(), 4, "{placed:?}: {last:?}");
+            assert_eq!(rig.claimed_issues().len(), 4, "{last:?}");
+            let left: Vec<u64> = READY.into_iter().filter(|i| !placed.contains(i)).collect();
+            assert_eq!(waiting_for_a_machine(&last, &left), left, "{last:?}");
+        }
+
+        /// A run of `issue` placed on the builder with its events as the coordinator's store
+        /// held them on 2026-11-29: approved, claimed on the builder, `ready→triage`, its
+        /// workspace asked for and made, and no session launched. Its issue is in `triage`,
+        /// assigned to the login.
+        fn placed_as_on_the_day(rig: &Rig, issue: u64) {
+            let run = RunId::new(REPO, issue, 1).unwrap();
+            let cause = Cause::new(CauseStep::Start, "test");
+            let step = |step: String| Event::StepChanged { step };
+            let workspace = uuid::Uuid::from_u128(0x5030_0000 + u128::from(issue));
+            for event in [
+                step(format!("approved {LABELED_AT}")),
+                Event::Claimed {
+                    machine: builder_machine().to_string(),
+                    github_user: LOGIN.into(),
+                },
+                Event::StateChanged {
+                    from: State::Ready,
+                    to: State::Triage,
+                },
+                step(format!("workspace-requested fac/{issue}-1")),
+                step(format!("workspace-created {workspace}")),
+            ] {
+                rig.ledger.write(&run, &event, &cause).unwrap();
+            }
+            rig.hub.issue(issue, &["factory:triage"]);
+            rig.hub
+                .edit(issue, |issue| issue.assignees = vec![LOGIN.into()]);
+        }
+
+        /// Two runs of the six are placed on the builder as on the day, and the other four are
+        /// ready. The book is new and has never held the two runs. With `restarted`, it is
+        /// seeded from the ledger as the service seeds it when the daemon starts, and already
+        /// counts them on the builder before any pass; without, the first pass's own read of
+        /// the ledger is what counts them. Several passes before the builder's next sample place
+        /// two more runs on it, four in all, and the last two wait for a machine.
+        fn placed_runs_as_on_the_day_and_several_passes(restarted: bool) {
+            let mut rig = one_project();
+            let (earlier, ready) = READY.split_at(2);
+            for issue in earlier {
+                placed_as_on_the_day(&rig, *issue);
+            }
+            for issue in ready {
+                rig.hub.ready(*issue);
+            }
+            if restarted {
+                seed(&rig.book, &rig.ledger, project_id(), REPO).unwrap();
+                assert_eq!(
+                    rig.book.lock().counted(&rig.view).get(&builder_machine()),
+                    Some(&2),
+                    "the seeded book holds the two runs on the builder"
+                );
+            }
+            let mut last = None;
+            for _ in 0..5 {
+                let report = rig.pass();
+                assert_eq!(report.failed, None, "{report:?}");
+                last = Some(report);
+            }
+            let last = last.unwrap();
+            for issue in earlier {
+                let events = rig
+                    .ledger
+                    .read(&RunId::new(REPO, *issue, 1).unwrap())
+                    .unwrap();
+                assert!(
+                    events.iter().all(|e| e.event != "session_launched"),
+                    "no session of {issue} launched: {events:?}"
+                );
+            }
+            let placed = placed_on_the_builder(&rig, &READY);
+            assert_eq!(placed.len(), 4, "{placed:?}: {last:?}");
+            assert_eq!(rig.claimed_issues().len(), 2, "{last:?}");
+            let left: Vec<u64> = READY.into_iter().filter(|i| !placed.contains(i)).collect();
+            assert_eq!(left.len(), 2, "{left:?}");
+            assert_eq!(waiting_for_a_machine(&last, &left), left, "{last:?}");
+        }
+
+        #[test]
+        fn runs_placed_as_on_the_day_count_toward_the_limit_in_a_book_that_never_held_them() {
+            placed_runs_as_on_the_day_and_several_passes(false);
+        }
+
+        #[test]
+        fn runs_placed_as_on_the_day_count_toward_the_limit_after_a_restart() {
+            placed_runs_as_on_the_day_and_several_passes(true);
+        }
+
+        /// One project's run whose session the builder's samples show is counted once, by the
+        /// samples: with two sessions allowed and one running, this project's next pass places
+        /// one more run, and no third.
+        #[test]
+        fn a_placed_run_whose_session_the_samples_show_is_not_counted_twice() {
+            use super::one_machine_s_session_limit_across_projects::{
+                builder_at, builder_showing, session_5,
+            };
+            let mut rig = one_project();
+            rig.shared.limits.insert(builder_machine(), limits(2));
+            rig.worker.inner.on_start_session(Ok(session_5()));
+            rig.view = builder_at(3, 0, true);
+            rig.hub.ready(5);
+            let report = rig.pass();
+            assert!(
+                report
+                    .runs
+                    .iter()
+                    .any(|(run, said)| run.issue() == 5 && said.contains("session started")),
+                "{report:?}"
+            );
+            rig.view = builder_showing(5, 1, 4);
+            rig.hub.ready(7);
+            rig.hub.ready(9);
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            assert_eq!(rig.claimed_issues(), vec![5, 7], "{report:?}");
+            assert_eq!(waiting_for_a_machine(&report, &[9]), vec![9], "{report:?}");
         }
     }
 

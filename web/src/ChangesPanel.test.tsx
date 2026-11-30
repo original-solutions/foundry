@@ -41,7 +41,7 @@ describe("ChangesPanel", () => {
   it("reads the workspace's changes and sums them up against its base", async () => {
     const { calls, panel } = await opened(json(200, changes));
     await waitFor(() => expect(panel.textContent).toContain("+3"));
-    expect(calls[0]).toEqual({ url: "/api/workspaces/w1/changes", method: "GET", body: undefined });
+    expect(calls[0]).toEqual({ url: "/api/workspaces/w1/changes", method: "POST", body: undefined });
     expect(panel.textContent).toContain("fix-login");
     expect(panel.textContent).toContain("main");
     expect(panel.textContent).toContain("−1");
@@ -59,6 +59,8 @@ describe("ChangesPanel", () => {
     expect(added.map((r) => r.textContent)).toEqual(["5+const b = 3;", "6+const c = 4;"]);
     expect(within(file).getByRole("row", { name: /^removed/ }).textContent).toBe("5-const b = 2;");
     expect(file.textContent).toContain("Uncommitted");
+    // On a phone too: the head counts "1 uncommitted", and this is where it says which file.
+    expect(within(file).getByText("Uncommitted").className).not.toContain("hidden");
 
     const binary = within(panel).getByRole("region", { name: "logo.png" });
     expect(binary.textContent).toMatch(/not shown/i);

@@ -1,6 +1,6 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { Fragment, useId, useRef, useState, type FC, type FormEvent, type ReactNode } from "react";
+import { Fragment, useId, useRef, useState, type FC, type FormEvent, type ReactNode, type Ref } from "react";
 import type { Priority, Project, ProjectFactory } from "./api";
 import { setComposerProject } from "./composerDraft";
 import { coverage } from "./coverage";
@@ -389,7 +389,20 @@ export function RemoveRefusal({ project, removal }: { project: Project; removal:
  * late is not made twice. `onAdded` is given the new project's id. `heading` goes above the
  * fields, and `children` (a dialog's Close) before Add.
  */
-export function AddProjectForm({ onAdded, className, heading, children }: { onAdded: (id: string) => void; className: string; heading?: ReactNode; children?: ReactNode }) {
+export function AddProjectForm({
+  onAdded,
+  className,
+  heading,
+  nameRef,
+  children,
+}: {
+  onAdded: (id: string) => void;
+  className: string;
+  heading?: ReactNode;
+  /** Name's field, for a dialog that starts the keyboard there. */
+  nameRef?: Ref<HTMLInputElement>;
+  children?: ReactNode;
+}) {
   const [name, setName] = useState("");
   const [repo, setRepo] = useState("");
   /** The id the typed project is added under, until it is added or the typing changes. */
@@ -422,7 +435,7 @@ export function AddProjectForm({ onAdded, className, heading, children }: { onAd
       {heading}
       <label className="block text-xs text-neutral-400">
         Name
-        <input name="name" autoComplete="off" spellCheck={false} value={name} onChange={(e) => typed(setName)(e.target.value)} placeholder="foundry" className={field} />
+        <input ref={nameRef} name="name" autoComplete="off" spellCheck={false} value={name} onChange={(e) => typed(setName)(e.target.value)} placeholder="foundry" className={field} />
       </label>
       <label className="block text-xs text-neutral-400">
         Repo URL

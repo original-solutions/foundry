@@ -60,7 +60,7 @@ function stub(read: () => Response | Promise<Response>, stop?: () => Response | 
   return calls;
 }
 
-const posts = (calls: Call[]) => calls.filter((c) => c.method === "POST");
+const posts = (calls: Call[]) => calls.filter((c) => c.method === "POST" && !c.url.endsWith("/changes"));
 
 const studio = { id: ME, name: "studio" };
 const attic = { id: OTHER, name: "attic" };
@@ -96,6 +96,8 @@ describe("ArchiveDialog", () => {
     expect(dialog.textContent).toContain("fix-login");
 
     const kept = await within(dialog).findByRole("region", { name: "Kept on fix-login" });
+    // The heading is set in capitals; the branch keeps the case git knows it by.
+    expect(within(kept).getByText("fix-login").classList.contains("normal-case")).toBe(true);
     expect(kept.textContent).toContain("abc1234");
     expect(kept.textContent).toContain("Check the session on login");
     expect(kept.textContent).toContain("Add the login form");

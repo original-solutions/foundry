@@ -395,8 +395,8 @@ describe("Fleet alerts", () => {
     expect(group.textContent).not.toContain("need attention");
   });
 
-  it("gives a machine offline, disk low and gateway unhealthy item one line with its machine and a Machines link", async () => {
-    const items = [offline, as("disk_low"), as("gateway_unhealthy")];
+  it("gives a machine offline and disk low item one line with its machine and a Machines link", async () => {
+    const items = [offline, as("disk_low")];
     lists = [items];
     await renderApp(<Alerts />);
     const group = await screen.findByRole("region", { name: "Fleet alerts" });
@@ -406,6 +406,30 @@ describe("Fleet alerts", () => {
       expect(within(line).getByRole("link", { name: "Machines" }).getAttribute("href")).toBe("/machines");
       expect(within(line).queryByText(item.todo)).toBeNull();
     }
+  });
+
+  it("links a gateway unhealthy item to its machine's settings, where the gateway keys are set", async () => {
+    const item = as("gateway_unhealthy");
+    lists = [[item]];
+    await renderApp(<Alerts />);
+    const group = await screen.findByRole("region", { name: "Fleet alerts" });
+    const line = within(group).getByText(item.what).closest("li")!;
+    expect(within(line).getByText("build-box")).toBeTruthy();
+    expect(within(line).getByRole("link", { name: "Settings" }).getAttribute("href")).toBe(`/settings/machines/${item.machine}`);
+    expect(within(line).queryByRole("link", { name: "Machines" })).toBeNull();
+  });
+
+  it("opens a one-line alert of one line to its whole text and what to do, without saying what happened twice", async () => {
+    const what = "The gateway cannot be checked: the secret gateway-management is not set";
+    lists = [[as("gateway_unhealthy", { what, todo: "Set it on the machine's page" })]];
+    await renderApp(<Alerts />);
+    const group = await screen.findByRole("region", { name: "Fleet alerts" });
+    const line = within(group).getByRole("button", { name: what });
+    fireEvent.click(line);
+    expect(within(group).getAllByText(what)).toHaveLength(1);
+    // Open, the line wraps, so a phone shows all of it.
+    expect(within(line).getByText(what).classList.contains("truncate")).toBe(false);
+    expect(within(group).getByText("Set it on the machine's page")).toBeTruthy();
   });
 
   it("cuts a line's what to its first line and keeps the whole, and what to do, in its title", async () => {
