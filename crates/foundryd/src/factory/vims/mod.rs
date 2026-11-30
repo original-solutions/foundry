@@ -10,14 +10,16 @@
 //! only through the child's environment, named by `--token-ref env:FOUNDRY_VIMS_TOKEN`.
 //!
 //! Vims is the first host of several (P2c, "Hosts"). What is here is Vims's own. The acting
-//! coordinator calls it to check a turn-on ([`rules`]); the Vims host does for the rest, once it
-//! is built.
+//! coordinator calls it to check a turn-on ([`rules`]), and the Vims host's [`worker`] to make
+//! and set up a run's build workspace.
 
 pub mod answer;
 pub mod cli;
 pub mod fake;
+pub mod ids;
 pub mod keys;
 pub mod rules;
+pub mod worker;
 
 use std::fmt;
 
