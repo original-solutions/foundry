@@ -72,7 +72,7 @@ No hook says the denial was taken, so the test reads the screen after the answer
 3. **Answering yes posts none of the seven hooks.** From the answer until the tool's `PostToolUse`, the session shows `waiting for you` while the tool runs. For a long command that is the whole run.
 4. **The permission mode is the machine's.** `sessions` passes no `--permission-mode`. On the machine the test was written on, 2.1.322 started in auto mode, which answers permission dialogs itself. Whether a session in auto mode ever posts `Notification`, and so ever shows `waiting for you`, was not checked.
 
-Claude Code has hook events `sessions` does not register, such as `PermissionRequest` and `PostToolUseFailure`. The test cannot see them, so whether one marks an interrupt or a permission answer is unchecked. The `sessions` issue that adds a rule for gap 1 should register them and look before it picks one.
+Claude Code has hook events `sessions` does not register for a plain session, such as `PermissionRequest` and `PostToolUseFailure`. A factory session registers `PermissionRequest` (see "The permission prompt"). The test cannot see them, so whether one marks an interrupt or a permission answer is unchecked. The `sessions` issue that adds a rule for gap 1 should register them and look before it picks one.
 
 ## The first prompt
 
@@ -134,3 +134,19 @@ Seen with **Claude Code 2.1.322** on macOS, on 2026-11-29:
 
 - In the factory test's fresh config folder, with the key left out, the session stopped at "New MCP server found in this project: contract-probe" and the test failed. With the key in the file given to `--settings`, it started with no prompt and passed.
 - The plain test, which runs under the user's state file but passes `--setting-sources ""` (see "Where the test differs from a real session"), showed no prompt even with the key left out. Neither the user's settings nor their state file held `enableAllProjectMcpServers` or `enabledMcpjsonServers`. `--setting-sources ""`, which the factory start does not pass, is one possible reason the prompt did not show; it was not tested. The plain test passes with the key too. The factory test is the one that shows the key is needed.
+
+## The permission prompt
+
+A factory session runs with `--dangerously-skip-permissions`, yet Claude Code still asks a person about some calls: "Claude needs your permission". No allow rule or permission mode answers these. They are its safety checks on a call it cannot resolve before it runs, such as `rm -rf` of a command substitution's output (`rm -rf "$(cat .factory/warp-dir)"`) or of a relative glob after a `cd`. A background subagent's call asks too. Nobody watches a factory session, so each dialog stopped the run until the factory released the issue as "the session stopped to wait for a person" (#624).
+
+`factory_settings_json` registers a `PermissionRequest` hook with matcher `*`. It posts the request to the daemon, as every hook does, then prints a decision that refuses the call:
+
+```json
+{"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": {"behavior": "deny", "message": "<claude::PERMISSION_REFUSED>"}}}
+```
+
+Claude Code shows no dialog, the call does not run, and the agent reads the message: do the step another way that needs no approval, or end with `FACTORY-STOP: stuck`. The hook prints the refusal whatever the post did, so a session never waits while the daemon is down. Refusing is the safe answer: the calls bypass mode still asks about are the ones Claude Code cannot check, and a refused call has not run. A plain session registers no `PermissionRequest` hook.
+
+The daemon keeps what the request asked about: `Tool:` and the tool's name, then `Command:` and the shell command, or `Input:` and what another tool acts on, then `Asked by:` when a subagent made the call. If a dialog shows after all, the `Notification` that follows makes the session wait, and its question is Claude Code's message followed by those lines, so the `stuck` reason and the issue comment name the call. A prompt, a `Stop` or that question drops the kept request, so it is never put on a later question.
+
+`a_factory_session_refuses_a_permission_request_and_never_waits_on_it` asks a factory session to run `rm -rf "$(cat target.txt)"` and checks that a `PermissionRequest` naming `Bash` and the command arrives, no `Notification` asks, the turn ends with `Stop`, the turn's record holds no question, and the folder is still there. It is `#[ignore]` and runs only with `FOUNDRY_CONTRACT=1`. It was written against **Claude Code 2.1.332** and has not been run against the model yet.
