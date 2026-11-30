@@ -507,6 +507,8 @@ impl VimsWorker<'_> {
                 )))
             }
             Came::Refused(refusal) => {
+                // A refusal for no limit settles the start: it waits on Vims no more.
+                self.state.clear_wait(workspace, self.now_ms());
                 let vims_id = entry
                     .vims_id
                     .as_deref()
@@ -523,9 +525,12 @@ impl VimsWorker<'_> {
                     "Vims refused the workspace's start: {refusal}"
                 ))))
             }
-            Came::Failed(why) => Err(WorkerError::Failed(format!(
-                "the workspace's start failed: {why}"
-            ))),
+            Came::Failed(why) => {
+                self.state.clear_wait(workspace, self.now_ms());
+                Err(WorkerError::Failed(format!(
+                    "the workspace's start failed: {why}"
+                )))
+            }
         }
     }
 

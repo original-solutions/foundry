@@ -981,22 +981,28 @@ impl Step<'_, '_> {
 /// (spec, `limits.minutes`), so the running stint ends at the wall clock, not at the
 /// sleep-counting clock of [`RunContext::clock`], whose readings are never compared with a
 /// stored record. See [`time_limit_at`].
-#[cfg(test)]
-pub fn time_limit(ctx: &RunContext<'_>, run: &RunId) -> Result<LimitStep, RunError> {
-    time_limit_excusing(ctx, run, &[])
-}
-
-/// [`time_limit`] with the part of `excused` that falls in the running stint left out of the
-/// time worked. Each span is (start, end) in milliseconds on the ledger's stamping base: a time
-/// a run on a host waited on a refusal for quota, credit or a member's limit, or for room (P2c,
-/// "Claiming"), which does not count toward `limits.minutes`. A wait before the stint began, in
-/// `pr-open` or in an earlier stint, excuses nothing.
-pub fn time_limit_excusing(
+///
+/// The part of `excused` that falls in the periods the run counts is left out of the time
+/// worked ([`worked_ms`]). Each span is (start, end) in milliseconds on the ledger's stamping
+/// base: a time a run on a host waited on a refusal for quota, credit or a member's limit, or for
+/// room (P2c, "Claiming"), which does not count toward `limits.minutes`. A wait before the run's
+/// last return to building, or in `pr-open`, excuses nothing. A fleet run gives none.
+pub fn time_limit(
     ctx: &RunContext<'_>,
     run: &RunId,
     excused: &[(u64, u64)],
 ) -> Result<LimitStep, RunError> {
-    time_limit_excusing_at(ctx, run, crate::factory::ledger::system_ms(), excused)
+    time_limit_at(ctx, run, crate::factory::ledger::system_ms(), excused)
+}
+
+/// The milliseconds a run has worked by `now_ms`: its closed periods and the stint under way,
+/// less the part of them in `excused` ([`excused_in`]). What `limits.minutes` is held to, and
+/// what the Factory view shows as `minutes_used`.
+pub(crate) fn worked_ms(seen: &Seen, now_ms: u64, excused: &[(u64, u64)]) -> u64 {
+    let open = seen
+        .working_since
+        .map_or(0, |since| elapsed_ms(since, now_ms));
+    (seen.worked_ms + open).saturating_sub(excused_in(seen, excused, now_ms))
 }
 
 /// How much of the time a run counts as worked, the periods it has closed and the stint that is
@@ -1079,13 +1085,7 @@ fn advance_can_finish_questions(ctx: &RunContext<'_>, seen: &Seen) -> bool {
 /// the words it decided on), and a launch sent with no session recorded. A pull request that was reported
 /// does not skip the run (spec, `limits.minutes`): the time a gate ran and the checks were
 /// waited for are already left out of [`Seen::worked_ms`].
-#[cfg(test)]
-fn time_limit_at(ctx: &RunContext<'_>, run: &RunId, now_ms: u64) -> Result<LimitStep, RunError> {
-    time_limit_excusing_at(ctx, run, now_ms, &[])
-}
-
-/// [`time_limit_at`] with `excused` left out of the time worked.
-fn time_limit_excusing_at(
+fn time_limit_at(
     ctx: &RunContext<'_>,
     run: &RunId,
     now_ms: u64,
@@ -1130,10 +1130,7 @@ fn time_limit_excusing_at(
     if seen.thread_id.is_none() && seen.launch_sent {
         return skipped("has a launch that was sent and no session recorded");
     }
-    let open = seen
-        .working_since
-        .map_or(0, |since| elapsed_ms(since, now_ms));
-    let worked = (seen.worked_ms + open).saturating_sub(excused_in(&seen, excused, now_ms));
+    let worked = worked_ms(&seen, now_ms, excused);
     if worked <= ctx.config.limits.minutes.saturating_mul(60_000) {
         return Ok(LimitStep::Within);
     }
@@ -4018,7 +4015,7 @@ mod tests {
     }
 
     fn try_limit(rig: &Rig, run: &RunId, cell: &AtomicU64) -> Result<LimitStep, RunError> {
-        time_limit_at(&rig.ctx(), run, cell.load(Ordering::SeqCst))
+        time_limit_at(&rig.ctx(), run, cell.load(Ordering::SeqCst), &[])
     }
 
     /// A run building since [`T0`], with its pull request #12 an open draft and its session
@@ -4088,8 +4085,7 @@ mod tests {
                 let (rig, run, cell) = timed_built();
                 clock_to(&cell, LIMIT_MS + 5_000);
                 let step =
-                    time_limit_excusing_at(&rig.ctx(), &run, cell.load(Ordering::SeqCst), spans)
-                        .unwrap();
+                    time_limit_at(&rig.ctx(), &run, cell.load(Ordering::SeqCst), spans).unwrap();
                 let want = if within {
                     LimitStep::Within
                 } else {
@@ -4506,7 +4502,7 @@ mod tests {
                 let run = run_id(1);
                 building(&rig, &run);
                 start_the_session(&rig);
-                let step = time_limit(&rig.ctx(), &run).unwrap();
+                let step = time_limit(&rig.ctx(), &run, &[]).unwrap();
                 if stops {
                     assert_eq!(step, stopped(TIME_LIMIT));
                 } else {

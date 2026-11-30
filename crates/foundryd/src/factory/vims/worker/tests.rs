@@ -4070,3 +4070,42 @@ fn a_run_that_ended_leaves_nothing_of_its_waits_behind() {
 }
 
 mod turns;
+
+#[test]
+fn a_wake_s_refusal_wait_ends_when_its_retry_settles_another_way() {
+    let running = r#"{"id":"wsp_1","status":"running"}"#;
+    let paused = r#"{"id":"wsp_1","status":"paused"}"#;
+    for (retry, shown, done) in [
+        (
+            Reply::refused("PRECONDITION_FAILED", "busy"),
+            Some(running),
+            true,
+        ),
+        (
+            Reply::refused("PRECONDITION_FAILED", "busy"),
+            Some(paused),
+            false,
+        ),
+        (
+            Reply::ok(r#"{"id":"op_s2","status":"failed"}"#),
+            None,
+            false,
+        ),
+    ] {
+        let rig = Rig::new();
+        at_rest(&rig);
+        rig.fake
+            .on("start", Reply::refused("CREDIT_EXHAUSTED", "out of credit"));
+        assert!(rig.paced(100, 100).wake(build_id()).is_err());
+        rig.fake.on("start", retry);
+        if let Some(shown) = shown {
+            rig.on("show", shown);
+        }
+        assert_eq!(rig.paced(100, 200).wake(build_id()).is_ok(), done);
+        let after = rig.paced(100, 400);
+        assert_eq!(Worker::host_state(&after).unwrap().waits, None);
+        let place = rig.place(&after);
+        assert_eq!(place.waits_on, None);
+        assert_eq!(place.excused, [(100_000, 200_000)]);
+    }
+}

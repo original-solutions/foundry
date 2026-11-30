@@ -140,6 +140,18 @@ pub struct HostState {
     pub unasked: Option<String>,
 }
 
+/// The order a pass gives room in on a host (P2c, "Claiming"): wakes, then gates, then resumes,
+/// feedback rounds and the retries of refused creates, then claims. The pass works its runs in
+/// this order, and a host's step held back for room keeps the steps of later turns back for the
+/// rest of the pass.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Turn {
+    Wake = 0,
+    Gate = 1,
+    Round = 2,
+    Claim = 3,
+}
+
 /// A run's place on its host, as its worker knows it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HostPlace {
@@ -236,8 +248,9 @@ pub trait Worker: Send + Sync {
 
     /// Whether the host has room for one more step that starts a workspace: the conditions of
     /// "Claiming" hold, and the vCPU in use leaves room for the machine of the gate's template
-    /// when `gate`, else the build template's. `Err` says why not, and nothing was asked of the
-    /// host's machines. The fleet always has room.
+    /// when `gate`, else the build template's. `Err` says why not. Nothing is changed on the
+    /// host: it may look its workspaces up read-only, once a pass, to count what runs. The fleet
+    /// always has room.
     fn room(&self, _gate: bool) -> Result<(), String> {
         Ok(())
     }

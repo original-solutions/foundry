@@ -1141,6 +1141,8 @@ impl VimsWorker<'_> {
         why: String,
     ) {
         let workspace = workspace_id(run, entry.role);
+        // The start is not sent again: it waits on a refusal no more.
+        self.state.clear_wait(workspace, self.now_ms());
         let Some(vims_id) = entry.vims_id.as_deref() else {
             return;
         };

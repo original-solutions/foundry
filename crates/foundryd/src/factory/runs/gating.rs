@@ -528,6 +528,24 @@ pub fn gate_running(events: &[RunEvent]) -> bool {
         .is_some_and(|req| !req.archived && req.left.is_none() && !req.cnr)
 }
 
+/// Whether `events` show a gate that holds one of the fleet's gate slots: one in flight
+/// ([`gate_running`]) that is made, or that was placed on a machine of the fleet. A gate placed
+/// at a host holds none while it waits for room or for its build workspace's pause, before its
+/// workspace is made (P2c, V9: a slot is held by a step whose workspace exists): it takes one
+/// when it is made.
+pub fn gate_holds_slot(events: &[RunEvent]) -> bool {
+    Log::read(events).reqs.last().is_some_and(|req| {
+        !req.archived
+            && req.left.is_none()
+            && !req.cnr
+            && (req.created.is_some()
+                || !matches!(req.machine.parse::<Target>(), Ok(Target::Host(_))))
+    })
+}
+
+/// Why a gate at a host that waited is not made yet: no gate slot is free for it.
+pub const NO_GATE_SLOT: &str = "no gate slot is free, so the gate waits for one";
+
 /// Why a gate in flight on a machine that is not gone could not run when the interruption of
 /// its run's session stopped it: the words of its `gate-could-not-run` step.
 pub const GATE_CUT_OFF: &str = "the build session was interrupted";
@@ -1837,7 +1855,9 @@ impl Gate<'_, '_> {
                 || log.moved.contains(&attempt)
         };
         match log.reqs.last() {
-            Some(req) if !req.cnr && req.ended.is_none() => return self.read_gate(req.clone()),
+            Some(req) if !req.cnr && req.ended.is_none() => {
+                return self.read_gate(req.clone(), slots, false);
+            }
             Some(req) if req.ended.is_some() && !closed(req.attempt) => {
                 return self.settle(req.clone(), turn);
             }
@@ -1967,7 +1987,7 @@ impl Gate<'_, '_> {
             machine: target.to_string(),
             ..Req::default()
         };
-        self.read_gate(req)
+        self.read_gate(req, slots, true)
     }
 
     // ----- an attempt gated in CI -----
@@ -2410,8 +2430,15 @@ impl Gate<'_, '_> {
         }
     }
 
-    /// The gate `req` placed: asked for if it was not, then its terminal read.
-    fn read_gate(&self, req: Req) -> Result<GateStep, RunError> {
+    /// The gate `req` placed: asked for if it was not, then its terminal read. A gate at a host
+    /// that was not placed in this pass held no gate slot while it waited, so it takes one from
+    /// `slots` when it is made, or waits for one.
+    fn read_gate(
+        &self,
+        req: Req,
+        slots: &mut Slots,
+        placed_now: bool,
+    ) -> Result<GateStep, RunError> {
         let ctx = self.ctx;
         let bad_machine = || RunError::Invalid(format!("the gate's machine {:?}", req.machine));
         let target: Target = req.machine.parse().map_err(|_| bad_machine())?;
@@ -2449,6 +2476,14 @@ impl Gate<'_, '_> {
                     ctx.held()?;
                     if let Err(reason) = ctx.worker.gate_room(self.run, req.k) {
                         return Ok(GateStep::Waiting { reason });
+                    }
+                    if !placed_now {
+                        if slots.gates_free == 0 {
+                            return Ok(GateStep::Waiting {
+                                reason: NO_GATE_SLOT.into(),
+                            });
+                        }
+                        slots.gates_free -= 1;
                     }
                 }
                 return match ctx.create(target, request) {
@@ -9676,6 +9711,46 @@ mod tests {
             let (mut rig, run, _hub) = built();
             place(&mut rig, &run, 1, 1);
             assert!(rig.worker.rooms().is_empty());
+        }
+
+        /// A gate at a host holds no gate slot while it waits, so one that waited takes a slot
+        /// when it is made, and waits for one when none is free (P2c, V9).
+        #[test]
+        fn a_gate_that_waited_takes_a_gate_slot_when_it_is_made_and_waits_for_one() {
+            let (rig, run) = requested();
+            let mut none_free = Slots {
+                runs_free: 0,
+                gates_free: 0,
+            };
+            assert_eq!(
+                advance(&rig.ctx(), &run, &shared(), &mut none_free).unwrap(),
+                GateStep::Waiting {
+                    reason: NO_GATE_SLOT.into()
+                }
+            );
+            assert_eq!(creates(&rig), 0);
+            assert!(spent_no_retry(&rig, &run));
+            let mut one_free = open_slots();
+            let _ = advance(&rig.ctx(), &run, &shared(), &mut one_free);
+            assert_eq!(creates(&rig), 1);
+            assert_eq!(one_free.gates_free, 0, "the gate took the slot");
+        }
+
+        #[test]
+        fn a_gate_at_a_host_holds_a_gate_slot_only_once_it_is_made() {
+            let (rig, run) = requested();
+            assert!(gate_running(&rig.events(&run)));
+            assert!(!gate_holds_slot(&rig.events(&run)));
+            // Its workspace is made: it holds the slot from then on.
+            rig.step(&run, &format!("{GATE_CREATED}1 {}", gate_ws(1).0));
+            assert!(gate_holds_slot(&rig.events(&run)));
+            // A gate on a machine of the fleet holds its slot from the moment it is placed.
+            let (rig, run, _hub) = built();
+            rig.step(
+                &run,
+                &format!("{GATE_REQUESTED}1 1 {HEAD} {BASE_TIP} {}", machine()),
+            );
+            assert!(gate_holds_slot(&rig.events(&run)));
         }
 
         #[test]

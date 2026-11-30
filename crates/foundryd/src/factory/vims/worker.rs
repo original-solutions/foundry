@@ -56,7 +56,7 @@ use crate::factory::ledger::{Hide, WallClock, system_ms};
 use crate::factory::messages::Message;
 use crate::factory::runs::progress::{build_name, feedback_name, resume_name};
 use crate::factory::worker::{
-    CreateWorkspace, Guard, HostPlace, HostSource, HostState, HostWorker, Target, Worker,
+    CreateWorkspace, Guard, HostPlace, HostSource, HostState, HostWorker, Target, Turn, Worker,
     WorkerError,
 };
 use crate::factory::{config, github_repo, text};
@@ -183,17 +183,6 @@ pub const RESTART_WAIT: &str = "a create Vims refused waits to be sent again";
 /// Why a step waits while an earlier step of the project's pass waits for room.
 pub const HELD_FOR_ROOM: &str =
     "an earlier step of the project waits for room, which goes to it first";
-
-/// The order room goes in within a pass (P2c, "Claiming"): wakes, then gates, then resumes,
-/// feedback rounds and the retries of refused creates, then claims. A step held back for room
-/// keeps the steps of later turns back for the rest of the pass.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Turn {
-    Wake = 0,
-    Gate = 1,
-    Round = 2,
-    Claim = 3,
-}
 
 impl Wait {
     /// A wait of `run` that begins at `now` on the sleep-counting clock and `now_ms` on the

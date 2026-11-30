@@ -199,7 +199,7 @@ use std::time::Duration;
 
 use foundry_proto::factory::{
     ActingAs, FactoryBody, FactoryRecord, FactoryStatus, FinishedRun, ForeignClaim, HeldUp,
-    HeldUpKind, HostKind, LiveRun, NotHolding, Priority, RunId, RunOnHost, RunOutcome, Waiting,
+    HeldUpKind, LiveRun, NotHolding, Priority, RunId, RunOnHost, RunOutcome, Waiting,
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 use foundry_proto::settings::SharedSettings;
@@ -229,7 +229,7 @@ use super::runs::{
     run_config,
 };
 use super::status::{self, PassResults};
-use super::worker::{FleetView, Guard, HostPlace, Target, Worker};
+use super::worker::{FleetView, Guard, HostPlace, Target, Turn, Worker};
 use crate::clock::Clock;
 use crate::store::{Applied, Store, StoreError};
 
@@ -314,13 +314,6 @@ fn refused_on_host(place: Option<&HostPlace>) -> bool {
 /// The book, the retry of a refused create and the Factory view all count by this.
 fn holds_run_slot(info: &RunInfo, place: Option<&HostPlace>) -> bool {
     holds_slot(info) && !refused_on_host(place)
-}
-
-/// How a reason names a host.
-fn host_name(kind: Option<HostKind>) -> &'static str {
-    match kind {
-        Some(HostKind::Vims) | None => "Vims",
-    }
 }
 
 /// What one project's passes keep from one to the next.
@@ -1680,7 +1673,7 @@ impl<'a, 'w> Pass<'a, 'w> {
             gates: count(
                 known
                     .iter()
-                    .filter(|k| gating::gate_running(&k.events))
+                    .filter(|k| gating::gate_holds_slot(&k.events))
                     .count(),
             ),
             placing: known
@@ -1886,11 +1879,11 @@ impl<'a, 'w> Pass<'a, 'w> {
                     .host_place(&k.info.id)
                     .is_some_and(|place| place.rested);
                 if rested && !gating {
-                    0
+                    Turn::Wake
                 } else if gating || k.info.pr_reported {
-                    1
+                    Turn::Gate
                 } else {
-                    2
+                    Turn::Round
                 }
             };
             order.sort_by_cached_key(class);
@@ -1928,13 +1921,13 @@ impl<'a, 'w> Pass<'a, 'w> {
         {
             Some(format!(
                 "a step has waited on {} for {} passes: {why}",
-                host_name(Some(kind)),
+                kind.display_name(),
                 self.memo.waiting_passes
             ))
         } else if self.memo.silent_passes >= IDLE_AFTER_FAILURES {
             Some(format!(
                 "{} has not answered for {} passes",
-                host_name(Some(kind)),
+                kind.display_name(),
                 self.memo.silent_passes
             ))
         } else {
@@ -2060,8 +2053,9 @@ impl<'a, 'w> Pass<'a, 'w> {
         // flight, which is not read while the session may be at work, does not hide it.
         let resume_has_it = gate_holds && resume::takes_from_the_gate(&ctx, &k.events);
         if gating::gate_running(&k.events) && !resume_has_it {
-            // Its slot is already counted: a gate in flight is polled, not placed.
-            return self.gate(&ctx, run, false);
+            // Its slot is already counted: a gate in flight is polled, not placed. A gate at a
+            // host not yet made holds none, so the pass takes one for it to be made with.
+            return self.gate(&ctx, run, !gating::gate_holds_slot(&k.events));
         }
         if k.seen.stop_requested && matches!(state, Some(State::Building | State::Stuck)) {
             match stop::advance(&ctx, run)? {
@@ -2077,7 +2071,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                 .host_place(run)
                 .map(|place| place.excused)
                 .unwrap_or_default();
-            match building::time_limit_excusing(&ctx, run, &excused)? {
+            match building::time_limit(&ctx, run, &excused)? {
                 LimitStep::Stopped { reason } => return Ok(format!("stuck: {reason}")),
                 step @ (LimitStep::Abandoned | LimitStep::Ended) => {
                     return Ok(format!("limit: {step:?}"));
@@ -2318,7 +2312,7 @@ impl<'a, 'w> Pass<'a, 'w> {
             // the host has no room for the machine of the build template: the issue stays in
             // `ready`, with no comment and no workspace. These are waits and not
             // `leave`s: keeping a machine back for the project would not help it.
-            if world.project.host.is_some() {
+            if let Some(kind) = world.project.host {
                 let state = host_state.clone().unwrap_or_default();
                 if let Some(why) = state.refused {
                     wait(self, why);
@@ -2329,7 +2323,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                         self,
                         format!(
                             "a step waits on {}, so nothing new is claimed: {why}",
-                            host_name(world.project.host)
+                            kind.display_name()
                         ),
                     );
                     continue;
@@ -2721,7 +2715,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                         sessions: sessions_of(&k.seen),
                         // A run whose create the host refused holds no slot, as `holding` counts.
                         holds_slot: holds_run_slot(&k.info, place.as_ref()),
-                        holds_gate: gating::gate_running(&k.events),
+                        holds_gate: gating::gate_holds_slot(&k.events),
                         relaunching: relaunching(&k.seen, &k.events),
                         host,
                         gating: state == Some(State::Building) && k.seen.pr_reported,
@@ -3466,17 +3460,10 @@ fn relaunching(seen: &Seen, events: &[foundry_proto::factory::RunEvent]) -> bool
 }
 
 /// The minutes a run has worked: its finished stretches and the one under way at `now_ms`, less
-/// the part of them in the `excused` spans a host left out (P2c, "Claiming"), as
-/// `building::time_limit_at` measures them. That rule is written out here too; #621 moves it into
-/// `runs::progress` for both.
+/// the part of them in the `excused` spans a host left out (P2c, "Claiming"), by the rule
+/// `limits.minutes` is held to ([`building::worked_ms`]).
 fn minutes_used(seen: &Seen, now_ms: u64, excused: &[(u64, u64)]) -> u64 {
-    let under_way = seen
-        .working_since
-        .map_or(0, |since| super::text::elapsed_ms(since, now_ms));
-    seen.worked_ms
-        .saturating_add(under_way)
-        .saturating_sub(building::excused_in(seen, excused, now_ms))
-        / 60_000
+    building::worked_ms(seen, now_ms, excused) / 60_000
 }
 
 #[cfg(test)]
@@ -8849,6 +8836,42 @@ mod tests {
                 .find(|r| r.run == run)
                 .expect("a live run");
             assert!(live.holds_slot, "{live:?}");
+        }
+
+        /// A Vims gate that waits for room holds no gate slot (P2c, V9), so with `max_gates`
+        /// at 1 a fleet project's gate can take the slot meanwhile.
+        #[test]
+        fn a_vims_gate_that_waits_for_room_leaves_the_gate_slot_to_a_fleet_project() {
+            use crate::factory::runs::progress::GATE_REQUESTED;
+            let mut rig = on_vims();
+            rig.fleet_settings(|f| f.max_gates = 1);
+            let run = live(&rig, 5, State::Building);
+            let sha = "1111111111111111111111111111111111111111";
+            rig.ledger
+                .write(
+                    &run,
+                    &Event::StepChanged {
+                        step: format!("{GATE_REQUESTED}1 1 {sha} {sha} vims"),
+                    },
+                    &Cause::new(CauseStep::Start, "test"),
+                )
+                .unwrap();
+            rig.worker.inner.on_host_place(&run, place(None));
+            rig.worker.inner.on_room(Err("no room".into()));
+            rig.pass();
+            let status = rig.status();
+            let live = status
+                .runs
+                .iter()
+                .find(|r| r.run == run)
+                .expect("a live run");
+            assert!(!live.holds_gate, "{live:?}");
+            let fleet = rig.book.ticket(other_project());
+            assert!(rig.book.begin(fleet, Held::default()));
+            assert!(
+                rig.book.take_gate(fleet, 1),
+                "the fleet project's gate takes the one slot"
+            );
         }
 
         #[test]

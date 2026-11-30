@@ -2437,3 +2437,29 @@ fn a_sleep_start_leaves_its_own_workspace_out_of_the_room_it_counts() {
     assert_eq!(keys_of(&rig, "start"), [format!("{KEY}/start:1/1")]);
     assert_eq!(rig.place(&rig.paced(8, 100)).waits_on, None);
 }
+
+/// A sleep start's refusal wait ends when its retry settles some other way: refused for no
+/// limit, or failed (#364).
+#[test]
+fn a_sleep_start_s_refusal_wait_ends_when_its_retry_settles_another_way() {
+    for retry in [
+        Reply::refused("PRECONDITION_FAILED", "busy"),
+        Reply::ok(r#"{"id":"op_s1","status":"failed"}"#),
+    ] {
+        let rig = Rig::new();
+        asleep_with_a_turn(&rig);
+        rig.fake
+            .on("start", Reply::refused("CREDIT_EXHAUSTED", "out of credit"));
+        rig.paced(100, 100).tidy();
+        read(&rig, &rig.state, TURN1_DONE, ASLEEP, None);
+        rig.fake.on("start", retry);
+        rig.on("show", RUNNING);
+        rig.paced(100, 200).tidy();
+        assert_eq!(rig.calls_of("start").len(), 2);
+        let after = rig.paced(100, 400);
+        assert_eq!(Worker::host_state(&after).unwrap().waits, None);
+        let place = rig.place(&after);
+        assert_eq!(place.waits_on, None);
+        assert_eq!(place.excused, [(100_000, 200_000)]);
+    }
+}
