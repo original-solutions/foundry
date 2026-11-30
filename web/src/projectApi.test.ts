@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { HIDDEN, type ProjectFactory } from "./api";
-import { hostRefusalField, type HostSave, parseLogins, projectHost, saveProjectFactory, saveProjectHost, showLogins } from "./projectApi";
+import { ApiError } from "./api";
+import { hostRefusalField, parseLogins, projectHost, saveProjectFactory, saveProjectHost, showLogins } from "./projectApi";
 import { json, mockFetch } from "./test-utils";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -106,63 +107,36 @@ describe("saveProjectHost", () => {
 });
 
 describe("hostRefusalField", () => {
-  const reason = (text: string) => `the edit breaks a project rule: ${text}`;
-  /** A save as the page sends it: which fields were edited, and the templates sent. */
-  const save = (changed: Partial<HostSave["changed"]> = {}, template = "tpl", gate_template = "gate-tpl"): HostSave => ({ changed: { vims: false, template: false, gate: false, ...changed }, template, gate_template });
-  const field = (text: string, s: HostSave = save({ vims: true })) => hostRefusalField(reason(text), s);
-
-  it("maps a gate template reason to the gate template, before a template one", () => {
-    expect(field("cannot turn vims on: the gate template does not exist on Vims")).toBe("gate");
-    expect(field("cannot turn vims on: the gate template is retired")).toBe("gate");
-    expect(field("cannot change the vims templates: the gate template does not have the project's repo as a source")).toBe("gate");
+  it("maps the key the daemon sends to the field of the block", () => {
+    expect(hostRefusalField("gate_template")).toBe("gate");
+    expect(hostRefusalField("template")).toBe("template");
+    expect(hostRefusalField("factory")).toBe("fleet");
+    expect(hostRefusalField("login")).toBe("login");
+    expect(hostRefusalField("on")).toBe("vims");
+    expect(hostRefusalField("paused")).toBe("paused");
   });
 
-  it("maps a template reason to the template", () => {
-    expect(field("cannot have vims on with a blank template")).toBe("template");
-    expect(field("cannot turn vims on: the template does not exist on Vims")).toBe("template");
-    expect(field("cannot change the vims templates: Vims could not be asked, so what it has is not known; try again")).toBe("template");
+  it("maps no key, or one the block has no row for, to none, which the page shows at the top of the block", () => {
+    expect(hostRefusalField(undefined)).toBeUndefined();
+    expect(hostRefusalField("")).toBeUndefined();
+    expect(hostRefusalField("owners")).toBeUndefined();
+    expect(hostRefusalField("kind")).toBeUndefined();
+    // Words are never read.
+    expect(hostRefusalField("cannot have vims on with a blank template")).toBeUndefined();
   });
+});
 
-  it("puts a reason about turning off or changing the templates beside the switch when the switch was flipped", () => {
-    expect(field("cannot turn Vims off or change its templates while the project has a run that has not ended", save({ vims: true }))).toBe("vims");
-    expect(field("cannot turn Vims off or change its templates while a workspace of the project is still to be removed from Vims", save({ vims: true }))).toBe("vims");
-    expect(field("cannot turn Vims off or change its templates while the project has a run that has not ended", save({ vims: true, template: true }))).toBe("vims");
-  });
-
-  it("puts that reason beside the template that changed when only a template did", () => {
-    const text = "cannot turn Vims off or change its templates while a workspace of the project is still to be removed from Vims";
-    expect(field(text, save({ template: true }))).toBe("template");
-    expect(field(text, save({ gate: true }))).toBe("gate");
-    expect(field(text, save({ template: true, gate: true }))).toBe("gate");
-    expect(field(text, save())).toBe("vims");
-  });
-
-  it("puts the dash reason beside the sent template that starts with a dash, the gate first", () => {
-    const text = "cannot change the vims templates: a template name starts with `-`";
-    expect(field(text, save({ template: true }, "-t", "g"))).toBe("template");
-    expect(field(text, save({ gate: true }, "t", "-g"))).toBe("gate");
-    expect(field(text, save({}, "-t", "-g"))).toBe("gate");
-    expect(field("cannot turn vims on: a template name starts with `-`", save({ vims: true }, "t", "-g"))).toBe("gate");
-    expect(field(text, save({}, "t", "g"))).toBe("template");
-  });
-
-  it("maps a fleet switch reason to the fleet switch", () => {
-    expect(field("cannot turn vims on while the fleet switch (factory:<project>) is on")).toBe("fleet");
-    expect(field("cannot turn the fleet switch (factory:<project>) on while the Vims switch (host:<project>) is on")).toBe("fleet");
-  });
-
-  it("maps a login reason to the login", () => {
-    expect(field("cannot turn vims on: this machine holds no github:<login> token for host:vims.login")).toBe("login");
-    expect(field("cannot turn vims on while host:vims.login is blank")).toBe("login");
-    expect(field("cannot edit a Vims project's login directly: turning Vims on writes it from host:vims.login")).toBe("login");
-  });
-
-  it("maps anything else to the Vims switch", () => {
-    expect(field("cannot set a host setting for a repo whose owner is not in host:vims.owners")).toBe("vims");
-    expect(field("cannot turn vims on while machine m1 speaks protocol 7, below 8")).toBe("vims");
-    expect(field("cannot turn vims on while the protocol of machine m1 is not known")).toBe("vims");
-    expect(field("cannot turn vims on while the project has a fleet run that has not ended")).toBe("vims");
-    expect(field("cannot take an owner out of host:vims.owners while a project of that owner has vims on")).toBe("vims");
-    expect(hostRefusalField("something unforeseen", save({ template: true }))).toBe("vims");
+describe("a refusal's field", () => {
+  it("lands on the ApiError the daemon's answer raises, and is absent when the daemon names none", async () => {
+    mockFetch(json(409, { error: "the edit breaks a project rule: no", field: "template" }), json(409, { error: "the edit breaks a project rule: no" }), json(422, { error: "no", field: 7 }));
+    const edit = { on: true, paused: false, template: "", gate_template: "" };
+    const named = await saveProjectHost("p1", edit).catch((e: unknown) => e);
+    expect(named).toBeInstanceOf(ApiError);
+    expect((named as ApiError).field).toBe("template");
+    expect((named as ApiError).status).toBe(409);
+    const unnamed = await saveProjectHost("p1", edit).catch((e: unknown) => e);
+    expect((unnamed as ApiError).field).toBeUndefined();
+    const odd = await saveProjectHost("p1", edit).catch((e: unknown) => e);
+    expect((odd as ApiError).field).toBeUndefined();
   });
 });

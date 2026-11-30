@@ -358,6 +358,7 @@ mod tests {
                         outcome: Outcome::Refused {
                             reason: format!("{peer} refused it"),
                             conflict,
+                            field: None,
                         },
                     };
                     let text = serde_json::to_string(&answer).unwrap();

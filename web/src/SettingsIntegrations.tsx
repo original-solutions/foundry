@@ -1,6 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import { useId, useState, type FC } from "react";
-import { saveVimsHost, type VimsHost } from "./api";
+import { ApiError, saveVimsHost, type VimsHost } from "./api";
 import { integrationOf, integrations, vimsSettings, type IntegrationId } from "./integrations";
 import { field } from "./Modal";
 import { diff, type Field, type Refusal } from "./reviewDiff";
@@ -25,14 +25,9 @@ const defs: (Field<Texts> & { name: string; help: string })[] = [
   { key: "vcpu_limit", label: "Vims vCPU limit", name: "vCPU limit", help: "The vCPU the lease holder counts its running Vims workspaces against." },
 ];
 
-/** The field a refusal names: the vCPU limit, owners or login when the reason mentions it, none otherwise. */
-export function refusalKey(reason: string): keyof Texts | undefined {
-  const text = reason.toLowerCase();
-  // The route's shape sentence names all three; it belongs beside the vCPU field.
-  if (text.includes("vcpu")) return "vcpu_limit";
-  if (text.includes("owners")) return "owners";
-  if (text.includes("login")) return "login";
-  return undefined;
+/** The field a refusal names, from the key the daemon sends (`ApiError.field`): owners, login or the vCPU limit, none otherwise. Never from the refusal's words. */
+export function refusalKey(field: string | undefined): keyof Texts | undefined {
+  return field === "owners" || field === "login" || field === "vcpu_limit" ? field : undefined;
 }
 
 /**
@@ -97,7 +92,7 @@ function VimsForm({ state }: { state: PageProps["state"] }) {
   useLeaveGuard(changes.length > 0);
 
   const set = <K extends keyof Texts>(key: K, value: Texts[K]) => {
-    setRefusals((r) => r.filter((x) => x.key !== key));
+    setRefusals((r) => r.filter((x) => x.key !== key && x.key !== undefined));
     draft.set({ [key]: value } as Partial<Texts>);
   };
   const discard = () => {
@@ -123,12 +118,17 @@ function VimsForm({ state }: { state: PageProps["state"] }) {
     } catch (e) {
       settle({});
       const message = e instanceof Error ? e.message : "The settings were not saved.";
-      return refuse([{ key: refusalKey(message), message }]);
+      return refuse([{ key: refusalKey(e instanceof ApiError ? e.field : undefined), message }]);
     }
   };
 
   return (
     <>
+      {refusals.filter((r) => r.key === undefined && r.message).map((r) => (
+        <p key={r.message} role="alert" className="mb-2 text-xs text-red-400">
+          {r.message}
+        </p>
+      ))}
       <div>
         {defs.map((def) => {
           const key = def.key;
