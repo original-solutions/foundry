@@ -3122,34 +3122,33 @@ fn a_run_that_waited_an_hour_on_quota_is_not_over_its_limit_after_a_restart_and_
 
 #[test]
 fn a_lease_move_keeps_the_excused_time_of_the_holder_before() {
-    let now = WAITED_FROM + 7_200;
+    let now = WAITED_FROM + 3_700;
     let rig = Rig::new();
     rig.waited_on_quota(60);
-    rig.quota_returns(WAITED_FROM + 3_600);
     let (generation, spans) = rig.recorded();
     assert_eq!(generation, 3);
     assert_eq!(
         spans,
         [(WAITED_FROM * 1_000, (WAITED_FROM + 3_600) * 1_000)]
     );
-    let second = rig.holder(4, Arc::default(), now);
-    let place = rig.place(&second);
-    assert_eq!(place.excused, spans);
-    // The second holder waits on its own, and its record still holds the first's span.
-    rig.fake.on(
-        "new",
-        Reply::refused("QUOTA_EXCEEDED", "the quota is spent"),
-    );
-    let Err(_) = second.create(VIMS, new_branch("fac/7-1", "main")) else {
-        panic!("a refused create waits");
-    };
-    rig.holder(4, second.state.clone(), now + 600).tidy();
-    rig.holder(4, second.state.clone(), now + 1_200).tidy();
+    // The next holder, under generation 4, reads the first one's time, looks up the create it
+    // finds refused, and sends it again once Vims has room: that writes its own record.
+    let state: Arc<VimsState> = Arc::default();
+    let lookup = rig.holder(4, state.clone(), now);
+    assert_eq!(rig.place(&lookup).excused, spans);
+    Worker::grant(&lookup, &run());
+    lookup.advance(build_id()).unwrap();
+    rig.on("new", NEW_OP);
+    let second = rig.holder(4, state.clone(), now + 1);
+    Worker::grant(&second, &run());
+    second.advance(build_id()).unwrap();
+    second.tidy();
     let (generation, kept) = rig.recorded();
     assert_eq!(generation, 4);
-    assert!(kept.contains(&spans[0]), "{kept:?}");
-    let third = rig.holder(5, Arc::default(), now + 1_200);
-    assert!(rig.place(&third).excused.contains(&spans[0]));
+    // Its own wait for the retry is there too, after the first holder's span.
+    assert_eq!(kept[0], spans[0], "{kept:?}");
+    let third = rig.holder(5, Arc::default(), now + 600);
+    assert_eq!(rig.place(&third).excused, kept);
 }
 
 #[test]

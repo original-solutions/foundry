@@ -10,6 +10,7 @@
 //!
 //! [`place_of`]: VimsWorker::place_of
 //! [`state_of`]: VimsWorker::state_of
+//! [`keep_excused`]: VimsWorker::keep_excused
 
 use super::ends::{Rounds, key_at};
 use super::*;
@@ -17,7 +18,48 @@ use super::*;
 /// What a create that was refused waits on for a run slot.
 const NO_SLOT: &str = "no run slot is free to send the create again";
 
+/// How far a run's record may fall behind on a wait still open: the least growth of the
+/// excused time that is written. A holder that dies loses at most this much of it, and its own
+/// downtime counts as `limits.minutes` has it (P2c, "Claiming").
+const KEEP_EVERY: u64 = 5 * 60_000;
+
 impl VimsWorker<'_> {
+    /// Writes the spans each run waited in that `limits.minutes` leaves out to its record, so a
+    /// holder that restarts or takes the lease over counts them. A pass writes a run's record
+    /// when a wait has ended and its span is not in the record, or the open waits have grown the
+    /// excused time by [`KEEP_EVERY`]; otherwise it writes nothing. A run with no record gets
+    /// none. A record that cannot be written is told of and the pass goes on.
+    pub(super) fn keep_excused(&self) {
+        let now = self.now_ms();
+        let runs: Vec<(RunId, Vec<(u64, u64)>)> = self
+            .snapshot()
+            .iter()
+            .map(|host| {
+                let HostRunBody::Vims(vims) = &host.body;
+                (host.run.clone(), vims.excused.clone())
+            })
+            .collect();
+        for (run, recorded) in runs {
+            let spans = self.state.excused(&run, now);
+            if spans.is_empty() {
+                continue;
+            }
+            let recorded = merge(recorded);
+            let merged = merge(recorded.iter().copied().chain(spans));
+            let ended = self
+                .state
+                .closed_spans(&run)
+                .into_iter()
+                .any(|span| !covered(&recorded, span));
+            if !ended && measure(&merged) < measure(&recorded) + KEEP_EVERY {
+                continue;
+            }
+            if let Err(error) = self.write(&run, |vims| vims.excused = merged) {
+                tracing::warn!("factory: the excused time of {run} was not recorded: {error}");
+            }
+        }
+    }
+
     /// Whether the workspace counts as running: its create was taken, it is not stopped, and it
     /// is not at rest.
     fn runs_now(&self, vims: &dyn Vims, run: &RunId, entry: &VimsWorkspace) -> bool {
@@ -270,22 +312,25 @@ impl VimsWorker<'_> {
     /// has not seen (after a restart or a takeover, or a pause still under way): they are looked
     /// up read-only by their keys, as the vCPU count does, once a pass.
     pub(super) fn place_of(&self, run: &RunId) -> Option<HostPlace> {
-        let entries: Vec<VimsWorkspace> = self
-            .snapshot()
-            .iter()
-            .filter(|host| host.run == *run)
-            .flat_map(|host| {
+        let (entries, recorded): (Vec<VimsWorkspace>, Vec<(u64, u64)>) = {
+            let held = self.snapshot();
+            let mut found = held.iter().filter(|host| host.run == *run);
+            found.next().map_or_else(Default::default, |host| {
                 let HostRunBody::Vims(vims) = &host.body;
-                vims.workspaces.clone()
+                (vims.workspaces.clone(), vims.excused.clone())
             })
-            .collect();
+        };
         let ignored: HashSet<WorkspaceId> = entries
             .iter()
             .filter(|w| ending(w))
             .map(|w| workspace_id(run, w.role))
             .collect();
         let waits_on = self.state.waits_of(run, &ignored);
-        let excused = self.state.excused(run, self.now_ms());
+        // This holder's own spans, then the record's that they do not cover: what a holder that
+        // restarted or took the lease over was not there for.
+        let mut excused = self.state.excused(run, self.now_ms());
+        let own = merge(excused.iter().copied());
+        excused.extend(recorded.into_iter().filter(|span| !covered(&own, *span)));
         if entries.is_empty() && waits_on.is_none() && excused.is_empty() {
             return None;
         }
