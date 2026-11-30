@@ -2292,3 +2292,23 @@ fn a_remove_or_stop_whose_lookup_cannot_be_read_is_settled_once_vims_no_longer_h
     assert_eq!(Worker::to_remove(&worker).unwrap()[0].waits_on, None);
     assert_eq!(rig.calls_of("stop").len(), 1);
 }
+
+#[test]
+fn a_new_holder_settles_a_removal_whose_lookups_cannot_be_read_once_vims_no_longer_has_the_workspace()
+ {
+    let rig = Rig::new();
+    set_up(&rig);
+    rig.fake.on("remove", Reply::timeout());
+    rig.worker().archive(build_id()).unwrap();
+    // A new holder: the setup's last step and the remove are both looked up, and neither
+    // lookup can be read; Vims no longer has the workspace.
+    rig.fake
+        .on("operation list", Reply::exit(1, "", "boom"))
+        .on("operation list", Reply::exit(1, "", "boom"));
+    rig.fake
+        .on("show", Reply::refused("NOT_FOUND", "no such workspace"))
+        .on("show", Reply::refused("NOT_FOUND", "no such workspace"));
+    tidy(&rig.worker_with(Arc::default()));
+    assert!(rig.record().is_empty());
+    assert_eq!(rig.calls_of("remove").len(), 1);
+}
