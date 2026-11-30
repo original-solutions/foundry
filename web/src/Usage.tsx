@@ -2,7 +2,7 @@ import { useQueries } from "@tanstack/react-query";
 import { useState } from "react";
 import { ApiError } from "./api";
 import { buttonShape, pressed } from "./Modal";
-import { fetchUsage, fleetLine, fleetSummary, isOlder, machineSummary, percent, pointsOf, runs, type Days, type Usage } from "./usage";
+import { fetchUsage, fleetLine, fleetSummary, isOlder, machineSummary, percent, runs, type Days, type UsageAnswer } from "./usage";
 
 const RANGES: { days: Days; name: string; words: string }[] = [
   { days: 1, name: "1 day", words: "last day" },
@@ -17,6 +17,8 @@ const HEIGHT = 30;
 /** One line of a chart: its values by bucket, how it is told apart, and how faint it is. */
 interface Series {
   key: string;
+  /** What the chart's label calls it. */
+  name: string;
   at: { at: number; value: number }[];
   tone: string;
   opacity?: number;
@@ -35,10 +37,12 @@ export function Usage({ machines }: { machines: { id: string; name: string }[] }
       queryFn: () => fetchUsage(m.id, days),
       retry: false,
       refetchInterval: REFRESH_MS,
+      refetchOnWindowFocus: false,
     })),
   });
   const loading = results.some((r) => r.isPending);
-  const answered = results.flatMap((r) => (r.data ? [r.data] : []));
+  // A machine has answered only when its latest read did; a failed refresh leaves its earlier data out.
+  const answered = results.flatMap((r) => (r.data && !r.isError ? [r.data] : []));
   const failed = machines.length - answered.length;
   const summary = fleetSummary(answered);
   const first = answered[0];
@@ -82,10 +86,9 @@ export function Usage({ machines }: { machines: { id: string; name: string }[] }
                 to={to}
                 bucket={first.bucket_seconds}
                 words={range.words}
-                names="CPU and memory"
-                series={[
-                  { key: "cpu", at: fleet.map((p) => ({ at: p.at, value: p.cpu })), tone: "text-sky-400" },
-                  { key: "memory", at: fleet.map((p) => ({ at: p.at, value: p.memory })), tone: "text-violet-400" },
+                                series={[
+                  { key: "cpu", name: "CPU", at: fleet.map((p) => ({ at: p.at, value: p.cpu })), tone: "text-sky-400" },
+                  { key: "memory", name: "memory", at: fleet.map((p) => ({ at: p.at, value: p.memory })), tone: "text-violet-400" },
                 ]}
               />
             )}
@@ -93,7 +96,7 @@ export function Usage({ machines }: { machines: { id: string; name: string }[] }
           {machines.map((m, i) => (
             <li key={m.id} aria-label={m.name} className="rounded-xl border border-neutral-800 bg-neutral-900/60 p-4">
               <h3 className="text-[15px] font-semibold text-neutral-100">{m.name}</h3>
-              <MachineRow usage={results[i].data} error={results[i].error} words={range.words} />
+              <MachineRow usage={results[i].isError ? undefined : results[i].data} error={results[i].error} words={range.words} />
             </li>
           ))}
         </ul>
@@ -102,13 +105,13 @@ export function Usage({ machines }: { machines: { id: string; name: string }[] }
   );
 }
 
-function MachineRow({ usage, error, words }: { usage: Usage | undefined; error: Error | null; words: string }) {
+function MachineRow({ usage, error, words }: { usage: UsageAnswer | undefined; error: Error | null; words: string }) {
   if (!usage) {
     const status = error instanceof ApiError ? error.status : undefined;
     const message = error?.message ?? "no answer";
     return <p className="text-xs text-neutral-400">{isOlder(status, message) ? "Runs an older Foundry. Update it to see its usage." : `Usage could not be loaded: ${message}`}</p>;
   }
-  const points = pointsOf(usage);
+  const points = usage.points;
   const summary = machineSummary(points);
   if (!summary) return <p className="text-xs text-neutral-400">No utilisation recorded in this range</p>;
   return (
@@ -121,11 +124,10 @@ function MachineRow({ usage, error, words }: { usage: Usage | undefined; error: 
         to={usage.to}
         bucket={usage.bucket_seconds}
         words={words}
-        names="CPU mean, CPU max and memory mean"
         series={[
-          { key: "cpu-max", at: points.map((p) => ({ at: p.at, value: p.cpu_max })), tone: "text-sky-400", opacity: 0.4 },
-          { key: "cpu-mean", at: points.map((p) => ({ at: p.at, value: p.cpu_mean })), tone: "text-sky-400" },
-          { key: "memory-mean", at: points.map((p) => ({ at: p.at, value: p.memory_mean })), tone: "text-violet-400" },
+          { key: "cpu-max", name: "CPU max", at: points.map((p) => ({ at: p.at, value: p.cpu_max })), tone: "text-sky-400", opacity: 0.4 },
+          { key: "cpu-mean", name: "CPU mean", at: points.map((p) => ({ at: p.at, value: p.cpu_mean })), tone: "text-sky-400" },
+          { key: "memory-mean", name: "memory mean", at: points.map((p) => ({ at: p.at, value: p.memory_mean })), tone: "text-violet-400" },
         ]}
       />
     </>
@@ -133,7 +135,7 @@ function MachineRow({ usage, error, words }: { usage: Usage | undefined; error: 
 }
 
 /** Lines over `from` to `to` on a 0 to 100% axis. A missing bucket breaks a line; a lone bucket is drawn across its own width. */
-function Chart({ from, to, bucket, words, names, series }: { from: number; to: number; bucket: number; words: string; names: string; series: Series[] }) {
+function Chart({ from, to, bucket, words, series }: { from: number; to: number; bucket: number; words: string; series: Series[] }) {
   const span = to - from || 1;
   const x = (at: number) => (Math.min(Math.max(at - from, 0), span) / span) * 100;
   const y = (v: number) => (1 - Math.min(Math.max(v, 0), 100) / 100) * HEIGHT;
@@ -141,8 +143,7 @@ function Chart({ from, to, bucket, words, names, series }: { from: number; to: n
     const values = s.at.map((p) => p.value);
     return `${percent(Math.min(...values))}% to ${percent(Math.max(...values))}%`;
   };
-  const shown = series.filter((s) => s.opacity === undefined);
-  const label = `${names}, ${words}: ${shown.map((s) => `${s.key.startsWith("cpu") ? "CPU" : "memory"} from ${range(s)}`).join(", ")}`;
+  const label = `${words}: ${series.map((s) => `${s.name} from ${range(s)}`).join(", ")}`;
   return (
     <div className="mt-2 h-16">
       <svg role="img" aria-label={label} viewBox={`0 0 100 ${HEIGHT}`} preserveAspectRatio="none" className="size-full overflow-visible">

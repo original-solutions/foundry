@@ -102,7 +102,7 @@ describe("Usage", () => {
     stub(() => json(200, { bucket_seconds: 3600, from: 0, to: 7200, points: [point(0, 20), { ...point(3600, 50), memory_mean: 60 }] }));
     await renderApp(<Usage machines={machines} />);
     const row = await screen.findByRole("listitem", { name: "studio" });
-    expect(row.querySelector("svg")!.getAttribute("aria-label")).toBe("last 7 days: CPU mean from 20% to 50%, CPU max from 30% to 60%, memory mean from 40% to 60%");
+    expect(row.querySelector("svg")!.getAttribute("aria-label")).toBe("last 7 days: CPU max from 30% to 60%, CPU mean from 20% to 50%, memory mean from 40% to 60%");
     expect(row.querySelector('polyline[data-series="cpu-mean"]')!.getAttribute("points")).toBe("0.00,24.00 50.00,15.00");
     const fleet = screen.getByRole("listitem", { name: "Fleet" });
     expect(fleet.querySelector("svg")!.getAttribute("aria-label")).toBe("last 7 days: CPU from 20% to 50%, memory from 40% to 60%");

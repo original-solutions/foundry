@@ -17,7 +17,7 @@ export interface UsagePoint {
 }
 
 /** The answer of `POST /api/machines/{id}/usage`: buckets lowest `at` first, with none for a bucket without samples. */
-export interface Usage {
+export interface UsageAnswer {
   bucket_seconds: number;
   from: number;
   to: number;
@@ -27,11 +27,12 @@ export interface Usage {
 /** What the daemon answers (400) when a call is carried to an owner that does not know the route; see `crates/foundryd/src/sync/call.rs`. */
 export const NOT_CARRIED = "a carried call names a route that is not carried";
 
-/** Reads `machine`'s utilisation over the last `days`, or throws the daemon's refusal as an `ApiError`. */
-export async function fetchUsage(machine: string, days: Days): Promise<Usage> {
+/** Reads `machine`'s utilisation over the last `days`, with `points` empty when the body has none, or throws the daemon's refusal as an `ApiError`. */
+export async function fetchUsage(machine: string, days: Days): Promise<UsageAnswer> {
   const { status, json } = await post(`/api/machines/${encodeURIComponent(machine)}/usage`, { days });
   if (status < 200 || status >= 300) throw refused(status, json);
-  return json as unknown as Usage;
+  const points = Array.isArray(json.points) ? json.points : [];
+  return { ...json, points } as unknown as UsageAnswer;
 }
 
 /** Whether a refusal says the machine runs a Foundry too old to answer. */
@@ -42,11 +43,6 @@ export function isOlder(status: number | undefined, message: string): boolean {
 /** A whole-number percentage, rounded half up. */
 export function percent(n: number): string {
   return String(Math.floor(n + 0.5));
-}
-
-/** The points of an answer, or none when the body has no `points` array. */
-export function pointsOf(usage: Usage): UsagePoint[] {
-  return Array.isArray(usage.points) ? usage.points : [];
 }
 
 function weighted(points: UsagePoint[], value: (p: UsagePoint) => number): number | undefined {
@@ -63,9 +59,9 @@ export function machineSummary(points: UsagePoint[]): { cpu: number; peak: numbe
 }
 
 /** The fleet's line: for each bucket, the mean of the machines that have a point in it, lowest `at` first. */
-export function fleetLine(usages: Usage[]): { at: number; cpu: number; memory: number }[] {
+export function fleetLine(usages: UsageAnswer[]): { at: number; cpu: number; memory: number }[] {
   const buckets = new Map<number, UsagePoint[]>();
-  for (const u of usages) for (const p of pointsOf(u)) buckets.set(p.at, [...(buckets.get(p.at) ?? []), p]);
+  for (const u of usages) for (const p of u.points) buckets.set(p.at, [...(buckets.get(p.at) ?? []), p]);
   const mean = (ps: UsagePoint[], value: (p: UsagePoint) => number) => ps.reduce((sum, p) => sum + value(p), 0) / ps.length;
   return [...buckets]
     .sort(([x], [y]) => x - y)
@@ -73,8 +69,8 @@ export function fleetLine(usages: Usage[]): { at: number; cpu: number; memory: n
 }
 
 /** The fleet's average CPU and memory, weighted by minutes over every machine's points, and its busiest bucket's CPU. */
-export function fleetSummary(usages: Usage[]): { cpu: number; busiest: number; memory: number } | undefined {
-  const all = usages.flatMap(pointsOf);
+export function fleetSummary(usages: UsageAnswer[]): { cpu: number; busiest: number; memory: number } | undefined {
+  const all = usages.flatMap((u) => u.points);
   const cpu = weighted(all, (p) => p.cpu_mean);
   const memory = weighted(all, (p) => p.memory_mean);
   if (cpu === undefined || memory === undefined) return undefined;
