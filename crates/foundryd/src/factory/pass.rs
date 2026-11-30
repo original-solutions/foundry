@@ -8447,6 +8447,59 @@ mod tests {
             assert!(live.host.as_ref().is_some_and(|host| host.unreachable));
         }
 
+        /// A building run whose session launched two hours ago, past `limits.minutes` of 90.
+        fn two_hours_in(rig: &mut Rig) -> RunId {
+            use crate::factory::ledger::system_ms;
+            const TWO_HOURS_MS: u64 = 2 * 60 * 60 * 1000;
+            rig.ledger = rig
+                .ledger
+                .at(1)
+                .with_wall(Arc::new(|| system_ms() - TWO_HOURS_MS));
+            let run = super::following_a_building_run::building_with_report(rig);
+            rig.ledger = rig.ledger.at(1).with_wall(Arc::new(system_ms));
+            run
+        }
+
+        /// The pass hands the host's excused spans to the `limits.minutes` check: an hour the run
+        /// waited on Vims's refusal brings two hours worked back under the 90-minute limit, and
+        /// the same run with no such wait is stopped by the limit.
+        #[test]
+        fn a_wait_the_host_excuses_is_left_out_of_the_time_limit() {
+            use crate::factory::ledger::system_ms;
+            use crate::factory::messages::TIME_LIMIT;
+            const HOUR_MS: u64 = 60 * 60 * 1000;
+            let said = |report: &PassReport, run: &RunId| -> Vec<String> {
+                report
+                    .runs
+                    .iter()
+                    .filter(|(r, _)| r == run)
+                    .map(|(_, said)| said.clone())
+                    .collect()
+            };
+            let mut rig = on_vims();
+            let run = two_hours_in(&mut rig);
+            let mut waited = place(Some(QUOTA));
+            let now = system_ms();
+            waited.excused = vec![(now - HOUR_MS, now)];
+            rig.worker.inner.on_host_place(&run, waited);
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            let within = said(&report, &run);
+            assert!(
+                !within.is_empty() && within.iter().all(|s| !s.contains(TIME_LIMIT)),
+                "{report:?}"
+            );
+            let mut rig = on_vims();
+            let run = two_hours_in(&mut rig);
+            rig.worker.inner.on_host_place(&run, place(Some(QUOTA)));
+            let report = rig.pass();
+            assert_eq!(
+                said(&report, &run),
+                [format!("stuck: {TIME_LIMIT}")],
+                "{report:?}"
+            );
+        }
+
         #[test]
         fn a_fleet_run_has_no_place_on_a_host() {
             let mut rig = Rig::new();
