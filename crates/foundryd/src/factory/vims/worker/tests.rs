@@ -13,10 +13,13 @@ use foundry_proto::state::TerminalState;
 
 use super::*;
 use crate::factory::github::{OtherKind, Tracker, TrackerError};
-use crate::factory::runs::progress::resume_name;
+use crate::factory::runs::progress::{build_name, resume_name};
+use crate::factory::vims::room::{Ask, NotReady, Sizes};
 use crate::factory::vims::ids::{session_id, setup_terminal, workspace_id};
 use crate::factory::vims::{Call, FakeVims, Reply, Role, Vims, VimsError};
-use crate::factory::worker::{AlwaysHeld, CreateWorkspace, Lost, Target, Worker, WorkerError};
+use crate::factory::worker::{
+    AlwaysHeld, CreateWorkspace, HostPlace, HostState, Lost, Target, Worker, WorkerError,
+};
 use crate::store::Store;
 use crate::workspaces::{Checkout, FactoryTag, Setup};
 
@@ -1667,7 +1670,10 @@ fn rest_pauses_once_under_pause_1_and_wake_starts_under_start_1_then_each_counts
     let rig = Rig::new();
     set_up(&rig);
     rig.on("pause", r#"{"id":"op_p1","status":"running"}"#);
-    rig.worker().rest(build_id()).unwrap();
+    assert!(matches!(
+        rig.worker().rest(build_id()),
+        Err(WorkerError::Unreachable(_))
+    ));
     assert_eq!(keys_of(&rig, "pause"), [format!("{KEY}/pause:1/1")]);
     assert_eq!(rig.calls_of("pause")[0].argv()[1], "wsp_1");
     assert_eq!(rig.entry().attempts.get("pause:1"), Some(&1));
@@ -2551,4 +2557,503 @@ fn a_stop_with_no_answer_to_read_does_not_hold_back_an_owed_removal() {
     assert_eq!(keys_of(&rig, "remove"), [format!("{KEY}/remove/1")]);
     assert_eq!(rig.calls_of("stop").len(), 1);
     assert!(rig.record().is_empty());
+}
+
+// Claiming (P2c, "Claiming"; #364): room, readiness, waits.
+
+fn paced_room(limit: u32, now: u64) -> Room {
+    Room {
+        ready: Ok(Sizes { build: 4, gate: 4 }),
+        vcpu_limit: limit,
+        retry_after: Duration::from_secs(60),
+        now: Duration::from_secs(now),
+    }
+}
+
+fn run_of(issue: u64) -> RunId {
+    RunId::new("acme/widgets", issue, 1).unwrap()
+}
+
+fn request_of(run: &RunId) -> CreateWorkspace {
+    new_branch_for(run, &build_name(run))
+}
+
+fn new_branch_for(run: &RunId, name: &str) -> CreateWorkspace {
+    CreateWorkspace {
+        project: project(),
+        name: name.into(),
+        checkout: Checkout::NewBranch {
+            base: "main".into(),
+            branch: Some(name.into()),
+        },
+        setup: Setup::Own,
+        tag: FactoryTag {
+            project: project(),
+            run: run.to_string(),
+        },
+    }
+}
+
+impl Rig {
+    fn paced(&self, limit: u32, now: u64) -> VimsWorker<'_> {
+        self.worker().paced(paced_room(limit, now))
+    }
+
+    /// The build workspace of `issue`, made by a worker with no room to count: it runs.
+    fn running(&self, issue: u64) -> WorkspaceId {
+        self.on("templates show", TEMPLATE);
+        self.on(
+            "new",
+            &format!(r#"{{"id":"op_new{issue}","status":"running","workspaceId":"wsp_{issue}"}}"#),
+        );
+        self.worker()
+            .create(VIMS, request_of(&run_of(issue)))
+            .unwrap()
+    }
+
+    fn place(&self, worker: &VimsWorker<'_>) -> HostPlace {
+        Worker::host_place(worker, &run()).expect("a place")
+    }
+}
+
+/// The build workspace of run 7, set up and put at rest with its pause done.
+fn at_rest(rig: &Rig) {
+    set_up(rig);
+    rig.on("pause", "{}");
+    rig.worker().rest(build_id()).unwrap();
+}
+
+#[test]
+fn a_rest_answers_only_once_its_pause_has_finished() {
+    let rig = Rig::new();
+    set_up(&rig);
+    rig.on("pause", r#"{"id":"op_p1","status":"running"}"#);
+    let Err(WorkerError::Unreachable(said)) = rig.worker().rest(build_id()) else {
+        panic!("a pause under way is waited on");
+    };
+    assert_eq!(said, "the build workspace's pause is under way");
+    rig.on("operation show", r#"{"id":"op_p1","status":"succeeded"}"#);
+    rig.worker().rest(build_id()).unwrap();
+    assert_eq!(rig.calls_of("pause").len(), 1);
+}
+
+#[test]
+fn a_create_held_back_for_room_sends_nothing_records_nothing_and_waits_with_the_reason() {
+    let rig = Rig::new();
+    rig.running(8);
+    rig.running(9);
+    rig.on("templates show", TEMPLATE);
+    let worker = rig.paced(8, 100);
+    let Err(WorkerError::Unreachable(said)) = worker.create(VIMS, new_branch("fac/7-1", "main"))
+    else {
+        panic!("a create with no room waits");
+    };
+    assert_eq!(
+        said,
+        "Vims's quota: 8 of 8 vCPU in use, and the template takes 4"
+    );
+    assert_eq!(rig.calls_of("new").len(), 2);
+    assert_eq!(rig.record().len(), 2, "no record for the held create");
+    let place = Worker::host_place(&worker, &run()).expect("a place");
+    assert_eq!(place.waits_on.as_deref(), Some(said.as_str()));
+    // Held back for our own count, not refused by Vims: the project's "waits" is for refusals.
+    assert_eq!(Worker::host_state(&worker).unwrap().waits, None);
+}
+
+#[test]
+fn a_create_goes_ahead_when_the_running_workspaces_leave_room_for_its_machine() {
+    let rig = Rig::new();
+    rig.running(8);
+    rig.on("templates show", TEMPLATE).on("new", NEW_OP);
+    rig.paced(8, 100)
+        .create(VIMS, new_branch("fac/7-1", "main"))
+        .unwrap();
+    assert_eq!(rig.calls_of("new").len(), 2);
+    assert_eq!(rig.entry_of(&run()).vims_id.as_deref(), Some("wsp_1"));
+}
+
+impl Rig {
+    fn entry_of(&self, run: &RunId) -> VimsWorkspace {
+        let held = self.store.lock().unwrap().host_runs("acme/widgets").unwrap();
+        held.into_iter()
+            .filter(|h| h.run == *run)
+            .flat_map(|h| {
+                let HostRunBody::Vims(v) = h.body;
+                v.workspaces
+            })
+            .next()
+            .expect("a record")
+    }
+}
+
+#[test]
+fn a_claim_and_a_start_are_held_back_while_the_running_workspaces_leave_no_room_and_quota_show_is_never_read()
+ {
+    let rig = Rig::new();
+    at_rest(&rig);
+    rig.running(8);
+    rig.running(9);
+    // Vims's own quota is scripted to report 0 in use: it is never asked for room.
+    rig.on("quota show", r#"{"vcpu":{"used":0,"limit":8}}"#);
+    let worker = rig.paced(8, 100);
+    // A claim: no room under the limit.
+    let Err(why) = Worker::room(&worker, false) else {
+        panic!("no room for a claim");
+    };
+    assert!(why.contains("8 of 8 vCPU in use"), "{why}");
+    // A start: held back, nothing sent.
+    let Err(WorkerError::Unreachable(said)) = worker.wake(build_id()) else {
+        panic!("a wake with no room waits");
+    };
+    assert!(said.contains("8 of 8 vCPU in use"), "{said}");
+    assert!(rig.calls_of("start").is_empty());
+    assert!(!rig.commands().iter().any(|c| c == "quota show"));
+    let place = rig.place(&worker);
+    assert!(place.rested);
+    assert_eq!(place.waits_on.as_deref(), Some(said.as_str()));
+    // With room (the limit raised), the same start goes.
+    rig.on("start", r#"{"id":"op_s1","status":"running"}"#);
+    assert!(Worker::room(&rig.paced(12, 101), false).is_ok());
+    let _ = rig.paced(12, 101).wake(build_id());
+    assert_eq!(rig.calls_of("start").len(), 1);
+}
+
+#[test]
+fn a_workspace_at_rest_counts_nothing_and_one_whose_pause_is_still_under_way_counts() {
+    let rig = Rig::new();
+    set_up(&rig);
+    rig.running(8);
+    rig.on("pause", r#"{"id":"op_p1","status":"running"}"#);
+    let _ = rig.worker().rest(build_id());
+    // Run 7 (4) is pausing and run 8 (4) runs: 8 in use.
+    let Err(why) = Worker::room(&rig.paced(8, 100), true) else {
+        panic!("a pause under way still counts");
+    };
+    assert!(why.contains("8 of 8"), "{why}");
+    rig.on("operation show", r#"{"id":"op_p1","status":"succeeded"}"#);
+    assert!(Worker::room(&rig.paced(8, 101), true).is_ok());
+}
+
+#[test]
+fn a_wake_and_a_gate_in_one_pass_whose_two_sends_would_go_over_the_limit_send_only_the_wake() {
+    let rig = Rig::new();
+    at_rest(&rig);
+    rig.running(8);
+    // 4 in use; the limit is 8: the wake (4) fits, and the gate (4) after it does not.
+    rig.on("start", r#"{"id":"op_s1","status":"running"}"#);
+    let worker = rig.paced(8, 100);
+    assert!(Worker::room(&worker, true).is_ok(), "the gate fits before the wake");
+    let _ = worker.wake(build_id());
+    assert_eq!(rig.calls_of("start").len(), 1);
+    let Err(why) = Worker::room(&worker, true) else {
+        panic!("the gate would go over the limit");
+    };
+    assert_eq!(
+        why,
+        "Vims's quota: 8 of 8 vCPU in use, and the template takes 4"
+    );
+}
+
+#[test]
+fn a_start_this_pass_sent_with_no_answer_counts_as_running() {
+    let rig = Rig::new();
+    at_rest(&rig);
+    rig.fake.on("start", Reply::timeout());
+    let worker = rig.paced(8, 100);
+    let _ = worker.wake(build_id());
+    rig.running(8);
+    // Run 7's start has no answer yet and run 8 runs: 8 in use.
+    assert!(Worker::room(&worker, false).is_err());
+}
+
+#[test]
+fn a_create_this_pass_sent_with_no_answer_counts_as_running() {
+    let rig = Rig::new();
+    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", TEMPLATE);
+    rig.fake.on("new", Reply::timeout());
+    let worker = rig.paced(4, 100);
+    worker.create(VIMS, request_of(&run_of(8))).unwrap();
+    let Err(WorkerError::Unreachable(said)) = worker.create(VIMS, request_of(&run_of(9))) else {
+        panic!("the unanswered create holds the room");
+    };
+    assert!(said.contains("4 of 4 vCPU in use"), "{said}");
+    assert_eq!(rig.calls_of("new").len(), 1);
+}
+
+#[test]
+fn a_create_refused_for_quota_waits_with_vims_s_reason_holds_no_slot_and_spends_nothing() {
+    let rig = Rig::new();
+    rig.on("templates show", TEMPLATE);
+    rig.fake.on(
+        "new",
+        Reply::refused("QUOTA_EXCEEDED", "the quota is spent"),
+    );
+    let worker = rig.paced(100, 100);
+    worker.create(VIMS, new_branch("fac/7-1", "main")).unwrap();
+    assert_eq!(rig.entry().attempts["create"], 2);
+    assert_eq!(rig.state.setup(build_id()), SetupState::Running);
+    let place = rig.place(&worker);
+    assert!(place.slotless, "a refused create holds no slot");
+    assert!(
+        place.waits_on.as_deref().unwrap().contains("QUOTA_EXCEEDED"),
+        "{place:?}"
+    );
+    let state = Worker::host_state(&worker).unwrap();
+    assert!(state.waits.as_deref().unwrap().contains("QUOTA_EXCEEDED"), "{state:?}");
+    assert_eq!(state.refused, None);
+}
+
+#[test]
+fn a_refused_create_is_sent_again_only_once_the_pass_grants_a_slot() {
+    let rig = Rig::new();
+    rig.on("templates show", TEMPLATE);
+    rig.fake.on(
+        "new",
+        Reply::refused("QUOTA_EXCEEDED", "the quota is spent"),
+    );
+    rig.paced(100, 100)
+        .create(VIMS, new_branch("fac/7-1", "main"))
+        .unwrap();
+    // A pass with no slot for it sends nothing.
+    let held = rig.paced(100, 101);
+    held.advance(build_id()).unwrap();
+    assert_eq!(rig.calls_of("new").len(), 1);
+    assert!(rig.place(&held).slotless);
+    // A pass that took it a slot sends the next attempt, on the first pass with room.
+    rig.on("new", NEW_OP);
+    let granted = rig.paced(100, 102);
+    Worker::grant(&granted, &run());
+    granted.advance(build_id()).unwrap();
+    assert_eq!(
+        keys_of(&rig, "new"),
+        [
+            format!("{KEY}/create/1"),
+            format!("{KEY}/create/2")
+        ]
+    );
+    assert_eq!(rig.entry().vims_id.as_deref(), Some("wsp_1"));
+    assert!(!rig.place(&granted).slotless);
+    assert_eq!(Worker::host_state(&granted).unwrap().waits, None);
+}
+
+#[test]
+fn a_refused_create_waits_for_room_by_our_own_count_before_it_is_sent_again() {
+    let rig = Rig::new();
+    rig.on("templates show", TEMPLATE);
+    rig.fake.on(
+        "new",
+        Reply::refused("QUOTA_EXCEEDED", "the quota is spent"),
+    );
+    rig.paced(8, 100)
+        .create(VIMS, new_branch("fac/7-1", "main"))
+        .unwrap();
+    rig.running(8);
+    rig.running(9);
+    let worker = rig.paced(8, 101);
+    Worker::grant(&worker, &run());
+    worker.advance(build_id()).unwrap();
+    assert_eq!(rig.calls_of("new").len(), 3, "run 7's create is not sent");
+    rig.on("new", NEW_OP);
+    let worker = rig.paced(16, 102);
+    Worker::grant(&worker, &run());
+    worker.advance(build_id()).unwrap();
+    assert_eq!(rig.calls_of("new").len(), 4);
+}
+
+#[test]
+fn a_create_refused_for_credit_is_sent_again_only_after_feedback_seconds() {
+    let rig = Rig::new();
+    rig.on("templates show", TEMPLATE);
+    rig.fake.on(
+        "new",
+        Reply::refused("CREDIT_EXHAUSTED", "out of credit"),
+    );
+    rig.paced(100, 100)
+        .create(VIMS, new_branch("fac/7-1", "main"))
+        .unwrap();
+    let early = rig.paced(100, 130);
+    Worker::grant(&early, &run());
+    early.advance(build_id()).unwrap();
+    assert_eq!(rig.calls_of("new").len(), 1, "30 s after a credit refusal");
+    rig.on("new", NEW_OP);
+    let late = rig.paced(100, 160);
+    Worker::grant(&late, &run());
+    late.advance(build_id()).unwrap();
+    assert_eq!(rig.calls_of("new").len(), 2, "60 s after it");
+}
+
+#[test]
+fn the_wait_on_a_refusal_is_kept_out_of_the_time_the_run_has_worked() {
+    let rig = Rig::new();
+    rig.on("templates show", TEMPLATE);
+    rig.fake.on(
+        "new",
+        Reply::refused("QUOTA_EXCEEDED", "the quota is spent"),
+    );
+    rig.paced(100, 100)
+        .create(VIMS, new_branch("fac/7-1", "main"))
+        .unwrap();
+    let open = rig.paced(100, 160);
+    assert_eq!(rig.place(&open).waited, Duration::from_secs(60));
+    rig.on("new", NEW_OP);
+    let granted = rig.paced(100, 250);
+    Worker::grant(&granted, &run());
+    granted.advance(build_id()).unwrap();
+    let closed = rig.paced(100, 900);
+    assert_eq!(rig.place(&closed).waited, Duration::from_secs(150));
+    assert_eq!(rig.place(&closed).waits_on, None);
+}
+
+#[test]
+fn a_wake_refused_for_credit_keeps_the_workspace_and_its_slot_and_is_sent_again_after_the_wait() {
+    let rig = Rig::new();
+    at_rest(&rig);
+    rig.fake
+        .on("start", Reply::refused("CREDIT_EXHAUSTED", "out of credit"));
+    let first = rig.paced(100, 100);
+    let Err(WorkerError::Unreachable(said)) = first.wake(build_id()) else {
+        panic!("a refused wake waits");
+    };
+    assert!(said.contains("CREDIT_EXHAUSTED"), "{said}");
+    let place = rig.place(&first);
+    assert!(!place.slotless, "a workspace that exists keeps its slot");
+    assert!(place.rested);
+    assert!(Worker::host_state(&first).unwrap().waits.unwrap().contains("CREDIT_EXHAUSTED"));
+    // Before feedback_seconds: nothing is sent.
+    let early = rig.paced(100, 130);
+    assert!(early.wake(build_id()).is_err());
+    assert_eq!(rig.calls_of("start").len(), 1);
+    rig.on("start", "{}");
+    let late = rig.paced(100, 160);
+    late.wake(build_id()).unwrap();
+    assert_eq!(
+        keys_of(&rig, "start"),
+        [format!("{KEY}/start:1/1"), format!("{KEY}/start:1/2")]
+    );
+    assert_eq!(Worker::host_state(&late).unwrap().waits, None);
+}
+
+#[test]
+fn a_wake_refused_for_quota_is_sent_again_on_the_first_pass_with_room() {
+    let rig = Rig::new();
+    at_rest(&rig);
+    rig.fake
+        .on("start", Reply::refused("QUOTA_EXCEEDED", "no room"));
+    assert!(rig.paced(100, 100).wake(build_id()).is_err());
+    rig.on("start", "{}");
+    rig.paced(100, 101).wake(build_id()).unwrap();
+    assert_eq!(rig.calls_of("start").len(), 2);
+}
+
+#[test]
+fn a_create_found_after_a_restart_with_no_slot_waits_to_be_sent_again() {
+    let rig = Rig::new();
+    rig.on("templates show", TEMPLATE);
+    rig.fake.on(
+        "new",
+        Reply::refused("QUOTA_EXCEEDED", "the quota is spent"),
+    );
+    rig.paced(100, 100)
+        .create(VIMS, new_branch("fac/7-1", "main"))
+        .unwrap();
+    let restarted = rig.worker_with(Arc::default()).paced(paced_room(100, 200));
+    let state = Worker::host_state(&restarted).unwrap();
+    assert_eq!(
+        state.waits.as_deref(),
+        Some("a create Vims refused waits to be sent again")
+    );
+    assert!(rig.place(&restarted).slotless);
+}
+
+#[test]
+fn a_condition_that_fails_holds_back_a_create_and_a_wake_and_is_the_projects_reason() {
+    let rig = Rig::new();
+    at_rest(&rig);
+    let why = "the Vims profile does not hold the factory-build skill";
+    let mut room = paced_room(100, 100);
+    room.ready = Err(NotReady::Refused(why.into()));
+    let worker = rig.worker().paced(room);
+    let Err(WorkerError::Unreachable(said)) = worker.create(VIMS, request_of(&run_of(8))) else {
+        panic!("a create waits on a failed condition");
+    };
+    assert_eq!(said, why);
+    assert!(worker.wake(build_id()).is_err());
+    assert!(rig.calls_of("start").is_empty());
+    assert_eq!(Worker::room(&worker, false), Err(why.to_owned()));
+    assert_eq!(Worker::room(&worker, true), Err(why.to_owned()));
+    assert_eq!(
+        Worker::host_state(&worker),
+        Some(HostState {
+            refused: Some(why.into()),
+            waits: None
+        })
+    );
+    // A pass that could not ask holds back the same, but is no refusal of a condition.
+    let mut room = paced_room(100, 101);
+    room.ready = Err(NotReady::Unasked("Vims could not be asked".into()));
+    let worker = rig.worker().paced(room);
+    assert!(Worker::room(&worker, false).is_err());
+    assert_eq!(Worker::host_state(&worker).unwrap().refused, None);
+}
+
+#[test]
+fn a_worker_with_nothing_to_pace_it_holds_nothing_back() {
+    let rig = Rig::new();
+    let worker = rig.worker();
+    assert_eq!(Worker::room(&worker, false), Ok(()));
+    assert_eq!(Worker::room(&worker, true), Ok(()));
+    assert_eq!(Worker::host_state(&worker), Some(HostState::default()));
+}
+
+#[test]
+fn what_a_run_s_place_says_is_its_newest_live_workspace_and_whether_it_is_at_rest() {
+    let rig = Rig::new();
+    at_rest(&rig);
+    let worker = rig.worker();
+    let place = rig.place(&worker);
+    assert_eq!(place.workspace, "fac/7-1");
+    assert!(place.rested);
+    assert!(!place.slotless);
+    assert_eq!(place.waited, Duration::ZERO);
+    assert_eq!(Worker::host_place(&worker, &run_of(99)), None);
+    // Once it is woken it is not at rest.
+    rig.on("start", "{}");
+    rig.worker().wake(build_id()).unwrap();
+    assert!(!rig.place(&rig.worker()).rested);
+}
+
+#[test]
+fn a_view_read_with_the_project_asked_makes_one_read_of_github_and_says_if_the_project_is_ready() {
+    let rig = Rig::new();
+    rig.on("github", r#"{"installations":[{"account":{"login":"acme"},"login":"tomkaczocha"}]}"#);
+    rig.on(
+        "templates show",
+        r#"{"name":"widgets","sourceKey":"golden:abc","vcpu":4,"sources":[{"repo":"acme/widgets","path":"/w"}]}"#,
+    );
+    rig.on("profile show", r#"{"skills":["factory-build"]}"#);
+    let options = VimsOptions {
+        template: "widgets".into(),
+        gate_template: String::new(),
+    };
+    let ask = Ask {
+        login: "tomkaczocha",
+        repo: "acme/widgets",
+        options: &options,
+    };
+    let view = VimsView::read_asked(
+        Some(rig.spy.as_ref()),
+        &rig.state,
+        &[],
+        project(),
+        me(),
+        Duration::ZERO,
+        &ask,
+    );
+    assert!(view.online());
+    assert_eq!(view.readiness(), Some(Ok(Sizes { build: 4, gate: 4 })));
+    assert_eq!(rig.calls_of("github").len(), 1);
+    // A view read with no ask reads no conditions.
+    let plain = read_at(&rig, Some(Reply::ok(r#"{"login":"tom"}"#)), 1);
+    assert_eq!(plain.readiness(), None);
 }
