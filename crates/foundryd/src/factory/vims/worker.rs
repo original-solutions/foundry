@@ -477,8 +477,7 @@ impl VimsState {
     }
 
     /// Forgets what this holder kept of `repo`'s runs: their waits, their spans and what it sent
-    /// them that Vims has not answered. Called when another holder has the project's lease, and
-    /// when this service stops running the project. A pass of the project still under way can
+    /// them that Vims has not answered. Called when this service stops running the project. A pass of the project still under way can
     /// note a wait after this; the lease left as never held makes the next pass here let it go
     /// ([`held_under`](Self::held_under)).
     pub fn forget_repo(&self, repo: &str) {
@@ -1056,8 +1055,9 @@ impl<'a> VimsWorker<'a> {
     /// The worker, paced by `room` for this pass: its creates, starts and retries wait for the
     /// conditions and the room, and [`Worker::room`] says whether a claim or a gate has any. A
     /// template whose machine is bigger than the vCPU limit is a condition that fails. A
-    /// pass that could not ask Vims or found a condition failing stops excusing the project's
-    /// waits, and one that found Vims ready excuses the waits on a refusal again
+    /// pass that could not ask Vims, found a condition failing or could not confirm its lease
+    /// stops excusing the project's waits, and one that found Vims ready excuses the waits on a
+    /// refusal again
     /// ([`VimsState::stop_excusing`], [`VimsState::excuse_again`]).
     #[must_use]
     pub fn paced(mut self, mut room: Room) -> Self {
@@ -1067,12 +1067,18 @@ impl<'a> VimsWorker<'a> {
             .and_then(|sizes| super::room::within_limit(sizes, room.vcpu_limit));
         let now_ms = self.now_ms();
         let repo = &self.scope.repo;
-        match self.guard.check() {
-            Ok(generation) => self.state.held_under(repo, generation, now_ms),
-            // Another holder has the project: what this one kept of its waits is no longer its.
-            Err(_) => self.state.forget_repo(repo),
-        }
-        if room.ready.is_ok() {
+        // A lease that cannot be confirmed (a push that failed for a while, or the lease gone)
+        // is not a lease to excuse time under: the waits stop being excused, and what was
+        // excused stays, since nothing says another holder has the project. A later pass under
+        // another generation lets the waits go ([`VimsState::held_under`]).
+        let held = match self.guard.check() {
+            Ok(generation) => {
+                self.state.held_under(repo, generation, now_ms);
+                true
+            }
+            Err(_) => false,
+        };
+        if held && room.ready.is_ok() {
             self.state.excuse_again(repo, now_ms);
         } else {
             self.state.stop_excusing(repo, now_ms);

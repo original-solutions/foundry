@@ -4163,7 +4163,7 @@ fn a_grant_taken_back_holds_the_retry_again() {
 }
 
 #[test]
-fn a_holder_whose_project_s_lease_is_gone_forgets_its_waits_and_spans() {
+fn a_pass_whose_lease_check_fails_stops_excusing_and_keeps_the_spans_already_closed() {
     let rig = Rig::new();
     rig.on("templates show", TEMPLATE);
     rig.fake.on(
@@ -4174,7 +4174,8 @@ fn a_holder_whose_project_s_lease_is_gone_forgets_its_waits_and_spans() {
         .create(VIMS, new_branch("fac/7-1", "main"))
         .unwrap();
     assert!(!rig.place(&rig.paced(100, 150)).excused.is_empty());
-    // A pass of the project on a holder that no longer has its lease.
+    // A pass of the project whose lease check fails: a push that failed for a while, or the
+    // lease gone. Nothing says another holder has it, so what was excused stays excused.
     rig.wall.store(200_000, Ordering::SeqCst);
     let lost = VimsWorker::read(
         Some(rig.spy.clone()),
@@ -4188,9 +4189,21 @@ fn a_holder_whose_project_s_lease_is_gone_forgets_its_waits_and_spans() {
     .with_wall(rig.wall())
     .paced(paced_room(100, 200));
     drop(lost);
+    rig.wall.store(250_000, Ordering::SeqCst);
     let place = rig.place(&rig.worker());
-    assert_eq!(place.waits_on, None);
-    assert!(place.excused.is_empty());
+    assert!(
+        place
+            .waits_on
+            .is_some_and(|why| why.contains("QUOTA_EXCEEDED"))
+    );
+    assert_eq!(place.excused, [(100_000, 200_000)]);
+    // The lease checks again under the same generation: the refusal's wait is excused again.
+    let held = rig.paced(100, 300);
+    rig.wall.store(400_000, Ordering::SeqCst);
+    assert_eq!(
+        rig.place(&held).excused,
+        [(100_000, 200_000), (300_000, 400_000)]
+    );
 }
 
 #[test]

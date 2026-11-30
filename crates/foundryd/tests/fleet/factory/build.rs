@@ -166,6 +166,91 @@ fn vims_after(refusals: Vec<Reply>, provision: Reply) -> std::sync::Arc<FakeVims
     fake
 }
 
+/// A Vims whose sign-in answers and whose profile and template reads answer `profile` and
+/// `template` on every pass: the conditions of P2c's "Claiming".
+fn vims_conditions(profile: Reply, template: Reply) -> std::sync::Arc<FakeVims> {
+    let fake = std::sync::Arc::new(FakeVims::new());
+    for _ in 0..600 {
+        fake.on("github", Reply::ok(format!(r#"{{"login":"{LOGIN}"}}"#)));
+        fake.on("templates show", template.clone());
+        fake.on("profile show", profile.clone());
+    }
+    fake
+}
+
+/// P2c, "Claiming": a Vims profile without the `factory-build` skill is a condition that fails.
+/// A ready issue stays in `ready` with no claim comment and no create, and the project is idle
+/// with the reason at once.
+#[test]
+fn a_vims_profile_without_the_skill_keeps_a_ready_issue_in_ready_and_says_why() {
+    isolated(
+        module_path!(),
+        "a_vims_profile_without_the_skill_keeps_a_ready_issue_in_ready_and_says_why",
+        || async {
+            let fake = vims_conditions(Reply::ok(r#"{"skills":[]}"#), Reply::ok(TEMPLATE));
+            let h = issue_12_ready(Options {
+                vims: Some(fake),
+                config: config(&["make deps"], &["test -f feature.txt"], 2),
+                ..Options::default()
+            })
+            .await;
+            until(WAIT, "the project is idle with the missing skill", || {
+                h.statuses()
+                    .into_iter()
+                    .any(|(_, _, idle)| idle.is_some_and(|idle| idle.contains("factory-build")))
+            })
+            .await;
+            assert_eq!(h.state(12), BTreeSet::from(["factory:ready".to_owned()]));
+            assert!(h.github.comments_on(12).is_empty());
+            assert!(new_keys(&h).is_empty());
+        },
+    );
+}
+
+/// P2c, "Claiming" and V11: a template read Vims never answers holds a ready issue in `ready`,
+/// and the project raises "factory idle" on the third pass of it and not before, though its
+/// sign-in answers.
+#[test]
+fn a_template_read_vims_never_answers_keeps_a_ready_issue_in_ready_and_idles_on_the_third_pass() {
+    isolated(
+        module_path!(),
+        "a_template_read_vims_never_answers_keeps_a_ready_issue_in_ready_and_idles_on_the_third_pass",
+        || async {
+            let fake = vims_conditions(Reply::ok(PROFILE), Reply::timeout());
+            let h = issue_12_ready(Options {
+                vims: Some(fake),
+                config: config(&["make deps"], &["test -f feature.txt"], 2),
+                ..Options::default()
+            })
+            .await;
+            let mut seen: Vec<(u64, Option<String>)> = Vec::new();
+            until(WAIT, "the project is idle for the unanswered reads", || {
+                let statuses = h.statuses();
+                seen.extend(statuses.iter().map(|(pass, _, idle)| (*pass, idle.clone())));
+                statuses.into_iter().any(|(_, _, idle)| idle.is_some())
+            })
+            .await;
+            let idle = seen
+                .iter()
+                .find_map(|(pass, idle)| idle.clone().map(|idle| (*pass, idle)))
+                .unwrap();
+            assert!(
+                idle.1.contains("Vims has not answered for 3 passes"),
+                "{idle:?}"
+            );
+            assert!(
+                seen.iter()
+                    .filter(|(_, idle)| idle.is_some())
+                    .all(|(pass, _)| *pass >= 3),
+                "idle before the third pass: {seen:?}"
+            );
+            assert_eq!(h.state(12), BTreeSet::from(["factory:ready".to_owned()]));
+            assert!(h.github.comments_on(12).is_empty());
+            assert!(new_keys(&h).is_empty());
+        },
+    );
+}
+
 /// A Vims whose every step succeeds.
 fn vims() -> std::sync::Arc<FakeVims> {
     vims_ending(Reply::ok(
