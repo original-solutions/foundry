@@ -124,7 +124,7 @@ describe("Machines", () => {
     expect(await within(laptop).findByText("it sent nothing for 15 s")).toBeDefined();
     expect(within(laptop).getByText(/3 s ago/)).toBeDefined();
     expect(within(card("studio")).queryByRole("button", { name: "Check now" })).toBeNull();
-    expect(sent.some((s) => s.includes(ME))).toBe(false);
+    expect(sent.some((s) => s.includes(ME) && !s.endsWith("/usage"))).toBe(false);
 
     fireEvent.click(within(laptop).getByRole("button", { name: "Check now" }));
     expect(await within(laptop).findByText(/Still not reached/)).toBeDefined();
@@ -163,6 +163,19 @@ describe("Machines", () => {
       expect(screen.queryByRole("button", { name: "Add machine" })).toBeNull();
       expect(within(card("studio")).queryByRole("button", { name: "studio" })).toBeNull();
       expect(within(card("studio")).getByRole("heading", { name: "studio" })).toBeDefined();
+    });
+
+    it("says Paused on the card of a machine whose session limit is 0, and on no other", async () => {
+      const paused = settings({ ...limited, limits: { [ME]: { max_sessions: 0, max_load_per_core: 1.5, min_free_disk: 4_355_500_000 } } });
+      await renderApp(<Machines machines={fleet(records, paused)} history={{}} here={ME} connected />);
+
+      expect(within(card("studio")).getByText("Paused")).toBeDefined();
+      expect(within(card("laptop")).queryByText("Paused")).toBeNull();
+    });
+
+    it("says nothing of a pause for a machine with room under its limits", async () => {
+      await renderApp(<Machines machines={fleet(records, limited)} history={{}} here={ME} connected />);
+      expect(screen.queryByText("Paused")).toBeNull();
     });
 
     it("keeps the status, the version and starting a task on each card", async () => {
@@ -282,6 +295,49 @@ describe("Machines", () => {
       expect(within(card("studio")).queryByText("Foundry's pick")).toBeNull();
       fireEvent.click(within(card("studio")).getByRole("button", { name: "New task here on studio" }));
       expect(onCreate).toHaveBeenCalledWith("");
+    });
+  });
+
+  describe("utilisation", () => {
+    const stubUsage = () => {
+      const sent: string[] = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (url: string, init: RequestInit = {}) => {
+          if (url.endsWith("/usage")) sent.push(`${init.method} ${url}`);
+          return json(200, { bucket_seconds: 3600, from: 0, to: 3600, points: [] });
+        }),
+      );
+      return sent;
+    };
+    const rowNames = (region: HTMLElement) =>
+      within(region)
+        .getAllByRole("listitem")
+        .map((li) => li.getAttribute("aria-label"));
+
+    it("charts the listed machines in the cards' order, and not an unlisted one", async () => {
+      const sent = stubUsage();
+      const ranked = settings({ machines: twoMachines.machines, priority: [OTHER, ME] });
+      const view = fleet([...records, sample("machine-3", 1)], ranked);
+      expect(view.map((m) => m.name).slice(0, 2)).toEqual(["studio", "laptop"]);
+      await renderApp(<Machines machines={view} history={{}} here={ME} connected />);
+      const region = await screen.findByRole("region", { name: "Utilisation" });
+      await within(region).findByText("Fleet: no utilisation recorded in this range");
+      expect([...sent].sort()).toEqual([`POST /api/machines/${ME}/usage`, `POST /api/machines/${OTHER}/usage`]);
+      expect(rowNames(region)).toEqual(["Fleet", "laptop", "studio"]);
+    });
+
+    it("charts this machine when it is not in the machine list", async () => {
+      const sent = stubUsage();
+      const listed = settings({ machines: [{ id: OTHER, name: "laptop", address: "" }] });
+      const view = fleet([sample(ME, 1), sample(OTHER, 1)], listed, {}, undefined, ME);
+      const mine = view.find((m) => m.id === ME)!;
+      expect(mine.listed).toBe(false);
+      await renderApp(<Machines machines={view} history={{}} here={ME} connected />);
+      const region = await screen.findByRole("region", { name: "Utilisation" });
+      await within(region).findByText("Fleet: no utilisation recorded in this range");
+      expect([...sent].sort()).toEqual([`POST /api/machines/${ME}/usage`, `POST /api/machines/${OTHER}/usage`]);
+      expect(rowNames(region)).toEqual(["Fleet", "laptop", mine.name]);
     });
   });
 });

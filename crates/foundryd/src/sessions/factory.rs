@@ -3945,6 +3945,31 @@ exec "$agent" "$@""#;
         f.sessions.end_factory(WorkspaceId::random()).await.unwrap();
     }
 
+    /// A build session runs this suite in the shell a factory start gave it, so every git and
+    /// token variable `factory_env` gives it is one the test binaries drop as they load (#601).
+    /// The gateway variables a start adds beside them are kept: tests that read them set them.
+    #[test]
+    fn every_variable_factory_env_gives_is_one_the_test_binaries_drop() {
+        let data = tempfile::tempdir().unwrap();
+        let secrets = MemorySecrets::default();
+        secrets.set(&format!("github:{LOGIN}"), TOKEN).unwrap();
+        let env = factory_env(&secrets, LOGIN, data.path()).unwrap();
+        assert!(
+            env.iter().any(|(name, _)| name == "GH_TOKEN"),
+            "{:?}",
+            names(&env)
+        );
+        let kept: Vec<&str> = names(&env)
+            .into_iter()
+            .filter(|name| !crate::test_env::carried(std::ffi::OsStr::new(name)))
+            .collect();
+        assert!(kept.is_empty(), "the test binaries keep {kept:?}");
+
+        fn names(env: &[(String, String)]) -> Vec<&str> {
+            env.iter().map(|(name, _)| name.as_str()).collect()
+        }
+    }
+
     #[tokio::test]
     async fn a_p1_start_has_no_factory_flag_key_token_or_folder() {
         let f = Fx::new("- print_env: GH_TOKEN\n- wait_input\n").await;

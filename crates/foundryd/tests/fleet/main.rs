@@ -11,6 +11,8 @@ mod join;
 mod machine_settings;
 mod relay;
 mod sync;
+#[path = "../../src/test_env.rs"]
+mod test_env;
 mod update;
 
 use std::collections::{BTreeMap, BTreeSet};

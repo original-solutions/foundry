@@ -33,15 +33,15 @@ const looks = {
  * One-tap next steps for an idle session: what its workspace needs to get its work out (commit,
  * push and open a pull request, fix failing checks, answer a review), each sent to the session as
  * a prompt by `send`. Mounted when the session goes idle, so each turn's end reads the workspace's
- * changes and where its branch stands afresh; read again while checks run. A read the daemon last
- * answered 404 for is not asked again on a mount. A step pressed stays
+ * changes and where its branch stands afresh; read again while checks run. A read last answered
+ * 404 or 400 is not asked again on a mount. A step pressed stays
  * down until the session starts working and the steps go away, or until the steps change; one
  * that did not reach it says so.
  */
 export function NextSteps({ workspace, name, send, look }: { workspace: string; name: string; send: (prompt: string) => Promise<void> | void; look: keyof typeof looks }) {
   const client = useQueryClient();
-  // A read the daemon last answered 404 for is not asked again: the workspace is another machine's,
-  // or gone. The cache keeps that answer, so a mount after the cache let go of its reads still knows;
+  // A read last answered 404 or 400 is not asked again: the workspace's machine no longer has it, or
+  // runs an older Foundry. The cache keeps that answer, so a mount after the cache let go of its reads still knows;
   // an error renders again for that, though only the data is shown.
   const kept = (queryKey: readonly unknown[]) => ({
     enabled: (query: { state: { error: Error | null } }) => !gone(query.state.error),

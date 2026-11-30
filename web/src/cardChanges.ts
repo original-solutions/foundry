@@ -25,8 +25,8 @@ export function useOnScreen<T extends Element>() {
  * the card is on screen: when it comes on screen, whenever one of its terminals changes state (so
  * the end of a turn shows what the turn wrote), and every `BOARD_BUSY_EVERY` while an agent in it
  * works. A state change off screen is read when the card comes back. A failed read is tried again
- * on the timer; a workspace the daemon does not have (a 404) is not asked again, on a timer or when
- * a terminal changes state. Once its workspace is being archived, nothing is read. A card of this
+ * on the timer; a workspace whose read was answered 404 or 400 (see `gone`) is not asked again, on
+ * a timer or when a terminal changes state. Once its workspace is being archived, nothing is read. A card of this
  * machine's workspace and a line of the list read the same way.
  */
 export function useCardChanges(card: Card, onScreen: boolean) {
@@ -47,7 +47,7 @@ export function useCardChanges(card: Card, onScreen: boolean) {
     if (last.current === states) return;
     last.current = states;
     if (leaving) return;
-    // A read the daemon last answered 404 for is not asked again: the workspace is another machine's, or gone.
+    // A read last answered 404 or 400 is not asked again: asking again would not change the answer (`gone`).
     const stale = (queryKey: readonly unknown[]) => {
       if (!gone(client.getQueryState(queryKey)?.error)) void client.invalidateQueries({ queryKey, exact: true });
     };

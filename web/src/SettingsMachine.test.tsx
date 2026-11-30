@@ -90,6 +90,37 @@ describe("SettingsMachine", () => {
     expect(calls[0].body).toEqual({ max_sessions: 5, max_load_per_core: 1.5, min_free_disk_gb: 4.3555 });
   });
 
+  it("takes 0 sessions, which pauses the machine, and saves it", async () => {
+    const calls = mockFetch(new Response(null, { status: 204 }));
+    await show(OTHER);
+    expect(field("Max sessions").min).toBe("0");
+
+    type("Max sessions", "0");
+    expect(bar()?.textContent).toContain("Max sessions 4 → 0");
+    fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
+
+    await waitFor(() => expect(bar()).toBeNull());
+    expect(calls).toEqual([{ url: `/api/machines/${OTHER}/limits`, method: "POST", body: { max_sessions: 0, max_load_per_core: 1.5, min_free_disk_gb: 20 } }]);
+  });
+
+  it("says in Max sessions' help that 0 pauses the machine", async () => {
+    await show(OTHER);
+    expect(row("Max sessions").textContent).toContain("0 pauses the machine: placement starts no new runs there.");
+  });
+
+  it("says Paused, that gates still come, and how to resume, for a machine whose session limit is 0", async () => {
+    await show(OTHER, { given: { ...limited, limits: { [OTHER]: { max_sessions: 0, max_load_per_core: 1.5, min_free_disk: 20_000_000_000 } } } });
+    const shared = screen.getByRole("region", { name: "In the shared settings" });
+    expect(within(shared).getByText("Paused")).toBeDefined();
+    expect(shared.textContent).toContain("Placement starts no new runs here, but gates still come.");
+    expect(shared.textContent).toContain("To resume, set Max sessions back to what it was, or clear the limits.");
+  });
+
+  it("says nothing of a pause for a machine with a session limit above 0", async () => {
+    await show(OTHER);
+    expect(screen.queryByText("Paused")).toBeNull();
+  });
+
   it("shows Clear limits as one change to none, and sends it to the clear route", async () => {
     const calls = mockFetch(new Response(null, { status: 204 }));
     await show(OTHER);
@@ -161,12 +192,12 @@ describe("SettingsMachine", () => {
   });
 
   it.each([
-    ["Max sessions", "0", "the maximum sessions is a whole number from 1 to 4294967295"],
-    ["Max sessions", "4294967296", "the maximum sessions is a whole number from 1 to 4294967295"],
+    ["Max sessions", "-1", "the maximum sessions is a whole number from 0 to 4294967295"],
+    ["Max sessions", "4294967296", "the maximum sessions is a whole number from 0 to 4294967295"],
     ["Max load per core", "", "the maximum load per core is a number above 0"],
     ["Min free disk (GB)", "", "the minimum free disk is a number of gigabytes, 0 or more"],
-    ["Max sessions", "2.5", "the maximum sessions is a whole number from 1 to 4294967295"],
-    ["Max sessions", "", "the maximum sessions is a whole number from 1 to 4294967295"],
+    ["Max sessions", "2.5", "the maximum sessions is a whole number from 0 to 4294967295"],
+    ["Max sessions", "", "the maximum sessions is a whole number from 0 to 4294967295"],
     ["Max load per core", "0", "the maximum load per core is a number above 0"],
     ["Min free disk (GB)", "-1", "the minimum free disk is a number of gigabytes, 0 or more"],
   ])("checks %s %j against today's range before sending, and says why beside it", async (label, value, message) => {
