@@ -32,6 +32,10 @@ const UNREADABLE: &str =
 /// The name of the hold the holder renews while a turn runs.
 const HOLD: &str = "foundry";
 
+/// How many attempts a start of a workspace Vims put to sleep gets when its operation fails,
+/// before the turn is a refused launch.
+const SLEEP_START_ATTEMPTS: u32 = 3;
+
 /// Which of the two short keyless execs a held operation is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Slot {
@@ -999,34 +1003,51 @@ impl VimsWorker<'_> {
         let step = Step::Start(k);
         match self.drive(vims, run, &entry, &step)? {
             Came::Done | Came::Pending | Came::NoAnswer(_) => {}
-            Came::Failed(_) => {
-                self.again(run, &entry, &step)?;
+            // A start that ran and failed is sent again under the next attempt, up to
+            // [`SLEEP_START_ATTEMPTS`]; after the last it stands as Vims's refusal would.
+            Came::Failed(why) => {
+                if attempt_of(&entry, &step) < SLEEP_START_ATTEMPTS {
+                    self.again(run, &entry, &step)?;
+                } else {
+                    let why = text::for_comment(&format!("the workspace's start failed: {why}"));
+                    self.start_stands(vims, run, &entry, &step, why);
+                }
             }
             Came::Refused(refusal) => match retry(&step, attempt_of(&entry, &step), &refusal) {
                 Retry::Again => {
                     self.again(run, &entry, &step)?;
                 }
-                // Refused for good: as the wake does, a start that Vims refuses stands only when
-                // the workspace does not run. If it runs, the start is done; if not, the turn
-                // cannot go on, and the run is stuck with Vims's words.
-                Retry::Fail(why) => {
-                    let runs = entry.vims_id.as_deref().is_some_and(|id| {
-                        matches!(
-                            vims.show(id).map(|shown| shown.state),
-                            Ok(WorkspaceState::Running)
-                        )
-                    });
-                    if runs {
-                        if let Some(key) = key_at(run, &entry, &step) {
-                            self.state.mark_done(workspace, &key);
-                        }
-                    } else {
-                        self.state
-                            .see_turn(workspace, newest(&entry), TurnSeen::Refused(why));
-                    }
-                }
+                Retry::Fail(why) => self.start_stands(vims, run, &entry, &step, why),
             },
         }
         Ok(())
+    }
+
+    /// A start for sleep that will not be sent again, for `why`. As the wake does, it stands
+    /// only when the workspace does not run: if it runs, the start is done; if not, the turn
+    /// cannot go on, and the run is stuck with `why`.
+    fn start_stands(
+        &self,
+        vims: &dyn Vims,
+        run: &RunId,
+        entry: &VimsWorkspace,
+        step: &Step,
+        why: String,
+    ) {
+        let workspace = workspace_id(run, entry.role);
+        let runs = entry.vims_id.as_deref().is_some_and(|id| {
+            matches!(
+                vims.show(id).map(|shown| shown.state),
+                Ok(WorkspaceState::Running)
+            )
+        });
+        if runs {
+            if let Some(key) = key_at(run, entry, step) {
+                self.state.mark_done(workspace, &key);
+            }
+        } else {
+            self.state
+                .see_turn(workspace, newest(entry), TurnSeen::Refused(why));
+        }
     }
 }

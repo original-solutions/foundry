@@ -1969,6 +1969,42 @@ fn asleep_with_a_turn(rig: &Rig) {
 }
 
 #[test]
+fn a_start_of_a_sleeping_workspace_that_fails_three_times_is_a_refused_turn_with_vims_s_words() {
+    let rig = Rig::new();
+    asleep_with_a_turn(&rig);
+    for attempt in 1..=3 {
+        if attempt > 1 {
+            read(&rig, &rig.state, TURN1_DONE, ASLEEP, None);
+        }
+        let op = format!("op_s{attempt}");
+        rig.on("start", &format!(r#"{{"id":"{op}","status":"running"}}"#));
+        rig.worker().tidy();
+        assert_eq!(rig.calls_of("start").len(), attempt);
+        // Vims took the start, and its operation failed with no limit to wait on.
+        say(
+            &rig,
+            "operation show",
+            &op,
+            &format!(r#"{{"id":"{op}","status":"failed","error":"NODE_FAULT"}}"#),
+        );
+        let view = read(&rig, &rig.state, TURN1_DONE, ASLEEP, None);
+        assert_eq!(HostSource::session_refused(&view, session()), None);
+        rig.on("show", ASLEEP);
+        rig.worker().tidy();
+    }
+    assert_eq!(
+        keys_of(&rig, "start"),
+        [1, 2, 3].map(|n| format!("{KEY}/start:1/{n}"))
+    );
+    // The third failure is the last: the run is stuck with Vims's words, and no start follows.
+    let view = read(&rig, &rig.state, TURN1_DONE, ASLEEP, None);
+    let reason = HostSource::session_refused(&view, session()).expect("refused");
+    assert!(reason.contains("NODE_FAULT"), "{reason}");
+    rig.worker().tidy();
+    assert_eq!(rig.calls_of("start").len(), 3);
+}
+
+#[test]
 fn a_start_refused_for_a_limit_goes_under_the_next_attempt_and_one_refused_otherwise_is_a_refused_turn()
  {
     let rig = Rig::new();
