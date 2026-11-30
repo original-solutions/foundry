@@ -165,9 +165,9 @@ describe("MachineKept", () => {
     noSecret(client, "ghp_secret");
   });
 
-  it("reads unknown for both keys when the record has no gateway", async () => {
+  it("reads unknown for both keys and the Vims token when the record has no gateway", async () => {
     await show({ held: { logins: [], skill: false } });
-    expect(screen.getAllByText("unknown")).toHaveLength(2);
+    expect(screen.getAllByText("unknown")).toHaveLength(3);
   });
 
   it("reads the logins as unknown when there is no held record", async () => {
@@ -326,5 +326,102 @@ describe("MachineKept", () => {
     await lock({ [OTHER]: 7 });
     expect(value("New gateway key")).toBe("");
     expect(document.body.innerHTML).not.toContain("k-typed");
+  });
+
+  describe("the Vims token", () => {
+    const vimsOn = { [OTHER]: 8 };
+    const row = () => screen.getByRole("group", { name: "Vims token" });
+
+    it("reads Set, Not set and unknown from held.vims", async () => {
+      const { unmount } = await show({ protocols: vimsOn, held: held({ vims: true }) });
+      expect(within(row()).getByText("Set")).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Replace Vims token" })).toBeTruthy();
+      unmount();
+      const second = await show({ protocols: vimsOn, held: held({ vims: false }) });
+      expect(within(row()).getByText("Not set")).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Set Vims token" })).toBeTruthy();
+      second.unmount();
+      const third = await show({ protocols: vimsOn, held: held({ vims: null }) });
+      expect(within(row()).getByText("unknown")).toBeTruthy();
+      third.unmount();
+      await show({ protocols: vimsOn, held: held() });
+      expect(within(row()).getByText("unknown")).toBeTruthy();
+    });
+
+    it("stores the token under the name vims, clears the field and keeps the value out of the page", async () => {
+      const calls = mockFetch(new Response(null, { status: 204 }));
+      const { client } = await show({ protocols: vimsOn, held: held({ vims: false }) });
+      expect(screen.getByLabelText("New Vims token").getAttribute("type")).toBe("password");
+      expect(screen.getByLabelText("New Vims token").getAttribute("autocomplete")).toBe("new-password");
+      type("New Vims token", "vims-secret");
+      fireEvent.click(screen.getByRole("button", { name: "Set Vims token" }));
+      await screen.findByText("Stored.");
+      expect(calls).toEqual([{ url: `/api/machines/${OTHER}/secrets`, method: "POST", body: { name: "vims", value: "vims-secret" } }]);
+      expect(value("New Vims token")).toBe("");
+      expect(document.body.innerHTML).not.toContain("vims-secret");
+      noSecret(client, "vims-secret");
+    });
+
+    it("shows the daemon's refusal, as a 503 from a link below protocol 8 gives it, and clears the field", async () => {
+      mockFetch(json(503, { error: "the link to laptop is on a protocol that cannot take this" }));
+      await show({ protocols: vimsOn, held: held({ vims: true }) });
+      type("New Vims token", "vims-secret");
+      fireEvent.click(screen.getByRole("button", { name: "Replace Vims token" }));
+      await screen.findByText("the link to laptop is on a protocol that cannot take this");
+      expect(value("New Vims token")).toBe("");
+      expect(document.body.innerHTML).not.toContain("vims-secret");
+    });
+
+    it("is locked offline and on protocol 6 by the section, with P3's banner", async () => {
+      const { unmount } = await show({ protocols: {}, held: held({ vims: true }) });
+      expect(screen.queryByLabelText("New Vims token")).toBeNull();
+      expect(screen.queryByRole("button", { name: "Replace Vims token" })).toBeNull();
+      expect(within(row()).getByText("Set")).toBeTruthy();
+      expect(screen.getByRole("status").textContent).toContain("laptop is offline");
+      unmount();
+      await show({ protocols: { [OTHER]: 6 }, held: held({ vims: true }) });
+      expect(screen.queryByLabelText("New Vims token")).toBeNull();
+      expect(screen.getByRole("status").textContent).toContain("Changing this from here needs a newer Foundry on laptop.");
+    });
+
+    it("is locked on protocol 7 with P3's older reason, while the gateway rows and logins stay editable", async () => {
+      await show({ protocols: { [OTHER]: 7 }, held: held({ vims: true }) });
+      expect(screen.queryByLabelText("New Vims token")).toBeNull();
+      expect(screen.queryByRole("button", { name: "Replace Vims token" })).toBeNull();
+      expect(within(row()).getByText("Changing this from here needs a newer Foundry on laptop.")).toBeTruthy();
+      expect(within(row()).getByText("Set")).toBeTruthy();
+      expect(screen.getByLabelText("New gateway key")).toBeTruthy();
+      expect(screen.getByLabelText("Token")).toBeTruthy();
+      // The section itself is not locked.
+      expect(screen.queryByRole("status")).toBeNull();
+    });
+
+    it("offers the update on a protocol 7 machine that has one waiting", async () => {
+      await show({ machine: laptop("v0.9.1"), protocols: { [OTHER]: 7 } });
+      expect(within(row()).getByText(/Install the update above\./)).toBeTruthy();
+    });
+
+    it("is editable on protocol 8 and on the machine serving the page whatever its link", async () => {
+      const { unmount } = await show({ protocols: vimsOn });
+      expect(screen.getByLabelText("New Vims token")).toBeTruthy();
+      unmount();
+      await show({ machine: { ...laptop(), id: ME }, protocols: {} });
+      expect(screen.getByLabelText("New Vims token")).toBeTruthy();
+    });
+
+    it("drops a typed but unsent token when the link falls below protocol 8", async () => {
+      let setProtocols: (p: Record<string, number>) => void = () => {};
+      function Harness() {
+        const [protocols, set] = useState<Record<string, number>>({ [OTHER]: 8 });
+        setProtocols = set;
+        return <MachineKept machine={laptop()} held={held({ vims: false })} protocols={protocols} here={ME} />;
+      }
+      await renderApp(<Harness />);
+      type("New Vims token", "vims-typed");
+      await act(async () => setProtocols({ [OTHER]: 7 }));
+      expect(document.body.innerHTML).not.toContain("vims-typed");
+      await act(async () => setProtocols({ [OTHER]: 8 }));
+      expect(value("New Vims token")).toBe("");
+    });
   });
 });
