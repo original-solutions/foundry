@@ -6260,9 +6260,9 @@ mod tests {
             assert!(out.overwritten.is_empty(), "{:?}", out.overwritten);
             assert_eq!(out.schedules[&sid(1)].fired, Some(400));
             // The other way: B has the higher stamp and the earlier slot.
-            let a = numbered(&start, &create(d1.clone()), id(A));
+            let a = numbered(&start, &create(d2), id(A));
             let b = numbered(
-                &numbered(&start, &create(d2.clone()), id(B)),
+                &numbered(&start, &create(d1.clone()), id(B)),
                 &create(d1),
                 id(B),
             );
