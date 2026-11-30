@@ -1,4 +1,4 @@
-import { focusManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { focusManager, onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, RouterProvider } from "@tanstack/react-router";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -1618,6 +1618,23 @@ describe("A card's pull request", () => {
       expect(prOf("w8")).toBe(1);
     } finally {
       focusManager.setFocused(undefined);
+    }
+  });
+
+  it("does not read a card's pull request again when the browser comes back online", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    await show(fleet(peer(), two()), vi.fn(), {}, true);
+    await waitFor(() => expect(prOf("w8")).toBe(1));
+    await act(() => vi.advanceTimersByTimeAsync(SHIPPING_STALE + 1_000));
+    try {
+      act(() => {
+        onlineManager.setOnline(false);
+        onlineManager.setOnline(true);
+      });
+      await act(() => vi.advanceTimersByTimeAsync(50));
+      expect(prOf("w8")).toBe(1);
+    } finally {
+      onlineManager.setOnline(true);
     }
   });
 
