@@ -241,7 +241,8 @@ What needs you is the **Needs you** section at the top of the board's Lanes lens
 
 Under the session cards, a **Fleet alerts** group lists what needs a person and is not a session's question, with its own count. That count is not added to the section's amber count, and the section shows while either has something in it. If Foundry cannot read the list, the group says so and that it tries again every 10 seconds, rather than showing nothing, and the section shows for that too. Each of these kinds is one line: what happened, the machine it is about, then its link or button.
 
-- **Machine offline**, **Disk low** and **Gateway unhealthy** have a **Machines** link to the Machines page.
+- **Machine offline** and **Disk low** have a **Machines** link to the Machines page.
+- **Gateway unhealthy** has a **Settings** link to its machine's page in **Settings → Machines**, where its gateway keys are set.
 - **Update refused** has a **Settings** link to **Settings → Machines**.
 - **Setting overwritten** has a **Dismiss** button.
 - **Setup failed** has **Close terminal**: its setup terminal has already exited, so closing it clears the item and stops nothing. Like **Clear**, it does not ask first, and the setup output goes with the terminal, so read it before you close.

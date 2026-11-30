@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createMemoryHistory, createRouter, RouterProvider } from "@tanstack/react-router";
-import type { ILink, ILinkProvider } from "@xterm/xterm";
+import { Terminal, type ILink, type ILinkProvider } from "@xterm/xterm";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { machineQuery, type AnyRecord, type Briefs, type Changes, type Shipping, type UiMessage } from "./api";
@@ -752,6 +752,16 @@ describe("App", () => {
     expect(screen.queryByRole("link", { name: /^Next that needs you/ })).toBeNull();
   });
 
+  it("says so on Cmd+J when nothing needs you, and keeps the key from the browser (Chrome's would open Downloads)", async () => {
+    mockActions();
+    const router = await open("/machines", live);
+    const key = new KeyboardEvent("keydown", { key: "j", metaKey: true, bubbles: true, cancelable: true });
+    act(() => void window.dispatchEvent(key));
+    expect(key.defaultPrevented).toBe(true);
+    expect((await screen.findByText("Nothing needs you")).getAttribute("role")).toBe("status");
+    expect(router.state.location.pathname).toBe("/machines");
+  });
+
   it("opens collapsed in a window too narrow for the list and a terminal, while a phone's drawer still holds the whole list", async () => {
     vi.stubGlobal("innerWidth", 900);
     await open("/terminals/t1", live);
@@ -1460,6 +1470,24 @@ describe("App", () => {
       document.body.innerHTML = "";
       await open("/settings/nonsense", live);
       expect(await screen.findByLabelText("Max runs")).toBeDefined();
+    });
+
+    it("scrolls the open category into sight in the nav, as a phone's row of categories cuts the last ones off", async () => {
+      factoryNow = fleetFactory;
+      mockActions();
+      const scrolled: Element[] = [];
+      Element.prototype.scrollIntoView = function (this: Element) {
+        scrolled.push(this);
+      };
+      try {
+        await open("/settings/keyboard", live);
+        const nav = await screen.findByRole("navigation", { name: "Settings" });
+        const keyboard = within(nav).getByRole("link", { name: /^Keyboard/ });
+        expect(keyboard.getAttribute("aria-current")).toBe("page");
+        await waitFor(() => expect(scrolled).toContain(keyboard));
+      } finally {
+        delete (Element.prototype as Partial<Element>).scrollIntoView;
+      }
     });
 
     it("lists each machine under Machines, linked to its page, with a chip", async () => {
@@ -2717,6 +2745,26 @@ describe("App", () => {
     act(() => events.deliver(JSON.stringify({ type: "record", protocol: 1, record: session(ME, "s1", "w1", "t1", "working", { model: "sonnet", version: 2, name: "login redirect" }) })));
     expect(within(tabs).getByRole("tab", { name: /^sonnet login redirect/ })).toBeDefined();
     expect(within(screen.getByRole("group", { name: "fix login" })).getByRole("link", { name: /^sonnet login redirect/ })).toBeDefined();
+  });
+
+  it("gives the keyboard back to the terminal when a rename ends with Enter or Escape, not to the page", async () => {
+    mockActions(new Response(null, { status: 204 }));
+    await open("/terminals/t1", live);
+    const tabs = screen.getByRole("tablist", { name: "Terminals in fix login" });
+    const focus = vi.spyOn(Terminal.prototype, "focus");
+    try {
+      for (const key of ["Escape", "Enter"]) {
+        fireEvent.doubleClick(await within(tabs).findByRole("tab", { name: /^sonnet/ }));
+        const field = within(tabs).getByRole<HTMLInputElement>("textbox", { name: "Session name" });
+        if (key === "Enter") fireEvent.change(field, { target: { value: "login redirect" } });
+        focus.mockClear();
+        fireEvent.keyDown(field, { key });
+        await waitFor(() => expect(within(tabs).queryByRole("textbox")).toBeNull());
+        await waitFor(() => expect(focus).toHaveBeenCalled());
+      }
+    } finally {
+      focus.mockRestore();
+    }
   });
 
   it("offers Rename in a session's menu, which opens the field where the menu was opened, and none for a shell", async () => {
