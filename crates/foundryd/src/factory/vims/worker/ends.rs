@@ -28,7 +28,8 @@ use super::*;
 /// What a rest waits on while its pause has been taken and has not finished.
 const PAUSE_UNDER_WAY: &str = "the build workspace's pause is under way";
 
-/// How many times a pause that Vims refused or that failed is sent before the rest stops waiting.
+/// How many times a pause that Vims refused or that failed is sent. After that nothing more is
+/// sent, and the rest waits until Vims shows the workspace at rest.
 const PAUSE_TRIES: u32 = 3;
 
 /// What a create that was refused waits on for a run slot.
@@ -304,7 +305,7 @@ impl VimsWorker<'_> {
     /// finished, so a gate is made only on a pass that has seen it finish; a pause under way, and
     /// no answer from Vims, wait. A pause Vims refused or whose operation failed is done when
     /// Vims shows the workspace paused, asleep or stopped; otherwise it is sent again under the
-    /// next attempt, and the rest waits.
+    /// next attempt, at most [`PAUSE_TRIES`] times, and the rest waits.
     pub(super) fn rest_of(&self, workspace: WorkspaceId) -> Result<(), WorkerError> {
         let Some((run, entry)) = self.located(workspace) else {
             return Ok(());
@@ -340,10 +341,16 @@ impl VimsWorker<'_> {
                 }
                 _ => {}
             }
-            // Sent three times and still not resting: the gate goes on, and its own room check
-            // decides, with the workspace counted as running.
+            // Sent three times and still not resting: nothing more is sent. Later rests only
+            // look at the workspace with `vims show`, and the gate waits until Vims shows it at
+            // rest (P2c "Claiming": a gate is made only once the pause is seen to finish).
             if entry.attempts.get(&step.to_string()).copied().unwrap_or(1) >= PAUSE_TRIES {
-                return Ok(());
+                if let Some(key) = key_at(&run, &entry, &step) {
+                    self.state.mark_shown(workspace, &key);
+                }
+                return Err(WorkerError::Unreachable(format!(
+                    "Vims refused the build workspace's pause {PAUSE_TRIES} times, so the gate waits until Vims shows it at rest"
+                )));
             }
             self.again(&run, &entry, &step)?;
             Err(WorkerError::Unreachable(
