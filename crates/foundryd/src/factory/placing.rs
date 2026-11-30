@@ -885,6 +885,67 @@ mod tests {
         );
     }
 
+    /// `settings` with `machine` paused: a session limit of 0.
+    fn paused(mut settings: SharedSettings, machine: MachineId) -> SharedSettings {
+        settings.limits.get_mut(&machine).unwrap().max_sessions = 0;
+        settings
+    }
+
+    #[test]
+    fn a_paused_machine_gets_no_run_from_place_run_or_place_claim() {
+        let (mac, vps, settings) = two();
+        let settings = paused(settings, mac);
+        // The paused machine is the idler one, so only the pause keeps the run off it.
+        let view = StoreView::builder()
+            .sample(sample(mac, 0, 0.1))
+            .sample(sample(vps, 3, 0.9))
+            .held(mac, holds(&[LOGIN], true))
+            .held(vps, holds(&[LOGIN], true))
+            .online(mac)
+            .online(vps)
+            .build();
+        assert_eq!(
+            place_run(&view, &settings, LOGIN, &mut Reserved::default()),
+            Ok(Target::Machine(vps))
+        );
+        assert_eq!(
+            place_claim(&view, &settings, LOGIN, &mut Reserved::default(), &[]),
+            Ok(Target::Machine(vps))
+        );
+
+        let alone = StoreView::builder()
+            .sample(sample(mac, 0, 0.1))
+            .held(mac, holds(&[LOGIN], true))
+            .online(mac)
+            .build();
+        let mut reserved = Reserved::default();
+        assert_eq!(
+            place_run(&alone, &settings, LOGIN, &mut reserved),
+            Err(vec!["mac: sessions 0 at limit 0".to_owned()])
+        );
+        assert_eq!(
+            place_claim(&alone, &settings, LOGIN, &mut reserved, &[]).map_err(|r| r.reasons),
+            Err(vec!["mac: sessions 0 at limit 0".to_owned()])
+        );
+        assert_eq!(reserved, Reserved::default());
+    }
+
+    #[test]
+    fn a_gate_still_goes_to_a_paused_machine() {
+        let (mac, _, settings) = two();
+        let settings = paused(settings, mac);
+        // A run already on it carries on: its session is counted, and the gate is placed anyway.
+        let view = StoreView::builder()
+            .sample(sample(mac, 1, 0.1))
+            .held(mac, holds(&[LOGIN], true))
+            .online(mac)
+            .build();
+        assert_eq!(
+            place_gate(&view, &settings, LOGIN),
+            Ok(Target::Machine(mac))
+        );
+    }
+
     #[test]
     fn a_gate_still_keeps_to_the_load_and_disk_limits() {
         let (mac, vps, settings) = two();

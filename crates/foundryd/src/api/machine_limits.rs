@@ -441,6 +441,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn no_sessions_is_taken_and_pauses_the_machine_for_placement() {
+        let other = MachineId::random();
+        let served = Served::new(|_, _| {}).await;
+
+        let (status, body) = served
+            .limit(served.me, &wanted(json!(0), json!(1.5), json!(20)))
+            .await;
+
+        assert_eq!(status, 204, "{body}");
+        assert_eq!(served.settings().limits[&served.me].max_sessions, 0);
+        // Idle, and still passed over for a busier machine with no limits.
+        served.sample(served.me, 0, 0.1, 100_000_000_000);
+        served.sample(other, 3, 0.9, 100_000_000_000);
+        let online = BTreeSet::from([served.me, other]);
+        let placed = crate::placement::place(
+            &served.samples(&[served.me, other]),
+            &served.settings().limits,
+            &online,
+        );
+        assert_eq!(placed, Ok(other));
+    }
+
+    #[tokio::test]
     async fn the_most_sessions_a_u32_holds_is_taken() {
         let served = Served::new(|_, _| {}).await;
 
@@ -489,7 +512,6 @@ mod tests {
         let served = Served::new(|_, _| {}).await;
         let seq = served.settings().seq;
         let bad = [
-            wanted(json!(0), json!(1), json!(1)),
             wanted(json!(2.5), json!(1), json!(1)),
             wanted(json!(-1), json!(1), json!(1)),
             wanted(json!(4_294_967_296_u64), json!(1), json!(1)),
