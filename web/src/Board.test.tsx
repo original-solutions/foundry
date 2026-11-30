@@ -502,6 +502,9 @@ describe("As a list", () => {
     const machines = settings({ machines: [{ id: ME, name: "studio", address: "127.0.0.1" }, { id: OTHER, name: "laptop", address: "127.0.0.2" }] });
     const { update } = await show(fleet([...records("waiting_for_you"), ...peer("working")], machines), vi.fn(), {}, true);
     await waitFor(() => expect(within(card("fix login")).getByText("+34")).toBeDefined());
+    // At mount: one read for this machine's line, none for the peer's.
+    expect(changesOf("w1")).toBe(1);
+    expect(changesOf("w8")).toBe(0);
     const there = card("on the laptop");
     expect(within(there).queryByRole("button", { name: "Changes in on the laptop" })).toBeNull();
     expect(within(there).queryByText("+7")).toBeNull();
