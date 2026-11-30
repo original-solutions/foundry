@@ -471,10 +471,14 @@ mod tests {
         let p = project("foundry");
         let id = p.id;
         let served = Served::new(move |_, s| s.projects = vec![p]).await;
-        let (status, body) = served.post("/api/schedules", Some(request(id))).await;
+        // The edges the route accepts: a name of the most bytes, and the last minute of the day.
+        let mut asked_body = request(id);
+        asked_body["name"] = json!(format!("  {}  ", "n".repeat(NAME_AT_MOST)));
+        asked_body["when"] = json!({ "every": "weekday", "hour": 23, "minute": 59 });
+        let (status, body) = served.post("/api/schedules", Some(asked_body)).await;
         assert_eq!(status, 201, "{body}");
         let stored = served.settings().schedules[&id_of(&body)].clone();
-        assert_eq!(stored.name, safe_branch("Nightly deps"));
+        assert_eq!(stored.name, "n".repeat(NAME_AT_MOST));
         assert_eq!(stored.base, "main");
         assert_eq!(stored.project, id);
         assert_eq!(stored.prompt, "update the dependencies");
@@ -482,16 +486,16 @@ mod tests {
         assert_eq!(
             stored.when,
             When::Weekday {
-                hour: 9,
-                minute: 30
+                hour: 23,
+                minute: 59
             }
         );
         assert_eq!(stored.zone, "Australia/Brisbane");
         assert!(!stored.paused);
-        let mut asked = held(id, &safe_branch("Nightly deps"), false);
+        let mut asked = held(id, &"n".repeat(NAME_AT_MOST), false);
         asked.when = When::Weekday {
-            hour: 9,
-            minute: 30,
+            hour: 23,
+            minute: 59,
         };
         asked.armed = stored.armed;
         let json: Value = serde_json::from_str(&body).unwrap();
@@ -501,18 +505,6 @@ mod tests {
             "{body}"
         );
         assert!(json["next"].as_u64().is_some());
-    }
-
-    #[tokio::test]
-    async fn the_edges_a_schedule_accepts_are_201() {
-        let p = project("foundry");
-        let id = p.id;
-        let served = Served::new(move |_, s| s.projects = vec![p]).await;
-        let mut body = request(id);
-        body["name"] = json!("n".repeat(NAME_AT_MOST));
-        body["when"] = json!({ "every": "day", "hour": 23, "minute": 59 });
-        let (status, text) = served.post("/api/schedules", Some(body)).await;
-        assert_eq!(status, 201, "{text}");
     }
 
     #[test]
