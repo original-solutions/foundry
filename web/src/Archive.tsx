@@ -1,10 +1,11 @@
 import { MutationObserver, useMutationState, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useId, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Dialog } from "radix-ui";
 import { ApiError, archiveWorkspace, type Blockers, type FileChange } from "./api";
 import { changesQuery } from "./ChangesPanel";
 import { splitPath } from "./changes";
-import { rows, type MachineView, type WorkspaceView } from "./fleet";
+import { Stop } from "./Factory";
+import { rows, runStage, tendedByFactory, type FactoryRun, type MachineView, type WorkspaceView } from "./fleet";
 import { couldNot, plural, words, type Glyph } from "./labels";
 import { button, dangerButton, Modal, primaryButton } from "./Modal";
 import { Named } from "./Now";
@@ -19,6 +20,15 @@ const cut: Partial<Record<Glyph, string>> = {
   starting: "stops before it starts",
   waiting: "stops without your answer",
 };
+
+/**
+ * What the run does once its build workspace is archived (factory/runs/resume.rs and gating.rs):
+ * its session gone before it reported its pull request is an interruption, resumed in a new
+ * workspace; gone after, the gate goes stuck with `session-gone` wherever it would next need the
+ * session, which a recorded pass whose checks then pass does not.
+ */
+export const RUN_NEXT =
+  "Archiving ends the factory's session. If the run is still building, the factory resumes it in a new workspace from its branch. Once it has reported its pull request, the run goes stuck and waits for you, since there is no session left to send a gate or check failure back to; only a gate that has already passed still marks the pull request ready when its checks pass.";
 
 /** Archiving `workspace`: one mutation per workspace, so every view can see it under way or done. */
 export const archiveOf = (workspace: string) => ({
@@ -64,6 +74,13 @@ export function useLeaving(workspace: string): boolean {
  * worktree said so, and a factory build that runs there said so too, and Archive anyway forces it;
  * when the last archive failed, it says why (`failed`).
  *
+ * For a workspace a live factory run builds in (`tendedByFactory`), the dialog first says, above
+ * everything else, that the factory archives it itself, naming the run's issue and stage. Its
+ * one button is Leave it running, which has the keyboard and closes it; the run can be stopped
+ * there as the Factory view stops one (`Stop`); and Archive anyway…, a link-like text button,
+ * shows what the run does next (`RUN_NEXT`) and End the run and archive, which asks for the
+ * unforced archive. Once the daemon held that archive up, or it failed, the dialog is today's.
+ *
  * For a workspace on another machine than `here`, the one serving the UI, its changes are not read:
  * that read answers only for this machine's workspaces. The dialog says so, still lists the
  * terminals that stop, and relies on the owning machine, which the daemon carries the archive to,
@@ -99,6 +116,8 @@ export function ArchiveDialog({
   const terminals = rows(workspace);
   const cuts = terminals.some((r) => cut[r.glyph]);
   const risky = lost.length > 0 || cuts || blockers !== null;
+  // A live run's workspace asks first whether to leave it to the factory, until an archive was sent.
+  const run = tendedByFactory(workspace.factory) && held === undefined && failed === undefined ? workspace.factory : undefined;
 
   return (
     <Modal
@@ -113,6 +132,7 @@ export function ArchiveDialog({
       }
     >
       <div className="mt-4 flex max-h-[min(60dvh,32rem)] flex-col gap-4 overflow-y-auto">
+        {run && <FactoryPart run={run} onArchive={() => onArchive(false)} />}
         <Part title={`Kept on ${workspace.branch}`} tone="text-emerald-400" icon="M4 2.5v11M4 5.5c0 2 1.5 3 4 3h1.5M11.5 8.5a1.5 1.5 0 1 0 3 0 1.5 1.5 0 0 0-3 0">
           {elsewhere ? (
             <p className="text-xs text-neutral-500">
@@ -188,12 +208,72 @@ export function ArchiveDialog({
         </p>
       )}
       <div className="mt-5 flex justify-end gap-2">
-        <Dialog.Close className={button}>Cancel</Dialog.Close>
-        <button type="button" onClick={() => onArchive(blockers !== null)} className={risky ? dangerButton : primaryButton}>
-          {blockers ? "Archive anyway" : "Archive"}
-        </button>
+        {run ? (
+          <Dialog.Close autoFocus className={primaryButton}>
+            Leave it running
+          </Dialog.Close>
+        ) : (
+          <>
+            <Dialog.Close className={button}>Cancel</Dialog.Close>
+            <button type="button" onClick={() => onArchive(blockers !== null)} className={risky ? dangerButton : primaryButton}>
+              {blockers ? "Archive anyway" : "Archive"}
+            </button>
+          </>
+        )}
       </div>
     </Modal>
+  );
+}
+
+/**
+ * The factory part of a live run's archive dialog: the run's issue and stage, that the factory
+ * archives the workspace itself, Stop the run instead, and Archive anyway…, which shows what the
+ * run does next and End the run and archive (`onArchive`). The line takes the keyboard as it
+ * shows, since the text button that showed it is gone.
+ */
+function FactoryPart({ run, onArchive }: { run: FactoryRun; onArchive: () => void }) {
+  const [ending, setEnding] = useState(false);
+  const next = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    if (ending) next.current?.focus();
+  }, [ending]);
+  const stage = runStage(run);
+  return (
+    <Part title="Factory run" tone="text-sky-300" icon="M2.5 13.5v-7l3.5 2.5V6.5l3.5 2.5V3h4v10.5z">
+      <p className="flex flex-wrap items-baseline gap-x-2 text-xs">
+        {run.url && run.issue !== undefined ? (
+          <a href={run.url} target="_blank" rel="noreferrer" className="text-sky-300 hover:underline">
+            #{run.issue}
+          </a>
+        ) : (
+          <span className="text-neutral-200">{run.run}</span>
+        )}
+        {stage && <span className="text-neutral-300">{stage.label}</span>}
+      </p>
+      <p className="mt-1 text-xs text-neutral-300">
+        The factory is still running this. It ends the session and archives this workspace itself when the pull request is ready for review, or when the run ends. You don&apos;t need to archive it.
+      </p>
+      <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+        {run.issue !== undefined && <Stop run={run.run} issue={run.issue} label="Stop the run instead" />}
+        {!ending && (
+          <button type="button" onClick={() => setEnding(true)} className="text-neutral-400 underline underline-offset-2 hover:text-neutral-200">
+            Archive anyway…
+          </button>
+        )}
+      </div>
+      {ending && (
+        <div className="mt-2 rounded-lg border border-red-400/30 bg-red-400/5 px-3 py-2">
+          <p ref={next} tabIndex={-1} className="text-xs text-neutral-200 outline-none">
+            {RUN_NEXT}
+          </p>
+          <div className="mt-2">
+            <button type="button" onClick={onArchive} className={dangerButton}>
+              End the run and archive
+            </button>
+          </div>
+        </div>
+      )}
+    </Part>
   );
 }
 
