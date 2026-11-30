@@ -59,9 +59,16 @@ describe("StepsPanel", () => {
     await waitFor(() => expect(panel.textContent).toMatch(/no steps yet/i));
   });
 
-  it("explains a session another machine runs instead of showing an error code", async () => {
+  it("says a session's steps are gone when its machine answers 404, instead of showing an error code", async () => {
     const { panel } = await opened(session, json(404, { error: "no session here" }));
-    await waitFor(() => expect(panel.textContent).toMatch(/machine that runs it/i));
+    await waitFor(() => expect(panel.textContent).toMatch(/steps are gone: it ended, or its machine's daemon restarted/i));
+    expect(panel.textContent).not.toMatch(/another machine|not this one|no session here/i);
+  });
+
+  it("says the session's machine runs an older Foundry when it answers 400, instead of its refusal", async () => {
+    const { panel } = await opened(session, json(400, { error: "unknown route" }));
+    await waitFor(() => expect(panel.textContent).toMatch(/machine that runs this session runs an older Foundry/i));
+    expect(panel.textContent).not.toContain("unknown route");
   });
 
   it("asks nothing for a shell, which has no hooks", async () => {
@@ -263,6 +270,13 @@ describe("StepsPanel reading again", () => {
 
   it("stops reading a session the daemon does not have", async () => {
     answer = () => json(404, { error: "no session here" });
+    await watch(working);
+    await wait(60_000);
+    expect(reads).toBe(1);
+  });
+
+  it("stops reading a session whose machine runs an older Foundry", async () => {
+    answer = () => json(400, { error: "unknown route" });
     await watch(working);
     await wait(60_000);
     expect(reads).toBe(1);
