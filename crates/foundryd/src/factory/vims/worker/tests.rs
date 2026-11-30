@@ -3821,6 +3821,62 @@ fn a_template_whose_machine_is_bigger_than_the_vcpu_limit_is_a_condition_that_fa
 }
 
 #[test]
+fn a_hold_for_room_then_a_rest_that_waits_on_its_pause_ends_the_excused_span_there() {
+    let rig = Rig::new();
+    at_rest(&rig);
+    rig.running(8);
+    rig.running(9);
+    // The wake waits for room at 100: excused.
+    assert!(rig.paced(8, 100).wake(build_id()).is_err());
+    // On a ready pass at 200 the rest waits on a pause under way: that wait counts.
+    rig.on("pause", r#"{"id":"op_p2","status":"running"}"#);
+    assert!(rig.paced(8, 200).rest(build_id()).is_err());
+    assert_eq!(rig.place(&rig.paced(8, 400)).excused, [(100_000, 200_000)]);
+}
+
+#[test]
+fn a_step_held_back_for_room_keeps_this_pass_s_claims_back() {
+    let rig = Rig::new();
+    rig.running(8);
+    let mut room = paced_room(8, 100);
+    room.ready = Ok(Sizes { build: 4, gate: 8 });
+    let worker = rig.worker().paced(room);
+    // 4 in use: a claim's 4 would fit, and it does while nothing waits.
+    assert_eq!(Worker::room(&worker, false), Ok(()));
+    // The gate needs 8 and waits for room: the room goes to it first, so no claim takes it.
+    assert!(Worker::gate_room(&worker, &run(), 1).is_err());
+    let Err(why) = Worker::room(&worker, false) else {
+        panic!("a claim waits while a gate waits for room");
+    };
+    assert!(why.contains("waits for room"), "{why}");
+}
+
+#[test]
+fn a_holder_that_gets_the_lease_back_ends_what_it_kept_of_the_project_s_waits_at_its_last_pass() {
+    let rig = Rig::new();
+    rig.running(8);
+    rig.running(9);
+    assert!(Worker::gate_room(&rig.paced(8, 100), &run(), 1).is_err());
+    rig.paced(8, 200);
+    // The lease moved to another holder and came back, under a later generation.
+    rig.wall.store(5_000_000, Ordering::SeqCst);
+    let back = VimsWorker::read(
+        Some(rig.spy.clone()),
+        rig.state.clone(),
+        &rig.store,
+        &AlwaysHeld(5),
+        &rig.hub,
+        Rig::scope(),
+    )
+    .unwrap()
+    .with_wall(rig.wall())
+    .paced(paced_room(8, 5_000));
+    let place = rig.place(&back);
+    assert_eq!(place.excused, [(100_000, 200_000)]);
+    assert_eq!(place.waits_on, None);
+}
+
+#[test]
 fn a_pass_that_cannot_ask_vims_for_one_project_leaves_another_project_s_waits_excused() {
     let rig = Rig::new();
     rig.on("templates show", TEMPLATE);

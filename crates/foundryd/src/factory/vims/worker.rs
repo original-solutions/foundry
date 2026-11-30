@@ -31,6 +31,7 @@
 //! wait spends no retry and holds no slot for a create that was refused.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -179,6 +180,10 @@ struct Wait {
 /// a create found after a restart, whose refusal this holder never saw.
 pub const RESTART_WAIT: &str = "a create Vims refused waits to be sent again";
 
+/// Why a claim waits while a step of the project waits for room.
+pub const HELD_FOR_ROOM: &str =
+    "a step of the project waits for room, which goes to it before a new claim";
+
 /// What a holder keeps in memory for the life of the factory service: since when `vims` has not
 /// answered, and for each workspace how its setup stands, the operation of each key it has seen
 /// taken and the path of its checkout. After a restart it is empty and the record and the keys
@@ -207,6 +212,9 @@ struct Inner {
     unanswered: HashMap<WorkspaceId, Unanswered>,
     /// The passes of the workers made from this state so far.
     passes: u64,
+    /// For each repo, the lease generation its waits were kept under and the wall-clock time of
+    /// its last pass here.
+    leases: HashMap<String, (u64, u64)>,
 }
 
 /// What a holder sent to a workspace and Vims has not answered, and how long it counts.
@@ -505,6 +513,34 @@ impl VimsState {
     /// The limit and the time of the refusal `workspace` waits on, when Vims refused it.
     fn refusal(&self, workspace: WorkspaceId) -> Option<(Limit, Duration)> {
         self.lock().waits.get(&workspace)?.refused
+    }
+
+    /// Notes a pass of `repo`'s project under lease `generation` at `now_ms`. When the lease
+    /// moved away and came back since its last pass here, what this holder kept of the project's
+    /// waits is stale: their excused spans end at that last pass, the time the lease was away
+    /// counts as another holder's, and the waits are let go for this holder's passes to note
+    /// again.
+    fn held_under(&self, repo: &str, generation: u64, now_ms: u64) {
+        let mut inner = self.lock();
+        if let Some((held, last_ms)) = inner.leases.get(repo).copied()
+            && held != generation
+        {
+            let stale: Vec<WorkspaceId> = inner
+                .waits
+                .iter()
+                .filter(|(_, wait)| of_repo(&wait.run, repo))
+                .map(|(workspace, _)| *workspace)
+                .collect();
+            for workspace in stale {
+                if let Some(wait) = inner.waits.remove(&workspace)
+                    && wait.excused
+                {
+                    let span = (wait.since_ms, last_ms.max(wait.since_ms));
+                    inner.spans.entry(wait.run).or_default().push(span);
+                }
+            }
+        }
+        inner.leases.insert(repo.to_owned(), (generation, now_ms));
     }
 
     /// Numbers a new pass, for the starts it sends that Vims does not answer.
@@ -892,6 +928,9 @@ pub struct VimsWorker<'a> {
     /// This worker's pass, as [`VimsState::begin_pass`] numbered it: a start it sends that Vims
     /// does not answer counts as running for this pass only.
     pass: u64,
+    /// Whether a step of the project was held back for room this pass: room goes to it before a
+    /// new claim ([`Worker::room`]).
+    held_for_room: AtomicBool,
     /// What this pass has already asked Vims, so a pass counts once however often room is asked:
     /// each workspace's answer to "does it run", and the keys looked up and found never taken. A
     /// record written or a call sent clears it.
@@ -932,6 +971,7 @@ impl<'a> VimsWorker<'a> {
             paced: None,
             granted: Mutex::default(),
             pass,
+            held_for_room: AtomicBool::new(false),
             memo: Mutex::default(),
             wall: Arc::new(system_ms),
         }
@@ -959,6 +999,9 @@ impl<'a> VimsWorker<'a> {
             .and_then(|sizes| super::room::within_limit(sizes, room.vcpu_limit));
         let now_ms = self.now_ms();
         let repo = &self.scope.repo;
+        if let Ok(generation) = self.guard.check() {
+            self.state.held_under(repo, generation, now_ms);
+        }
         if room.ready.is_ok() {
             self.state.excuse_again(repo, now_ms);
         } else {
@@ -1796,6 +1839,11 @@ impl Worker for VimsWorker<'_> {
             return Ok(());
         };
         let sizes = room.ready.clone().map_err(|why| why.reason().to_owned())?;
+        // Room goes to wakes, gates, resumes and feedback rounds before claims (P2c,
+        // "Claiming"): while one of them waits for room, no claim takes it.
+        if !gate && self.held_for_room.load(Ordering::SeqCst) {
+            return Err(HELD_FOR_ROOM.to_owned());
+        }
         let vims = self.client().map_err(WorkerError::into_reason)?;
         let vcpu = if gate { sizes.gate } else { sizes.build };
         self.room_for(vims, room, sizes, vcpu, None)

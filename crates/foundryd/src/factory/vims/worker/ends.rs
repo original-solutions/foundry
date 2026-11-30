@@ -1237,6 +1237,7 @@ impl VimsWorker<'_> {
             Ok(sizes) => {
                 excuse = true;
                 self.room_for(vims, room, *sizes, size(sizes), exclude)
+                    .inspect_err(|_| self.held_for_room.store(true, Ordering::SeqCst))
             }
             Err(why) => Err(why.reason().to_owned()),
         };
@@ -1298,6 +1299,7 @@ impl VimsWorker<'_> {
                 Err(why) => Some((why.reason().to_owned(), false)),
                 Ok(sizes) => self
                     .room_for(vims, room, *sizes, sizes.build, Some(workspace))
+                    .inspect_err(|_| self.held_for_room.store(true, Ordering::SeqCst))
                     .err()
                     .map(|why| (why, true)),
             }
