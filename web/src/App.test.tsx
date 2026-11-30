@@ -1008,9 +1008,11 @@ describe("App", () => {
       phone();
       mockActions();
       await open("/", { ...live, records: [sample(ME, 1)] });
-      // Launchpad's own button, which is not ours to rename: it opens the same page.
+      // Launchpad's own button, named like the bottom bar's tab: it opens the same page.
       expect(screen.getByRole("heading", { name: "What should Claude work on?" })).toBeDefined();
-      fireEvent.click(screen.getByRole("button", { name: "Show the sidebar" }));
+      const menu = within(document.querySelector("main")!).getAllByRole("button", { name: "Sessions" }).filter((b) => b !== tab());
+      expect(menu).toHaveLength(1);
+      fireEvent.click(menu[0]);
       expect(page()).not.toBeNull();
       expect(tab().getAttribute("aria-current")).toBe("page");
       expect(screen.queryByRole("heading", { name: "What should Claude work on?" })).toBeNull();
@@ -2061,6 +2063,32 @@ describe("App", () => {
     // The same status again is no news.
     at("pr-open");
     expect(ended().getAttribute("data-changed")).toBeNull();
+  });
+
+  it("marks a live factory run's idle session's tab once when the run's step moves, since its label says the stage", async () => {
+    const records = live.records.map((r) => (r.kind === "session" ? session(ME, "s1", "w1", "t1", "idle", { model: "sonnet" }) : r));
+    const router = await open("/terminals/t1", { ...live, records });
+    const events = sockets("/api/events").at(-1)!;
+    const run = { run: "original-solutions__foundry__162__1", title: "t", step: "building", machine: ME, gate_retries_used: 0, minutes_used: 1, workspaces: ["w1"], sessions: ["s1"] };
+    const at = (step: string) => act(() => events.deliver(JSON.stringify({ type: "factory_status", protocol: 5, status: { ...heldStatus(2), runs: [{ ...run, step }] } })));
+    at("building");
+    const idle = () => screen.getByRole("tab", { name: /^sonnet/ });
+    await waitFor(() => expect(within(idle()).getByText("Building")).toBeDefined());
+    fireEvent.click(screen.getByRole("tab", { name: /^shell/ }));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/terminals/t2"));
+    expect(idle().getAttribute("data-changed")).toBeNull();
+
+    at("pr-open");
+    expect(idle().getAttribute("data-changed")).toBe("true");
+    expect(within(idle()).getByText("PR open")).toBeDefined();
+    fireEvent.click(idle());
+    await waitFor(() => expect(router.state.location.pathname).toBe("/terminals/t1"));
+    fireEvent.click(screen.getByRole("tab", { name: /^shell/ }));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/terminals/t2"));
+    expect(idle().getAttribute("data-changed")).toBeNull();
+    // The same step again is no news.
+    at("pr-open");
+    expect(idle().getAttribute("data-changed")).toBeNull();
   });
 
   it("slides in a card when a session you are not looking at finishes its turn, and its Open goes there", async () => {
