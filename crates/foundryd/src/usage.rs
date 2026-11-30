@@ -442,8 +442,9 @@ mod tests {
     fn rows_older_than_90_days_go_on_the_first_tick_and_every_60th() {
         let (_dir, store) = open();
         let now = Arc::new(AtomicI64::new(TEN));
-        let kept = TEN - KEEP + 60;
-        let gone = TEN - KEEP - 60;
+        let ninety_days = 90 * 86_400;
+        let kept = TEN - ninety_days + 60;
+        let gone = TEN - ninety_days - 60;
         {
             let mut store = store.lock().unwrap();
             store.record_usage(kept, 1.0, 1.0).unwrap();
@@ -489,10 +490,13 @@ mod tests {
         reads.load(Ordering::SeqCst)
     }
 
-    async fn settle() {
+    /// Lets a tick that is due start, then gives its read and write on the blocking pool
+    /// 100 ms of real time to land, so a check that nothing happened is not early.
+    async fn quiet() {
         for _ in 0..20 {
             tokio::task::yield_now().await;
         }
+        std::thread::sleep(Duration::from_millis(100));
     }
 
     #[tokio::test(start_paused = true)]
@@ -506,11 +510,11 @@ mod tests {
         let task = tokio::spawn(run_with(store.clone(), recorder));
 
         assert_eq!(reads_reach(&reads, 1).await, 1, "a first tick at once");
-        settle().await;
+        quiet().await;
         assert_eq!(rows(&store), vec![], "the first tick only primes");
 
-        tokio::time::advance(USAGE_EVERY - Duration::from_millis(100)).await;
-        settle().await;
+        tokio::time::advance(Duration::from_secs(60) - Duration::from_millis(100)).await;
+        quiet().await;
         assert_eq!(reads.load(Ordering::SeqCst), 1, "no tick before the minute");
 
         tokio::time::advance(Duration::from_millis(100)).await;
