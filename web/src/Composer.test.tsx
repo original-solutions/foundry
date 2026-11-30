@@ -265,6 +265,30 @@ describe("Composer bar on a phone", () => {
   });
 });
 
+describe("Composer base", () => {
+  it("starts from the repo's default branch: the base starts empty, reads default branch, and Start needs no base", async () => {
+    const calls = mockFetch(json(201, { id: "w9" }), json(201, { id: "s9" }));
+    await renderApp(<Harness initial={[demo]} />);
+    const base = screen.getByLabelText("Base") as HTMLInputElement;
+    expect(base.value).toBe("");
+    expect(base.placeholder).toBe("default branch");
+    fireEvent.change(taskBox(), { target: { value: "Fix it" } });
+    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    await waitFor(() => expect(calls.length).toBeGreaterThan(0));
+    expect(calls[0].body).toMatchObject({ project: "p1", base: "" });
+  });
+
+  it("sends a base that was typed", async () => {
+    const calls = mockFetch(json(201, { id: "w9" }), json(201, { id: "s9" }));
+    await renderApp(<Harness initial={[demo]} />);
+    fireEvent.change(taskBox(), { target: { value: "Fix it" } });
+    fireEvent.change(screen.getByLabelText("Base"), { target: { value: " develop " } });
+    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    await waitFor(() => expect(calls.length).toBeGreaterThan(0));
+    expect(calls[0].body).toMatchObject({ base: "develop" });
+  });
+});
+
 describe("Composer draft", () => {
   /**
    * The task box at `/` with a link to Settings, and Settings → Projects anywhere else, so the box
@@ -474,7 +498,7 @@ describe("Composer draft", () => {
     await waitFor(() => expect(created).toHaveBeenCalled());
     expect(radio("demo").checked).toBe(true);
     expect(radio("api").checked).toBe(false);
-    expect((screen.getByLabelText("Base") as HTMLInputElement).value).toBe("main");
+    expect((screen.getByLabelText("Base") as HTMLInputElement).value).toBe("");
     expect((screen.getByLabelText("Model") as HTMLInputElement).value).toBe("opus");
     expect(taskBox().value).toBe("");
   });

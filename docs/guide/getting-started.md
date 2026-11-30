@@ -19,7 +19,7 @@ Type the task in the box. Write it the way you would tell a colleague. As you ty
 Under the box, from left to right:
 
 - **Project.** One button per project, with its face: the two letters and colour its workspaces carry everywhere. The first one is picked. Pick the repo the task belongs to. **Projects** next to them opens the project list, described below.
-- **from.** The base branch the new branch starts from. It starts as `main`.
+- **from.** The base branch the new branch starts from. Left empty, it reads **default branch**, and the new branch starts from the repo's default branch, whatever the repo calls it. Type a branch to start from that one.
 - **with.** The model Claude Code runs on. It starts as `opus`. Type another, or pick one from the suggestions: `opus`, `sonnet` and any model a session already runs.
 - **on.** Only appears when the fleet has other machines. Choose **this machine**, **let Foundry choose**, or a machine by name. An offline machine is listed but cannot be picked. With no other machine, the line just says "on this machine".
 - **Start.** Makes the workspace and starts Claude. `Cmd+Enter` (`Ctrl+Enter` on Windows and Linux) does the same from the box.
@@ -43,7 +43,7 @@ To add more projects later, use **Projects** in the task box.
 
 ## After you press Start
 
-While Foundry works, a line under the box says what it is doing: "Making fix-the-login-redirect from main…", then "Starting opus on your task…".
+While Foundry works, a line under the box says what it is doing: "Making fix-the-login-redirect from the default branch…", then "Starting opus on your task…".
 
 When it finishes, you have:
 

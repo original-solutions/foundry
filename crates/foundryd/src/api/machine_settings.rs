@@ -11,10 +11,10 @@
 //!   GitHub login, `204`.
 //!
 //! A call naming another machine is carried there ([`carry`](super::carry)), its body limited to
-//! [`BODY_LIMIT`] bytes: a machine not in the machine list is `404`, one offline, whose link is
-//! down or that speaks a protocol below
+//! [`BODY_LIMIT`] bytes: a machine not in the machine list, offline, whose link is down or that
+//! speaks a protocol below
 //! [`MACHINE_SETTINGS_SINCE`](foundry_proto::messages::MACHINE_SETTINGS_SINCE) is `503` and
-//! names it, and one whose link went down after it was sent is `504`. On the machine itself:
+//! names the cause, and one whose link went down after it was sent is `504`. On the machine itself:
 //!
 //! - an id that is not this machine's, which only a carried call reaches, is `421`;
 //! - a body over [`BODY_LIMIT`] bytes is `413`;

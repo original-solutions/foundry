@@ -143,7 +143,7 @@ describe("Away", () => {
 
     await within(panel()).findByRole("button", { name: /^Open opus in fix login/ });
     const items = within(panel()).getAllByRole("button", { name: /^Open / });
-    expect(items.map((b) => b.getAttribute("aria-label"))).toEqual(["Open opus in tidy readme: Stuck", "Open opus in fix login: Ready"]);
+    expect(items.map((b) => b.getAttribute("aria-label"))).toEqual(["Open opus in tidy readme: Stuck", "Open opus in fix login: Ready — Building. The factory runs this session and archives its workspace when the run moves on."]);
   });
 
   it("says a held-up run's whole reason on hover and to a screen reader, where its label cuts it", async () => {
