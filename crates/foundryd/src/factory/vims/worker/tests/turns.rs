@@ -1960,6 +1960,82 @@ fn asleep_with_a_turn(rig: &Rig) {
     assert_eq!(seen(&view).0, Some(SessionState::Working));
 }
 
+/// A sleep start belongs to the sleep it was sent for: once a read sees the workspace running,
+/// it is settled, and a later sleep is sent a start of its own.
+#[test]
+fn a_workspace_that_woke_and_sleeps_again_is_sent_a_new_start_not_the_old_one_again() {
+    let rig = Rig::new();
+    asleep_with_a_turn(&rig);
+    rig.on("start", r#"{"id":"op_s1","status":"running"}"#);
+    rig.worker().tidy();
+    assert_eq!(keys_of(&rig, "start"), [format!("{KEY}/start:1/1")]);
+    // It runs again, and the turn carries on.
+    let view = read(
+        &rig,
+        &rig.state,
+        TURN1_DONE,
+        RUNNING,
+        Some(("op_probe1", "alive\n")),
+    );
+    assert_eq!(seen(&view).0, Some(SessionState::Working));
+    rig.fake.on("hold", Reply::ok(""));
+    rig.worker().tidy();
+    // Hours later Vims puts it to sleep again: a new start is sent for this sleep.
+    read(&rig, &rig.state, TURN1_DONE, ASLEEP, None);
+    rig.on("start", r#"{"id":"op_s2","status":"running"}"#);
+    rig.worker().tidy();
+    assert_eq!(
+        keys_of(&rig, "start"),
+        [format!("{KEY}/start:1/1"), format!("{KEY}/start:2/1")]
+    );
+    assert_eq!(rig.entry().sleep_starts, [1, 2].into());
+}
+
+#[test]
+fn a_takeover_whose_old_sleep_start_vims_no_longer_knows_sends_a_new_start_and_is_not_stuck() {
+    let rig = Rig::new();
+    asleep_with_a_turn(&rig);
+    rig.on("start", r#"{"id":"op_s1","status":"running"}"#);
+    rig.worker().tidy();
+    // A new holder, with the workspace asleep again, and Vims no longer knows start:1's operation.
+    let fresh: Arc<VimsState> = Arc::default();
+    rig.fake.when(
+        "operation show",
+        "op_s1",
+        Reply::refused("NOT_FOUND", "no such operation"),
+    );
+    read(&rig, &fresh, TURN1_DONE, ASLEEP, None);
+    rig.on("start", r#"{"id":"op_s2","status":"running"}"#);
+    rig.on("show", ASLEEP);
+    rig.worker_with(fresh.clone()).tidy();
+    assert_eq!(
+        keys_of(&rig, "start"),
+        [format!("{KEY}/start:1/1"), format!("{KEY}/start:2/1")]
+    );
+    let view = read(&rig, &fresh, TURN1_DONE, ASLEEP, None);
+    assert_eq!(HostSource::session_refused(&view, session()), None);
+
+    // The same with start:1's operation shown finished: it was an earlier sleep's.
+    let rig = Rig::new();
+    asleep_with_a_turn(&rig);
+    rig.on("start", r#"{"id":"op_s1","status":"running"}"#);
+    rig.worker().tidy();
+    let fresh: Arc<VimsState> = Arc::default();
+    say(
+        &rig,
+        "operation show",
+        "op_s1",
+        r#"{"id":"op_s1","status":"succeeded"}"#,
+    );
+    read(&rig, &fresh, TURN1_DONE, ASLEEP, None);
+    rig.on("start", r#"{"id":"op_s2","status":"running"}"#);
+    rig.worker_with(fresh.clone()).tidy();
+    assert_eq!(
+        keys_of(&rig, "start"),
+        [format!("{KEY}/start:1/1"), format!("{KEY}/start:2/1")]
+    );
+}
+
 /// A start of a workspace Vims put to sleep that ran and failed is a result, as the wake's is
 /// (P2c, "Keys", names no retry for it): it is not sent again, and the run is stuck with Vims's
 /// words unless the workspace runs after all.
@@ -1971,11 +2047,12 @@ fn a_start_of_a_sleeping_workspace_that_ran_and_failed_is_a_refused_turn_with_vi
     rig.worker().tidy();
     assert_eq!(keys_of(&rig, "start"), [format!("{KEY}/start:1/1")]);
     // Vims took the start, and its operation failed with no limit to wait on.
-    say(
+    // Read once to see whether it settled, and once as the start is carried on.
+    show_op(
         &rig,
-        "operation show",
         "op_s1",
         r#"{"id":"op_s1","status":"failed","error":"NODE_FAULT"}"#,
+        2,
     );
     read(&rig, &rig.state, TURN1_DONE, ASLEEP, None);
     rig.on("show", ASLEEP);
@@ -1993,11 +2070,12 @@ fn a_start_of_a_sleeping_workspace_that_ran_and_failed_is_a_refused_turn_with_vi
     asleep_with_a_turn(&rig);
     rig.on("start", r#"{"id":"op_s1","status":"running"}"#);
     rig.worker().tidy();
-    say(
+    // Read once to see whether it settled, and once as the start is carried on.
+    show_op(
         &rig,
-        "operation show",
         "op_s1",
         r#"{"id":"op_s1","status":"failed","error":"NODE_FAULT"}"#,
+        2,
     );
     read(&rig, &rig.state, TURN1_DONE, ASLEEP, None);
     rig.on("show", RUNNING);

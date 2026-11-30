@@ -351,7 +351,18 @@ fn settle(
     }
     let vims_id = entry.vims_id.as_deref()?;
     match vims.show(vims_id).ok()?.state {
-        WorkspaceState::Running => {}
+        // A start sent for a sleep has done its work once the workspace runs: a later sleep
+        // gets a start of its own.
+        WorkspaceState::Running => {
+            if let Some(key) = entry
+                .sleep_starts
+                .iter()
+                .max()
+                .and_then(|k| key_at(run, entry, &Step::Start(*k)))
+            {
+                state.mark_done(workspace, &key);
+            }
+        }
         // Put to sleep by Vims, and not by our own pause: the holder starts it again. Nothing
         // runs in it, so nothing is held awake, and one the run put at rest is left alone.
         shown @ (WorkspaceState::Paused | WorkspaceState::Asleep) => {
@@ -982,8 +993,17 @@ impl VimsWorker<'_> {
     ) -> Result<(), WorkerError> {
         let workspace = workspace_id(run, entry.role);
         let pending = entry.sleep_starts.iter().copied().max().filter(|k| {
-            let step = Step::Start(*k);
-            key_at(run, &entry, &step).is_some_and(|key| !self.state.is_done(workspace, &key))
+            let Some(key) = key_at(run, &entry, &Step::Start(*k)) else {
+                return false;
+            };
+            if self.state.is_done(workspace, &key) {
+                return false;
+            }
+            if self.start_settled(vims, workspace, &key) {
+                self.state.mark_done(workspace, &key);
+                return false;
+            }
+            true
         });
         let (entry, k) = match pending {
             Some(k) => (entry, k),
@@ -1013,6 +1033,21 @@ impl VimsWorker<'_> {
             },
         }
         Ok(())
+    }
+
+    /// Whether the sleep start under `key`, which this holder has not seen done, has settled, so
+    /// the sleep read now is a new one and gets a start of its own: its operation finished
+    /// well, or Vims no longer knows it, which says nothing of this sleep. One still running,
+    /// one that ran and failed, and one that cannot be read are not settled.
+    fn start_settled(&self, vims: &dyn Vims, workspace: WorkspaceId, key: &str) -> bool {
+        let Ok(Some(op)) = self.op_for(vims, workspace, key) else {
+            return false;
+        };
+        match vims.operation(&op) {
+            Ok(shown) => matches!(shown.state, OpState::Finished),
+            Err(VimsError::Refused { refusal, .. }) => refusal.code == "NOT_FOUND",
+            Err(_) => false,
+        }
     }
 
     /// A start for sleep that will not be sent again, for `why`. As the wake does, it stands
