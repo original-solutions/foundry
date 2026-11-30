@@ -43,7 +43,7 @@ A session shows its first prompt beside its model until you name it. Double-clic
 
 ## Go through what needs you
 
-While any session needs you, an amber strip heads every page: the board, the timeline, the machines, the factory, Settings and an open terminal. It says how many need you, then the workspace of the next one and what it asks. Click it, or press `Cmd+J` anywhere, to open that one. Answer it, then click the strip or press `Cmd+J` again for the one after. Over a terminal that still needs you, the strip counts the others as "1 more needs you" and stays quiet. Once you have answered, it fills and glows once. The order is the board's. After the last, `Cmd+J` goes round to the first.
+While any session needs you, an amber strip heads every page but the board's Lanes lens, where the **Needs you** section at the top is the queue that `Cmd+J` goes through. It heads the board's Shipping and Timeline lenses, the machines, the factory, Settings and an open terminal. It says how many need you, then the workspace of the next one and what it asks. Click it, or press `Cmd+J` anywhere, to open that one. Answer it, then click the strip or press `Cmd+J` again for the one after. Over a terminal that still needs you, the strip counts the others as "1 more needs you" and stays quiet. Once you have answered, it fills and glows once. The order is the board's. After the last, `Cmd+J` goes round to the first.
 
 ## Session states
 
@@ -51,9 +51,9 @@ The tab, the sidebar and the board all show a session's state the same way. Thre
 
 | State | What it means | What to do |
 | --- | --- | --- |
-| **Working** | Claude is in the middle of a turn. | Nothing. Watch the terminal or open **Steps**. |
+| **Working** | Claude is in the middle of a turn, or its turn ended while a background agent it started still works. Claude goes on when that agent ends. | Nothing. Watch the terminal or open **Steps**. |
 | **Needs you** | Claude asked a question or wants permission. | Open the terminal and answer. On a phone the key bar offers **1**, **2** and **3**. The strip at the top of the page goes on to the next one. |
-| **Ready** | The turn is done and Claude waits for your next prompt. | Type a prompt, or pick a next step. |
+| **Ready** | The turn is done, no background agent of Claude's is still at work, and Claude waits for your next prompt. A background shell left running, such as a dev server or a watcher, does not keep a session **Working**. In a factory run, a turn whose last line is its `FACTORY-DONE` or `FACTORY-STOP` result line is **Ready** whatever still runs. | Type a prompt, or pick a next step. |
 
 You may also see **Starting**, before the session has reported anything, and **Stuck**, after ten minutes with no output. Open a stuck session and see what it is doing. A session in a live factory run reads **Quiet 10+ min** instead, wherever it shows, because the factory watches it. See [Group the board](board.md#group-the-board). **Failed** and **Ended** mean it stopped. **Unreachable** means its machine cannot be reached right now.
 

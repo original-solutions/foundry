@@ -199,7 +199,18 @@ export function Composer({
   const [draft, change] = useComposerDraft(id, { task: initialTask, machine: initialMachine }, keep);
   const { task, name, base, model, projectId, machine } = draft;
   const setTask = (value: string) => change({ task: value });
+  /**
+   * Whether the bar is in use: focus came into the box and has not gone out of it by a press
+   * outside the box, a blur that no press inside the box began, or Escape.
+   */
   const [focused, setFocused] = useState(false);
+  const form = useRef<HTMLFormElement>(null);
+  /**
+   * Whether a press inside the box is under way. iOS Safari does not focus a tapped label, radio or
+   * button, so a tap on a project chip or on Projects blurs the task box to nothing; the bar must
+   * stay open for that tap's click to land.
+   */
+  const pressing = useRef(false);
   /** Whether the Projects dialog is open. */
   const [managing, setManaging] = useState(false);
   /** Whether a task written as a list makes a workspace per item. */
@@ -250,6 +261,31 @@ export function Composer({
     },
     [id],
   );
+  // While the bar is in use, a press inside the box marks the blur it brings as its own, and a press
+  // outside closes it once focus is already gone from the box (a tapped chip took it to nothing).
+  // With focus still in the box, a press that moves it out blurs the box, and one that leaves it
+  // there (a scroll of the Board) keeps the bar open. A press never outlives the listeners that
+  // track it: one cut short by focus leaving the box must not spare a later blur.
+  useEffect(() => {
+    if (!bar || !focused) return;
+    const down = (event: PointerEvent) => {
+      const inside = (node: EventTarget | null) => node instanceof Node && Boolean(form.current?.contains(node));
+      pressing.current = inside(event.target);
+      if (!pressing.current && !inside(document.activeElement)) setFocused(false);
+    };
+    const up = () => {
+      pressing.current = false;
+    };
+    document.addEventListener("pointerdown", down, true);
+    document.addEventListener("click", up);
+    document.addEventListener("pointercancel", up);
+    return () => {
+      document.removeEventListener("pointerdown", down, true);
+      document.removeEventListener("click", up);
+      document.removeEventListener("pointercancel", up);
+      pressing.current = false;
+    };
+  }, [bar, focused]);
   const others = listed.data ? listed.data.machines.filter((m) => m.id !== listed.data.me) : [];
 
   const submit = () => {
@@ -305,13 +341,17 @@ export function Composer({
   return (
     <>
       <form
+        ref={form}
         onSubmit={(event) => {
           event.preventDefault();
           submit();
         }}
         onFocus={() => setFocused(true)}
         onBlur={(event) => {
-          if (!event.currentTarget.contains(event.relatedTarget)) setFocused(false);
+          if (event.currentTarget.contains(event.relatedTarget)) return;
+          // A press inside the box took focus to nothing (iOS Safari): its click is still to land.
+          if (event.relatedTarget === null && pressing.current) return;
+          setFocused(false);
         }}
         className={bar ? "space-y-2" : "space-y-3"}
       >
@@ -335,6 +375,7 @@ export function Composer({
                   e.preventDefault();
                   submit();
                 } else if (e.key === "Escape" && bar && task === "") {
+                  pressing.current = false;
                   e.currentTarget.blur();
                 }
               }}
