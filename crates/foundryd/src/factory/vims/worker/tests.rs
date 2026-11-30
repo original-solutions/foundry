@@ -3929,6 +3929,33 @@ fn a_workspace_at_rest_reads_as_at_rest_on_the_first_pass_after_a_restart() {
 }
 
 #[test]
+fn a_lookup_with_no_answer_after_a_restart_counts_the_workspace_as_running() {
+    // Run 8's create was sent and not answered; a new holder knows nothing of it, and its
+    // lookup by key gets no answer either: it counts as running, so a claim waits.
+    let rig = Rig::new();
+    rig.on("templates show", TEMPLATE);
+    rig.fake.on("new", Reply::timeout());
+    rig.worker().create(VIMS, request_of(&run_of(8))).unwrap();
+    rig.fake.on("operation list", Reply::timeout());
+    let fresh: Arc<VimsState> = Arc::default();
+    let Err(why) = Worker::room(&rig.worker_with(fresh).paced(paced_room(4, 100)), false) else {
+        panic!("a create that cannot be looked up counts as running");
+    };
+    assert!(why.contains("4 of 4 vCPU in use"), "{why}");
+    // A workspace whose pause cannot be looked up after a restart is not taken as at rest.
+    let rig = Rig::new();
+    set_up(&rig);
+    rig.on("pause", r#"{"id":"op_p1","status":"succeeded"}"#);
+    rig.worker().rest(build_id()).unwrap();
+    rig.fake.on("operation list", Reply::timeout());
+    let fresh: Arc<VimsState> = Arc::default();
+    let Err(why) = Worker::room(&rig.worker_with(fresh).paced(paced_room(4, 100)), false) else {
+        panic!("a pause that cannot be looked up counts as running");
+    };
+    assert!(why.contains("4 of 4 vCPU in use"), "{why}");
+}
+
+#[test]
 fn a_holder_that_gets_the_lease_back_ends_what_it_kept_of_the_project_s_waits_at_its_last_pass() {
     let rig = Rig::new();
     rig.running(8);
