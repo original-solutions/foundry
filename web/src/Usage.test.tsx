@@ -170,6 +170,60 @@ describe("Usage", () => {
   });
 });
 
+describe("Usage with a machine that does not answer", () => {
+  /** Stubs fetch so `silent(id, days)` reads never answer and fail only once their signal aborts; others get `body([0])`. */
+  function hang(silent: (id: string, days: number) => boolean) {
+    const signals: { id: string; days: number; signal: AbortSignal | undefined }[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string, init: RequestInit = {}) => {
+        const id = /\/api\/machines\/([^/]+)\/usage/.exec(url)?.[1];
+        if (!id) return Promise.resolve(json(200, {}));
+        const { days } = JSON.parse(init.body as string) as { days: number };
+        signals.push({ id, days, signal: init.signal ?? undefined });
+        if (!silent(id, days)) return Promise.resolve(json(200, body([0])));
+        return new Promise<Response>((_answer, fail) => init.signal?.addEventListener("abort", () => fail(new DOMException("aborted", "AbortError"))));
+      }),
+    );
+    return signals;
+  }
+
+  it("says no answer came in that machine's row after 30 seconds, and counts it out", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    hang((id) => id === "m2");
+    await renderApp(<Usage machines={machines} />);
+    await vi.advanceTimersByTimeAsync(29_000);
+    expect(screen.getByText("Loading utilisation…")).toBeDefined();
+    await vi.advanceTimersByTimeAsync(1_000);
+    const row = await screen.findByRole("listitem", { name: "laptop" });
+    expect(within(row).getByText("Usage could not be loaded: no answer in 30 s")).toBeDefined();
+    expect(screen.getByText(/from 1 of 2 machines/)).toBeDefined();
+    expect(screen.queryByText("Loading utilisation…")).toBeNull();
+  });
+
+  it("drops the reads of a range left behind and shows no error for them", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const signals = hang((_id, days) => days === 7);
+    await renderApp(<Usage machines={machines} />);
+    await waitFor(() => expect(signals.filter((s) => s.days === 7)).toHaveLength(2));
+    fireEvent.click(screen.getByRole("button", { name: "30 days" }));
+    await screen.findByText(/^Fleet: CPU average/);
+    expect(signals.filter((s) => s.days === 7).every((s) => s.signal?.aborted)).toBe(true);
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect(screen.queryByText(/Usage could not be loaded/)).toBeNull();
+    expect(screen.queryByText(/ of 2 machines/)).toBeNull();
+  });
+
+  it("drops its reads when the section goes away", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const signals = hang(() => true);
+    const { unmount } = await renderApp(<Usage machines={machines} />);
+    await waitFor(() => expect(signals).toHaveLength(2));
+    unmount();
+    await waitFor(() => expect(signals.every((s) => s.signal?.aborted)).toBe(true));
+  });
+});
+
 // Every source file in src, tests included, to check how each one names the modules it imports.
 const everySource = import.meta.glob(["./**/*.ts", "./**/*.tsx"], { query: "?raw", import: "default", eager: true }) as Record<string, string>;
 

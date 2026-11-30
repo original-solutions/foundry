@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ApiError, archiveWorkspace, closeTerminal, createWorkspace, installUpdate, listMachines, sendFile, sessionBriefs, sessionTrail, thisMachine, workspaceChanges, workspaceCommit, workspaceShipping } from "./api";
+import { ApiError, archiveWorkspace, post, closeTerminal, createWorkspace, installUpdate, listMachines, sendFile, sessionBriefs, sessionTrail, thisMachine, workspaceChanges, workspaceCommit, workspaceShipping } from "./api";
 import { json } from "./test-utils";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -162,6 +162,41 @@ describe("createWorkspace", () => {
       { project: "p1", base: "main", name: "here" },
       { project: "p1", base: "main", name: "there", machine: "m2" },
     ]);
+  });
+});
+
+describe("post", () => {
+  it("passes the caller's signal to fetch", async () => {
+    const fetch = vi.fn(async () => json(200, {}));
+    vi.stubGlobal("fetch", fetch);
+    const stop = new AbortController();
+    await post("/api/x", { a: 1 }, { signal: stop.signal });
+    const [, init] = fetch.mock.calls[0] as unknown as [string, RequestInit];
+    expect(init.signal).toBe(stop.signal);
+  });
+
+  it("fails with the abort when its signal aborts while the body is still arriving", async () => {
+    // A body that never ends, and errors once the request's signal aborts, as a browser's fetch does.
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async (_path: string, init: RequestInit) =>
+          new Response(new ReadableStream({ start: (body) => init.signal?.addEventListener("abort", () => body.error(new DOMException("aborted", "AbortError"))) }), { status: 200 }),
+      ),
+    );
+    const stop = new AbortController();
+    const sent = post("/api/x", undefined, { signal: stop.signal });
+    await new Promise((settle) => setTimeout(settle, 0));
+    stop.abort();
+    await expect(sent).rejects.toMatchObject({ name: "AbortError" });
+  });
+
+  it("sends no signal when the caller gives none", async () => {
+    const fetch = vi.fn(async () => json(200, {}));
+    vi.stubGlobal("fetch", fetch);
+    await post("/api/x");
+    const [, init] = fetch.mock.calls[0] as unknown as [string, RequestInit];
+    expect(init.signal).toBeUndefined();
   });
 });
 
