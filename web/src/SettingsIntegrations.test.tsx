@@ -105,9 +105,13 @@ describe("SettingsIntegrations", () => {
       expect(calls).toHaveLength(0);
     });
 
-    it("puts the route's shape sentence beside the vCPU field", () => {
-      // The sentence `read_fields` in crates/foundryd/src/api/factory.rs sends for this route, word for word.
-      expect(refusalKey("the body must be exactly a JSON object of owners, login and vcpu_limit, each of the type it has")).toBe("vcpu_limit");
+    it("places a refusal by the key the daemon sends and never by its words", () => {
+      expect(refusalKey("owners")).toBe("owners");
+      expect(refusalKey("login")).toBe("login");
+      expect(refusalKey("vcpu_limit")).toBe("vcpu_limit");
+      expect(refusalKey(undefined)).toBeUndefined();
+      expect(refusalKey("kind")).toBeUndefined();
+      expect(refusalKey("the body must be exactly a JSON object of owners, login and vcpu_limit, each of the type it has")).toBeUndefined();
     });
 
     it("sends a vCPU limit of 1", async () => {
@@ -119,35 +123,44 @@ describe("SettingsIntegrations", () => {
       expect(calls[0].body).toMatchObject({ vcpu_limit: 1 });
     });
 
-    it("shows the daemon's refusal of the vCPU limit beside the vCPU field", async () => {
-      mockFetch(json(422, { error: "the vCPU limit of host:vims is at least 1" }));
-      await show();
-      type("vCPU limit", "3");
-      save();
-      await waitFor(() => expect(within(row("vCPU limit")).getByText(/vCPU limit of host:vims is at least 1/)).toBeDefined());
-      expect(within(row("Owners")).queryByRole("alert")).toBeNull();
-      expect(within(row("Login")).queryByRole("alert")).toBeNull();
-    });
+    /** The top of the form: an alert no row holds. */
+    const topAlert = () => screen.queryAllByRole("alert").find((a) => !a.closest("[data-row]") && !bar()?.contains(a));
 
-    it("shows a refusal that names owners under owners, one that names login under login, and any other beside the bar", async () => {
-      mockFetch(
-        json(409, { error: "cannot take an owner out of host:vims.owners while a project of that owner has vims on" }),
-        json(422, { error: "host:vims.login must not be blank" }),
-        json(409, { error: "something else" }),
-      );
+    it.each([
+      ["owners", 409, "Owners", "cannot take an owner out of host:vims.owners while a project of that owner has vims on"],
+      ["login", 422, "Login", "words that do not name the field"],
+      ["vcpu_limit", 422, "vCPU limit", "words that do not name the field"],
+    ])("shows a refusal that names %s beside that row, whatever its words", async (field, status, label, error) => {
+      mockFetch(json(status, { error, field }));
       await show();
       type("Owners", "Other");
       save();
-      await waitFor(() => expect(within(row("Owners")).getByText(/owner out of host:vims.owners/)).toBeDefined());
-      expect(within(row("Login")).queryByRole("alert")).toBeNull();
-      save();
-      await waitFor(() => expect(within(row("Login")).getByText(/login must not be blank/)).toBeDefined());
-      type("Owners", "Other2");
-      save();
-      await waitFor(() => expect(screen.getAllByText("something else").length).toBeGreaterThan(0));
-      expect(within(row("Owners")).queryByText("something else")).toBeNull();
-      expect(within(row("Login")).queryByText("something else")).toBeNull();
+      await waitFor(() => expect(within(row(label)).getByText(error)).toBeDefined());
+      for (const other of ["Owners", "Login", "vCPU limit"].filter((l) => l !== label)) expect(within(row(other)).queryByRole("alert")).toBeNull();
+      expect(topAlert()).toBeUndefined();
       expect(bar()).not.toBeNull();
+    });
+
+    it("shows a refusal that names no field at the top of the form, as a coordinator on protocol 9 or older answers, though its words name one", async () => {
+      mockFetch(json(409, { error: "cannot take an owner out of host:vims.owners while a project of that owner has vims on" }));
+      await show();
+      type("Owners", "Other");
+      save();
+      await waitFor(() => expect(topAlert()).toBeDefined());
+      expect(topAlert()!.textContent).toContain("host:vims.owners");
+      for (const label of ["Owners", "Login", "vCPU limit"]) expect(within(row(label)).queryByRole("alert")).toBeNull();
+      expect(bar()).not.toBeNull();
+      // Typing again takes it away.
+      type("Owners", "Other2");
+      expect(topAlert()).toBeUndefined();
+    });
+
+    it("shows a refusal that names a key this page has no row for at the top of the form", async () => {
+      mockFetch(json(422, { error: "the kind is not a host kind this build knows", field: "kind" }));
+      await show();
+      type("Owners", "Other");
+      save();
+      await waitFor(() => expect(topAlert()).toBeDefined());
     });
 
     it("marks an edited field that changed elsewhere, and asks for a look before it saves", async () => {

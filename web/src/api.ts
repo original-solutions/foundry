@@ -271,10 +271,13 @@ export class ApiError extends Error {
   readonly status?: number;
   /** The kind of refusal, where the daemon names one for a client to act on. */
   readonly reason?: string;
-  constructor(message: string, status?: number, reason?: string) {
+  /** The key of the field of the edited setting the refusal names, where the daemon names one: the page places the refusal beside that field. */
+  readonly field?: string;
+  constructor(message: string, status?: number, reason?: string, field?: string) {
     super(message);
     this.status = status;
     this.reason = reason;
+    this.field = field;
   }
 }
 
@@ -313,7 +316,7 @@ async function answered(response: Response): Promise<{ status: number; json: Rec
 }
 
 export function refused(status: number, json: Record<string, unknown>): ApiError {
-  return new ApiError(typeof json.error === "string" ? json.error : `request failed (${status})`, status, typeof json.reason === "string" ? json.reason : undefined);
+  return new ApiError(typeof json.error === "string" ? json.error : `request failed (${status})`, status, typeof json.reason === "string" ? json.reason : undefined, typeof json.field === "string" ? json.field : undefined);
 }
 
 /** Reads `path`: its JSON body, or the daemon's refusal as an `ApiError` with its status. */

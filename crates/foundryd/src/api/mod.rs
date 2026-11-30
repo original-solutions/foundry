@@ -177,6 +177,7 @@ pub mod machine_update;
 mod machine_usage;
 mod pr;
 pub mod projects;
+pub mod schedules;
 pub mod terminals;
 #[cfg(test)]
 mod tests;
@@ -429,6 +430,14 @@ enum ApiError {
     /// A request axum refused before a handler ran: a body that is not the JSON wanted, or a
     /// socket path asked for without an upgrade. Keeps axum's status.
     Rejected(StatusCode, String),
+    /// A refusal of a settings edit, in `status`, for `message`, that names the field of the
+    /// setting it refuses by its key when it names one: answered as `{"error", "field"}`, so
+    /// the page places it beside that field without reading the sentence.
+    Refused {
+        status: StatusCode,
+        message: String,
+        field: Option<String>,
+    },
 }
 
 impl From<JsonRejection> for ApiError {
@@ -543,6 +552,9 @@ impl IntoResponse for ApiError {
             Self::Terminal(e) => (terminal_status(e), e.to_string()),
             Self::Store(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
             Self::Rejected(status, message) => (*status, message.clone()),
+            Self::Refused {
+                status, message, ..
+            } => (*status, message.clone()),
         };
         let message = redact(&message);
         if status.is_server_error() {
@@ -554,6 +566,13 @@ impl IntoResponse for ApiError {
             }) => (
                 status,
                 Json(serde_json::json!({ "error": message, "reason": "git_fetch" })),
+            )
+                .into_response(),
+            Self::Refused {
+                field: Some(field), ..
+            } => (
+                status,
+                Json(serde_json::json!({ "error": message, "field": field })),
             )
                 .into_response(),
             _ => error(status, message),

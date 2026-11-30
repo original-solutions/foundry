@@ -16,6 +16,47 @@ use foundry_proto::settings::SharedSettings;
 use super::{Template, Vims, VimsError};
 use crate::factory::github_repo;
 
+/// The keys of the fields a refusal names, as the settings' JSON names them: the web places a
+/// refusal beside the field by its key, never by its sentence.
+pub mod field {
+    /// `host:vims.owners`.
+    pub const OWNERS: &str = "owners";
+    /// `host:vims.login`, or a project's `login`, which the coordinator writes from it.
+    pub const LOGIN: &str = "login";
+    /// `host:vims.vcpu_limit`.
+    pub const VCPU_LIMIT: &str = "vcpu_limit";
+    /// A project's host switch.
+    pub const ON: &str = "on";
+    /// A project's host pause switch.
+    pub const PAUSED: &str = "paused";
+    /// A project's build template.
+    pub const TEMPLATE: &str = "template";
+    /// A project's gate template.
+    pub const GATE_TEMPLATE: &str = "gate_template";
+    /// The project's fleet switch, `factory:<project>`, which a host refusal can name.
+    pub const FACTORY: &str = "factory";
+    /// The kind of a project's host.
+    pub const KIND: &str = "kind";
+}
+
+/// Why an edit is refused: a fixed sentence, and the key of the field it names ([`field`]) when
+/// it names one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Refusal {
+    pub why: String,
+    pub field: Option<&'static str>,
+}
+
+impl Refusal {
+    /// A refusal for `why` that names `field`.
+    pub fn of(why: impl Into<String>, field: Option<&'static str>) -> Self {
+        Self {
+            why: why.into(),
+            field,
+        }
+    }
+}
+
 /// The reason for a host setting of a repo whose owner is not among `host:vims.owners`.
 pub const OWNER_NOT_LISTED: &str =
     "cannot set a host setting for a repo whose owner is not in host:vims.owners";
@@ -37,15 +78,21 @@ pub const OWNER_IN_USE: &str =
     "cannot take an owner out of host:vims.owners while a project of that owner has vims on";
 
 /// The reason for an ask on a coordinator that has no Vims client, for `ask`.
-pub fn no_client(ask: &VimsAsk) -> String {
-    format!("has no Vims client to ask, so it {}", ask.lead())
+pub fn no_client(ask: &VimsAsk) -> Refusal {
+    Refusal::of(
+        format!("has no Vims client to ask, so it {}", ask.lead()),
+        Some(ask.edited()),
+    )
 }
 
 /// The reason for an ask whose project changed while Vims was asked too many times, for `ask`.
-pub fn changed_while_asked(ask: &VimsAsk) -> String {
-    format!(
-        "{}: the project changed while Vims was asked; try again",
-        ask.lead()
+pub fn changed_while_asked(ask: &VimsAsk) -> Refusal {
+    Refusal::of(
+        format!(
+            "{}: the project changed while Vims was asked; try again",
+            ask.lead()
+        ),
+        Some(ask.edited()),
     )
 }
 
@@ -71,6 +118,16 @@ impl VimsAsk {
     /// How a reason for this ask begins: it names the edit that was made.
     pub fn lead(&self) -> &'static str {
         lead(self.login.is_some())
+    }
+
+    /// The field a refusal that is not about one template or the login names: the host switch
+    /// for a turn-on, the template for a change of templates.
+    fn edited(&self) -> &'static str {
+        if self.login.is_some() {
+            field::ON
+        } else {
+            field::TEMPLATE
+        }
     }
 }
 
@@ -127,21 +184,40 @@ pub fn allowed(held: &SharedSettings, url: &str) -> bool {
     owner_of(url).is_some_and(|owner| owner_listed(&owners(held), &owner))
 }
 
-/// The reason for an ask whose Vims calls did not all end by the deadline, led by `lead`.
-fn not_in_time(lead: &str) -> String {
-    format!("{lead}: Vims did not answer in time; try again")
+/// The reason for an ask whose Vims calls did not all end by the deadline, for `ask`.
+fn not_in_time(ask: &VimsAsk) -> Refusal {
+    Refusal::of(
+        format!("{}: Vims did not answer in time; try again", ask.lead()),
+        Some(ask.edited()),
+    )
 }
 
-/// The reason for an ask whose Vims call gave no answer to decide on, led by `lead`. It leaves
+/// The reason for an ask whose Vims call gave no answer to decide on, for `ask`. It leaves
 /// out the error's text: it can quote output.
-fn could_not_ask(lead: &str) -> String {
-    format!("{lead}: Vims could not be asked, so what it has is not known; try again")
+fn could_not_ask(ask: &VimsAsk) -> Refusal {
+    Refusal::of(
+        format!(
+            "{}: Vims could not be asked, so what it has is not known; try again",
+            ask.lead()
+        ),
+        Some(ask.edited()),
+    )
 }
 
 /// The reason for a template name that starts with `-`, which `vims` would read as a flag, led
 /// by `lead`.
 pub fn template_dash(lead: &str) -> String {
     format!("{lead}: a template name starts with `-`")
+}
+
+/// The field a template name that starts with `-` is in: the gate template when it is the one
+/// that does, else the template.
+pub fn dashed_field(gate_template: Option<&str>) -> &'static str {
+    if gate_template.is_some_and(|name| name.starts_with('-')) {
+        field::GATE_TEMPLATE
+    } else {
+        field::TEMPLATE
+    }
 }
 
 /// Asks Vims whether `ask` may go ahead: when it has a login, `vims github` must name it for the
@@ -154,23 +230,28 @@ pub async fn ask_vims(
     vims: Arc<dyn Vims>,
     ask: VimsAsk,
     until: tokio::time::Instant,
-) -> Result<(), String> {
-    let lead = ask.lead();
+) -> Result<(), Refusal> {
     let together = async {
         let login = ask.login.clone().map(|login| {
-            let (vims, owner) = (vims.clone(), ask.owner.clone());
-            tokio::task::spawn_blocking(move || check_login(&*vims, &owner, &login))
+            let (vims, ask) = (vims.clone(), ask.clone());
+            tokio::task::spawn_blocking(move || check_login(&*vims, &ask, &login))
         });
         let template = {
             let (vims, ask) = (vims.clone(), ask.clone());
             tokio::task::spawn_blocking(move || {
-                check_template(&*vims, &ask, &ask.template, "the template")
+                check_template(&*vims, &ask, &ask.template, "the template", field::TEMPLATE)
             })
         };
         let gate = ask.gate_template.clone().map(|name| {
             let (vims, ask) = (vims.clone(), ask.clone());
             tokio::task::spawn_blocking(move || {
-                check_template(&*vims, &ask, &name, "the gate template")
+                check_template(
+                    &*vims,
+                    &ask,
+                    &name,
+                    "the gate template",
+                    field::GATE_TEMPLATE,
+                )
             })
         });
         let mut answers = Vec::new();
@@ -182,39 +263,52 @@ pub async fn ask_vims(
             answers.push(gate.await);
         }
         for answer in answers {
-            answer.unwrap_or_else(|_| Err(could_not_ask(lead)))?;
+            answer.unwrap_or_else(|_| Err(could_not_ask(&ask)))?;
         }
         Ok(())
     };
     tokio::time::timeout_at(until, together)
         .await
-        .unwrap_or_else(|_| Err(not_in_time(lead)))
+        .unwrap_or_else(|_| Err(not_in_time(&ask)))
 }
 
-/// Checks that `vims github` names `login` for `owner`, without case.
-fn check_login(vims: &dyn Vims, owner: &str, login: &str) -> Result<(), String> {
-    let lead = lead(true);
-    let links = vims.github().map_err(|_| could_not_ask(lead))?;
+/// Checks that `vims github` names `login` for the owner of `ask`, without case.
+fn check_login(vims: &dyn Vims, ask: &VimsAsk, login: &str) -> Result<(), Refusal> {
+    let links = vims.github().map_err(|_| could_not_ask(ask))?;
     let named = links
-        .login_for(owner)
+        .login_for(&ask.owner)
         .is_some_and(|named| named.eq_ignore_ascii_case(login));
     if named {
         Ok(())
     } else {
-        Err(format!(
-            "{lead} until Vims names host:vims.login for the repo's organisation"
+        Err(Refusal::of(
+            format!(
+                "{} until Vims names host:vims.login for the repo's organisation",
+                lead(true)
+            ),
+            Some(field::LOGIN),
         ))
     }
 }
 
 /// Checks that Vims has the template `name`, that it is not retired and that the repo of `ask`
-/// is one of its sources; `which` says in a reason whether it is the build or the gate template.
-fn check_template(vims: &dyn Vims, ask: &VimsAsk, name: &str, which: &str) -> Result<(), String> {
+/// is one of its sources; `which` says in a reason whether it is the build or the gate template,
+/// and `named` is the field it is.
+fn check_template(
+    vims: &dyn Vims,
+    ask: &VimsAsk,
+    name: &str,
+    which: &str,
+    named: &'static str,
+) -> Result<(), Refusal> {
     let lead = ask.lead();
     match usable_template(vims, name, &ask.repo) {
         Ok(_) => Ok(()),
-        Err(TemplateProblem::Unread(_)) => Err(could_not_ask(lead)),
-        Err(problem) => Err(format!("{lead}: {which} {}", problem.says())),
+        Err(TemplateProblem::Unread(_)) => Err(could_not_ask(ask)),
+        Err(problem) => Err(Refusal::of(
+            format!("{lead}: {which} {}", problem.says()),
+            Some(named),
+        )),
     }
 }
 
@@ -391,13 +485,15 @@ mod tests {
     }
 
     /// Asks `vims` about `ask`, far from any deadline.
-    async fn check(vims: impl Vims + 'static, ask: &VimsAsk) -> Result<(), String> {
+    async fn check(vims: impl Vims + 'static, ask: &VimsAsk) -> Result<(), Refusal> {
         let until = tokio::time::Instant::now() + std::time::Duration::from_secs(60);
         ask_vims(Arc::new(vims), ask.clone(), until).await
     }
 
-    async fn refusal(vims: impl Vims + 'static, ask: &VimsAsk) -> String {
-        check(vims, ask).await.expect_err("refused")
+    /// What `vims` refuses `ask` for, and the field it names.
+    async fn refusal(vims: impl Vims + 'static, ask: &VimsAsk) -> (String, Option<&'static str>) {
+        let Refusal { why, field } = check(vims, ask).await.expect_err("refused");
+        (why, field)
     }
 
     #[tokio::test]
@@ -427,7 +523,8 @@ mod tests {
                 r#"{"installations":[{"account":{"login":"Trilogy-Care"},"login":"someone"}]}"#,
             ),
         );
-        let why = refusal(fake, &ask()).await;
+        let (why, field) = refusal(fake, &ask()).await;
+        assert_eq!(field, Some("login"));
         assert!(why.contains("host:vims.login"), "{why}");
         assert!(!why.contains("someone"), "{why}");
     }
@@ -441,14 +538,16 @@ mod tests {
                 r#"{"installations":[{"account":{"login":"Other-Org"},"login":"tomkaczocha"}]}"#,
             ),
         );
-        let why = refusal(fake, &ask()).await;
+        let (why, field) = refusal(fake, &ask()).await;
+        assert_eq!(field, Some("login"));
         assert!(why.contains("host:vims.login"), "{why}");
     }
 
     #[tokio::test]
     async fn a_missing_template_is_refused_as_not_on_vims() {
         let fake = fake(&[Reply::refused("NOT_FOUND", "no template portal-secret")]);
-        let why = refusal(fake, &ask()).await;
+        let (why, field) = refusal(fake, &ask()).await;
+        assert_eq!(field, Some("template"));
         assert!(why.contains("the template does not exist on Vims"), "{why}");
         assert!(!why.contains("portal-secret"), "{why}");
     }
@@ -456,14 +555,16 @@ mod tests {
     #[tokio::test]
     async fn a_retired_template_is_refused() {
         let fake = fake(&[template("Trilogy-Care/portal", r#","retired":true"#)]);
-        let why = refusal(fake, &ask()).await;
+        let (why, field) = refusal(fake, &ask()).await;
+        assert_eq!(field, Some("template"));
         assert!(why.contains("the template is retired"), "{why}");
     }
 
     #[tokio::test]
     async fn a_template_without_the_repo_as_a_source_is_refused() {
         let fake = fake(&[template("Trilogy-Care/other", "")]);
-        let why = refusal(fake, &ask()).await;
+        let (why, field) = refusal(fake, &ask()).await;
+        assert_eq!(field, Some("template"));
         assert!(
             why.contains("the template does not have the project's repo as its source"),
             "{why}"
@@ -502,8 +603,9 @@ mod tests {
                 "the gate template does not have the project's repo as its source",
             ),
         ] {
-            let why = refusal(by_template(second), &gated).await;
+            let (why, field) = refusal(by_template(second), &gated).await;
             assert!(why.contains(words), "{why}");
+            assert_eq!(field, Some("gate_template"));
         }
         let good = by_template(template("Trilogy-Care/portal", ""));
         assert_eq!(check(good, &gated).await, Ok(()));
@@ -520,15 +622,19 @@ mod tests {
             "Trilogy-Care/portal",
             r#","retired":true"#,
         )));
-        let why = ask_vims(retired, gated, until())
+        let refused = ask_vims(retired, gated, until())
             .await
             .expect_err("refused");
-        assert!(why.contains("the gate template is retired"), "{why}");
-        let none = ask_vims(Arc::new(FakeVims::new()), ask(), until()).await;
         assert!(
-            none.expect_err("refused")
-                .contains("Vims could not be asked")
+            refused.why.contains("the gate template is retired"),
+            "{refused:?}"
         );
+        assert_eq!(refused.field, Some("gate_template"));
+        let none = ask_vims(Arc::new(FakeVims::new()), ask(), until())
+            .await
+            .expect_err("refused");
+        assert!(none.why.contains("Vims could not be asked"), "{none:?}");
+        assert_eq!(none.field, Some("on"));
     }
 
     #[tokio::test]
@@ -539,10 +645,11 @@ mod tests {
         };
         let until = tokio::time::Instant::now() + std::time::Duration::from_millis(30);
         let started = std::time::Instant::now();
-        let why = ask_vims(Arc::new(slow), ask(), until)
+        let Refusal { why, field } = ask_vims(Arc::new(slow), ask(), until)
             .await
             .expect_err("refused");
         assert!(why.contains("did not answer in time"), "{why}");
+        assert_eq!(field, Some("on"));
         assert!(started.elapsed() < std::time::Duration::from_millis(250));
     }
 
@@ -583,14 +690,17 @@ mod tests {
         );
         assert_eq!(
             refusal(retired, &change).await,
-            "cannot change the vims templates: the template is retired"
+            (
+                "cannot change the vims templates: the template is retired".to_owned(),
+                Some("template")
+            )
         );
         let slow = testing::Slow {
             inner: Arc::new(FakeVims::new()),
             delay: std::time::Duration::from_millis(300),
         };
         let until = tokio::time::Instant::now() + std::time::Duration::from_millis(30);
-        let why = ask_vims(Arc::new(slow), change.clone(), until)
+        let Refusal { why, field } = ask_vims(Arc::new(slow), change.clone(), until)
             .await
             .expect_err("refused");
         assert!(
@@ -598,13 +708,30 @@ mod tests {
             "{why}"
         );
         assert!(why.contains("did not answer in time"), "{why}");
-        let why = refusal(FakeVims::new(), &change).await;
+        assert_eq!(field, Some("template"));
+        let (why, field) = refusal(FakeVims::new(), &change).await;
         assert!(
             why.starts_with("cannot change the vims templates: "),
             "{why}"
         );
+        assert_eq!(field, Some("template"));
         assert_eq!(change.lead(), "cannot change the vims templates");
         assert_eq!(ask().lead(), "cannot turn vims on");
+    }
+
+    #[test]
+    fn the_field_keys_are_the_names_the_settings_json_gives_the_fields() {
+        assert_eq!(field::OWNERS, "owners");
+        assert_eq!(field::LOGIN, "login");
+        assert_eq!(field::VCPU_LIMIT, "vcpu_limit");
+        assert_eq!(field::ON, "on");
+        assert_eq!(field::PAUSED, "paused");
+        assert_eq!(field::TEMPLATE, "template");
+        assert_eq!(field::GATE_TEMPLATE, "gate_template");
+        assert_eq!(field::FACTORY, "factory");
+        assert_eq!(field::KIND, "kind");
+        let plain = Refusal::of("no", None);
+        assert_eq!((plain.why.as_str(), plain.field), ("no", None));
     }
 
     #[test]
@@ -622,12 +749,14 @@ mod tests {
             "PRECONDITION_FAILED",
             "token tok_secret rejected",
         )]);
-        let why = refusal(fake, &ask()).await;
+        let (why, field) = refusal(fake, &ask()).await;
         assert!(why.contains("Vims could not be asked"), "{why}");
         assert!(!why.contains("tok_secret"), "{why}");
+        assert_eq!(field, Some("on"));
         let none = FakeVims::new();
-        let why = refusal(none, &ask()).await;
+        let (why, field) = refusal(none, &ask()).await;
         assert!(why.contains("Vims could not be asked"), "{why}");
+        assert_eq!(field, Some("on"));
     }
 
     fn held_with(owners: &[&str], login: &str) -> SharedSettings {
