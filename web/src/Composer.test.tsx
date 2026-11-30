@@ -211,6 +211,26 @@ describe("Composer bar on a phone", () => {
     }
   });
 
+  it("closes on a later blur to nothing after a press inside ended with focus moved outside the bar", async () => {
+    const elsewhere = document.body.appendChild(document.createElement("button"));
+    try {
+      await renderApp(<Bar />);
+      fireEvent.focus(barBox());
+      // The press on the chip never gets its click or pointercancel: focus leaves for a control outside first.
+      fireEvent.pointerDown(chip("api"));
+      fireEvent.blur(barBox(), { relatedTarget: elsewhere });
+      expect(screen.queryByRole("radiogroup", { name: "Project" })).toBeNull();
+
+      fireEvent.focus(barBox());
+      expect(screen.getByRole("radiogroup", { name: "Project" })).toBeDefined();
+      fireEvent.blur(barBox(), { relatedTarget: null });
+
+      expect(screen.queryByRole("radiogroup", { name: "Project" })).toBeNull();
+    } finally {
+      elsewhere.remove();
+    }
+  });
+
   it("closes on a blur to nothing once a press inside has finished with its click", async () => {
     await renderApp(<Bar />);
     fireEvent.focus(barBox());
