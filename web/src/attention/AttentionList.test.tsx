@@ -167,6 +167,16 @@ describe("Fleet alerts rows", () => {
     expect(screen.getByText(setupFailed.what)).toBeTruthy();
   });
 
+  it("says why closing a setup terminal whose machine is not in the machine list failed, and keeps the item", async () => {
+    lists = [[setupFailed]];
+    closeAnswer = () => json(503, { error: "machine m2 is not in the machine list" });
+    await renderApp(<Alerts />);
+    fireEvent.click(await screen.findByRole("button", { name: "Close terminal" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("machine m2 is not in the machine list");
+    expect(screen.getByText(setupFailed.what)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Close terminal" })).toBeTruthy();
+  });
+
   it("offers no close on a setup failed item without a terminal", async () => {
     lists = [[{ ...setupFailed, terminal: null }]];
     await renderApp(<Alerts />);
