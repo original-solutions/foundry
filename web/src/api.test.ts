@@ -181,6 +181,14 @@ describe("closeTerminal", () => {
     }
   });
 
+  it("refuses a close whose owner is not in the machine list (503) with the daemon's text, and does not count it cleared", async () => {
+    answer(json(503, { error: "machine m2 is not in the machine list" }));
+    const error = await closeTerminal("t1").catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(ApiError);
+    expect((error as ApiError).message).toBe("machine m2 is not in the machine list");
+    expect((error as ApiError).status).toBe(503);
+  });
+
   it("refuses when the close never reaches the daemon", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => Promise.reject(new TypeError("Failed to fetch"))));
     await expect(closeTerminal("t1")).rejects.toThrow("Failed to fetch");

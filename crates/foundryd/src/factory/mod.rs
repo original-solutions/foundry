@@ -152,21 +152,35 @@ pub fn github_repo(url: &str) -> Option<String> {
     (plain(owner) && plain(name)).then(|| format!("{owner}/{name}"))
 }
 
-/// The projects whose factory is on and whose repo is on GitHub, with a login. A repo that
-/// more than one of them names is watched from none of them: the lease is one ref of the repo,
-/// and two passes over the same runs would claim the same issues twice. The service writes each
-/// of them a status that says so.
+/// The projects whose repo is on GitHub and whose factory is on with a login, or whose host is
+/// on with a login and whose factory is off (built on its host). A repo that more than one of
+/// them names is watched from none of them: the lease is one ref of the repo, and two passes over
+/// the same runs would claim the same issues twice. A project whose factory and host switches are
+/// both on is watched from none, as the factory builds it on neither. The service writes each of
+/// them a status that says so.
 pub fn watched(settings: &SharedSettings) -> Vec<Watched> {
-    watched_and_shared(settings).0
+    watched_and_left_out(settings).0
 }
 
-/// [`watched`], with the projects left out because another one names their repo, each with the
-/// names of the other projects that name it.
-fn watched_and_shared(
-    settings: &SharedSettings,
-) -> (Vec<Watched>, BTreeMap<ProjectId, Vec<String>>) {
+/// [`watched`], with the projects left out, each with why the factory is idle for it. A project
+/// whose `factory:<project>` and `host:<project>` switches are both on is left out whatever its
+/// logins and repo, and is told [`both_on_reason`]. It still counts toward another project
+/// sharing its repo, so that project is left out as shared, naming it. Of the others, a project
+/// is left out when another project names its repo, with the names of those projects.
+fn watched_and_left_out(settings: &SharedSettings) -> (Vec<Watched>, BTreeMap<ProjectId, String>) {
     let mut found = Vec::new();
+    // The projects that count toward sharing a repo, each with the repo it names in lower case:
+    // those watched, and those with both switches on.
+    let mut naming: Vec<(ProjectId, String)> = Vec::new();
+    let mut reasons = BTreeMap::new();
     for project in &settings.projects {
+        if let Some(reason) = both_on_reason(settings, project.id) {
+            if let Some(repo) = github_repo(&project.repo) {
+                naming.push((project.id, repo.to_ascii_lowercase()));
+            }
+            reasons.insert(project.id, reason);
+            continue;
+        }
         let factory = settings.project_factory.get(&project.id);
         let logins: Vec<String> = factory
             .map(|factory| {
@@ -180,7 +194,7 @@ fn watched_and_shared(
             .unwrap_or_default();
         let fleet_on = factory.is_some_and(|factory| factory.on) && !logins.is_empty();
         // A project whose host is on and whose factory is off is built on its host, as the
-        // host's login. With both on it stays the fleet project it is: #359 owns that rule.
+        // host's login. Both on was left out above.
         let (logins, host) = if fleet_on {
             (logins, None)
         } else if let Some(host) = settings
@@ -196,6 +210,7 @@ fn watched_and_shared(
             tracing::warn!(project = %project.id, "factory: the project's repo is not a GitHub repo, so its factory does not run");
             continue;
         };
+        naming.push((project.id, repo.to_ascii_lowercase()));
         found.push(Watched {
             project: project.id,
             repo,
@@ -205,13 +220,6 @@ fn watched_and_shared(
         });
     }
     // Repos are compared as a run id folds them: GitHub names are case-insensitive.
-    let folded = |watched: &Watched| watched.repo.to_ascii_lowercase();
-    let mut count: BTreeMap<String, usize> = BTreeMap::new();
-    for watched in &found {
-        *count.entry(folded(watched)).or_default() += 1;
-    }
-    let (alone, shared): (Vec<Watched>, Vec<Watched>) =
-        found.into_iter().partition(|w| count[&folded(w)] == 1);
     let name = |id: ProjectId| {
         settings
             .projects
@@ -219,18 +227,38 @@ fn watched_and_shared(
             .find(|p| p.id == id)
             .map_or_else(|| id.to_string(), |p| p.name.clone())
     };
-    let left_out = shared
-        .iter()
-        .map(|w| {
-            let others = shared
-                .iter()
-                .filter(|o| o.project != w.project && folded(o) == folded(w))
-                .map(|o| name(o.project))
-                .collect();
-            (w.project, others)
-        })
-        .collect();
-    (alone, left_out)
+    let mut alone = Vec::new();
+    for watched in found {
+        let folded = watched.repo.to_ascii_lowercase();
+        let others: Vec<String> = naming
+            .iter()
+            .filter(|(id, repo)| *id != watched.project && *repo == folded)
+            .map(|(id, _)| name(*id))
+            .collect();
+        if others.is_empty() {
+            alone.push(watched);
+        } else {
+            reasons.insert(watched.project, shared_reason(&others));
+        }
+    }
+    (alone, reasons)
+}
+
+/// Why the factory is idle for `project`, when its `factory:<project>` switch and its host's
+/// `host:<project>` switch are both on: the factory builds it on neither. `None` otherwise. The
+/// watch and the attention list both read it.
+pub fn both_on_reason(settings: &SharedSettings, project: ProjectId) -> Option<String> {
+    let on = settings.project_factory.get(&project)?.on;
+    let host = settings.project_host.get(&project).filter(|host| host.on)?;
+    on.then(|| both_switches_reason(host.kind()))
+}
+
+/// Why the factory is idle for a project whose fleet switch and `kind` switch are both on.
+fn both_switches_reason(kind: HostKind) -> String {
+    format!(
+        "both its fleet switch (factory:<project>) and its {kind} switch (host:<project>) are \
+         on, so the factory builds it on neither; turn one of them off"
+    )
 }
 
 /// Why the factory is idle for a project left out because the projects `others` name its repo.
@@ -246,11 +274,11 @@ fn shared_reason(others: &[String]) -> String {
     }
 }
 
-/// Writes the status of a project left out because other projects name its repo, unless this
+/// Writes the status of a project the factory leaves out of its watch, with the `reason`, unless this
 /// machine's own status for it already says `reason` and does not hold: not holding, with
 /// `reason` as the idle text, in the shape a pass writes for a lease it cannot read. It carries
 /// the pass and generation of this machine's stored status, so the count never falls.
-fn write_shared_status(
+fn write_left_out_status(
     store: &Mutex<Store>,
     me: MachineId,
     project: ProjectId,
@@ -459,7 +487,7 @@ impl<H: Host> Factory<H> {
         // What each project left out for sharing a repo was last told, so the log line is
         // written when that changes, not every scan. The status is checked against the store
         // every scan.
-        let mut said_shared: BTreeMap<ProjectId, String> = BTreeMap::new();
+        let mut said_left_out: BTreeMap<ProjectId, String> = BTreeMap::new();
         // One lock per project, held by its pass for the whole pass. It outlives the project's
         // tasks: stopping them does not stop a pass on its blocking thread, so a project
         // started again runs no pass until the old one has returned. One per project ever
@@ -476,13 +504,9 @@ impl<H: Host> Factory<H> {
                 let store = self.store.clone();
                 match tokio::task::spawn_blocking(move || lock(&store).settings()).await {
                     Ok(Ok(settings)) => {
-                        let (watched, shared) = watched_and_shared(&settings);
-                        let reasons: BTreeMap<ProjectId, String> = shared
-                            .iter()
-                            .map(|(project, others)| (*project, shared_reason(others)))
-                            .collect();
-                        if reasons != said_shared && !reasons.is_empty() {
-                            tracing::warn!(projects = ?reasons.keys().collect::<Vec<_>>(), "factory: projects that name one repo are watched from none of them");
+                        let (watched, reasons) = watched_and_left_out(&settings);
+                        if reasons != said_left_out && !reasons.is_empty() {
+                            tracing::warn!(projects = ?reasons.keys().collect::<Vec<_>>(), "factory: projects left out of the watch are watched from none of them, and say why in their status");
                         }
                         // Every scan checks what the store holds, not what was said last: a
                         // pass still running on its blocking thread when its project became
@@ -497,8 +521,12 @@ impl<H: Host> Factory<H> {
                                 reasons
                                     .into_iter()
                                     .map(|(project, reason)| {
-                                        let done =
-                                            write_shared_status(&store, me, project, hide(&reason));
+                                        let done = write_left_out_status(
+                                            &store,
+                                            me,
+                                            project,
+                                            hide(&reason),
+                                        );
                                         (project, done)
                                     })
                                     .collect::<Vec<_>>()
@@ -511,7 +539,7 @@ impl<H: Host> Factory<H> {
                                 }
                             }
                         }
-                        said_shared = reasons;
+                        said_left_out = reasons;
                         Some(watched)
                     }
                     Ok(Err(error)) => {
@@ -2023,9 +2051,9 @@ mod tests {
         }
     }
 
-    /// Both switches on is left as the fleet project it is today.
+    /// Both switches on is built neither on the fleet nor on the host (#359's rule).
     #[test]
-    fn a_project_with_both_its_factory_and_its_host_on_stays_a_fleet_project() {
+    fn a_project_with_both_its_factory_and_its_host_on_is_watched_at_neither() {
         let mut settings = settings_of("https://github.com/o/one");
         settings.project_host.insert(project(1), vims_host("tom"));
         settings.project_factory.insert(
@@ -2036,10 +2064,8 @@ mod tests {
                 ..Default::default()
             },
         );
-        let found = watched(&settings);
-        assert_eq!(found.len(), 1);
-        assert_eq!(found[0].login, "fleet");
-        assert_eq!(found[0].host, None);
+        assert_eq!(watched(&settings), vec![]);
+        assert!(both_on_reason(&settings, project(1)).is_some());
     }
 
     #[test]
@@ -3890,6 +3916,115 @@ mod tests {
         }
         let third = status_of(&store, project(3)).unwrap();
         assert!(!third.idle.unwrap_or_default().contains("neither"));
+    }
+
+    /// Project 2 of `settings_with(&[(1, LOGIN), (2, "b-bot")])` with its host switch on too, and
+    /// project 1 naming its repo when `shared`.
+    fn project_two_on_both_switches(shared: bool) -> SharedSettings {
+        let mut settings = settings_with(&[(1, LOGIN), (2, "b-bot")]);
+        if shared {
+            settings.projects[1].repo = settings.projects[0].repo.clone();
+        }
+        settings.project_host.insert(
+            project(2),
+            foundry_proto::factory::ProjectHost {
+                on: true,
+                paused: false,
+                login: "tomkaczocha".into(),
+                options: foundry_proto::factory::HostOptions::Vims(
+                    foundry_proto::factory::VimsOptions::default(),
+                ),
+            },
+        );
+        settings
+    }
+
+    #[test]
+    fn a_project_with_both_switches_on_is_told_so_whatever_its_logins() {
+        let mut settings = project_two_on_both_switches(false);
+        let reason = both_on_reason(&settings, project(2)).expect("both on");
+        for words in ["factory:<project>", "host:<project>", "vims", "neither"] {
+            assert!(reason.contains(words), "{words} in {reason}");
+        }
+        assert_eq!(both_on_reason(&settings, project(1)), None);
+        let (watched, left_out) = watched_and_left_out(&settings);
+        assert_eq!(
+            watched.iter().map(|w| w.project).collect::<Vec<_>>(),
+            [project(1)]
+        );
+        assert_eq!(left_out.get(&project(2)), Some(&reason));
+        settings
+            .project_factory
+            .get_mut(&project(2))
+            .unwrap()
+            .logins
+            .clear();
+        assert!(watched_and_left_out(&settings).1.contains_key(&project(2)));
+        // With only one switch on, it is left out for neither.
+        settings.project_host.get_mut(&project(2)).unwrap().on = false;
+        assert_eq!(both_on_reason(&settings, project(2)), None);
+        let (watched, left_out) = watched_and_left_out(&settings);
+        assert_eq!(watched.len(), 1);
+        assert!(left_out.is_empty(), "{left_out:?}");
+        settings.project_host.get_mut(&project(2)).unwrap().on = true;
+        settings.project_factory.get_mut(&project(2)).unwrap().on = false;
+        assert_eq!(both_on_reason(&settings, project(2)), None);
+    }
+
+    #[test]
+    fn a_project_with_both_switches_on_still_counts_toward_sharing_its_repo() {
+        let settings = project_two_on_both_switches(true);
+        let (watched, left_out) = watched_and_left_out(&settings);
+        // Project 1 stays left out as shared, naming project 2; project 2 is told both-on.
+        assert!(watched.is_empty(), "{watched:?}");
+        assert!(left_out[&project(1)].contains("p2"), "{left_out:?}");
+        assert!(left_out[&project(1)].contains("also named"), "{left_out:?}");
+        assert_eq!(
+            left_out.get(&project(2)),
+            both_on_reason(&settings, project(2)).as_ref()
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_project_with_both_switches_on_gets_no_pass_and_a_status_naming_the_rule() {
+        let (_dir, store) = open_store();
+        store
+            .lock()
+            .unwrap()
+            .apply_settings(project_two_on_both_switches(false))
+            .unwrap();
+        let host = fake_host();
+        for login in [LOGIN, "b-bot"] {
+            host.trackers
+                .lock()
+                .unwrap()
+                .insert(login.into(), Arc::new(Hiding::new(Hub::new(), shown())));
+        }
+        let clock = Arc::new(FakeClock::new());
+        let freshness = Arc::new(Freshness::new(clock.clone()));
+        let service = Factory::new(store.clone(), me(), host.clone(), freshness, clock.clone());
+        let running = tokio::spawn(service.serve());
+        let (store2, host2) = (store.clone(), host.clone());
+        let said = tokio::task::spawn_blocking(move || {
+            let both = came(|| {
+                status_of(&store2, project(1)).is_some() && status_of(&store2, project(2)).is_some()
+            });
+            (both, host2.made.lock().unwrap().len())
+        })
+        .await
+        .unwrap();
+        running.abort();
+        assert!(said.0, "each project has a status");
+        assert_eq!(said.1, 1, "only project 1 has a lease");
+        let status = status_of(&store, project(2)).unwrap();
+        assert!(!status.holds, "{status:?}");
+        assert_eq!(status.pass, 0, "{status:?}");
+        assert_eq!(status.not_holding, None, "{status:?}");
+        let idle = status.idle.unwrap_or_default();
+        assert!(idle.contains("factory:<project>"), "{idle}");
+        assert!(idle.contains("host:<project>"), "{idle}");
+        let one = status_of(&store, project(1)).unwrap();
+        assert!(!one.idle.unwrap_or_default().contains("neither"));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

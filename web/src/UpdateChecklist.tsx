@@ -61,7 +61,7 @@ export function rowSays(row: Row, machine: MachineView | undefined): { text: str
   const { status, json } = call;
   const error = refused(status, json).message;
   if (status === 202) return { text: "Restarting", tone: "text-sky-300" };
-  if (status === 503 || status === 404) return { text: `Not sent: ${error}`, tone: "text-amber-300" };
+  if (status === 503) return { text: `Not sent: ${error}`, tone: "text-amber-300" };
   if (status === 409) {
     const ready = typeof json.ready === "string" ? ` · ${json.ready} is ready now` : "";
     return { text: `Already changed: ${error}${ready}`, tone: "text-amber-300" };
