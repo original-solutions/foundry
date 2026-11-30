@@ -188,9 +188,14 @@ async fn an_install_is_carried_to_the_machine_it_names_and_answered_as_that_mach
     let error = answer["error"].as_str().unwrap();
     assert!(error.contains(&ours.display().to_string()), "{error}");
 
-    let (status, answer) = served[0].install(MachineId::random(), "v999.0.0").await;
+    let unlisted = MachineId::random();
+    let (status, answer) = served[0].install(unlisted, "v999.0.0").await;
     assert_eq!(status, 503, "{answer}");
-    assert!(answer["error"].is_string(), "{answer}");
+    assert_eq!(
+        answer["error"],
+        format!("machine {unlisted} is not in the machine list"),
+        "{answer}"
+    );
 
     for (i, served) in served.iter().enumerate() {
         assert_eq!(
