@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ApiError, archiveWorkspace, post, closeTerminal, createWorkspace, installUpdate, listMachines, sendFile, sessionBriefs, sessionTrail, thisMachine, workspaceChanges, workspaceCommit, workspaceShipping } from "./api";
+import { ApiError, HIDDEN_BEFORE_FLAG, archiveWorkspace, saveFactorySettings, post, closeTerminal, createWorkspace, installUpdate, listMachines, sendFile, sessionBriefs, sessionTrail, thisMachine, workspaceChanges, workspaceCommit, workspaceShipping } from "./api";
 import { json } from "./test-utils";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -262,5 +262,31 @@ describe("closeTerminal", () => {
   it("refuses when the close never reaches the daemon", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => Promise.reject(new TypeError("Failed to fetch"))));
     await expect(closeTerminal("t1")).rejects.toThrow("Failed to fetch");
+  });
+});
+
+describe("saveFactorySettings", () => {
+  const sent = { paused: false, poll_seconds: 30, feedback_seconds: 300, max_runs: 3, max_gates: 2, model: "sonnet", effort: "low" };
+
+  it("gives back the answer as it is when the daemon says it is readable", async () => {
+    const reply = { ...sent, model: "sonnet-2", effort: "high", max_runs: 4 };
+    answer(json(200, { unreadable: false, settings: reply }));
+    expect(await saveFactorySettings(sent)).toEqual(reply);
+  });
+
+  it("keeps the model and effort sent, and the rest as answered, when the daemon says it is unreadable", async () => {
+    answer(json(200, { unreadable: true, settings: { ...sent, model: "•••", effort: "•••", max_runs: 4 } }));
+    expect(await saveFactorySettings(sent)).toEqual({ ...sent, max_runs: 4 });
+  });
+
+  it("reads the text of a daemon that predates the flag as unreadable", async () => {
+    answer(json(200, { settings: { ...sent, model: HIDDEN_BEFORE_FLAG, effort: HIDDEN_BEFORE_FLAG, max_runs: 4 } }));
+    expect(await saveFactorySettings(sent)).toEqual({ ...sent, max_runs: 4 });
+  });
+
+  it("gives back an answer with no flag and no hidden text as it is", async () => {
+    const reply = { ...sent, model: "sonnet-2" };
+    answer(json(200, { settings: reply }));
+    expect(await saveFactorySettings(sent)).toEqual(reply);
   });
 });

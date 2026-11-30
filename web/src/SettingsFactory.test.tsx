@@ -251,7 +251,10 @@ describe("SettingsFactory", () => {
   });
 
   it("keeps what was typed when the answer says it is unreadable, and shows no placeholder", async () => {
-    const { calls } = await show(json(200, { unreadable: true, settings: { ...saved, model: "•••", effort: "•••", max_runs: 4 } }), json(200, overview({ model: "sonnet", effort: "low", max_runs: 4 })));
+    const { calls, client } = await show(
+      json(200, { unreadable: true, settings: { ...saved, model: "•••", effort: "•••", max_runs: 4 } }),
+      json(503, { error: "the secret store could not be read" }),
+    );
     type("Model", "sonnet");
     type("Effort", "low");
     type("Max runs", "4");
@@ -260,6 +263,12 @@ describe("SettingsFactory", () => {
     expect(calls.find((c) => c.method === "POST")?.body).toMatchObject({ model: "sonnet", effort: "low" });
     expect((screen.getByLabelText("Model") as HTMLInputElement).value).toBe("sonnet");
     expect((screen.getByLabelText("Effort") as HTMLInputElement).value).toBe("low");
+    await waitFor(() => expect(calls.filter((c) => c.url === "/api/factory")).toHaveLength(2));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+    expect((screen.getByLabelText("Model") as HTMLInputElement).value).toBe("sonnet");
+    expect((screen.getByLabelText("Effort") as HTMLInputElement).value).toBe("low");
+    const kept = (client.getQueryData(factoryKey) as { settings: FactorySettings }).settings;
+    expect([kept.model, kept.effort, kept.max_runs]).toEqual(["sonnet", "low", 4]);
     expect(document.body.textContent).not.toContain("•••");
     expect(Array.from(document.querySelectorAll("input")).some((i) => i.value.includes("•••"))).toBe(false);
   });
@@ -325,11 +334,14 @@ describe("SettingsFactory", () => {
   });
 
   it("puts the model the save answered into the overview when the answer is readable", async () => {
-    const { client } = await show(json(200, { unreadable: false, settings: { ...saved, model: "sonnet" } }), json(200, overview({ model: "sonnet" })));
+    const { calls, client } = await show(json(200, { unreadable: false, settings: { ...saved, model: "sonnet-2" } }), json(503, { error: "the secret store could not be read" }));
     type("Model", "sonnet");
     fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
     await waitFor(() => expect(bar()).toBeNull());
-    expect((client.getQueryData(factoryKey) as { settings: FactorySettings }).settings.model).toBe("sonnet");
+    await waitFor(() => expect(calls.filter((c) => c.url === "/api/factory")).toHaveLength(2));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+    expect((client.getQueryData(factoryKey) as { settings: FactorySettings }).settings.model).toBe("sonnet-2");
+    expect((screen.getByLabelText("Model") as HTMLInputElement).value).toBe("sonnet-2");
   });
 
   it("keeps an edit typed back to the old value while its save is in flight", async () => {
