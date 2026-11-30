@@ -50,6 +50,7 @@ use super::{
 use crate::factory::gate;
 use crate::factory::github::read::{is_branch_path, is_plain_ref_name};
 use crate::factory::github::{OtherKind, Tracker, TrackerError};
+use crate::factory::ledger::{WallClock, system_ms};
 use crate::factory::messages::Message;
 use crate::factory::runs::progress::{build_name, feedback_name, resume_name};
 use crate::factory::worker::{
@@ -298,31 +299,36 @@ impl VimsState {
         self.lock().spans.remove(run);
     }
 
-    /// Notes that the create or start of `workspace` is held back for `reason`, at `now`.
-    /// `excuse` says whether the hold is for room, which `limits.minutes` leaves out. A wait
-    /// that Vims's refusal began keeps Vims's reason and stays excused until the step is taken.
-    fn hold(&self, workspace: WorkspaceId, run: &RunId, reason: &str, now: Duration, excuse: bool) {
+    /// Notes that the create or start of `workspace` is held back for `reason`, at `now` on the
+    /// sleep-counting clock and `now_ms` on the ledger's wall clock. `excuse` says whether the
+    /// hold is for room, which `limits.minutes` leaves out. A wait that Vims's refusal began
+    /// keeps Vims's reason and stays excused until the step is taken.
+    fn hold(
+        &self,
+        workspace: WorkspaceId,
+        run: &RunId,
+        reason: &str,
+        now: Duration,
+        now_ms: u64,
+        excuse: bool,
+    ) {
         let mut inner = self.lock();
         let wait = inner.waits.entry(workspace).or_insert_with(|| Wait {
             run: run.clone(),
             reason: reason.to_owned(),
             since: now,
             refused: None,
-            since_ms: crate::factory::ledger::system_ms(),
+            since_ms: now_ms,
             excused: excuse,
         });
         if excuse && !wait.excused {
             wait.excused = true;
-            wait.since_ms = crate::factory::ledger::system_ms();
+            wait.since_ms = now_ms;
         }
         // A hold that is not for room, on a wait no refusal began, ends the excused span.
         let closed = (!excuse && wait.excused && wait.refused.is_none()).then(|| {
             wait.excused = false;
-            (
-                wait.since_ms,
-                crate::factory::ledger::system_ms(),
-                wait.run.clone(),
-            )
+            (wait.since_ms, now_ms, wait.run.clone())
         });
         if wait.refused.is_none() {
             reason.clone_into(&mut wait.reason);
@@ -332,8 +338,8 @@ impl VimsState {
         }
     }
 
-    /// Notes that Vims refused the create or start of `workspace` for `limit` at `now`, with
-    /// `reason`.
+    /// Notes that Vims refused the create or start of `workspace` for `limit` at `now` on the
+    /// sleep-counting clock and `now_ms` on the ledger's wall clock, with `reason`.
     fn refuse(
         &self,
         workspace: WorkspaceId,
@@ -341,6 +347,7 @@ impl VimsState {
         reason: &str,
         limit: Limit,
         now: Duration,
+        now_ms: u64,
     ) {
         let mut inner = self.lock();
         let wait = inner.waits.entry(workspace).or_insert_with(|| Wait {
@@ -348,30 +355,30 @@ impl VimsState {
             reason: reason.to_owned(),
             since: now,
             refused: None,
-            since_ms: crate::factory::ledger::system_ms(),
+            since_ms: now_ms,
             excused: true,
         });
         if !wait.excused {
             wait.excused = true;
-            wait.since_ms = crate::factory::ledger::system_ms();
+            wait.since_ms = now_ms;
         }
         reason.clone_into(&mut wait.reason);
         wait.refused = Some((limit, now));
     }
 
-    /// Ends the wait of `workspace`: its step was taken, or it is no longer waiting. Its span is
-    /// kept for the run when `limits.minutes` leaves it out.
-    fn clear_wait(&self, workspace: WorkspaceId) {
+    /// Ends the wait of `workspace` at `now_ms` on the ledger's wall clock: its step was taken,
+    /// or it is no longer waiting. Its span is kept for the run when `limits.minutes` leaves it
+    /// out.
+    fn clear_wait(&self, workspace: WorkspaceId, now_ms: u64) {
         let mut inner = self.lock();
         if let Some(wait) = inner.waits.remove(&workspace)
             && wait.excused
         {
-            let end = crate::factory::ledger::system_ms();
             inner
                 .spans
                 .entry(wait.run)
                 .or_default()
-                .push((wait.since_ms, end));
+                .push((wait.since_ms, now_ms.max(wait.since_ms)));
         }
     }
 
@@ -430,10 +437,9 @@ impl VimsState {
     }
 
     /// The spans `run` waited in that `limits.minutes` leaves out: the ones that ended and the
-    /// ones still open, which end now.
-    fn excused(&self, run: &RunId) -> Vec<(u64, u64)> {
+    /// ones still open, which end at `now` on the ledger's wall clock.
+    fn excused(&self, run: &RunId, now: u64) -> Vec<(u64, u64)> {
         let inner = self.lock();
-        let now = crate::factory::ledger::system_ms();
         let mut spans = inner.spans.get(run).cloned().unwrap_or_default();
         spans.extend(
             inner
@@ -719,6 +725,8 @@ pub struct VimsWorker<'a> {
     /// each workspace's answer to "does it run", and the keys looked up and found never taken. A
     /// record written or a call sent clears it.
     memo: Mutex<Memo>,
+    /// The ledger's wall clock, which the spans `limits.minutes` leaves out are stamped by.
+    wall: WallClock,
 }
 
 #[derive(Debug, Default)]
@@ -753,7 +761,16 @@ impl<'a> VimsWorker<'a> {
             granted: Mutex::default(),
             unanswered: Mutex::default(),
             memo: Mutex::default(),
+            wall: Arc::new(system_ms),
         }
+    }
+
+    /// The same worker reading the wall clock from `wall`, for tests.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn with_wall(mut self, wall: WallClock) -> Self {
+        self.wall = wall;
+        self
     }
 
     /// The worker, paced by `room` for this pass: its creates, starts and retries wait for the
@@ -767,6 +784,11 @@ impl<'a> VimsWorker<'a> {
     /// Now on the sleep-counting clock, as the pass gave it.
     fn now(&self) -> Duration {
         self.paced.as_ref().map_or(Duration::ZERO, |room| room.now)
+    }
+
+    /// Now on the ledger's wall clock.
+    fn now_ms(&self) -> u64 {
+        (self.wall)()
     }
 
     /// [`new`](Self::new) with the records read from `store` now, the lock let go after.
@@ -1175,7 +1197,7 @@ impl<'a> VimsWorker<'a> {
                     &operation.id,
                 );
                 if *step == Step::Create {
-                    self.state.clear_wait(workspace);
+                    self.state.clear_wait(workspace, self.now_ms());
                     self.state.set_unanswered(workspace, false);
                 }
                 if *step == Step::Create
@@ -1190,8 +1212,14 @@ impl<'a> VimsWorker<'a> {
                     self.next_attempt(run, entry.role, step, attempt)?;
                     if let Some(limit) = refusal.limit {
                         let reason = text::for_comment(&format!("Vims refused it: {refusal}"));
-                        self.state
-                            .refuse(workspace, run, &reason, limit, self.now());
+                        self.state.refuse(
+                            workspace,
+                            run,
+                            &reason,
+                            limit,
+                            self.now(),
+                            self.now_ms(),
+                        );
                     }
                 }
                 Retry::Fail(output) => self
@@ -1318,8 +1346,14 @@ impl<'a> VimsWorker<'a> {
                 // After a restart nothing is known of the refusal that moved the create on to
                 // this attempt: it is recorded as one, and sent from the next pass, with a slot.
                 if attempt > 1 && self.paced.is_some() && !self.state.has_refusal(workspace) {
-                    self.state
-                        .refuse(workspace, run, RESTART_WAIT, Limit::Quota, self.now());
+                    self.state.refuse(
+                        workspace,
+                        run,
+                        RESTART_WAIT,
+                        Limit::Quota,
+                        self.now(),
+                        self.now_ms(),
+                    );
                     return Ok(());
                 }
             }
@@ -1334,7 +1368,7 @@ impl<'a> VimsWorker<'a> {
         };
         // Vims took it: the create no longer waits to be sent.
         if step == Step::Create {
-            self.state.clear_wait(workspace);
+            self.state.clear_wait(workspace, self.now_ms());
             self.state.set_unanswered(workspace, false);
         }
         let shown = match vims.operation(&operation) {
@@ -1563,7 +1597,7 @@ impl Worker for VimsWorker<'_> {
         let stepped = self.step(self.client()?, &run, entry);
         // A setup that failed or whose outcome is unknown waits on nothing.
         if self.state.setup(workspace) != SetupState::Running {
-            self.state.clear_wait(workspace);
+            self.state.clear_wait(workspace, self.now_ms());
         }
         stepped
     }

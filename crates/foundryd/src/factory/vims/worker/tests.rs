@@ -2,6 +2,7 @@
 //! answers a branch's tip and the config at a commit.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -156,6 +157,9 @@ struct Rig {
     spy: Arc<Spy>,
     hub: Hub,
     state: Arc<VimsState>,
+    /// The ledger's wall clock the workers read, in milliseconds: a paced worker sets it to its
+    /// pass's `now`, so the spans `limits.minutes` leaves out have bounds a test can name.
+    wall: Arc<AtomicU64>,
 }
 
 impl Rig {
@@ -182,7 +186,13 @@ impl Rig {
             spy,
             hub,
             state: Arc::default(),
+            wall: Arc::default(),
         }
+    }
+
+    fn wall(&self) -> WallClock {
+        let wall = self.wall.clone();
+        Arc::new(move || wall.load(Ordering::SeqCst))
     }
 
     fn scope() -> Scope {
@@ -212,6 +222,7 @@ impl Rig {
             Self::scope(),
         )
         .unwrap()
+        .with_wall(self.wall())
     }
 
     /// A worker on a machine that cannot reach Vims: every call to it waits.
@@ -225,6 +236,7 @@ impl Rig {
             Self::scope(),
         )
         .unwrap()
+        .with_wall(self.wall())
     }
 
     fn on(&self, command: &str, reply: &str) -> &Self {
@@ -2595,7 +2607,9 @@ fn new_branch_for(run: &RunId, name: &str) -> CreateWorkspace {
 }
 
 impl Rig {
+    /// A worker paced at `now` seconds, with the wall clock at `now` seconds too.
     fn paced(&self, limit: u32, now: u64) -> VimsWorker<'_> {
+        self.wall.store(now * 1_000, Ordering::SeqCst);
         self.worker().paced(paced_room(limit, now))
     }
 
@@ -2904,17 +2918,16 @@ fn the_wait_on_a_refusal_is_kept_as_a_span_open_while_it_lasts_and_closed_once_i
     rig.paced(100, 100)
         .create(VIMS, new_branch("fac/7-1", "main"))
         .unwrap();
+    // Open, it runs from the refusal to now.
     let open = rig.place(&rig.paced(100, 160));
-    let [(start, end)] = open.excused.as_slice() else {
-        panic!("one open span: {open:?}");
-    };
-    assert!(start <= end);
+    assert_eq!(open.excused, [(100_000, 160_000)]);
     rig.on("new", NEW_OP);
     let granted = rig.paced(100, 250);
     Worker::grant(&granted, &run());
     granted.advance(build_id()).unwrap();
+    // Closed, it ends on the pass whose create Vims took.
     let closed = rig.place(&rig.paced(100, 900));
-    assert_eq!(closed.excused.len(), 1, "{closed:?}");
+    assert_eq!(closed.excused, [(100_000, 250_000)]);
     let again = rig.place(&rig.paced(100, 1_500));
     assert_eq!(again.excused, closed.excused, "a closed span does not grow");
     assert_eq!(closed.waits_on, None);
@@ -3289,19 +3302,17 @@ fn a_room_hold_then_an_unasked_pass_ends_the_excused_span_at_the_outage() {
     rig.running(9);
     let worker = rig.paced(8, 100);
     assert!(worker.create(VIMS, new_branch("fac/7-1", "main")).is_err());
-    let [(_, open_end)] = rig.place(&worker).excused[..] else {
-        panic!("one open span");
-    };
+    rig.wall.store(100_500, Ordering::SeqCst);
+    assert_eq!(rig.place(&worker).excused, [(100_000, 100_500)]);
+    rig.wall.store(101_000, Ordering::SeqCst);
     let mut room = paced_room(8, 101);
     room.ready = Err(NotReady::Unasked("Vims could not be asked".into()));
     let outage = rig.worker().paced(room);
     assert!(outage.create(VIMS, new_branch("fac/7-1", "main")).is_err());
-    let after = rig.place(&outage).excused;
-    assert_eq!(after.len(), 1, "{after:?}");
-    assert!(after[0].1 >= open_end);
-    // The span is closed: it does not grow while Vims is out.
-    std::thread::sleep(Duration::from_millis(5));
-    assert_eq!(rig.place(&outage).excused, after);
+    // The span ends at the pass that found Vims out, and does not grow while it stays out.
+    assert_eq!(rig.place(&outage).excused, [(100_000, 101_000)]);
+    rig.wall.store(400_000, Ordering::SeqCst);
+    assert_eq!(rig.place(&outage).excused, [(100_000, 101_000)]);
 }
 
 #[test]

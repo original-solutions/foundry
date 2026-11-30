@@ -394,11 +394,11 @@ impl VimsWorker<'_> {
         self.may_start(vims, &run, &entry, &step)?;
         match self.drive(vims, &run, &entry, &step)? {
             Came::Done => {
-                self.state.clear_wait(workspace);
+                self.state.clear_wait(workspace, self.now_ms());
                 Ok(())
             }
             Came::Pending => {
-                self.state.clear_wait(workspace);
+                self.state.clear_wait(workspace, self.now_ms());
                 Err(WorkerError::Unreachable(
                     "the workspace's start is under way".into(),
                 ))
@@ -411,7 +411,7 @@ impl VimsWorker<'_> {
                 let reason = text::for_comment(&format!("Vims refused it: {refusal}"));
                 if let Some(limit) = refusal.limit {
                     self.state
-                        .refuse(workspace, &run, &reason, limit, self.now());
+                        .refuse(workspace, &run, &reason, limit, self.now(), self.now_ms());
                 }
                 Err(WorkerError::Unreachable(format!(
                     "the workspace's start waits: {reason}"
@@ -474,7 +474,7 @@ impl VimsWorker<'_> {
         let role = entry.role;
         self.owe(&run, entry, step)?;
         // A workspace that is ending waits on no start or create.
-        self.state.clear_wait(workspace);
+        self.state.clear_wait(workspace, self.now_ms());
         self.state.set_unanswered(workspace, false);
         self.end(&run, role)
     }
@@ -956,7 +956,8 @@ impl VimsWorker<'_> {
             Err(why) => Err(why.reason().to_owned()),
         };
         checked.map_err(|why| {
-            self.state.hold(workspace, run, &why, room.now, excuse);
+            self.state
+                .hold(workspace, run, &why, room.now, self.now_ms(), excuse);
             WorkerError::Unreachable(why)
         })
     }
@@ -976,7 +977,8 @@ impl VimsWorker<'_> {
         let workspace = workspace_id(run, entry.role);
         if self.waiting_out(workspace) {
             let why = "the workspace's start waits to be sent again after Vims refused it";
-            self.state.hold(workspace, run, why, self.now(), true);
+            self.state
+                .hold(workspace, run, why, self.now(), self.now_ms(), true);
             return Err(WorkerError::Unreachable(why.into()));
         }
         self.start_room(vims, run, workspace, Some(workspace), |sizes| sizes.build)
@@ -1013,7 +1015,8 @@ impl VimsWorker<'_> {
         };
         match why {
             Some((why, excuse)) => {
-                self.state.hold(workspace, run, &why, room.now, excuse);
+                self.state
+                    .hold(workspace, run, &why, room.now, self.now_ms(), excuse);
                 true
             }
             None => false,
@@ -1081,7 +1084,7 @@ impl VimsWorker<'_> {
             waits_on,
             rested,
             slotless,
-            excused: self.state.excused(run),
+            excused: self.state.excused(run, self.now_ms()),
         })
     }
 
