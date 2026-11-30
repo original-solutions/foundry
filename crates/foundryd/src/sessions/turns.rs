@@ -5,9 +5,10 @@
 //! file. A `UserPromptSubmit` adds one to the prompt count and takes the question away; a
 //! `Notification` that makes the session wait writes `question.txt`. A `PermissionRequest`
 //! writes what it asks about to `asked.txt`, which the question names when the dialog shows
-//! after all; a prompt, a `Stop` and that question take it away. A session keeps the counts
-//! it `want`s in memory, and the counts its record holds as `stored`; both are read from the
-//! store when the daemon has not seen the session since it started.
+//! after all; the next call's `PreToolUse`, a prompt, a `Stop` and that question take it
+//! away. A session keeps the counts it `want`s in memory, and the counts its record holds as
+//! `stored`; both are read from the store when the daemon has not seen the session since it
+//! started.
 //!
 //! A hook is applied in steps. [`Inner::prepare`] does what must happen once: it writes the
 //! file, then a small `counts` file holding the counts the session wants, then changes `want`
@@ -38,7 +39,7 @@ const TURNS: &str = "turns";
 const QUESTION: &str = "question.txt";
 
 /// The file in a session's folder that holds what the newest permission request asked about,
-/// until the dialog shows, a prompt comes or the turn ends.
+/// until the dialog shows, the next call starts, a prompt comes or the turn ends.
 const ASKED: &str = "asked.txt";
 
 /// The file in a session's folder that holds the counts it wants.
@@ -303,10 +304,10 @@ impl Inner {
     }
 
     /// Applies `hook` to a factory session, with `text`, which is `last_assistant_message` of
-    /// a `Stop` and `message` of a `Notification`, and empty for any other hook. `prepared`
-    /// says whether [`Inner::prepare`] already succeeded for this hook, and is set when it
-    /// does, so a caller that tries again does not count the hook twice. A session that is not
-    /// a live factory session just takes the event.
+    /// a `Stop`, `message` of a `Notification` and what a `PermissionRequest` asks about, and
+    /// empty for any other hook. `prepared` says whether [`Inner::prepare`] already succeeded
+    /// for this hook, and is set when it does, so a caller that tries again does not count the
+    /// hook twice. A session that is not a live factory session just takes the event.
     pub(super) async fn hook_step(
         &self,
         live: &Arc<Live>,
@@ -355,6 +356,9 @@ impl Inner {
             Hook::PermissionRequest => {
                 self.write_file(asked_file(&folder), text).await?;
             }
+            // A new call: the request before it is over, so a dialog from here on is not about
+            // it. Claude Code posts a call's `PreToolUse` before its `PermissionRequest`.
+            Hook::PreToolUse => remove(asked_file(&folder), "the asked file").await?,
             // Claude Code's notice after a minute idle is `Hook::IdleNotice`, which asks
             // nothing and writes no question.
             Hook::Notification => {

@@ -540,15 +540,83 @@ mod tests {
             assert_eq!(posts, 1, "{status}");
             let printed: Value = serde_json::from_str(&printed)
                 .unwrap_or_else(|e| panic!("{status}: not JSON ({e}): {printed:?}"));
-            assert_eq!(
-                printed,
-                json!({"hookSpecificOutput": {
-                    "hookEventName": "PermissionRequest",
-                    "decision": {"behavior": "deny", "message": PERMISSION_REFUSED},
-                }}),
-                "{status}"
-            );
+            assert_eq!(printed, refusal(), "{status}");
         }
+    }
+
+    /// What the permission hook prints to refuse a call.
+    fn refusal() -> Value {
+        json!({"hookSpecificOutput": {
+            "hookEventName": "PermissionRequest",
+            "decision": {"behavior": "deny", "message": PERMISSION_REFUSED},
+        }})
+    }
+
+    /// While nothing listens, as while the daemon restarts, the post is tried [`HOOK_RETRIES`]
+    /// more times, a second apart, and the refusal is printed after it all the same. That is
+    /// about 10 seconds, well inside the 60 seconds Claude Code gives a command hook. `sleep` is a
+    /// stub here that only counts its calls, so the test does not wait them out.
+    #[test]
+    fn the_permission_hook_refuses_the_request_while_nothing_listens() {
+        use std::io::Write as _;
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        // A port that was free a moment ago and has nothing listening on it now.
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let curl = dir.path().join("s.curl");
+        let url = format!("http://127.0.0.1:{port}/hooks/67e55044-10b1-426f-9247-bb680e5fe0c8");
+        write_curl_config(&curl, &url, TOKEN).unwrap();
+        let bin = dir.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        let slept = dir.path().join("slept");
+        let stub = bin.join("sleep");
+        std::fs::write(
+            &stub,
+            format!(
+                "#!/bin/sh\necho \"$1\" >> {}\n",
+                shell_quote(&slept.to_string_lossy())
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+
+        let started = std::time::Instant::now();
+        let mut child = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(command(&factory_settings_json(&curl), "PermissionRequest"))
+            .env("PATH", path)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        stdin
+            .write_all(br#"{"hook_event_name":"PermissionRequest"}"#)
+            .unwrap();
+        drop(stdin);
+        let output = child.wait_with_output().unwrap();
+
+        assert!(output.status.success(), "the hook command fails");
+        let printed = String::from_utf8(output.stdout).unwrap();
+        let printed: Value = serde_json::from_str(&printed)
+            .unwrap_or_else(|e| panic!("not JSON ({e}): {printed:?}"));
+        assert_eq!(printed, refusal());
+        let waits = std::fs::read_to_string(&slept).unwrap();
+        assert_eq!(
+            waits,
+            "1\n".repeat(HOOK_RETRIES as usize),
+            "the post was not tried again"
+        );
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(5),
+            "{:?}",
+            started.elapsed()
+        );
     }
 
     #[test]

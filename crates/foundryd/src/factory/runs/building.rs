@@ -32,7 +32,9 @@
 //!   rate limits and the rolled-back status have no counterpart: P1 marks a session `stuck`
 //!   after 10 minutes of silence, and the factory leaves it alone (`limits.minutes` ends it).
 //! - A session that waits for a person is stuck at once, with its question as the session text
-//!   ([`SESSION_WAITING`]): permissions are skipped, so nothing should ask.
+//!   ([`SESSION_WAITING`]). Permissions are skipped and the session's `PermissionRequest` hook
+//!   refuses what bypass mode still asks about, so nothing should ask; when a permission dialog
+//!   shows after all, the question names the tool and its command (#624).
 //! - A run with no session recorded is `start`'s while it is in `triage` ([`BuildStep::Running`]);
 //!   in any later state the ledger is broken and the pass is a [`RunError::Invalid`], where the
 //!   runner's `NoSessionError` stood.
