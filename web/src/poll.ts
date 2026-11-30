@@ -16,7 +16,9 @@ export function gone(error: unknown): boolean {
 /**
  * The `refetchInterval` of a read kept fresh while `live`: every `every`, and after a failed read
  * every `RETRY_EVERY` (never faster than `every`), so one bad answer does not stop it. A 404 or a 400
- * stops it, as `gone` says.
+ * stops it, as `gone` says, for every read built on it. That includes this machine's own reads
+ * (attention, placements, briefs). Those take no query or body, and this daemon never answers them
+ * 404 or 400, so in practice only a carried read stops this way.
  */
 export function pollEvery(every: number, live: boolean) {
   return (query: { state: { status: string; error: Error | null } }): number | false => {
