@@ -445,7 +445,7 @@ function Layout() {
                     {/* Hidden while empty, so it never lies over a terminal. */}
                     <div {...frozen} className="absolute inset-0 empty:hidden">
                       {/* On a phone, the Sessions page takes the place of whichever page the address names. */}
-                      {sessionsPage && <SessionList machines={machines} selected={terminalId} docked={false} page focus={false} onDock={() => {}} onPick={() => setPageAt(undefined)} />}
+                      {sessionsPage && <SessionList machines={machines} selected={terminalId} docked={false} page focus={false} onPick={() => setPageAt(undefined)} />}
                       {firstRun && !sessionsPage && <Launchpad projects={state.settings.projects} workspaces={workspaces} launch={launch} onCreated={started} onMenu={openSessionsPage} />}
                       {!terminalId && !sessionsPage && onFactory && state.synced && <Factory statuses={state.factory} settings={state.settings} machines={machines} onChanges={openChanges} />}
                       {!terminalId && !sessionsPage && onSettings && state.synced && <SettingsPage notify={notify} machines={machines} here={here} state={state} />}
@@ -469,7 +469,7 @@ function Layout() {
                     </div>
                   </div>
                   {!terminalId && (
-                    <PhoneNav machines={machines} factory={state.factory} stale={stale} sessions={sessionsPage} onSessions={() => setPageAt(pathname)} onPage={() => setPageAt(undefined)} />
+                    <PhoneNav machines={machines} factory={state.factory} stale={stale} sessions={sessionsPage} onSessions={openSessionsPage} onPage={() => setPageAt(undefined)} />
                   )}
                 </main>
                 {stepsOpen && stepsOf && (

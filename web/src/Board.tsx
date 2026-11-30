@@ -335,13 +335,13 @@ function Tidy({ over, empty, stale }: { over: string[]; empty: string[]; stale: 
   // What was kept or could not be archived is still empty, so the line stays until those go too.
   const { kept = 0, failed = 0, of = 0, why = undefined } = archive.data ?? {};
   const said = [
-    kept > 0 && `${kept} kept: ${kept === 1 ? "it has" : "they have"} work archiving would lose. Archive ${kept === 1 ? "it from its row" : "them from their rows"}.`,
+    kept > 0 && `${kept} kept: ${kept === 1 ? "it has" : "they have"} work archiving would lose. Archive ${kept === 1 ? "it from its card" : "them from their cards"}.`,
     failed > 0 && couldNot(`archive ${failed} of the ${of} empty workspaces`, why),
   ].filter((line) => line !== false);
   return (
     <>
       {terminals && over.length > 0 && (
-        <button type="button" onClick={() => terminals.clear(over)} disabled={stale} title="Clear the terminals that ended, in every workspace shown, with their final screens" className={action}>
+        <button type="button" onClick={() => terminals.clear(over)} disabled={stale} title="Clear the terminals that ended in every workspace on the machines the board shows, with their final screens" className={action}>
           Clear {over.length} ended
         </button>
       )}
@@ -351,7 +351,7 @@ function Tidy({ over, empty, stale }: { over: string[]; empty: string[]; stale: 
           type="button"
           onClick={() => archive.mutate(empty)}
           disabled={stale || archive.isPending}
-          title="Archive every workspace shown with no terminals left. Their branches stay; one with work archiving would lose is kept."
+          title="Archive every workspace on the machines the board shows with no terminals left. Their branches stay; one with work archiving would lose is kept."
           className={action}
         >
           {archive.isPending ? `Archiving ${archive.variables.length}…` : `Archive ${empty.length} empty`}

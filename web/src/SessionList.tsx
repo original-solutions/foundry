@@ -130,7 +130,8 @@ interface Props {
   page?: boolean;
   /** Whether the list takes the focus when it shows: when a person opened it, not when a docked list shows by itself. */
   focus: boolean;
-  onDock: (on: boolean) => void;
+  /** What the Dock toggle does; the page has no toggle, so it passes none. */
+  onDock?: (on: boolean) => void;
   /** Called when a session is picked. */
   onPick: () => void;
 }
@@ -186,7 +187,7 @@ export function SessionList({ machines, selected, docked, page = false, focus, o
         {!page && (
           <button
             type="button"
-            onClick={() => onDock(!docked)}
+            onClick={() => onDock?.(!docked)}
             title={docked ? "Float the list over the page, closing when you pick a session" : "Keep the list open beside the page"}
             className="ml-auto rounded px-1 text-[11px] text-neutral-500 hover:bg-neutral-800 hover:text-neutral-200"
           >
