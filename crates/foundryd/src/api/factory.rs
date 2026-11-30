@@ -86,7 +86,12 @@
 //!   changes nothing: a turn-on sent again after its answer was lost gets that `422` when the first
 //!   was made, which `GET /api/factory` then shows. A turn-on that took the default login answers
 //!   it as `default_login`, in the clear even when the answer's strings are unreadable (a login is
-//!   no secret); an edit that named logins answers none. Any other edit goes through
+//!   no secret); an edit that named logins answers none.
+//!   A refusal's answer is `{error, field}`, `field` the key of the field it names: `logins` for
+//!   `login` and `logins` sent together, a login that is none, a project that is on with none
+//!   named, and a turn-on the coordinator has no default login for; `on` for a turn-on of a repo
+//!   that is not on GitHub over HTTPS, and for the coordinator's `409` of a fleet switch turned on
+//!   beside the host switch. A body of another shape, a project not held and a `503` name none. Any other edit goes through
 //!   [`Coordinator::edit`], which sends it to whichever machine acts.
 //!
 //!   These rules are checked when the request is read, not when the edit is numbered, which
@@ -1153,8 +1158,9 @@ async fn project_factory(
     let project = parse_id(&id, "project", ProjectId)?;
     let edit: ProjectEdit = read(&body)?;
     if edit.login.is_some() && edit.logins.is_some() {
-        return Err(unprocessable(
+        return Err(unprocessable_field(
             "send either login or logins, not both: name the logins in logins".to_owned(),
+            rules::field::LOGINS,
         ));
     }
     // What a client on the previous release sends: the whole setting with `login` alone.
@@ -1166,7 +1172,10 @@ async fn project_factory(
             continue;
         }
         if !secrets::is_login(login) {
-            return Err(unprocessable(format!("a login is {}", secrets::LOGIN_RULE)));
+            return Err(unprocessable_field(
+                format!("a login is {}", secrets::LOGIN_RULE),
+                rules::field::LOGINS,
+            ));
         }
         if !named.iter().any(|kept| kept.eq_ignore_ascii_case(login)) {
             named.push(login.to_owned());
@@ -1177,11 +1186,14 @@ async fn project_factory(
         return Err(ApiError::NotFound(format!("no project {project} here")));
     };
     let refused_url = || {
-        unprocessable(format!(
-            "the factory of {:?} cannot be turned on: its repo URL does not start \
-             {GITHUB_HTTPS} and name a repo there, and a factory reaches GitHub only over HTTPS",
-            held_project.name
-        ))
+        unprocessable_field(
+            format!(
+                "the factory of {:?} cannot be turned on: its repo URL does not start \
+                 {GITHUB_HTTPS} and name a repo there, and a factory reaches GitHub only over HTTPS",
+                held_project.name
+            ),
+            rules::field::ON,
+        )
     };
     let held_on = settings
         .project_factory
@@ -1217,12 +1229,15 @@ async fn project_factory(
                 return Ok(answer);
             }
             if held_on {
-                return Err(unprocessable(format!(
-                    "the factory of {:?} is on, and acts as its login: an edit of it names the \
-                     login, as GET /api/factory gives it (a turn-on sent again after a lost \
-                     answer finds the first one made)",
-                    held_project.name
-                )));
+                return Err(unprocessable_field(
+                    format!(
+                        "the factory of {:?} is on, and acts as its login: an edit of it names \
+                         the login, as GET /api/factory gives it (a turn-on sent again after a \
+                         lost answer finds the first one made)",
+                        held_project.name
+                    ),
+                    rules::field::LOGINS,
+                ));
             }
             if !on_github(&held_project.repo) {
                 return Err(refused_url());
@@ -1238,11 +1253,12 @@ async fn project_factory(
                 }
                 Ok(None) => {
                     // #376 names the settings page here; its control to store a token is #377.
-                    return Err(unprocessable(
+                    return Err(unprocessable_field(
                         "no login was named and the coordinator names no default login: name \
                          the project's login, or set the coordinator's default with `foundryd \
                          github default <login>` or in Settings → Machines → the coordinator"
                             .to_owned(),
+                        rules::field::LOGINS,
                     ));
                 }
                 Err(_) => {
@@ -3048,7 +3064,11 @@ mod view_tests {
                 json!({ "on": true, "paused": false }),
                 "logins",
             ),
-            (&fleet_on[1], json!({ "on": true, "paused": true }), "logins"),
+            (
+                &fleet_on[1],
+                json!({ "on": true, "paused": true }),
+                "logins",
+            ),
             (
                 &fleet_ssh[0],
                 json!({ "on": true, "paused": false, "login": "softfac-bot" }),
@@ -3064,7 +3084,10 @@ mod view_tests {
         }
         // A body of another shape, and a project not held, name none.
         let (status, answer) = alone
-            .post(&project_path(), Some(json!({ "on": "yes", "paused": false })))
+            .post(
+                &project_path(),
+                Some(json!({ "on": "yes", "paused": false })),
+            )
             .await;
         assert_eq!(status, 422, "{answer}");
         assert!(answer.get("field").is_none(), "{answer}");

@@ -55,6 +55,29 @@ export async function saveProjectFactory(id: string, factory: FactoryEdit, prior
   return { ...answer, logins: shown, login: shown[0] ?? "" };
 }
 
+/** The field of a project's factory setting a refusal is shown beside. */
+export type FactoryField = "logins" | "on" | "paused" | "priority";
+
+/**
+ * The field of the project's factory setting a refusal belongs beside, from the key of the field
+ * the daemon says it names (`ApiError.field`). Never from the refusal's words. A refusal that names
+ * no field (a coordinator that predates it, or a refusal such as a 503 that is no setting's) or one
+ * this setting has no field for is `undefined`.
+ */
+export function factoryRefusalField(field: string | undefined): FactoryField | undefined {
+  switch (field) {
+    case "logins":
+    case "login":
+      return "logins";
+    case "on":
+    case "paused":
+    case "priority":
+      return field;
+    default:
+      return undefined;
+  }
+}
+
 /** A project's host as the Projects page reads it from its two switches: the fleet's `factory:<project>` and Vims's `host:<project>`. */
 export type Host = "fleet" | "Vims" | "none" | "both";
 

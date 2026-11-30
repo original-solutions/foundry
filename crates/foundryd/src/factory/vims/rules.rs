@@ -25,8 +25,11 @@ pub mod field {
     pub const LOGIN: &str = "login";
     /// `host:vims.vcpu_limit`.
     pub const VCPU_LIMIT: &str = "vcpu_limit";
-    /// A project's host switch.
+    /// A project's host switch, or the fleet switch of a project's factory setting, which a
+    /// factory edit's refusal names.
     pub const ON: &str = "on";
+    /// The logins of a project's factory setting, which a factory edit's refusal names.
+    pub const LOGINS: &str = "logins";
     /// A project's host pause switch.
     pub const PAUSED: &str = "paused";
     /// A project's build template.

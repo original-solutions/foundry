@@ -8,7 +8,7 @@ import { FACTORY_OFF, factoryKey, keepAnswer, stillKept, useProjectFactory, type
 import type { MachineView } from "./fleet";
 import { button, dangerButton, field, primaryButton } from "./Modal";
 import { vimsSettings, repoOwner } from "./integrations";
-import { addProject, hostRefusalField, newId, parseLogins, projectHost, saveProjectFactory, saveProjectHost, showLogins, useRemoval, type Removal } from "./projectApi";
+import { addProject, factoryRefusalField, hostRefusalField, newId, parseLogins, projectHost, saveProjectFactory, saveProjectHost, showLogins, useRemoval, type Removal } from "./projectApi";
 import { diff, type Field, type Refusal } from "./reviewDiff";
 import { ReviewBar, useLeaveGuard } from "./ReviewBar";
 import { Page, Row, type PageProps } from "./SettingsPage";
@@ -247,9 +247,10 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
           );
           return true;
         } catch (e) {
-          // The daemon names no field; the logins are what a factory is most often refused for.
+          // Placed by the key of the field the daemon names; a refusal that names none (an older coordinator, a 503) keeps the logins when they were edited, else the first field edited.
+          const field = factoryRefusalField(e instanceof ApiError ? e.field : undefined);
           const edited = factoryKeys(p.id).filter((key) => key in sent);
-          const key = edited.includes(keyLogins(p.id)) ? keyLogins(p.id) : (edited[0] ?? keyOn(p.id));
+          const key = field ? { logins: keyLogins, on: keyOn, paused: keyPaused, priority: keyPriority }[field](p.id) : edited.includes(keyLogins(p.id)) ? keyLogins(p.id) : (edited[0] ?? keyOn(p.id));
           outcome.refusal = { key, message: e instanceof Error ? e.message : "The factory setting was not saved." };
           return false;
         }
