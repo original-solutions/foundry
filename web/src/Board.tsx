@@ -78,11 +78,15 @@ const laneGlyph: Record<Lane, Glyph> = { needs: "waiting", triage: "starting", b
 
 /**
  * The view with nothing open: every workspace in the fleet as a card, in lanes by what it needs
- * (you, its agents, or nothing; a held-up factory run's with nothing to answer is on the Factory
- * view instead), each with its terminals' live states and what it has changed
- * since its base. The Needs-you section shows while a terminal needs you or the fleet has an alert,
- * and counts the terminals; under its cards sits the Fleet alerts group (`FleetAlerts`), counted on its own. A card's terminals open from it; its changes open the changes sheet. A fleet with
- * no workspaces yet opens on the first-run page instead (`Launchpad`).
+ * (you; a live factory run's by its run's step, Triage, Building, Gate or Ready for review; its
+ * agents, or nothing; a held-up factory run's with nothing to answer is on the Factory view
+ * instead), each with its terminals' live states and what it has changed since its base. A run
+ * ready for review whose build has left the board has a card of its own from its status
+ * (`openPrs`, `PrRun`). The Needs-you section shows while a terminal needs you or the fleet has an
+ * alert, and counts the terminals; under its cards sits the Fleet alerts group (`FleetAlerts`),
+ * counted on its own. A plain click on a card's terminal or its title peeks at that terminal
+ * in a panel over the board's right side (`BoardPeek`); a click with a modifier opens it. Its changes open the changes
+ * sheet. A fleet with no workspaces yet opens on the first-run page instead (`Launchpad`).
  *
  * At the top, a one-line box gives Claude its next task (`Composer`), beside the way to jump; under
  * it, the creates waiting for a machine (`WaitingList`), on every lens.

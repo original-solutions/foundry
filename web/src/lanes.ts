@@ -33,7 +33,7 @@ export interface Card {
   machine: MachineView;
   /** Its terminals, most urgent first. */
   rows: Row[];
-  /** The terminal a click on the card opens: its most urgent one. */
+  /** The terminal a click on the card's title peeks at, or opens with a modifier: its most urgent one. */
   lead?: Row;
 }
 
@@ -41,8 +41,9 @@ export interface Card {
 /**
  * A card's lane by its most urgent terminal, in factory run `run` if it is one's. A terminal that
  * needs you (`needsYouIn`) puts it under needs you, a held-up run's included: only the run's own
- * terminals move its card there. One a live run tends instead works, with the busy ones. The rest
- * are quiet.
+ * terminals move its card there. Otherwise a live run's card goes by its run's step (`stepLane`):
+ * triage, building, gate or review, whatever its terminals do. Any other card works with the busy
+ * ones, or is quiet.
  */
 const laneOf = (glyph: Glyph | undefined, run: FactoryRun | undefined): Lane => {
   if (glyph !== undefined && needsYouIn(glyph, run)) return "needs";
@@ -65,9 +66,9 @@ export function cards(machines: MachineView[]): Card[] {
 }
 
 /**
- * The fleet's workspaces as cards in lanes by their most urgent terminal: the ones that need a
- * person, the ones working, and the quiet rest. A factory run's workspace (`withFactory`) goes by
- * its run, which decides whether it needs you (`laneOf`). A held-up run's workspace none of whose
+ * The fleet's workspaces as cards in lanes, in `laneOrder`: the ones that need a person, a live
+ * factory run's by its run's step, then the ones working and the quiet rest. A factory run's
+ * workspace (`withFactory`) goes by its run, which decides whether it needs you (`laneOf`). A held-up run's workspace none of whose
  * terminals needs you is left out: that run is on the Factory view (`cards` has it). Within a lane
  * the most urgent comes first; ties keep the sidebar's order. Empty lanes are left out. A caller
  * that already holds `cards(machines)` passes it as `all`, so the rows are sorted once.

@@ -231,6 +231,20 @@ describe("Board", () => {
     expect(peekAt("Peek at shell in fix login")).toBeNull();
   });
 
+  it("leaves a click with ⌘ or Ctrl on a row or a title to its link, with no peek", async () => {
+    await show(fleet(records(), settings()));
+    const login = card("fix login");
+    const row = within(login).getByRole("link", { name: /^shell/ });
+    // Not prevented: the browser follows the link its own way, as a new tab.
+    expect(fireEvent.click(row, { metaKey: true })).toBe(true);
+    expect(fireEvent.click(row, { ctrlKey: true })).toBe(true);
+    expect(fireEvent.click(within(within(login).getByRole("heading")).getByRole("link"), { metaKey: true })).toBe(true);
+    expect(screen.queryByRole("complementary")).toBeNull();
+    // A plain click is the board's: it peeks.
+    expect(fireEvent.click(row)).toBe(false);
+    expect(await screen.findByRole("complementary", { name: "Peek at shell in fix login" })).toBeDefined();
+  });
+
   it("shows under an idle session what Claude said at the end of its turn, and nothing under a working one", async () => {
     const said = "Fixed the login check. All tests pass.";
     const briefs = { s1: { title: null, now: null, said: "left over" }, s4: { title: null, now: null, said } };
@@ -473,6 +487,17 @@ describe("As a list", () => {
     await show(fleet(records(), settings()));
     asList();
     expect(within(card("fix login")).getByTitle("demo").textContent).toBe("DE");
+  });
+
+  it("leaves a click with ⌘ or Ctrl on a glyph to its link, with no peek", async () => {
+    await show(fleet(records(), settings()));
+    asList();
+    const glyph = within(card("fix login")).getByRole("link", { name: "shell Open" });
+    expect(fireEvent.click(glyph, { metaKey: true })).toBe(true);
+    expect(fireEvent.click(glyph, { ctrlKey: true })).toBe(true);
+    expect(screen.queryByRole("complementary")).toBeNull();
+    expect(fireEvent.click(glyph)).toBe(false);
+    expect(await screen.findByRole("complementary", { name: "Peek at shell in fix login" })).toBeDefined();
   });
 
   it("opens each terminal from its glyph and the changes from the line's count", async () => {
@@ -938,6 +963,14 @@ describe("Board and the factory", () => {
     expect(within(run).getByText("studio")).toBeDefined();
     // Where the run stands is its lane's name, and its sessions say what they are doing: the head repeats neither.
     expect(within(run).queryByText("Building")).toBeNull();
+  });
+
+  it("links a held-up run's card to the pull request it reported", async () => {
+    const statuses = factoryStatuses();
+    statuses.p1.held_up[0].pr_url = "https://github.com/original-solutions/foundry/pull/12";
+    await show(withFactory(fleet(factoryRecords("waiting_for_you"), settings()), statuses));
+    const run = within(screen.getByRole("region", { name: "Needs you" })).getByRole("article", { name: "fac 170" });
+    expect(within(run).getByRole("link", { name: "PR #12" }).getAttribute("href")).toBe("https://github.com/original-solutions/foundry/pull/12");
   });
 
   it("links a factory run's card to the pull request its run names, beside its issue", async () => {
