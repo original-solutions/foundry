@@ -556,6 +556,16 @@ impl VimsWorker<'_> {
         Ok(())
     }
 
+    /// Whether Vims says it no longer has the workspace.
+    fn gone(&self, vims: &dyn Vims, entry: &VimsWorkspace) -> bool {
+        entry.vims_id.as_deref().is_some_and(|vims_id| {
+            matches!(
+                vims.show(vims_id),
+                Err(VimsError::Refused { refusal, .. }) if refusal.code == "NOT_FOUND"
+            )
+        })
+    }
+
     /// Whether Vims shows the workspace stopped, or no longer has it.
     fn stopped(&self, vims: &dyn Vims, entry: &VimsWorkspace) -> bool {
         let Some(vims_id) = entry.vims_id.as_deref() else {
@@ -593,8 +603,14 @@ impl VimsWorker<'_> {
         if self.state.is_done(workspace, &key) {
             return Ok(None);
         }
+        let found = match self.op_for(vims, workspace, &key) {
+            Ok(found) => found,
+            // Nothing runs in a workspace Vims no longer has; any other answer is none.
+            Err(VimsError::Unknown { .. }) if self.gone(vims, entry) => return Ok(None),
+            Err(_) => return Err(()),
+        };
         // Vims never took it, and an ending workspace never sends it.
-        let Some(operation) = self.op_for(vims, workspace, &key).map_err(drop)? else {
+        let Some(operation) = found else {
             return Ok(None);
         };
         let runs = match vims.operation(&operation) {
