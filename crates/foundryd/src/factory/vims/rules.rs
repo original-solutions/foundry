@@ -1,0 +1,623 @@
+//! What only Vims decides when a project is turned onto it: whose repos may be built there, the
+//! login its runs act as, and whether the templates exist and check out the project's repo.
+//!
+//! The acting coordinator checks the cheap rules from the settings it holds, then asks Vims once
+//! ([`ask_vims`]) when all of them pass, for a turn-on and for a change of the templates of a
+//! project Vims stays on for. A turn-on asks about the login too; a change asks about the
+//! templates only. Every reason here is a fixed phrase that reads
+//! after a machine's id and names the rule and the edit that was made; none carries a setting value, and none carries what
+//! Vims said, which can quote output.
+
+use std::sync::Arc;
+
+use foundry_proto::factory::{HostKind, HostSettings, VimsSettings};
+use foundry_proto::settings::SharedSettings;
+
+use super::Vims;
+use crate::factory::github_repo;
+
+/// The reason for a host setting of a repo whose owner is not among `host:vims.owners`.
+pub const OWNER_NOT_LISTED: &str =
+    "cannot set a host setting for a repo whose owner is not in host:vims.owners";
+
+/// The reason for an edit of a Vims project's login that is not the stored one.
+pub const LOGIN_EDITED: &str = "cannot edit a Vims project's login directly: turning Vims on \
+                                writes it from host:vims.login";
+
+/// The reason for a turn-on while `host:vims.login` is blank.
+pub const NO_FLEET_LOGIN: &str = "cannot turn vims on while host:vims.login is blank";
+
+/// The reason for a turn-on on a machine that holds no token for `host:vims.login`.
+pub const NO_TOKEN: &str =
+    "cannot turn vims on: this machine holds no github:<login> token for host:vims.login";
+
+/// The reason for a change to `host:vims.owners` that takes out an owner a project with Vims on
+/// still has.
+pub const OWNER_IN_USE: &str =
+    "cannot take an owner out of host:vims.owners while a project of that owner has vims on";
+
+/// The reason for an ask on a coordinator that has no Vims client, for `ask`.
+pub fn no_client(ask: &VimsAsk) -> String {
+    format!("has no Vims client to ask, so it {}", ask.lead())
+}
+
+/// The reason for an ask whose project changed while Vims was asked too many times, for `ask`.
+pub fn changed_while_asked(ask: &VimsAsk) -> String {
+    format!(
+        "{}: the project changed while Vims was asked; try again",
+        ask.lead()
+    )
+}
+
+/// What the coordinator asks of Vims before it numbers an edit that turns Vims on, or that
+/// changes the templates of a project Vims stays on for: the repo's owner and repo, the login
+/// when a turn-on asks for it, and the templates named.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VimsAsk {
+    /// The owner of the repo, as its URL spells it.
+    pub owner: String,
+    /// The repo as `owner/name`.
+    pub repo: String,
+    /// `host:vims.login`, the login the project would act as, which Vims must name for the
+    /// owner. `Some` only at turn-on: a change of templates asks nothing of the login.
+    pub login: Option<String>,
+    /// The build template.
+    pub template: String,
+    /// The gate template, when one is named.
+    pub gate_template: Option<String>,
+}
+
+impl VimsAsk {
+    /// How a reason for this ask begins: it names the edit that was made.
+    pub fn lead(&self) -> &'static str {
+        lead(self.login.is_some())
+    }
+}
+
+/// How a reason for an edit begins: a turn-on, or a change of the templates of a project Vims
+/// stays on for.
+pub fn lead(turning_on: bool) -> &'static str {
+    if turning_on {
+        "cannot turn vims on"
+    } else {
+        "cannot change the vims templates"
+    }
+}
+
+/// Vims's fleet settings as `held` has them, or the defaults when it has none.
+fn settings(held: &SharedSettings) -> VimsSettings {
+    match held.host.get(&HostKind::Vims) {
+        Some(HostSettings::Vims(settings)) => settings.clone(),
+        None => VimsSettings::default(),
+    }
+}
+
+/// The repo owners whose projects may be built on Vims: `host:vims.owners`.
+pub fn owners(held: &SharedSettings) -> Vec<String> {
+    settings(held).owners
+}
+
+/// The login Vims runs act as: `host:vims.login`.
+pub fn fleet_login(held: &SharedSettings) -> String {
+    settings(held).login
+}
+
+/// The owner of the GitHub repo that `url` clones, or `None` for any other repo.
+pub fn owner_of(url: &str) -> Option<String> {
+    let repo = github_repo(url)?;
+    repo.split_once('/').map(|(owner, _)| owner.to_owned())
+}
+
+/// Whether `owner` is among `owners`, compared trimmed and without case: the one match of an
+/// owner against `host:vims.owners`.
+pub fn owner_listed(owners: &[String], owner: &str) -> bool {
+    owners
+        .iter()
+        .any(|listed| listed.trim().eq_ignore_ascii_case(owner))
+}
+
+/// Whether the owner of the repo at `url` is among `host:vims.owners`. A repo that is not on
+/// GitHub has no owner, so is never allowed.
+pub fn allowed(held: &SharedSettings, url: &str) -> bool {
+    owner_of(url).is_some_and(|owner| owner_listed(&owners(held), &owner))
+}
+
+/// The reason for an ask whose Vims calls did not all end by the deadline, led by `lead`.
+fn not_in_time(lead: &str) -> String {
+    format!("{lead}: Vims did not answer in time; try again")
+}
+
+/// The reason for an ask whose Vims call gave no answer to decide on, led by `lead`. It leaves
+/// out the error's text: it can quote output.
+fn could_not_ask(lead: &str) -> String {
+    format!("{lead}: Vims could not be asked, so what it has is not known; try again")
+}
+
+/// The reason for a template name that starts with `-`, which `vims` would read as a flag, led
+/// by `lead`.
+pub fn template_dash(lead: &str) -> String {
+    format!("{lead}: a template name starts with `-`")
+}
+
+/// Asks Vims whether `ask` may go ahead: when it has a login, `vims github` must name it for the
+/// owner; and each template named must exist, not be retired and have the project's repo as a
+/// source. Its calls (the logins, the template and the gate template) run together, each on a
+/// blocking thread, and all ended by `until`: past it the ask is refused as not answered in
+/// time. A call still running then is left to end on its own, within the 30 seconds one call
+/// has. Each reason begins with [`VimsAsk::lead`].
+pub async fn ask_vims(
+    vims: Arc<dyn Vims>,
+    ask: VimsAsk,
+    until: tokio::time::Instant,
+) -> Result<(), String> {
+    let lead = ask.lead();
+    let together = async {
+        let login = ask.login.clone().map(|login| {
+            let (vims, owner) = (vims.clone(), ask.owner.clone());
+            tokio::task::spawn_blocking(move || check_login(&*vims, &owner, &login))
+        });
+        let template = {
+            let (vims, ask) = (vims.clone(), ask.clone());
+            tokio::task::spawn_blocking(move || {
+                check_template(&*vims, &ask, &ask.template, "the template")
+            })
+        };
+        let gate = ask.gate_template.clone().map(|name| {
+            let (vims, ask) = (vims.clone(), ask.clone());
+            tokio::task::spawn_blocking(move || {
+                check_template(&*vims, &ask, &name, "the gate template")
+            })
+        });
+        let mut answers = Vec::new();
+        if let Some(login) = login {
+            answers.push(login.await);
+        }
+        answers.push(template.await);
+        if let Some(gate) = gate {
+            answers.push(gate.await);
+        }
+        for answer in answers {
+            answer.unwrap_or_else(|_| Err(could_not_ask(lead)))?;
+        }
+        Ok(())
+    };
+    tokio::time::timeout_at(until, together)
+        .await
+        .unwrap_or_else(|_| Err(not_in_time(lead)))
+}
+
+/// Checks that `vims github` names `login` for `owner`, without case.
+fn check_login(vims: &dyn Vims, owner: &str, login: &str) -> Result<(), String> {
+    let lead = lead(true);
+    let links = vims.github().map_err(|_| could_not_ask(lead))?;
+    let named = links
+        .login_for(owner)
+        .is_some_and(|named| named.eq_ignore_ascii_case(login));
+    if named {
+        Ok(())
+    } else {
+        Err(format!(
+            "{lead} until Vims names host:vims.login for the repo's organisation"
+        ))
+    }
+}
+
+/// Checks that Vims has the template `name`, that it is not retired and that the repo of `ask`
+/// is one of its sources; `which` says in a reason whether it is the build or the gate template.
+fn check_template(vims: &dyn Vims, ask: &VimsAsk, name: &str, which: &str) -> Result<(), String> {
+    let lead = ask.lead();
+    let template = match vims.template(name) {
+        Ok(template) => template,
+        Err(error)
+            if error
+                .refusal()
+                .is_some_and(|refusal| refusal.code == "NOT_FOUND") =>
+        {
+            return Err(format!("{lead}: {which} does not exist on Vims"));
+        }
+        Err(_) => return Err(could_not_ask(lead)),
+    };
+    if template.retired {
+        return Err(format!("{lead}: {which} is retired"));
+    }
+    let sourced = template.sources.iter().any(|source| {
+        source
+            .repo
+            .as_deref()
+            .and_then(source_repo)
+            .is_some_and(|source| source.eq_ignore_ascii_case(&ask.repo))
+    });
+    if !sourced {
+        return Err(format!(
+            "{lead}: {which} does not have the project's repo as its source"
+        ));
+    }
+    Ok(())
+}
+
+/// The `owner/name` a template source names: a GitHub URL, or `owner/name` with or without a
+/// `.git` suffix.
+fn source_repo(source: &str) -> Option<String> {
+    if let Some(repo) = github_repo(source) {
+        return Some(repo);
+    }
+    let plain = source.trim().strip_suffix(".git").unwrap_or(source.trim());
+    let (owner, name) = plain.split_once('/')?;
+    (!owner.is_empty() && !name.is_empty() && !name.contains('/'))
+        .then(|| format!("{owner}/{name}"))
+}
+
+/// Doubles of Vims for the tests of the turn-on check, here and in the coordinator.
+#[cfg(test)]
+pub(crate) mod testing {
+    use std::collections::BTreeMap;
+    use std::time::Duration;
+
+    use std::sync::Arc;
+
+    use super::super::{Call, FakeVims, Vims, VimsError};
+
+    /// Vims whose `github` answers from one fake and whose `templates show` of each name from
+    /// the fake for that name, so the answers do not depend on the order calls arrive in.
+    pub struct ByTemplate {
+        pub github: FakeVims,
+        pub templates: BTreeMap<String, FakeVims>,
+    }
+
+    impl Vims for ByTemplate {
+        fn call(&self, call: &Call) -> Result<String, VimsError> {
+            let argv = call.argv();
+            let fake = match call.command() {
+                "github" => Some(&self.github),
+                "templates show" => self.templates.get(&argv[2]),
+                _ => None,
+            };
+            match fake {
+                Some(fake) => fake.call(call),
+                None => Err(VimsError::NotRun {
+                    command: call.text(),
+                    reason: "nothing is scripted".into(),
+                }),
+            }
+        }
+    }
+
+    /// Vims that takes `delay` before it answers each call, as `inner` does.
+    pub struct Slow {
+        pub inner: Arc<dyn Vims>,
+        pub delay: Duration,
+    }
+
+    impl Vims for Slow {
+        fn call(&self, call: &Call) -> Result<String, VimsError> {
+            std::thread::sleep(self.delay);
+            self.inner.call(call)
+        }
+    }
+
+    /// Vims that runs `hook` before it answers each call, as `inner` does.
+    pub struct Hooked {
+        pub inner: Arc<dyn Vims>,
+        pub hook: Box<dyn Fn() + Send + Sync>,
+    }
+
+    impl Vims for Hooked {
+        fn call(&self, call: &Call) -> Result<String, VimsError> {
+            (self.hook)();
+            self.inner.call(call)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use foundry_proto::factory::{HostKind, HostSettings, VimsSettings};
+    use foundry_proto::settings::SharedSettings;
+
+    use super::*;
+    use crate::factory::vims::{FakeVims, Reply};
+
+    fn ask() -> VimsAsk {
+        VimsAsk {
+            owner: "Trilogy-Care".into(),
+            repo: "Trilogy-Care/portal".into(),
+            login: Some("tomkaczocha".into()),
+            template: "portal".into(),
+            gate_template: None,
+        }
+    }
+
+    const LINKED: &str =
+        r#"{"installations":[{"account":{"login":"Trilogy-Care"},"login":"tomkaczocha"}]}"#;
+
+    fn template(repo: &str, extra: &str) -> Reply {
+        Reply::ok(format!(
+            r#"{{"template":{{"name":"t","sources":[{{"repo":"{repo}","path":"/w/portal"}}]{extra}}}}}"#
+        ))
+    }
+
+    fn fake(templates: &[Reply]) -> FakeVims {
+        let fake = FakeVims::new();
+        fake.on("github", Reply::ok(LINKED));
+        for reply in templates {
+            fake.on("templates show", reply.clone());
+        }
+        fake
+    }
+
+    /// Asks `vims` about `ask`, far from any deadline.
+    async fn check(vims: impl Vims + 'static, ask: &VimsAsk) -> Result<(), String> {
+        let until = tokio::time::Instant::now() + std::time::Duration::from_secs(60);
+        ask_vims(Arc::new(vims), ask.clone(), until).await
+    }
+
+    async fn refusal(vims: impl Vims + 'static, ask: &VimsAsk) -> String {
+        check(vims, ask).await.expect_err("refused")
+    }
+
+    #[tokio::test]
+    async fn a_login_vims_names_for_the_owner_and_a_template_with_the_repo_pass() {
+        let fake = fake(&[template("trilogy-care/portal", "")]);
+        assert_eq!(check(fake, &ask()).await, Ok(()));
+    }
+
+    #[tokio::test]
+    async fn a_source_given_as_a_url_matches_without_case_and_without_a_git_suffix() {
+        for repo in [
+            "https://github.com/trilogy-care/PORTAL.git",
+            "git@github.com:Trilogy-Care/portal.git",
+            "Trilogy-Care/portal.git",
+        ] {
+            let fake = fake(&[template(repo, "")]);
+            assert_eq!(check(fake, &ask()).await, Ok(()), "{repo}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_login_vims_does_not_name_for_the_owner_is_refused_naming_the_setting() {
+        let fake = FakeVims::new();
+        fake.on(
+            "github",
+            Reply::ok(
+                r#"{"installations":[{"account":{"login":"Trilogy-Care"},"login":"someone"}]}"#,
+            ),
+        );
+        let why = refusal(fake, &ask()).await;
+        assert!(why.contains("host:vims.login"), "{why}");
+        assert!(!why.contains("someone"), "{why}");
+    }
+
+    #[tokio::test]
+    async fn an_owner_vims_names_no_login_for_is_refused() {
+        let fake = FakeVims::new();
+        fake.on(
+            "github",
+            Reply::ok(
+                r#"{"installations":[{"account":{"login":"Other-Org"},"login":"tomkaczocha"}]}"#,
+            ),
+        );
+        let why = refusal(fake, &ask()).await;
+        assert!(why.contains("host:vims.login"), "{why}");
+    }
+
+    #[tokio::test]
+    async fn a_missing_template_is_refused_as_not_on_vims() {
+        let fake = fake(&[Reply::refused("NOT_FOUND", "no template portal-secret")]);
+        let why = refusal(fake, &ask()).await;
+        assert!(why.contains("the template does not exist on Vims"), "{why}");
+        assert!(!why.contains("portal-secret"), "{why}");
+    }
+
+    #[tokio::test]
+    async fn a_retired_template_is_refused() {
+        let fake = fake(&[template("Trilogy-Care/portal", r#","retired":true"#)]);
+        let why = refusal(fake, &ask()).await;
+        assert!(why.contains("the template is retired"), "{why}");
+    }
+
+    #[tokio::test]
+    async fn a_template_without_the_repo_as_a_source_is_refused() {
+        let fake = fake(&[template("Trilogy-Care/other", "")]);
+        let why = refusal(fake, &ask()).await;
+        assert!(
+            why.contains("the template does not have the project's repo as its source"),
+            "{why}"
+        );
+        assert!(!why.contains("other"), "{why}");
+    }
+
+    fn by_template(gate: Reply) -> testing::ByTemplate {
+        let github = FakeVims::new();
+        github.on("github", Reply::ok(LINKED));
+        let build = FakeVims::new();
+        build.on("templates show", template("Trilogy-Care/portal", ""));
+        let gated = FakeVims::new();
+        gated.on("templates show", gate);
+        testing::ByTemplate {
+            github,
+            templates: [("portal".to_owned(), build), ("gate".to_owned(), gated)].into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_gate_template_is_checked_and_named_as_the_gate_template() {
+        let mut gated = ask();
+        gated.gate_template = Some("gate".into());
+        for (second, words) in [
+            (
+                Reply::refused("NOT_FOUND", ""),
+                "the gate template does not exist on Vims",
+            ),
+            (
+                template("Trilogy-Care/portal", r#","retired":true"#),
+                "the gate template is retired",
+            ),
+            (
+                template("Trilogy-Care/other", ""),
+                "the gate template does not have the project's repo as its source",
+            ),
+        ] {
+            let why = refusal(by_template(second), &gated).await;
+            assert!(why.contains(words), "{why}");
+        }
+        let good = by_template(template("Trilogy-Care/portal", ""));
+        assert_eq!(check(good, &gated).await, Ok(()));
+    }
+
+    #[tokio::test]
+    async fn the_asks_run_together_and_answer_for_the_gate_template_too() {
+        let mut gated = ask();
+        gated.gate_template = Some("gate".into());
+        let until = || tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        let good = Arc::new(by_template(template("Trilogy-Care/portal", "")));
+        assert_eq!(ask_vims(good, gated.clone(), until()).await, Ok(()));
+        let retired = Arc::new(by_template(template(
+            "Trilogy-Care/portal",
+            r#","retired":true"#,
+        )));
+        let why = ask_vims(retired, gated, until())
+            .await
+            .expect_err("refused");
+        assert!(why.contains("the gate template is retired"), "{why}");
+        let none = ask_vims(Arc::new(FakeVims::new()), ask(), until()).await;
+        assert!(
+            none.expect_err("refused")
+                .contains("Vims could not be asked")
+        );
+    }
+
+    #[tokio::test]
+    async fn an_ask_that_passes_its_deadline_is_refused_as_not_answered_in_time() {
+        let slow = testing::Slow {
+            inner: Arc::new(fake(&[template("Trilogy-Care/portal", "")])),
+            delay: std::time::Duration::from_millis(300),
+        };
+        let until = tokio::time::Instant::now() + std::time::Duration::from_millis(30);
+        let started = std::time::Instant::now();
+        let why = ask_vims(Arc::new(slow), ask(), until)
+            .await
+            .expect_err("refused");
+        assert!(why.contains("did not answer in time"), "{why}");
+        assert!(started.elapsed() < std::time::Duration::from_millis(250));
+    }
+
+    #[tokio::test]
+    async fn the_asks_for_three_calls_run_together_inside_one_limit() {
+        let mut gated = ask();
+        gated.gate_template = Some("gate".into());
+        let slow = testing::Slow {
+            inner: Arc::new(by_template(template("Trilogy-Care/portal", ""))),
+            delay: std::time::Duration::from_millis(200),
+        };
+        // Three calls of 200 ms one after the other would take 600 ms.
+        let until = tokio::time::Instant::now() + std::time::Duration::from_millis(450);
+        assert_eq!(ask_vims(Arc::new(slow), gated, until).await, Ok(()));
+    }
+
+    #[tokio::test]
+    async fn a_change_of_templates_asks_nothing_of_the_login_and_leads_with_the_change() {
+        let mut change = ask();
+        change.login = None;
+        // Vims has no logins scripted: a `github` call would fail the ask.
+        let fake = FakeVims::new();
+        fake.on("templates show", template("Trilogy-Care/portal", ""));
+        let vims = Arc::new(fake);
+        let until = tokio::time::Instant::now() + std::time::Duration::from_secs(60);
+        assert_eq!(ask_vims(vims.clone(), change.clone(), until).await, Ok(()));
+        assert!(
+            vims.calls()
+                .iter()
+                .all(|call| call.command() == "templates show"),
+            "{:?}",
+            vims.calls()
+        );
+        let retired = FakeVims::new();
+        retired.on(
+            "templates show",
+            template("Trilogy-Care/portal", r#","retired":true"#),
+        );
+        assert_eq!(
+            refusal(retired, &change).await,
+            "cannot change the vims templates: the template is retired"
+        );
+        let slow = testing::Slow {
+            inner: Arc::new(FakeVims::new()),
+            delay: std::time::Duration::from_millis(300),
+        };
+        let until = tokio::time::Instant::now() + std::time::Duration::from_millis(30);
+        let why = ask_vims(Arc::new(slow), change.clone(), until)
+            .await
+            .expect_err("refused");
+        assert!(
+            why.starts_with("cannot change the vims templates: "),
+            "{why}"
+        );
+        assert!(why.contains("did not answer in time"), "{why}");
+        let why = refusal(FakeVims::new(), &change).await;
+        assert!(
+            why.starts_with("cannot change the vims templates: "),
+            "{why}"
+        );
+        assert_eq!(change.lead(), "cannot change the vims templates");
+        assert_eq!(ask().lead(), "cannot turn vims on");
+    }
+
+    #[test]
+    fn a_name_is_listed_without_case_and_untrimmed() {
+        let listed = ["Acme".to_owned(), " Other ".to_owned()];
+        assert!(owner_listed(&listed, "acme"));
+        assert!(owner_listed(&listed, "OTHER"));
+        assert!(!owner_listed(&listed, "third"));
+        assert!(!owner_listed(&[], "acme"));
+    }
+
+    #[tokio::test]
+    async fn a_vims_that_cannot_be_asked_is_refused_without_its_error_text() {
+        let fake = fake(&[Reply::refused(
+            "PRECONDITION_FAILED",
+            "token tok_secret rejected",
+        )]);
+        let why = refusal(fake, &ask()).await;
+        assert!(why.contains("Vims could not be asked"), "{why}");
+        assert!(!why.contains("tok_secret"), "{why}");
+        let none = FakeVims::new();
+        let why = refusal(none, &ask()).await;
+        assert!(why.contains("Vims could not be asked"), "{why}");
+    }
+
+    fn held_with(owners: &[&str], login: &str) -> SharedSettings {
+        let mut held = SharedSettings::default();
+        held.host.insert(
+            HostKind::Vims,
+            HostSettings::Vims(VimsSettings {
+                owners: owners.iter().map(|o| (*o).to_owned()).collect(),
+                login: login.into(),
+                vcpu_limit: 8,
+            }),
+        );
+        held
+    }
+
+    #[test]
+    fn the_owners_and_login_are_the_held_settings_or_the_defaults() {
+        let none = SharedSettings::default();
+        assert_eq!(owners(&none), ["Trilogy-Care"]);
+        assert_eq!(fleet_login(&none), "tomkaczocha");
+        let held = held_with(&["Acme", "Other"], "robot");
+        assert_eq!(owners(&held), ["Acme", "Other"]);
+        assert_eq!(fleet_login(&held), "robot");
+    }
+
+    #[tokio::test]
+    async fn a_repo_is_allowed_when_its_owner_is_listed_in_any_case() {
+        let held = held_with(&["acme"], "robot");
+        assert!(allowed(&held, "https://github.com/ACME/portal.git"));
+        assert!(!allowed(&held, "https://github.com/rawphp/portal"));
+        assert!(!allowed(&held, "https://example.invalid/acme/portal.git"));
+        assert_eq!(
+            owner_of("git@github.com:Acme/portal.git").as_deref(),
+            Some("Acme")
+        );
+        assert_eq!(owner_of("https://example.invalid/acme/portal"), None);
+    }
+}
