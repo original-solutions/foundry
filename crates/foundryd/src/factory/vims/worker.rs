@@ -2109,6 +2109,7 @@ impl HostSource for VimsView {
 }
 
 mod ends;
+mod pacing;
 mod turns;
 
 #[cfg(test)]

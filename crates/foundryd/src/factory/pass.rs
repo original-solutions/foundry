@@ -2713,7 +2713,9 @@ impl<'a, 'w> Pass<'a, 'w> {
                         minutes_used: minutes_used(&k.seen, now_ms, &excused),
                         workspaces: workspaces_of(&k.seen),
                         sessions: sessions_of(&k.seen),
-                        holds_slot: holds_slot(&k.info),
+                        // A run whose create the host refused holds no slot, as `holding` counts.
+                        holds_slot: holds_slot(&k.info)
+                            && !place.as_ref().is_some_and(|place| place.slotless),
                         holds_gate: gating::gate_running(&k.events),
                         relaunching: relaunching(&k.seen, &k.events),
                         host,
@@ -8801,9 +8803,17 @@ mod tests {
             slotless.slotless = true;
             rig.worker.inner.on_host_place(&run, slotless);
             rig.pass();
-            assert_eq!(rig.worker.inner.grants(), [run]);
+            assert_eq!(rig.worker.inner.grants(), std::slice::from_ref(&run));
             // The retry was not sent, so the slot taken for it is given back.
             assert_eq!(rig.book.runs_free(1), 1);
+            // The Factory view says the same as the book: it holds no slot.
+            let status = rig.status();
+            let live = status
+                .runs
+                .iter()
+                .find(|r| r.run == run)
+                .expect("a live run");
+            assert!(!live.holds_slot, "{live:?}");
         }
 
         #[test]
@@ -8827,6 +8837,13 @@ mod tests {
             rig.pass();
             assert!(rig.worker.inner.grants().is_empty());
             assert_eq!(rig.book.runs_free(1), 0);
+            let status = rig.status();
+            let live = status
+                .runs
+                .iter()
+                .find(|r| r.run == run)
+                .expect("a live run");
+            assert!(live.holds_slot, "{live:?}");
         }
 
         #[test]
