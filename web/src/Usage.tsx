@@ -42,7 +42,8 @@ export function Usage({ machines }: { machines: { id: string; name: string }[] }
   });
   const loading = results.some((r) => r.isPending);
   // A machine has answered only when its latest read did; a failed refresh leaves its earlier data out.
-  const answered = results.flatMap((r) => (r.data && !r.isError ? [r.data] : []));
+  const latest = results.map((r) => (r.isError ? undefined : r.data));
+  const answered = latest.flatMap((u) => (u ? [u] : []));
   const failed = machines.length - answered.length;
   const summary = fleetSummary(answered);
   const first = answered[0];
@@ -86,7 +87,7 @@ export function Usage({ machines }: { machines: { id: string; name: string }[] }
                 to={to}
                 bucket={first.bucket_seconds}
                 words={range.words}
-                                series={[
+                series={[
                   { key: "cpu", name: "CPU", at: fleet.map((p) => ({ at: p.at, value: p.cpu })), tone: "text-sky-400" },
                   { key: "memory", name: "memory", at: fleet.map((p) => ({ at: p.at, value: p.memory })), tone: "text-violet-400" },
                 ]}
@@ -96,7 +97,7 @@ export function Usage({ machines }: { machines: { id: string; name: string }[] }
           {machines.map((m, i) => (
             <li key={m.id} aria-label={m.name} className="rounded-xl border border-neutral-800 bg-neutral-900/60 p-4">
               <h3 className="text-[15px] font-semibold text-neutral-100">{m.name}</h3>
-              <MachineRow usage={results[i].isError ? undefined : results[i].data} error={results[i].error} words={range.words} />
+              <MachineRow usage={latest[i]} error={results[i].error} words={range.words} />
             </li>
           ))}
         </ul>
