@@ -1,3 +1,260 @@
+//! Creates, lists, pauses and removes scheduled tasks, through the acting coordinator as every
+//! shared-settings change goes, so a schedule made on one machine shows on every machine. Nothing
+//! here fires a schedule; the timing is [`crate::schedule`].
+//!
+//! - `GET /api/schedules`: `200 {"schedules": [...]}` from this machine's copy of the settings.
+//!   Each entry has the schedule's fields and `next`, in milliseconds, or `null` when the
+//!   schedule is paused, its project is gone or its zone does not load. Entries are sorted by
+//!   name, then id.
+//! - `POST /api/schedules` `{project, base, name, model, prompt, when, zone}`: `201 {id, next}`.
+//!   `422` for a project this machine does not hold, a prompt that is blank, holds a NUL or is
+//!   too long, a model that is not one word, a name that is blank or whose [`safe_branch`] is
+//!   over [`NAME_AT_MOST`] bytes, a zone the bundled database does not have, and an hour over 23
+//!   or a minute over 59; the message names the field. A name that folds to another schedule's
+//!   in the same project is `409`. `base` is trimmed and the name stored is
+//!   `safe_branch(name.trim())`. `next` comes from the schedule in this machine's copy when it
+//!   has arrived, and otherwise from the request, armed at this machine's clock: on a machine
+//!   that is not acting, the stamp can arrive before the copy.
+//! - `POST /api/schedules/{id}/pause` `{"paused": bool}`: `204`.
+//! - `POST /api/schedules/{id}/remove`: `204`.
+//!
+//! An id this machine's copy does not hold is `404`. Any other edit the coordinator could not
+//! make answers as an attention dismissal does, through the shared [`edit_status`]; the
+//! coordinator checks the name again as it numbers the edit, so two machines racing still make
+//! one schedule.
+
+use std::sync::{Arc, Mutex};
+
+use axum::extract::{Path, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use foundry_proto::ids::{ProjectId, ScheduleId};
+use foundry_proto::settings::{Edit, Schedule, When};
+use serde::{Deserialize, Serialize};
+
+use super::{ApiError, Body, check_prompt, edit_status, on_store, parse_id, unprocessable};
+use crate::coordinator::{Coordinator, SystemWall, WallClock as _, fold};
+use crate::schedule;
+use crate::store::Store;
+use crate::workspaces::safe_branch;
+
+/// The most bytes a schedule's stored name holds. A run's name adds `-YYMMDD-HHMM`, 12 bytes,
+/// and a branch is at most 100.
+pub const NAME_AT_MOST: usize = 40;
+
+/// What the schedule routes act on: the coordinator that sends each edit and the store whose
+/// settings say whether to send it.
+struct Schedules {
+    coordinator: Arc<Coordinator>,
+    store: Arc<Mutex<Store>>,
+}
+
+/// The schedule routes. The caller guards them as it guards the rest of the API.
+pub fn router(coordinator: Arc<Coordinator>, store: Arc<Mutex<Store>>) -> Router {
+    Router::new()
+        .route("/api/schedules", get(list).post(create))
+        .route("/api/schedules/{id}/pause", post(pause))
+        .route("/api/schedules/{id}/remove", post(remove))
+        .with_state(Arc::new(Schedules { coordinator, store }))
+}
+
+/// A schedule as `GET /api/schedules` lists it.
+#[derive(Serialize)]
+struct Entry {
+    #[serde(flatten)]
+    schedule: Schedule,
+    next: Option<u64>,
+}
+
+async fn list(State(schedules): State<Arc<Schedules>>) -> Result<Response, ApiError> {
+    let settings = on_store(&schedules.store, |store| store.settings()).await?;
+    let now = SystemWall.now();
+    let mut all: Vec<&Schedule> = settings.schedules.values().collect();
+    all.sort_by(|a, b| (&a.name, a.id).cmp(&(&b.name, b.id)));
+    let entries: Vec<Entry> = all
+        .into_iter()
+        .map(|s| Entry {
+            next: settings
+                .projects
+                .iter()
+                .any(|p| p.id == s.project)
+                .then(|| schedule::next(s, now))
+                .flatten(),
+            schedule: s.clone(),
+        })
+        .collect();
+    Ok(Json(serde_json::json!({ "schedules": entries })).into_response())
+}
+
+#[derive(Deserialize)]
+struct Create {
+    project: ProjectId,
+    #[serde(default)]
+    base: String,
+    name: String,
+    model: String,
+    prompt: String,
+    when: When,
+    zone: String,
+}
+
+async fn create(
+    State(schedules): State<Arc<Schedules>>,
+    Body(create): Body<Create>,
+) -> Result<Response, ApiError> {
+    let name = create.name.trim();
+    if name.is_empty() {
+        return Err(unprocessable("a schedule needs a name".to_owned()));
+    }
+    let name = safe_branch(name);
+    if name.len() > NAME_AT_MOST {
+        return Err(unprocessable(format!(
+            "a schedule's name is at most {NAME_AT_MOST} bytes once made safe for a branch"
+        )));
+    }
+    if create.prompt.trim().is_empty() {
+        return Err(unprocessable("a schedule needs a prompt".to_owned()));
+    }
+    check_prompt(Some(&create.prompt))?;
+    one_word("model", &create.model)?;
+    if schedule::zone(&create.zone).is_none() {
+        return Err(unprocessable(format!(
+            "zone {:?} is not a time zone this build knows",
+            create.zone
+        )));
+    }
+    let (hour, minute) = match create.when {
+        When::Day { hour, minute }
+        | When::Weekday { hour, minute }
+        | When::Week { hour, minute, .. } => (hour, minute),
+    };
+    if hour > 23 {
+        return Err(unprocessable("hour is 0 to 23".to_owned()));
+    }
+    if minute > 59 {
+        return Err(unprocessable("minute is 0 to 59".to_owned()));
+    }
+    let settings = on_store(&schedules.store, |store| store.settings()).await?;
+    if !settings.projects.iter().any(|p| p.id == create.project) {
+        return Err(unprocessable(format!(
+            "project: no project {} here",
+            create.project
+        )));
+    }
+    let folded = fold(&name);
+    if let Some(held) = settings
+        .schedules
+        .values()
+        .find(|s| s.project == create.project && fold(&s.name) == folded)
+    {
+        return Err(conflict(format!(
+            "a schedule named {:?} already exists in this project",
+            held.name
+        )));
+    }
+    let asked = Schedule {
+        id: ScheduleId::random(),
+        project: create.project,
+        base: create.base.trim().to_owned(),
+        name,
+        model: create.model,
+        prompt: create.prompt,
+        when: create.when,
+        zone: create.zone,
+        paused: false,
+        armed: SystemWall.now(),
+        fired: None,
+    };
+    let id = asked.id;
+    edit(
+        &schedules,
+        Edit::CreateSchedule {
+            schedule: asked.clone(),
+        },
+    )
+    .await?;
+    let held = on_store(&schedules.store, |store| store.settings()).await?;
+    // The copy the coordinator armed, when it has arrived; else the request as it was sent.
+    let made = held.schedules.get(&id).unwrap_or(&asked);
+    let next = schedule::next(made, made.armed);
+    Ok((
+        StatusCode::CREATED,
+        Json(serde_json::json!({ "id": id.to_string(), "next": next })),
+    )
+        .into_response())
+}
+
+#[derive(Deserialize)]
+struct Pause {
+    paused: bool,
+}
+
+async fn pause(
+    State(schedules): State<Arc<Schedules>>,
+    Path(id): Path<String>,
+    Body(pause): Body<Pause>,
+) -> Result<Response, ApiError> {
+    let id = known(&schedules, &id).await?;
+    edit(
+        &schedules,
+        Edit::PauseSchedule {
+            id,
+            paused: pause.paused,
+        },
+    )
+    .await?;
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+async fn remove(
+    State(schedules): State<Arc<Schedules>>,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    let id = known(&schedules, &id).await?;
+    edit(&schedules, Edit::RemoveSchedule { id }).await?;
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+/// The schedule `text` names, `404` when this machine's copy does not hold it.
+async fn known(schedules: &Schedules, text: &str) -> Result<ScheduleId, ApiError> {
+    let id = parse_id(text, "schedule", ScheduleId)?;
+    let settings = on_store(&schedules.store, |store| store.settings()).await?;
+    if settings.schedules.contains_key(&id) {
+        Ok(id)
+    } else {
+        Err(ApiError::NotFound(format!("no schedule {id} here")))
+    }
+}
+
+/// Sends `edit` through the coordinator, answering a failure as a dismissal's is answered.
+async fn edit(schedules: &Schedules, edit: Edit) -> Result<(), ApiError> {
+    match schedules.coordinator.edit(edit).await {
+        Ok(_) => Ok(()),
+        Err(e) => Err(ApiError::Rejected(edit_status(&e), e.to_string())),
+    }
+}
+
+fn conflict(message: String) -> ApiError {
+    ApiError::Rejected(StatusCode::CONFLICT, message)
+}
+
+/// A copy of `api::factory`'s `one_word`, which is private there. A word Claude Code takes as an
+/// option's value: not blank, no white space or control character, and not starting with `-`, so
+/// it is never read as an option of its own.
+fn one_word(what: &str, text: &str) -> Result<(), ApiError> {
+    if text.is_empty()
+        || text.starts_with('-')
+        || text.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err(unprocessable(format!(
+            "{what} is one word that does not start with \"-\""
+        )));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
