@@ -708,6 +708,65 @@ pub fn regate_branch<'a>(seen: &'a Seen, run: &RunId) -> Option<&'a str> {
     }
 }
 
+/// Whether a resume is owed: an interruption whose resume (or relaunch) is not yet `sent`. The
+/// resume step sends it; the Factory view's slots read a run that owes one as waiting for a newer
+/// session, not as dead. `stop.rs`'s `building` skips on a wider rule (`relaunch || !sent`) of
+/// its own, which this is not.
+pub(crate) fn resume_owed(seen: &Seen) -> bool {
+    seen.interruption
+        .as_ref()
+        .is_some_and(|interruption| !interruption.sent)
+}
+
+/// How long a run has worked at `now_ms`, in milliseconds: its finished stretches
+/// ([`Seen::worked_ms`]) and the one under way since [`Seen::working_since`], less the part of
+/// them in `excused` ([`excused_in`]). A `now_ms` before that start adds nothing
+/// ([`elapsed_ms`]), and the sum saturates. What `limits.minutes` is held to, and what the
+/// Factory view shows as `minutes_used`.
+pub(crate) fn worked_ms_at(seen: &Seen, now_ms: u64, excused: &[(u64, u64)]) -> u64 {
+    let under_way = seen
+        .working_since
+        .map_or(0, |since| elapsed_ms(since, now_ms));
+    seen.worked_ms
+        .saturating_add(under_way)
+        .saturating_sub(excused_in(seen, excused, now_ms))
+}
+
+/// How much of the time a run counts as worked, the periods it has closed and the stint that is
+/// running up to `now_ms`, falls in `spans`, each part once. A wait before the run's last return
+/// to building, or in `pr-open`, excuses nothing.
+pub(crate) fn excused_in(seen: &Seen, spans: &[(u64, u64)], now_ms: u64) -> u64 {
+    let closed: u64 = seen
+        .worked_periods
+        .iter()
+        .map(|(from, to)| overlap_ms(spans, *from, *to))
+        .sum();
+    closed
+        + seen
+            .working_since
+            .map_or(0, |since| overlap_ms(spans, since, now_ms))
+}
+
+/// How much of `spans` falls in `from..to`, each part counted once however the spans overlap.
+fn overlap_ms(spans: &[(u64, u64)], from: u64, to: u64) -> u64 {
+    let mut clipped: Vec<(u64, u64)> = spans
+        .iter()
+        .map(|(start, end)| ((*start).max(from), (*end).min(to)))
+        .filter(|(start, end)| start < end)
+        .collect();
+    clipped.sort_unstable();
+    let mut total = 0;
+    let mut reached = from;
+    for (start, end) in clipped {
+        let start = start.max(reached);
+        if end > start {
+            total += end - start;
+            reached = end;
+        }
+    }
+    total
+}
+
 /// A relaunch that was decided and whose session the ledger does not name: the launch may have
 /// reached the worker.
 pub fn pending_relaunch(seen: &Seen) -> Option<&Relaunch> {
@@ -5070,6 +5129,90 @@ mod tests {
             assert_eq!(placement_step("feedback-sending 1"), None);
             assert_eq!(placement_step("claim-movedx"), None);
             assert_eq!(placement_step(""), None);
+        }
+    }
+
+    mod the_shared_rules {
+        use super::*;
+
+        fn interrupted(sent: bool) -> Seen {
+            Seen {
+                interruption: Some(Interruption {
+                    resumes: 1,
+                    relaunch: false,
+                    run_ordinal: Some(1),
+                    branch: Some("fac/8-1".into()),
+                    sent,
+                    rate_limited: false,
+                    model: None,
+                }),
+                ..Seen::default()
+            }
+        }
+
+        #[test]
+        fn no_resume_is_owed_without_an_interruption() {
+            assert!(!resume_owed(&Seen::default()));
+        }
+
+        #[test]
+        fn a_resume_is_owed_for_an_interruption_not_yet_sent() {
+            assert!(resume_owed(&interrupted(false)));
+        }
+
+        #[test]
+        fn no_resume_is_owed_for_an_interruption_already_sent() {
+            assert!(!resume_owed(&interrupted(true)));
+        }
+
+        #[test]
+        fn worked_ms_at_is_the_finished_stretches_with_none_under_way() {
+            let seen = Seen {
+                worked_ms: 10 * MINUTE,
+                ..Seen::default()
+            };
+            assert_eq!(worked_ms_at(&seen, T0 + 60 * MINUTE, &[]), 10 * MINUTE);
+        }
+
+        #[test]
+        fn worked_ms_at_adds_the_stretch_under_way_at_now() {
+            let seen = Seen {
+                worked_ms: 10 * MINUTE,
+                working_since: Some(T0),
+                ..Seen::default()
+            };
+            assert_eq!(worked_ms_at(&seen, T0 + 120 * MINUTE, &[]), 130 * MINUTE);
+        }
+
+        #[test]
+        fn worked_ms_at_adds_nothing_for_a_now_before_the_stretch_began() {
+            let seen = Seen {
+                worked_ms: 10 * MINUTE,
+                working_since: Some(T0),
+                ..Seen::default()
+            };
+            assert_eq!(worked_ms_at(&seen, T0 - MINUTE, &[]), 10 * MINUTE);
+        }
+
+        #[test]
+        fn worked_ms_at_leaves_out_the_excused_part_of_the_stretch_under_way() {
+            let seen = Seen {
+                worked_ms: 10 * MINUTE,
+                working_since: Some(T0),
+                ..Seen::default()
+            };
+            let waited = [(T0 + 30 * MINUTE, T0 + 90 * MINUTE)];
+            assert_eq!(worked_ms_at(&seen, T0 + 120 * MINUTE, &waited), 70 * MINUTE);
+        }
+
+        #[test]
+        fn worked_ms_at_saturates_rather_than_overflowing() {
+            let seen = Seen {
+                worked_ms: u64::MAX - 1,
+                working_since: Some(T0),
+                ..Seen::default()
+            };
+            assert_eq!(worked_ms_at(&seen, T0 + MINUTE, &[]), u64::MAX);
         }
     }
 }
