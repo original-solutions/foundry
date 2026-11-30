@@ -87,6 +87,14 @@ const MIGRATIONS: &[&str] = &[
          spoke INTEGER NOT NULL,
          done INTEGER
      );",
+    // 5: this machine's CPU and memory utilisation, one row a minute (`crate::usage`). `at` is
+    // Unix seconds from this machine's clock, floored to the minute. Local history: these rows
+    // are not records and never sync.
+    "CREATE TABLE usage (
+         at INTEGER NOT NULL PRIMARY KEY,
+         cpu REAL NOT NULL,
+         memory REAL NOT NULL
+     );",
 ];
 
 /// The session row with an id, by the records table's key.
@@ -100,6 +108,17 @@ const SESSION_ON_TERMINAL: &str = "SELECT version, record FROM records WHERE kin
 /// The session rows of a workspace, by `records_session_by_workspace`, highest version first.
 const SESSION_IN_WORKSPACE: &str = "SELECT version, record FROM records WHERE kind = 'session' \
      AND json_extract(record, '$.body.workspace') = ?1 ORDER BY version DESC";
+
+/// One minute of this machine's utilisation, as [`Store::usage_since`] reads it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct UsageRow {
+    /// Unix seconds from this machine's clock, floored to the minute.
+    pub at: i64,
+    /// CPU busy across all cores over the minute, 0 to 100.
+    pub cpu: f64,
+    /// Memory in use at the minute's end, 0 to 100.
+    pub memory: f64,
+}
 
 /// What [`Store::apply`] did with a record.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -476,6 +495,38 @@ impl Store {
         .execute(params![seq, json])?;
         tx.commit()?;
         Ok(true)
+    }
+
+    /// Stores this machine's utilisation for the minute `at`. A second row for the same
+    /// minute is ignored.
+    pub fn record_usage(&mut self, at: i64, cpu: f64, memory: f64) -> Result<(), StoreError> {
+        self.conn
+            .prepare_cached("INSERT OR IGNORE INTO usage (at, cpu, memory) VALUES (?1, ?2, ?3)")?
+            .execute(params![at, cpu, memory])?;
+        Ok(())
+    }
+
+    /// This machine's utilisation rows at or after `from`, lowest `at` first.
+    pub fn usage_since(&self, from: i64) -> Result<Vec<UsageRow>, StoreError> {
+        let mut query = self
+            .conn
+            .prepare_cached("SELECT at, cpu, memory FROM usage WHERE at >= ?1 ORDER BY at")?;
+        let rows = query.query_map(params![from], |row| {
+            Ok(UsageRow {
+                at: row.get(0)?,
+                cpu: row.get(1)?,
+                memory: row.get(2)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Deletes this machine's utilisation rows from before `before`.
+    pub fn forget_usage_before(&mut self, before: i64) -> Result<(), StoreError> {
+        self.conn
+            .prepare_cached("DELETE FROM usage WHERE at < ?1")?
+            .execute(params![before])?;
+        Ok(())
     }
 
     /// How many steps of [`MIGRATIONS`] the file has had.

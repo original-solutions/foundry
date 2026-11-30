@@ -947,7 +947,9 @@ fn since_fails_on_a_known_kind_with_a_state_this_build_does_not_know() {
 }
 
 /// Review focus 3: clocks on two machines can disagree by minutes, so nothing in the
-/// schema holds a time a query could order by. Records order only by their version.
+/// schema holds a time a query could order by. Records order only by their version. The one
+/// exception is the `usage` table, whose `at` is this machine's own clock: its rows are this
+/// machine's utilisation, not records, and never sync (`crate::usage`).
 #[test]
 fn no_column_in_the_schema_holds_a_time() {
     let (_dir, store) = open();
@@ -961,7 +963,8 @@ fn no_column_in_the_schema_holds_a_time() {
         .collect::<Result<_, _>>()
         .unwrap();
     assert!(!tables.is_empty());
-    for table in tables {
+    assert!(tables.iter().any(|table| table == "usage"));
+    for table in tables.into_iter().filter(|table| table != "usage") {
         let mut columns = store
             .conn
             .prepare(&format!(
@@ -976,6 +979,10 @@ fn no_column_in_the_schema_holds_a_time() {
         for (name, kind) in columns {
             let name = name.to_lowercase();
             let kind = kind.to_lowercase();
+            assert!(
+                !["at", "ts"].contains(&name.as_str()),
+                "{table}.{name} looks like a time"
+            );
             for word in ["time", "date", "_at", "created", "updated", "clock"] {
                 assert!(!name.contains(word), "{table}.{name} looks like a time");
                 assert!(!kind.contains(word), "{table}.{name} is typed {kind}");
@@ -986,7 +993,9 @@ fn no_column_in_the_schema_holds_a_time() {
 
 /// Review focus 3, checked in the queries themselves: every `ORDER BY` in `mod.rs` (P1's
 /// queries) orders by a version. The factory table's queries are in `factory.rs`; see
-/// `the_factory_queries_order_only_by_a_generation_a_version_or_an_owner`.
+/// `the_factory_queries_order_only_by_a_generation_a_version_or_an_owner`. The one exception
+/// is the `usage` table: this machine's own utilisation, not records, never synced, and read
+/// by the minute it was recorded (`crate::usage`).
 #[test]
 fn every_query_that_orders_orders_by_version() {
     let source = include_str!("mod.rs").to_uppercase();
@@ -994,6 +1003,18 @@ fn every_query_that_orders_orders_by_version() {
     for (at, _) in source.match_indices("ORDER BY") {
         found += 1;
         let rest = source[at + "ORDER BY".len()..].trim_start();
+        let table = source[..at]
+            .rsplit("FROM ")
+            .next()
+            .and_then(|query| query.split_whitespace().next());
+        if table == Some("USAGE") {
+            assert!(
+                rest.starts_with("AT"),
+                "usage orders by {}",
+                &rest[..rest.len().min(40)]
+            );
+            continue;
+        }
         assert!(
             rest.starts_with("VERSION"),
             "orders by {}",
@@ -3197,4 +3218,41 @@ fn a_catch_up_finished_on_a_link_never_noted_notes_that_link() {
             done: Some(8)
         }
     );
+}
+
+#[test]
+fn usage_rows_are_one_a_minute_read_in_order_and_forgotten_before_a_time() {
+    let (_dir, mut store) = open();
+    store.record_usage(180, 30.0, 33.0).unwrap();
+    store.record_usage(60, 10.0, 11.0).unwrap();
+    store.record_usage(120, 20.0, 22.0).unwrap();
+    store.record_usage(120, 99.0, 99.0).unwrap();
+    let row = |at, cpu, memory| UsageRow { at, cpu, memory };
+    assert_eq!(
+        store.usage_since(i64::MIN).unwrap(),
+        vec![
+            row(60, 10.0, 11.0),
+            row(120, 20.0, 22.0),
+            row(180, 30.0, 33.0)
+        ],
+        "a second row in a minute is ignored"
+    );
+    assert_eq!(
+        store.usage_since(120).unwrap(),
+        vec![row(120, 20.0, 22.0), row(180, 30.0, 33.0)]
+    );
+    store.forget_usage_before(120).unwrap();
+    assert_eq!(
+        store.usage_since(i64::MIN).unwrap(),
+        vec![row(120, 20.0, 22.0), row(180, 30.0, 33.0)]
+    );
+}
+
+#[test]
+fn usage_rows_are_not_records_and_never_sync() {
+    let (_dir, mut store) = open();
+    let me = MachineId::random();
+    store.record_usage(60, 10.0, 11.0).unwrap();
+    assert!(store.since(me, 0).unwrap().is_empty());
+    assert!(store.versions().unwrap().is_empty());
 }

@@ -19,6 +19,10 @@
 //!   secret or a default login there ([`super::machine_settings`]), and goes only on a link that
 //!   speaks [`MACHINE_SETTINGS_SINCE`](foundry_proto::messages::MACHINE_SETTINGS_SINCE) or
 //!   later. Their body is read up to [`SETTINGS_BODY_LIMIT`] bytes, a longer one `413`.
+//! - `POST /api/machines/{id}/usage` for another machine: it answers from the utilisation history
+//!   that machine keeps ([`super::machine_usage`]). An owner on a build from before it was carried
+//!   answers it `400`, as it answers any route it does not carry, and that answer comes back
+//!   unchanged.
 //!
 //! Each goes to its owner over [`Peers::call`](crate::sync::Peers::call), its body passed as
 //! bytes, and the owner's status and body come back unchanged. A call for a machine not in the
@@ -91,7 +95,7 @@ enum Target {
     Workspace(WorkspaceId),
     Terminal(TerminalId),
     Session(SessionId),
-    /// A machine's install, secret or default login, which runs on the machine it names.
+    /// A machine's install, secret, default login or usage, which runs on the machine it names.
     Machine(MachineId),
     /// A factory worker route, which only a run carries.
     Worker(Worker),
@@ -160,6 +164,7 @@ fn target(path: &str) -> Option<Target> {
         ["sessions", id, "rename" | "trail"] => Some(Target::Session(SessionId(id.parse().ok()?))),
         ["machines", id, "update"]
         | ["machines", id, "secrets"]
+        | ["machines", id, "usage"]
         | ["machines", id, "github", "default"] => {
             Some(Target::Machine(MachineId(id.parse().ok()?)))
         }
@@ -545,6 +550,23 @@ mod tests {
             format!("/api/machines/{id}/limits"),
             format!("/api/machines/{id}/update/more"),
             "/api/machines/update".to_owned(),
+        ] {
+            assert!(!carries(&other), "{other}");
+        }
+    }
+
+    #[test]
+    fn a_machines_usage_is_carried_to_the_machine_it_names() {
+        let id = uuid::Uuid::new_v4();
+        let path = format!("/api/machines/{id}/usage");
+        assert!(carries(&path));
+        assert!(matches!(target(&path), Some(Target::Machine(m)) if m.0 == id));
+        assert!(worker(&path).is_none());
+        assert_eq!(body_limit(&path), BODY_LIMIT);
+        for other in [
+            "/api/machines/not-an-id/usage".to_owned(),
+            format!("/api/machines/{id}/usage/more"),
+            "/api/machines/usage".to_owned(),
         ] {
             assert!(!carries(&other), "{other}");
         }

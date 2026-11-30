@@ -10,7 +10,7 @@ Settings holds what you can change in Foundry, in one place. Some settings belon
 - Press `Cmd+,` on a Mac, `Ctrl+,` elsewhere. It does nothing while you type in a field or in the terminal.
 - In the jump palette, pick **Settings**, or **Settings: Machines** and so on to open one category.
 
-Some links open one category or page directly. While a release waits, the sliders icon carries a blue dot and opens **Machines**. A machine's name in the sidebar, and **Settings** on its card in the machines view, open that machine's page. On the Factory view, the line of settings under the head opens **Factory**, and each project's **Factory settings** opens that project in **Projects**.
+Some links open one category or page directly. While a release waits, the sliders icon carries a blue dot and opens **Machines**. **Settings** on a machine's card in the machines view opens that machine's page. On the Factory view, the line of settings under the head opens **Factory**, and each project's **Factory settings** opens that project in **Projects**.
 
 Settings takes the place of the board, under the top bar. **Board** or **Foundry** in the top bar takes you back. On a phone, **Board** is in the bottom bar.
 

@@ -5314,3 +5314,59 @@ async fn the_settings_routes_refuse_another_site_and_another_host() {
     assert_eq!(origin.status, 403, "{}", origin.body);
     assert_eq!(daemon.held("github:octocat"), None);
 }
+
+#[tokio::test]
+async fn a_machine_answers_its_own_usage_by_bucket_and_refuses_a_range_it_has_none_for() {
+    let daemon = Daemon::new(TURN).await;
+    let me = daemon.me;
+    let hour = crate::usage::unix_now() / 3600 * 3600 - 3600;
+    {
+        let mut store = daemon.store.lock().unwrap();
+        store.record_usage(hour, 20.0, 50.0).unwrap();
+        store.record_usage(hour + 60, 40.0, 55.0).unwrap();
+        store.record_usage(hour + 120, 90.0, 60.0).unwrap();
+    }
+    let path = format!("/api/machines/{me}/usage");
+
+    let reply = daemon
+        .call("POST", &path, Some(serde_json::json!({"days": 7})))
+        .await;
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    let body: serde_json::Value = serde_json::from_str(&reply.body).unwrap();
+    assert_eq!(body["bucket_seconds"], 3600);
+    let (from, to) = (body["from"].as_i64().unwrap(), body["to"].as_i64().unwrap());
+    assert_eq!(from % 3600, 0);
+    assert!(
+        (to - 7 * 86_400 - 3600..=to - 7 * 86_400).contains(&from),
+        "{body}"
+    );
+    assert_eq!(
+        body["points"],
+        serde_json::json!([{
+            "at": hour, "minutes": 3, "cpu_mean": 50.0, "cpu_max": 90.0,
+            "memory_mean": 55.0, "memory_max": 60.0,
+        }])
+    );
+
+    for wrong in [
+        Some(serde_json::json!({"days": 8})),
+        Some(serde_json::json!({"days": "7"})),
+        Some(serde_json::json!({})),
+        None,
+    ] {
+        let reply = daemon.call("POST", &path, wrong.clone()).await;
+        assert_eq!(reply.status, 400, "{wrong:?}: {}", reply.body);
+        let body: serde_json::Value = serde_json::from_str(&reply.body).unwrap();
+        assert!(body["error"].is_string(), "{}", reply.body);
+    }
+
+    let stranger = MachineId::random();
+    let reply = daemon
+        .settings(
+            &format!("/api/machines/{stranger}/usage"),
+            r#"{"days": 7}"#,
+            true,
+        )
+        .await;
+    assert_eq!(reply.status, 404, "{}", reply.body);
+}
