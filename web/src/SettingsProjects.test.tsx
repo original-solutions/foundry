@@ -821,13 +821,23 @@ describe("SettingsProjects: Vims", () => {
   });
 
   it("shows both hosts' fields in every state, an off switch's templates as last saved, and the login written at turn-on read-only", async () => {
-    await showVims({ projectHost: { p2: hostOn({ on: false, paused: true }) } });
-    expect(input("Vims template for foundry").value).toBe("tpl");
-    expect(input("Vims gate template for foundry").value).toBe("gate-tpl");
-    expect(input("Vims pause claims for foundry").checked).toBe(true);
-    expect(input("GitHub logins for foundry").value).toBe("");
-    expect(vimsBlock().getByTestId("vims-login").textContent).toBe("tomkaczocha");
-    expect(screen.queryByLabelText("Vims login for foundry")).toBeNull();
+    const states: [string, Given, string][] = [
+      ["none", { projectHost: { p2: hostOn({ on: false, paused: true }) } }, "none"],
+      ["fleet on", { factory: { p1: off, p2: fleetOn() }, projectHost: { p2: hostOn({ on: false, paused: true }) } }, "fleet"],
+      ["Vims on", { projectHost: { p2: hostOn({ paused: true }) } }, "Vims"],
+      ["both on", { factory: { p1: off, p2: fleetOn() }, projectHost: { p2: hostOn({ paused: true }) } }, "both"],
+    ];
+    for (const [name, given, expected] of states) {
+      cleanup();
+      await showVims(given);
+      expect(host(), name).toBe(expected);
+      expect(input("Vims template for foundry").value, name).toBe("tpl");
+      expect(input("Vims gate template for foundry").value, name).toBe("gate-tpl");
+      expect(input("Vims pause claims for foundry").checked, name).toBe(true);
+      expect(input("GitHub logins for foundry").value, name).toBe(expected === "fleet" || expected === "both" ? "ops" : "");
+      expect(vimsBlock().getByTestId("vims-login").textContent, name).toBe("tomkaczocha");
+      expect(screen.queryByLabelText("Vims login for foundry"), name).toBeNull();
+    }
   });
 
   it("collects the Vims edits in the review bar, each as old → new", async () => {
@@ -901,6 +911,19 @@ describe("SettingsProjects: Vims", () => {
     expect(bar()!.textContent).toContain("1 change");
   });
 
+  it("stops a project's second save when its first is refused: one request, the reason beside the fleet switch, both edits pending", async () => {
+    const calls = mockFetch(json(409, { error: "the edit breaks a project rule: cannot turn the fleet switch off while a run has not ended" }));
+    await showVims({ factory: { p1: off, p2: fleetOn() }, projectHost: { p2: hostOn({ on: false }) } });
+    fireEvent.click(vimsBlock().getByRole("switch", { name: "Factory for foundry" }));
+    flipVims();
+    fireEvent.click(screen.getByRole("button", { name: "Save 2 changes" }));
+    await waitFor(() => expect(within(rowOf("Factory for foundry")).getByText(/cannot turn the fleet switch off/)).toBeDefined());
+    expect(posts(calls).map((c) => c.url)).toEqual(["/api/projects/p2/factory"]);
+    expect(vimsSwitch().getAttribute("aria-checked")).toBe("true");
+    expect(vimsBlock().getByRole("switch", { name: "Factory for foundry" }).getAttribute("aria-checked")).toBe("false");
+    expect(bar()!.textContent).toContain("2 changes");
+  });
+
   it("marks an edited Vims field that changed elsewhere", async () => {
     await showVims({ projectHost: { p2: hostOn() } });
     type("Vims template for foundry", "mine");
@@ -935,6 +958,46 @@ describe("SettingsProjects: Vims", () => {
       await refuse("cannot turn vims on while the fleet switch (factory:p2) is on", flipVims);
       await shownIn("Factory for foundry", /fleet switch/);
       expect(rowOf("Vims for foundry").textContent).not.toContain("project rule");
+    });
+
+    it("shows a login reason in the Vims login row", async () => {
+      await refuse("cannot turn vims on: this machine holds no github:<login> token for host:vims.login", flipVims);
+      await waitFor(() => expect(within(vimsBlock().getByTestId("vims-login").closest("[data-row]") as HTMLElement).getByText(/holds no github:<login> token/)).toBeDefined());
+      expect(rowOf("Vims for foundry").textContent).not.toContain("project rule");
+    });
+
+    it("shows a turn-off reason beside the Vims switch when it was flipped, though the reason names the templates", async () => {
+      mockFetch(json(409, { error: "the edit breaks a project rule: cannot turn Vims off or change its templates while the project has a run that has not ended" }));
+      await showVims({ projectHost: { p2: hostOn() } });
+      flipVims();
+      fireEvent.click(screen.getByRole("button", { name: /^Save/ }));
+      await shownIn("Vims for foundry", /cannot turn Vims off or change its templates/);
+      expect(rowOf("Vims template for foundry").textContent).not.toContain("project rule");
+    });
+
+    it("shows that reason beside the template when only the template was edited", async () => {
+      mockFetch(json(409, { error: "the edit breaks a project rule: cannot turn Vims off or change its templates while the project has a run that has not ended" }));
+      await showVims({ projectHost: { p2: hostOn() } });
+      type("Vims template for foundry", "other");
+      fireEvent.click(screen.getByRole("button", { name: /^Save/ }));
+      await shownIn("Vims template for foundry", /cannot turn Vims off or change its templates/);
+      expect(rowOf("Vims for foundry").textContent).not.toContain("project rule");
+    });
+
+    it("shows a dash reason beside the template that starts with a dash", async () => {
+      mockFetch(json(409, { error: "the edit breaks a project rule: cannot change the vims templates: a template name starts with `-`" }));
+      await showVims({ projectHost: { p2: hostOn() } });
+      type("Vims template for foundry", "-dash");
+      fireEvent.click(screen.getByRole("button", { name: /^Save/ }));
+      await shownIn("Vims template for foundry", /starts with `-`/);
+      expect(rowOf("Vims gate template for foundry").textContent).not.toContain("starts with");
+      cleanup();
+      mockFetch(json(409, { error: "the edit breaks a project rule: cannot change the vims templates: a template name starts with `-`" }));
+      await showVims({ projectHost: { p2: hostOn() } });
+      type("Vims gate template for foundry", "-dash");
+      fireEvent.click(screen.getByRole("button", { name: /^Save/ }));
+      await shownIn("Vims gate template for foundry", /starts with `-`/);
+      expect(rowOf("Vims template for foundry").textContent).not.toContain("starts with");
     });
 
     it("shows beside the Vims switch for any other reason", async () => {

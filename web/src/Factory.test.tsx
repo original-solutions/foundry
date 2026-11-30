@@ -594,7 +594,16 @@ describe("Factory", () => {
       expect(within(project).queryByRole("button", { name: "Stop the run" })).toBeNull();
     });
 
-    it("shows Stop pending for a fleet run too, and Stop again once the stop was refused", async () => {
+    it("shows Stop pending for a fleet run too once the stop is accepted", async () => {
+      const live = status({ runs: holding.runs });
+      const { project } = await show(overview({ status: live }), { p1: live }, [json(200, { stopped: true, already: false, message: "Stop recorded for #12." })]);
+      fireEvent.click(within(project).getByRole("button", { name: "Stop #12" }));
+      fireEvent.click(within(project).getByRole("button", { name: "Stop the run" }));
+      expect(await within(project).findByText("Stop pending")).toBeDefined();
+      expect(within(project).queryByRole("button", { name: "Stop #12" })).toBeNull();
+    });
+
+    it("shows Stop again for a fleet run once the stop was refused", async () => {
       const live = status({ runs: holding.runs });
       const { project } = await show(overview({ status: live }), { p1: live }, [json(409, { error: "this machine does not hold the lease" })]);
       fireEvent.click(within(project).getByRole("button", { name: "Stop #12" }));
@@ -602,6 +611,13 @@ describe("Factory", () => {
       await within(project).findByRole("alert");
       expect(within(project).queryByText("Stop pending")).toBeNull();
       expect(within(project).getByRole("button", { name: "Stop #12" })).toBeDefined();
+    });
+
+    it("lists the workspaces still to be removed with both switches off", async () => {
+      const s = status({ to_remove: [{ kind: "vims", run: RUN, name: "vims-ws-old" }] });
+      const { project } = await show(overview({ status: s, factory: off }), { p1: s });
+      const list = within(project).getByRole("list", { name: "Workspaces still to be removed" });
+      expect(within(list).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["vims-ws-old"]);
     });
   });
 });

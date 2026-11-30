@@ -92,8 +92,36 @@ describe("SettingsIntegrations", () => {
       await show();
       type("vCPU limit", "many");
       save();
-      expect(await screen.findByText(/vcpu_limit must be a whole number/)).toBeDefined();
+      expect(await screen.findByText(/vCPU limit must be a whole number, 1 or more/)).toBeDefined();
       expect(calls).toHaveLength(0);
+    });
+
+    it.each(["0", "-1", "1.5"])("sends nothing for a vCPU limit of %s, and says so on the vCPU row", async (text) => {
+      const calls = mockFetch();
+      await show();
+      type("vCPU limit", text);
+      save();
+      expect(await within(row("vCPU limit")).findByText(/must be a whole number, 1 or more/)).toBeDefined();
+      expect(calls).toHaveLength(0);
+    });
+
+    it("sends a vCPU limit of 1", async () => {
+      const calls = mockFetch(json(200, { settings: vims({ vcpu_limit: 1 }) }));
+      await show();
+      type("vCPU limit", "1");
+      save();
+      await waitFor(() => expect(calls).toHaveLength(1));
+      expect(calls[0].body).toMatchObject({ vcpu_limit: 1 });
+    });
+
+    it("shows the daemon's refusal of the vCPU limit beside the vCPU field", async () => {
+      mockFetch(json(422, { error: "the vCPU limit of host:vims is at least 1" }));
+      await show();
+      type("vCPU limit", "3");
+      save();
+      await waitFor(() => expect(within(row("vCPU limit")).getByText(/vCPU limit of host:vims is at least 1/)).toBeDefined());
+      expect(within(row("Owners")).queryByRole("alert")).toBeNull();
+      expect(within(row("Login")).queryByRole("alert")).toBeNull();
     });
 
     it("shows a refusal that names owners under owners, one that names login under login, and any other beside the bar", async () => {

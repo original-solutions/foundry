@@ -396,13 +396,21 @@ describe("MachineKept", () => {
       expect(screen.queryByRole("status")).toBeNull();
     });
 
+    it("is locked as older on protocol 8 while the machine's record reports no Vims flag, a v0.18.0 peer, and says unknown", async () => {
+      await show({ protocols: vimsOn, held: held() });
+      expect(screen.queryByLabelText("New Vims token")).toBeNull();
+      expect(within(row()).getByText("unknown")).toBeTruthy();
+      expect(within(row()).getByText("Changing this from here needs a newer Foundry on laptop.")).toBeTruthy();
+      expect(screen.queryByRole("status")).toBeNull();
+    });
+
     it("offers the update on a protocol 7 machine that has one waiting", async () => {
       await show({ machine: laptop("v0.9.1"), protocols: { [OTHER]: 7 } });
       expect(within(row()).getByText(/Install the update above\./)).toBeTruthy();
     });
 
     it("is editable on protocol 8 and on the machine serving the page whatever its link", async () => {
-      const { unmount } = await show({ protocols: vimsOn });
+      const { unmount } = await show({ protocols: vimsOn, held: held({ vims: false }) });
       expect(screen.getByLabelText("New Vims token")).toBeTruthy();
       unmount();
       await show({ machine: { ...laptop(), id: ME }, protocols: {} });

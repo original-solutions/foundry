@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { MachineView } from "./fleet";
 import { hostTokenAccess, machineAccess } from "./machineAccess";
+import { integrationOf } from "./integrations";
 import { ME, OTHER } from "./test-fixtures";
 
 const machine = (id: string): MachineView => ({ id, name: id, listed: true, status: "online", sample: null, workspaces: [] });
@@ -32,7 +33,7 @@ describe("machineAccess", () => {
 });
 
 describe("hostTokenAccess", () => {
-  const access = (protocols: Record<string, number>, here: string | undefined = ME, id = OTHER) => hostTokenAccess(machine(id), protocols, here, 8);
+  const access = (protocols: Record<string, number>, here: string | undefined = ME, id = OTHER) => hostTokenAccess(machine(id), protocols, here, integrationOf("vims")!, { logins: [], skill: false, vims: false });
 
   it("is editable on a machine whose link speaks the host's protocol", () => {
     expect(access({ [OTHER]: 8 })).toEqual({ editable: true });
@@ -52,5 +53,31 @@ describe("hostTokenAccess", () => {
   it("is always editable on the machine serving the page", () => {
     expect(access({}, ME, ME)).toEqual({ editable: true });
     expect(access({ [ME]: 7 }, ME, ME)).toEqual({ editable: true });
+  });
+});
+
+describe("hostTokenAccess and the held flag", () => {
+  const vims = integrationOf("vims")!;
+  const held = (extra: object = {}) => ({ logins: [], skill: false, ...extra });
+  const access = (h: ReturnType<typeof held> | undefined, here: string | undefined = ME, id = OTHER) => hostTokenAccess(machine(id), { [id]: 8 }, here, vims, h);
+
+  it("locks as older a peer on protocol 8 whose held record reports no flag for the host", () => {
+    expect(access(held())).toEqual({ editable: false, reason: "older" });
+    expect(access(held({ vims: null }))).toEqual({ editable: false, reason: "older" });
+    expect(access(undefined)).toEqual({ editable: false, reason: "older" });
+  });
+
+  it("is editable where the held record reports the flag, set or not", () => {
+    expect(access(held({ vims: false }))).toEqual({ editable: true });
+    expect(access(held({ vims: true }))).toEqual({ editable: true });
+  });
+
+  it("is editable on the serving machine whatever its record holds", () => {
+    expect(access(held(), ME, ME)).toEqual({ editable: true });
+  });
+
+  it("keeps the protocol's reasons first", () => {
+    expect(hostTokenAccess(machine(OTHER), {}, ME, vims, held({ vims: true }))).toEqual({ editable: false, reason: "offline" });
+    expect(hostTokenAccess(machine(OTHER), { [OTHER]: 7 }, ME, vims, held({ vims: true }))).toEqual({ editable: false, reason: "older" });
   });
 });
