@@ -4827,6 +4827,7 @@ mod tests {
         let rules = |vims| Facts {
             me: h.coordinator.me,
             protocols: [(h.coordinator.me, HOSTS_SINCE)].into(),
+            now: 0,
             vims,
         };
         let asks = match breaks(&store, &held, &turn_on("portal"), &rules(None)).unwrap() {
@@ -5451,5 +5452,775 @@ mod tests {
         store_status(&h, id(8), 1, false, 3, true);
         numbered_ok(&h, &host_edit(false, "portal", "")).await;
         assert!(!stored_host(&h).await.unwrap().on);
+    }
+
+    // --- scheduled tasks (protocol 9) ---
+
+    mod schedules {
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        use foundry_proto::ids::ScheduleId;
+        use foundry_proto::messages::SCHEDULES_SINCE;
+        use foundry_proto::settings::{Schedule, When};
+
+        use super::*;
+
+        const NOW: u64 = 1_000_000;
+        const BEFORE_SCHEDULES: u16 = SCHEDULES_SINCE - 1;
+
+        /// A wall clock that says what it was last told.
+        struct FakeClock(AtomicU64);
+
+        impl FakeClock {
+            fn at(now: u64) -> Arc<Self> {
+                Arc::new(Self(AtomicU64::new(now)))
+            }
+
+            fn set(&self, now: u64) {
+                self.0.store(now, Ordering::SeqCst);
+            }
+        }
+
+        impl WallClock for FakeClock {
+            fn now(&self) -> u64 {
+                self.0.load(Ordering::SeqCst)
+            }
+        }
+
+        fn sid(n: u128) -> ScheduleId {
+            ScheduleId(uuid::Uuid::from_u128(n))
+        }
+
+        /// Schedule `n`, of project `p`, named `name`, due daily, armed at 100 and fired at 200.
+        fn sched(n: u128, p: u128, name: &str) -> Schedule {
+            Schedule {
+                id: sid(n),
+                project: project(p, "").id,
+                base: "main".into(),
+                name: name.into(),
+                model: "opus".into(),
+                prompt: "Triage the new issues.".into(),
+                when: When::Day { hour: 9, minute: 0 },
+                zone: "Australia/Brisbane".into(),
+                paused: false,
+                armed: 100,
+                fired: Some(200),
+            }
+        }
+
+        fn create(schedule: Schedule) -> Edit {
+            Edit::CreateSchedule { schedule }
+        }
+
+        fn pause(n: u128, paused: bool) -> Edit {
+            Edit::PauseSchedule { id: sid(n), paused }
+        }
+
+        fn fired(n: u128, slot: u64) -> Edit {
+            Edit::ScheduleFired { id: sid(n), slot }
+        }
+
+        fn remove(n: u128) -> Edit {
+            Edit::RemoveSchedule { id: sid(n) }
+        }
+
+        fn key(n: u128) -> SettingKey {
+            SettingKey::Schedule(sid(n))
+        }
+
+        /// `base()` with project 1, `portal`, and `schedules` held, each stamped by `A`.
+        fn holding(schedules: &[Schedule]) -> SharedSettings {
+            let mut held = base();
+            held.projects = vec![project(1, "portal")];
+            for schedule in schedules {
+                held.schedules.insert(schedule.id, schedule.clone());
+                held.stamps.insert(
+                    StampKey::Setting(SettingKey::Schedule(schedule.id)),
+                    Stamp { seq: 1, by: id(A) },
+                );
+            }
+            held
+        }
+
+        fn facts(protocols: &[(u128, u16)]) -> Facts {
+            Facts {
+                me: id(A),
+                protocols: protocols.iter().map(|(n, p)| (id(*n), *p)).collect(),
+                now: NOW,
+                vims: None,
+            }
+        }
+
+        /// Both machines of `base()` speak protocol 9.
+        fn all_on_9() -> Facts {
+            facts(&[(A, SCHEDULES_SINCE), (B, SCHEDULES_SINCE)])
+        }
+
+        /// What `breaks` makes of `edit` in `held`: the edit to number, or the refusal.
+        fn judged(held: &SharedSettings, edit: &Edit, facts: &Facts) -> Result<Edit, String> {
+            let (_dir, coordinator) = alone();
+            let store = lock(&coordinator.store);
+            match breaks(&store, held, edit, facts).unwrap() {
+                Verdict::Holds(edit) => Ok(edit),
+                Verdict::Breaks(why) => Err(why),
+                Verdict::Ask(_) => panic!("asked Vims about a schedule"),
+            }
+        }
+
+        fn made(held: &SharedSettings, edit: &Edit) -> Schedule {
+            match judged(held, edit, &all_on_9()) {
+                Ok(Edit::CreateSchedule { schedule }) => schedule,
+                other => panic!("not rewritten to a create: {other:?}"),
+            }
+        }
+
+        // --- the rules ---
+
+        #[test]
+        fn a_schedule_for_a_project_this_copy_does_not_hold_is_refused() {
+            let held = holding(&[]);
+            let why = judged(&held, &create(sched(1, 9, "daily")), &all_on_9()).unwrap_err();
+            assert!(why.contains("project"), "{why}");
+        }
+
+        #[test]
+        fn a_create_is_refused_when_this_copy_holds_a_stamp_for_the_id_live_or_removed() {
+            let mut held = holding(&[sched(1, 1, "daily")]);
+            let again = create(sched(1, 1, "other"));
+            assert!(judged(&held, &again, &all_on_9()).is_err(), "live");
+            // Removed: the value is gone and the stamp stays, so a create never revives it.
+            held.schedules.clear();
+            assert!(held.stamps.contains_key(&StampKey::Setting(key(1))));
+            let why = judged(&held, &again, &all_on_9()).unwrap_err();
+            assert!(why.contains("schedule"), "{why}");
+        }
+
+        #[test]
+        fn a_create_is_refused_when_another_schedule_of_the_project_has_a_name_equal_under_fold() {
+            let held = holding(&[sched(1, 1, "Fix")]);
+            for name in ["fix", "FIX", "Fix"] {
+                let why = judged(&held, &create(sched(2, 1, name)), &all_on_9()).unwrap_err();
+                assert!(why.contains("name"), "{name}: {why}");
+            }
+            // Folded as a disk that ignores case does: an sharp s is two s.
+            let held = holding(&[sched(1, 1, "weiss")]);
+            assert!(judged(&held, &create(sched(2, 1, "wei\u{df}")), &all_on_9()).is_err());
+        }
+
+        #[test]
+        fn the_same_name_in_another_project_or_another_name_in_one_is_accepted() {
+            let mut held = holding(&[sched(1, 1, "daily")]);
+            held.projects.push(project(2, "other"));
+            assert!(judged(&held, &create(sched(2, 2, "daily")), &all_on_9()).is_ok());
+            assert!(judged(&held, &create(sched(3, 1, "weekly")), &all_on_9()).is_ok());
+        }
+
+        #[test]
+        fn fold_is_the_workspaces_fold() {
+            assert_eq!(fold("Fix"), fold("fix"));
+            assert_eq!(fold("wei\u{df}"), fold("WEISS"));
+            assert_eq!(fold("\u{3c2}"), fold("\u{3c3}"));
+            assert_ne!(fold("fix"), fold("fixx"));
+        }
+
+        #[test]
+        fn an_accepted_create_sets_armed_fired_and_paused_whatever_the_request_carried() {
+            let held = holding(&[]);
+            let mut asked = sched(1, 1, "daily");
+            asked.armed = 5;
+            asked.fired = Some(3);
+            asked.paused = true;
+            let made = made(&held, &create(asked.clone()));
+            assert_eq!(made.armed, NOW);
+            assert_eq!(made.fired, None);
+            assert!(!made.paused);
+            assert_eq!(
+                made,
+                Schedule {
+                    armed: NOW,
+                    fired: None,
+                    paused: false,
+                    ..asked
+                }
+            );
+        }
+
+        #[test]
+        fn a_create_is_refused_unless_every_listed_machine_speaks_protocol_9() {
+            let held = holding(&[]);
+            let edit = create(sched(1, 1, "daily"));
+            // This machine is not asked: it is the one numbering.
+            assert!(judged(&held, &edit, &facts(&[(B, SCHEDULES_SINCE)])).is_ok());
+            let why = judged(
+                &held,
+                &edit,
+                &facts(&[(A, SCHEDULES_SINCE), (B, BEFORE_SCHEDULES)]),
+            )
+            .unwrap_err();
+            assert!(why.contains(&id(B).to_string()), "{why}");
+            assert!(why.contains("protocol 8"), "{why}");
+            let why = judged(&held, &edit, &facts(&[(A, SCHEDULES_SINCE)])).unwrap_err();
+            assert!(why.contains(&id(B).to_string()), "{why}");
+            assert!(why.contains("not known"), "{why}");
+        }
+
+        #[test]
+        fn a_pause_of_a_schedule_this_copy_does_not_hold_is_refused() {
+            let held = holding(&[]);
+            assert!(judged(&held, &pause(1, true), &all_on_9()).is_err());
+        }
+
+        #[test]
+        fn a_pause_keeps_every_held_field_but_paused_and_a_resume_also_re_arms() {
+            let held = holding(&[sched(1, 1, "daily")]);
+            let paused = made(&held, &pause(1, true));
+            assert_eq!(
+                paused,
+                Schedule {
+                    paused: true,
+                    ..sched(1, 1, "daily")
+                }
+            );
+            // Pausing again, or "resuming" one that runs, re-arms nothing.
+            let held = holding(&[paused]);
+            assert_eq!(made(&held, &pause(1, true)).armed, 100);
+            let resumed = made(&held, &pause(1, false));
+            assert_eq!(
+                resumed,
+                Schedule {
+                    armed: NOW,
+                    paused: false,
+                    ..sched(1, 1, "daily")
+                }
+            );
+            let held = holding(&[resumed]);
+            assert_eq!(made(&held, &pause(1, false)).armed, NOW);
+            let mut running = sched(1, 1, "daily");
+            running.armed = 7;
+            assert_eq!(made(&holding(&[running]), &pause(1, false)).armed, 7);
+        }
+
+        #[test]
+        fn an_orphan_whose_project_was_removed_can_still_be_paused() {
+            let mut held = holding(&[sched(1, 1, "daily")]);
+            held.projects.clear();
+            assert!(made(&held, &pause(1, true)).paused);
+            // And resumed.
+            let mut orphan = sched(1, 1, "daily");
+            orphan.paused = true;
+            let mut held = holding(&[orphan]);
+            held.projects.clear();
+            assert!(!made(&held, &pause(1, false)).paused);
+        }
+
+        #[test]
+        fn a_fired_edit_is_refused_for_each_rule_it_breaks() {
+            let held = holding(&[sched(1, 1, "daily")]);
+            let refuse = |held: &SharedSettings, edit: Edit| {
+                judged(held, &edit, &all_on_9()).unwrap_err();
+            };
+            // Unknown.
+            refuse(&held, fired(2, 300));
+            // Paused.
+            let mut paused = sched(1, 1, "daily");
+            paused.paused = true;
+            refuse(&holding(&[paused]), fired(1, 300));
+            // Its project is not held.
+            let mut orphaned = held.clone();
+            orphaned.projects.clear();
+            refuse(&orphaned, fired(1, 300));
+            // `fired` is already at or past the slot.
+            refuse(&held, fired(1, 200));
+            refuse(&held, fired(1, 150));
+            // The slot is at or before `armed`.
+            let mut fresh = sched(1, 1, "daily");
+            fresh.fired = None;
+            fresh.armed = 100;
+            refuse(&holding(&[fresh.clone()]), fired(1, 100));
+            refuse(&holding(&[fresh]), fired(1, 50));
+        }
+
+        #[test]
+        fn an_accepted_fired_edit_sets_fired_and_nothing_else() {
+            let held = holding(&[sched(1, 1, "daily")]);
+            assert_eq!(
+                made(&held, &fired(1, 201)),
+                Schedule {
+                    fired: Some(201),
+                    ..sched(1, 1, "daily")
+                }
+            );
+            let mut fresh = sched(1, 1, "daily");
+            fresh.fired = None;
+            assert_eq!(
+                made(&holding(&[fresh.clone()]), &fired(1, 101)).fired,
+                Some(101)
+            );
+        }
+
+        #[test]
+        fn a_fired_edit_needs_no_other_machine_on_protocol_9() {
+            let held = holding(&[sched(1, 1, "daily")]);
+            // A listed peer's protocol is unknown, or old: a catch-up run still goes.
+            for protocols in [facts(&[]), facts(&[(B, BEFORE_SCHEDULES)])] {
+                assert!(judged(&held, &fired(1, 300), &protocols).is_ok());
+                assert!(judged(&held, &pause(1, true), &protocols).is_ok());
+                assert!(judged(&held, &remove(1), &protocols).is_ok());
+            }
+        }
+
+        #[test]
+        fn a_remove_of_a_schedule_this_copy_does_not_hold_is_refused() {
+            let held = holding(&[sched(1, 1, "daily")]);
+            assert!(judged(&held, &remove(2), &all_on_9()).is_err());
+            assert_eq!(judged(&held, &remove(1), &all_on_9()), Ok(remove(1)));
+            // Already removed: the value is gone, so there is nothing to remove.
+            let mut gone = held.clone();
+            gone.schedules.clear();
+            assert!(judged(&gone, &remove(1), &all_on_9()).is_err());
+        }
+
+        // --- through the coordinator ---
+
+        /// A coordinator alone, reading `clock`, holding project 1.
+        fn clocked(clock: &Arc<FakeClock>) -> (tempfile::TempDir, Arc<Coordinator>) {
+            let dir = tempfile::tempdir().unwrap();
+            let me = MachineId::random();
+            let store = Arc::new(Mutex::new(
+                Store::open(dir.path().join("foundry.db")).unwrap(),
+            ));
+            let peers = Peers::new(me, store.clone(), Arc::new(NoDial));
+            let coordinator = Arc::new(
+                Coordinator::new(me, store, peers).with_wall_clock(Arc::clone(clock) as _),
+            );
+            lock(&coordinator.store)
+                .apply_settings(SharedSettings {
+                    seq: 1,
+                    projects: vec![project(1, "portal")],
+                    ..SharedSettings::default()
+                })
+                .unwrap();
+            (dir, coordinator)
+        }
+
+        #[tokio::test]
+        async fn every_refusal_reaches_the_caller_as_a_conflict() {
+            let clock = FakeClock::at(NOW);
+            let (_dir, coordinator) = clocked(&clock);
+            for edit in [
+                create(sched(1, 9, "daily")),
+                pause(1, true),
+                fired(1, 300),
+                remove(1),
+            ] {
+                let why = conflict(coordinator.edit(edit).await);
+                assert!(!why.is_empty());
+            }
+            assert!(coordinator.held().await.unwrap().schedules.is_empty());
+        }
+
+        #[tokio::test]
+        async fn the_coordinator_stamps_a_schedule_with_the_clock_it_was_given() {
+            let clock = FakeClock::at(NOW);
+            let (_dir, coordinator) = clocked(&clock);
+            let mut asked = sched(1, 1, "daily");
+            asked.armed = 5;
+            let stamp = coordinator.edit(create(asked)).await.unwrap();
+            let held = coordinator.held().await.unwrap();
+            assert_eq!(held.stamps[&StampKey::Setting(key(1))], stamp);
+            assert_eq!(held.schedules[&sid(1)].armed, NOW);
+            assert_eq!(held.schedules[&sid(1)].fired, None);
+            assert_eq!(held.schedule_seen.get(&coordinator.me), Some(&stamp.seq));
+
+            coordinator.edit(pause(1, true)).await.unwrap();
+            clock.set(NOW + 50);
+            coordinator.edit(pause(1, false)).await.unwrap();
+            let held = coordinator.held().await.unwrap();
+            assert_eq!(held.schedules[&sid(1)].armed, NOW + 50);
+            assert!(!held.schedules[&sid(1)].paused);
+
+            coordinator.edit(fired(1, NOW + 60)).await.unwrap();
+            let held = coordinator.held().await.unwrap();
+            assert_eq!(held.schedules[&sid(1)].fired, Some(NOW + 60));
+            assert_eq!(held.schedules[&sid(1)].armed, NOW + 50);
+            // A slot already fired is refused.
+            conflict(coordinator.edit(fired(1, NOW + 60)).await);
+
+            coordinator.edit(remove(1)).await.unwrap();
+            let held = coordinator.held().await.unwrap();
+            assert!(held.schedules.is_empty());
+            assert!(held.stamps.contains_key(&StampKey::Setting(key(1))));
+            // The id is spent.
+            conflict(coordinator.edit(create(sched(1, 1, "again"))).await);
+        }
+
+        #[tokio::test]
+        async fn a_fired_edit_is_numbered_while_a_listed_peers_protocol_is_unknown() {
+            let clock = FakeClock::at(NOW);
+            let (_dir, coordinator) = clocked(&clock);
+            let mut held = holding(&[sched(1, 1, "daily")]);
+            held.seq = 2;
+            held.machines = vec![machine(5)];
+            lock(&coordinator.store).apply_settings(held).unwrap();
+            // A create is refused for the same peer, a fired edit is not.
+            let why = conflict(coordinator.edit(create(sched(2, 1, "other"))).await);
+            assert!(why.contains("not known"), "{why}");
+            coordinator.edit(fired(1, 300)).await.unwrap();
+            let held = coordinator.held().await.unwrap();
+            assert_eq!(held.schedules[&sid(1)].fired, Some(300));
+        }
+
+        // --- numbering ---
+
+        #[test]
+        fn a_schedule_edit_is_numbered_and_raises_only_the_schedule_seen() {
+            let held = numbered(&holding(&[]), &create(sched(1, 1, "daily")), id(A));
+            assert_eq!(held.schedules[&sid(1)], sched(1, 1, "daily"));
+            assert_eq!(
+                held.stamps[&StampKey::Setting(key(1))],
+                Stamp { seq: 2, by: id(A) }
+            );
+            assert_eq!(*held.schedule_seen, [(id(A), 2)].into());
+            assert!(held.host_seen.is_empty() && held.factory_seen.is_empty());
+            let held = numbered(&held, &set_host(5), id(B));
+            let held = numbered(&held, &remove(1), id(B));
+            assert!(held.schedules.is_empty());
+            assert_eq!(
+                held.stamps[&StampKey::Setting(key(1))],
+                Stamp { seq: 4, by: id(B) }
+            );
+            assert_eq!(*held.schedule_seen, [(id(A), 2), (id(B), 4)].into());
+            assert_eq!(*held.host_seen, [(id(B), 3)].into());
+        }
+
+        #[test]
+        fn a_raw_pause_or_fired_edit_leaves_the_held_schedule_in_place_and_never_removes_it() {
+            let held = numbered(&holding(&[]), &create(sched(1, 1, "daily")), id(A));
+            for edit in [pause(1, true), fired(1, 300)] {
+                let after = numbered(&held, &edit, id(B));
+                assert_eq!(after.schedules, held.schedules, "{edit:?}");
+                assert_eq!(after.seq, held.seq + 1);
+                assert_eq!(
+                    after.stamps[&StampKey::Setting(key(1))],
+                    Stamp { seq: 3, by: id(B) }
+                );
+            }
+            // One for a schedule not held makes none.
+            let after = numbered(&held, &pause(2, true), id(B));
+            assert_eq!(after.schedules, held.schedules);
+        }
+
+        // --- merge ---
+
+        /// Two sides of one split, each numbering `edit` over `held`.
+        fn split(held: &SharedSettings, a: &Edit, b: &Edit) -> (SharedSettings, SharedSettings) {
+            (numbered(held, a, id(A)), numbered(held, b, id(B)))
+        }
+
+        #[test]
+        fn when_both_copies_hold_a_schedule_the_merged_fired_is_the_later_of_the_two() {
+            let start = numbered(&holding(&[]), &create(sched(1, 1, "daily")), id(A));
+            let mut fire = sched(1, 1, "daily");
+            fire.fired = Some(500);
+            let mut stale_pause = sched(1, 1, "daily");
+            stale_pause.paused = true;
+            stale_pause.fired = Some(200);
+            // A's pause wins on the stamp (the tie goes to the lower id) but is older.
+            let (a, b) = split(&start, &create(stale_pause.clone()), &create(fire.clone()));
+            let out = merged(&a, &b);
+            assert_eq!(
+                out.schedules[&sid(1)],
+                Schedule {
+                    paused: true,
+                    fired: Some(500),
+                    ..sched(1, 1, "daily")
+                }
+            );
+            // The other way: the fire has the higher stamp and the earlier slot.
+            let mut early = sched(1, 1, "daily");
+            early.fired = Some(250);
+            let a = numbered(&start, &create(early), id(A));
+            let b = numbered(&start, &create(stale_pause), id(B));
+            let out = merged(&a, &b);
+            assert_eq!(out.schedules[&sid(1)].fired, Some(250));
+            assert!(!out.schedules[&sid(1)].paused);
+            // A stamp from a later edit still takes its other fields.
+            let later = numbered(&a, &create(fire), id(A));
+            assert_eq!(merged(&later, &b).schedules[&sid(1)].fired, Some(500));
+        }
+
+        #[test]
+        fn a_merge_that_takes_the_later_fired_from_the_losing_side_takes_a_new_number() {
+            let start = numbered(&holding(&[]), &create(sched(1, 1, "daily")), id(A));
+            let mut fire = sched(1, 1, "daily");
+            fire.fired = Some(500);
+            let mut pause = sched(1, 1, "daily");
+            pause.paused = true;
+            let (a, b) = split(&start, &create(pause), &create(fire));
+            let out = merge(&a, &b);
+            assert!(out.seq > a.seq.max(b.seq), "{}", out.seq);
+        }
+
+        #[test]
+        fn a_removed_schedule_stays_removed_whatever_the_stamps() {
+            let start = numbered(&holding(&[]), &create(sched(1, 1, "daily")), id(A));
+            let removed = numbered(&start, &remove(1), id(A));
+            // The far side numbers edits of the schedule, twice, at a higher stamp.
+            let mut fire = sched(1, 1, "daily");
+            fire.fired = Some(500);
+            let far = numbered(&start, &create(fire.clone()), id(B));
+            let far = numbered(&far, &create(fire), id(B));
+            assert!(
+                far.stamps[&StampKey::Setting(key(1))] > removed.stamps[&StampKey::Setting(key(1))]
+            );
+            let out = merged(&removed, &far);
+            assert!(out.schedules.is_empty(), "{out:?}");
+            assert_eq!(
+                out.stamps[&StampKey::Setting(key(1))],
+                removed.stamps[&StampKey::Setting(key(1))]
+            );
+            // A raw fired edit is no different.
+            let far = numbered(&start, &fired(1, 500), id(B));
+            assert!(merged(&removed, &far).schedules.is_empty());
+        }
+
+        #[test]
+        fn two_removals_keep_the_higher_stamp() {
+            let start = numbered(&holding(&[]), &create(sched(1, 1, "daily")), id(A));
+            let a = numbered(&start, &remove(1), id(A));
+            let b = numbered(&numbered(&start, &set_host(1), id(B)), &remove(1), id(B));
+            let out = merged(&a, &b);
+            assert!(out.schedules.is_empty());
+            assert_eq!(
+                out.stamps[&StampKey::Setting(key(1))],
+                Stamp { seq: 4, by: id(B) }
+            );
+        }
+
+        #[test]
+        fn a_schedule_key_is_judged_by_the_schedule_seen_and_not_by_the_other_seen_maps() {
+            let side = |by: u128, name: &str| {
+                let mut side = numbered(&holding(&[]), &create(sched(1, 1, name)), id(by));
+                side.seen = [(id(A), 2), (id(B), 2)].into();
+                *side.factory_seen = [(id(A), 2), (id(B), 2)].into();
+                *side.host_seen = [(id(A), 2), (id(B), 2)].into();
+                side
+            };
+            let (a, b) = (side(A, "one"), side(B, "two"));
+            let out = merged(&a, &b);
+            assert_eq!(
+                out.overwritten,
+                [(
+                    key(1),
+                    Overwritten {
+                        kept: Some(SettingValue::Schedule(sched(1, 1, "one"))),
+                        lost: Some(SettingValue::Schedule(sched(1, 1, "two"))),
+                        lost_stamp: Stamp { seq: 2, by: id(B) },
+                    }
+                )]
+                .into()
+            );
+            let mut covered = b.clone();
+            covered.schedule_seen.insert(id(A), 2);
+            assert!(merged(&a, &covered).overwritten.is_empty());
+        }
+
+        #[test]
+        fn a_copy_whose_schedule_seen_falls_short_of_its_stamps_keeps_its_number_on_a_merge() {
+            let mut held = numbered(&holding(&[]), &create(sched(1, 1, "daily")), id(A));
+            held.schedule_seen.clear();
+            let out = merge(&held, &holding(&[]));
+            assert_eq!(out.seq, held.seq, "{out:?}");
+            assert_eq!(*out.schedule_seen, [(id(A), 2)].into());
+            let theirs = numbered(&holding(&[]), &set_project(9, "nine"), id(B));
+            assert_eq!(merge(&held, &theirs).seq, held.seq + 1);
+        }
+
+        // --- protocol 8 machines ---
+
+        /// `held` after it takes `copy` from a machine on protocol 8.
+        fn took_from_protocol_8(held: &SharedSettings, copy: &SharedSettings) -> SharedSettings {
+            with_copy(held, BEFORE_SCHEDULES, copy.clone())
+        }
+
+        #[test]
+        fn a_copy_from_before_schedules_takes_them_back_whole_and_merges_to_the_held_copy() {
+            let held = numbered(&holding(&[]), &create(sched(1, 1, "daily")), id(A));
+            let held = numbered(&held, &set_host(5), id(A));
+            let held = numbered(&held, &Edit::Dismiss { setting: key(1) }, id(A));
+            let mut copy = held.for_protocol(BEFORE_SCHEDULES);
+            assert_ne!(copy, held);
+            assert_eq!(copy.host, held.host);
+            keep_schedules(&held, &mut copy);
+            assert_eq!(copy, held);
+            assert_eq!(took_from_protocol_8(&held, &held.for_protocol(8)), held);
+
+            // A copy with edits of its own brings them and keeps the schedules.
+            let theirs =
+                numbered(&held, &set_project(9, "nine"), id(B)).for_protocol(BEFORE_SCHEDULES);
+            let out = took_from_protocol_8(&held, &theirs);
+            assert_eq!(project_named(&out, 9).as_deref(), Some("nine"));
+            assert_eq!(out.schedules, held.schedules);
+            assert_eq!(out.schedule_seen, held.schedule_seen);
+            assert_eq!(out.overwritten, held.overwritten);
+            for (key, stamp) in held
+                .stamps
+                .iter()
+                .filter(|(k, _)| k.setting().is_schedule())
+            {
+                assert_eq!(out.stamps.get(key), Some(stamp), "{key}");
+            }
+            // And a copy from before hosts leaves schedules and hosts as they are.
+            let mut oldest = numbered(&held, &set_project(10, "ten"), id(B)).for_protocol(5);
+            oldest.seq += 1;
+            let out = with_copy(&held, HOSTS_SINCE - 1, oldest);
+            assert_eq!(project_named(&out, 10).as_deref(), Some("ten"));
+            assert_eq!(out.schedules, held.schedules);
+            assert_eq!(out.host, held.host);
+            assert_eq!(out.schedule_seen, held.schedule_seen);
+        }
+
+        #[tokio::test]
+        async fn taking_a_copy_raises_the_schedule_seen_only_from_a_peer_on_protocol_9() {
+            let (_dir, coordinator) = alone();
+            let held = numbered(&holding(&[]), &create(sched(1, 1, "daily")), id(A));
+            lock(&coordinator.store)
+                .apply_settings(held.clone())
+                .unwrap();
+            let mut theirs = numbered(&held, &set_project(9, "nine"), id(B));
+            theirs.schedule_seen.insert(id(9), 40);
+
+            coordinator
+                .take_settings(id(B), BEFORE_SCHEDULES, theirs.clone())
+                .await
+                .unwrap();
+            let after = lock(&coordinator.store).settings().unwrap();
+            assert_eq!(project_named(&after, 9).as_deref(), Some("nine"));
+            assert_eq!(after.schedule_seen, held.schedule_seen, "from protocol 8");
+
+            coordinator
+                .take_settings(id(B), SCHEDULES_SINCE, theirs)
+                .await
+                .unwrap();
+            let after = lock(&coordinator.store).settings().unwrap();
+            assert_eq!(*after.schedule_seen, [(id(A), 2), (id(9), 40)].into());
+        }
+
+        #[test]
+        fn a_split_schedule_edit_relayed_by_a_protocol_8_machine_raises_an_item_on_meeting() {
+            let a = numbered(&holding(&[]), &create(sched(1, 1, "one")), id(A));
+            let c = numbered(&holding(&[]), &create(sched(1, 1, "two")), id(9));
+            let b = merge(&a.for_protocol(8), &c.for_protocol(8)).for_protocol(8);
+            let a = took_from_protocol_8(&a, &b);
+            let c = took_from_protocol_8(&c, &b);
+            assert_eq!(a.seen, c.seen);
+            assert_eq!(a.schedules[&sid(1)].name, "one");
+            assert_eq!(c.schedules[&sid(1)].name, "two");
+
+            let out = merged(&a, &c);
+
+            assert_eq!(out.schedules[&sid(1)].name, "one");
+            assert_eq!(
+                out.overwritten,
+                [(
+                    key(1),
+                    Overwritten {
+                        kept: Some(SettingValue::Schedule(sched(1, 1, "one"))),
+                        lost: Some(SettingValue::Schedule(sched(1, 1, "two"))),
+                        lost_stamp: Stamp { seq: 2, by: id(9) },
+                    }
+                )]
+                .into()
+            );
+        }
+
+        #[test]
+        fn copies_passed_between_a_protocol_8_and_a_protocol_9_machine_keep_their_number() {
+            let held = numbered(&holding(&[]), &create(sched(1, 1, "daily")), id(A));
+            let held = numbered(&held, &set_host(5), id(A));
+            let held = numbered(&held, &set_project(7, "p"), id(A));
+            let mut older = held.for_protocol(8);
+            let mut newer = held.clone();
+            for exchange in 0..20 {
+                older = merge(&older, &newer.for_protocol(8)).for_protocol(8);
+                newer = took_from_protocol_8(&newer, &older);
+                assert_eq!(newer, held, "exchange {exchange}");
+                assert_eq!(older.seq, held.seq, "exchange {exchange}");
+            }
+        }
+
+        #[test]
+        fn a_schedule_edit_is_not_sent_to_an_acting_machine_on_a_protocol_before_9() {
+            let (_dir, coordinator) = alone();
+            let dismiss = Edit::Dismiss { setting: key(1) };
+            for (speaks, expected) in [
+                (4, Some(4)),
+                (7, Some(7)),
+                (8, Some(8)),
+                (SCHEDULES_SINCE, None),
+            ] {
+                lock(&coordinator.speaks).insert(id(B), speaks);
+                for edit in [
+                    create(sched(1, 1, "daily")),
+                    pause(1, true),
+                    fired(1, 300),
+                    remove(1),
+                    dismiss.clone(),
+                ] {
+                    assert_eq!(
+                        coordinator.uncarried(id(B), &edit),
+                        expected,
+                        "{speaks}: {edit:?}"
+                    );
+                }
+            }
+            // A host edit still goes to a machine on 8.
+            lock(&coordinator.speaks).insert(id(B), HOSTS_SINCE);
+            assert_eq!(coordinator.uncarried(id(B), &set_host(4)), None);
+        }
+
+        #[test]
+        fn an_acting_machine_too_old_for_schedules_says_so_and_names_protocol_9() {
+            let acting = id(B);
+            for speaks in [4, 5, 7, 8] {
+                let text = CoordinatorError::Older { acting, speaks }.to_string();
+                assert!(text.contains(&format!("protocol {speaks}")), "{text}");
+                assert!(text.contains("schedule"), "{speaks}: {text}");
+                assert!(
+                    text.contains(&format!("protocol {SCHEDULES_SINCE}")),
+                    "{speaks}: {text}"
+                );
+            }
+            // On 8 it is the only thing missing.
+            let text = CoordinatorError::Older { acting, speaks: 8 }.to_string();
+            assert!(!text.contains("host setting"), "{text}");
+        }
+
+        #[test]
+        fn a_forwarded_schedule_edit_is_refused_naming_the_protocol_it_needs() {
+            let acting = id(B);
+            let text = passed_on_refusal(&key(1), acting, 8);
+            assert!(text.contains("schedule settings need protocol 9"), "{text}");
+            assert!(text.contains(&acting.to_string()), "{text}");
+            assert!(text.contains("protocol 8"), "{text}");
+            let host = passed_on_refusal(&SettingKey::Host(HostKind::Vims), acting, 7);
+            assert!(host.contains("host settings need protocol 8"), "{host}");
+            let factory = passed_on_refusal(&SettingKey::Factory, acting, 4);
+            assert!(
+                factory.contains("factory settings need protocol 5"),
+                "{factory}"
+            );
+        }
+
+        #[test]
+        fn the_default_wall_clock_reads_the_system_time_in_milliseconds() {
+            let before = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis() as u64;
+            let (_dir, coordinator) = alone();
+            let now = coordinator.wall.now();
+            assert!(now >= before && now < before + 60_000, "{now} vs {before}");
+        }
     }
 }
