@@ -3423,13 +3423,10 @@ mod tests {
         /// Whether the host of a project on one answers this pass; `None` leaves the fleet's
         /// view as it is, which reads every host as not answering.
         host_online: Option<bool>,
-        /// The host's workspaces still to be removed, as its view gives them while
-        /// `host_online` is set.
-        to_remove: Vec<HostWorkspace>,
     }
 
     /// The fleet's view with a host that answers, or does not.
-    struct HostOnline<'a>(&'a StoreView, bool, &'a [HostWorkspace]);
+    struct HostOnline<'a>(&'a StoreView, bool);
 
     impl FleetView for HostOnline<'_> {
         fn workspaces_named(&self, p: ProjectId, n: &str) -> Vec<&Record<Workspace>> {
@@ -3464,9 +3461,6 @@ mod tests {
         }
         fn held(&self, target: Target) -> Option<&MachineHeld> {
             self.0.held(target)
-        }
-        fn to_remove(&self) -> Vec<HostWorkspace> {
-            self.2.to_vec()
         }
     }
 
@@ -3579,7 +3573,6 @@ mod tests {
                 memo: Memo::default(),
                 credential: None,
                 host_online: None,
-                to_remove: Vec::new(),
             }
         }
 
@@ -3603,11 +3596,7 @@ mod tests {
         }
 
         fn pass(&mut self) -> PassReport {
-            let hosted = HostOnline(
-                &self.view,
-                self.host_online.unwrap_or(false),
-                &self.to_remove,
-            );
+            let hosted = HostOnline(&self.view, self.host_online.unwrap_or(false));
             let view: &dyn FleetView = match self.host_online {
                 Some(_) => &hosted,
                 None => &self.view,
@@ -3783,10 +3772,19 @@ mod tests {
             assert_eq!(tidies(&rig), 1);
             rig.pass();
             assert_eq!(tidies(&rig), 2);
+            // Whatever the config says: one that does not load, and one that cannot be read.
+            rig.hub.lock().config = format!("{CONFIG}  autonomy: nonsense\n");
+            rig.pass();
+            assert!(rig.status().idle.is_some());
+            assert_eq!(tidies(&rig), 3);
+            rig.hub.lock().config = CONFIG.into();
+            rig.hub.fail("git/ref/heads/main", 1);
+            rig.pass();
+            assert_eq!(tidies(&rig), 4);
             rig.lease = LeaseState::Unknown { reason: "x" };
             rig.guard = Box::new(Lost);
             rig.pass();
-            assert_eq!(tidies(&rig), 2);
+            assert_eq!(tidies(&rig), 4);
         }
 
         #[test]
@@ -3802,8 +3800,8 @@ mod tests {
                     "Vims cannot be reached, so the workspace may still be running".into(),
                 ),
             };
-            rig.host_online = Some(false);
-            rig.to_remove = vec![left.clone()];
+            // Read from the worker when the status is written, after the pass has acted.
+            rig.worker.inner.on_to_remove(vec![left.clone()]);
             rig.pass();
             assert_eq!(rig.status().to_remove, vec![left]);
             // A status that does not hold the lease lists none.

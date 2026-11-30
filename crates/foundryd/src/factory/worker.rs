@@ -2529,6 +2529,12 @@ mod tests {
         fn keep(&self, w: WorkspaceId) -> Result<(), WorkerError> {
             self.worker.keep(w)
         }
+        fn tidy(&self) {
+            self.worker.tidy();
+        }
+        fn to_remove(&self) -> Vec<HostWorkspace> {
+            self.worker.to_remove()
+        }
     }
 
     impl HostWorker for HostFake {
@@ -2578,6 +2584,38 @@ mod tests {
         };
         assert_eq!(creates(&fleet), vec![on_machine]);
         assert_eq!(creates(&host.worker), vec![on_vims]);
+    }
+
+    #[test]
+    fn a_routed_tidy_and_what_is_left_to_remove_reach_the_host_and_the_fleet_has_none() {
+        let (fleet, host) = (FakeWorker::new(), the_host());
+        let left = HostWorkspace {
+            kind: HostKind::Vims,
+            run: "acme__widgets__7__1".parse().unwrap(),
+            name: "fac/7-1".into(),
+            waits_on: None,
+        };
+        host.worker.on_to_remove(vec![left.clone()]);
+        let routed = Routed {
+            fleet: &fleet,
+            host: Some(&host),
+        };
+        routed.tidy();
+        assert_eq!(routed.to_remove(), vec![left]);
+        let tidied = |worker: &FakeWorker| {
+            worker
+                .host_calls()
+                .iter()
+                .filter(|(_, call)| *call == HostCall::Tidy)
+                .count()
+        };
+        assert_eq!(tidied(&host.worker), 1);
+        assert_eq!(tidied(&fleet), 1);
+        let fleet_only = Routed {
+            fleet: &fleet,
+            host: None,
+        };
+        assert!(fleet_only.to_remove().is_empty());
     }
 
     #[test]

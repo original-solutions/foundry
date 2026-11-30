@@ -3551,14 +3551,25 @@ mod tests {
         }
 
         #[test]
-        fn a_stuck_comment_on_a_host_says_when_its_kept_workspace_is_removed_and_on_the_fleet_does_not()
-         {
-            for (host, says) in [(None, false), (Some(HostKind::Vims), true)] {
+        fn a_stuck_comment_says_when_a_kept_host_workspace_is_removed_and_only_then() {
+            // A run claimed at Vims with a workspace kept says so; a fleet run, and a Vims run
+            // that has no workspace, do not.
+            for (claimed, worktree, says) in [
+                (None, true, false),
+                (Some("vims"), true, true),
+                (Some("vims"), false, false),
+            ] {
                 let mut rig = Rig::new();
-                rig.project.host = host;
+                rig.project.host = Some(HostKind::Vims);
                 let run = run_id(1);
                 building(&rig, &run);
                 let mut at = progress(&rig, &run, State::Building);
+                if let Some(claimed) = claimed {
+                    at.machine = Some(claimed.into());
+                }
+                if !worktree {
+                    at.worktree = None;
+                }
                 let _ = go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
                 let comments = rig.sim.comments();
                 let stuck = comments
@@ -3571,7 +3582,7 @@ mod tests {
                         "Its Vims workspace is stopped and kept. It is removed when this issue leaves `factory:stuck`, or 14 days after the stop, whichever comes first."
                     ),
                     says,
-                    "{stuck}"
+                    "{claimed:?} {worktree}: {stuck}"
                 );
             }
         }

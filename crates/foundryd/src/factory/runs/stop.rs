@@ -1107,11 +1107,17 @@ mod tests {
 
     /// A run as `start` leaves it building: approved, claimed, launched, labelled and assigned.
     fn built(rig: &mut Rig, run: &RunId) {
+        let machine = rig.machine.to_string();
+        built_at(rig, run, &machine);
+    }
+
+    /// [`built`], with the claim at `claimed`: a machine's id, or a host's kind.
+    fn built_at(rig: &mut Rig, run: &RunId, claimed: &str) {
         rig.step(run, &format!("approved {LABELED_AT}"));
         rig.write(
             run,
             Event::Claimed {
-                machine: rig.machine.to_string(),
+                machine: claimed.into(),
                 github_user: LOGIN.into(),
             },
         );
@@ -3559,9 +3565,20 @@ mod tests {
                 );
             }
 
+            /// A run claimed at Vims, gone stuck with its workspace kept.
+            fn stuck_vims_run() -> (Rig, RunId) {
+                let mut rig = Rig::new();
+                rig.project.host = Some(foundry_proto::factory::HostKind::Vims);
+                let run = run_id(1);
+                built_at(&mut rig, &run, "vims");
+                rig.write(&run, stop_line());
+                advance(&rig.ctx(), &run).unwrap();
+                assert!(rig.finished(&run));
+                (rig, run)
+            }
+
             /// The stuck run's `finished` time, and a ledger whose wall clock reads `now`.
             fn on_host_at(rig: &mut Rig, run: &RunId) -> (u64, Arc<AtomicU64>) {
-                rig.project.host = Some(foundry_proto::factory::HostKind::Vims);
                 let stopped = rig
                     .events(run)
                     .iter()
@@ -3582,7 +3599,7 @@ mod tests {
 
             #[test]
             fn on_a_host_is_removed_14_days_after_the_stop_though_the_issue_is_still_stuck() {
-                let (mut rig, run) = stuck_run();
+                let (mut rig, run) = stuck_vims_run();
                 let (stopped, now) = on_host_at(&mut rig, &run);
                 now.store(stopped + DAYS_14 - 1, AtomicOrdering::SeqCst);
                 assert_eq!(pass(&rig, &run), ReconcileStep::Unchanged);
@@ -3600,17 +3617,18 @@ mod tests {
 
             #[test]
             fn on_a_host_is_removed_before_14_days_once_the_issue_leaves_stuck() {
-                let (mut rig, run) = stuck_run();
+                let (mut rig, run) = stuck_vims_run();
                 on_host_at(&mut rig, &run);
                 rig.sim.set_labels(&["factory:ready"]);
                 assert!(matches!(pass(&rig, &run), ReconcileStep::Archived { .. }));
             }
 
             #[test]
-            fn on_the_fleet_is_kept_past_14_days_while_the_issue_is_stuck() {
+            fn on_the_fleet_is_kept_past_14_days_while_the_issue_is_stuck_though_the_project_is_now_on_vims()
+             {
                 let (mut rig, run) = stuck_run();
                 let (stopped, now) = on_host_at(&mut rig, &run);
-                rig.project.host = None;
+                rig.project.host = Some(foundry_proto::factory::HostKind::Vims);
                 now.store(stopped + 30 * DAYS_14, AtomicOrdering::SeqCst);
                 assert_eq!(pass(&rig, &run), ReconcileStep::Unchanged);
                 assert_eq!(archives(&rig), 0);

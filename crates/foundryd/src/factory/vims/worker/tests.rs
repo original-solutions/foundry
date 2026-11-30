@@ -690,8 +690,8 @@ fn a_record_of_an_older_generation_is_carried_into_the_new_generations() {
         Rig::scope(),
     )
     .unwrap();
-    rig.on("operation show", NEW_DONE);
-    worker.end_sessions(build_id()).unwrap();
+    rig.on("operation show", NEW_DONE).on("stop", "{}");
+    worker.keep(build_id()).unwrap();
     let held = rig.store.lock().unwrap().host_runs("acme/widgets").unwrap();
     assert_eq!(held.len(), 1);
     assert_eq!(held[0].generation, 9);
@@ -699,7 +699,7 @@ fn a_record_of_an_older_generation_is_carried_into_the_new_generations() {
     assert_eq!(v.workspaces.len(), 1);
     assert_eq!(v.workspaces[0].role, Role::Build);
     assert_eq!(v.workspaces[0].attempts.get("create"), Some(&1));
-    assert!(v.workspaces[0].ending);
+    assert_eq!(v.workspaces[0].attempts.get("stop"), Some(&1));
 }
 
 // The steps after the create.
@@ -1651,8 +1651,9 @@ fn keys_of(rig: &Rig, command: &str) -> Vec<String> {
         .collect()
 }
 
+/// What a status written now lists as still to be removed: the worker's records as they stand.
 fn to_remove(rig: &Rig) -> Vec<HostWorkspace> {
-    view_of(rig, None, Duration::ZERO).to_remove().to_vec()
+    rig.worker().to_remove()
 }
 
 #[test]
@@ -1723,7 +1724,7 @@ fn end_sessions_cancels_what_still_runs_and_keep_then_stops_the_workspace_under_
     rig.on("operation show", r#"{"id":"op_1","status":"running"}"#)
         .on("operation cancel", r#"{"id":"op_c","status":"running"}"#);
     rig.worker().end_sessions(build_id()).unwrap();
-    assert!(rig.entry().ending);
+    assert_eq!(rig.entry().attempts.get("cancel:op_1"), Some(&1));
     let cancels = rig.calls_of("operation cancel");
     assert_eq!(cancels.len(), 1);
     assert_eq!(cancels[0].argv()[2], "op_1");
@@ -1783,7 +1784,6 @@ fn stop_is_pending_while_vims_cannot_be_reached_and_complete_only_after_every_st
     away.tidy();
     assert_eq!(rig.fake.calls().len(), calls);
     let entry = rig.entry();
-    assert!(entry.ending);
     assert_eq!(entry.attempts.get("stop"), Some(&1));
     let waits = to_remove(&rig)[0].waits_on.clone().unwrap();
     assert!(waits.contains("may still be running"), "{waits}");
@@ -1853,7 +1853,11 @@ fn a_resume_is_held_back_until_the_earlier_workspace_is_removed() {
     // A remove that is still running, or whose answer is lost, is no success.
     rig.on("operation show", r#"{"id":"op_rm","status":"running"}"#);
     rig.worker().tidy();
-    assert!(resume().is_err());
+    let Err(WorkerError::Unreachable(said)) = resume() else {
+        panic!("a remove still running is no success");
+    };
+    assert!(said.contains("removed"), "{said}");
+    assert_eq!(rig.calls_of("new").len(), 1);
     // Vims says it has gone: the record lets it go, and the resume is made.
     rig.on("operation show", r#"{"id":"op_rm","status":"succeeded"}"#);
     rig.worker().tidy();
@@ -1948,6 +1952,8 @@ fn a_workspace_whose_create_vims_took_is_found_by_its_key_and_removed() {
 fn a_lost_lease_sends_nothing() {
     let rig = Rig::new();
     set_up(&rig);
+    // A stop owed, recorded while Vims could not be reached, which tidy would carry on.
+    rig.worker_without_vims().keep(build_id()).unwrap();
     let calls = rig.fake.calls().len();
     let lost = VimsWorker::read(
         Some(rig.spy.clone()),
@@ -1962,5 +1968,234 @@ fn a_lost_lease_sends_nothing() {
     assert!(lost.archive(build_id()).is_err());
     lost.tidy();
     assert_eq!(rig.fake.calls().len(), calls);
-    assert!(!rig.entry().ending);
+    assert_eq!(rig.entry().attempts.get("remove"), None);
+}
+
+#[test]
+fn end_sessions_alone_leaves_the_workspace_live_so_it_is_paused_woken_and_not_listed() {
+    // P2 ends a workspace's sessions before it starts one again in the same workspace.
+    let rig = Rig::new();
+    set_up(&rig);
+    assert!(
+        to_remove(&rig).is_empty(),
+        "a workspace that is not ending is not listed"
+    );
+    rig.worker().end_sessions(build_id()).unwrap();
+    assert!(to_remove(&rig).is_empty());
+    rig.on("pause", "{}").on("start", "{}");
+    rig.worker().rest(build_id()).unwrap();
+    assert!(to_remove(&rig).is_empty());
+    rig.worker().wake(build_id()).unwrap();
+    assert_eq!(keys_of(&rig, "pause"), [format!("{KEY}/pause:1/1")]);
+    assert_eq!(keys_of(&rig, "start"), [format!("{KEY}/start:1/1")]);
+}
+
+#[test]
+fn a_change_vims_answers_with_a_workspace_not_yet_there_waits_and_is_seen_through_by_show() {
+    let rig = Rig::new();
+    set_up(&rig);
+    // A start answered "starting" is no wake yet.
+    rig.on("pause", "{}");
+    rig.worker().rest(build_id()).unwrap();
+    rig.on(
+        "start",
+        r#"{"workspace":{"id":"wsp_1","status":"starting"}}"#,
+    );
+    assert!(matches!(
+        rig.worker().wake(build_id()),
+        Err(WorkerError::Unreachable(_))
+    ));
+    rig.on("show", r#"{"id":"wsp_1","status":"running"}"#);
+    rig.worker().wake(build_id()).unwrap();
+    assert_eq!(rig.calls_of("start").len(), 1);
+    // A stop answered "stopping" leaves the Stop pending until Vims shows it stopped.
+    rig.on("stop", r#"{"id":"wsp_1","status":"stopping"}"#);
+    rig.worker().keep(build_id()).unwrap();
+    assert!(to_remove(&rig)[0].waits_on.is_some());
+    rig.on("show", r#"{"id":"wsp_1","status":"stopping"}"#);
+    rig.worker().tidy();
+    assert!(to_remove(&rig)[0].waits_on.is_some());
+    rig.on("show", r#"{"id":"wsp_1","status":"stopped"}"#);
+    rig.worker().tidy();
+    assert_eq!(to_remove(&rig)[0].waits_on, None);
+    // A remove answered with the workspace keeps it in the record until Vims no longer has it.
+    rig.on("remove", r#"{"id":"wsp_1","status":"removing"}"#);
+    rig.worker().archive(build_id()).unwrap();
+    assert_eq!(rig.record().len(), 1);
+    rig.on("show", r#"{"id":"wsp_1","status":"removing"}"#);
+    rig.worker().tidy();
+    assert_eq!(rig.record().len(), 1);
+    rig.fake
+        .on("show", Reply::refused("NOT_FOUND", "no such workspace"));
+    rig.worker().tidy();
+    assert!(rig.record().is_empty());
+    assert_eq!(rig.calls_of("stop").len(), 1);
+    assert_eq!(rig.calls_of("remove").len(), 1);
+}
+
+#[test]
+fn a_remove_vims_answers_not_found_lets_the_workspace_go_and_a_resume_be_made() {
+    let rig = Rig::new();
+    set_up(&rig);
+    rig.fake
+        .on("remove", Reply::refused("NOT_FOUND", "no such workspace"));
+    rig.worker().archive(build_id()).unwrap();
+    assert_eq!(rig.calls_of("remove").len(), 1);
+    assert!(rig.record().is_empty());
+    rig.hub.tip("fac/7-1", BRANCH);
+    rig.on("templates show", TEMPLATE).on("new", NEW_OP);
+    rig.worker()
+        .create(VIMS, existing(&resume_name(&run(), 1), "fac/7-1"))
+        .unwrap();
+}
+
+#[test]
+fn a_stop_refused_on_a_workspace_vims_shows_stopped_is_done_and_not_sent_again() {
+    let rig = Rig::new();
+    set_up(&rig);
+    rig.fake.on(
+        "stop",
+        Reply::refused("PRECONDITION_FAILED", "already stopped"),
+    );
+    rig.on("show", r#"{"id":"wsp_1","status":"stopped"}"#);
+    rig.worker().keep(build_id()).unwrap();
+    assert_eq!(to_remove(&rig)[0].waits_on, None);
+    rig.worker().tidy();
+    assert_eq!(rig.calls_of("stop").len(), 1);
+    assert_eq!(rig.entry().attempts.get("stop"), Some(&1));
+}
+
+#[test]
+fn a_start_refused_for_anything_but_a_limit_stands_only_when_the_workspace_does_not_run() {
+    let rig = Rig::new();
+    set_up(&rig);
+    rig.on("pause", "{}");
+    rig.worker().rest(build_id()).unwrap();
+    rig.fake
+        .on("start", Reply::refused("PRECONDITION_FAILED", "running"));
+    rig.on("show", r#"{"id":"wsp_1","status":"running"}"#);
+    rig.worker().wake(build_id()).unwrap();
+    rig.worker().wake(build_id()).unwrap();
+    assert_eq!(rig.calls_of("start").len(), 1, "awake: no second start");
+
+    let rig = Rig::new();
+    set_up(&rig);
+    rig.on("pause", "{}");
+    rig.worker().rest(build_id()).unwrap();
+    rig.fake.on("start", Reply::refused("UNAUTHORIZED", "no"));
+    rig.on("show", r#"{"id":"wsp_1","status":"stopped"}"#);
+    let Err(WorkerError::Failed(said)) = rig.worker().wake(build_id()) else {
+        panic!("a lasting refusal of a start fails");
+    };
+    assert!(said.contains("UNAUTHORIZED"), "{said}");
+    assert_eq!(rig.entry().attempts.get("start:1"), Some(&1));
+}
+
+#[test]
+fn a_create_whose_outcome_cannot_be_told_keeps_its_workspace_listed_and_holds_back_a_resume() {
+    for (list, show) in [
+        (Reply::timeout(), None),
+        (
+            Reply::ok(r#"[{"id":"op_new","status":"running"}]"#),
+            Some(r#"{"id":"op_new","status":"running"}"#),
+        ),
+    ] {
+        let rig = Rig::new();
+        rig.on("templates show", TEMPLATE);
+        rig.fake.on("new", Reply::timeout());
+        rig.create_build().unwrap();
+        rig.fake.on("operation list", list);
+        if let Some(show) = show {
+            rig.on("operation show", show);
+        }
+        rig.worker().archive(build_id()).unwrap();
+        assert_eq!(rig.record().len(), 1);
+        assert!(to_remove(&rig)[0].waits_on.is_some());
+        rig.hub.tip("fac/7-1", BRANCH);
+        assert!(matches!(
+            rig.worker()
+                .create(VIMS, existing(&resume_name(&run(), 1), "fac/7-1")),
+            Err(WorkerError::Unreachable(_))
+        ));
+        assert!(rig.calls_of("remove").is_empty());
+    }
+}
+
+#[test]
+fn a_removal_waits_while_what_runs_in_the_workspace_is_being_cancelled() {
+    let rig = Rig::new();
+    fetching(&rig);
+    rig.on("operation show", r#"{"id":"op_1","status":"running"}"#)
+        .on("operation cancel", r#"{"id":"op_c","status":"running"}"#);
+    rig.worker().archive(build_id()).unwrap();
+    assert!(rig.calls_of("remove").is_empty());
+    let waits = to_remove(&rig)[0].waits_on.clone().unwrap();
+    assert!(waits.contains("waits until nothing runs"), "{waits}");
+    rig.on("operation show", r#"{"id":"op_1","status":"cancelled"}"#)
+        .on("remove", "{}");
+    rig.worker().tidy();
+    assert_eq!(keys_of(&rig, "remove"), [format!("{KEY}/remove/1")]);
+    assert!(rig.record().is_empty());
+}
+
+#[test]
+fn an_ending_workspace_sends_no_further_setup_step_and_no_pause() {
+    let rig = Rig::new();
+    fetching(&rig);
+    rig.on(
+        "operation show",
+        r#"{"id":"op_1","status":"succeeded","exitCode":0}"#,
+    )
+    .on("stop", "{}");
+    rig.worker().keep(build_id()).unwrap();
+    let (execs, calls) = (rig.calls_of("exec").len(), rig.fake.calls().len());
+    rig.worker().advance(build_id()).unwrap();
+    rig.worker().rest(build_id()).unwrap();
+    assert_eq!(rig.calls_of("exec").len(), execs);
+    assert!(rig.calls_of("pause").is_empty());
+    assert_eq!(rig.fake.calls().len(), calls);
+}
+
+#[test]
+fn a_later_attempt_of_the_issue_waits_for_the_earlier_attempt_s_workspace_and_another_issue_does_not()
+ {
+    let rig = Rig::new();
+    set_up(&rig);
+    rig.worker_without_vims().keep(build_id()).unwrap();
+    let attempt = |issue: u64, n: u32| {
+        let run = RunId::new("acme/widgets", issue, n).unwrap();
+        let mut request = new_branch(&format!("fac/{issue}-{n}"), "main");
+        request.tag.run = run.to_string();
+        rig.worker().create(VIMS, request)
+    };
+    let Err(WorkerError::Unreachable(said)) = attempt(7, 2) else {
+        panic!("attempt 2 waits while attempt 1's workspace may still run");
+    };
+    assert!(said.contains("removed"), "{said}");
+    rig.on("templates show", TEMPLATE).on("new", NEW_OP);
+    attempt(8, 1).unwrap();
+    assert_eq!(rig.calls_of("new").len(), 2, "issue 8's build is made");
+    // Attempt 1's workspace has gone: attempt 2 is made.
+    rig.on("stop", "{}").on("remove", "{}");
+    rig.worker().archive(build_id()).unwrap();
+    rig.on("templates show", TEMPLATE).on("new", NEW_OP);
+    attempt(7, 2).unwrap();
+    assert_eq!(rig.calls_of("new").len(), 3);
+}
+
+#[test]
+fn what_is_left_to_remove_is_read_from_the_records_as_the_worker_has_just_written_them() {
+    let rig = Rig::new();
+    set_up(&rig);
+    let worker = rig.worker();
+    assert!(worker.to_remove().is_empty());
+    rig.on("remove", r#"{"id":"op_rm","status":"running"}"#);
+    worker.archive(build_id()).unwrap();
+    let listed = worker.to_remove();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].run, run());
+    assert!(listed[0].waits_on.as_deref().unwrap().contains("removal"));
+    rig.on("operation show", r#"{"id":"op_rm","status":"succeeded"}"#);
+    worker.tidy();
+    assert!(worker.to_remove().is_empty());
 }
