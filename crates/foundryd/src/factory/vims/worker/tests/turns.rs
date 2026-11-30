@@ -2423,3 +2423,17 @@ fn a_sleep_start_waits_while_foundry_s_own_count_leaves_no_room() {
             .is_some_and(|why| why.contains("vcpu_limit"))
     );
 }
+
+/// A sleep start leaves its own workspace out of the vCPU count: Vims put it to sleep, so it
+/// does not hold the room its start needs (#364).
+#[test]
+fn a_sleep_start_leaves_its_own_workspace_out_of_the_room_it_counts() {
+    let rig = Rig::new();
+    asleep_with_a_turn(&rig);
+    rig.running(8);
+    rig.on("start", r#"{"id":"op_s1","status":"running"}"#);
+    // 4 in use by run 8 under 8: the start's 4 fits once its own workspace is left out.
+    rig.paced(8, 100).tidy();
+    assert_eq!(keys_of(&rig, "start"), [format!("{KEY}/start:1/1")]);
+    assert_eq!(rig.place(&rig.paced(8, 100)).waits_on, None);
+}
