@@ -7109,14 +7109,15 @@ mod tests {
             assert!(!rig.finished(run));
         }
 
-        /// The pass past the limit: the run goes stuck as one that failed at launch, with no
-        /// resume spent and nothing asked of the session's machine but the probe.
+        /// The pass past the limit: the run goes stuck under the code of one that failed at
+        /// launch, saying its first turn never showed, with no resume spent and nothing asked of
+        /// the session's machine but the probe.
         fn goes_stuck(rig: &Rig, run: &RunId) {
             say(rig, "Still working on the tests.");
             assert_eq!(
                 pass(rig, run),
                 ResumeStep::Stuck {
-                    reason: messages::session_failed_at_launch(&session())
+                    reason: first_turn_unshown(&session())
                 }
             );
             assert!(interruptions(rig, run).is_empty());
@@ -7226,11 +7227,18 @@ mod tests {
             waits(&rig, &run);
             minutes(&rig, 15);
             say(&rig, DONE_MESSAGE);
+            let reason = first_turn_unshown(&session());
             assert_eq!(
                 pass(&rig, &run),
                 ResumeStep::Stuck {
-                    reason: messages::session_failed_at_launch(&session())
+                    reason: reason.clone()
                 }
+            );
+            // The public reason says what happened, not that the session never launched.
+            assert_eq!(
+                reason,
+                "the build session 00000000 wrote its first turn, and its turn record did not \
+                 show for 15 minutes"
             );
             let stuck = rig
                 .events(&run)
@@ -7251,7 +7259,61 @@ mod tests {
             );
             assert!(recorded.contains("pull/12"), "{recorded}");
             let comment = the_stuck_comment(&rig);
+            assert!(comment.contains(&reason), "{comment}");
+            assert!(!comment.contains("failed when it launched"), "{comment}");
             assert!(comment.contains("pull/12"), "{comment}");
+        }
+
+        /// The comment's post fails after the decision: the next pass finishes the stuck path
+        /// with the same words, and reads the answered turn again for the person, as a session
+        /// that ended badly has its turn read again.
+        #[test]
+        fn a_waited_out_turn_cut_short_after_its_decision_keeps_what_was_answered() {
+            let (rig, run) = answered_and_not_shown();
+            waits(&rig, &run);
+            minutes(&rig, 15);
+            say(&rig, DONE_MESSAGE);
+            rig.sim.fail("could not finish this issue", 1);
+            assert!(advance(&rig.ctx(), &run).is_err());
+            assert!(!rig.finished(&run));
+            say(&rig, DONE_MESSAGE);
+            let reason = first_turn_unshown(&session());
+            assert_eq!(pass(&rig, &run), ResumeStep::Stuck { reason });
+            assert!(rig.finished(&run));
+            let stuck = rig
+                .events(&run)
+                .into_iter()
+                .find(|e| e.event == "stuck")
+                .unwrap();
+            assert_eq!(stuck.cause.unwrap()["reason"], STUCK_AT_LAUNCH);
+            let recorded = stuck.data["reason"].as_str().unwrap();
+            assert!(recorded.contains("pull/12"), "{recorded}");
+            assert!(
+                recorded.contains("its turn record did not show for 15 minutes"),
+                "{recorded}"
+            );
+            let comment = the_stuck_comment(&rig);
+            assert!(comment.contains("pull/12"), "{comment}");
+            assert_eq!(rig.worker.calls(), vec![probe(1), probe(1), probe(1)]);
+        }
+
+        /// A session that failed at launch with an error answered after a wait was recorded is
+        /// not asked again when its stuck path is finished: only a waited-out answered turn is.
+        #[test]
+        fn a_stuck_path_at_launch_cut_short_after_a_wait_asks_nothing_more() {
+            let (rig, run) = answered_and_not_shown();
+            waits(&rig, &run);
+            never_written(&rig);
+            rig.sim.fail("could not finish this issue", 1);
+            assert!(advance(&rig.ctx(), &run).is_err());
+            assert_eq!(
+                pass(&rig, &run),
+                ResumeStep::Stuck {
+                    reason: messages::session_failed_at_launch(&session())
+                }
+            );
+            assert!(rig.finished(&run));
+            assert_eq!(rig.worker.calls(), vec![probe(1), probe(1)]);
         }
 
         #[test]
