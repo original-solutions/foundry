@@ -745,7 +745,11 @@ mod tests {
             vec![heard.status(peer, 1, 1)],
         ));
         let mut cx = Context::from_waker(Waker::noop());
+        // The store held across the poll: the store's thread cannot end the write, and the
+        // take its wait, before the poll returns, however loaded the machine is.
+        let held = lock(&heard.peers.inner.store);
         assert!(matches!(taking.as_mut().poll(&mut cx), Poll::Pending));
+        drop(held);
         let end = std::time::Instant::now() + Duration::from_secs(20);
         loop {
             let stored = lock(&heard.peers.inner.store)
