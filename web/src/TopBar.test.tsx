@@ -10,8 +10,8 @@ import type { FleetAlertsSummary } from "./attention/AttentionList";
 
 const two = settings({
   machines: [
-    { id: ME, name: "studio", address: "" },
-    { id: OTHER, name: "laptop", address: "" },
+    { id: ME, name: "studio", address: "", key: "" },
+    { id: OTHER, name: "laptop", address: "", key: "" },
   ],
 });
 

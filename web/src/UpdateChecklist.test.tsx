@@ -25,9 +25,9 @@ const GONE = "machine-4";
 
 const three = settings({
   machines: [
-    { id: ME, name: "studio", address: "" },
-    { id: OTHER, name: "laptop", address: "" },
-    { id: THIRD, name: "mini", address: "" },
+    { id: ME, name: "studio", address: "", key: "" },
+    { id: OTHER, name: "laptop", address: "", key: "" },
+    { id: THIRD, name: "mini", address: "", key: "" },
   ],
 });
 

@@ -16,8 +16,8 @@ afterEach(() => {
 
 const limited = settings({
   machines: [
-    { id: ME, name: "studio", address: "" },
-    { id: OTHER, name: "laptop", address: "" },
+    { id: ME, name: "studio", address: "", key: "" },
+    { id: OTHER, name: "laptop", address: "", key: "" },
   ],
   priority: [ME, OTHER],
   limits: { [OTHER]: { max_sessions: 4, max_load_per_core: 1.5, min_free_disk: 20_000_000_000 } },
@@ -221,7 +221,7 @@ describe("SettingsMachine", () => {
 
   it("compares the name as text, so a name of digits typed another way is a change", async () => {
     const calls = mockFetch(new Response(null, { status: 204 }));
-    const given = settings({ ...limited, machines: [limited.machines[0], { id: OTHER, name: "1", address: "" }] });
+    const given = settings({ ...limited, machines: [limited.machines[0], { id: OTHER, name: "1", address: "", key: "" }] });
     await show(OTHER, { given });
     type("Name", "01");
     expect(bar()?.textContent).toContain("Name 1 → 01");
@@ -282,7 +282,7 @@ describe("SettingsMachine", () => {
   });
 
   it("locks the name, limits and Clear limits, and offers no Remove, for a machine the machine list does not hold", async () => {
-    const given = settings({ machines: [{ id: ME, name: "studio", address: "" }], priority: [ME] });
+    const given = settings({ machines: [{ id: ME, name: "studio", address: "", key: "" }], priority: [ME] });
     await show(OTHER, { given });
     expect(screen.getByText(/does not hold this machine yet/)).toBeDefined();
     expect(field("Name").disabled).toBe(true);
@@ -316,7 +316,7 @@ describe("SettingsMachine", () => {
     await renderApp(<Live />);
     return (next: Partial<SharedSettings>) => act(() => change({ ...limited, seq: 2, ...next }));
   }
-  const renamed = (name: string) => ({ machines: [limited.machines[0], { id: OTHER, name, address: "" }] });
+  const renamed = (name: string) => ({ machines: [limited.machines[0], { id: OTHER, name, address: "", key: "" }] });
 
   it("lets untouched fields follow the settings as they change", async () => {
     const change = await live();

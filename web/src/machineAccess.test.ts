@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { MachineHeld } from "./api";
 import type { MachineView } from "./fleet";
 import { hostTokenAccess, machineAccess } from "./machineAccess";
 import { integrationOf } from "./integrations";
@@ -33,7 +34,7 @@ describe("machineAccess", () => {
 });
 
 describe("hostTokenAccess", () => {
-  const access = (protocols: Record<string, number>, here: string | undefined = ME, id = OTHER) => hostTokenAccess(machine(id), protocols, here, integrationOf("vims")!, { logins: [], skill: false, vims: false });
+  const access = (protocols: Record<string, number>, here: string | undefined = ME, id = OTHER) => hostTokenAccess(machine(id), protocols, here, integrationOf("vims")!, { logins: [], skill: false, default: null, gateway: null, vims: false });
 
   it("is editable on a machine whose link speaks the host's protocol", () => {
     expect(access({ [OTHER]: 8 })).toEqual({ editable: true });
@@ -58,7 +59,7 @@ describe("hostTokenAccess", () => {
 
 describe("hostTokenAccess and the held flag", () => {
   const vims = integrationOf("vims")!;
-  const held = (extra: object = {}) => ({ logins: [], skill: false, ...extra });
+  const held = (extra: Partial<MachineHeld> = {}): MachineHeld => ({ logins: [], skill: false, default: null, gateway: null, vims: null, ...extra });
   const access = (h: ReturnType<typeof held> | undefined, here: string | undefined = ME, id = OTHER) => hostTokenAccess(machine(id), { [id]: 8 }, here, vims, h);
 
   it("locks as older a peer on protocol 8 whose held record reports no flag for the host", () => {

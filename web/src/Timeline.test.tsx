@@ -66,7 +66,7 @@ afterEach(() => {
 const traced = new Set(["s1", "s2", "s3"]);
 
 /** Both machines the records are on are listed, since a machine the list does not hold shows nothing. */
-const listed = () => settings({ machines: [{ id: ME, name: "studio", address: "" }, { id: OTHER, name: "laptop", address: "" }] });
+const listed = () => settings({ machines: [{ id: ME, name: "studio", address: "", key: "" }, { id: OTHER, name: "laptop", address: "", key: "" }] });
 
 function show(onSteps = vi.fn(), all = records) {
   render(

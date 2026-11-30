@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FactoryStatus, ProjectFactory } from "./api";
 import { checkSettings, githubRepo, issueUrl, keepAnswer, parseRun, settingsLine, stillKept, tally, useFactoryOverview } from "./factory";
 import { json, mockFetch } from "./test-utils";
+import { heldUp, liveRun, waitingIssue } from "./test-fixtures";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -56,12 +57,13 @@ describe("tally", () => {
     gate_infra: [],
     finished: [],
     foreign: [],
+    credential: null,
   };
-  const run = { run: "a__b__1__1", title: "t", step: "s", machine: "m", gate_retries_used: 0, minutes_used: 0, workspaces: [], sessions: [] };
+  const run = liveRun({ run: "a__b__1__1", title: "t", step: "s", machine: "m", gate_retries_used: 0, minutes_used: 0, workspaces: [], sessions: [] });
 
   it("counts each station across the statuses, and a missing status as nothing", () => {
-    const one = { ...empty, ready: [{ issue: 1, title: "a", reason: "r" }], runs: [run], finished: [{ run: "a__b__2__1", title: "x", outcome: "pr-open" as const, pr_end: null, pr_url: null }] };
-    const two = { ...empty, ready: [{ issue: 3, title: "b", reason: "r" }], held_up: [{ run: "a__b__4__1", kind: "stuck" as const, reason: "r" }] };
+    const one = { ...empty, ready: [waitingIssue({ issue: 1, title: "a", reason: "r" })], runs: [run], finished: [{ run: "a__b__2__1", title: "x", outcome: "pr-open" as const, pr_end: null, pr_url: null }] };
+    const two = { ...empty, ready: [waitingIssue({ issue: 3, title: "b", reason: "r" })], held_up: [heldUp({ run: "a__b__4__1", kind: "stuck" as const, reason: "r" })] };
     expect(tally([one, undefined, two])).toEqual({ ready: 2, building: 1, held: 1, finished: 1 });
   });
 

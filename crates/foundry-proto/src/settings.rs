@@ -20,6 +20,7 @@ use crate::ids::{MachineId, ProjectId, ScheduleId};
 
 /// Settings every machine shares, changed only through the acting coordinator.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct SharedSettings {
     /// The highest number this copy holds. A copy with a higher one replaces a held copy.
     pub seq: u64,
@@ -46,9 +47,11 @@ pub struct SharedSettings {
     /// [`FACTORY_SINCE`](crate::messages::FACTORY_SINCE), and not written when unset, so a copy
     /// without them is written as it was before them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub factory: Option<FactorySettings>,
     /// Each project's factory setting, by project.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[cfg_attr(test, ts(optional, as = "Option<BTreeMap<ProjectId, ProjectFactory>>"))]
     pub project_factory: BTreeMap<ProjectId, ProjectFactory>,
     /// The highest number each coordinator gave a factory edit that this copy includes: the
     /// factory counterpart of `seen`. A protocol 4 machine passes `seen` on without the factory
@@ -60,14 +63,17 @@ pub struct SharedSettings {
     /// it, and not written when empty. Boxed so a settings message stays within the size the
     /// other peer messages are held to.
     #[serde(default, skip_serializing_if = "is_unseen")]
+    #[cfg_attr(test, ts(optional, as = "Option<Box<BTreeMap<MachineId, u64>>>"))]
     pub factory_seen: Box<BTreeMap<MachineId, u64>>,
     /// Each host's fleet settings, by host kind. Never sent to a peer before
     /// [`HOSTS_SINCE`](crate::messages::HOSTS_SINCE), and not written when empty, so a copy
     /// without them is written as it was before them.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[cfg_attr(test, ts(optional, as = "Option<BTreeMap<HostKind, HostSettings>>"))]
     pub host: BTreeMap<HostKind, HostSettings>,
     /// Each project's host setting, by project.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[cfg_attr(test, ts(optional, as = "Option<BTreeMap<ProjectId, ProjectHost>>"))]
     pub project_host: BTreeMap<ProjectId, ProjectHost>,
     /// The highest number each coordinator gave a host edit that this copy includes: the host
     /// counterpart of `factory_seen`, for the same reason. A machine before
@@ -77,11 +83,13 @@ pub struct SharedSettings {
     /// a peer on [`HOSTS_SINCE`](crate::messages::HOSTS_SINCE) or later; never sent to a peer
     /// before it, and not written when empty. Boxed, as the factory `seen` is.
     #[serde(default, skip_serializing_if = "is_unseen")]
+    #[cfg_attr(test, ts(optional, as = "Option<Box<BTreeMap<MachineId, u64>>>"))]
     pub host_seen: Box<BTreeMap<MachineId, u64>>,
     /// Each scheduled task, by id. Never sent to a peer before
     /// [`SCHEDULES_SINCE`](crate::messages::SCHEDULES_SINCE), and not written when empty, so a
     /// copy with none is written as it was before them.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[cfg_attr(test, ts(optional, as = "Option<BTreeMap<ScheduleId, Schedule>>"))]
     pub schedules: BTreeMap<ScheduleId, Schedule>,
     /// The highest number each coordinator gave a schedule edit that this copy includes: the
     /// schedule counterpart of `host_seen`, for the same reason. A machine before
@@ -90,6 +98,7 @@ pub struct SharedSettings {
     /// copy from a peer on [`SCHEDULES_SINCE`](crate::messages::SCHEDULES_SINCE) or later; never
     /// sent to a peer before it, and not written when empty. Boxed, as the other `seen` maps are.
     #[serde(default, skip_serializing_if = "is_unseen")]
+    #[cfg_attr(test, ts(optional, as = "Option<Box<BTreeMap<MachineId, u64>>>"))]
     pub schedule_seen: Box<BTreeMap<MachineId, u64>>,
 }
 
@@ -152,6 +161,7 @@ impl SharedSettings {
 
 /// The id a machine gives an edit it sends to the acting coordinator.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(type = "string"))]
 #[serde(transparent)]
 pub struct EditId(pub uuid::Uuid);
 
@@ -217,6 +227,7 @@ fn is_false(value: &bool) -> bool {
 /// One first-level setting. Written as text: `machine:<id>`, `priority`, `project:<id>`,
 /// `limits:<id>`, `factory`, `factory:<project id>`, `host:<kind>`, `host:<project id>` or `schedule:<id>`.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(type = "string"))]
 pub enum SettingKey {
     Machine(MachineId),
     Priority,
@@ -270,6 +281,7 @@ impl SettingKey {
 /// What a stamp is kept for: a setting, or the "setting overwritten" item about one. Written
 /// as the setting's key, or `overwritten:<key>`. An item is never about another item.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(type = "string"))]
 pub enum StampKey {
     Setting(SettingKey),
     Overwritten(SettingKey),
@@ -374,6 +386,7 @@ as_text!(StampKey);
 /// coordinator. Of two stamps the greater wins: the higher `seq`, then on an equal `seq` the
 /// lower `by`, so every machine picks the same one whatever order copies reach it in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Stamp {
     pub seq: u64,
     pub by: MachineId,
@@ -409,6 +422,7 @@ impl PartialOrd for Stamp {
 
 /// The value of one setting that is not an overwritten item.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "setting", content = "value", rename_all = "snake_case")]
 pub enum SettingValue {
     Machine(Machine),
@@ -425,6 +439,7 @@ pub enum SettingValue {
 /// Two sides of a split both edited a setting: the value that holds and the one it replaced.
 /// `None` is a removed setting.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Overwritten {
     pub kept: Option<SettingValue>,
     pub lost: Option<SettingValue>,
@@ -556,6 +571,7 @@ impl Edit {
 
 /// A day of the week, written `mon` to `sun`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
 pub enum Day {
     Mon,
@@ -571,6 +587,7 @@ pub enum Day {
 /// `0..=59`; the route that takes a schedule checks the range, and a peer's copy is read as it
 /// is written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "every", rename_all = "lowercase")]
 pub enum When {
     /// Every day.
@@ -584,6 +601,7 @@ pub enum When {
 /// A scheduled task: a prompt a project runs at set times. `armed` and `fired` feed only the
 /// due rule; nothing sorts by them.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Schedule {
     pub id: ScheduleId,
     pub project: ProjectId,
@@ -604,6 +622,7 @@ pub struct Schedule {
 
 /// A machine in the fleet.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Machine {
     pub id: MachineId,
     pub name: String,
@@ -617,6 +636,7 @@ pub struct Machine {
 
 /// A repo and a name.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Project {
     pub id: ProjectId,
     pub name: String,
@@ -626,6 +646,7 @@ pub struct Project {
 
 /// The limits placement keeps a machine under.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Limits {
     pub max_sessions: u32,
     /// A NaN or infinite value fails to serialize.

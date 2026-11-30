@@ -30,6 +30,7 @@ use crate::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 /// let id = foundry_proto::factory::RunId { repo: "Rawphp/SoftFac".into(), issue: 8, attempt: 1 };
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(type = "string"))]
 pub struct RunId {
     repo: String,
     issue: u64,
@@ -114,6 +115,7 @@ fn canonical<T: FromStr>(text: &str) -> Option<T> {
 
 /// A host that makes a run's workspaces itself, in place of a machine of the fleet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
 pub enum HostKind {
     /// Vims.
@@ -168,6 +170,7 @@ impl FromStr for HostKind {
 /// One host's fleet settings, the setting `host:<kind>`, written with the host's `kind` beside
 /// its own fields.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum HostSettings {
     Vims(VimsSettings),
@@ -184,6 +187,7 @@ impl HostSettings {
 
 /// Vims's fleet settings, `host:vims`. A field left out reads as its default.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(default)]
 pub struct VimsSettings {
     /// The repo owners whose projects may be built on Vims.
@@ -208,6 +212,7 @@ impl Default for VimsSettings {
 /// its pause, its login and the host's own options, all at one level. Only the kind must be
 /// written; anything else left out reads as off, not paused and blank.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ProjectHost {
     /// The factory builds the project on the host.
     #[serde(default)]
@@ -232,6 +237,7 @@ impl ProjectHost {
 
 /// A host's own options for one project, tagged by the host's `kind`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum HostOptions {
     Vims(VimsOptions),
@@ -248,6 +254,7 @@ impl HostOptions {
 
 /// Vims's options for one project. A field left out reads as blank, and blank means none.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(default)]
 pub struct VimsOptions {
     /// The template a build workspace is made from.
@@ -585,6 +592,7 @@ pub struct VimsLaunch {
 /// One project's factory as one machine sees it, written by the acting coordinator each pass.
 /// A writer that does not hold the lease says why in `not_holding`, and nothing more.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct FactoryStatus {
     pub project: ProjectId,
     /// The writer's pass count, which only rises.
@@ -615,6 +623,7 @@ pub struct FactoryStatus {
     /// no longer a live run. Not written when empty, so a peer before
     /// [`HOSTS_SINCE`](crate::messages::HOSTS_SINCE) reads the status as it always has.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, ts(optional, as = "Option<Vec<HostWorkspace>>"))]
     pub to_remove: Vec<HostWorkspace>,
     /// The GitHub credential the writer's newest pass acted with. `None` before the first pass,
     /// when the writer holds no token, and in a status from a peer that predates the field.
@@ -624,6 +633,7 @@ pub struct FactoryStatus {
 
 /// A workspace on a host that is still to be removed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct HostWorkspace {
     pub kind: HostKind,
     /// The run it was made for.
@@ -633,12 +643,14 @@ pub struct HostWorkspace {
     /// What is still owed on it before it is stopped or gone, such as a stop that is pending, or
     /// that the host cannot be reached and it may still be running. Not written when nothing is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub waits_on: Option<String>,
 }
 
 /// The GitHub credential a factory pass acts with: the org's GitHub App, by its slug, or a
 /// login, by its name. Neither is a secret. Shown as `app <slug>` or `login <login>`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ActingAs {
     App { slug: String },
@@ -656,6 +668,7 @@ impl fmt::Display for ActingAs {
 
 /// Why a writer does not hold a project's lease.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum NotHolding {
     /// It holds no token for the project's login.
@@ -666,6 +679,7 @@ pub enum NotHolding {
 
 /// An issue, or a run's feedback round, that waits to start, and why.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Waiting {
     pub issue: u64,
     pub title: String,
@@ -677,6 +691,7 @@ pub struct Waiting {
 
 /// A run in progress.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct LiveRun {
     pub run: RunId,
     pub title: String,
@@ -704,20 +719,24 @@ pub struct LiveRun {
     /// Where the run is on its host. Absent for a fleet run, and then not written, so a peer
     /// before [`HOSTS_SINCE`](crate::messages::HOSTS_SINCE) reads every run as it always has.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub host: Option<RunOnHost>,
     /// Whether a `building` run's session has reported its pull request, which now waits on its
     /// gate or its required checks. The label stays `building` until the gate passes, so the
     /// step alone cannot say it. Not written when false, so an older peer reads the run as before.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(test, ts(optional, as = "Option<bool>"))]
     pub gating: bool,
     /// The pull request its session reported, once it has; the newest when a round reported
     /// another. Not written before then, so an older peer reads the run as before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub pr_url: Option<String>,
 }
 
 /// A run's place on its host, as its lease holder sees it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct RunOnHost {
     pub kind: HostKind,
     /// The run's active workspace's name on the host.
@@ -726,11 +745,13 @@ pub struct RunOnHost {
     pub unreachable: bool,
     /// What the run waits on, when it waits. Not written when it waits on nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub waits_on: Option<String>,
 }
 
 /// A run that waits on a person.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct HeldUp {
     pub run: RunId,
     pub kind: HeldUpKind,
@@ -766,6 +787,7 @@ pub struct HeldUp {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum HeldUpKind {
     Stuck,
@@ -774,6 +796,7 @@ pub enum HeldUpKind {
 
 /// A run that ended, and how, as the runner's `finished` event says it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct FinishedRun {
     pub run: RunId,
     pub title: String,
@@ -785,6 +808,7 @@ pub struct FinishedRun {
 
 /// How a run ended: the runner's `Outcome`, written as the runner writes it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "kebab-case")]
 pub enum RunOutcome {
     PrOpen,
@@ -794,6 +818,7 @@ pub enum RunOutcome {
 
 /// How a run's pull request ended: the runner's `PrEnd`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "kebab-case")]
 pub enum PrEnd {
     Merged,
@@ -802,6 +827,7 @@ pub enum PrEnd {
 
 /// An issue claimed by something other than Foundry.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ForeignClaim {
     pub issue: u64,
     pub title: String,
@@ -812,6 +838,7 @@ pub struct ForeignClaim {
 /// The GitHub logins a machine holds a token for, whether it has the `factory-build` skill, its
 /// default login, and which gateway keys it holds. Names only: no value is in the record.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct MachineHeld {
     pub logins: Vec<String>,
     pub skill: bool,
@@ -840,6 +867,7 @@ impl MachineHeld {
 
 /// Which gateway keys a machine holds.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct GatewayKeys {
     /// The gateway key is set.
     pub key: bool,
@@ -863,6 +891,7 @@ pub struct SessionTurn {
 
 /// The fleet's factory settings. A field left out reads as its default.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(default)]
 pub struct FactorySettings {
     /// Claims are paused for every project.
@@ -930,6 +959,7 @@ impl Default for FactorySettings {
 /// How much of the fleet a project's runs may take beside the others'. A project's share is its
 /// weight: High 4, Normal 2, Low 1.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
 pub enum Priority {
     High,
@@ -956,6 +986,11 @@ impl Priority {
 /// reads the first login. It reads `logins` when present, else a non-empty `login` as a one-item
 /// list.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(as = "ProjectFactoryWrite<'static>", rename = "ProjectFactory")
+)]
 pub struct ProjectFactory {
     /// The factory watches the project.
     pub on: bool,
@@ -985,6 +1020,7 @@ struct ProjectFactoryRead {
 }
 
 #[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "ProjectFactory"))]
 struct ProjectFactoryWrite<'a> {
     on: bool,
     logins: &'a [String],

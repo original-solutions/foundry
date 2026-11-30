@@ -108,7 +108,7 @@ function machines() {
     terminal(OTHER, "t3", "w3", "running"),
     session(OTHER, "s3", "w3", "t3", "waiting_for_you", { model: "opus" }),
   ];
-  return fleet(records, settings({ machines: [{ id: ME, name: "studio", address: "" }, { id: OTHER, name: "laptop", address: "" }] }));
+  return fleet(records, settings({ machines: [{ id: ME, name: "studio", address: "", key: "" }, { id: OTHER, name: "laptop", address: "", key: "" }] }));
 }
 
 /** The list as the app holds it: a Sessions button, a main pane, and the list while it is open. */

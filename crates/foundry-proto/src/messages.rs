@@ -161,6 +161,7 @@ impl PeerMessage {
 
 /// A message from the daemon to the UI, tagged by `type`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum UiMessage {
     /// The full state, sent when the UI connects.
@@ -171,12 +172,15 @@ pub enum UiMessage {
         /// Every machine the daemon serving the UI hears, itself included. None from a daemon
         /// that predates it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(test, ts(optional))]
         online: Option<Vec<MachineId>>,
         /// What each machine holds, as the daemon has it.
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        #[cfg_attr(test, ts(optional, as = "Option<BTreeMap<MachineId, MachineHeld>>"))]
         held: BTreeMap<MachineId, MachineHeld>,
         /// The protocol each machine with an open link speaks, and the daemon itself.
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        #[cfg_attr(test, ts(optional, as = "Option<BTreeMap<MachineId, u16>>"))]
         protocols: BTreeMap<MachineId, u16>,
     },
     /// One record changed.

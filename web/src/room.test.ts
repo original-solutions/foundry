@@ -14,7 +14,7 @@ function machine(id: string, extra: Partial<MachineView> & { load?: number; sess
     name: id,
     listed: true,
     status: "online",
-    sample: { load_per_core: load, free_memory: 8_000_000_000, free_disk: disk, sessions },
+    sample: { load_per_core: load, free_memory: 8_000_000_000, free_disk: disk, sessions, update_refused: null, version: null, update_ready: null },
     workspaces: [],
     ...rest,
   };
@@ -22,17 +22,17 @@ function machine(id: string, extra: Partial<MachineView> & { load?: number; sess
 
 describe("overLimits", () => {
   it("names every limit the sample is at or over, in the order sessions, load, disk, in the daemon's words", () => {
-    const sample = { load_per_core: 1.8, free_memory: 0, free_disk: 5_200_000_000, sessions: 4 };
+    const sample = { load_per_core: 1.8, free_memory: 0, free_disk: 5_200_000_000, sessions: 4, update_refused: null, version: null, update_ready: null };
     expect(overLimits(sample, limits)).toEqual(["sessions 4 at limit 4", "load 1.8 over limit 1.0", "free disk 5.2 GB under limit 10.0 GB"]);
   });
 
   it("names nothing for a sample under every limit", () => {
-    expect(overLimits({ load_per_core: 0.5, free_memory: 0, free_disk: 20_000_000_000, sessions: 3 }, limits)).toEqual([]);
+    expect(overLimits({ load_per_core: 0.5, free_memory: 0, free_disk: 20_000_000_000, sessions: 3, update_refused: null, version: null, update_ready: null }, limits)).toEqual([]);
   });
 
   it("prints a value and its limit apart, never as the same number", () => {
-    expect(overLimits({ load_per_core: 1.004, free_memory: 0, free_disk: 20e9, sessions: 0 }, limits)).toEqual(["load 1.004 over limit 1.0"]);
-    expect(overLimits({ load_per_core: 1, free_memory: 0, free_disk: 20e9, sessions: 0 }, limits)).toEqual(["load 1.0 at limit 1.0"]);
+    expect(overLimits({ load_per_core: 1.004, free_memory: 0, free_disk: 20e9, sessions: 0, update_refused: null, version: null, update_ready: null }, limits)).toEqual(["load 1.004 over limit 1.0"]);
+    expect(overLimits({ load_per_core: 1, free_memory: 0, free_disk: 20e9, sessions: 0, update_refused: null, version: null, update_ready: null }, limits)).toEqual(["load 1.0 at limit 1.0"]);
   });
 });
 

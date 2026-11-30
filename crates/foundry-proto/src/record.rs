@@ -7,6 +7,7 @@ use crate::state::{SessionState, TerminalState};
 
 /// A body written only by its owner machine, under a version that only goes up.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "Rec"))]
 pub struct Record<T> {
     /// The machine that writes this record. No other machine may.
     pub owner: MachineId,
@@ -30,6 +31,7 @@ impl<T> Record<T> {
 
 /// A git worktree and branch on its owner machine.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Workspace {
     pub id: WorkspaceId,
     pub project: ProjectId,
@@ -47,6 +49,7 @@ pub struct Workspace {
 
 /// A PTY in a workspace.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Terminal {
     pub id: TerminalId,
     pub workspace: WorkspaceId,
@@ -59,6 +62,7 @@ pub struct Terminal {
 
 /// Claude Code running in a terminal.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Session {
     pub id: SessionId,
     pub workspace: WorkspaceId,
@@ -75,6 +79,7 @@ pub struct Session {
 
 /// The owner machine's load, memory, disk and session count.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct MachineSample {
     /// The 1-minute load divided by logical cores. A NaN or infinite value fails to serialize.
     #[serde(serialize_with = "crate::serialize_finite")]
@@ -100,6 +105,7 @@ pub struct MachineSample {
 
 /// Any kind of record, tagged by `kind`, so one message can carry several kinds.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AnyRecord {
     Workspace(Record<Workspace>),

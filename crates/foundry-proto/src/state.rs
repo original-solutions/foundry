@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 /// The states an agent session can show, from the spec's state table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum SessionState {
     /// Launched and has not reported yet.
@@ -26,6 +27,7 @@ pub enum SessionState {
 
 /// The states a shell terminal can show.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum TerminalState {
     /// The child process is running.

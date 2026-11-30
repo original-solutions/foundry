@@ -8,8 +8,8 @@ import { json, renderApp } from "./test-utils";
 
 const twoMachines = settings({
   machines: [
-    { id: ME, name: "studio", address: "" },
-    { id: OTHER, name: "laptop", address: "" },
+    { id: ME, name: "studio", address: "", key: "" },
+    { id: OTHER, name: "laptop", address: "", key: "" },
   ],
 });
 
@@ -90,7 +90,7 @@ describe("Machines", () => {
   });
 
   it("says a machine with no workspaces has none, still as a link", async () => {
-    await renderApp(<Machines machines={fleet([sample(ME, 1)], settings({ machines: [{ id: ME, name: "studio", address: "" }] }))} history={{}} here={ME} connected />);
+    await renderApp(<Machines machines={fleet([sample(ME, 1)], settings({ machines: [{ id: ME, name: "studio", address: "", key: "" }] }))} history={{}} here={ME} connected />);
     expect(within(card("studio")).getByRole("link", { name: "0 workspaces · 0 sessions" }).getAttribute("href")).toBe(`/?machine=${ME}`);
   });
 
@@ -197,8 +197,8 @@ describe("Machines", () => {
   describe("the coordinator order", () => {
     const laptopFirst = settings({
       machines: [
-        { id: ME, name: "studio", address: "" },
-        { id: OTHER, name: "laptop", address: "" },
+        { id: ME, name: "studio", address: "", key: "" },
+        { id: OTHER, name: "laptop", address: "", key: "" },
       ],
       priority: [OTHER, ME],
     });
@@ -289,7 +289,7 @@ describe("Machines", () => {
 
     it("has no head and no pick for a fleet of one machine, whose card still starts a task", async () => {
       const onCreate = vi.fn();
-      const one = settings({ machines: [{ id: ME, name: "studio", address: "" }] });
+      const one = settings({ machines: [{ id: ME, name: "studio", address: "", key: "" }] });
       await renderApp(<Machines machines={fleet(bothOnline.slice(0, 4), one, {}, [ME])} history={{}} here={ME} connected onCreate={onCreate} />);
       expect(screen.queryByRole("region", { name: "Next task" })).toBeNull();
       expect(within(card("studio")).queryByText("Foundry's pick")).toBeNull();
@@ -329,7 +329,7 @@ describe("Machines", () => {
 
     it("charts this machine when it is not in the machine list", async () => {
       const sent = stubUsage();
-      const listed = settings({ machines: [{ id: OTHER, name: "laptop", address: "" }] });
+      const listed = settings({ machines: [{ id: OTHER, name: "laptop", address: "", key: "" }] });
       const view = fleet([sample(ME, 1), sample(OTHER, 1)], listed, {}, undefined, ME);
       const mine = view.find((m) => m.id === ME)!;
       expect(mine.listed).toBe(false);

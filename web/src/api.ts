@@ -1,247 +1,71 @@
-// Wire types, matching the serde JSON of foundry-proto, and the calls the UI makes.
+// The wire types are generated from foundry-proto into ./generated/wire (see the wire_ts test there); this file names them for the UI and holds the calls it makes.
+import type {
+  ActingAs,
+  AnyRecord,
+  FactorySettings,
+  FactoryStatus,
+  FinishedRun,
+  ForeignClaim,
+  GatewayKeys,
+  HeldUp,
+  HostSettings,
+  HostWorkspace,
+  Limits,
+  LiveRun,
+  MachineHeld,
+  MachineSample,
+  NotHolding,
+  Priority,
+  Project,
+  ProjectFactory,
+  ProjectHost,
+  Rec,
+  RunOnHost,
+  Session,
+  SessionState,
+  SharedSettings,
+  Terminal,
+  TerminalState,
+  UiMessage,
+  Waiting as FactoryWaiting,
+  Workspace,
+} from "./generated/wire";
 
-export type SessionState = "starting" | "working" | "waiting_for_you" | "idle" | "finished" | "failed" | "stuck" | "unreachable";
-export type TerminalState = "running" | "exited" | "unreachable";
-
-export interface Rec<T> {
-  owner: string;
-  version: number;
-  deleted: boolean;
-  body: T;
-}
-
-export interface Workspace {
-  id: string;
-  project: string;
-  name: string;
-  branch: string;
-  base: string;
-}
-export interface Terminal {
-  id: string;
-  workspace: string;
-  state: TerminalState;
-  exit_code: number | null;
-}
-export interface Session {
-  id: string;
-  workspace: string;
-  terminal: string;
-  model: string;
-  state: SessionState;
-  /** The name a person gave it, shown in place of its first prompt. Absent from an older daemon's record. */
-  name?: string | null;
-}
-export interface MachineSample {
-  load_per_core: number;
-  free_memory: number;
-  free_disk: number;
-  sessions: number;
-  /** The tag the machine's updater refused after rolling it back. Absent from an older daemon's sample. */
-  update_refused?: string | null;
-  /** The version the machine's daemon runs, like `0.9.0`. Absent from an older daemon's sample. */
-  version?: string | null;
-  /** The release waiting on the machine to be installed, like `v0.9.1`. Absent from an older daemon's sample. */
-  update_ready?: string | null;
-}
-
-export type AnyRecord =
-  | ({ kind: "workspace" } & Rec<Workspace>)
-  | ({ kind: "terminal" } & Rec<Terminal>)
-  | ({ kind: "session" } & Rec<Session>)
-  | ({ kind: "machine_sample" } & Rec<MachineSample>);
-
-export interface SharedSettings {
-  seq: number;
-  machines: { id: string; name: string; address: string }[];
-  priority: string[];
-  projects: Project[];
-  limits: Record<string, Limits>;
-  /** The fleet's factory settings. The UI reads them from GET /api/factory; the socket's copy is declared only to keep the wire type whole. */
-  factory?: FactorySettings;
-  /** Each project's factory setting by project id; a project not listed has its factory off. */
-  project_factory?: Record<string, ProjectFactory>;
-  /** The fleet settings of each host, by host kind. Absent from an older daemon; an unset host holds its defaults. */
-  host?: { vims?: VimsHost };
-  /** Each project's host setting by project id. Its fields may be absent: absent reads as off, not paused and blank. */
-  project_host?: Record<string, ProjectHost>;
-}
-/** The `host:vims` fleet settings: the repo owners whose projects may run on Vims, the login Vims runs act as, and the vCPU the lease holder counts against. */
-export interface VimsHost {
-  kind: "vims";
-  owners: string[];
-  login: string;
-  vcpu_limit: number;
-}
-/** One project's host setting (`host:<project>`) as the settings carry it. */
-export interface ProjectHost {
-  kind: "vims";
-  on?: boolean;
-  paused?: boolean;
-  /** The login written at turn-on from `host:vims.login`. */
-  login?: string;
-  template?: string;
-  gate_template?: string;
-}
-/** What placement keeps a machine under. `min_free_disk` is bytes. */
-export interface Limits {
-  max_sessions: number;
-  max_load_per_core: number;
-  min_free_disk: number;
-}
-export interface Project {
-  id: string;
-  name: string;
-  repo: string;
-}
-
-/** Whether each of a machine's gateway keys is set. Never a value. */
-export interface GatewayKeys {
-  key: boolean;
-  management: boolean;
-}
-/** What a machine reports it keeps in its own secret store: the GitHub logins it holds, the skill and the gateway key flags. */
-export interface MachineHeld {
-  logins: string[];
-  skill: boolean;
-  /** The machine's default GitHub login. Missing or null from a peer built before it was reported. */
-  default?: string | null;
-  /** Missing or null from a peer built before it was reported. */
-  gateway?: GatewayKeys | null;
-  /** Whether the Vims token is set. Missing or null from a peer built before it was reported. */
-  vims?: boolean | null;
-}
-
-export type UiMessage =
-  | {
-      type: "state";
-      protocol: number;
-      records: AnyRecord[];
-      settings: SharedSettings;
-      online?: string[];
-      /** What each machine holds, by machine id. */
-      held?: Record<string, MachineHeld>;
-      /** The protocol each open link speaks, by machine id; this machine's own is the daemon's. */
-      protocols?: Record<string, number>;
-    }
-  | { type: "held"; protocol: number; machine: string; held: MachineHeld }
-  | { type: "record"; protocol: number; record: AnyRecord }
-  | { type: "settings"; protocol: number; settings: SharedSettings }
-  | { type: "factory_status"; protocol: number; status: FactoryStatus };
-
-/** The fleet's factory settings. */
-export interface FactorySettings {
-  paused: boolean;
-  poll_seconds: number;
-  feedback_seconds: number;
-  max_runs: number;
-  max_gates: number;
-  model: string;
-  effort: string;
-}
-/** How much of the fleet a project's runs may take beside the others': High weighs 4, Normal 2, Low 1. */
-export type Priority = "high" | "normal" | "low";
-/** One project's factory setting: on or off, the GitHub logins it acts as in order (`login` is the first, as the daemon sends it), whether its claims are paused, and its priority. */
-export interface ProjectFactory {
-  on: boolean;
-  logins: string[];
-  login: string;
-  paused: boolean;
-  priority: Priority;
-}
-/** Why a coordinator that does not hold a project's lease is idle. */
-export type NotHolding = { kind: "no_token"; login: string } | { kind: "held_by"; machine: string; generation: number };
-/** An issue that waits, and why. `run` names the run a feedback round belongs to. */
-export interface FactoryWaiting {
-  issue: number;
-  title: string;
-  reason: string;
-  run?: string | null;
-}
-/** A run being built. */
-export interface LiveRun {
-  run: string;
-  title: string;
-  step: string;
-  machine: string;
-  gate_retries_used: number;
-  minutes_used: number;
-  workspaces: string[];
-  sessions: string[];
-  /** Whether the run holds one of the fleet's run slots. Absent from an older daemon: read as false. */
-  holds_slot?: boolean;
-  /** Whether a gate of the run is running, which holds one of the fleet's gate slots. Absent from an older daemon: read as false. */
-  holds_gate?: boolean;
-  /** Whether a newer session is owed or on its way, so the listed session is the old one. Absent from an older daemon: read as false. */
-  relaunching?: boolean;
-  /** Where a run on a host other than the fleet is: absent for a fleet run, whose `machine` is where it builds. For a Vims run `machine` is the lease holder. */
-  host?: RunHost | null;
-  /** Whether a `building` run's pull request waits on its gate or its required checks. Absent from an older daemon, and when false. */
-  gating?: boolean;
-  /** The pull request its session reported, once it has. Absent from an older daemon. */
-  pr_url?: string | null;
-}
-/** A run on Vims: its workspace there, whether Vims could not be reached, and what the run waits on. */
-export interface RunHost {
-  kind: "vims";
-  workspace: string;
-  unreachable: boolean;
-  waits_on?: string | null;
-}
-/** A run that stopped and waits for a person. */
-export interface HeldUp {
-  run: string;
-  kind: "stuck" | "needs_info";
-  reason: string;
-  /** The run's current workspaces. Missing in a status from a peer built before held-up runs named them. */
-  workspaces?: string[];
-  /** The pull request it reported, if it got that far. */
-  pr_url?: string | null;
-}
-/** A run that ended. */
-export interface FinishedRun {
-  run: string;
-  title: string;
-  outcome: "pr-open" | "stuck" | "needs-info";
-  pr_end: "merged" | "closed" | null;
-  pr_url: string | null;
-}
-/** An issue another factory claimed. */
-export interface ForeignClaim {
-  issue: number;
-  title: string;
-  state: string;
-}
-/** The GitHub credential a factory pass acts with: the org's App by its slug, or a login. */
-export type ActingAs = { kind: "app"; slug: string } | { kind: "login"; login: string };
-
-/** What a project's lease holder last said about its factory. */
-export interface FactoryStatus {
-  project: string;
-  pass: number;
-  holds: boolean;
-  generation: number;
-  not_holding: NotHolding | null;
-  idle: string | null;
-  owner_ignored: boolean;
-  ready: FactoryWaiting[];
-  feedback_waiting: FactoryWaiting[];
-  runs: LiveRun[];
-  held_up: HeldUp[];
-  gate_infra: string[];
-  finished: FinishedRun[];
-  foreign: ForeignClaim[];
-  /** The GitHub credential the writer's newest pass acted with; absent in a status from an older daemon. */
-  credential?: ActingAs | null;
-  /** The workspaces of the project still to be removed from a host. Absent from an older daemon. */
-  to_remove?: ToRemove[];
-}
+export type {
+  ActingAs,
+  AnyRecord,
+  FactorySettings,
+  FactoryStatus,
+  FactoryWaiting,
+  FinishedRun,
+  ForeignClaim,
+  GatewayKeys,
+  HeldUp,
+  Limits,
+  LiveRun,
+  MachineHeld,
+  MachineSample,
+  NotHolding,
+  Priority,
+  Project,
+  ProjectFactory,
+  ProjectHost,
+  Rec,
+  Session,
+  SessionState,
+  SharedSettings,
+  Terminal,
+  TerminalState,
+  UiMessage,
+  Workspace,
+};
+/** Vims's fleet settings, the `host:vims` setting. */
+export type VimsHost = Extract<HostSettings, { kind: "vims" }>;
+/** A run's place on a host other than the fleet. */
+export type RunHost = RunOnHost;
 /** A workspace on a host that is still to be removed. */
-export interface ToRemove {
-  kind: "vims";
-  run: string;
-  name: string;
-}
+export type ToRemove = HostWorkspace;
+
 /** What `GET /api/factory` answers: the settings, and each project with the status believed of it. */
 export interface FactoryOverview {
   settings: FactorySettings;

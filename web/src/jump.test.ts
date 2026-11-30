@@ -16,7 +16,7 @@ const machines = () =>
       terminal(OTHER, "t3", "w2", "running"),
       session(OTHER, "s3", "w2", "t3", "working"),
     ],
-    settings({ machines: [{ id: ME, name: "studio", address: "a" }, { id: OTHER, name: "mini", address: "b" }] }),
+    settings({ machines: [{ id: ME, name: "studio", address: "a", key: "" }, { id: OTHER, name: "mini", address: "b", key: "" }] }),
   );
 
 describe("destinations", () => {

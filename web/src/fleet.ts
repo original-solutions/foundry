@@ -19,7 +19,7 @@ export interface FleetState {
 
 export const emptyState: FleetState = {
   records: [],
-  settings: { seq: 0, machines: [], priority: [], projects: [], limits: {} },
+  settings: { seq: 0, machines: [], priority: [], projects: [], limits: {}, stamps: {}, seen: {}, overwritten: {}, numbered: {} },
   synced: false,
   held: {},
   protocols: {},
