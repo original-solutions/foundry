@@ -72,8 +72,9 @@
 //!   no gate while the run is this step's: [`gating::interrupted`] applies the gate's own rules
 //!   (a gate on a machine that is not gone archived by force first, holding its slot until it
 //!   is archived or left, which is [`Wait::Gate`] while an "unreachable" answer is waited out),
-//!   and a fifth failure to run is the gate's stuck, with no interruption recorded. A session
-//!   at rest when last seen stays the gate's (#294).
+//!   and a fifth failure to run is the gate's stuck, with no interruption recorded (or, if its
+//!   stuck path finds the issue closed, the run's abandonment or end). A session at rest when
+//!   last seen stays the gate's (#294).
 //!
 //! Where it differs from the runner:
 //!
@@ -929,6 +930,8 @@ fn pass(ctx: &RunContext<'_>, run: &RunId, placed: Option<Target>) -> Result<Res
                     Interrupted::Clear => {}
                     Interrupted::Waiting => return Ok(ResumeStep::Waiting(Wait::Gate)),
                     Interrupted::Stuck { reason } => return Ok(ResumeStep::Stuck { reason }),
+                    Interrupted::Abandoned => return Ok(ResumeStep::Abandoned),
+                    Interrupted::Ended => return Ok(ResumeStep::Ended),
                 }
             }
             decide(ctx, run, &events, &seen, &mut at, &ended)

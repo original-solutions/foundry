@@ -542,8 +542,7 @@ fn stuck_step(end: StuckEnd, reason: String) -> GateStep {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Interrupted {
     /// No gate is in flight, or it could not run and its slot is free: the interruption is
-    /// recorded. Also a run the gate's stuck path ended as merged or abandoned, which is
-    /// finished: nothing is left to record.
+    /// recorded.
     Clear,
     /// Its forced archive is not done yet: answered "unreachable" and waited out, or a gate
     /// the fleet does not show yet given its passes. The gate keeps its slot, and the
@@ -552,6 +551,31 @@ pub enum Interrupted {
     /// Its failure to run was the fifth of its attempt: the run is stuck, as any gate's
     /// fifth failure makes it, and no interruption is recorded. `reason` is the public one.
     Stuck { reason: String },
+    /// The gate's stuck path found a person had closed the issue: the run is abandoned, and no
+    /// interruption is recorded.
+    Abandoned,
+    /// The gate's stuck path found the run's own merge had closed the issue: the run has ended,
+    /// and no interruption is recorded.
+    Ended,
+}
+
+/// What the gate's stuck path made of the run, as [`Interrupted`] says it. The other steps
+/// are not ends of a stuck path.
+fn stuck_path_end(step: GateStep) -> Result<Interrupted, RunError> {
+    match step {
+        GateStep::Stuck { reason } => Ok(Interrupted::Stuck { reason }),
+        GateStep::Abandoned => Ok(Interrupted::Abandoned),
+        GateStep::Ended => Ok(Interrupted::Ended),
+        GateStep::Passed { .. }
+        | GateStep::SentBack { .. }
+        | GateStep::NotReady
+        | GateStep::Running
+        | GateStep::ChecksPending
+        | GateStep::Queued
+        | GateStep::BackingOff { .. } => Err(RunError::Invalid(
+            "the gate's stuck path did not end the run".into(),
+        )),
+    }
 }
 
 /// The gate in flight when the session of a run whose pull request is reported is interrupted
@@ -611,15 +635,7 @@ pub fn interrupted(
         session: session_id(&thread)?,
     };
     if let Some(cnr) = fifth {
-        return match gate.stuck("gate-could-not-run", could_not_run_stop(&cnr.reason))? {
-            GateStep::Stuck { reason } => Ok(Interrupted::Stuck { reason }),
-            // A run the stuck path found closed is finished as merged or abandoned: the
-            // interruption has nothing left to record.
-            GateStep::Abandoned | GateStep::Ended => Ok(Interrupted::Clear),
-            _ => Err(RunError::Invalid(
-                "the gate's stuck path did not end stuck or finished".into(),
-            )),
-        };
+        return stuck_path_end(gate.stuck("gate-could-not-run", could_not_run_stop(&cnr.reason))?);
     }
     let gone = uuid::Uuid::parse_str(&req.machine)
         .ok()
@@ -648,12 +664,10 @@ pub fn interrupted(
         return Ok(Interrupted::Waiting);
     }
     let reason = gone.as_deref().unwrap_or(GATE_CUT_OFF);
-    Ok(
-        match gate.could_not_run(&log, req.attempt, req.k, reason)? {
-            GateStep::Stuck { reason } => Interrupted::Stuck { reason },
-            _ => Interrupted::Clear,
-        },
-    )
+    match gate.could_not_run(&log, req.attempt, req.k, reason)? {
+        GateStep::BackingOff { .. } => Ok(Interrupted::Clear),
+        stuck_path => stuck_path_end(stuck_path),
+    }
 }
 
 // ----- what the gate's own steps say -----
@@ -1538,12 +1552,7 @@ impl Gate<'_, '_> {
                     self.run
                 )));
             };
-            let end = match self.stuck("stuck-resumed", Stop::new(reason.clone()))? {
-                GateStep::Abandoned => StuckEnd::Abandoned,
-                GateStep::Ended => StuckEnd::Ended,
-                _ => StuckEnd::Stuck,
-            };
-            return Ok(stuck_step(end, reason.clone()));
+            return self.stuck("stuck-resumed", Stop::new(reason.clone()));
         };
         let decision: StuckStop = serde_json::from_str(raw).map_err(|error| {
             RunError::Invalid(format!("the stuck decision of {}: {error}", self.run))
