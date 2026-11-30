@@ -5,6 +5,7 @@ import type { FactoryOverview, FactorySettings, FactoryStatus, FinishedRun, Proj
 // The extension is spelled out: on a case-insensitive disk (macOS) "./Factory" finds factory.ts first.
 import { Factory } from "./Factory.tsx";
 import { fleet } from "./fleet";
+import type { AnyRecord } from "./api";
 import { ME, OTHER, sample, session, settings, terminal, workspace } from "./test-fixtures";
 import type { SharedSettings } from "./api";
 import { json, mockFetch, renderApp } from "./test-utils";
@@ -641,6 +642,95 @@ describe("Factory", () => {
       const { project } = await show(overview({ status: s, factory: off }), { p1: s });
       const list = within(project).getByRole("list", { name: "Workspaces still to be removed" });
       expect(within(list).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["vims-ws-old"]);
+    });
+  });
+
+  describe("Slots", () => {
+    const held = (n: number, extra: Partial<FactoryStatus["runs"][number]> = {}): FactoryStatus["runs"][number] => ({
+      run: `acme__foundry__${n}__1`,
+      title: `Run ${n}`,
+      step: "building",
+      machine: ME,
+      gate_retries_used: 0,
+      minutes_used: 7,
+      workspaces: [],
+      sessions: [`slot-s${n}`],
+      holds_slot: true,
+      holds_gate: false,
+      ...extra,
+    });
+    const alive = (n: number): AnyRecord => session(ME, `slot-s${n}`, "w1", "t2", "working");
+    const dead = (n: number): AnyRecord => session(ME, `slot-s${n}`, "w1", "t2", "failed");
+    const stops = (calls: { url: string; method: string }[]) => calls.filter((c) => c.method === "POST");
+
+    async function showSlots(runs: FactoryStatus["runs"], records: AnyRecord[], extra: Response[] = [], synced = true) {
+      const s = status({ runs });
+      const calls = mockFetch(json(200, overview({ status: s })), ...extra);
+      await renderApp(<Factory statuses={{ p1: s }} settings={shared} machines={machines} onChanges={() => {}} records={records} synced={synced} />);
+      await screen.findByRole("region", { name: "foundry" });
+      return { calls, slots: screen.getByRole("region", { name: "Slots" }) };
+    }
+
+    it("counts the run and gate slots taken against the fleet's limits", async () => {
+      await showSlots([held(1), held(2, { holds_slot: false, holds_gate: true }), held(3, { holds_slot: false })], [alive(1), alive(2), alive(3)]);
+      const counts = screen.getByTestId("slot-counts");
+      expect(counts.textContent).toBe("Run slots 1 of 2 \u00b7 Gate slots 1 of 3");
+      expect(screen.getByTestId("run-slots").className).not.toContain("text-amber-300");
+      cleanup();
+      await showSlots([held(1), held(2)], [alive(1), alive(2)]);
+      expect(screen.getByTestId("slot-counts").textContent).toBe("Run slots 2 of 2 \u00b7 Gate slots 0 of 3");
+      expect(screen.getByTestId("run-slots").className).toContain("text-amber-300");
+    });
+
+    it("lists each holder with its project, issue, step, machine, minutes and newest session, marking the dead one", async () => {
+      const { slots } = await showSlots([held(1), held(2)], [dead(1), alive(2)]);
+      const [first, second] = within(slots).getAllByRole("listitem");
+      for (const text of ["foundry", "#1", "Run 1", "building", "studio", "7 min", "session failed", "dead"]) expect(first.textContent).toContain(text);
+      expect(second.textContent).toContain("session working");
+      expect(second.textContent).not.toContain("dead");
+    });
+
+    it("says a listed session has no record when the page is synced, and marks it dead", async () => {
+      const { slots } = await showSlots([held(1)], []);
+      const [row] = within(slots).getAllByRole("listitem");
+      expect(row.textContent).toContain("no session record");
+      expect(row.textContent).toContain("dead");
+    });
+
+    it("does not mark a run dead for a missing record before the page is synced", async () => {
+      const { slots } = await showSlots([held(1)], [], [], false);
+      expect(within(slots).getAllByRole("listitem")[0].textContent).not.toContain("dead");
+      expect(within(slots).queryByRole("button", { name: /dead run/ })).toBeNull();
+    });
+
+    it("reads No slots held when no run holds a slot", async () => {
+      const { slots } = await showSlots([held(1, { holds_slot: false })], [alive(1)]);
+      expect(within(slots).getByText("No slots held")).toBeDefined();
+      expect(within(slots).queryAllByRole("listitem")).toHaveLength(0);
+    });
+
+    it("stops each dead building run in turn after one question, and no other run", async () => {
+      const runs = [held(1), held(2), held(3, { step: "triage" }), held(4)];
+      const records = [dead(1), dead(2), dead(3), alive(4)];
+      const answer = (n: number) => json(200, { stopped: true, already: false, message: `Stop recorded for #${n}.` });
+      const { calls, slots } = await showSlots(runs, records, [answer(1), json(404, { error: "no such run" }), answer(2)]);
+      // Only building rows carry a Stop.
+      expect(within(slots).getAllByRole("button", { name: /^Stop #/ }).map((b) => b.getAttribute("aria-label"))).toEqual(["Stop #1", "Stop #2", "Stop #4"]);
+      fireEvent.click(within(slots).getByRole("button", { name: "Stop 2 dead runs" }));
+      expect(stops(calls)).toHaveLength(0);
+      fireEvent.click(within(slots).getByRole("button", { name: "Stop the dead runs" }));
+      await waitFor(() => expect(stops(calls)).toHaveLength(2));
+      expect(stops(calls).map((c) => c.url)).toEqual(["acme__foundry__1__1", "acme__foundry__2__1"].map((r) => `/api/factory/runs/${encodeURIComponent(r)}/stop`));
+      expect(await within(slots).findByText(/#1: Stop recorded for #1\./)).toBeDefined();
+      expect(within(slots).getByRole("alert").textContent).toContain("#2:");
+    });
+
+    it("says Stop 1 dead run for one, and offers no bulk Stop for a dead run that is not building", async () => {
+      const { slots } = await showSlots([held(1)], [dead(1)]);
+      expect(within(slots).getByRole("button", { name: "Stop 1 dead run" })).toBeDefined();
+      cleanup();
+      const other = await showSlots([held(1, { step: "triage" })], [dead(1)]);
+      expect(within(other.slots).queryByRole("button", { name: /dead run/ })).toBeNull();
     });
   });
 });
