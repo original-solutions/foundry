@@ -175,9 +175,16 @@ async fn create(
         },
     )
     .await?;
-    let held = on_store(&schedules.store, |store| store.settings()).await?;
+    // The schedule is made, so a failed read is not an error: it falls back as an unarrived
+    // copy does.
+    let held = on_store(&schedules.store, |store| store.settings())
+        .await
+        .ok();
     // The copy the coordinator armed, when it has arrived; else the request as it was sent.
-    let made = held.schedules.get(&id).unwrap_or(&asked);
+    let made = held
+        .as_ref()
+        .and_then(|h| h.schedules.get(&id))
+        .unwrap_or(&asked);
     let next = schedule::next(made, made.armed);
     Ok((
         StatusCode::CREATED,
