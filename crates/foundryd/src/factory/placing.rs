@@ -43,9 +43,9 @@ use crate::placement;
 /// nowhere else, so a run placed by an earlier pass, or by another project's, still keeps the
 /// machine's limit.
 ///
-/// A clone counts what the original counts and holds nothing: a pick made with it to see
-/// whether a machine could take a run reserves nothing anywhere. The feedback step's check that
-/// a round could start (`runs::feedback`) picks with a clone for that reason.
+/// It has no `Clone`: a copy that is not the same as its original would be a trap. A copy that
+/// counts what the original counts and holds nothing is asked for by name, with
+/// [`Reserved::counting`].
 #[derive(Default)]
 pub struct Reserved<'a> {
     held: BTreeMap<MachineId, u32>,
@@ -82,6 +82,21 @@ impl<'a> Reserved<'a> {
         Reserved {
             held: BTreeMap::new(),
             sharing: Some(Sharing { by, holds: true }),
+        }
+    }
+
+    /// A copy that counts the same sessions on each machine as this one and holds nothing: a
+    /// pick made with it reserves no machine, in this one or in its [`Shares`], so it can see
+    /// whether a machine could take a run without taking it. The copy still counts its own
+    /// picks for its later picks. The feedback step's check that a round could start
+    /// (`runs::feedback`) picks with one for that reason.
+    pub(crate) fn counting(&self) -> Reserved<'a> {
+        Reserved {
+            held: self.held.clone(),
+            sharing: self.sharing.map(|sharing| Sharing {
+                holds: false,
+                ..sharing
+            }),
         }
     }
 
@@ -127,21 +142,6 @@ impl<'a> Reserved<'a> {
             // A `Shares` that never called back: the pick is made on nothing held.
             (None, Some(pick)) => pick(&|_| 0),
             (None, None) => unreachable!("a pick that was made answered"),
-        }
-    }
-}
-
-/// A clone counts the same sessions as the original but holds nothing: a pick made with it
-/// reserves no machine, in the original or in its [`Shares`]. It exists for the dry-run pick
-/// of `runs::feedback`'s check that a round could start.
-impl Clone for Reserved<'_> {
-    fn clone(&self) -> Self {
-        Reserved {
-            held: self.held.clone(),
-            sharing: self.sharing.map(|sharing| Sharing {
-                holds: false,
-                ..sharing
-            }),
         }
     }
 }
