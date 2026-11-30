@@ -3913,6 +3913,22 @@ fn a_refused_create_s_retry_waits_while_the_pass_s_gate_waits_for_room() {
 }
 
 #[test]
+fn a_workspace_at_rest_reads_as_at_rest_on_the_first_pass_after_a_restart() {
+    let rig = Rig::new();
+    set_up(&rig);
+    rig.on("pause", r#"{"id":"op_p1","status":"succeeded"}"#);
+    rig.worker().rest(build_id()).unwrap();
+    assert!(rig.place(&rig.worker()).rested);
+    // A holder that knows nothing of the pause looks it up by its key, read-only, so its first
+    // pass gives the wake its turn first.
+    let fresh: Arc<VimsState> = Arc::default();
+    rig.on("operation show", r#"{"id":"op_p1","status":"succeeded"}"#);
+    let after = rig.worker_with(fresh).paced(paced_room(100, 200));
+    assert!(rig.place(&after).rested);
+    assert!(rig.calls_of("pause").len() == 1, "nothing is sent");
+}
+
+#[test]
 fn a_holder_that_gets_the_lease_back_ends_what_it_kept_of_the_project_s_waits_at_its_last_pass() {
     let rig = Rig::new();
     rig.running(8);
