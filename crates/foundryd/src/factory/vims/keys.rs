@@ -74,6 +74,42 @@ impl fmt::Display for Step {
     }
 }
 
+impl Step {
+    /// The step a name written by [`Step`]'s `Display` names, as a record holds it: `None` for
+    /// any other text. The one reader of those names, so the two cannot drift apart.
+    pub fn parse(name: &str) -> Option<Step> {
+        let plain = match name {
+            "create" => Some(Step::Create),
+            "fetch" => Some(Step::Fetch),
+            "checkout" => Some(Step::Checkout),
+            "grant" => Some(Step::Grant),
+            "ungrant" => Some(Step::Ungrant),
+            "stop" => Some(Step::Stop),
+            "remove" => Some(Step::Remove),
+            _ => None,
+        };
+        if plain.is_some() {
+            return plain;
+        }
+        let (kind, rest) = name.split_once(':')?;
+        if kind == "cancel" {
+            return (!rest.is_empty()).then(|| Step::Cancel(rest.to_owned()));
+        }
+        let n: u32 = rest.parse().ok()?;
+        let i = || usize::try_from(n).ok();
+        match kind {
+            "provision" => Some(Step::Provision(i()?)),
+            "gate" => Some(Step::Gate(i()?)),
+            "body" => Some(Step::Body(n)),
+            "turn" => Some(Step::Turn(n)),
+            "pause" => Some(Step::Pause(n)),
+            "start" => Some(Step::Start(n)),
+            "end-turn" => Some(Step::EndTurn(n)),
+            _ => None,
+        }
+    }
+}
+
 /// The idempotency key of `step` on the workspace of `role` in `run`, at `attempt` (the first
 /// is 1). The run names the repo, the issue and the run's own attempt.
 pub fn key(run: &RunId, role: Role, step: &Step, attempt: u32) -> String {
@@ -92,6 +128,34 @@ mod tests {
 
     fn build(step: Step) -> String {
         key(&run(), Role::Build, &step, 1)
+    }
+
+    #[test]
+    fn every_step_reads_back_from_the_name_it_is_written_as() {
+        for step in [
+            Step::Create,
+            Step::Fetch,
+            Step::Checkout,
+            Step::Provision(2),
+            Step::Gate(3),
+            Step::Body(4),
+            Step::Turn(5),
+            Step::Grant,
+            Step::Ungrant,
+            Step::Pause(6),
+            Step::Start(7),
+            Step::Cancel("op_1".into()),
+            Step::EndTurn(8),
+            Step::Stop,
+            Step::Remove,
+        ] {
+            assert_eq!(Step::parse(&step.to_string()), Some(step.clone()), "{step}");
+        }
+        for name in [
+            "", "turn", "turn:", "turn:x", "end-turn", "start:-1", "nope:1",
+        ] {
+            assert_eq!(Step::parse(name), None, "{name}");
+        }
     }
 
     const RUN: &str = "trilogy-care__tc-supplier-portal-v2__1680__2";

@@ -7,6 +7,9 @@
 //! the same request is answered as the first call was, without spending the script, and the
 //! key with a different request is refused with `IDEMPOTENCY_KEY_REUSED`. A reply can be
 //! [`Reply::dropped`]: the call was taken and kept by its key, and its answer never came back.
+//! A reply can also be tied to a needle ([`FakeVims::when`]): it answers the next call of the
+//! command that holds the needle in an argument or on standard input, before the command's own
+//! script, so a test names a script by its marker and not by the order of the calls.
 //! `operation list` with a key, when nothing is scripted for it, finds what the key made. Its
 //! answers go through [`finish`], so a scripted failure reads as the real `vims`'s would. Every
 //! call is recorded, in order.
@@ -85,6 +88,9 @@ pub struct FakeVims {
 struct State {
     /// Replies for each command, each answered in order.
     script: HashMap<String, VecDeque<Reply>>,
+    /// Replies for the calls of a command that hold a needle, each answered in order, kept in
+    /// the order the needles were first scripted.
+    needles: Vec<(String, String, VecDeque<Reply>)>,
     /// What each key was taken with, and what it was answered.
     taken: HashMap<String, (Call, Outcome)>,
     calls: Vec<Call>,
@@ -107,6 +113,27 @@ impl FakeVims {
         self
     }
 
+    /// Answers the next call of `command` that holds `needle` in an argument or on its standard
+    /// input, with `reply`, before the command's own script is asked. Several replies for one
+    /// command and needle answer its calls in order; a call no needle's queue answers falls to
+    /// the command's script. A keyed call answered so is kept by its key as any other is.
+    pub fn when(&self, command: &str, needle: &str, reply: Reply) -> &Self {
+        let mut state = self.lock();
+        match state
+            .needles
+            .iter_mut()
+            .find(|(held, wanted, _)| held == command && wanted == needle)
+        {
+            Some((_, _, queue)) => queue.push_back(reply),
+            None => state.needles.push((
+                command.to_owned(),
+                needle.to_owned(),
+                VecDeque::from([reply]),
+            )),
+        }
+        self
+    }
+
     /// Every call so far, in order.
     pub fn calls(&self) -> Vec<Call> {
         self.lock().calls.clone()
@@ -118,7 +145,18 @@ impl FakeVims {
 }
 
 impl State {
-    fn next(&mut self, command: &str) -> Option<Reply> {
+    /// The next reply for `call`: one a needle in the call holds, else the command's own.
+    fn next(&mut self, call: &Call) -> Option<Reply> {
+        let held = String::from_utf8_lossy(call.stdin()).into_owned();
+        let argv = call.argv();
+        let command = call.command();
+        for (kind, needle, queue) in &mut self.needles {
+            let holds = argv.iter().any(|arg| arg.contains(needle.as_str()))
+                || held.contains(needle.as_str());
+            if kind == command && holds && !queue.is_empty() {
+                return queue.pop_front();
+            }
+        }
         self.script.get_mut(command).and_then(VecDeque::pop_front)
     }
 
@@ -137,7 +175,7 @@ impl State {
                     .outcome,
                 );
             }
-            let reply = self.next(call.command())?;
+            let reply = self.next(call)?;
             // Vims keeps what it answered; a call with no answer from it holds no key.
             let answered = matches!(
                 finish(call, reply.outcome.clone()),
@@ -153,7 +191,7 @@ impl State {
                 reply.outcome
             });
         }
-        if let Some(reply) = self.next(call.command()) {
+        if let Some(reply) = self.next(call) {
             return Some(if reply.dropped {
                 Outcome::TimedOut
             } else {
@@ -472,5 +510,93 @@ mod tests {
         fake.on("show", Reply::ok(r#"{"id":"wsp_1","status":"running"}"#));
         assert_eq!(vims.show("wsp_1").unwrap().id, "wsp_1");
         assert_eq!(fake.calls().len(), 1);
+    }
+
+    #[test]
+    fn a_reply_for_a_needle_answers_the_call_that_holds_it_in_an_argument_or_on_stdin() {
+        let fake = FakeVims::new();
+        fake.on("exec", Reply::ok(r#"{"id":"op_any","status":"running"}"#))
+            .when(
+                "exec",
+                "foundry:probe",
+                Reply::ok(r#"{"id":"op_probe","status":"running"}"#),
+            )
+            .when(
+                "exec",
+                "the secret body",
+                Reply::ok(r#"{"id":"op_body","status":"running"}"#),
+            );
+        assert_eq!(
+            fake.exec(
+                "wsp_1",
+                &exec(&["bash", "-lc", "# foundry:probe\ntrue"], b""),
+                "k1"
+            )
+            .unwrap()
+            .id,
+            "op_probe"
+        );
+        assert_eq!(
+            fake.exec("wsp_1", &exec(&["cat"], b"the secret body"), "k2")
+                .unwrap()
+                .id,
+            "op_body"
+        );
+        // A call neither needle matches is answered by the command's own script.
+        assert_eq!(
+            fake.exec("wsp_1", &exec(&["true"], b""), "k3").unwrap().id,
+            "op_any"
+        );
+    }
+
+    #[test]
+    fn replies_for_one_needle_come_in_order_and_each_needle_has_its_own_queue() {
+        let fake = FakeVims::new();
+        fake.when("exec", "needle-a", Reply::ok(r#"{"id":"op_a1"}"#))
+            .when("exec", "needle-a", Reply::ok(r#"{"id":"op_a2"}"#))
+            .when("exec", "needle-b", Reply::ok(r#"{"id":"op_b1"}"#));
+        let id = |what: &str, key: &str| fake.exec("wsp_1", &exec(&[what], b""), key).unwrap().id;
+        assert_eq!(id("needle-b", "k1"), "op_b1");
+        assert_eq!(id("needle-a", "k2"), "op_a1");
+        assert_eq!(id("needle-a", "k3"), "op_a2");
+        // Each reply is spent once: the queue for `a` is empty, so nothing answers.
+        assert!(
+            fake.exec("wsp_1", &exec(&["needle-a"], b""), "k4").is_err(),
+            "a spent needle answers nothing"
+        );
+    }
+
+    #[test]
+    fn a_keyed_call_answered_for_a_needle_is_kept_by_its_key_and_a_repeat_spends_nothing() {
+        let fake = FakeVims::new();
+        fake.when(
+            "exec",
+            "needle-a",
+            Reply::ok(r#"{"id":"op_a1","status":"running"}"#),
+        );
+        fake.exec("wsp_1", &exec(&["needle-a"], b""), "k1").unwrap();
+        assert_eq!(
+            fake.exec("wsp_1", &exec(&["needle-a"], b""), "k1")
+                .unwrap()
+                .id,
+            "op_a1"
+        );
+        assert_eq!(fake.operations_by_key("k1").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_run_is_an_exec_with_no_key_and_a_needle_can_answer_it() {
+        let fake = FakeVims::new();
+        fake.when(
+            "exec",
+            "foundry:read",
+            Reply::ok(r#"{"id":"op_read","status":"running"}"#),
+        );
+        let operation = fake
+            .run("wsp_1", &exec(&["bash", "-lc", "# foundry:read"], b""))
+            .unwrap();
+        assert_eq!(operation.id, "op_read");
+        assert_eq!(fake.calls()[0].key(), None);
+        assert_eq!(fake.calls()[0].command(), "exec");
     }
 }
