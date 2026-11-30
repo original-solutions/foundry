@@ -1545,6 +1545,20 @@ describe("A card's pull request", () => {
     });
   });
 
+  it("heads this machine's factory card with the pull request its status names, not the one its footer read finds", async () => {
+    answers["/api/workspaces/w1/changes"] = () => json(200, { base: "main", commits: [], files: [] } satisfies Changes);
+    answers["/api/workspaces/w1/pr"] = () => json(200, { ...shipping(pr(7, "open")), branch: "fac-162" });
+    const statuses = factoryStatus("p1", { "original-solutions__foundry__162__1": ["w1"] });
+    statuses.p1.runs[0].pr_url = "https://github.com/original-solutions/foundry/pull/12";
+    await show(withFactory(fleet([sample(ME, 1), workspace(ME, "w1", "fac 162"), terminal(ME, "t1", "w1"), session(ME, "s1", "w1", "t1", "working")], two()), statuses), vi.fn(), {}, true);
+    const fac = card("fac 162");
+    // Its footer has read the branch's pull request, so the shared entry holds it.
+    expect(await within(fac).findByRole("link", { name: "PR #7" })).toBeDefined();
+    const head = within(fac).getByRole("link", { name: "factory #162" }).parentElement!;
+    expect(within(head).getByRole("link", { name: "PR #12" }).getAttribute("href")).toBe("https://github.com/original-solutions/foundry/pull/12");
+    expect(within(head).queryByRole("link", { name: "PR #7" })).toBeNull();
+  });
+
   it("reads a card's pull request only once the card is on screen", async () => {
     startOnScreen = false;
     await show(fleet(peer(), two()), vi.fn(), {}, true);
