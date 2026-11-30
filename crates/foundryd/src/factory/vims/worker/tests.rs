@@ -3869,6 +3869,50 @@ fn a_step_held_back_for_room_keeps_this_pass_s_claims_back() {
 }
 
 #[test]
+fn a_wake_held_back_for_room_keeps_the_pass_s_gate_back_though_the_gate_would_fit() {
+    let rig = Rig::new();
+    at_rest(&rig);
+    rig.running(8);
+    let mut room = paced_room(6, 100);
+    room.ready = Ok(Sizes { build: 4, gate: 2 });
+    let worker = rig.worker().paced(room);
+    // 4 in use under 6: the wake's 4 does not fit, and the gate's 2 would.
+    assert!(worker.wake(build_id()).is_err());
+    assert_eq!(
+        Worker::gate_room(&worker, &run_of(9), 1),
+        Err(HELD_FOR_ROOM.to_owned())
+    );
+}
+
+#[test]
+fn a_refused_create_s_retry_waits_while_the_pass_s_gate_waits_for_room() {
+    let rig = Rig::new();
+    rig.running(8);
+    rig.on("templates show", TEMPLATE);
+    rig.fake.on(
+        "new",
+        Reply::refused("QUOTA_EXCEEDED", "the quota is spent"),
+    );
+    rig.paced(100, 100)
+        .create(VIMS, new_branch("fac/7-1", "main"))
+        .unwrap();
+    // 4 in use under 8: run 9's gate (8) waits for room, and run 7's retry (4) would fit.
+    rig.wall.store(200_000, Ordering::SeqCst);
+    let mut room = paced_room(8, 200);
+    room.ready = Ok(Sizes { build: 4, gate: 8 });
+    let worker = rig.worker().paced(room);
+    assert!(Worker::gate_room(&worker, &run_of(9), 1).is_err());
+    Worker::grant(&worker, &run());
+    worker.advance(build_id()).unwrap();
+    assert_eq!(rig.calls_of("new").len(), 2, "the retry is not sent");
+    assert_eq!(
+        rig.place(&worker).waits_on.as_deref(),
+        Some("Vims refused it: QUOTA_EXCEEDED: the quota is spent")
+    );
+    assert!(rig.place(&worker).slotless);
+}
+
+#[test]
 fn a_holder_that_gets_the_lease_back_ends_what_it_kept_of_the_project_s_waits_at_its_last_pass() {
     let rig = Rig::new();
     rig.running(8);
