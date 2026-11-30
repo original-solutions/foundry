@@ -3988,22 +3988,31 @@ mod tests {
     mod time_limit {
         use super::*;
 
-        /// A wait on a host (a refusal for quota or credit, or for room) is kept out of the
-        /// worked time: the run is stopped only once the time beyond it passes the limit.
+        /// A wait on a host that overlaps the running stint is kept out of the worked time; one
+        /// that ended before the stint began is not.
         #[test]
-        fn leaves_out_the_time_the_run_waited_on_its_host() {
+        fn leaves_out_only_the_waits_that_overlap_the_open_stint() {
             let (rig, run, cell) = timed_built();
-            let waited = std::time::Duration::from_millis(5_000);
-            clock_to(&cell, LIMIT_MS + 1);
-            let step = |rig: &Rig, cell: &AtomicU64| {
-                time_limit_excusing_at(&rig.ctx(), &run, cell.load(Ordering::SeqCst), waited)
+            let step = |rig: &Rig, cell: &AtomicU64, spans: &[(u64, u64)]| {
+                time_limit_excusing_at(&rig.ctx(), &run, cell.load(Ordering::SeqCst), spans)
                     .unwrap()
             };
-            assert_eq!(step(&rig, &cell), LimitStep::Within);
             clock_to(&cell, LIMIT_MS + 5_000);
-            assert_eq!(step(&rig, &cell), LimitStep::Within);
-            clock_to(&cell, LIMIT_MS + 5_001);
-            assert_eq!(step(&rig, &cell), stopped(TIME_LIMIT));
+            // The stint began at T0, so a span of 5 s inside it is excused...
+            let inside = [(T0 + 1_000, T0 + 6_000)];
+            assert_eq!(step(&rig, &cell, &inside), LimitStep::Within);
+            // ...a span that ended before it began is not...
+            let before = [(T0 - 9_000, T0 - 1_000)];
+            assert_eq!(step(&rig, &cell, &before), stopped(TIME_LIMIT));
+            // ...one that only partly overlaps is excused for the overlap...
+            let across = [(T0 - 9_000, T0 + 5_000)];
+            assert_eq!(step(&rig, &cell, &across), LimitStep::Within);
+            // ...and a shorter wait no longer covers the overrun.
+            let short = [(T0 + 1_000, T0 + 4_000)];
+            assert_eq!(step(&rig, &cell, &short), stopped(TIME_LIMIT));
+            // Spans that overlap each other are excused once.
+            let twice = [(T0 + 1_000, T0 + 4_000), (T0 + 2_000, T0 + 5_000)];
+            assert_eq!(step(&rig, &cell, &twice), stopped(TIME_LIMIT));
         }
 
         #[test]

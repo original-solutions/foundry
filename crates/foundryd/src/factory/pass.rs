@@ -8094,7 +8094,7 @@ mod tests {
                 waits_on: waits_on.map(str::to_owned),
                 rested: false,
                 slotless: false,
-                waited: Duration::ZERO,
+                excused: Vec::new(),
             }
         }
 
@@ -8254,9 +8254,11 @@ mod tests {
         #[test]
         fn room_goes_to_a_wake_then_a_gate_then_the_rest_in_the_order_of_a_pass() {
             let mut rig = on_vims();
-            // Run 1 reported its pull request: its gate. Run 2 is building. Run 3 is at rest
-            // with no gate in flight: its next start is a wake.
-            let gating = live(&rig, 1, State::Building);
+            // Issue order is the reverse of the class order. Run 1 is building (the rest), run 2
+            // reported its pull request (a gate), run 3 is at rest with no gate in flight (a
+            // wake), and run 4 is at rest too but has a gate in flight, so it is a gate's.
+            let building = live(&rig, 1, State::Building);
+            let gating = live(&rig, 2, State::Building);
             rig.ledger
                 .write(
                     &gating,
@@ -8267,14 +8269,83 @@ mod tests {
                     &Cause::new(CauseStep::Start, "test"),
                 )
                 .unwrap();
-            let building = live(&rig, 2, State::Building);
             let rested = live(&rig, 3, State::Building);
-            let mut at_rest = place(None);
-            at_rest.rested = true;
-            rig.worker.inner.on_host_place(&rested, at_rest);
+            let both = live(&rig, 4, State::Building);
+            rig.ledger
+                .write(
+                    &both,
+                    &Event::StepChanged {
+                        step: format!("gate-requested 1 1 {SHA} {SHA2} vims"),
+                    },
+                    &Cause::new(CauseStep::Gate, "test"),
+                )
+                .unwrap();
+            for run in [&rested, &both] {
+                let mut at_rest = place(None);
+                at_rest.rested = true;
+                rig.worker.inner.on_host_place(run, at_rest);
+            }
             let report = rig.pass();
             let order: Vec<RunId> = report.runs.iter().map(|(run, _)| run.clone()).collect();
-            assert_eq!(order, [rested, gating, building], "{:?}", report.runs);
+            assert_eq!(order, [rested, gating, both, building], "{:?}", report.runs);
+        }
+
+        /// The slot taken for a run whose retry stays held is given back, so a later step of
+        /// the pass has it.
+        #[test]
+        fn the_slot_taken_for_a_retry_that_stays_held_is_given_back_in_the_same_pass() {
+            let mut rig = on_vims();
+            rig.fleet_settings(|f| f.max_runs = 1);
+            let first = live(&rig, 5, State::Triage);
+            let second = live(&rig, 6, State::Triage);
+            for run in [&first, &second] {
+                let mut slotless = place(Some(QUOTA));
+                slotless.slotless = true;
+                rig.worker.inner.on_host_place(run, slotless);
+            }
+            rig.pass();
+            assert_eq!(rig.worker.inner.grants(), [first, second]);
+        }
+
+        /// A retry that was sent holds the slot it took: no later step of the pass has it.
+        #[test]
+        fn the_slot_of_a_retry_that_was_sent_stays_taken() {
+            let mut rig = on_vims();
+            rig.fleet_settings(|f| f.max_runs = 1);
+            let first = live(&rig, 5, State::Triage);
+            let second = live(&rig, 6, State::Triage);
+            let mut slotless = place(Some(QUOTA));
+            slotless.slotless = true;
+            rig.worker.inner.on_host_place(&first, slotless.clone());
+            rig.worker.inner.on_host_place(&second, slotless);
+            // Granting the first sends its retry: it has a workspace and holds its slot.
+            rig.worker.inner.on_place_after_grant(&first, place(None));
+            rig.pass();
+            assert_eq!(rig.worker.inner.grants(), [first]);
+        }
+
+        /// A feedback round's create the host refused is sent again once the pass gives it a
+        /// slot, as a run's is.
+        #[test]
+        fn a_feedback_round_whose_create_was_refused_is_granted_a_slot_to_send_it_again() {
+            let mut rig = on_vims();
+            rig.fleet_settings(|f| f.max_runs = 1);
+            let run = live(&rig, 5, State::PrOpen);
+            let mut slotless = place(Some(QUOTA));
+            slotless.slotless = true;
+            rig.worker.inner.on_host_place(&run, slotless);
+            rig.pass();
+            assert_eq!(rig.worker.inner.grants(), [run.clone()]);
+            assert_eq!(rig.book.runs_free(1), 1, "the unsent retry gave its slot back");
+            // With no slot free it is not granted.
+            let mut rig = on_vims();
+            rig.fleet_settings(|f| f.max_runs = 0);
+            let run = live(&rig, 5, State::PrOpen);
+            let mut slotless = place(Some(QUOTA));
+            slotless.slotless = true;
+            rig.worker.inner.on_host_place(&run, slotless);
+            rig.pass();
+            assert!(rig.worker.inner.grants().is_empty());
         }
 
         #[test]

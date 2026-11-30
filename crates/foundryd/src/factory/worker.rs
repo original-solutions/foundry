@@ -2736,7 +2736,7 @@ mod tests {
             waits_on: Some("the quota".into()),
             rested: true,
             slotless: false,
-            waited: Duration::from_secs(3),
+            excused: vec![(1_000, 4_000)],
         };
         let state = HostState {
             refused: None,
