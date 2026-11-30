@@ -2084,6 +2084,40 @@ fn a_takeover_whose_old_sleep_start_vims_no_longer_knows_sends_a_new_start_and_i
     );
 }
 
+/// Whether a failed sleep start stands turns on whether the workspace runs: a `vims show` that
+/// gives no answer decides nothing, and the start is looked at again next pass (P2c V11: a run
+/// waits while Vims cannot be reached).
+#[test]
+fn a_failed_sleep_start_whose_workspace_gives_no_answer_waits_and_stands_only_on_an_answer() {
+    let rig = Rig::new();
+    asleep_with_a_turn(&rig);
+    rig.on("start", r#"{"id":"op_s1","status":"running"}"#);
+    rig.worker().tidy();
+    show_op(
+        &rig,
+        "op_s1",
+        r#"{"id":"op_s1","status":"failed","error":"NODE_FAULT"}"#,
+        4,
+    );
+    read(&rig, &rig.state, TURN1_DONE, ASLEEP, None);
+    rig.fake.on("show", Reply::timeout());
+    rig.worker().tidy();
+    let view = read(&rig, &rig.state, TURN1_DONE, ASLEEP, None);
+    assert_eq!(HostSource::session_refused(&view, session()), None);
+    // Vims answers that the workspace runs after all: the start is done, nothing is refused.
+    rig.on("show", RUNNING);
+    rig.worker().tidy();
+    let view = read(
+        &rig,
+        &rig.state,
+        TURN1_DONE,
+        RUNNING,
+        Some(("op_probe1", "alive\n")),
+    );
+    assert_eq!(HostSource::session_refused(&view, session()), None);
+    assert_eq!(rig.calls_of("start").len(), 1);
+}
+
 /// A start of a workspace Vims put to sleep that ran and failed is a result, as the wake's is
 /// (P2c, "Keys", names no retry for it): it is not sent again, and the run is stuck with Vims's
 /// words unless the workspace runs after all.

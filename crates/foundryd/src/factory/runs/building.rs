@@ -265,8 +265,9 @@ pub fn advance(ctx: &RunContext<'_>, run: &RunId) -> Result<BuildStep, RunError>
     }
     let session = session_id(&thread)?;
     // A host that launched nothing, because the script that launches a turn ran, failed and
-    // left no trace, is a result and never run again: the run is stuck with its output, and no
-    // resume is spent (the session reads as working, so `resume` never sees an end). This
+    // left no trace, or that cannot start again the workspace a turn sleeps in, is a result and
+    // never run again: the run is stuck with its output, and no resume is spent (the session
+    // reads as working, so `resume` never sees an end). This
     // covers every turn: a failed gate records no pass and a send-back clears one, so the
     // session a gate sent a failure into is followed here, not by the gate.
     if let Some(output) = ctx.view.session_refused(session) {

@@ -48,8 +48,9 @@ pub(super) enum TurnSeen {
     Ended(TurnResult),
     /// The supervisor has gone and nothing readable is published: the turn was lost.
     Lost,
-    /// The launch ran, failed and left no folder: nothing was launched, and nothing is sent
-    /// again. The words go through P2's comment rule.
+    /// The turn cannot go on and nothing is sent again: its launch ran, failed and left no
+    /// folder, so nothing was launched, or the workspace Vims put to sleep under it could not be
+    /// started again. The words go through P2's comment rule.
     Refused(String),
 }
 
@@ -150,7 +151,9 @@ pub(super) fn turns_ending(entry: &VimsWorkspace) -> bool {
 
 /// Whether Vims put the workspace to sleep with its turn unfinished, as `vims show` gives it
 /// (`shown`): paused or asleep, not put at rest by the run, and its turns not ending. Such a
-/// workspace is started again for its turn.
+/// workspace is started again for its turn. A wake of ours still under way after a takeover
+/// reads as such a sleep too; that case is left to #364 (a wake waiting on quota) and #363 (the
+/// gate rounds that rest a workspace), as #362's review decided.
 fn slept_by_vims(entry: &VimsWorkspace, shown: &WorkspaceState) -> bool {
     matches!(shown, WorkspaceState::Paused | WorkspaceState::Asleep)
         && !Rounds::of(entry).at_rest()
@@ -1103,19 +1106,24 @@ impl VimsWorker<'_> {
         why: String,
     ) {
         let workspace = workspace_id(run, entry.role);
-        let runs = entry.vims_id.as_deref().is_some_and(|id| {
-            matches!(
-                vims.show(id).map(|shown| shown.state),
-                Ok(WorkspaceState::Running)
-            )
-        });
-        if runs {
-            if let Some(key) = key_at(run, entry, step) {
-                self.state.mark_done(workspace, &key);
+        let Some(vims_id) = entry.vims_id.as_deref() else {
+            return;
+        };
+        match vims.show(vims_id) {
+            Ok(shown) if shown.state == WorkspaceState::Running => {
+                if let Some(key) = key_at(run, entry, step) {
+                    self.state.mark_done(workspace, &key);
+                }
             }
-        } else {
-            self.state
-                .see_turn(workspace, newest(entry), TurnSeen::Refused(why));
+            // Vims answered, and the workspace does not run: the turn cannot go on. It goes
+            // stuck under P2's turn-refused line with Vims's words under it; a reason of its
+            // own for a start that failed was left out of #362 in its review.
+            Ok(_) | Err(VimsError::Refused { .. }) => {
+                self.state
+                    .see_turn(workspace, newest(entry), TurnSeen::Refused(why));
+            }
+            // No answer decides nothing: the start is looked at again next pass.
+            Err(_) => {}
         }
     }
 }

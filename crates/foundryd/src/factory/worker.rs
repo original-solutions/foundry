@@ -367,10 +367,11 @@ pub trait FleetView: Send + Sync {
     /// The newest turn of `session`, when it is a factory session.
     fn session_turn(&self, session: SessionId) -> Option<&SessionTurn>;
 
-    /// Why the host refused to launch the newest turn of `session`, through P2's rule for
+    /// Why the host cannot go on with the newest turn of `session`, through P2's rule for
     /// comments: the turn's script ran, failed and left nothing behind, so nothing was
-    /// launched and it is never sent again. The run goes stuck with it at once, spending no
-    /// resume. `None` for the fleet, which never refuses a launch, and for a launch not refused.
+    /// launched, or (on Vims) the workspace put to sleep under the turn could not be started
+    /// again. Nothing is sent again. The run goes stuck with it at once, spending no resume.
+    /// `None` for the fleet, which never refuses a launch, and for a turn that can go on.
     fn session_refused(&self, session: SessionId) -> Option<String> {
         let _ = session;
         None
