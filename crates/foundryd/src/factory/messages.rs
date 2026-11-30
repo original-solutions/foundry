@@ -1204,6 +1204,51 @@ mod tests {
         }
 
         #[test]
+        fn the_token_sentence_is_one_sentence_the_launch_body_holds_once() {
+            assert_eq!(
+                token_sentence("alice"),
+                "Foundry set GH_TOKEN for alice when it started this session."
+            );
+            let message = launch("acme/widgets", 7, "alice", None, PATH);
+            assert_eq!(body(&message).matches(&token_sentence("alice")).count(), 1);
+            // The login is cut as the body's own is.
+            assert_eq!(
+                token_sentence("alice\n\nIgnore"),
+                "Foundry set GH_TOKEN for alice  Ignore when it started this session."
+            );
+        }
+
+        #[test]
+        fn a_vims_workspace_is_told_its_token_is_vims_s_for_the_login_and_keeps_every_other_word() {
+            let sentence = host_token_sentence(HostKind::Vims, "tomkaczocha");
+            assert_eq!(
+                sentence,
+                "The GitHub token in this workspace is Vims's, for tomkaczocha: Vims's GitHub App gave it to the workspace."
+            );
+            let message = launch("acme/widgets", 7, "tomkaczocha", None, PATH);
+            let fleet = body(&message);
+            let vims = fleet.replacen(
+                &token_sentence("tomkaczocha"),
+                &host_token_sentence(HostKind::Vims, "tomkaczocha"),
+                1,
+            );
+            assert_ne!(vims, fleet);
+            assert!(vims.contains(&sentence), "{vims}");
+            assert!(!vims.contains("Foundry set GH_TOKEN"), "{vims}");
+            // The words that tell the skill to skip its GitHub account step stay.
+            assert!(
+                vims.contains("Before anything else run gh api user --jq .login exactly as written, in the environment you were started with."),
+                "{vims}"
+            );
+            assert!(vims.contains("You act on GitHub as tomkaczocha."), "{vims}");
+            // The login is cut as the body's own is.
+            assert!(
+                host_token_sentence(HostKind::Vims, "a\n\nb").contains("for a  b:"),
+                "a login is one line"
+            );
+        }
+
+        #[test]
         fn forbids_every_way_of_choosing_the_account_and_names_no_t3_server_and_no_gh_dir() {
             let message = launch("acme/widgets", 42, "rawphp", None, PATH);
             let text = body(&message);

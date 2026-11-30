@@ -1359,6 +1359,44 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_vims_workspace_keeps_what_its_turns_are_launched_with_and_reads_an_older_record() {
+        let mut held = host_run();
+        let HostRunBody::Vims(vims) = &mut held.body;
+        let workspace = &mut vims.workspaces[0];
+        workspace.model = Some("opus".into());
+        workspace.effort = Some("high".into());
+        workspace.launch = Some(VimsLaunch {
+            turn: 2,
+            line: "Read {body}".into(),
+            body: Some("the body".into()),
+        });
+        workspace.sleep_starts = [3, 5].into();
+        let json = serde_json::to_string(&held).unwrap();
+        assert_eq!(serde_json::from_str::<HostRun>(&json).unwrap(), held);
+        // A workspace that holds none of them writes none of them, and a record written before
+        // they existed reads with them empty.
+        let plain = serde_json::to_value(&host_run()).unwrap();
+        let text = plain.to_string();
+        for field in ["model", "effort", "launch", "sleep_starts"] {
+            assert!(!text.contains(&format!("\"{field}\"")), "{field}: {text}");
+        }
+        let read: HostRun = serde_json::from_value(plain).unwrap();
+        let HostRunBody::Vims(vims) = read.body;
+        assert_eq!(vims.workspaces[0].model, None);
+        assert_eq!(vims.workspaces[0].launch, None);
+        assert!(vims.workspaces[0].sleep_starts.is_empty());
+        // The launch with no body, once its body is written.
+        let launch = VimsLaunch {
+            turn: 1,
+            line: "x".into(),
+            body: None,
+        };
+        let text = serde_json::to_string(&launch).unwrap();
+        assert_eq!(serde_json::from_str::<VimsLaunch>(&text).unwrap(), launch);
+        assert!(!text.contains("body"), "{text}");
+    }
+
+    #[test]
     fn a_credential_reads_as_the_words_a_person_sees() {
         let app = ActingAs::App {
             slug: "original-solutions-foundry".into(),

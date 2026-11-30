@@ -1698,6 +1698,43 @@ fn rest_pauses_once_under_pause_1_and_wake_starts_under_start_1_then_each_counts
 }
 
 #[test]
+fn a_start_sent_for_a_workspace_vims_put_to_sleep_is_no_wake_and_the_next_rest_and_wake_count_on() {
+    let rig = Rig::new();
+    set_up(&rig);
+    // Vims put the workspace to sleep while a turn ran, and the pass started it: `start:1`,
+    // which no pause came before.
+    rig.worker()
+        .write_entry(&run(), Role::Build, |e| {
+            e.attempts.insert("start:1".into(), 1);
+            e.sleep_starts.insert(1);
+        })
+        .unwrap();
+    // A wake of a workspace that was never put at rest sends nothing.
+    rig.worker().wake(build_id()).unwrap();
+    assert!(rig.calls_of("start").is_empty());
+    // The first rest is `pause:1`: the start Vims's sleep needed is no wake that ends a rest.
+    rig.on("pause", r#"{"id":"op_p1","status":"running"}"#);
+    rig.worker().rest(build_id()).unwrap();
+    assert_eq!(keys_of(&rig, "pause"), [format!("{KEY}/pause:1/1")]);
+    // The wake after it is `start:2`, the second start of the workspace whatever caused it.
+    rig.on("operation show", r#"{"id":"op_p1","status":"succeeded"}"#);
+    rig.on("start", r#"{"id":"op_s2","status":"running"}"#);
+    assert!(rig.worker().wake(build_id()).is_err());
+    assert_eq!(keys_of(&rig, "start"), [format!("{KEY}/start:2/1")]);
+    rig.on("operation show", r#"{"id":"op_s2","status":"succeeded"}"#);
+    rig.worker().wake(build_id()).unwrap();
+    // Awake again: a wake sends nothing, and the second gate round's rest is `pause:2` and its
+    // wake `start:3`.
+    rig.worker().wake(build_id()).unwrap();
+    assert_eq!(rig.calls_of("start").len(), 1);
+    rig.on("pause", "{}").on("start", "{}");
+    rig.worker().rest(build_id()).unwrap();
+    rig.worker().wake(build_id()).unwrap();
+    assert_eq!(keys_of(&rig, "pause")[1], format!("{KEY}/pause:2/1"));
+    assert_eq!(keys_of(&rig, "start")[1], format!("{KEY}/start:3/1"));
+}
+
+#[test]
 fn a_wake_vims_refuses_for_quota_or_credit_waits_and_is_sent_again_under_the_next_attempt() {
     for code in ["QUOTA_EXCEEDED", "CREDIT_EXHAUSTED"] {
         let rig = Rig::new();
