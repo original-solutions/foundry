@@ -264,7 +264,8 @@ export function Composer({
   // While the bar is in use, a press inside the box marks the blur it brings as its own, and a press
   // outside closes it once focus is already gone from the box (a tapped chip took it to nothing).
   // With focus still in the box, a press that moves it out blurs the box, and one that leaves it
-  // there (a scroll of the Board) keeps the bar open.
+  // there (a scroll of the Board) keeps the bar open. A press never outlives the listeners that
+  // track it: one cut short by focus leaving the box must not spare a later blur.
   useEffect(() => {
     if (!bar || !focused) return;
     const down = (event: PointerEvent) => {
@@ -282,6 +283,7 @@ export function Composer({
       document.removeEventListener("pointerdown", down, true);
       document.removeEventListener("click", up);
       document.removeEventListener("pointercancel", up);
+      pressing.current = false;
     };
   }, [bar, focused]);
   const others = listed.data ? listed.data.machines.filter((m) => m.id !== listed.data.me) : [];
