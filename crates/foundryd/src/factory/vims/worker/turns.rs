@@ -1090,17 +1090,7 @@ impl VimsWorker<'_> {
                 // wake's does (V10): left out of `limits.minutes`, and paced by `may_start`.
                 Retry::Again => {
                     self.again(run, &entry, &step)?;
-                    if let Some(limit) = refusal.limit {
-                        let reason = text::for_comment(&format!("Vims refused it: {refusal}"));
-                        self.state.refuse(
-                            workspace,
-                            run,
-                            &reason,
-                            limit,
-                            self.now(),
-                            self.now_ms(),
-                        );
-                    }
+                    self.refusal_waits(workspace, run, &refusal);
                 }
                 Retry::Fail(why) => self.start_stands(vims, run, &entry, &step, why),
             },

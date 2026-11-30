@@ -1385,17 +1385,7 @@ impl<'a> VimsWorker<'a> {
                 Retry::Again => {
                     self.state.create_settled(workspace);
                     self.next_attempt(run, entry.role, step, attempt)?;
-                    if let Some(limit) = refusal.limit {
-                        let reason = text::for_comment(&format!("Vims refused it: {refusal}"));
-                        self.state.refuse(
-                            workspace,
-                            run,
-                            &reason,
-                            limit,
-                            self.now(),
-                            self.now_ms(),
-                        );
-                    }
+                    self.refusal_waits(workspace, run, &refusal);
                 }
                 Retry::Fail(output) => self
                     .state

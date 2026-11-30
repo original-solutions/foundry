@@ -3708,6 +3708,41 @@ fn a_refusal_s_wait_stops_being_excused_on_a_pass_whose_condition_fails_and_goes
 }
 
 #[test]
+fn a_credit_refusal_s_wait_is_not_excused_again_by_its_interval_on_a_pass_that_cannot_ask_vims() {
+    // A create refused for credit at 100, its retry not due before 160.
+    let rig = Rig::new();
+    rig.on("templates show", TEMPLATE);
+    rig.fake
+        .on("new", Reply::refused("CREDIT_EXHAUSTED", "out of credit"));
+    rig.paced(100, 100)
+        .create(VIMS, new_branch("fac/7-1", "main"))
+        .unwrap();
+    // Vims cannot be asked at 120, and the pass granted the run a slot: the retry is held for
+    // its interval, and the wait stays unexcused from the pass that found Vims out.
+    rig.wall.store(120_000, Ordering::SeqCst);
+    let mut room = paced_room(100, 120);
+    room.ready = Err(NotReady::Unasked("Vims could not be asked".into()));
+    let out = rig.worker().paced(room);
+    Worker::grant(&out, &run());
+    out.advance(build_id()).unwrap();
+    rig.wall.store(400_000, Ordering::SeqCst);
+    assert_eq!(rig.place(&out).excused, [(100_000, 120_000)]);
+    // So does a wake held for its interval after a refusal for credit.
+    let rig = Rig::new();
+    at_rest(&rig);
+    rig.fake
+        .on("start", Reply::refused("CREDIT_EXHAUSTED", "out of credit"));
+    assert!(rig.paced(100, 100).wake(build_id()).is_err());
+    rig.wall.store(120_000, Ordering::SeqCst);
+    let mut room = paced_room(100, 120);
+    room.ready = Err(NotReady::Unasked("Vims could not be asked".into()));
+    let out = rig.worker().paced(room);
+    assert!(out.wake(build_id()).is_err());
+    rig.wall.store(400_000, Ordering::SeqCst);
+    assert_eq!(rig.place(&out).excused, [(100_000, 120_000)]);
+}
+
+#[test]
 fn a_pass_that_cannot_ask_vims_for_one_project_leaves_another_project_s_waits_excused() {
     let rig = Rig::new();
     rig.on("templates show", TEMPLATE);

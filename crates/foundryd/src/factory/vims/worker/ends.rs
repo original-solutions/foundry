@@ -508,11 +508,7 @@ impl VimsWorker<'_> {
                 ) =>
             {
                 self.again(&run, &entry, &step)?;
-                let reason = text::for_comment(&format!("Vims refused it: {refusal}"));
-                if let Some(limit) = refusal.limit {
-                    self.state
-                        .refuse(workspace, &run, &reason, limit, self.now(), self.now_ms());
-                }
+                let reason = self.refusal_waits(workspace, &run, &refusal);
                 Err(WorkerError::Unreachable(format!(
                     "the workspace's start waits: {reason}"
                 )))
@@ -1191,6 +1187,22 @@ impl VimsWorker<'_> {
         room::room_left(room.vcpu_limit, self.used_vcpu(vims, sizes, exclude), vcpu)
     }
 
+    /// Notes Vims's refusal of the create or start of `workspace` as the run's wait when it is
+    /// for quota, credit or a member's limit (V10), and answers the reason in Vims's words.
+    pub(super) fn refusal_waits(
+        &self,
+        workspace: WorkspaceId,
+        run: &RunId,
+        refusal: &Refusal,
+    ) -> String {
+        let reason = text::for_comment(&format!("Vims refused it: {refusal}"));
+        if let Some(limit) = refusal.limit {
+            self.state
+                .refuse(workspace, run, &reason, limit, self.now(), self.now_ms());
+        }
+        reason
+    }
+
     /// Whether the create or start of `workspace` is held back, for its refusal for credit or a
     /// member's limit, until `feedback_seconds` have passed. A refusal for quota waits for room
     /// only.
@@ -1250,8 +1262,11 @@ impl VimsWorker<'_> {
         let workspace = workspace_id(run, entry.role);
         if self.waiting_out(workspace) {
             let why = "the workspace's start waits to be sent again after Vims refused it";
+            // Excused only on a pass that found Vims ready: an outage or a failing condition
+            // counts, interval or not.
+            let ready = self.paced.as_ref().is_some_and(|room| room.ready.is_ok());
             self.state
-                .hold(workspace, run, why, self.now(), self.now_ms(), true);
+                .hold(workspace, run, why, self.now(), self.now_ms(), ready);
             return Err(WorkerError::Unreachable(why.into()));
         }
         self.start_room(vims, run, workspace, Some(workspace), |sizes| sizes.build)
@@ -1273,9 +1288,10 @@ impl VimsWorker<'_> {
         let why = if !granted {
             Some((NO_SLOT.to_owned(), false))
         } else if self.waiting_out(workspace) {
+            // Excused only on a pass that found Vims ready, as in `may_start`.
             Some((
                 "the create waits to be sent again after Vims refused it".to_owned(),
-                true,
+                room.ready.is_ok(),
             ))
         } else {
             match &room.ready {
