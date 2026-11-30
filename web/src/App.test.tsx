@@ -2143,7 +2143,7 @@ describe("App", () => {
         { url: "/api/workspaces/w3/archive", method: "POST", body: { force: false } },
       ]),
     );
-    expect((await quiet().findByRole("status")).textContent).toBe("1 kept: it has work archiving would lose. Archive it from its row.");
+    expect((await quiet().findByRole("status")).textContent).toBe("1 kept: it has work archiving would lose. Archive it from its card.");
   });
 
   it("counts a workspace the Quiet lane's sweep finds a factory build running in as kept", async () => {
@@ -2158,7 +2158,7 @@ describe("App", () => {
 
     fireEvent.click(quiet().getByRole("button", { name: "Archive 2 empty" }));
 
-    expect((await quiet().findByRole("status")).textContent).toBe("1 kept: it has work archiving would lose. Archive it from its row.");
+    expect((await quiet().findByRole("status")).textContent).toBe("1 kept: it has work archiving would lose. Archive it from its card.");
   });
 
   it("says on the board that each workspace the Quiet lane's sweep archives is archiving, as a single archive does", async () => {
@@ -2185,7 +2185,7 @@ describe("App", () => {
     fireEvent.click(quiet().getByRole("button", { name: "Archive 3 empty" }));
 
     expect((await quiet().findByRole("status")).textContent).toBe(
-      "1 kept: it has work archiving would lose. Archive it from its row. Could not archive 1 of the 3 empty workspaces: disk full.",
+      "1 kept: it has work archiving would lose. Archive it from its card. Could not archive 1 of the 3 empty workspaces: disk full.",
     );
   });
 

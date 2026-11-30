@@ -1096,7 +1096,7 @@ describe("The Quiet lane's sweep", () => {
     await show(fleet(swept(), two()), vi.fn(), {}, true);
     fireEvent.click(quiet().getByRole("button", { name: "Archive 2 empty" }));
     expect((await quiet().findByRole("status")).textContent).toBe(
-      "1 kept: it has work archiving would lose. Archive it from its row. Could not archive 1 of the 2 empty workspaces: disk full.",
+      "1 kept: it has work archiving would lose. Archive it from its card. Could not archive 1 of the 2 empty workspaces: disk full.",
     );
   });
 
