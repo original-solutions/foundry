@@ -10,7 +10,7 @@ use crate::record::AnyRecord;
 use crate::settings::{Edit, EditId, Outcome, SharedSettings};
 
 /// The protocol number this build speaks.
-pub const PROTOCOL: u16 = 8;
+pub const PROTOCOL: u16 = 9;
 
 /// The first protocol whose links carry the shared settings and edits. A link in an older
 /// protocol carries neither: a machine on it has no coordinator, and refuses a message whose
@@ -49,6 +49,12 @@ pub const MACHINE_SETTINGS_SINCE: u16 = 7;
 /// does not know. Its settings copy goes through [`SharedSettings::for_protocol`], and a copy it
 /// sends back leaves the host settings held as they are.
 pub const HOSTS_SINCE: u16 = 8;
+
+/// The first protocol whose links carry a scheduled task (`schedule:<id>`). A machine sends
+/// none on a link in an older protocol: such a peer refuses a settings key it does not know.
+/// Its settings copy goes through [`SharedSettings::for_protocol`], and a copy it sends back
+/// leaves the schedules held as they are.
+pub const SCHEDULES_SINCE: u16 = 9;
 
 /// A message between two machines' daemons, tagged by `type`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -307,7 +313,7 @@ mod tests {
     fn factory_records_are_carried_from_protocol_5_and_this_build_speaks_the_newest_protocol() {
         assert_eq!(FACTORY_SINCE, ANSWERS_SINCE + 1);
         assert_eq!(FACTORY_SINCE, 5);
-        assert_eq!(PROTOCOL, HOSTS_SINCE);
+        assert_eq!(PROTOCOL, SCHEDULES_SINCE);
     }
 
     #[test]
@@ -326,7 +332,13 @@ mod tests {
     fn hosts_are_carried_from_protocol_8_the_protocol_after_machine_settings() {
         assert_eq!(HOSTS_SINCE, MACHINE_SETTINGS_SINCE + 1);
         assert_eq!(HOSTS_SINCE, 8);
-        assert_eq!(PROTOCOL, 8);
+    }
+
+    #[test]
+    fn schedules_are_carried_from_protocol_9_the_protocol_after_hosts_and_this_build_speaks_it() {
+        assert_eq!(SCHEDULES_SINCE, HOSTS_SINCE + 1);
+        assert_eq!(SCHEDULES_SINCE, 9);
+        assert_eq!(PROTOCOL, 9);
     }
 
     #[test]

@@ -5,6 +5,7 @@ import type { Glyph } from "./labels";
 import { factoryBadge } from "./FactoryMark";
 import { Named } from "./Now";
 import { needing } from "./needing";
+import { ProjectFace } from "./ProjectFace";
 import { glyphText, StateGlyph, StateLabel } from "./StateGlyph";
 import { TerminalMenu, useTerminalActions } from "./TerminalMenu";
 import { readStored, store } from "./storage";
@@ -257,6 +258,8 @@ function SessionRow({
 }) {
   const name = `${workspace.name} / ${row.name}: ${row.fullLabel}`;
   const quiet = row.glyph === "done" || row.glyph === "away";
+  const issue = workspace.factory?.issue;
+  const factoryRow = issue !== undefined;
   // No place for the menu: its Rename opens the terminal and edits the name in its tab, since the list has no field of its own.
   return (
     <TerminalMenu id={row.terminal}>
@@ -275,10 +278,23 @@ function SessionRow({
         }`}
       >
         <StateGlyph glyph={row.glyph} />
-        <span className={`truncate font-medium ${quiet ? "text-neutral-400" : ""}`}>{workspace.name}</span>
+        <span className="flex min-w-0 items-center gap-1.5">
+          <ProjectFace project={workspace.project} className="size-3.5 text-[7px]" />
+          {factoryRow ? (
+            // A factory run's workspace name is `fac/<issue>-<attempt>`, which only repeats the issue beside it.
+            <span className={`truncate font-medium ${quiet ? "text-neutral-400" : ""}`}>{workspace.project}</span>
+          ) : (
+            <>
+              {/* The project gives way first: the workspace's own name tells rows of one project apart. */}
+              <span className="min-w-[3ch] truncate text-neutral-400">{workspace.project}</span>
+              <span className="text-neutral-600">·</span>
+              <span className={`max-w-[75%] shrink-0 truncate font-medium ${quiet ? "text-neutral-400" : ""}`}>{workspace.name}</span>
+            </>
+          )}
+        </span>
         {/* The issue as text: the row is already a link, and FactoryMark is one too. */}
-        {workspace.factory?.issue !== undefined ? (
-          <span className={factoryBadge}>#{workspace.factory.issue}</span>
+        {factoryRow ? (
+          <span className={factoryBadge}>#{issue}</span>
         ) : (
           <span />
         )}

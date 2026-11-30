@@ -149,6 +149,14 @@ describe("SessionList", () => {
     expect(within(list()!).getByRole("link", { name: "on the laptop / opus: Needs you" }).textContent).toMatch(/laptop/);
   });
 
+  it("says which project each session is for, as the board's card does", async () => {
+    await renderApp(<Held machines={machines()} />);
+    fireEvent.click(button());
+
+    const row = within(list()!).getByRole("link", { name: "fix login / opus: Working" });
+    expect(row.textContent).toMatch(/demo·fix login/);
+  });
+
   it("says a live factory run's stuck session is quiet, as the board does", async () => {
     const records = [sample(ME, 1), workspace(ME, "w1", "fac 162"), terminal(ME, "t1", "w1"), session(ME, "s1", "w1", "t1", "stuck")];
     const run = withFactory(fleet(records, settings()), factoryStatus("p1", { "original-solutions__foundry__162__1": ["w1"] }));
@@ -156,6 +164,17 @@ describe("SessionList", () => {
     fireEvent.click(button());
 
     expect(labels("Working")).toEqual(["fac 162 / opus: Quiet 10+ min"]);
+  });
+
+  it("names a factory run's row by its project and issue, leaving out the workspace name that repeats the issue", async () => {
+    const records = [sample(ME, 1), workspace(ME, "w1", "fac 162"), terminal(ME, "t1", "w1"), session(ME, "s1", "w1", "t1", "working")];
+    const run = withFactory(fleet(records, settings()), factoryStatus("p1", { "original-solutions__foundry__162__1": ["w1"] }));
+    await renderApp(<Held machines={run} />);
+    fireEvent.click(button());
+
+    const row = within(list()!).getByRole("link", { name: "fac 162 / opus: Working" });
+    expect(row.textContent).toMatch(/demo#162/);
+    expect(row.textContent).not.toMatch(/fac 162/);
   });
 
   it("closes when a session is picked, on Escape with the focus back on its button, or from its button", async () => {

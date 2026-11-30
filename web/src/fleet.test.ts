@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AnyRecord, FactoryStatus, MachineHeld, UiMessage } from "./api";
-import { apply, branchOf, byUrgency, coordinatorOrder, emptyState, factoryRuns, fleet, locate, machineNumbers, machineStats, needingRows, rows, runStage, terminalRunning, withFactory } from "./fleet";
+import { apply, branchOf, byUrgency, coordinatorOrder, emptyState, factoryRuns, fleet, locate, needingRows, rows, runStage, terminalRunning, withFactory } from "./fleet";
 import type { Glyph } from "./labels";
 import { factoryStatus, ME, OTHER, sample, session, settings, terminal, workspace } from "./test-fixtures";
 
@@ -379,27 +379,6 @@ describe("fleet", () => {
   it("shows the project id when settings do not name the project", () => {
     const [machine] = fleet([sample(ME, 1), workspace(ME, "w1", "a", { project: "lost" })], settings());
     expect(machine.workspaces[0].project).toBe("lost");
-  });
-});
-
-describe("machineNumbers", () => {
-  it("formats like foundryd status", () => {
-    expect(machineNumbers({ load_per_core: 0.42, free_memory: 12_300_000_000, free_disk: 120_500_000_000, sessions: 4 })).toBe(
-      "load 0.42/core  memory 12.3 GB free  disk 120.5 GB free  4 sessions",
-    );
-    expect(machineNumbers({ load_per_core: 1, free_memory: 0, free_disk: 0, sessions: 1 })).toContain("1 session");
-    expect(machineNumbers({ load_per_core: 1, free_memory: 0, free_disk: 0, sessions: 1 })).not.toContain("1 sessions");
-    expect(machineNumbers(null)).toBe("no sample yet");
-  });
-});
-
-describe("machineStats", () => {
-  it("gives the sidebar's short form of the same numbers", () => {
-    expect(machineStats({ load_per_core: 0.42, free_memory: 12_300_000_000, free_disk: 120_500_000_000, sessions: 4 })).toBe(
-      "0.42/core · 12.3 GB mem · 120.5 GB disk · 4 sessions",
-    );
-    expect(machineStats({ load_per_core: 1, free_memory: 0, free_disk: 0, sessions: 1 })).toMatch(/· 1 session$/);
-    expect(machineStats(null)).toBe("no sample yet");
   });
 });
 

@@ -218,7 +218,8 @@ use super::runs::building::{self, BuildStep, LimitStep};
 use super::runs::feedback::{self, FeedbackStep};
 use super::runs::gating::{self, GateStep};
 use super::runs::progress::{
-    newest_round_machine, read_placement, read_progress, sessions_of, stuck_machine, workspaces_of,
+    Seen, newest_round_machine, read_placement, read_progress, sessions_of, stuck_machine,
+    workspaces_of,
 };
 use super::runs::resume::{self, ResumeStep};
 use super::runs::start::{self, ClaimOutcome, StartStep};
@@ -2642,6 +2643,7 @@ impl<'a, 'w> Pass<'a, 'w> {
     fn results_of(&mut self) -> Result<Vec<Known>, Ended> {
         let world = self.world;
         let known = self.known()?;
+        let now_ms = self.ledger.now_ms();
         let unfinished: BTreeSet<RunId> = known.iter().map(|k| k.info.id.clone()).collect();
         for k in &known {
             let run = k.info.id.clone();
@@ -2673,7 +2675,8 @@ impl<'a, 'w> Pass<'a, 'w> {
                         .and_then(|_| world.worker.host_place(&run));
                     let excused = place
                         .as_ref()
-                        .map_or(0, |place| building::excused_in(&k.seen, &place.excused, 0));
+                        .map(|place| place.excused.clone())
+                        .unwrap_or_default();
                     let host = world.project.host.map(|kind| {
                         let place = place.clone();
                         RunOnHost {
@@ -2696,9 +2699,12 @@ impl<'a, 'w> Pass<'a, 'w> {
                             .to_owned(),
                         machine,
                         gate_retries_used: used,
-                        minutes_used: k.seen.worked_ms.saturating_sub(excused) / 60_000,
+                        minutes_used: minutes_used(&k.seen, now_ms, &excused),
                         workspaces: workspaces_of(&k.seen),
                         sessions: sessions_of(&k.seen),
+                        holds_slot: holds_slot(&k.info),
+                        holds_gate: gating::gate_running(&k.events),
+                        relaunching: relaunching(&k.seen, &k.events),
                         host,
                         run,
                     });
@@ -3308,6 +3314,14 @@ pub(crate) mod testing {
                     if rest == "/git/ref/heads/main" {
                         return Ok(json!({"object": {"sha": state.head, "type": "commit"}}).to_string());
                     }
+                    if rest.starts_with("/git/ref/heads/") {
+                        // A run's branch, pushed by no one in these tests.
+                        return Err(TrackerError::NotFound {
+                            command: format!("gh {}", args.join(" ")),
+                            status: 1,
+                            stderr: "HTTP 404: Not Found".into(),
+                        });
+                    }
                     if let Some(query) = rest.strip_prefix("/contents/.dw/config.yml?ref=") {
                         if query != state.head {
                             return Err(Self::other(args, "no such commit"));
@@ -3409,6 +3423,38 @@ pub(crate) mod testing {
             self.lock().label_writes.get(repo).copied().unwrap_or(0)
         }
     }
+}
+
+/// Whether a newer session is owed or on its way, so that the run's listed session is the old
+/// one: a resume owed, a relaunch decided and not yet named by a launch, or a feedback round with
+/// no session launched. A run whose session was lost with nothing decided (a launch, then the
+/// move to building, then nothing) is not.
+///
+/// The interruption arm is the rule `resume::pass` keeps in its local `resume_owed`: an
+/// interruption not yet `sent`. It is written out here too; #621 moves it into `runs::progress`
+/// for both. `stop.rs`'s `building` uses a wider rule (`relaunch || !sent`) on purpose, for its
+/// own skip; it must not be copied here, because `relaunch` stays true after the relaunched
+/// session has launched.
+fn relaunching(seen: &Seen, events: &[foundry_proto::factory::RunEvent]) -> bool {
+    seen.interruption
+        .as_ref()
+        .is_some_and(|interruption| !interruption.sent)
+        || super::runs::progress::pending_relaunch(seen).is_some()
+        || feedback::round_pending(events)
+}
+
+/// The minutes a run has worked: its finished stretches and the one under way at `now_ms`, less
+/// the part of them in the `excused` spans a host left out (P2c, "Claiming"), as
+/// `building::time_limit_at` measures them. That rule is written out here too; #621 moves it into
+/// `runs::progress` for both.
+fn minutes_used(seen: &Seen, now_ms: u64, excused: &[(u64, u64)]) -> u64 {
+    let under_way = seen
+        .working_since
+        .map_or(0, |since| super::text::elapsed_ms(since, now_ms));
+    seen.worked_ms
+        .saturating_add(under_way)
+        .saturating_sub(building::excused_in(seen, excused, now_ms))
+        / 60_000
 }
 
 #[cfg(test)]
@@ -5442,6 +5488,356 @@ mod tests {
         }
     }
 
+    // #615: the status says which runs hold a slot, and counts the stretch of work under way.
+    mod what_a_live_run_holds {
+        use super::following_a_building_run::building_with_report;
+        use super::*;
+        use crate::factory::ledger::system_ms;
+        use crate::factory::runs::progress::Seen;
+
+        #[test]
+        fn minutes_used_adds_the_stretch_under_way_to_the_worked_time() {
+            const MINUTE: u64 = 60_000;
+            let seen = Seen {
+                worked_ms: 10 * MINUTE,
+                working_since: Some(1_000),
+                ..Seen::default()
+            };
+            let now = 1_000 + 120 * MINUTE;
+            assert_eq!(minutes_used(&seen, now, &[]), 130);
+            let idle = Seen {
+                worked_ms: 10 * MINUTE,
+                ..Seen::default()
+            };
+            assert_eq!(minutes_used(&idle, now, &[]), 10);
+            let two_hours = Seen {
+                working_since: Some(5_000),
+                ..Seen::default()
+            };
+            assert_eq!(minutes_used(&two_hours, 5_000 + 120 * MINUTE, &[]), 120);
+            assert_eq!(
+                minutes_used(&two_hours, 1_000, &[]),
+                0,
+                "a clock behind counts 0"
+            );
+        }
+
+        #[test]
+        fn a_run_building_for_an_hour_with_no_event_since_shows_about_an_hour() {
+            let mut rig = Rig::new();
+            rig.hub.issue(5, &["factory:building"]);
+            rig.ledger = rig
+                .ledger
+                .at(1)
+                .with_wall(Arc::new(|| system_ms() - 60 * 60 * 1000));
+            building_with_report(&mut rig);
+            rig.ledger = rig.ledger.at(1).with_wall(Arc::new(system_ms));
+            // The session's turn ended with no result line: it is sent its one reminder.
+            rig.worker.inner.on_turn(Ok(TurnText {
+                message: "Still at it.".into(),
+                question: None,
+            }));
+            rig.worker.inner.on_send(Ok(2));
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            let runs = rig.status().runs;
+            assert_eq!(runs.len(), 1, "{runs:?} {report:?}");
+            assert!(
+                (59..=61).contains(&runs[0].minutes_used),
+                "{}",
+                runs[0].minutes_used
+            );
+        }
+
+        #[test]
+        fn the_runs_that_hold_a_slot_are_as_many_as_the_book_was_given() {
+            let mut rig = Rig::new();
+            rig.fleet_settings(|f| f.max_runs = 5);
+            rig.hub.issue(3, &["factory:building"]);
+            rig.run_in(3, 1, State::Building);
+            building_with_report(&mut rig);
+            rig.worker.inner.on_turn(Ok(TurnText {
+                message: "Still at it.".into(),
+                question: None,
+            }));
+            rig.worker.inner.on_send(Ok(2));
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            let runs = rig.status().runs;
+            let slots = runs.iter().filter(|r| r.holds_slot).count();
+            let gates = runs.iter().filter(|r| r.holds_gate).count();
+            let held = rig
+                .book
+                .lock()
+                .held
+                .get(&project_id())
+                .map(|h| (h.runs, h.gates))
+                .expect("the book holds the project");
+            assert_eq!(slots, 2, "{runs:?}");
+            assert_eq!(slots as u32, held.0, "{runs:?}");
+            assert_eq!(gates as u32, held.1, "{runs:?}");
+        }
+
+        #[test]
+        fn a_run_whose_gate_is_running_holds_a_gate_and_no_run_slot() {
+            let mut rig = Rig::new();
+            rig.fleet_settings(|f| f.max_runs = 5);
+            rig.hub.issue(3, &["factory:building"]);
+            rig.run_in(3, 1, State::Building);
+            let run = super::a_reported_pull_request_cut_off_at_work::gated(&mut rig);
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            let runs = rig.status().runs;
+            let gated = runs.iter().find(|r| r.run == run).expect("the gated run");
+            assert!(gated.holds_gate && !gated.holds_slot, "{gated:?}");
+            let plain = runs.iter().find(|r| r.run != run).expect("the plain run");
+            assert!(plain.holds_slot && !plain.holds_gate, "{plain:?}");
+            let held = rig
+                .book
+                .lock()
+                .held
+                .get(&project_id())
+                .map(|h| (h.runs, h.gates))
+                .unwrap();
+            assert_eq!(held, (1, 1));
+        }
+
+        #[test]
+        fn a_live_run_in_pr_open_is_listed_and_holds_nothing() {
+            let mut rig = Rig::new();
+            rig.fleet_settings(|f| f.max_runs = 5);
+            rig.hub.issue(3, &["factory:pr-open"]);
+            let open = rig.run_in(3, 1, State::PrOpen);
+            rig.hub.issue(5, &["factory:building"]);
+            building_with_report(&mut rig);
+            rig.worker.inner.on_turn(Ok(TurnText {
+                message: "Still at it.".into(),
+                question: None,
+            }));
+            rig.worker.inner.on_send(Ok(2));
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            let runs = rig.status().runs;
+            let listed = runs
+                .iter()
+                .find(|r| r.run == open)
+                .expect("the pr-open run");
+            assert_eq!(listed.step, "pr-open", "{listed:?}");
+            assert!(!listed.holds_slot && !listed.holds_gate, "{listed:?}");
+            let building = runs
+                .iter()
+                .find(|r| r.run != open)
+                .expect("the building run");
+            assert!(building.holds_slot, "{building:?}");
+            let held = rig.book.lock().held.get(&project_id()).map(|h| h.runs);
+            assert_eq!(held, Some(1), "{runs:?}");
+        }
+    }
+
+    // #615: a run the factory is about to launch a session for lists its old session, and is
+    // not dead.
+    mod a_run_relaunching {
+        use super::*;
+
+        fn write(rig: &Rig, run: &RunId, event: &Event) {
+            rig.ledger
+                .write(run, event, &Cause::new(CauseStep::Start, "test"))
+                .unwrap();
+        }
+
+        fn launched(rig: &Rig, run: &RunId) {
+            write(
+                rig,
+                run,
+                &Event::SessionLaunched {
+                    thread_id: SessionId(uuid::Uuid::from_u128(0x56)).to_string(),
+                    worktree: None,
+                    branch: Some("fac/5-1".into()),
+                    model_instance: None,
+                    model: None,
+                    model_options: None,
+                    resumed_from: None,
+                    base: Some("main".into()),
+                    title: None,
+                },
+            );
+        }
+
+        fn is_relaunching(rig: &Rig, run: &RunId) -> bool {
+            let events = rig.ledger.read(run).unwrap();
+            relaunching(&read_progress(&events), &events)
+        }
+
+        #[test]
+        fn is_not_a_run_whose_session_was_lost_at_the_move_to_building() {
+            let rig = Rig::new();
+            let run = rig.run_in(5, 1, State::Triage);
+            launched(&rig, &run);
+            write(
+                &rig,
+                &run,
+                &Event::StateChanged {
+                    from: State::Triage,
+                    to: State::Building,
+                },
+            );
+            assert!(!is_relaunching(&rig, &run));
+        }
+
+        #[test]
+        fn is_a_run_whose_session_was_interrupted() {
+            let rig = Rig::new();
+            let run = rig.run_in(5, 1, State::Building);
+            launched(&rig, &run);
+            write(
+                &rig,
+                &run,
+                &Event::SessionInterrupted {
+                    resumes: 1,
+                    relaunch: false,
+                    run_ordinal: Some(1),
+                    branch: Some("fac/5-1".into()),
+                    t3_error: None,
+                    ended_in_pass: 1,
+                },
+            );
+            assert!(is_relaunching(&rig, &run));
+        }
+
+        #[test]
+        fn is_a_run_with_a_feedback_round_and_no_session_launched_for_it() {
+            let rig = Rig::new();
+            let run = rig.run_in(5, 1, State::Building);
+            launched(&rig, &run);
+            write(
+                &rig,
+                &run,
+                &Event::FeedbackRelaunching {
+                    n: 1,
+                    branch: "fac/5-1".into(),
+                    items: vec!["a".into()],
+                    message: "fix it".into(),
+                },
+            );
+            assert!(is_relaunching(&rig, &run));
+            launched(&rig, &run);
+            assert!(!is_relaunching(&rig, &run));
+        }
+
+        fn interrupted(rig: &Rig, run: &RunId, resumes: u32, relaunch: bool) {
+            write(
+                rig,
+                run,
+                &Event::SessionInterrupted {
+                    resumes,
+                    relaunch,
+                    run_ordinal: Some(1),
+                    branch: Some("fac/5-1".into()),
+                    t3_error: None,
+                    ended_in_pass: 1,
+                },
+            );
+        }
+
+        fn step(rig: &Rig, run: &RunId, text: &str) {
+            write(rig, run, &Event::StepChanged { step: text.into() });
+        }
+
+        #[test]
+        fn is_not_a_run_whose_interruption_was_resumed() {
+            let rig = Rig::new();
+            let run = rig.run_in(5, 1, State::Building);
+            launched(&rig, &run);
+            interrupted(&rig, &run, 1, false);
+            assert!(is_relaunching(&rig, &run));
+            step(&rig, &run, "interruption-sent 1");
+            assert!(!is_relaunching(&rig, &run));
+        }
+
+        #[test]
+        fn is_a_run_with_a_relaunch_decided_until_the_session_is_launched() {
+            let rig = Rig::new();
+            let run = rig.run_in(5, 1, State::Building);
+            launched(&rig, &run);
+            interrupted(&rig, &run, 1, true);
+            assert!(is_relaunching(&rig, &run));
+            launched(&rig, &run);
+            assert!(!is_relaunching(&rig, &run));
+            interrupted(&rig, &run, 2, false);
+            assert!(is_relaunching(&rig, &run));
+            launched(&rig, &run);
+            assert!(!is_relaunching(&rig, &run));
+        }
+
+        #[test]
+        fn is_a_run_rate_limited_until_its_resume_is_sent() {
+            let rig = Rig::new();
+            let run = rig.run_in(5, 1, State::Building);
+            launched(&rig, &run);
+            write(
+                &rig,
+                &run,
+                &Event::SessionRateLimited {
+                    run_ordinal: 1,
+                    branch: Some("fac/5-1".into()),
+                    resumes: 1,
+                    model: None,
+                },
+            );
+            assert!(is_relaunching(&rig, &run));
+            step(&rig, &run, "rate-limited-sent 1");
+            assert!(!is_relaunching(&rig, &run));
+        }
+
+        #[test]
+        fn is_a_run_with_a_regate_relaunch_and_no_launch_after_it() {
+            let rig = Rig::new();
+            let run = rig.run_in(5, 1, State::Building);
+            launched(&rig, &run);
+            write(
+                &rig,
+                &run,
+                &Event::RegateRelaunching {
+                    attempt: 1,
+                    branch: "fac/5-1".into(),
+                    message: "fix it".into(),
+                },
+            );
+            assert!(is_relaunching(&rig, &run));
+            launched(&rig, &run);
+            assert!(!is_relaunching(&rig, &run));
+        }
+
+        // #615: what the status says of a run, as the pass writes it.
+        #[test]
+        fn is_listed_so_by_a_pass_for_a_run_owed_a_session_only() {
+            let mut rig = Rig::new();
+            rig.fleet_settings(|f| f.max_runs = 5);
+            rig.hub.issue(3, &["factory:building"]);
+            let plain = rig.run_in(3, 1, State::Building);
+            rig.hub.issue(5, &["factory:building"]);
+            let owed = rig.run_in(5, 1, State::Building);
+            launched(&rig, &owed);
+            write(
+                &rig,
+                &owed,
+                &Event::FeedbackRelaunching {
+                    n: 1,
+                    branch: "fac/5-1".into(),
+                    items: vec!["a".into()],
+                    message: "fix it".into(),
+                },
+            );
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            let runs = rig.status().runs;
+            let owed = runs.iter().find(|r| r.run == owed).expect("the owed run");
+            assert!(owed.relaunching, "{runs:?}");
+            let plain = runs.iter().find(|r| r.run == plain).expect("the plain run");
+            assert!(!plain.relaunching, "{runs:?}");
+        }
+    }
+
     // #367: a session that may be at work on a machine cut off for 15 minutes is interrupted
     // with its pull request reported, as one with none reported is.
     mod a_reported_pull_request_cut_off_at_work {
@@ -5458,7 +5854,7 @@ mod tests {
 
         /// A building run whose session reported its pull request on the builder, gated there
         /// in the same pass: the gate is in flight.
-        fn gated(rig: &mut Rig) -> RunId {
+        pub(super) fn gated(rig: &mut Rig) -> RunId {
             let run = building_with_report(rig);
             rig.hub.lock().pulls.insert(12, "fac/5-1".into());
             rig.worker.inner.on_turn(Ok(TurnText {
@@ -13292,6 +13688,225 @@ cat "$d/answer""#,
             assert_eq!(said_once(&report, &run), "limit: Ended");
             assert_eq!(issue_views(&rig.hub.calls(), 5), 2, "{:?}", rig.hub.calls());
             assert_eq!(outcome_of(&rig, &run)["pr_end"], "merged");
+        }
+    }
+
+    // #614: a building run whose session failed at launch goes stuck within 15 minutes, as #484
+    // promised, and does not hold its run slot until `limits.minutes`.
+    mod a_session_that_failed_at_launch {
+        use std::time::Duration;
+
+        use super::*;
+        use crate::factory::runs::progress::UNREACHABLE_FOR;
+
+        fn workspace() -> WorkspaceId {
+            WorkspaceId(uuid::Uuid::from_u128(0x614))
+        }
+
+        fn session() -> SessionId {
+            SessionId(uuid::Uuid::from_u128(0x6140))
+        }
+
+        /// The shape observed on 2026-11-30: a run of issue 5 launched its session and went to
+        /// `building`, and nothing after. The session shows `failed` with no turn record, and
+        /// its workspace is archived.
+        fn stranded(rig: &mut Rig) -> RunId {
+            let run = RunId::new(REPO, 5, 1).unwrap();
+            let start = Cause::new(CauseStep::Start, "test");
+            let write = |event: Event, cause: &Cause| {
+                rig.ledger.write(&run, &event, cause).unwrap();
+            };
+            let step = |text: String| Event::StepChanged { step: text };
+            write(step(format!("approved {LABELED_AT}")), &start);
+            write(
+                Event::Claimed {
+                    machine: builder_machine().to_string(),
+                    github_user: LOGIN.into(),
+                },
+                &start,
+            );
+            write(
+                Event::StateChanged {
+                    from: State::Ready,
+                    to: State::Triage,
+                },
+                &start,
+            );
+            write(step("launch-model opus".into()), &start);
+            write(step("workspace-requested fac/5-1".into()), &start);
+            write(step(format!("workspace-created {}", workspace())), &start);
+            write(step("approval-rechecked".into()), &start);
+            write(step("launch-sending".into()), &start);
+            write(
+                Event::SessionLaunched {
+                    thread_id: session().to_string(),
+                    worktree: Some(workspace().to_string()),
+                    branch: Some("fac/5-1".into()),
+                    model_instance: None,
+                    model: Some("opus".into()),
+                    model_options: None,
+                    resumed_from: None,
+                    base: Some("main".into()),
+                    title: Some("Issue 5".into()),
+                },
+                &start,
+            );
+            write(
+                Event::StateChanged {
+                    from: State::Triage,
+                    to: State::Building,
+                },
+                &Cause::new(CauseStep::Start, "session-started"),
+            );
+            rig.view = StoreView::builder()
+                .online(me())
+                .online(builder_machine())
+                .sample(sample(builder_machine(), 0))
+                .held(
+                    builder_machine(),
+                    MachineHeld {
+                        logins: vec![LOGIN.into()],
+                        skill: true,
+                        ..Default::default()
+                    },
+                )
+                .workspace(Record {
+                    owner: builder_machine(),
+                    version: 4,
+                    deleted: true,
+                    body: Workspace {
+                        id: workspace(),
+                        project: project_id(),
+                        name: "fac/5-1".into(),
+                        branch: "fac/5-1".into(),
+                        base: "main".into(),
+                        setup: None,
+                    },
+                })
+                .session(Record {
+                    owner: builder_machine(),
+                    version: 3,
+                    deleted: false,
+                    body: Session {
+                        id: session(),
+                        workspace: workspace(),
+                        terminal: TerminalId(uuid::Uuid::from_u128(0x6141)),
+                        model: "opus".into(),
+                        state: SessionState::Failed,
+                        name: None,
+                    },
+                })
+                .build();
+            rig.hub.issue(5, &["factory:building"]);
+            rig.hub
+                .edit(5, |issue| issue.assignees = vec![LOGIN.into()]);
+            run
+        }
+
+        /// Whether the run holds one of the fleet's run slots, as the pass counts them: a
+        /// finished run is not listed.
+        fn holding(rig: &Rig, run: &RunId) -> bool {
+            rig.ledger
+                .runs(REPO)
+                .unwrap()
+                .iter()
+                .any(|info| info.id == *run && holds_slot(info))
+        }
+
+        fn finished(rig: &Rig, run: &RunId) -> bool {
+            rig.ledger
+                .read(run)
+                .unwrap()
+                .iter()
+                .any(|event| event.event == "finished")
+        }
+
+        fn stuck_code(rig: &Rig, run: &RunId) -> Option<serde_json::Value> {
+            rig.ledger
+                .read(run)
+                .unwrap()
+                .into_iter()
+                .find(|event| event.event == "stuck")
+                .and_then(|event| event.cause)
+                .map(|cause| cause["reason"].clone())
+        }
+
+        /// Passes a minute apart on the test clock, from the first that sees the failed
+        /// session, until the run is finished or the pass at `UNREACHABLE_FOR` has run.
+        /// What each pass said of the run, in order.
+        fn passes(rig: &mut Rig, run: &RunId) -> Vec<String> {
+            let mut said = Vec::new();
+            let mut waited = Duration::ZERO;
+            loop {
+                let report = rig.pass();
+                said.extend(
+                    report
+                        .runs
+                        .iter()
+                        .filter(|(r, _)| r == run)
+                        .map(|(_, s)| s.clone()),
+                );
+                if finished(rig, run) || waited >= UNREACHABLE_FOR {
+                    return said;
+                }
+                rig.clock.advance(Duration::from_secs(60));
+                waited += Duration::from_secs(60);
+            }
+        }
+
+        /// Whatever the owner answers for the session's first turn (written and not synced,
+        /// never written, an error, or no answer), the run is stuck within 15 minutes of the
+        /// first pass that sees it, with no resume spent, and no longer holds its slot.
+        #[test]
+        fn goes_stuck_within_15_minutes_whatever_the_probe_answers_and_lets_its_slot_go() {
+            let answers: [(&str, Option<WorkerError>); 4] = [
+                ("a turn the owner has", None),
+                (
+                    "never written",
+                    Some(WorkerError::NotWritten("turn 1 will not be written".into())),
+                ),
+                (
+                    "failed",
+                    Some(WorkerError::Failed(
+                        "the owner runs an older Foundry".into(),
+                    )),
+                ),
+                (
+                    "unreachable",
+                    Some(WorkerError::Unreachable("timed out".into())),
+                ),
+            ];
+            for (case, answer) in answers {
+                let mut rig = Rig::new();
+                let run = stranded(&mut rig);
+                assert!(holding(&rig, &run), "{case}");
+                for _ in 0..=UNREACHABLE_FOR.as_secs() / 60 + 1 {
+                    rig.worker.inner.on_turn(match &answer {
+                        None => Ok(TurnText {
+                            message: String::new(),
+                            question: None,
+                        }),
+                        Some(error) => Err(error.clone()),
+                    });
+                }
+                let said = passes(&mut rig, &run);
+                assert!(finished(&rig, &run), "{case}: {said:?}");
+                assert!(!holding(&rig, &run), "{case}: {said:?}");
+                assert_eq!(
+                    stuck_code(&rig, &run),
+                    Some(serde_json::Value::from("session-failed-at-launch")),
+                    "{case}: {said:?}"
+                );
+                assert_eq!(rig.hub.labels(5), ["factory:stuck"], "{case}");
+                assert!(
+                    !rig.ledger
+                        .read(&run)
+                        .unwrap()
+                        .iter()
+                        .any(|event| event.event == "session_interrupted"),
+                    "{case}: no resume is spent"
+                );
+            }
         }
     }
 }
