@@ -3019,6 +3019,10 @@ fn the_wait_on_a_refusal_is_kept_as_a_span_open_while_it_lasts_and_closed_once_i
 /// before a pass is still positive.
 const WAITED_FROM: u64 = 10_000;
 
+/// The span of the wait a second holder notes for itself, from the pass at `WAITED_FROM + 3_700`
+/// seconds to the one a second later.
+const OWN_SPAN: (u64, u64) = ((WAITED_FROM + 3_700) * 1_000, (WAITED_FROM + 3_701) * 1_000);
+
 impl Rig {
     /// A worker under another lease generation, with a state of its own: another holder that
     /// took the lease over, reading the records the store holds as synced ones.
@@ -3106,6 +3110,11 @@ fn a_run_that_waited_an_hour_on_quota_is_not_over_its_limit_after_a_restart_and_
     rig.quota_returns(WAITED_FROM + 3_600);
     let restarted = rig.holder(3, Arc::default(), now);
     let place = rig.place(&restarted);
+    assert_eq!(
+        place.excused,
+        [(WAITED_FROM * 1_000, (WAITED_FROM + 3_600) * 1_000)]
+    );
+    assert_eq!(worked_by(&place, now), 60 * 60_000);
     assert!(worked_by(&place, now) <= limit, "{:?}", place.excused);
 
     let rig = Rig::new();
@@ -3147,8 +3156,63 @@ fn a_lease_move_keeps_the_excused_time_of_the_holder_before() {
     assert_eq!(generation, 4);
     // Its own wait for the retry is there too, after the first holder's span.
     assert_eq!(kept[0], spans[0], "{kept:?}");
+    assert_eq!(kept.len(), 2, "{kept:?}");
+    assert_eq!(kept[1], OWN_SPAN, "{kept:?}");
+    // Its place reads its own wait and the record's span together.
+    let mut placed = rig.place(&second).excused;
+    placed.sort_unstable();
+    assert_eq!(placed, kept);
     let third = rig.holder(5, Arc::default(), now + 600);
     assert_eq!(rig.place(&third).excused, kept);
+}
+
+#[test]
+fn a_restarted_holder_with_a_wait_of_its_own_places_the_record_s_span_and_its_own() {
+    let now = WAITED_FROM + 3_700;
+    let rig = Rig::new();
+    rig.waited_on_quota(60);
+    let (_, spans) = rig.recorded();
+    let state: Arc<VimsState> = Arc::default();
+    let lookup = rig.holder(3, state.clone(), now);
+    Worker::grant(&lookup, &run());
+    lookup.advance(build_id()).unwrap();
+    let second = rig.holder(3, state.clone(), now + 1);
+    Worker::grant(&second, &run());
+    let _ = second.advance(build_id());
+    let mut placed = rig.place(&second).excused;
+    placed.sort_unstable();
+    assert_eq!(placed, [spans[0], OWN_SPAN]);
+}
+
+#[test]
+fn a_first_create_held_for_room_keeps_its_excused_time_across_a_restart() {
+    let rig = Rig::new();
+    rig.running(8);
+    rig.running(9);
+    rig.on("templates show", TEMPLATE);
+    assert!(
+        rig.paced(8, WAITED_FROM)
+            .create(VIMS, new_branch("fac/7-1", "main"))
+            .is_err()
+    );
+    for k in 1..=6 {
+        rig.paced(8, WAITED_FROM + k * 600).tidy();
+    }
+    let (_, spans) = rig.recorded();
+    let hour = [(WAITED_FROM * 1_000, (WAITED_FROM + 3_600) * 1_000)];
+    assert_eq!(spans, hour);
+    let restarted = rig.holder(3, Arc::default(), WAITED_FROM + 3_700);
+    assert_eq!(rig.place(&restarted).excused, hour);
+    // Room comes: the create is sent, and its workspace goes into the same record.
+    rig.on("new", NEW_OP);
+    restarted
+        .create(VIMS, new_branch("fac/7-1", "main"))
+        .unwrap();
+    let held = rig.store.lock().unwrap().host_runs("acme/widgets").unwrap();
+    let host = held.into_iter().find(|h| h.run == run()).expect("a record");
+    let HostRunBody::Vims(vims) = host.body;
+    assert_eq!(vims.workspaces.len(), 1);
+    assert_eq!(vims.excused, hour);
 }
 
 #[test]
