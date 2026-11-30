@@ -86,7 +86,7 @@ describe("fetchUsage", () => {
     const silent = () =>
       vi.fn(
         (_path: string, init: RequestInit) =>
-          new Promise<Response>((_answer, fail) => init.signal?.addEventListener("abort", () => fail(new DOMException("aborted", "AbortError")))),
+          new Promise<Response>((_answer, fail) => init.signal?.addEventListener("abort", () => fail(init.signal?.reason))),
       );
 
     afterEach(() => vi.useRealTimers());
@@ -122,15 +122,13 @@ describe("fetchUsage", () => {
       vi.useFakeTimers();
       vi.stubGlobal("fetch", silent());
       const stop = new AbortController();
+      const reason = new DOMException("the range changed", "AbortError");
       let failed: unknown;
       void fetchUsage("m1", 7, stop.signal).catch((error: unknown) => (failed = error));
       await vi.advanceTimersByTimeAsync(1000);
-      stop.abort();
+      stop.abort(reason);
       await vi.advanceTimersByTimeAsync(0);
-      expect(failed).toBeInstanceOf(DOMException);
-      expect((failed as DOMException).name).toBe("AbortError");
-      await vi.advanceTimersByTimeAsync(30_000);
-      expect((failed as Error).message).not.toBe("no answer in 30 s");
+      expect(failed).toBe(reason);
     });
 
     it("fails at once for a caller's signal that has already aborted, without asking", async () => {
