@@ -213,7 +213,7 @@ To move one repo:
 4. Let the runner claim for its other repos again: `factory-runner claims resume`.
 5. Turn the project's factory on in Foundry, as above.
 
-Foundry leaves an issue in `factory:triage` or `factory:building` alone when its newest claim comment by the project's login is the runner's, and lists it as a foreign claim on the attention list. A runner claim posted as any other login is left alone too, but not listed.
+Foundry leaves an issue in `factory:triage` or `factory:building` alone when its newest claim comment by the project's login is the runner's, and lists it as a **Foreign claim** item in the board's **Fleet alerts** group. A runner claim posted as any other login is left alone too, but not listed.
 
 An issue the runner left in `pr-open` gets no feedback round from Foundry. Label it `factory:ready` again and Foundry claims it. The run carries on from the issue's open pull request when the project's login opened it, it is a branch of the same repo, and it targets the run's base, which must be the repo's default branch. To keep the runner's branch, give the project the login the runner opened its pull requests as. Otherwise close the runner's pull request before you relabel the issue, and delete its branch if it is `fac/<issue>-1`. The run starts again from the base on that branch name.
 

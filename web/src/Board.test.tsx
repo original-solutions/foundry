@@ -944,3 +944,100 @@ describe("The waiting list under the task box", () => {
     });
   }
 });
+
+describe("Filtered to one machine", () => {
+  const two = () => settings({ machines: [{ id: ME, name: "studio", address: "" }, { id: OTHER, name: "laptop", address: "" }] });
+  const both = () => [
+    ...records(),
+    sample(OTHER, 1),
+    workspace(OTHER, "w9", "elsewhere"),
+    terminal(OTHER, "t9", "w9"),
+    session(OTHER, "s9", "w9", "t9", "idle"),
+  ];
+  const all = ["elsewhere", "far away", "fix login", "tidy readme"];
+  const names = () => all.filter((name) => screen.queryByRole("article", { name }));
+  beforeEach(() => {
+    answers["/api/workspaces/w9/changes"] = () => json(200, { base: "main", commits: [], files: [] } satisfies Changes);
+    answers["/api/workspaces/w9/pr"] = () => json(200, { branch: "b", pushed: false, unpushed: 0, pr: null, unreachable: false } satisfies Shipping);
+  });
+
+  it("shows every machine's workspaces without the param", async () => {
+    await show(fleet(both(), two()));
+    expect(names()).toEqual(all);
+    expect(screen.queryByRole("button", { name: "Show every machine" })).toBeNull();
+  });
+
+  it("shows only that machine's cards on ?machine=, names it in a chip and counts only its workspaces", async () => {
+    await show(fleet(both(), two()), vi.fn(), {}, false, `/?machine=${OTHER}`);
+    expect(names()).toEqual(["elsewhere"]);
+    const chip = screen.getByRole("button", { name: "Show every machine" }).parentElement!;
+    expect(chip.textContent).toContain("laptop");
+    expect(screen.getByText(/1 workspace · 1 machine/)).toBeDefined();
+  });
+
+  it("filters the shipping grouping too", async () => {
+    await show(fleet(both(), two()), vi.fn(), {}, true, `/shipping?machine=${OTHER}`);
+    expect(await screen.findByRole("article", { name: "elsewhere" })).toBeDefined();
+    expect(names()).toEqual(["elsewhere"]);
+    expect(screen.getByRole("button", { name: "Show every machine" })).toBeDefined();
+  });
+
+  it("reads the timeline of only that machine's sessions", async () => {
+    const turn = (minutes: number) => ({ steps: [{ kind: "prompt", text: "go", at: Date.now() - minutes * 60_000 }, { kind: "done", text: "", at: Date.now() - (minutes - 1) * 60_000 }] });
+    answers["/api/sessions/s1/trail"] = () => json(200, turn(10));
+    answers["/api/sessions/s9/trail"] = () => json(200, turn(10));
+    await show(fleet(both(), two()), vi.fn(), { traced: new Set(["s1", "s9"]) }, false, `/timeline?machine=${ME}`);
+    expect(await screen.findByRole("region", { name: "Timeline" })).toBeDefined();
+    expect(screen.getByRole("button", { name: "Show every machine" }).parentElement!.textContent).toContain("studio");
+    // Its sessions are s1, s3 and s4; s1 took a turn, so two took none. The count is the same fleet-wide, where s9 takes a
+    // turn too: what shows the other machine is left out is that its workspace, elsewhere, has no lane.
+    expect(await screen.findByText(/2 more sessions took no turns/)).toBeDefined();
+    expect(screen.queryByText("elsewhere")).toBeNull();
+  });
+
+  it("drops the param on the lens the chip is removed from", async () => {
+    const { router } = await show(fleet(both(), two()), vi.fn(), {}, true, `/shipping?machine=${OTHER}`);
+    fireEvent.click(screen.getByRole("button", { name: "Show every machine" }));
+    await waitFor(() => expect(router.state.location.search).toEqual({}));
+    expect(router.state.location.pathname).toBe("/shipping");
+    expect(screen.queryByRole("button", { name: "Show every machine" })).toBeNull();
+    expect(await screen.findByRole("article", { name: "fix login" })).toBeDefined();
+    expect(names()).toEqual(all);
+  });
+
+  it("filters to a machine whose id is all digits", async () => {
+    const digits = both().map((r) => (r.owner === OTHER ? { ...r, owner: "123" } : r)) as AnyRecord[];
+    await show(fleet(digits, settings({ machines: [{ id: ME, name: "studio", address: "" }, { id: "123", name: "laptop", address: "" }] })), vi.fn(), {}, false, "/?machine=123");
+    expect(names()).toEqual(["elsewhere"]);
+    expect(screen.getByRole("button", { name: "Show every machine" }).parentElement!.textContent).toContain("laptop");
+  });
+
+  it("still names the machine on a card of the filtered board", async () => {
+    await show(fleet(both(), two()), vi.fn(), {}, false, `/?machine=${OTHER}`);
+    expect(within(screen.getByRole("article", { name: "elsewhere" })).getByText("laptop")).toBeDefined();
+  });
+
+  it("shows every card again and drops the param when the chip is removed", async () => {
+    const { router } = await show(fleet(both(), two()), vi.fn(), {}, false, `/?machine=${OTHER}`);
+    fireEvent.click(screen.getByRole("button", { name: "Show every machine" }));
+    await waitFor(() => expect(names()).toEqual(all));
+    expect(router.state.location.search).toEqual({});
+    expect(router.state.location.pathname).toBe("/");
+    expect(screen.queryByRole("button", { name: "Show every machine" })).toBeNull();
+  });
+
+  it("shows every card and no chip for an unknown machine id", async () => {
+    await show(fleet(both(), two()), vi.fn(), {}, false, "/?machine=nope");
+    expect(names()).toEqual(all);
+    expect(screen.queryByRole("button", { name: "Show every machine" })).toBeNull();
+  });
+
+  it("keeps the machine when the lens changes", async () => {
+    const { router } = await show(fleet(both(), two()), vi.fn(), {}, false, `/?machine=${OTHER}`);
+    const link = within(screen.getByRole("navigation", { name: "View" })).getByRole("link", { name: "Shipping" });
+    expect(link.getAttribute("href")).toBe(`/shipping?machine=${OTHER}`);
+    fireEvent.click(link);
+    await waitFor(() => expect(router.state.location.pathname).toBe("/shipping"));
+    expect(screen.getByRole("button", { name: "Show every machine" })).toBeDefined();
+  });
+});

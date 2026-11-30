@@ -1,18 +1,17 @@
 import { SparkIcon } from "./FirstPrompt";
-import { button, primaryButton } from "./Modal";
+import { button } from "./Modal";
 import type { Room } from "./room";
 
 /**
  * The machines view's head: the machine a task Foundry chooses the machine for would go to now,
  * and how many have room, or, when none has, that such a task would wait and why each machine
- * was passed over. Its button opens the task box set to let Foundry choose.
+ * was passed over. It only says; a task is started from a machine's card.
  */
 export function NextTaskHead({
   pick,
   count,
   roomy,
   reasons,
-  onCreate,
 }: {
   /** The name of the machine Foundry would pick, if any. */
   pick?: string;
@@ -21,7 +20,6 @@ export function NextTaskHead({
   roomy: number;
   /** Why each machine was passed over, as the daemon words it. */
   reasons: string[];
-  onCreate?: () => void;
 }) {
   return (
     <section
@@ -58,11 +56,6 @@ export function NextTaskHead({
           </ul>
         )}
       </div>
-      {onCreate && (
-        <button type="button" onClick={onCreate} aria-label="New task, Foundry chooses the machine" className={`${primaryButton} shrink-0 self-center px-3 py-1 max-md:ml-11`}>
-          New task
-        </button>
-      )}
     </section>
   );
 }

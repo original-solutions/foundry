@@ -238,7 +238,7 @@ function Body({ status, repo, machines, name, onChanges }: { status: FactoryStat
   );
 }
 
-/** The line at the head, the folded settings, and each project, from the overview with the socket's statuses over its own. */
+/** The line at the head, the settings line (a summary of the fleet's settings and a Factory settings link to Settings → Factory), and each project, from the overview with the socket's statuses over its own. */
 function Overview({
   overview,
   statuses,
@@ -330,7 +330,7 @@ function Overview({
 /**
  * The Factory view, headed by the line: how many issues stand ready, building, held up and finished
  * across every project that is on (or, with none on, what the factory does and what it needs), and
- * the fleet's settings folded to one line that opens to their form. Then each project: its own
+ * the fleet's settings as one line: their summary, then a Factory settings link to Settings → Factory. Then each project: its own
  * line, a link to its switch, login and pause in Settings → Projects, what its lease holder says (or why it is idle), a standing
  * "factory idle" item's what and todo (`useFactoryIdle`: the one word that a holder has gone quiet), the ready
  * queue with each issue's reason, feedback rounds that wait, live runs each with a link to its
