@@ -1,6 +1,6 @@
 import type { AnyRecord, FactoryStatus, HeldUp, MachineHeld, ProjectFactory, Briefs, Limits, MachineSample, SessionState, SharedSettings, Step, TerminalState, UiMessage } from "./api";
 import { issueUrl, parseRun } from "./factory";
-import { busy, needsYou, plural, sessionLabel, sessionGlyph, terminalLabel, terminalGlyph, urgency, type Glyph } from "./labels";
+import { busy, needsYou, sessionLabel, sessionGlyph, terminalLabel, terminalGlyph, urgency, type Glyph } from "./labels";
 
 export interface FleetState {
   records: AnyRecord[];
@@ -551,18 +551,4 @@ export function byUrgency(list: Row[]): Row[] {
 /** A machine id to show when settings give no name: a UUID's first block, else the id. */
 function shortId(id: string): string {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(id) ? id.slice(0, 8) : id;
-}
-
-/** The numbers line of `foundryd status`. */
-export function machineNumbers(sample: MachineSample | null): string {
-  if (!sample) return "no sample yet";
-  const gb = (bytes: number) => (bytes / 1e9).toFixed(1);
-  return `load ${sample.load_per_core.toFixed(2)}/core  memory ${gb(sample.free_memory)} GB free  disk ${gb(sample.free_disk)} GB free  ${plural(sample.sessions, "session")}`;
-}
-
-/** The same numbers, short enough for one sidebar line. */
-export function machineStats(sample: MachineSample | null): string {
-  if (!sample) return "no sample yet";
-  const gb = (bytes: number) => (bytes / 1e9).toFixed(1);
-  return `${sample.load_per_core.toFixed(2)}/core · ${gb(sample.free_memory)} GB mem · ${gb(sample.free_disk)} GB disk · ${plural(sample.sessions, "session")}`;
 }
