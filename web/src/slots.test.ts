@@ -34,7 +34,8 @@ const status = (runs: LiveRun[]): FactoryStatus => ({
   foreign: [],
 });
 
-const rows = (r: LiveRun, records = [session(ME, "s1", "w", "t", "working")], synced = true) => slotRows([{ name: "foundry", status: status([r]) }], records, synced);
+const rows = (r: LiveRun, records = [session(ME, "s1", "w", "t", "working")], synced = true, onHost = false) =>
+  slotRows([{ name: "foundry", status: status([r]), onHost }], records, synced);
 
 describe("slotRows", () => {
   it("marks a run dead whose newest session failed", () => {
@@ -60,8 +61,23 @@ describe("slotRows", () => {
     expect(rows(run(1), [], false)[0].dead).toBe(false);
   });
 
-  it.each(["working", "idle", "starting", "stuck", "unreachable"] as const)("does not mark a %s session", (state) => {
+  it.each(["working", "idle", "starting", "stuck", "unreachable", "waiting_for_you"] as const)("does not mark a %s session", (state) => {
     expect(rows(run(1), [session(ME, "s1", "w", "t", state)])[0].dead).toBe(false);
+  });
+
+  it("never marks a run the factory is relaunching, and says so", () => {
+    const [row] = rows(run(1, { relaunching: true }), [session(ME, "s1", "w", "t", "failed")]);
+    expect(row).toMatchObject({ state: "failed", relaunching: true, dead: false });
+    expect(rows(run(1, { relaunching: true }), [], true)[0].dead).toBe(false);
+    expect(rows(run(1), [session(ME, "s1", "w", "t", "failed")])[0]).toMatchObject({ relaunching: false, dead: true });
+  });
+
+  it("does not mark a run on a host for a session with no fleet record, but does for a failed one", () => {
+    const onVims = run(1, { host: { kind: "vims", workspace: "ws", unreachable: false } });
+    expect(rows(onVims, [], true)[0].dead).toBe(false);
+    expect(rows(run(1), [], true, true)[0].dead).toBe(false);
+    expect(rows(onVims, [session(ME, "s1", "w", "t", "failed")])[0].dead).toBe(true);
+    expect(rows(run(1), [session(ME, "s1", "w", "t", "failed")], true, true)[0].dead).toBe(true);
   });
 
   it("reads the last of a run's sessions", () => {
@@ -83,9 +99,9 @@ describe("slotRows", () => {
   it("lists only the runs that hold a slot or a gate, by project then run order", () => {
     const listed = slotRows(
       [
-        { name: "a", status: status([run(1), run(2, { holds_slot: false }), run(3, { holds_slot: false, holds_gate: true })]) },
-        { name: "none", status: undefined },
-        { name: "b", status: status([run(4)]) },
+        { name: "a", status: status([run(1), run(2, { holds_slot: false }), run(3, { holds_slot: false, holds_gate: true })]), onHost: false },
+        { name: "none", status: undefined, onHost: false },
+        { name: "b", status: status([run(4)]), onHost: false },
       ],
       [],
       false,

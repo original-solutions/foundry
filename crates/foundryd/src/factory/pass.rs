@@ -5367,6 +5367,122 @@ mod tests {
                 .unwrap();
             assert_eq!(held, (1, 1));
         }
+
+        #[test]
+        fn a_live_run_in_pr_open_is_listed_and_holds_nothing() {
+            let mut rig = Rig::new();
+            rig.fleet_settings(|f| f.max_runs = 5);
+            rig.hub.issue(3, &["factory:pr-open"]);
+            let open = rig.run_in(3, 1, State::PrOpen);
+            rig.hub.issue(5, &["factory:building"]);
+            building_with_report(&mut rig);
+            rig.worker.inner.on_turn(Ok(TurnText {
+                message: "Still at it.".into(),
+                question: None,
+            }));
+            rig.worker.inner.on_send(Ok(2));
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            let runs = rig.status().runs;
+            let listed = runs.iter().find(|r| r.run == open).expect("the pr-open run");
+            assert_eq!(listed.step, "pr-open", "{listed:?}");
+            assert!(!listed.holds_slot && !listed.holds_gate, "{listed:?}");
+            let building = runs.iter().find(|r| r.run != open).expect("the building run");
+            assert!(building.holds_slot, "{building:?}");
+            let held = rig.book.lock().held.get(&project_id()).map(|h| h.runs);
+            assert_eq!(held, Some(1), "{runs:?}");
+        }
+    }
+
+    // #615: a run the factory is about to launch a session for lists its old session, and is
+    // not dead.
+    mod a_run_relaunching {
+        use super::*;
+
+        fn write(rig: &Rig, run: &RunId, event: &Event) {
+            rig.ledger
+                .write(run, event, &Cause::new(CauseStep::Start, "test"))
+                .unwrap();
+        }
+
+        fn launched(rig: &Rig, run: &RunId) {
+            write(
+                rig,
+                run,
+                &Event::SessionLaunched {
+                    thread_id: SessionId(uuid::Uuid::from_u128(0x56)).to_string(),
+                    worktree: None,
+                    branch: Some("fac/5-1".into()),
+                    model_instance: None,
+                    model: None,
+                    model_options: None,
+                    resumed_from: None,
+                    base: Some("main".into()),
+                    title: None,
+                },
+            );
+        }
+
+        fn is_relaunching(rig: &Rig, run: &RunId) -> bool {
+            let events = rig.ledger.read(run).unwrap();
+            relaunching(&read_progress(&events), &events)
+        }
+
+        #[test]
+        fn is_not_a_run_whose_session_was_lost_at_the_move_to_building() {
+            let rig = Rig::new();
+            let run = rig.run_in(5, 1, State::Triage);
+            launched(&rig, &run);
+            write(
+                &rig,
+                &run,
+                &Event::StateChanged {
+                    from: State::Triage,
+                    to: State::Building,
+                },
+            );
+            assert!(!is_relaunching(&rig, &run));
+        }
+
+        #[test]
+        fn is_a_run_whose_session_was_interrupted() {
+            let rig = Rig::new();
+            let run = rig.run_in(5, 1, State::Building);
+            launched(&rig, &run);
+            write(
+                &rig,
+                &run,
+                &Event::SessionInterrupted {
+                    resumes: 1,
+                    relaunch: false,
+                    run_ordinal: Some(1),
+                    branch: Some("fac/5-1".into()),
+                    t3_error: None,
+                    ended_in_pass: 1,
+                },
+            );
+            assert!(is_relaunching(&rig, &run));
+        }
+
+        #[test]
+        fn is_a_run_with_a_feedback_round_and_no_session_launched_for_it() {
+            let rig = Rig::new();
+            let run = rig.run_in(5, 1, State::Building);
+            launched(&rig, &run);
+            write(
+                &rig,
+                &run,
+                &Event::FeedbackRelaunching {
+                    n: 1,
+                    branch: "fac/5-1".into(),
+                    items: vec!["a".into()],
+                    message: "fix it".into(),
+                },
+            );
+            assert!(is_relaunching(&rig, &run));
+            launched(&rig, &run);
+            assert!(!is_relaunching(&rig, &run));
+        }
     }
 
     // #367: a session that may be at work on a machine cut off for 15 minutes is interrupted
