@@ -180,6 +180,10 @@ struct Wait {
 /// a create found after a restart, whose refusal this holder never saw.
 pub const RESTART_WAIT: &str = "a create Vims refused waits to be sent again";
 
+/// The lease generation a forgotten repo is noted under: no lease has it, so the next pass of
+/// the project here lets go of any wait noted after the forget, with none of its time excused.
+const FORGOTTEN: u64 = u64::MAX;
+
 /// Why a step waits while an earlier step of the project's pass waits for room.
 pub const HELD_FOR_ROOM: &str =
     "an earlier step of the project waits for room, which goes to it first";
@@ -245,7 +249,7 @@ struct Inner {
     spans: HashMap<RunId, Vec<(u64, u64)>>,
     /// The workspaces whose create or start this holder sent and Vims has not answered: each
     /// counts as running, since Vims may have taken it.
-    unanswered: HashMap<WorkspaceId, Unanswered>,
+    unanswered: HashMap<WorkspaceId, (RunId, Unanswered)>,
     /// The passes of the workers made from this state so far.
     passes: u64,
     /// For each repo, the lease generation its waits were kept under and the wall-clock time of
@@ -472,14 +476,17 @@ impl VimsState {
             .any(|wait| of_repo(&wait.run, repo))
     }
 
-    /// Forgets what this holder kept of `repo`'s runs: their waits, their spans and the lease it
-    /// held them under. Called when another holder has the project's lease, and when this
-    /// service stops running the project.
+    /// Forgets what this holder kept of `repo`'s runs: their waits, their spans and what it sent
+    /// them that Vims has not answered. Called when another holder has the project's lease, and
+    /// when this service stops running the project. A pass of the project still under way can
+    /// note a wait after this; the lease left as never held makes the next pass here let it go
+    /// ([`held_under`](Self::held_under)).
     pub fn forget_repo(&self, repo: &str) {
         let mut inner = self.lock();
         inner.waits.retain(|_, wait| !of_repo(&wait.run, repo));
         inner.spans.retain(|run, _| !of_repo(run, repo));
-        inner.leases.remove(repo);
+        inner.unanswered.retain(|_, (run, _)| !of_repo(run, repo));
+        inner.leases.insert(repo.to_owned(), (FORGOTTEN, 0));
     }
 
     /// Forgets `run`, which has finished: its waits and its spans.
@@ -583,8 +590,12 @@ impl VimsState {
                 .collect();
             for workspace in stale {
                 if let Some(mut wait) = inner.waits.remove(&workspace) {
-                    let span = wait.close(last_ms);
-                    inner.keep_span(wait.run, span);
+                    // A wait noted after the repo was forgotten was a pass's that no longer ran
+                    // the project here: none of its time is this holder's to excuse.
+                    if held != FORGOTTEN {
+                        let span = wait.close(last_ms);
+                        inner.keep_span(wait.run, span);
+                    }
                 }
             }
         }
@@ -598,23 +609,32 @@ impl VimsState {
         inner.passes
     }
 
-    /// Notes that `sent`, to `workspace`, has no answer from Vims.
-    fn unanswered(&self, workspace: WorkspaceId, sent: Unanswered) {
-        self.lock().unanswered.insert(workspace, sent);
+    /// Notes that `sent`, to `workspace` of `run`, has no answer from Vims.
+    fn unanswered(&self, workspace: WorkspaceId, run: &RunId, sent: Unanswered) {
+        self.lock()
+            .unanswered
+            .insert(workspace, (run.clone(), sent));
     }
 
     /// Notes that the create of `workspace` is settled: Vims answered it, a lookup found it or
     /// found it never taken, or the workspace is ending.
     fn create_settled(&self, workspace: WorkspaceId) {
         let mut inner = self.lock();
-        if inner.unanswered.get(&workspace) == Some(&Unanswered::Create) {
+        if inner
+            .unanswered
+            .get(&workspace)
+            .is_some_and(|(_, sent)| *sent == Unanswered::Create)
+        {
             inner.unanswered.remove(&workspace);
         }
     }
 
     /// What was sent to `workspace` that Vims has not answered, if anything.
     fn unanswered_of(&self, workspace: WorkspaceId) -> Option<Unanswered> {
-        self.lock().unanswered.get(&workspace).copied()
+        self.lock()
+            .unanswered
+            .get(&workspace)
+            .map(|(_, sent)| *sent)
     }
 
     /// What the run waits on among the workspaces that are not `ignored`: Vims's reason when a
@@ -1492,7 +1512,7 @@ impl<'a> VimsWorker<'a> {
             Err(_) => {
                 // No answer: Vims may have taken the create, so this pass counts it as running.
                 if *step == Step::Create {
-                    self.state.unanswered(workspace, Unanswered::Create);
+                    self.state.unanswered(workspace, run, Unanswered::Create);
                 }
             }
         }

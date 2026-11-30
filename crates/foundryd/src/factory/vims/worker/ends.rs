@@ -315,7 +315,7 @@ impl VimsWorker<'_> {
                 // Vims may have taken the start: this pass counts the workspace as running.
                 if matches!(step, Step::Start(_)) {
                     self.state
-                        .unanswered(workspace, Unanswered::Start { pass: self.pass });
+                        .unanswered(workspace, run, Unanswered::Start { pass: self.pass });
                 }
                 Came::NoAnswer(said(&error))
             }

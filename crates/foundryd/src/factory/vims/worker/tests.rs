@@ -4220,3 +4220,30 @@ fn a_repo_forgotten_leaves_another_repo_s_waits_alone() {
     assert!(place.excused.is_empty());
     assert_eq!(rig.state.excused(&other, 200_000), [(100_000, 200_000)]);
 }
+
+#[test]
+fn a_wait_noted_after_its_repo_was_forgotten_is_let_go_by_the_next_pass_here() {
+    let rig = Rig::new();
+    rig.on("templates show", TEMPLATE);
+    rig.fake.on("new", Reply::timeout());
+    rig.paced(100, 100)
+        .create(VIMS, new_branch("fac/7-1", "main"))
+        .unwrap();
+    assert_eq!(
+        rig.state.unanswered_of(build_id()),
+        Some(Unanswered::Create)
+    );
+    rig.state.forget_repo("acme/widgets");
+    assert_eq!(
+        rig.state.unanswered_of(build_id()),
+        None,
+        "what was sent is forgotten"
+    );
+    // A pass of the project still under way notes a wait after the forget.
+    rig.state.wait_for_test(&run());
+    // The next pass of the project here lets it go.
+    let next = rig.paced(100, 500);
+    let place = rig.place(&next);
+    assert_eq!(place.waits_on, None);
+    assert!(place.excused.is_empty(), "{:?}", place.excused);
+}
