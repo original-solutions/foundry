@@ -434,6 +434,25 @@ describe("ArchiveDialog", () => {
       expect(within(dialog).queryByRole("button", { name: "Archive" })).toBeNull();
     });
 
+    it("keeps a run it last saw stopped or gone no longer live while the factory status is not known again", async () => {
+      const stuck = withFactory(fixLoginFleet(), factoryStatus("p1", {}, { [RUN]: { kind: "stuck", workspaces: ["w1"], reason: "stopped by hand" } }))[0].workspaces[0];
+      for (const seen of [stuck, fixLogin()]) {
+        stub(() => json(200, changes));
+        const { dialog, swap } = await showThen(built());
+        swap(seen);
+        swap({ ...fixLogin(), statusUnknown: true });
+
+        const factory = within(dialog).getByRole("region", { name: "Factory run" });
+        expect(factory.textContent).toMatch(/The run is no longer live/);
+        expect(factory.textContent).not.toMatch(/still running|Building/);
+        if (seen === stuck) expect(factory.textContent).toContain("Stuck · stopped by hand");
+        expect(within(dialog).queryByRole("button", { name: "Stop the run instead" })).toBeNull();
+        expect(within(dialog).queryByRole("button", { name: "Archive anyway…" })).toBeNull();
+        expect(within(dialog).getByRole("button", { name: "Close" })).toBeDefined();
+        cleanup();
+      }
+    });
+
     it("asks first once a live run shows up while it is open, as when the factory status arrives late", async () => {
       stub(() => json(200, changes));
       const { dialog, swap } = await showThen({ ...fixLogin(), statusUnknown: true });
