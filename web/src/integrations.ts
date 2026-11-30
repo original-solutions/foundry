@@ -1,4 +1,4 @@
-import type { SharedSettings, VimsHost } from "./api";
+import type { MachineHeld, SharedSettings, VimsHost } from "./api";
 
 /** The protocol from which a host's fleet settings and token are known (the daemon's `HOSTS_SINCE`). */
 export const HOSTS_SINCE = 8;
@@ -23,10 +23,13 @@ export interface Integration {
   since: number;
   /** What the nav shows under its name, from the shared settings' host section. */
   summary: (host: SharedSettings["host"]) => string;
+  /** The command that opens a run's workspace on the host, which has no terminal in Foundry. */
+  open: (workspace: string) => string;
+  /** Whether a machine holds the host's token, as its held record reports it: missing or null from a peer built before it was reported. */
+  held: (held: MachineHeld) => boolean | null | undefined;
 }
 
-/** The integrations, in the order the nav lists them. */
-export const integrations: Integration[] = [
+const entries = [
   {
     id: "vims",
     label: "Vims",
@@ -36,14 +39,37 @@ export const integrations: Integration[] = [
       const v = vimsSettings(host);
       return [v.owners.join(", "), v.login, `${v.vcpu_limit} vCPU`].join(" · ");
     },
+    open: (workspace) => `vims shell ${workspace}`,
+    held: (held) => held.vims,
   },
-];
+] as const satisfies readonly Integration[];
+
+/** The id of each integration listed: a page for each is a compile error to leave out. */
+export type IntegrationId = (typeof entries)[number]["id"];
+
+/** The integrations, in the order the nav lists them. */
+export const integrations: readonly Integration[] = entries;
 
 /** The integration `id` names, if it is one. */
 export const integrationOf = (id: string | undefined): Integration | undefined => integrations.find((i) => i.id === id);
 
-/** The GitHub owner a project's repo URL names (https, with any user or hidden password ignored, or ssh), when it is a GitHub one. */
+/** Whether a name part passes the daemon's `plain` check: not empty, not led by `-` or `.`, and ASCII letters, digits, `-`, `_` and `.`. */
+const plain = (part: string): boolean => /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/.test(part);
+
+/**
+ * The GitHub owner a project's repo URL names, read as the daemon's `github_repo` reads it: one of
+ * `https://github.com/`, `git@github.com:` and `ssh://git@github.com/`, then `owner/name` with an
+ * optional trailing `/` and then an optional `.git`; no user info, nothing trimmed. `undefined`
+ * for any other.
+ */
 export function repoOwner(url: string): string | undefined {
-  const match = /^(?:https:\/\/(?:[^@/]*@)?github\.com\/|(?:ssh:\/\/)?git@github\.com[:/])([^/]+)\/[^/]+$/.exec(url.trim());
-  return match?.[1];
+  const prefix = ["https://github.com/", "git@github.com:", "ssh://git@github.com/"].find((p) => url.startsWith(p));
+  if (prefix === undefined) return undefined;
+  let rest = url.slice(prefix.length);
+  if (rest.endsWith("/")) rest = rest.slice(0, -1);
+  if (rest.endsWith(".git")) rest = rest.slice(0, -4);
+  const slash = rest.indexOf("/");
+  if (slash < 0) return undefined;
+  const owner = rest.slice(0, slash);
+  return plain(owner) && plain(rest.slice(slash + 1)) ? owner : undefined;
 }

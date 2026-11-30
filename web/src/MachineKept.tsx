@@ -235,8 +235,8 @@ function HostTokens({ machine, held, protocols, here }: { machine: MachineView; 
     <Sub title="Integration tokens">
       <div className="mt-1 flex flex-col gap-2">
         {integrations.map((integration) => {
-          const access = hostTokenAccess(machine, protocols, here, integration.since);
-          const flag = (held as Record<string, unknown> | undefined)?.[integration.token];
+          const access = hostTokenAccess(machine, protocols, here, integration, held);
+          const flag = held ? integration.held(held) : undefined;
           return (
             <KeyRow
               key={integration.id}

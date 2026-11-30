@@ -1,7 +1,7 @@
 import { Link } from "@tanstack/react-router";
 import { useId, useState, type FC } from "react";
 import { saveVimsHost, type VimsHost } from "./api";
-import { integrationOf, integrations, vimsSettings } from "./integrations";
+import { integrationOf, integrations, vimsSettings, type IntegrationId } from "./integrations";
 import { field } from "./Modal";
 import { diff, type Field, type Refusal } from "./reviewDiff";
 import { ReviewBar, useLeaveGuard, useReviewDraft } from "./ReviewBar";
@@ -25,11 +25,12 @@ const defs: (Field<Texts> & { name: string; help: string })[] = [
   { key: "vcpu_limit", label: "Vims vCPU limit", name: "vCPU limit", help: "The vCPU the lease holder counts its running Vims workspaces against." },
 ];
 
-/** The field a refusal names: owners or login when the reason mentions it, none otherwise. */
+/** The field a refusal names: owners, login or the vCPU limit when the reason mentions it, none otherwise. */
 export function refusalKey(reason: string): keyof Texts | undefined {
   const text = reason.toLowerCase();
   if (text.includes("owners")) return "owners";
   if (text.includes("login")) return "login";
+  if (text.includes("vcpu")) return "vcpu_limit";
   return undefined;
 }
 
@@ -67,9 +68,10 @@ export const SettingsIntegrations: FC<PageProps & { integration?: string }> = ({
         </Link>
       </Page>
     );
+  const Form = pages[found.id as IntegrationId];
   return (
     <Page title={found.label}>
-      <VimsForm state={state} />
+      <Form state={state} />
     </Page>
   );
 };
@@ -108,7 +110,7 @@ function VimsForm({ state }: { state: PageProps["state"] }) {
       return found;
     };
     const limit = values.vcpu_limit.trim() === "" ? NaN : Number(values.vcpu_limit);
-    if (!Number.isInteger(limit) || limit < 0) return refuse([{ key: "vcpu_limit", message: "vcpu_limit must be a whole number, 0 or more" }]);
+    if (!Number.isInteger(limit) || limit < 1) return refuse([{ key: "vcpu_limit", message: "The vCPU limit must be a whole number, 1 or more" }]);
     const sent = Object.keys(draft.edits) as (keyof Texts)[];
     const settle = draft.send(sent);
     try {
@@ -165,3 +167,10 @@ function VimsForm({ state }: { state: PageProps["state"] }) {
     </>
   );
 }
+
+/**
+ * The page of each integration, by id. It is kept here, not on the entry, because a page imports
+ * `integrations`, and the entry importing the page would be a cycle. `IntegrationId` is the ids
+ * the list holds, so an entry with no page here does not compile.
+ */
+const pages: Record<IntegrationId, FC<{ state: PageProps["state"] }>> = { vims: VimsForm };

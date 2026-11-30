@@ -264,7 +264,11 @@ function Blocks({ projects, context, state, machines }: { projects: Project[]; c
           return true;
         } catch (e) {
           const message = e instanceof Error ? e.message : "The Vims setting was not saved.";
-          const field = hostRefusalField(message);
+          const field = hostRefusalField(message, {
+            changed: { vims: touched([keyVims(p.id)]), template: touched([keyTemplate(p.id)]), gate: touched([keyGate(p.id)]) },
+            template: String(values[keyTemplate(p.id)]).trim(),
+            gate_template: String(values[keyGate(p.id)]).trim(),
+          });
           const key = { gate: keyGate, template: keyTemplate, fleet: keyOn, login: keyVLogin, vims: keyVims }[field](p.id);
           outcome.refusal = { key, message };
           return false;

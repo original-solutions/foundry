@@ -4,6 +4,7 @@ import { useState, type ReactNode } from "react";
 import { stopRun, type FactoryOverview, type FactoryStatus, type FactoryWaiting, type FinishedRun, type HeldUp, type LiveRun, type RunHost, type SharedSettings, type ToRemove as ToRemoveItem } from "./api";
 import { credentialText, githubRepo, issueUrl, parseRun, projectLine, tally, useFactoryOverview, type Repo, type Tally } from "./factory";
 import { Intro, Line, LineNote, SettingsFold, STATIONS } from "./FactoryLine";
+import { integrationOf } from "./integrations";
 import { rows, type MachineView, type WorkspaceView } from "./fleet";
 import { couldNot } from "./labels";
 import { useFactoryIdle } from "./attention/AttentionList";
@@ -120,13 +121,14 @@ function Stop({ run, issue }: { run: string; issue: number }) {
 
 /** Where a run on a host is: its workspace there, with the command that opens it (it has no terminal here), what it waits on, and that the host cannot be reached. */
 function HostWorkspace({ host }: { host: RunHost }) {
+  const kind = integrationOf(host.kind);
   return (
     <>
       <span>
-        <span className="font-mono text-neutral-200">{host.workspace}</span> <span className="text-neutral-500">· vims shell {host.workspace}</span>
+        <span className="font-mono text-neutral-200">{host.workspace}</span> {kind && <span className="text-neutral-500">· {kind.open(host.workspace)}</span>}
       </span>
       {host.waits_on && <span className="text-neutral-400">waits on {host.waits_on}</span>}
-      {host.unreachable && <span className="text-amber-200">Vims cannot be reached</span>}
+      {host.unreachable && <span className="text-amber-200">{kind?.label ?? host.kind} cannot be reached</span>}
     </>
   );
 }
@@ -140,7 +142,7 @@ function Live({ run, machines, name }: { run: LiveRun; machines: MachineView[]; 
       </p>
       <p className="mt-0.5 flex flex-wrap gap-x-2 text-xs text-neutral-400">
         <span className="text-sky-300">{run.step}</span>
-        {run.host ? <span>{run.host.kind === "vims" ? "Vims" : run.host.kind}</span> : <span>{name(run.machine)}</span>}
+        {run.host ? <span>{integrationOf(run.host.kind)?.label ?? run.host.kind}</span> : <span>{name(run.machine)}</span>}
         <span>attempt {parts?.attempt ?? "?"}</span>
         <span>gate retries {run.gate_retries_used}</span>
         <span>{run.minutes_used} min</span>

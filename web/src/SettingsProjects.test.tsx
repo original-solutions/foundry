@@ -15,7 +15,7 @@ afterEach(() => vi.unstubAllGlobals());
 /** As `/api/events` sends them: a repo's password is already hidden. */
 const projects = [
   { id: "p1", name: "demo", repo: "/tmp/demo.git" },
-  { id: "p2", name: "foundry", repo: "https://***@github.com/o/foundry.git" },
+  { id: "p2", name: "foundry", repo: "https://github.com/o/foundry.git" },
 ];
 const off: ProjectFactory = { on: false, logins: [], login: "", paused: false, priority: "normal" };
 const both: Record<string, ProjectFactory> = { p1: { on: true, logins: ["bot"], login: "bot", paused: false, priority: "normal" }, p2: { on: true, logins: ["ops"], login: "ops", paused: false, priority: "normal" } };
@@ -71,7 +71,7 @@ describe("SettingsProjects", () => {
     expect(first.id).toBe("project-p1");
     expect(block("foundry").id).toBe("project-p2");
     expect(within(first).getByText("/tmp/demo.git")).toBeDefined();
-    expect(within(block("foundry")).getByText("https://***@github.com/o/foundry.git")).toBeDefined();
+    expect(within(block("foundry")).getByText("https://github.com/o/foundry.git")).toBeDefined();
     expect(within(first).getByRole("switch", { name: "Factory for demo" }).getAttribute("aria-checked")).toBe("true");
     expect(input("GitHub logins for demo").value).toBe("bot");
     expect(input("Pause claims for demo").checked).toBe(true);
