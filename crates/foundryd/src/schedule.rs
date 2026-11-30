@@ -26,13 +26,17 @@
 //! numbered puts the run in this machine's placement queue
 //! ([`Queue::wait`](crate::placement::Queue::wait)), which makes the workspace and starts its
 //! session on whichever machine has room. A refused edit, or one with no answer, places nothing,
-//! and the next tick looks at the slot again. The slot is recorded before the run is placed, so
-//! a coordinator that stops between the two loses that run, a trade made on purpose. A slot runs at most once
-//! except in the two cases the spec's Risks accept: two sides of a split that cannot reach each
-//! other each act and each fire it, and a handoff repeats it when the new acting machine has not
-//! merged the other's `fired` by the end of its hold (the old coordinator died after placing the
-//! run, or the copy took longer than the hold). When the sides meet, `fired` merges to the later
-//! slot, so no slot runs a third time.
+//! and the next tick looks at the slot again. The slot is recorded before the run is placed, and
+//! the queue lives in memory, so a coordinator that stops between the two, or while the run waits
+//! in the queue for a machine with room, loses that run. A daemon that stops on its own terms logs
+//! each request it drops by its workspace name, which carries the slot
+//! ([`Queue::drop_all`](crate::placement::Queue::drop_all)); a crash drops them with no line. That
+//! is a trade made on purpose; the slot stays recorded and the next one runs as normal. A slot runs
+//! at most once except in the two cases the spec's Risks accept: two sides of a split that cannot
+//! reach each other each act and each fire it, and a handoff repeats it when the new acting machine
+//! has not merged the other's `fired` by the end of its hold (the old coordinator died after
+//! placing the run, or the copy took longer than the hold). When the sides meet, `fired` merges to
+//! the later slot, so no slot runs a third time.
 //!
 //! **The hold.** The loop fires only once this machine has acted on every tick for the last
 //! [`HOLD`] of tokio time, and no two ticks were more than [`GAP`] apart by [`crate::clock`],
