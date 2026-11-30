@@ -5385,4 +5385,15 @@ mod tests {
             assert!(h.vims.calls().is_empty());
         }
     }
+
+    #[tokio::test]
+    async fn a_non_holding_status_at_the_holders_generation_does_not_hold_back_an_edit() {
+        let h = hosted(on_already);
+        // The holder, at generation 3, lists nothing; a status that does not hold, at the same
+        // generation, lists a workspace.
+        store_status(&h, id(7), 1, true, 3, false);
+        store_status(&h, id(8), 1, false, 3, true);
+        numbered_ok(&h, &host_edit(false, "portal", "")).await;
+        assert!(!stored_host(&h).await.unwrap().on);
+    }
 }
