@@ -2285,7 +2285,7 @@ mod tests {
     }
 
     #[test]
-    fn an_overwritten_schedule_whose_two_values_read_the_same_raises_no_item() {
+    fn every_stored_schedule_item_is_shown_even_when_its_two_values_read_the_same() {
         use foundry_proto::ids::ScheduleId;
         use foundry_proto::settings::{Schedule, When};
 
@@ -2313,13 +2313,27 @@ mod tests {
             lost: lost.map(SettingValue::Schedule),
             lost_stamp: Stamp { seq: 2, by: me },
         };
-        // Equal: hidden.
-        world.settings.overwritten.insert(
-            SettingKey::Schedule(schedule.id),
-            item(Some(schedule.clone()), Some(schedule.clone())),
-        );
-        assert!(world.of(Kind::SettingOverwritten).is_empty());
-        // A pause differs: shown, with the text the other test pins.
+        let shown = |world: &World| {
+            let items = world.of(Kind::SettingOverwritten);
+            assert_eq!(items.len(), 1, "{items:?}");
+            items[0].what.clone()
+        };
+        // Equal, or differing only in `fired` and `armed`: shown, labelled by the name.
+        for lost in [
+            schedule.clone(),
+            Schedule {
+                fired: Some(500),
+                armed: 700,
+                ..schedule.clone()
+            },
+        ] {
+            world.settings.overwritten.insert(
+                SettingKey::Schedule(schedule.id),
+                item(Some(schedule.clone()), Some(lost)),
+            );
+            assert!(shown(&world).contains("the schedule triage"));
+        }
+        // A pause differs: shown, with the text pinned.
         let paused = Schedule {
             paused: true,
             ..schedule.clone()
@@ -2328,15 +2342,13 @@ mod tests {
             SettingKey::Schedule(schedule.id),
             item(Some(schedule.clone()), Some(paused.clone())),
         );
-        let items = world.of(Kind::SettingOverwritten);
-        assert_eq!(items.len(), 1, "{items:?}");
         assert!(
-            items[0].what.contains(
+            shown(&world).contains(
                 "edited the schedule triage: kept triage \u{b7} Weekdays at 09:00 \u{b7} \
                  Australia/Brisbane; replaced triage \u{b7} Weekdays at 09:00 \u{b7} Australia/Brisbane \u{b7} paused"
             ),
             "{}",
-            items[0].what
+            shown(&world)
         );
         // A removal is shown, on either side.
         world.settings.overwritten.insert(
