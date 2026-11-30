@@ -251,6 +251,27 @@ mod tests {
     }
 
     #[test]
+    fn a_weekly_slot_seven_dates_back_is_still_due() {
+        let wednesday = When::Week {
+            day: Day::Wed,
+            hour: 9,
+            minute: 30,
+        };
+        // Down from before Wednesday's slot until the next Wednesday, before that day's slot.
+        let s = schedule(wednesday, BRISBANE, ms("2026-12-01T08:00:00+10:00"), None);
+        assert_eq!(
+            latest_due(&s, ms("2026-12-09T08:00:00+10:00")),
+            Some(ms("2026-12-02T09:30:00+10:00"))
+        );
+        // The same seven dates back across New York's spring-forward change on 2027-03-14.
+        let s = schedule(wednesday, NEW_YORK, ms("2027-03-09T08:00:00-05:00"), None);
+        assert_eq!(
+            latest_due(&s, ms("2027-03-17T08:00:00-04:00")),
+            Some(ms("2027-03-10T09:30:00-05:00"))
+        );
+    }
+
+    #[test]
     fn next_is_strictly_after_now() {
         let s = schedule(NINE, BRISBANE, 0, None);
         let slot = ms("2026-12-01T09:00:00+10:00");
