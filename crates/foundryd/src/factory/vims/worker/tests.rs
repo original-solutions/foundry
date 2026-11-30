@@ -2898,14 +2898,14 @@ fn a_refused_create_is_sent_again_only_once_the_pass_grants_a_slot() {
     rig.paced(100, 100)
         .create(VIMS, new_branch("fac/7-1", "main"))
         .unwrap();
-    // A pass with no slot for it sends nothing.
-    let held = rig.paced(100, 101);
+    // A pass after `feedback_seconds` with no slot for it sends nothing.
+    let held = rig.paced(100, 160);
     held.advance(build_id()).unwrap();
     assert_eq!(rig.calls_of("new").len(), 1);
     assert!(rig.place(&held).slotless);
     // A pass that took it a slot sends the next attempt, on the first pass with room.
     rig.on("new", NEW_OP);
-    let granted = rig.paced(100, 102);
+    let granted = rig.paced(100, 161);
     Worker::grant(&granted, &run());
     granted.advance(build_id()).unwrap();
     assert_eq!(
@@ -2958,12 +2958,13 @@ fn a_refused_create_waits_for_room_by_our_own_count_before_it_is_sent_again() {
         .unwrap();
     rig.running(8);
     rig.running(9);
-    let worker = rig.paced(8, 101);
+    // After `feedback_seconds`, with a slot: our own count leaves no room.
+    let worker = rig.paced(8, 160);
     Worker::grant(&worker, &run());
     worker.advance(build_id()).unwrap();
     assert_eq!(rig.calls_of("new").len(), 3, "run 7's create is not sent");
     rig.on("new", NEW_OP);
-    let worker = rig.paced(16, 102);
+    let worker = rig.paced(16, 161);
     Worker::grant(&worker, &run());
     worker.advance(build_id()).unwrap();
     assert_eq!(rig.calls_of("new").len(), 4);
@@ -3067,15 +3068,103 @@ fn a_wake_refused_for_credit_keeps_the_workspace_and_its_slot_and_is_sent_again_
 }
 
 #[test]
-fn a_wake_refused_for_quota_is_sent_again_on_the_first_pass_with_room() {
+fn a_wake_refused_for_quota_is_sent_again_on_the_first_pass_with_room_after_feedback_seconds() {
     let rig = Rig::new();
     at_rest(&rig);
     rig.fake
         .on("start", Reply::refused("QUOTA_EXCEEDED", "no room"));
     assert!(rig.paced(100, 100).wake(build_id()).is_err());
+    // After `feedback_seconds`, our own count leaves no room: nothing is sent.
+    rig.running(8);
+    rig.running(9);
+    assert!(rig.paced(8, 160).wake(build_id()).is_err());
+    assert_eq!(rig.calls_of("start").len(), 1);
     rig.on("start", "{}");
-    rig.paced(100, 101).wake(build_id()).unwrap();
+    rig.paced(16, 161).wake(build_id()).unwrap();
     assert_eq!(rig.calls_of("start").len(), 2);
+}
+
+/// The highest version of the `host_run` records written so far.
+fn host_run_version(rig: &Rig) -> i64 {
+    let conn = rusqlite::Connection::open(rig._dir.path().join("foundry.db")).unwrap();
+    conn.query_row(
+        "SELECT COALESCE(MAX(version), 0) FROM factory_records WHERE kind = 'host_run'",
+        [],
+        |row| row.get(0),
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_create_refused_for_quota_while_our_count_shows_room_is_sent_again_only_after_feedback_seconds()
+{
+    let rig = Rig::new();
+    rig.on("templates show", TEMPLATE);
+    // Vims refuses every create for quota.
+    for _ in 0..13 {
+        rig.fake.on(
+            "new",
+            Reply::refused("QUOTA_EXCEEDED", "the quota is spent"),
+        );
+    }
+    rig.paced(100, 100)
+        .create(VIMS, new_branch("fac/7-1", "main"))
+        .unwrap();
+    let written = host_run_version(&rig);
+    // Ten passes inside `feedback_seconds`, each with a slot and room by our own count.
+    for now in (101..160).step_by(6) {
+        let pass = rig.paced(100, now);
+        assert!(Worker::room(&pass, false).is_ok(), "our count shows room");
+        Worker::grant(&pass, &run());
+        pass.advance(build_id()).unwrap();
+    }
+    assert_eq!(rig.calls_of("new").len(), 1, "no create is sent again");
+    assert_eq!(
+        host_run_version(&rig),
+        written,
+        "no host_run record is written"
+    );
+    // The first pass at `feedback_seconds` with a slot and room sends it once, under the next
+    // attempt number.
+    let due = rig.paced(100, 160);
+    Worker::grant(&due, &run());
+    due.advance(build_id()).unwrap();
+    assert_eq!(
+        keys_of(&rig, "new"),
+        [format!("{KEY}/create/1"), format!("{KEY}/create/2")]
+    );
+}
+
+#[test]
+fn a_wake_refused_for_quota_while_our_count_shows_room_is_sent_again_only_after_feedback_seconds() {
+    let rig = Rig::new();
+    at_rest(&rig);
+    // Vims refuses every start for quota.
+    for _ in 0..12 {
+        rig.fake
+            .on("start", Reply::refused("QUOTA_EXCEEDED", "no room"));
+    }
+    assert!(rig.paced(100, 100).wake(build_id()).is_err());
+    let written = host_run_version(&rig);
+    // Ten passes inside `feedback_seconds`, each with room by our own count.
+    for now in (101..160).step_by(6) {
+        let pass = rig.paced(100, now);
+        assert!(Worker::room(&pass, false).is_ok(), "our count shows room");
+        assert!(pass.wake(build_id()).is_err());
+    }
+    assert_eq!(rig.calls_of("start").len(), 1, "no start is sent again");
+    assert_eq!(
+        host_run_version(&rig),
+        written,
+        "no host_run record is written"
+    );
+    // The first pass at `feedback_seconds` with room sends it once, under the next attempt
+    // number.
+    assert!(rig.paced(100, 160).wake(build_id()).is_err());
+    assert_eq!(
+        keys_of(&rig, "start"),
+        [format!("{KEY}/start:1/1"), format!("{KEY}/start:1/2")]
+    );
 }
 
 #[test]
@@ -3109,9 +3198,14 @@ fn a_create_found_after_a_restart_holds_its_slot_until_it_is_looked_up_then_wait
         Worker::host_state(&second).unwrap().waits.as_deref(),
         Some(RESTART_WAIT)
     );
-    rig.on("new", NEW_OP);
+    // Nothing is known of the earlier refusal: the retry waits `feedback_seconds` from the lookup.
     Worker::grant(&second, &run());
     second.advance(build_id()).unwrap();
+    assert_eq!(rig.calls_of("new").len(), 1);
+    rig.on("new", NEW_OP);
+    let due = rig.worker_with(fresh.clone()).paced(paced_room(100, 260));
+    Worker::grant(&due, &run());
+    due.advance(build_id()).unwrap();
     assert_eq!(rig.calls_of("new").len(), 2);
 }
 
@@ -3127,7 +3221,7 @@ fn a_granted_retry_that_gets_no_answer_still_holds_its_slot_and_is_found_by_its_
     rig.paced(100, 100)
         .create(VIMS, new_branch("fac/7-1", "main"))
         .unwrap();
-    let granted = rig.paced(100, 150);
+    let granted = rig.paced(100, 160);
     Worker::grant(&granted, &run());
     granted.advance(build_id()).unwrap();
     assert_eq!(rig.calls_of("new").len(), 2);
@@ -3135,7 +3229,7 @@ fn a_granted_retry_that_gets_no_answer_still_holds_its_slot_and_is_found_by_its_
         !rig.place(&granted).slotless,
         "Vims has not answered: the slot is held"
     );
-    assert!(!rig.place(&rig.paced(100, 151)).slotless);
+    assert!(!rig.place(&rig.paced(100, 161)).slotless);
     // The next pass finds the operation by its key: the wait ends and stops growing.
     rig.on(
         "operation show",
