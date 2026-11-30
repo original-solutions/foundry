@@ -26,7 +26,7 @@ const cut: Partial<Record<Glyph, string>> = {
  * Its session gone before it reported its pull request is an interruption: resumed in a new
  * workspace from the open pull request's head, else the run's branch when it is on origin, else
  * a new branch from the base (resume.rs), or stuck once the run's resumes are used. Gone after,
- * while the gate or the checks run (the stage still reads Building), the gate goes stuck with
+ * while the gate or the checks run (the stage reads Gate), the gate goes stuck with
  * `session-gone` wherever it would next need the session, which a recorded pass whose checks
  * then pass does not.
  */
