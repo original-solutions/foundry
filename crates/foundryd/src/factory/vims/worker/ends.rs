@@ -416,6 +416,8 @@ impl VimsWorker<'_> {
         match self.drive(vims, &run, &entry, &step)? {
             Came::Done => {
                 self.state.clear_wait(workspace, self.now_ms());
+                // The session goes on: a gate it waited for, if any, no longer waits.
+                self.state.end_gate_waits(&run, None, self.now_ms());
                 Ok(())
             }
             Came::Pending => {

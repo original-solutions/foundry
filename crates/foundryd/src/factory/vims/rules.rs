@@ -13,7 +13,7 @@ use std::sync::Arc;
 use foundry_proto::factory::{HostKind, HostSettings, VimsSettings};
 use foundry_proto::settings::SharedSettings;
 
-use super::Vims;
+use super::{Template, Vims, VimsError};
 use crate::factory::github_repo;
 
 /// The reason for a host setting of a repo whose owner is not among `host:vims.owners`.
@@ -211,6 +211,44 @@ fn check_login(vims: &dyn Vims, owner: &str, login: &str) -> Result<(), String> 
 /// is one of its sources; `which` says in a reason whether it is the build or the gate template.
 fn check_template(vims: &dyn Vims, ask: &VimsAsk, name: &str, which: &str) -> Result<(), String> {
     let lead = ask.lead();
+    match usable_template(vims, name, &ask.repo) {
+        Ok(_) => Ok(()),
+        Err(TemplateProblem::Unread(_)) => Err(could_not_ask(lead)),
+        Err(problem) => Err(format!("{lead}: {which} {}", problem.says())),
+    }
+}
+
+/// Why a template does not serve a repo: what a turn-on and every claim check alike.
+#[derive(Debug)]
+pub(super) enum TemplateProblem {
+    /// Vims has no template of that name.
+    Missing,
+    /// The template is retired.
+    Retired,
+    /// None of the template's sources is the repo.
+    NotSourced,
+    /// Vims refused to show it, or did not answer.
+    Unread(VimsError),
+}
+
+impl TemplateProblem {
+    /// What is wrong with the template, after its name in a reason.
+    pub(super) fn says(&self) -> &'static str {
+        match self {
+            Self::Missing => "does not exist on Vims",
+            Self::Retired => "is retired",
+            Self::NotSourced => "does not have the project's repo as its source",
+            Self::Unread(_) => "could not be read from Vims",
+        }
+    }
+}
+
+/// The template `name`, when Vims has it, it is not retired and `repo` is one of its sources.
+pub(super) fn usable_template(
+    vims: &dyn Vims,
+    name: &str,
+    repo: &str,
+) -> Result<Template, TemplateProblem> {
     let template = match vims.template(name) {
         Ok(template) => template,
         Err(error)
@@ -218,24 +256,21 @@ fn check_template(vims: &dyn Vims, ask: &VimsAsk, name: &str, which: &str) -> Re
                 .refusal()
                 .is_some_and(|refusal| refusal.code == "NOT_FOUND") =>
         {
-            return Err(format!("{lead}: {which} does not exist on Vims"));
+            return Err(TemplateProblem::Missing);
         }
-        Err(_) => return Err(could_not_ask(lead)),
+        Err(error) => return Err(TemplateProblem::Unread(error)),
     };
     if template.retired {
-        return Err(format!("{lead}: {which} is retired"));
+        return Err(TemplateProblem::Retired);
     }
-    let sourced = sources_repo(&template, &ask.repo);
-    if !sourced {
-        return Err(format!(
-            "{lead}: {which} does not have the project's repo as its source"
-        ));
+    if !sources_repo(&template, repo) {
+        return Err(TemplateProblem::NotSourced);
     }
-    Ok(())
+    Ok(template)
 }
 
 /// Whether one of the template's sources is `repo`, without case.
-pub(super) fn sources_repo(template: &super::Template, repo: &str) -> bool {
+fn sources_repo(template: &Template, repo: &str) -> bool {
     template.sources.iter().any(|source| {
         source
             .repo

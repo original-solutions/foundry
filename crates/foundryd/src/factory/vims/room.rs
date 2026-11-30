@@ -11,6 +11,7 @@
 
 use foundry_proto::factory::VimsOptions;
 
+use super::rules::TemplateProblem;
 use super::{GithubLinks, Vims, VimsError};
 use crate::factory::text;
 
@@ -123,31 +124,14 @@ pub fn ready(
 /// The vCPU of the machine of template `name`, which must exist, not be retired and have `repo`
 /// as a source. `which` names it in a reason.
 fn vcpu_of(vims: &dyn Vims, name: &str, repo: &str, which: &str) -> Result<u32, NotReady> {
-    let template = match vims.template(name) {
-        Ok(template) => template,
-        Err(error)
-            if error
-                .refusal()
-                .is_some_and(|refusal| refusal.code == "NOT_FOUND") =>
-        {
-            return Err(NotReady::Refused(format!("{which} does not exist on Vims")));
-        }
-        Err(VimsError::Refused { refusal, .. }) => {
-            return Err(NotReady::Refused(text::for_comment(&format!(
-                "Vims refused to show {which}: {refusal}"
-            ))));
-        }
-        Err(error) => return Err(unasked(&error)),
-    };
-    if template.retired {
-        return Err(NotReady::Refused(format!("{which} is retired")));
-    }
-    let sourced = super::rules::sources_repo(&template, repo);
-    if !sourced {
-        return Err(NotReady::Refused(format!(
-            "{which} does not have the project's repo as its source"
-        )));
-    }
+    let template =
+        super::rules::usable_template(vims, name, repo).map_err(|problem| match problem {
+            TemplateProblem::Unread(VimsError::Refused { refusal, .. }) => NotReady::Refused(
+                text::for_comment(&format!("Vims refused to show {which}: {refusal}")),
+            ),
+            TemplateProblem::Unread(error) => unasked(&error),
+            problem => NotReady::Refused(format!("{which} {}", problem.says())),
+        })?;
     template.vcpu.ok_or_else(|| {
         NotReady::Refused(format!(
             "{which} gives no vCPU, so its room cannot be counted"

@@ -141,6 +141,9 @@ struct Wait {
     /// own count of the vCPU stands in for the quota Vims would refuse for. A wait for
     /// anything else (Vims not answering, a condition that fails) counts, as P2c's V11 has it.
     excused: bool,
+    /// Whether it is a gate's wait for room, which no record holds: it ends when the run goes on
+    /// without that gate ([`VimsState::end_gate_waits`]).
+    gate: bool,
 }
 
 /// What the state keeps of a run's waits and of a refused create that has no record of a wait:
@@ -335,6 +338,7 @@ impl VimsState {
             refused: None,
             since_ms: now_ms,
             excused: excuse,
+            gate: false,
         });
         if excuse && !wait.excused {
             wait.excused = true;
@@ -372,6 +376,7 @@ impl VimsState {
             refused: None,
             since_ms: now_ms,
             excused: true,
+            gate: false,
         });
         if !wait.excused {
             wait.excused = true;
@@ -379,6 +384,29 @@ impl VimsState {
         }
         reason.clone_into(&mut wait.reason);
         wait.refused = Some((limit, now));
+    }
+
+    /// Notes that the wait of `workspace` is a gate's.
+    fn mark_gate(&self, workspace: WorkspaceId) {
+        if let Some(wait) = self.lock().waits.get_mut(&workspace) {
+            wait.gate = true;
+        }
+    }
+
+    /// Ends every gate's wait of `run` but `keep`'s at `now_ms` on the ledger's wall clock, its
+    /// excused span kept: the run went on without that gate, to a later gate, its session or a
+    /// new workspace.
+    fn end_gate_waits(&self, run: &RunId, keep: Option<WorkspaceId>, now_ms: u64) {
+        let ended: Vec<WorkspaceId> = self
+            .lock()
+            .waits
+            .iter()
+            .filter(|(workspace, wait)| wait.gate && wait.run == *run && Some(**workspace) != keep)
+            .map(|(workspace, _)| *workspace)
+            .collect();
+        for workspace in ended {
+            self.clear_wait(workspace, now_ms);
+        }
     }
 
     /// Ends the excused span of every wait at `now_ms` on the ledger's wall clock: a pass could
@@ -1547,6 +1575,8 @@ impl Worker for VimsWorker<'_> {
         })?;
         let role = role_of(&run, &request.name)?;
         let id = workspace_id(&run, role);
+        // A run that makes a new workspace has gone on without the gate it waited for, if any.
+        self.state.end_gate_waits(&run, None, self.now_ms());
         if self.entry(&run, role).is_some() {
             return Ok(id);
         }
@@ -1720,8 +1750,12 @@ impl Worker for VimsWorker<'_> {
         };
         let vims = self.client().map_err(said)?;
         let workspace = workspace_id(run, Role::Gate(k));
-        self.start_room(vims, run, workspace, None, |sizes| sizes.gate)
-            .map_err(said)?;
+        self.state
+            .end_gate_waits(run, Some(workspace), self.now_ms());
+        if let Err(error) = self.start_room(vims, run, workspace, None, |sizes| sizes.gate) {
+            self.state.mark_gate(workspace);
+            return Err(said(error));
+        }
         self.state.clear_wait(workspace, self.now_ms());
         Ok(())
     }

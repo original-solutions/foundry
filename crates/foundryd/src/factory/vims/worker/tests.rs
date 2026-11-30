@@ -3537,3 +3537,62 @@ fn a_refusal_s_excused_wait_stops_at_a_pass_that_cannot_ask_vims_and_goes_on_onc
             .contains("QUOTA_EXCEEDED")
     );
 }
+
+#[test]
+fn a_gate_s_wait_for_room_ends_when_its_run_goes_on_without_that_gate() {
+    let rig = Rig::new();
+    at_rest(&rig);
+    rig.running(8);
+    rig.running(9);
+    let full = rig.paced(8, 100);
+    assert!(Worker::gate_room(&full, &run(), 1).is_err());
+    // A later gate of the run ends the wait of the one before it.
+    let next = rig.paced(8, 150);
+    assert!(Worker::gate_room(&next, &run(), 2).is_err());
+    let place = rig.place(&rig.paced(8, 160));
+    assert_eq!(place.excused, [(100_000, 150_000), (150_000, 160_000)]);
+    // The run goes on with its session, its build workspace started again: the gate's wait ends.
+    rig.on("start", "{}");
+    rig.paced(12, 250).wake(build_id()).unwrap();
+    let place = rig.place(&rig.paced(12, 900));
+    assert_eq!(place.excused, [(100_000, 150_000), (150_000, 250_000)]);
+    assert_eq!(place.waits_on, None);
+    // So does a run that goes on to a new workspace, here a resume held back for room itself.
+    let rig = Rig::new();
+    rig.running(8);
+    rig.running(9);
+    assert!(Worker::gate_room(&rig.paced(8, 100), &run(), 1).is_err());
+    rig.hub.tip("fac/7-1", BRANCH);
+    let resume = rig.paced(8, 300);
+    assert!(
+        resume
+            .create(VIMS, existing(&resume_name(&run(), 1), "fac/7-1"))
+            .is_err()
+    );
+    let place = rig.place(&rig.paced(8, 400));
+    assert_eq!(place.excused[0], (100_000, 300_000));
+    assert!(
+        place.waits_on.is_some_and(|why| why.contains("vcpu_limit")),
+        "the resume's own wait"
+    );
+}
+
+#[test]
+fn a_room_hold_then_a_pass_whose_condition_fails_ends_the_excused_span_there() {
+    let rig = Rig::new();
+    rig.running(8);
+    rig.running(9);
+    assert!(
+        rig.paced(8, 100)
+            .create(VIMS, new_branch("fac/7-1", "main"))
+            .is_err()
+    );
+    rig.wall.store(200_000, Ordering::SeqCst);
+    let mut room = paced_room(8, 200);
+    room.ready = Err(NotReady::Refused("the build template is retired".into()));
+    let refused = rig.worker().paced(room);
+    assert!(refused.create(VIMS, new_branch("fac/7-1", "main")).is_err());
+    assert_eq!(rig.place(&refused).excused, [(100_000, 200_000)]);
+    rig.wall.store(400_000, Ordering::SeqCst);
+    assert_eq!(rig.place(&refused).excused, [(100_000, 200_000)]);
+}
