@@ -266,7 +266,9 @@ pub fn advance(ctx: &RunContext<'_>, run: &RunId) -> Result<BuildStep, RunError>
     let session = session_id(&thread)?;
     // A host that launched nothing, because the script that launches a turn ran, failed and
     // left no trace, is a result and never run again: the run is stuck with its output, and no
-    // resume is spent (the session reads as working, so `resume` never sees an end).
+    // resume is spent (the session reads as working, so `resume` never sees an end). This
+    // covers every turn: a failed gate records no pass and a send-back clears one, so the
+    // session a gate sent a failure into is followed here, not by the gate.
     if let Some(output) = ctx.view.session_refused(session) {
         let reason = messages::output_reason(messages::TURN_REFUSED, &output);
         let stop = Stop {
@@ -5182,6 +5184,49 @@ mod tests {
                     .all(|event| event.event != "session_interrupted")
             );
             assert_eq!(turn_reads(&rig), 0);
+        }
+
+        /// A failed gate records no pass, and one sent back clears it, so `advance` follows the
+        /// session the gate sent the failure into: a later turn the host refused goes stuck as
+        /// the first does, and the gate never waits on it.
+        #[test]
+        fn a_turn_the_host_refused_after_a_gate_sent_the_run_back_goes_stuck_at_once() {
+            let (mut rig, run) = built();
+            rig.write(
+                &run,
+                Event::PrOpened {
+                    pr: 12,
+                    url: URL12.into(),
+                },
+            );
+            rig.write(
+                &run,
+                Event::GateSentBack {
+                    attempt: 1,
+                    run_ordinal: 1,
+                },
+            );
+            // Turn 1 ended; turn 2, the gate's failure, was refused, so the session reads as
+            // working on turn 1.
+            show_with(&mut rig, SessionState::Working, 1, 2, false);
+            let refusing = Refusing {
+                inner: &rig.view,
+                reason: "turn 2 was not launched: turn 1 still has a process",
+            };
+            let ctx = RunContext {
+                view: &refusing,
+                ..rig.ctx()
+            };
+            let step = advance(&ctx, &run).unwrap();
+            let BuildStep::Stuck { reason } = &step else {
+                panic!("{step:?}");
+            };
+            assert!(reason.contains("still has a process"), "{reason}");
+            let events = rig.events(&run);
+            assert_eq!(
+                events.last().unwrap().cause.as_ref().unwrap()["reason"],
+                "turn-refused"
+            );
         }
 
         #[test]

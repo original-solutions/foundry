@@ -1276,6 +1276,25 @@ fn an_end_that_fails_three_times_owes_the_workspace_s_stop_and_the_removal_goes_
 }
 
 #[test]
+fn a_turn_whose_launch_vims_no_longer_knows_is_ended_by_the_workspace_s_stop() {
+    let rig = Rig::new();
+    launched(&rig);
+    rig.fake.when(
+        "operation show",
+        "op_turn1",
+        Reply::refused("NOT_FOUND", "no such operation"),
+    );
+    rig.on("stop", r#"{"id":"op_stop","status":"running"}"#);
+    rig.worker().end_sessions(build_id()).unwrap();
+    // Whether anything of the turn runs cannot be read, so the workspace is stopped.
+    assert!(execs(&rig, "foundry:end-turn").is_empty());
+    assert_eq!(rig.entry().attempts.get("stop"), Some(&1));
+    assert_eq!(keys_of(&rig, "stop"), [format!("{KEY}/stop/1")]);
+    let waits = to_remove(&rig)[0].waits_on.clone().expect("pending");
+    assert!(waits.contains("no longer knows"), "{waits}");
+}
+
+#[test]
 fn stop_with_no_supervisor_id_written_ends_in_vims_stop_and_stays_pending_until_compute_has_stopped()
  {
     let rig = Rig::new();
