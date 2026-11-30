@@ -660,12 +660,22 @@ impl<'a> VimsWorker<'a> {
         let name = self.scope.options.template().ok_or_else(|| {
             WorkerError::Failed("the project's host settings name no Vims template".into())
         })?;
-        let template = vims.template(name).map_err(|error| {
-            WorkerError::Unreachable(format!(
-                "reading the Vims template for its checkout path: {}",
-                said(&error)
-            ))
-        })?;
+        let template = match vims.template(name) {
+            Ok(template) => template,
+            // A refusal is Vims's answer: the setup fails with it. No answer waits.
+            Err(error @ VimsError::Refused { .. }) => {
+                return Ok(Err(format!(
+                    "the Vims template {name} could not be read for its checkout path: {}",
+                    said(&error)
+                )));
+            }
+            Err(error) => {
+                return Err(WorkerError::Unreachable(format!(
+                    "reading the Vims template for its checkout path: {}",
+                    said(&error)
+                )));
+            }
+        };
         Ok(match self.path_in(&template) {
             Some(path) => {
                 self.state.keep_checkout(workspace, &path);
@@ -887,7 +897,12 @@ impl<'a> VimsWorker<'a> {
 
     /// The step under way: its operation looked up, read, and the step after it sent once it
     /// has finished.
-    fn step(&self, vims: &dyn Vims, run: &RunId, entry: VimsWorkspace) -> Result<(), WorkerError> {
+    fn step(
+        &self,
+        vims: &dyn Vims,
+        run: &RunId,
+        mut entry: VimsWorkspace,
+    ) -> Result<(), WorkerError> {
         let workspace = workspace_id(run, entry.role);
         let steps = steps_of(&entry);
         let Some(at) = steps
@@ -937,6 +952,15 @@ impl<'a> VimsWorker<'a> {
             }
             Err(error) => return Err(from_vims(&format!("reading the {step} step"), &error)),
         };
+        // A workspace the create's operation names is recorded before anything else is
+        // decided, whatever state the operation shows, so a failed or running create's
+        // workspace is in the record for its removal (#361).
+        if step == Step::Create
+            && let Some(named) = shown.workspace.clone()
+            && entry.vims_id.as_deref() != Some(named.as_str())
+        {
+            entry = self.write_entry(run, entry.role, |e| e.vims_id = Some(named))?;
+        }
         let unknown = |why: &str| {
             self.state.set_setup(
                 workspace,
