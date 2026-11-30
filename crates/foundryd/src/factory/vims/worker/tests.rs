@@ -3873,7 +3873,7 @@ fn a_create_s_refusal_wait_ends_when_its_retry_fails_or_its_outcome_cannot_be_to
     rig.paced(100, 100)
         .create(VIMS, new_branch("fac/7-1", "main"))
         .unwrap();
-    let granted = rig.paced(100, 150);
+    let granted = rig.paced(100, 160);
     Worker::grant(&granted, &run());
     granted.advance(build_id()).unwrap();
     rig.fake.on(
