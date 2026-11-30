@@ -3111,6 +3111,7 @@ fn a_create_refused_for_quota_while_our_count_shows_room_is_sent_again_only_afte
         .create(VIMS, new_branch("fac/7-1", "main"))
         .unwrap();
     let written = host_run_version(&rig);
+    assert!(written > 0, "the refusal's record is written");
     // Ten passes inside `feedback_seconds`, each with a slot and room by our own count.
     for now in (101..160).step_by(6) {
         let pass = rig.paced(100, now);
@@ -3146,6 +3147,7 @@ fn a_wake_refused_for_quota_while_our_count_shows_room_is_sent_again_only_after_
     }
     assert!(rig.paced(100, 100).wake(build_id()).is_err());
     let written = host_run_version(&rig);
+    assert!(written > 0, "the refusal's record is written");
     // Ten passes inside `feedback_seconds`, each with room by our own count.
     for now in (101..160).step_by(6) {
         let pass = rig.paced(100, now);
