@@ -762,6 +762,25 @@ describe("App", () => {
     expect(router.state.location.pathname).toBe("/machines");
   });
 
+  it("says nothing else needs you on Cmd+J from the only terminal that does, and takes the line away after 2.5 s", async () => {
+    mockActions();
+    const onlyMe = { ...asking, records: asking.records.map((r) => (r.kind === "session" && r.body.id === "s3" ? { ...r, body: { ...r.body, state: "idle" as const } } : r)) };
+    const router = await open("/terminals/t1", onlyMe);
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      fireEvent.keyDown(window, { key: "j", metaKey: true });
+      expect((await screen.findByText("Nothing else needs you")).getAttribute("role")).toBe("status");
+      expect(screen.queryByText("Nothing needs you")).toBeNull();
+      expect(router.state.location.pathname).toBe("/terminals/t1");
+      act(() => void vi.advanceTimersByTime(2400));
+      expect(screen.getByText("Nothing else needs you")).toBeDefined();
+      act(() => void vi.advanceTimersByTime(200));
+      expect(screen.queryByText("Nothing else needs you")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("opens collapsed in a window too narrow for the list and a terminal, while a phone's drawer still holds the whole list", async () => {
     vi.stubGlobal("innerWidth", 900);
     await open("/terminals/t1", live);
@@ -2764,6 +2783,30 @@ describe("App", () => {
       }
     } finally {
       focus.mockRestore();
+    }
+  });
+
+  it("leaves the keyboard where a click took it when that ends a rename, rather than taking it back to the terminal", async () => {
+    mockActions(new Response(null, { status: 204 }));
+    await open("/terminals/t1", live);
+    const tabs = screen.getByRole("tablist", { name: "Terminals in fix login" });
+    const focus = vi.spyOn(Terminal.prototype, "focus");
+    const elsewhere = document.body.appendChild(document.createElement("input"));
+    try {
+      fireEvent.doubleClick(await within(tabs).findByRole("tab", { name: /^sonnet/ }));
+      const field = within(tabs).getByRole<HTMLInputElement>("textbox", { name: "Session name" });
+      await waitFor(() => expect(document.activeElement).toBe(field));
+      // The field counts a leave only once it has settled, a tick after it shows.
+      await act(() => new Promise((resolve) => setTimeout(resolve, 10)));
+      focus.mockClear();
+      act(() => elsewhere.focus());
+      await waitFor(() => expect(within(tabs).queryByRole("textbox")).toBeNull());
+      await act(() => new Promise((resolve) => setTimeout(resolve, 10)));
+      expect(focus).not.toHaveBeenCalled();
+      expect(document.activeElement).toBe(elsewhere);
+    } finally {
+      focus.mockRestore();
+      elsewhere.remove();
     }
   });
 
