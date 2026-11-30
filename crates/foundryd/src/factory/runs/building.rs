@@ -3963,6 +3963,24 @@ mod tests {
     mod time_limit {
         use super::*;
 
+        /// A wait on a host (a refusal for quota or credit, or for room) is kept out of the
+        /// worked time: the run is stopped only once the time beyond it passes the limit.
+        #[test]
+        fn leaves_out_the_time_the_run_waited_on_its_host() {
+            let (rig, run, cell) = timed_built();
+            let waited = std::time::Duration::from_millis(5_000);
+            clock_to(&cell, LIMIT_MS + 1);
+            let step = |rig: &Rig, cell: &AtomicU64| {
+                time_limit_excusing_at(&rig.ctx(), &run, cell.load(Ordering::SeqCst), waited)
+                    .unwrap()
+            };
+            assert_eq!(step(&rig, &cell), LimitStep::Within);
+            clock_to(&cell, LIMIT_MS + 5_000);
+            assert_eq!(step(&rig, &cell), LimitStep::Within);
+            clock_to(&cell, LIMIT_MS + 5_001);
+            assert_eq!(step(&rig, &cell), stopped(TIME_LIMIT));
+        }
+
         #[test]
         fn is_within_the_limit_up_to_and_including_the_last_millisecond_of_it() {
             let (rig, run, cell) = timed_built();
