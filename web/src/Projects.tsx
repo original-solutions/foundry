@@ -45,6 +45,13 @@ export function Projects({
       open={open}
       onOpenChange={change}
       wide
+      // The keyboard starts in the Add form's Name: left to the dialog, it lands on the first project's Remove.
+      onOpenAutoFocus={(event) => {
+        const name = (event.currentTarget as HTMLElement | null)?.querySelector<HTMLInputElement>('input[name="name"]');
+        if (!name) return;
+        event.preventDefault();
+        name.focus();
+      }}
       title="Projects"
       description="A project is a repo and a name, shared by every machine. A machine clones it the first time it hosts a workspace for it."
     >

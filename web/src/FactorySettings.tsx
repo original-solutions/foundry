@@ -54,15 +54,19 @@ export function ProjectFactoryControls({ project, factory }: { project: Project;
       >
         {held.on ? "Factory on" : "Factory off"}
       </button>
-      <input
-        aria-label={`GitHub logins for ${project.name}`}
-        autoComplete="off"
-        spellCheck={false}
-        placeholder="the coordinator's default"
-        value={shown}
-        onChange={(e) => setTyped(e.target.value)}
-        className={`w-56 ${inlineField}`}
-      />
+      {/* Named on screen: its placeholder alone ("the coordinator's default") did not say what the box is for. */}
+      <label className="flex items-center gap-1.5">
+        GitHub logins
+        <input
+          aria-label={`GitHub logins for ${project.name}`}
+          autoComplete="off"
+          spellCheck={false}
+          placeholder="the coordinator's default"
+          value={shown}
+          onChange={(e) => setTyped(e.target.value)}
+          className={`w-56 ${inlineField}`}
+        />
+      </label>
       {typed !== undefined && !sameLogins(parseLogins(typed), held.logins) && (
         <button type="button" disabled={send.isPending} onClick={() => change({ logins: parseLogins(typed) }, true)} className={button}>
           Save logins

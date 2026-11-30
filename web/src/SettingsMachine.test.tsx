@@ -108,6 +108,11 @@ describe("SettingsMachine", () => {
     expect(screen.getByRole<HTMLButtonElement>("button", { name: "Clear limits" }).disabled).toBe(true);
   });
 
+  it("says a blank limit is no limit, in the field", async () => {
+    await show(ME);
+    for (const label of ["Max sessions", "Max load per core", "Min free disk (GB)"]) expect(screen.getByLabelText<HTMLInputElement>(label).placeholder).toBe("No limit");
+  });
+
   it("Discard puts the saved values back", async () => {
     await show(OTHER);
     type("Name", "desk");

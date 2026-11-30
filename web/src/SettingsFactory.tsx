@@ -112,7 +112,11 @@ function Form({ saved: overview }: { saved: FactorySettings }) {
     };
     const wrong = checkSettings(next);
     // The check's message begins with the name of the field it refuses.
-    if (wrong !== null) return refuse([{ key: defs.find((d) => wrong.startsWith(`${d.key} `))?.key, message: wrong }]);
+    if (wrong !== null) {
+      const def = defs.find((d) => wrong.startsWith(`${d.key} `));
+      // Said with the row's label ("Poll interval must…"), not the setting's key ("poll_seconds must…").
+      return refuse([{ key: def?.key, message: def ? `${def.label}${wrong.slice(def.key.length)}` : wrong }]);
+    }
     const sent = Object.keys(draft.edits) as (keyof Texts)[];
     const settle = draft.send(sent);
     try {

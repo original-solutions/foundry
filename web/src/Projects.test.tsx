@@ -58,6 +58,22 @@ describe("Projects", () => {
     expect(within(row("foundry")).getByRole("button", { name: "Remove foundry" })).toBeDefined();
   });
 
+  it("opens with the keyboard in the Add form's Name, not on a project's Remove", async () => {
+    await show();
+
+    await waitFor(() => expect(document.activeElement).toBe(nameField()));
+  });
+
+  it("names each project's logins field on screen, not by its placeholder alone", async () => {
+    await renderApp(
+      <FactoryContext.Provider value={{}}>
+        <Projects open onOpenChange={() => {}} projects={projects} onAdded={() => {}} />
+      </FactoryContext.Provider>,
+    );
+    const field = within(row("demo")).getByRole("textbox", { name: "GitHub logins for demo" });
+    expect(field.closest("label")?.textContent).toContain("GitHub logins");
+  });
+
   it("says so when there are no projects", async () => {
     await show({ projects: [] });
 
