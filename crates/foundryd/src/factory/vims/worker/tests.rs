@@ -3953,6 +3953,26 @@ fn a_lookup_with_no_answer_after_a_restart_counts_the_workspace_as_running() {
         panic!("a pause that cannot be looked up counts as running");
     };
     assert!(why.contains("4 of 4 vCPU in use"), "{why}");
+    // Nor is a woken workspace whose pause is found done but whose wake cannot be looked up.
+    let rig = Rig::new();
+    set_up(&rig);
+    rig.on("pause", r#"{"id":"op_p1","status":"succeeded"}"#);
+    rig.worker().rest(build_id()).unwrap();
+    rig.on("start", r#"{"id":"op_s1","status":"succeeded"}"#);
+    rig.worker().wake(build_id()).unwrap();
+    rig.on("operation show", r#"{"id":"op_p1","status":"succeeded"}"#);
+    rig.fake.when(
+        "operation list",
+        &format!("{KEY}/start:1/1"),
+        Reply::timeout(),
+    );
+    let fresh: Arc<VimsState> = Arc::default();
+    let after = rig.worker_with(fresh).paced(paced_room(4, 100));
+    let Err(why) = Worker::room(&after, false) else {
+        panic!("a wake that cannot be looked up counts as running");
+    };
+    assert!(why.contains("4 of 4 vCPU in use"), "{why}");
+    assert!(!rig.place(&after).rested);
 }
 
 #[test]

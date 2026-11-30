@@ -266,9 +266,9 @@ impl VimsWorker<'_> {
     }
 
     /// Where `run` stands on this host, from the records and what this holder knows. Nothing is
-    /// asked of Vims, but for a workspace whose newest pause this holder has not seen (after a
-    /// restart or a takeover): that pause and the wake after it are looked up read-only by their
-    /// keys, once a pass, as the vCPU count does.
+    /// asked of Vims, but for a workspace whose newest pause, or the wake after it, this holder
+    /// has not seen (after a restart or a takeover): they are looked up read-only by their keys,
+    /// once a pass, as the vCPU count does.
     pub(super) fn place_of(&self, run: &RunId) -> Option<HostPlace> {
         let entries: Vec<VimsWorkspace> = self
             .snapshot()
@@ -310,11 +310,16 @@ impl VimsWorker<'_> {
             if rounds.pauses == 0 || ending(w) {
                 return false;
             }
-            if known(w, &Step::Pause(rounds.pauses)) {
-                return !(rounds.wakes >= rounds.pauses
-                    && taken(w, &Step::Start(rounds.newest_wake)));
+            let paused = known(w, &Step::Pause(rounds.pauses));
+            let woken = rounds.wakes >= rounds.pauses;
+            if paused && !woken {
+                return true;
             }
-            // A pause this holder has not seen: at rest when it does not run (P2c, "Keys").
+            if paused && taken(w, &Step::Start(rounds.newest_wake)) {
+                return false;
+            }
+            // A pause, or the wake after it, this holder has not seen: at rest when the workspace
+            // does not run, as the lookups by key read it (P2c, "Keys").
             self.client().is_ok_and(|vims| !self.runs_now(vims, run, w))
         });
         let slotless = mine().any(|w| {
