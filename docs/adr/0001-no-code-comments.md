@@ -23,14 +23,14 @@ Source files in `crates/` and `web/` carry no comments: no `//`, no `/* */`, no 
 Exempt, because a tool reads them:
 
 - `// SAFETY:` on an `unsafe` block. Clippy's `undocumented_unsafe_blocks` requires it.
-- ESLint and TypeScript directives (`eslint-disable…`, `@ts-expect-error`), `@vitest-environment` and `/// <reference>`.
+- The comments ESLint reads as directives (`eslint-disable…`, `/* eslint … */`, `/* global … */`), TypeScript's `@ts-expect-error`, `@ts-ignore`, `@ts-nocheck` and `@ts-check`, `@vitest-environment` and `/// <reference>`.
 
 ## Enforcement
 
 The existing comments go away over several passes, so the check only tightens:
 
 - Rust: `crates/foundryd/tests/no_comments.rs` counts comment lines in every `.rs` file under `crates/` and compares each file to `crates/foundryd/tests/comment_baseline.txt`. A file over its count fails. A file under its count also fails until the baseline is lowered with `FOUNDRY_COMMENT_BASELINE=write cargo test -p foundryd --test no_comments`, so a deleted comment cannot come back.
-- TypeScript: `web/` holds no comments, so the `foundry/no-comments` rule in `web/eslint/no-comments.js` fails `npm --prefix web run check` on any new one. `no-empty` allows an empty `catch`, which would otherwise need a comment to pass.
+- Web: `web/` holds no comments, so `npm --prefix web run check` fails on any new one. The `foundry/no-comments` rule in `web/eslint/no-comments.js` covers every `.ts`, `.tsx`, `.js`, `.mjs` and `.cjs` file, and `web/eslint/no-comments.test.ts` covers every `.css` and `.html` file. `no-empty` allows an empty `catch`, which would otherwise need a comment to pass.
 
 Both run inside the gate, so no gate command changed.
 

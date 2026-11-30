@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -65,20 +65,7 @@ fn no_file_has_more_comments_than_its_baseline() {
         return;
     }
 
-    let baseline = read_baseline(&baseline_path);
-    let mut over = Vec::new();
-    let mut under = Vec::new();
-    for path in counts.keys().chain(baseline.keys()) {
-        let now = counts.get(path).copied().unwrap_or(0);
-        let allowed = baseline.get(path).copied().unwrap_or(0);
-        if now > allowed {
-            over.push(format!("  {path}: {now} comment lines, baseline {allowed}"));
-        } else if now < allowed {
-            under.push(format!("  {path}: {now} comment lines, baseline {allowed}"));
-        }
-    }
-    over.dedup();
-    under.dedup();
+    let (over, under) = drift(&counts, &read_baseline(&baseline_path));
 
     assert!(
         over.is_empty(),
@@ -92,6 +79,62 @@ fn no_file_has_more_comments_than_its_baseline() {
          `{WRITE_VAR}=write cargo test -p foundryd --test no_comments` and commit it:\n{}",
         under.join("\n")
     );
+}
+
+#[test]
+fn drift_names_each_file_over_or_under_its_baseline_once() {
+    let map = |pairs: &[(&str, usize)]| -> BTreeMap<String, usize> {
+        pairs.iter().map(|(p, n)| (p.to_string(), *n)).collect()
+    };
+    let counts = map(&[
+        ("grew.rs", 3),
+        ("new.rs", 1),
+        ("same.rs", 2),
+        ("shrank.rs", 1),
+    ]);
+    let baseline = map(&[
+        ("gone.rs", 4),
+        ("grew.rs", 2),
+        ("same.rs", 2),
+        ("shrank.rs", 5),
+    ]);
+
+    let (over, under) = drift(&counts, &baseline);
+
+    assert_eq!(
+        over,
+        [
+            "  grew.rs: 3 comment lines, baseline 2",
+            "  new.rs: 1 comment lines, baseline 0",
+        ]
+    );
+    assert_eq!(
+        under,
+        [
+            "  gone.rs: 0 comment lines, baseline 4",
+            "  shrank.rs: 1 comment lines, baseline 5",
+        ]
+    );
+}
+
+fn drift(
+    counts: &BTreeMap<String, usize>,
+    baseline: &BTreeMap<String, usize>,
+) -> (Vec<String>, Vec<String>) {
+    let mut over = Vec::new();
+    let mut under = Vec::new();
+    let paths: BTreeSet<&String> = counts.keys().chain(baseline.keys()).collect();
+    for path in paths {
+        let now = counts.get(path).copied().unwrap_or(0);
+        let allowed = baseline.get(path).copied().unwrap_or(0);
+        let line = format!("  {path}: {now} comment lines, baseline {allowed}");
+        if now > allowed {
+            over.push(line);
+        } else if now < allowed {
+            under.push(line);
+        }
+    }
+    (over, under)
 }
 
 fn read_baseline(path: &Path) -> BTreeMap<String, usize> {
@@ -144,7 +187,7 @@ fn comment_lines(source: &str) -> usize {
     let line_of = |offset: usize| starts.partition_point(|&s| s <= offset) - 1;
     let own_line = |offset: usize| source[starts[line_of(offset)]..offset].trim().is_empty();
 
-    let mut lines = std::collections::BTreeSet::new();
+    let mut lines = BTreeSet::new();
     let mut safety_line = None;
     for comment in comments(source) {
         let first = line_of(comment.start);

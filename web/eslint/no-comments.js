@@ -1,4 +1,4 @@
-const directive = /^\s*(eslint-|eslint\s|global\s|@ts-|@vitest-environment\s|\/\s*<reference\s)/;
+const toolDirective = /^\s*(@ts-(expect-error|ignore|nocheck|check)\b|@vitest-environment\s)|^\/\s*<reference\s/;
 
 export default {
   meta: {
@@ -13,8 +13,9 @@ export default {
   create(context) {
     return {
       Program() {
+        const eslintDirectives = new Set(context.sourceCode.getInlineConfigNodes());
         for (const comment of context.sourceCode.getAllComments()) {
-          if (!directive.test(comment.value)) {
+          if (!eslintDirectives.has(comment) && !toolDirective.test(comment.value)) {
             context.report({ loc: comment.loc, messageId: "comment" });
           }
         }
