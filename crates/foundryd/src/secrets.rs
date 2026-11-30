@@ -20,6 +20,7 @@ use std::sync::Arc;
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
+use foundry_proto::factory::HostKind;
 use nix::errno::Errno;
 use nix::fcntl::{Flock, FlockArg};
 
@@ -154,6 +155,12 @@ pub const GATEWAY_MANAGEMENT: &str = "gateway-management";
 /// The secret the machine's Vims access token is held under. The factory passes it to `vims`
 /// in the child's environment only (`factory::vims`).
 pub const VIMS: &str = "vims";
+
+/// The host a secret called `name` is the access token of: `vims` is Vims's. The one place a
+/// host's token is named by its kind; the protocol it needs is [`HostKind::since`].
+pub fn host_token(name: &str) -> Option<HostKind> {
+    (name == VIMS).then_some(HostKind::Vims)
+}
 
 /// The prefix of the secret a GitHub token is held under: `github:<login>`.
 pub const GITHUB_PREFIX: &str = "github:";
@@ -680,7 +687,7 @@ fn known_values<S: Secrets + ?Sized>(secrets: &S) -> Result<Vec<String>, Secrets
 fn is_hidden_name(name: &str) -> bool {
     name == GATEWAY
         || name == GATEWAY_MANAGEMENT
-        || name == VIMS
+        || host_token(name).is_some()
         || name.starts_with(GITHUB_PREFIX)
         || name.starts_with(GITHUB_APP_PREFIX)
 }
@@ -1044,10 +1051,10 @@ pub enum SetError {
 /// sent, which may be a token pasted in the wrong place.
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
-    /// The name is none of the three that can be stored.
+    /// The name is none of the four kinds that can be stored.
     #[error(
-        "the name is not a secret to store here; the names are {GATEWAY}, {GATEWAY_MANAGEMENT} \
-         and {GITHUB_PREFIX}<login>, where a login is {LOGIN_RULE}"
+        "the name is not a secret to store here; the names are {GATEWAY}, {GATEWAY_MANAGEMENT}, \
+         {VIMS} and {GITHUB_PREFIX}<login>, where a login is {LOGIN_RULE}"
     )]
     UnknownName,
     /// The value is empty or only white space.
@@ -1077,13 +1084,13 @@ fn check_value(value: &str) -> Result<(), StoreError> {
     }
 }
 
-/// Stores `value` as the secret `name`: one of `gateway`, `gateway-management` and
-/// `github:<login>`, with a login that [`is_login`]. A `value` that is blank, holds a line
+/// Stores `value` as the secret `name`: one of `gateway`, `gateway-management`, a host's token
+/// ([`host_token`]) and `github:<login>`, with a login that [`is_login`]. A `value` that is blank, holds a line
 /// break or holds a control character is refused, and so is any other name, and nothing is
 /// stored. No refusal holds the name or the value.
 pub fn store_value(secrets: &dyn Secrets, name: &str, value: &str) -> Result<(), StoreError> {
     let github = name.strip_prefix(GITHUB_PREFIX).is_some_and(is_login);
-    if name != GATEWAY && name != GATEWAY_MANAGEMENT && !github {
+    if name != GATEWAY && name != GATEWAY_MANAGEMENT && host_token(name).is_none() && !github {
         return Err(StoreError::UnknownName);
     }
     check_value(value)?;
@@ -1176,7 +1183,7 @@ pub fn set_from(
         return set_app_from(secrets, name, input);
     }
     let github = name.strip_prefix(GITHUB_PREFIX).is_some_and(is_login);
-    if name != GATEWAY && name != GATEWAY_MANAGEMENT && name != VIMS && !github {
+    if name != GATEWAY && name != GATEWAY_MANAGEMENT && host_token(name).is_none() && !github {
         return Err(SetError::UnknownName);
     }
     let mut line = String::new();
@@ -1192,10 +1199,6 @@ pub fn set_from(
         return Err(SetError::NoValue {
             name: name.to_owned(),
         });
-    }
-    if name == VIMS {
-        check_value(value)?;
-        return Ok(secrets.set(name, value)?);
     }
     store_value(secrets, name, value).map_err(|error| match error {
         // The cause names the file, its mode or the lock: the CLI shows it.

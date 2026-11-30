@@ -15,7 +15,8 @@
 //!
 //! A call goes only to a machine in the machine list, heard from within [`OFFLINE_AFTER`], with
 //! an open record link that speaks the protocol its route needs ([`needs`]): [`UPDATES_SINCE`]
-//! for a machine's install, [`MACHINE_SETTINGS_SINCE`] for its secret or default login,
+//! for a machine's install, [`MACHINE_SETTINGS_SINCE`] for its secret or default login (a
+//! host's token needs the host's protocol, [`HOSTS_SINCE`](foundry_proto::messages::HOSTS_SINCE)),
 //! [`CALLS_SINCE`] for every other. Any other is refused before a link opens, so the refusal
 //! changes nothing anywhere and an older machine is never sent one. No end ever logs a body.
 //!
@@ -34,6 +35,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use bytes::Bytes;
+use foundry_proto::factory::HostKind;
 use foundry_proto::ids::MachineId;
 use foundry_proto::messages::{
     CALLS_SINCE, Call, MACHINE_SETTINGS_SINCE, PROTOCOL, PeerMessage, UPDATES_SINCE,
@@ -41,6 +43,8 @@ use foundry_proto::messages::{
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::{Receiver, Sender};
 use tokio::time::{Instant, timeout};
+
+use crate::secrets::host_token;
 
 use super::link::listed;
 use super::relay::{beat, hex, last_word, unhex};
@@ -68,16 +72,28 @@ pub const STOP_AFTER: &str = "x-foundry-stop-after";
 /// be sent.
 pub const STOP_WITHIN: Duration = Duration::from_secs(5);
 
-/// The protocol a link must speak for a call to `path`: [`UPDATES_SINCE`] for a machine's
-/// install and [`MACHINE_SETTINGS_SINCE`] for a machine's secret or default login, which an
-/// older machine does not serve, and [`CALLS_SINCE`] for every other route.
-fn needs(path: &str) -> u16 {
+/// The protocol a link must speak for a call to `path` with `body`: [`UPDATES_SINCE`] for a
+/// machine's install and [`MACHINE_SETTINGS_SINCE`] for a machine's secret or default login,
+/// which an older machine does not serve, except that a secret named for a host's token
+/// ([`host_token`]) needs that host's protocol ([`HostKind::since`]); [`CALLS_SINCE`] for every
+/// other route. The secret's name is read from `body` leniently: a body that does not read as
+/// a name keeps [`MACHINE_SETTINGS_SINCE`].
+fn needs(path: &str, body: &[u8]) -> u16 {
     let parts: Vec<&str> = path.split('/').collect();
     match parts.as_slice() {
         ["", "api", "machines", _, "update"] => UPDATES_SINCE,
-        ["", "api", "machines", _, "secrets"] | ["", "api", "machines", _, "github", "default"] => {
-            MACHINE_SETTINGS_SINCE
+        ["", "api", "machines", _, "secrets"] => {
+            /// The one field read of a store's body; the value is never parsed out.
+            #[derive(Deserialize)]
+            struct Named {
+                name: String,
+            }
+            serde_json::from_slice::<Named>(body)
+                .ok()
+                .and_then(|named| host_token(&named.name))
+                .map_or(MACHINE_SETTINGS_SINCE, HostKind::since)
         }
+        ["", "api", "machines", _, "github", "default"] => MACHINE_SETTINGS_SINCE,
         _ => CALLS_SINCE,
     }
 }
@@ -240,7 +256,7 @@ impl Peers {
             return Err(CallError::Offline(peer.name));
         }
         match self.speaks(owner) {
-            Some(speak) if speak >= needs(path) => {}
+            Some(speak) if speak >= needs(path, body) => {}
             Some(_) => return Err(CallError::Older(peer.name)),
             // Nothing says the machine can take a call until a record link agrees a protocol.
             None => return Err(CallError::Down(peer.name)),

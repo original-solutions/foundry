@@ -3,8 +3,9 @@
 //!
 //! - `POST /api/machines/{id}/secrets` `{"name": "...", "value": "..."}`: stores a secret in
 //!   machine `{id}`'s secret store ([`store_value`]), `204` with no body. The names are
-//!   `gateway`, `gateway-management` and `github:<login>`. A `gateway` key is read by the next
-//!   session start there. A `gateway-management` key that cleared what the gateway reader held
+//!   `gateway`, `gateway-management`, a host's token (`vims`) and `github:<login>`. A `gateway`
+//!   key is read by the next session start there, and the Vims token by the sessions started
+//!   after a restart. A `gateway-management` key that cleared what the gateway reader held
 //!   ([`Reader::stored`]) is `200` `{"health_check": "next"}`, saying the next health check
 //!   reads it.
 //! - `POST /api/machines/{id}/github/default` `{"login": "..."}`: names the machine's default
@@ -13,7 +14,9 @@
 //! A call naming another machine is carried there ([`carry`](super::carry)), its body limited to
 //! [`BODY_LIMIT`] bytes: a machine not in the machine list, offline, whose link is down or that
 //! speaks a protocol below
-//! [`MACHINE_SETTINGS_SINCE`](foundry_proto::messages::MACHINE_SETTINGS_SINCE) is `503` and
+//! [`MACHINE_SETTINGS_SINCE`](foundry_proto::messages::MACHINE_SETTINGS_SINCE), or for a host's
+//! token below that host's ([`HostKind::since`](foundry_proto::factory::HostKind::since), 8 for
+//! `vims`), is `503` and
 //! names the cause, and one whose link went down after it was sent is `504`. On the machine itself:
 //!
 //! - an id that is not this machine's, which only a carried call reaches, is `421`;

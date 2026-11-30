@@ -127,6 +127,14 @@ impl HostKind {
             Self::Vims => "vims",
         }
     }
+
+    /// The protocol a machine must speak to be sent this host's token, or to take part in the
+    /// host's work: the one place that says so.
+    pub fn since(self) -> u16 {
+        match self {
+            Self::Vims => crate::messages::HOSTS_SINCE,
+        }
+    }
 }
 
 impl fmt::Display for HostKind {
