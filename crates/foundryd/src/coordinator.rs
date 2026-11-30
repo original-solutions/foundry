@@ -1853,6 +1853,8 @@ fn keep_stamps_and_items(
 /// A schedule is the exception to "the higher stamp's value holds" twice: when both copies hold
 /// it, the merged `fired` is the later of the two, so a stale pause never rolls a fired slot
 /// back; and one either copy shows removed stays removed, whatever the stamps, as a machine does.
+/// Otherwise it is merged as every setting is; an item about one stores its values as [`shown`]
+/// reads them.
 ///
 /// The result's `seq` is the higher of the two, plus one unless the result is the settings of
 /// every copy that holds that `seq`, each copy's factory `seen` read as [`factory_seen`] reads
@@ -1864,7 +1866,6 @@ fn keep_stamps_and_items(
 pub fn merge(a: &SharedSettings, b: &SharedSettings) -> SharedSettings {
     let mut out = SharedSettings::default();
     let mut conflicts = Vec::new();
-    let mut unshown = Vec::new();
     let (factory_a, factory_b) = (factory_seen(a), factory_seen(b));
     let (host_a, host_b) = (host_seen(a), host_seen(b));
     let (schedule_a, schedule_b) = (schedule_seen(a), schedule_seen(b));
@@ -1907,39 +1908,30 @@ pub fn merge(a: &SharedSettings, b: &SharedSettings) -> SharedSettings {
         } else {
             (vb, va, sb, sa)
         };
-        // Two sides that set one value raise nothing: no value was lost. Two schedules that
-        // differ only in what is not shown (`fired`, `armed`) are one value, whose `fired` is the
-        // later of the two.
-        let (held, lost_as_held) = match (held, &lost) {
+        // A schedule both copies hold keeps the later fired slot of the two.
+        let held = match (held, &lost) {
             (
-                Some(Value::Setting(SettingValue::Schedule(kept))),
+                Some(Value::Setting(SettingValue::Schedule(mut kept))),
                 Some(Value::Setting(SettingValue::Schedule(other))),
             ) => {
-                let (kept, other) = schedule_pair(kept, other);
-                (
-                    Some(Value::Setting(SettingValue::Schedule(kept))),
-                    Some(Value::Setting(SettingValue::Schedule(other))),
-                )
+                kept.fired = kept.fired.max(other.fired);
+                Some(Value::Setting(SettingValue::Schedule(kept)))
             }
-            (held, _) => (held, lost.clone()),
+            (held, _) => held,
         };
+        // Two sides that set one value raise nothing: no value was lost.
         let (seen_a, seen_b) = seen(key.setting());
         if let StampKey::Setting(setting) = key
-            && held != lost_as_held
+            && held != lost
             && !covers(seen_a, sb)
             && !covers(seen_b, sa)
         {
             let item = Overwritten {
-                kept: self::setting(&held),
-                lost: self::setting(&lost),
+                kept: self::setting(&held).map(shown),
+                lost: self::setting(&lost).map(shown),
                 lost_stamp,
             };
             conflicts.push((setting.clone(), item, stamp));
-        } else if let StampKey::Setting(setting) = key
-            && held == lost_as_held
-            && held != lost
-        {
-            unshown.push((setting.clone(), held.clone(), stamp));
         }
         put(&mut out, key, held, stamp);
     }
@@ -1961,28 +1953,6 @@ pub fn merge(a: &SharedSettings, b: &SharedSettings) -> SharedSettings {
         };
         if replaces {
             put(&mut out, &key, Some(Value::Item(item)), stamp.max(held));
-        }
-    }
-    // A schedule whose two sides differ only in what is not shown raised no item, but an item
-    // held for it from an earlier merge shows the older of those values as kept. Moving it up to
-    // the value that holds, at that edit's stamp, gives one result whichever order three sides
-    // merge in.
-    for (setting, held, stamp) in unshown {
-        let key = StampKey::Overwritten(setting);
-        let Some(Value::Item(mut item)) = get(&out, &key) else {
-            continue;
-        };
-        let at = self::stamp(&out, &key);
-        let alike = matches!(
-            (&item.kept, &held),
-            (
-                Some(SettingValue::Schedule(kept)),
-                Some(Value::Setting(SettingValue::Schedule(now))),
-            ) if shown_alike(kept, now)
-        );
-        if at < stamp && alike {
-            item.kept = self::setting(&held);
-            put(&mut out, &key, Some(Value::Item(item)), stamp.max(at));
         }
     }
     out.numbered = a.numbered.clone();
@@ -2105,26 +2075,18 @@ fn schedule_seen(settings: &SharedSettings) -> BTreeMap<MachineId, u64> {
     seen
 }
 
-/// `kept` with the later `fired` of it and `other`, and `other` as `kept` would read it: with
-/// `kept`'s `fired` and `armed`, which no item shows. The pair [`merge`] compares to see whether a
-/// value was lost.
-fn schedule_pair(mut kept: Schedule, other: &Schedule) -> (Schedule, Schedule) {
-    kept.fired = kept.fired.max(other.fired);
-    let other = Schedule {
-        fired: kept.fired,
-        armed: kept.armed,
-        ..other.clone()
-    };
-    (kept, other)
-}
-
-/// Whether `a` and `b` are one value as an item shows it: equal but for `fired` and `armed`.
-fn shown_alike(a: &Schedule, b: &Schedule) -> bool {
-    Schedule {
-        fired: b.fired,
-        armed: b.armed,
-        ..a.clone()
-    } == *b
+/// `value` as an item stores it: a schedule without the fields no item shows, `fired` and
+/// `armed`. Attention hides an item whose two values are equal under it, so two sides that
+/// differ only in those fields raise nothing to read.
+fn shown(value: SettingValue) -> SettingValue {
+    match value {
+        SettingValue::Schedule(schedule) => SettingValue::Schedule(Schedule {
+            fired: None,
+            armed: 0,
+            ..schedule
+        }),
+        other => other,
+    }
 }
 
 /// Whether `settings` shows the schedule `id` removed: a stamp, and no value.
@@ -6339,7 +6301,8 @@ mod tests {
             let (kept, lost) = item_values(&out);
             assert_eq!(kept, lost);
             assert_eq!(out.schedules[&sid(1)].fired, Some(400));
-            // The other way: B has the higher stamp and the earlier slot.
+            // The other way: B has the higher stamp and the earlier slot. The merged `fired` is
+            // the later one, so the value that holds equals the value lost: nothing was lost.
             let a = numbered(&start, &create(d2), id(A));
             let b = numbered(
                 &numbered(&start, &create(d1.clone()), id(B)),
@@ -6347,9 +6310,7 @@ mod tests {
                 id(B),
             );
             let out = merged(&a, &b);
-            assert_eq!(out.overwritten.len(), 1, "{:?}", out.overwritten);
-            let (kept, lost) = item_values(&out);
-            assert_eq!(kept, lost);
+            assert!(out.overwritten.is_empty(), "{:?}", out.overwritten);
             assert_eq!(out.schedules[&sid(1)].fired, Some(400));
         }
 
@@ -6477,10 +6438,9 @@ mod tests {
             let mut fire = sched(1, 1, "daily");
             fire.fired = Some(500);
             let (a, b) = split(&start, &create(sched(1, 1, "daily")), &create(fire));
+            // The resume wins the tie and takes the fire's `fired`: it equals what the fire is.
             let out = merged(&a, &b);
-            assert_eq!(out.overwritten.len(), 1, "{:?}", out.overwritten);
-            let (kept, lost) = item_values(&out);
-            assert_eq!(kept, lost);
+            assert!(out.overwritten.is_empty(), "{:?}", out.overwritten);
             // A pause against a fire shows: `paused` differs.
             let mut pause = sched(1, 1, "daily");
             pause.paused = true;
@@ -6708,8 +6668,8 @@ mod tests {
                 [(
                     key(1),
                     Overwritten {
-                        kept: Some(SettingValue::Schedule(sched(1, 1, "one"))),
-                        lost: Some(SettingValue::Schedule(sched(1, 1, "two"))),
+                        kept: Some(SettingValue::Schedule(hidden(sched(1, 1, "one")))),
+                        lost: Some(SettingValue::Schedule(hidden(sched(1, 1, "two")))),
                         lost_stamp: Stamp { seq: 2, by: id(B) },
                     }
                 )]
@@ -6820,8 +6780,8 @@ mod tests {
                 [(
                     key(1),
                     Overwritten {
-                        kept: Some(SettingValue::Schedule(sched(1, 1, "one"))),
-                        lost: Some(SettingValue::Schedule(sched(1, 1, "two"))),
+                        kept: Some(SettingValue::Schedule(hidden(sched(1, 1, "one")))),
+                        lost: Some(SettingValue::Schedule(hidden(sched(1, 1, "two")))),
                         lost_stamp: Stamp { seq: 2, by: id(9) },
                     }
                 )]
