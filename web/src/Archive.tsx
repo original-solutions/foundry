@@ -25,12 +25,14 @@ const cut: Partial<Record<Glyph, string>> = {
 /**
  * What the run does once its build workspace is archived (factory/runs/resume.rs and gating.rs).
  * Its session gone before it reported its pull request is an interruption: resumed in a new
- * workspace, or stuck once the run's resumes are used. Gone after, while the gate or the checks
- * run (the stage still reads Building), the gate goes stuck with `session-gone` wherever it would
- * next need the session, which a recorded pass whose checks then pass does not.
+ * workspace from the open pull request's head, else the run's branch when it is on origin, else
+ * a new branch from the base (resume.rs), or stuck once the run's resumes are used. Gone after,
+ * while the gate or the checks run (the stage still reads Building), the gate goes stuck with
+ * `session-gone` wherever it would next need the session, which a recorded pass whose checks
+ * then pass does not.
  */
 const RUN_NEXT =
-  "Archiving ends the factory's session. While the session is still at work, before it has reported its pull request, the factory resumes the run in a new workspace from its branch, or sends it stuck once it has used its resumes. After the session has reported its pull request, as while the gate or the checks run, the run goes stuck and waits for you, since no session is left to send a failure back to; only a gate that has already passed still marks the pull request ready when its checks pass.";
+  "Archiving ends the factory's session. While the session is still at work, before it has reported its pull request, the factory resumes the run in a new workspace from its open pull request, or from its branch once that is pushed, and otherwise starts it again from the base; once it has used its resumes, it sends the run stuck instead. After the session has reported its pull request, as while the gate or the checks run, the run goes stuck and waits for you, since no session is left to send a failure back to; only a gate that has already passed still marks the pull request ready when its checks pass.";
 
 /** Archiving `workspace`: one mutation per workspace, so every view can see it under way or done. */
 export const archiveOf = (workspace: string) => ({
