@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createMemoryHistory, createRouter, RouterProvider } from "@tanstack/react-router";
-import type { ILink, ILinkProvider } from "@xterm/xterm";
+import { Terminal, type ILink, type ILinkProvider } from "@xterm/xterm";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { machineQuery, type AnyRecord, type Briefs, type Changes, type Shipping, type UiMessage } from "./api";
@@ -783,6 +783,35 @@ describe("App", () => {
         .deliver(JSON.stringify({ ...asking, records: asking.records.map((r) => (r.kind === "session" && r.body.id === "s3" ? { ...r, version: 2, body: { ...r.body, state: "idle" } } : r)) }));
     });
     expect(screen.queryByRole("link", { name: /^Next that needs you/ })).toBeNull();
+  });
+
+  it("says so on Cmd+J when nothing needs you, and keeps the key from the browser (Chrome's would open Downloads)", async () => {
+    mockActions();
+    const router = await open("/machines", live);
+    const key = new KeyboardEvent("keydown", { key: "j", metaKey: true, bubbles: true, cancelable: true });
+    act(() => void window.dispatchEvent(key));
+    expect(key.defaultPrevented).toBe(true);
+    expect((await screen.findByText("Nothing needs you")).getAttribute("role")).toBe("status");
+    expect(router.state.location.pathname).toBe("/machines");
+  });
+
+  it("says nothing else needs you on Cmd+J from the only terminal that does, and takes the line away after 2.5 s", async () => {
+    mockActions();
+    const onlyMe = { ...asking, records: asking.records.map((r) => (r.kind === "session" && r.body.id === "s3" ? { ...r, body: { ...r.body, state: "idle" as const } } : r)) };
+    const router = await open("/terminals/t1", onlyMe);
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      fireEvent.keyDown(window, { key: "j", metaKey: true });
+      expect((await screen.findByText("Nothing else needs you")).getAttribute("role")).toBe("status");
+      expect(screen.queryByText("Nothing needs you")).toBeNull();
+      expect(router.state.location.pathname).toBe("/terminals/t1");
+      act(() => void vi.advanceTimersByTime(2400));
+      expect(screen.getByText("Nothing else needs you")).toBeDefined();
+      act(() => void vi.advanceTimersByTime(200));
+      expect(screen.queryByText("Nothing else needs you")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("opens the jump palette on Cmd+K, filters as you type and opens the pick with Enter", async () => {
@@ -1636,6 +1665,24 @@ describe("App", () => {
       document.body.innerHTML = "";
       await open("/settings/nonsense", live);
       expect(await screen.findByLabelText("Max runs")).toBeDefined();
+    });
+
+    it("scrolls the open category into sight in the nav, as a phone's row of categories cuts the last ones off", async () => {
+      factoryNow = fleetFactory;
+      mockActions();
+      const scrolled: Element[] = [];
+      Element.prototype.scrollIntoView = function (this: Element) {
+        scrolled.push(this);
+      };
+      try {
+        await open("/settings/keyboard", live);
+        const nav = await screen.findByRole("navigation", { name: "Settings" });
+        const keyboard = within(nav).getByRole("link", { name: /^Keyboard/ });
+        expect(keyboard.getAttribute("aria-current")).toBe("page");
+        await waitFor(() => expect(scrolled).toContain(keyboard));
+      } finally {
+        delete (Element.prototype as Partial<Element>).scrollIntoView;
+      }
     });
 
     it("lists each machine under Machines, linked to its page, with a chip", async () => {
@@ -2873,6 +2920,50 @@ describe("App", () => {
     act(() => events.deliver(JSON.stringify({ type: "record", protocol: 1, record: session(ME, "s1", "w1", "t1", "working", { model: "sonnet", version: 2, name: "login redirect" }) })));
     expect(within(tabs).getByRole("tab", { name: /^sonnet login redirect/ })).toBeDefined();
     expect(within(sessions().getByRole("link", { name: /^fix login \/ sonnet/ })).getByText("login redirect")).toBeDefined();
+  });
+
+  it("gives the keyboard back to the terminal when a rename ends with Enter or Escape, not to the page", async () => {
+    mockActions(new Response(null, { status: 204 }));
+    await open("/terminals/t1", live);
+    const tabs = screen.getByRole("tablist", { name: "Terminals in fix login" });
+    const focus = vi.spyOn(Terminal.prototype, "focus");
+    try {
+      for (const key of ["Escape", "Enter"]) {
+        fireEvent.doubleClick(await within(tabs).findByRole("tab", { name: /^sonnet/ }));
+        const field = within(tabs).getByRole<HTMLInputElement>("textbox", { name: "Session name" });
+        if (key === "Enter") fireEvent.change(field, { target: { value: "login redirect" } });
+        focus.mockClear();
+        fireEvent.keyDown(field, { key });
+        await waitFor(() => expect(within(tabs).queryByRole("textbox")).toBeNull());
+        await waitFor(() => expect(focus).toHaveBeenCalled());
+      }
+    } finally {
+      focus.mockRestore();
+    }
+  });
+
+  it("leaves the keyboard where a click took it when that ends a rename, rather than taking it back to the terminal", async () => {
+    mockActions(new Response(null, { status: 204 }));
+    await open("/terminals/t1", live);
+    const tabs = screen.getByRole("tablist", { name: "Terminals in fix login" });
+    const focus = vi.spyOn(Terminal.prototype, "focus");
+    const elsewhere = document.body.appendChild(document.createElement("input"));
+    try {
+      fireEvent.doubleClick(await within(tabs).findByRole("tab", { name: /^sonnet/ }));
+      const field = within(tabs).getByRole<HTMLInputElement>("textbox", { name: "Session name" });
+      await waitFor(() => expect(document.activeElement).toBe(field));
+      // The field counts a leave only once it has settled, a tick after it shows.
+      await act(() => new Promise((resolve) => setTimeout(resolve, 10)));
+      focus.mockClear();
+      act(() => elsewhere.focus());
+      await waitFor(() => expect(within(tabs).queryByRole("textbox")).toBeNull());
+      await act(() => new Promise((resolve) => setTimeout(resolve, 10)));
+      expect(focus).not.toHaveBeenCalled();
+      expect(document.activeElement).toBe(elsewhere);
+    } finally {
+      focus.mockRestore();
+      elsewhere.remove();
+    }
   });
 
   it("offers Rename in a session's menu, which opens the field in its tab, and none for a shell", async () => {

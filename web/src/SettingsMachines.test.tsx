@@ -195,6 +195,20 @@ describe("SettingsMachines", () => {
       await waitFor(() => expect(writeText).toHaveBeenCalledWith(added.command));
     });
 
+    it("can be left by a button, before a name is added and after the command shows", async () => {
+      mockFetch(json(201, added));
+      await show();
+
+      fireEvent.click(screen.getByRole("button", { name: "Add machine" }));
+      fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Cancel" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+      add("trilogy-mac");
+      await screen.findByText(added.command);
+      fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Done" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    });
+
     it("shows a refusal in the dialog and keeps the text", async () => {
       mockFetch(json(409, { error: 'a machine named "laptop" is already in the fleet' }));
       await show();

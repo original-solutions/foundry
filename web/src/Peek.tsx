@@ -15,7 +15,7 @@ import { glyphText, StateGlyph, StateLabel } from "./StateGlyph";
 import { StepRow, STEPS_EVERY, useNow } from "./StepsPanel";
 import { useRereadOnChange } from "./Timeline";
 import { bars, heading } from "./spans";
-import { ago, tally, took } from "./trail";
+import { agoText, tally, took } from "./trail";
 
 /** How long the highlight rests on a row before the preview reads anything for it. */
 export const PEEK_REST = 180;
@@ -219,7 +219,7 @@ function LastTurn({ session, glyph, asked, read }: { session: string; glyph: Gly
       <p className="mb-1 flex gap-2 text-xs text-neutral-500">
         <span>{tally(last.steps)}</span>
         <span className="font-mono">{took(last.end - last.start)}</span>
-        <span className="ml-auto">{ago(last.start, now)}</span>
+        <span className="ml-auto">{agoText(last.start, now)}</span>
       </p>
       {last.steps.length > 0 && (
         <ol aria-label="Its newest steps" className="ml-1 border-l border-neutral-800 pl-2.5">

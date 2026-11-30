@@ -108,6 +108,19 @@ describe("SettingsMachine", () => {
     expect(screen.getByRole<HTMLButtonElement>("button", { name: "Clear limits" }).disabled).toBe(true);
   });
 
+  it("says a blank limit is no limit, in the field", async () => {
+    await show(ME);
+    for (const label of ["Max sessions", "Max load per core", "Min free disk (GB)"]) expect(field(label).placeholder).toBe("No limit");
+  });
+
+  it("says no limit only while all three are blank, as one limit emptied beside two set is refused on Save", async () => {
+    await show(OTHER);
+    type("Max sessions", "");
+    for (const label of ["Max sessions", "Max load per core", "Min free disk (GB)"]) expect(field(label).placeholder).toBe("");
+    fireEvent.click(screen.getByRole("button", { name: "Clear limits" }));
+    for (const label of ["Max sessions", "Max load per core", "Min free disk (GB)"]) expect(field(label).placeholder).toBe("No limit");
+  });
+
   it("Discard puts the saved values back", async () => {
     await show(OTHER);
     type("Name", "desk");
