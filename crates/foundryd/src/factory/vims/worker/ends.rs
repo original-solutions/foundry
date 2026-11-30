@@ -139,7 +139,9 @@ impl VimsWorker<'_> {
         })
     }
 
-    /// What `operation` of the step under `key` says: done once it has finished.
+    /// What `operation` of the step under `key` says: done once it has finished. One that
+    /// ended on quota, credit or a member's limit is refused for it, as if Vims had said so up
+    /// front (V10), so a wake waits rather than fail.
     fn came(&self, workspace: WorkspaceId, key: &str, operation: &Operation) -> Came {
         match &operation.state {
             OpState::Running | OpState::Other(_) => Came::Pending,
@@ -147,11 +149,17 @@ impl VimsWorker<'_> {
                 self.state.mark_done(workspace, key);
                 Came::Done
             }
-            OpState::Failed | OpState::Cancelled => Came::Failed(format!(
-                "its operation ended {:?} ({})",
-                operation.state,
-                text::for_comment(operation.error.as_deref().unwrap_or("no error given"))
-            )),
+            OpState::Failed | OpState::Cancelled => {
+                let ended = format!("its operation ended {:?}", operation.state);
+                let error = operation.error.as_deref();
+                match error.map(|code| Refusal::new(code, ended.clone())) {
+                    Some(refusal) if refusal.limit.is_some() => Came::Refused(refusal),
+                    _ => Came::Failed(format!(
+                        "{ended} ({})",
+                        text::for_comment(error.unwrap_or("no error given"))
+                    )),
+                }
+            }
         }
     }
 
@@ -495,7 +503,10 @@ impl VimsWorker<'_> {
                 let step = Step::Cancel(operation);
                 entry = self.owe(run, entry, &step)?;
                 match self.drive(vims, run, &entry, &step)? {
-                    Came::NoAnswer(why) => return away(&why),
+                    // As above: the stop is still sent, and the removal waits.
+                    Came::NoAnswer(why) => owed.push(format!(
+                        "the cancel of what runs in it has no answer to read ({why})"
+                    )),
                     Came::Done | Came::Pending => {
                         owed.push("what runs in it is being cancelled".to_owned());
                     }
@@ -518,7 +529,8 @@ impl VimsWorker<'_> {
             match self.drive(vims, run, &entry, &Step::Stop)? {
                 Came::Done => {}
                 Came::Pending => owed.push("its stop is under way".to_owned()),
-                Came::NoAnswer(why) => return away(&why),
+                // An owed removal is still sent: it ends the workspace whatever its stop did.
+                Came::NoAnswer(why) => owed.push(format!("{AWAY} ({why})")),
                 Came::Refused(_) if self.stopped(vims, &entry) => {
                     if let Some(key) = key_at(run, &entry, &Step::Stop) {
                         self.state.mark_done(workspace, &key);

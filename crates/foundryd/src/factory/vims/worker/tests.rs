@@ -2464,3 +2464,91 @@ fn a_cancel_vims_refuses_or_whose_operation_fails_is_sent_again_and_the_removal_
     assert_eq!(keys_of(&rig, "remove"), [format!("{KEY}/remove/1")]);
     assert!(rig.record().is_empty());
 }
+
+#[test]
+fn a_cancel_with_no_answer_to_read_holds_back_only_the_removal_and_the_stop_is_sent() {
+    let rig = Rig::new();
+    fetching(&rig);
+    let away = rig.worker_without_vims();
+    away.keep(build_id()).unwrap();
+    away.archive(build_id()).unwrap();
+    // The fetch still runs, and the lookup of the cancel's key cannot be read.
+    rig.on("operation show", r#"{"id":"op_1","status":"running"}"#);
+    rig.fake.on("operation list", Reply::exit(1, "", "boom"));
+    rig.on("stop", r#"{"id":"op_stop","status":"running"}"#);
+    rig.worker().tidy();
+    // V7's stop waits for nothing; the removal waits until nothing runs.
+    assert_eq!(keys_of(&rig, "stop"), [format!("{KEY}/stop/1")]);
+    assert!(rig.calls_of("remove").is_empty());
+    let waits = to_remove(&rig)[0].waits_on.clone().unwrap();
+    assert!(waits.contains("cancel"), "{waits}");
+    assert!(!waits.contains("cannot be reached"), "{waits}");
+}
+
+#[test]
+fn a_wake_whose_start_operation_fails_for_a_limit_waits_and_one_that_fails_otherwise_fails() {
+    // Failed for quota: the start waits, and is sent again under the next attempt.
+    let rig = Rig::new();
+    set_up(&rig);
+    rig.on("pause", "{}");
+    rig.worker().rest(build_id()).unwrap();
+    rig.on("start", r#"{"id":"op_s1","status":"running"}"#);
+    assert!(matches!(
+        rig.worker().wake(build_id()),
+        Err(WorkerError::Unreachable(_))
+    ));
+    rig.on(
+        "operation show",
+        r#"{"id":"op_s1","status":"failed","error":{"code":"QUOTA_EXCEEDED"}}"#,
+    );
+    let Err(WorkerError::Unreachable(said)) = rig.worker().wake(build_id()) else {
+        panic!("a start that failed for quota waits and does not fail the run");
+    };
+    assert!(said.contains("QUOTA_EXCEEDED"), "{said}");
+    assert_eq!(rig.entry().attempts.get("start:1"), Some(&2));
+    rig.on(
+        "start",
+        r#"{"workspace":{"id":"wsp_1","status":"running"}}"#,
+    );
+    rig.worker().wake(build_id()).unwrap();
+    assert_eq!(
+        keys_of(&rig, "start"),
+        [format!("{KEY}/start:1/1"), format!("{KEY}/start:1/2")]
+    );
+
+    // Failed for anything else: the wake fails, and nothing is sent again.
+    let rig = Rig::new();
+    set_up(&rig);
+    rig.on("pause", "{}");
+    rig.worker().rest(build_id()).unwrap();
+    rig.on("start", r#"{"id":"op_s1","status":"running"}"#);
+    assert!(rig.worker().wake(build_id()).is_err());
+    rig.on(
+        "operation show",
+        r#"{"id":"op_s1","status":"failed","error":{"code":"INTERNAL"}}"#,
+    );
+    let Err(WorkerError::Failed(said)) = rig.worker().wake(build_id()) else {
+        panic!("a start that failed for anything but a limit fails the wake");
+    };
+    assert!(said.contains("INTERNAL"), "{said}");
+    assert_eq!(rig.entry().attempts.get("start:1"), Some(&1));
+    assert_eq!(rig.calls_of("start").len(), 1);
+}
+
+#[test]
+fn a_stop_with_no_answer_to_read_does_not_hold_back_an_owed_removal() {
+    let rig = Rig::new();
+    set_up(&rig);
+    // A stuck run's stop is sent and its answer lost.
+    rig.fake.on("stop", Reply::timeout());
+    rig.worker().keep(build_id()).unwrap();
+    // Later the workspace is to be removed; the stop's lookup cannot be read, and Vims shows
+    // the workspace still running. The removal ends it anyway.
+    rig.fake.on("operation list", Reply::exit(1, "", "boom"));
+    rig.on("show", r#"{"id":"wsp_1","status":"running"}"#)
+        .on("remove", "{}");
+    rig.worker().archive(build_id()).unwrap();
+    assert_eq!(keys_of(&rig, "remove"), [format!("{KEY}/remove/1")]);
+    assert_eq!(rig.calls_of("stop").len(), 1);
+    assert!(rig.record().is_empty());
+}
