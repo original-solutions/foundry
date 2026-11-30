@@ -25,6 +25,44 @@ export function useWide(): boolean {
   return useMediaQuery(MD, false);
 }
 
+/**
+ * What a terminal is up to, as a preview shows it: its state and workspace, what its session was
+ * asked, what it is doing now, its last turn's steps and what Claude said, and what its workspace
+ * changed. Steps and changes are read only for this machine's (`here`) terminals, and only once
+ * `read`. Nothing for a terminal the fleet no longer holds.
+ */
+export function TerminalPreview({ terminal, machines, here, read }: { terminal: string; machines: MachineView[]; here: string | undefined; read: boolean }) {
+  const found = locate(machines, terminal);
+  if (!found) return null;
+  const mine = found.machine.id === here;
+  const row = rows(found.workspace).find((r) => r.terminal === terminal)!;
+  const session = found.workspace.sessions.find((s) => s.terminal === terminal);
+  return (
+    <>
+      <Head state={found} name={found.name} workspace={found.workspace} machine={found.machine.name} many={machines.length > 1} />
+      {session ? (
+        <>
+          {session.title && <Said heading="Asked">“{session.title}”</Said>}
+          {row.now && (
+            <Part heading="Now">
+              <Now step={row.now} className="whitespace-normal" />
+            </Part>
+          )}
+          {mine ? <LastTurn session={session.id} glyph={found.glyph} asked={session.title} read={read} /> : null}
+          {row.said && (
+            <Part heading="Claude said">
+              <p className="line-clamp-8 border-l-2 border-sky-400/40 pl-2 text-xs leading-[1.125rem] whitespace-pre-line text-neutral-300">{row.said.replace(/\n{2,}/g, "\n")}</p>
+            </Part>
+          )}
+        </>
+      ) : (
+        <p className="text-xs text-neutral-500">A shell has no steps. Open it to see its screen.</p>
+      )}
+      {mine ? <Changed workspace={found.workspace.id} glyphs={rows(found.workspace).map((r) => r.glyph)} read={read} /> : <Elsewhere machine={found.machine.name} />}
+    </>
+  );
+}
+
 /** `key`, once it has stayed the same for `ms`; so arrowing through a list reads only where it stops. */
 function useRested(key: string | undefined, ms = PEEK_REST): string | undefined {
   const [rested, setRested] = useState<string>();
@@ -48,33 +86,10 @@ export function Peek({ at, machines }: { at: Destination | undefined; machines: 
   if (!at) return <Shell>{null}</Shell>;
   const ready = rested === at.key;
   if (at.kind === "terminal") {
-    const found = locate(machines, at.terminal);
-    if (!found) return <Shell>{null}</Shell>;
-    const mine = found.machine.id === here;
-    const row = rows(found.workspace).find((r) => r.terminal === at.terminal)!;
-    const session = found.workspace.sessions.find((s) => s.terminal === at.terminal);
+    if (!locate(machines, at.terminal)) return <Shell>{null}</Shell>;
     return (
       <Shell label={`Preview of ${at.title}`}>
-        <Head state={found} name={found.name} workspace={found.workspace} machine={found.machine.name} many={machines.length > 1} />
-        {session ? (
-          <>
-            {session.title && <Said heading="Asked">“{session.title}”</Said>}
-            {row.now && (
-              <Part heading="Now">
-                <Now step={row.now} className="whitespace-normal" />
-              </Part>
-            )}
-            {mine ? <LastTurn session={session.id} glyph={found.glyph} asked={session.title} read={ready} /> : null}
-            {row.said && (
-              <Part heading="Claude said">
-                <p className="line-clamp-8 border-l-2 border-sky-400/40 pl-2 text-xs leading-[1.125rem] whitespace-pre-line text-neutral-300">{row.said.replace(/\n{2,}/g, "\n")}</p>
-              </Part>
-            )}
-          </>
-        ) : (
-          <p className="text-xs text-neutral-500">A shell has no steps. Open it to see its screen.</p>
-        )}
-        {mine ? <Changed workspace={found.workspace.id} glyphs={rows(found.workspace).map((r) => r.glyph)} read={ready} /> : <Elsewhere machine={found.machine.name} />}
+        <TerminalPreview terminal={at.terminal} machines={machines} here={here} read={ready} />
       </Shell>
     );
   }

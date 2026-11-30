@@ -316,6 +316,16 @@ export interface FactoryRun {
   reason?: string;
   step?: string;
   gateTries?: number;
+  /** A `building` run whose pull request waits on its gate: its status says so, or, from an older daemon that does not say, a gate workspace of it is on a machine that is not offline. */
+  gating?: boolean;
+  /** The pull request its session reported, when its status names it. */
+  prUrl?: string;
+  /**
+   * The mark of a gate workspace of the run, given by its name (a status does not list its gate
+   * workspaces). It places the workspace with its run, but it is not the workspace the factory
+   * builds in, so nothing holds it back from an archive (`factoryLetsGo`, the archive dialog).
+   */
+  gate?: true;
 }
 
 /**
@@ -330,26 +340,48 @@ export const QUIET = "Quiet 10+ min";
  */
 export function factoryRuns(statuses: Record<string, FactoryStatus> | undefined): (workspace: WorkspaceView) => FactoryRun | undefined {
   const named = new Map<string, FactoryRun>();
+  const gates = new Map<string, FactoryRun>();
   for (const status of Object.values(statuses ?? {})) {
     const runs: { workspaces: string[]; stands: Omit<FactoryRun, "issue" | "url"> }[] = [
-      ...status.runs.map((r) => ({ workspaces: r.workspaces, stands: { run: r.run, step: r.step, ...(r.gate_retries_used > 0 && { gateTries: r.gate_retries_used }) } })),
-      ...status.held_up.map((h) => ({ workspaces: h.workspaces ?? [], stands: { run: h.run, held: h.kind, reason: h.reason } })),
+      ...status.runs.map((r) => ({ workspaces: r.workspaces, stands: { run: r.run, step: r.step, ...(r.gate_retries_used > 0 && { gateTries: r.gate_retries_used }), ...(r.gating && { gating: true }), ...(r.pr_url && { prUrl: r.pr_url }) } })),
+      ...status.held_up.map((h) => ({ workspaces: h.workspaces ?? [], stands: { run: h.run, held: h.kind, reason: h.reason, ...(h.pr_url && { prUrl: h.pr_url }) } })),
     ];
     for (const { workspaces, stands } of runs) {
       const parts = parseRun(stands.run);
       const mark: FactoryRun = { ...stands, ...(parts && { issue: parts.issue, url: issueUrl(parts) }) };
       for (const workspace of workspaces) named.set(`${status.project}/${workspace}`, mark);
+      // A status does not list a run's gate workspaces; their names do (`fac/<issue>-<attempt>-g<k>`, P2's "A run").
+      if (parts && !stands.held) gates.set(`${status.project}/fac/${parts.issue}-${parts.attempt}`, { ...mark, gate: true });
     }
   }
-  return (workspace) => named.get(`${workspace.projectId}/${workspace.id}`);
+  return (workspace) => {
+    const listed = named.get(`${workspace.projectId}/${workspace.id}`);
+    if (listed) return listed;
+    const run = GATE_NAME.exec(workspace.name)?.[1];
+    return run === undefined ? undefined : gates.get(`${workspace.projectId}/${run}`);
+  };
 }
+
+/** A gate workspace's name, with the build's name before its `-g<k>`. */
+const GATE_NAME = /^(fac\/\d+-\d+)-g\d+$/;
+
+/**
+ * Whether a building run's status leaves unsaid whether it is at its gate: only an older daemon's
+ * does. A newer one names the run's pull request (`prUrl`) from the session's report, before any
+ * gate of the run starts, and from then on says whether it is at its gate.
+ */
+const gateUnsaid = (run: FactoryRun): boolean => run.step === "building" && !run.gating && run.prUrl === undefined;
 
 /** Whether the factory tends a workspace: its run is live, not held up for a person, so nothing in it needs you (G14). */
 export const tendedByFactory = (run: FactoryRun | undefined): boolean => run !== undefined && !run.held;
 
+/** Whether a live run builds in a workspace: it tends it, and it is one its status lists, not a gate workspace of the run. */
+export const builtByFactory = (run: FactoryRun | undefined): boolean => tendedByFactory(run) && !run?.gate;
+
 /**
- * Whether archiving `workspace` without asking first leaves the factory alone: no live run tends
- * it, and its project's factory status has arrived (no `statusUnknown`), so that is known. A live
+ * Whether archiving `workspace` without asking first leaves the factory alone: no live run builds
+ * in it (`builtByFactory`; a run's gate workspace is the factory's to archive too, but never
+ * held back, as before it carried its run's mark), and its project's factory status has arrived (no `statusUnknown`), so that is known. A live
  * run's workspace can be empty between its sessions while the factory still builds in it; a
  * held-up run's is kept only for a person to look at, and its next attempt starts a new workspace
  * from what is on `origin` (factory/runs/start.rs, `resume_from`), never from the old worktree. The
@@ -359,7 +391,7 @@ export const tendedByFactory = (run: FactoryRun | undefined): boolean => run !==
  * stuck reason lives on in the issue's comment and the run's events), not an oversight. The machine's sweep and a single Archive's no-dialog path
  * (`archivesAtOnce`) both ask here.
  */
-export const factoryLetsGo = (workspace: WorkspaceView): boolean => !tendedByFactory(workspace.factory) && !workspace.statusUnknown;
+export const factoryLetsGo = (workspace: WorkspaceView): boolean => !builtByFactory(workspace.factory) && !workspace.statusUnknown;
 
 /**
  * Whether a terminal showing `glyph` in a workspace of factory run `run` needs you: it waits, is
@@ -377,7 +409,7 @@ export const needsYouIn = (glyph: Glyph, run: FactoryRun | undefined): boolean =
 export function withFactory(machines: MachineView[], statuses: Record<string, FactoryStatus> | undefined, factories: Record<string, ProjectFactory> = {}): MachineView[] {
   if (!statuses) return machines;
   const runOf = factoryRuns(statuses);
-  return machines.map((machine) => ({
+  const marked = machines.map((machine) => ({
     ...machine,
     workspaces: machine.workspaces.map((workspace) => {
       const factory = runOf(workspace);
@@ -385,6 +417,13 @@ export function withFactory(machines: MachineView[], statuses: Record<string, Fa
       return workspace.projectId in statuses || !factories[workspace.projectId]?.on ? workspace : { ...workspace, statusUnknown: true as const };
     }),
   }));
+  // An older daemon's building run with a gate workspace on a machine that is not offline is at its gate. A gate
+  // workspace on an offline machine can be one left behind by a gate that was sent back, which waits for its machine to archive it.
+  const reachable = marked.filter((m) => m.status !== "offline").flatMap((m) => m.workspaces);
+  const gated = new Set(reachable.flatMap((w) => (w.factory && GATE_NAME.test(w.name) && gateUnsaid(w.factory) ? [w.factory.run] : [])));
+  if (gated.size === 0) return marked;
+  const atGate = (run: FactoryRun) => (gateUnsaid(run) && gated.has(run.run) ? { ...run, gating: true } : run);
+  return marked.map((machine) => ({ ...machine, workspaces: machine.workspaces.map((w) => (w.factory ? { ...w, factory: atGate(w.factory) } : w)) }));
 }
 
 /** What a workspace shows as its branch: its branch, or the first 7 characters of its commit when it is on one. */
@@ -499,12 +538,12 @@ function cut(text: string, room: number): string {
 }
 
 /** A live run's steps as the daemon names them (its issue's `factory:` label, or `claimed`), in words. */
-const stepWords: Record<string, string> = { "pr-open": "PR open" };
+const stepWords: Record<string, string> = { "pr-open": "Ready for review" };
 
 /**
  * Where factory run `run` stands, in the words every view shows on its workspace's terminals at
  * rest (`rows`): "Stuck · gate red: make check fails on main", "Needs info · …", "Building",
- * "Building · gate attempt 2", "PR open". A held-up run's label carries its reason's first line, cut
+ * "Building · gate attempt 2", "Gate · attempt 2", "Ready for review". A held-up run's label carries its reason's first line, cut
  * to fit `LABEL_ROOM`; `full` has all of it. Nothing for a run whose stage is not known.
  */
 export function runStage(run: FactoryRun): { label: string; full: string } | undefined {
@@ -518,6 +557,10 @@ export function runStage(run: FactoryRun): { label: string; full: string } | und
   if (!run.step) return undefined;
   const step = stepWords[run.step] ?? `${run.step.charAt(0).toUpperCase()}${run.step.slice(1).replaceAll("-", " ")}`;
   // The tries closed so far, passed or sent back, so a building run is on the next; past building the count says nothing.
+  if (run.gating) {
+    const label = run.gateTries ? `Gate · attempt ${run.gateTries + 1}` : "Gate";
+    return { label, full: label };
+  }
   const label = run.gateTries && run.step === "building" ? `${step} · gate attempt ${run.gateTries + 1}` : step;
   return { label, full: label };
 }

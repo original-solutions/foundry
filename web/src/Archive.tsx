@@ -5,7 +5,7 @@ import { ApiError, archiveWorkspace, type Blockers, type FileChange } from "./ap
 import { changesQuery } from "./ChangesPanel";
 import { splitPath } from "./changes";
 import { Stop } from "./FactoryStop";
-import { rows, runStage, tendedByFactory, type FactoryRun, type MachineView, type WorkspaceView } from "./fleet";
+import { builtByFactory, rows, runStage, type FactoryRun, type MachineView, type WorkspaceView } from "./fleet";
 import { couldNot, plural, words, type Glyph } from "./labels";
 import { button, dangerButton, Modal, primaryButton } from "./Modal";
 import { Named } from "./Now";
@@ -26,7 +26,7 @@ const cut: Partial<Record<Glyph, string>> = {
  * Its session gone before it reported its pull request is an interruption: resumed in a new
  * workspace from the open pull request's head, else the run's branch when it is on origin, else
  * a new branch from the base (resume.rs), or stuck once the run's resumes are used. Gone after,
- * while the gate or the checks run (the stage still reads Building), the gate goes stuck with
+ * while the gate or the checks run (the stage reads Gate), the gate goes stuck with
  * `session-gone` wherever it would next need the session, which a recorded pass whose checks
  * then pass does not.
  */
@@ -77,7 +77,7 @@ export function useLeaving(workspace: string): boolean {
  * worktree said so, and a factory build that runs there said so too, and Archive anyway forces it;
  * when the last archive failed, it says why (`failed`).
  *
- * For a workspace a live factory run builds in (`tendedByFactory`), the dialog first says, above
+ * For a workspace a live factory run builds in (`builtByFactory`), the dialog first says, above
  * everything else, that the factory archives it itself, naming the run's issue and stage. Its
  * footer button is Leave it running, which has the keyboard and closes it; the run can be stopped
  * there as the Factory view stops one (`Stop`); and Archive anyway…, a link-like text button,
@@ -130,7 +130,7 @@ export function ArchiveDialog({
   const [seen, setSeen] = useState(workspace.factory);
   if (!workspace.statusUnknown && workspace.factory !== seen) setSeen(workspace.factory);
   const known = workspace.statusUnknown ? seen : workspace.factory;
-  const tended = tendedByFactory(known) ? known : undefined;
+  const tended = builtByFactory(known) ? known : undefined;
   // A live run's workspace asks first whether to leave it to the factory, until an archive was sent.
   // Once asked, it asks while open (only ever toward asking), so its buttons do not change under the pointer.
   const [asked, setAsked] = useState(tended);
@@ -283,7 +283,7 @@ function FactoryPart({ run, live, onArchive }: { run: FactoryRun; live: boolean;
       {live ? (
         <>
           <p className="mt-1 text-xs text-neutral-300">
-            The factory is still running this. It ends the session and archives this workspace itself when the pull request is ready for review, or when the run ends. You don&apos;t need to archive it.
+            The factory is still running this. It ends the session and archives this workspace itself after the run's gate passes, or when the run ends. You don&apos;t need to archive it.
           </p>
           <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
             {run.issue !== undefined && <Stop run={run.run} issue={run.issue} label="Stop the run instead" />}
