@@ -1954,7 +1954,7 @@ impl Launch<'_> {
             self.run.issue(),
             &messages::status(
                 State::Building,
-                &self.target.to_string(),
+                &ctx.machine_name(self.target),
                 Some(&session.to_string()),
                 at.pr,
             ),
@@ -3058,6 +3058,7 @@ mod tests {
         #[test]
         fn an_instructor_review_relaunches_a_session_on_the_pr_branch_with_its_inline_comments() {
             let mut world = World::reviewed();
+            world.rig.settings.machines = vec![named_machine(m1(), "foundry-w1")];
             let first = block(&[review(11, "2026-10-04T11:00:00Z")]);
             // The pass that decides: the label, the pull request and the decision, in order.
             assert_eq!(
@@ -3099,7 +3100,7 @@ mod tests {
             assert!(writes.contains("pr ready 12"), "{writes}");
             assert!(writes.contains("--undo"), "{writes}");
             assert!(writes.contains("Factory status:** building"), "{writes}");
-            assert!(writes.contains(&m1().to_string()), "{writes}");
+            assert!(writes.contains("- Machine: foundry-w1"), "{writes}");
             let moved = world
                 .events()
                 .into_iter()
@@ -3189,6 +3190,7 @@ mod tests {
             let status = world.writes().pop().unwrap();
             assert!(status.starts_with("api -X PATCH"), "{status}");
             assert!(status.contains("Factory status:** building"), "{status}");
+            assert!(status.contains("- Machine: foundry-w1"), "{status}");
             assert!(!status.contains("Session: none"), "{status}");
             // The same run: no gate attempt, nothing run on the gate.
             let seen = world.seen();
