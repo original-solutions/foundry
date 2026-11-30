@@ -947,11 +947,16 @@ impl<'a> VimsWorker<'a> {
 
     /// The worker, paced by `room` for this pass: its creates, starts and retries wait for the
     /// conditions and the room, and [`Worker::room`] says whether a claim or a gate has any. A
+    /// template whose machine is bigger than the vCPU limit is a condition that fails. A
     /// pass that could not ask Vims or found a condition failing stops excusing the project's
     /// waits, and one that found Vims ready excuses the waits on a refusal again
     /// ([`VimsState::stop_excusing`], [`VimsState::excuse_again`]).
     #[must_use]
-    pub fn paced(mut self, room: Room) -> Self {
+    pub fn paced(mut self, mut room: Room) -> Self {
+        // A template whose machine is bigger than the limit is a condition that fails.
+        room.ready = room
+            .ready
+            .and_then(|sizes| super::room::within_limit(sizes, room.vcpu_limit));
         let now_ms = self.now_ms();
         let repo = &self.scope.repo;
         if room.ready.is_ok() {

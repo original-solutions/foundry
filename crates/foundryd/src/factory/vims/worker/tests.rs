@@ -3743,6 +3743,84 @@ fn a_credit_refusal_s_wait_is_not_excused_again_by_its_interval_on_a_pass_that_c
 }
 
 #[test]
+fn a_create_s_refusal_wait_ends_when_its_retry_fails_or_its_outcome_cannot_be_told() {
+    // The retry is refused with a code that is no limit: the setup fails.
+    let rig = Rig::new();
+    rig.on("templates show", TEMPLATE);
+    rig.fake.on(
+        "new",
+        Reply::refused("QUOTA_EXCEEDED", "the quota is spent"),
+    );
+    rig.fake
+        .on("new", Reply::refused("NOT_FOUND", "no such template"));
+    rig.paced(100, 100)
+        .create(VIMS, new_branch("fac/7-1", "main"))
+        .unwrap();
+    let granted = rig.paced(100, 200);
+    Worker::grant(&granted, &run());
+    granted.advance(build_id()).unwrap();
+    assert!(matches!(
+        rig.state.setup(build_id()),
+        SetupState::Failed { .. }
+    ));
+    let later = rig.paced(100, 400);
+    assert_eq!(Worker::host_state(&later).unwrap().waits, None);
+    let place = rig.place(&later);
+    assert_eq!(place.waits_on, None);
+    assert_eq!(place.excused, [(100_000, 200_000)]);
+    // The retry's answer is lost and Vims no longer knows its operation: the outcome is unknown.
+    let rig = Rig::new();
+    rig.on("templates show", TEMPLATE);
+    rig.fake.on(
+        "new",
+        Reply::refused("QUOTA_EXCEEDED", "the quota is spent"),
+    );
+    rig.fake.on("new", Reply::ok(NEW_OP).dropped());
+    rig.paced(100, 100)
+        .create(VIMS, new_branch("fac/7-1", "main"))
+        .unwrap();
+    let granted = rig.paced(100, 150);
+    Worker::grant(&granted, &run());
+    granted.advance(build_id()).unwrap();
+    rig.fake.on(
+        "operation show",
+        Reply::refused("NOT_FOUND", "no such operation"),
+    );
+    rig.paced(100, 200).advance(build_id()).unwrap();
+    assert!(matches!(
+        rig.state.setup(build_id()),
+        SetupState::Unknown { .. }
+    ));
+    let later = rig.paced(100, 400);
+    assert_eq!(Worker::host_state(&later).unwrap().waits, None);
+    let place = rig.place(&later);
+    assert_eq!(place.waits_on, None);
+    assert_eq!(place.excused.last().map(|span| span.1), Some(200_000));
+}
+
+#[test]
+fn a_template_whose_machine_is_bigger_than_the_vcpu_limit_is_a_condition_that_fails() {
+    let rig = Rig::new();
+    let mut room = paced_room(4, 100);
+    room.ready = Ok(Sizes { build: 4, gate: 8 });
+    let worker = rig.worker().paced(room);
+    let why = "the gate template's machine takes 8 vCPU, more than host:vims.vcpu_limit (4)";
+    assert_eq!(
+        Worker::host_state(&worker).unwrap().refused.as_deref(),
+        Some(why)
+    );
+    assert_eq!(Worker::gate_room(&worker, &run(), 1), Err(why.to_owned()));
+    assert!(rig.place(&worker).excused.is_empty(), "the wait counts");
+    let mut room = paced_room(2, 100);
+    room.ready = Ok(Sizes { build: 4, gate: 2 });
+    let worker = rig.worker().paced(room);
+    assert_eq!(
+        Worker::host_state(&worker).unwrap().refused.as_deref(),
+        Some("the build template's machine takes 4 vCPU, more than host:vims.vcpu_limit (2)")
+    );
+}
+
+#[test]
 fn a_pass_that_cannot_ask_vims_for_one_project_leaves_another_project_s_waits_excused() {
     let rig = Rig::new();
     rig.on("templates show", TEMPLATE);

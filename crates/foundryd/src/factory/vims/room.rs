@@ -139,6 +139,20 @@ fn vcpu_of(vims: &dyn Vims, name: &str, repo: &str, which: &str) -> Result<u32, 
     })
 }
 
+/// `sizes`, when both templates' machines fit under `limit` with nothing else running. One that
+/// does not could never start, so it is a condition that fails, said at once, and not a wait for
+/// room.
+pub fn within_limit(sizes: Sizes, limit: u32) -> Result<Sizes, NotReady> {
+    for (which, vcpu) in [("build", sizes.build), ("gate", sizes.gate)] {
+        if vcpu > limit {
+            return Err(NotReady::Refused(format!(
+                "the {which} template's machine takes {vcpu} vCPU, more than host:vims.vcpu_limit ({limit})"
+            )));
+        }
+    }
+    Ok(sizes)
+}
+
 /// Whether `used` vCPU in use leave room under `limit` for a machine of `vcpu`.
 pub fn room_left(limit: u32, used: u32, vcpu: u32) -> Result<(), String> {
     if used.saturating_add(vcpu) <= limit {
