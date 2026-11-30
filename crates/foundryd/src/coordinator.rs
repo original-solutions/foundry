@@ -6083,31 +6083,59 @@ mod tests {
             assert!(!made(&held, &pause(1, false)).paused);
         }
 
+        /// The reason `breaks` gives for refusing `edit` in `held`.
+        fn refused(held: &SharedSettings, edit: Edit) -> String {
+            judged(held, &edit, &all_on_9()).unwrap_err()
+        }
+
         #[test]
-        fn a_fired_edit_is_refused_for_each_rule_it_breaks() {
+        fn a_fired_edit_of_an_unknown_schedule_is_refused() {
             let held = holding(&[sched(1, 1, "daily")]);
-            let refuse = |held: &SharedSettings, edit: Edit| {
-                judged(held, &edit, &all_on_9()).unwrap_err();
-            };
-            // Unknown.
-            refuse(&held, fired(2, 300));
-            // Paused.
+            let why = refused(&held, fired(2, 300));
+            assert!(why.contains("holds no schedule with that id"), "{why}");
+        }
+
+        #[test]
+        fn a_fired_edit_of_a_paused_schedule_is_refused() {
             let mut paused = sched(1, 1, "daily");
             paused.paused = true;
-            refuse(&holding(&[paused]), fired(1, 300));
-            // Its project is not held.
-            let mut orphaned = held.clone();
+            let why = refused(&holding(&[paused]), fired(1, 300));
+            assert!(why.contains("holds that schedule paused"), "{why}");
+        }
+
+        #[test]
+        fn a_fired_edit_of_a_schedule_whose_project_is_not_held_is_refused() {
+            let mut orphaned = holding(&[sched(1, 1, "daily")]);
             orphaned.projects.clear();
-            refuse(&orphaned, fired(1, 300));
-            // `fired` is already at or past the slot.
-            refuse(&held, fired(1, 200));
-            refuse(&held, fired(1, 150));
-            // The slot is at or before `armed`.
+            let why = refused(&orphaned, fired(1, 300));
+            assert!(why.contains("holds no project for that schedule"), "{why}");
+        }
+
+        #[test]
+        fn a_fired_edit_at_or_before_fired_is_refused() {
+            let held = holding(&[sched(1, 1, "daily")]);
+            for slot in [200, 150] {
+                let why = refused(&held, fired(1, slot));
+                assert!(
+                    why.contains("holds that slot, or a later one, as fired"),
+                    "{slot}: {why}"
+                );
+            }
+        }
+
+        #[test]
+        fn a_fired_edit_at_or_before_armed_is_refused() {
             let mut fresh = sched(1, 1, "daily");
             fresh.fired = None;
             fresh.armed = 100;
-            refuse(&holding(&[fresh.clone()]), fired(1, 100));
-            refuse(&holding(&[fresh]), fired(1, 50));
+            let held = holding(&[fresh]);
+            for slot in [100, 50] {
+                let why = refused(&held, fired(1, slot));
+                assert!(
+                    why.contains("that slot is not after the schedule was armed"),
+                    "{slot}: {why}"
+                );
+            }
         }
 
         #[test]
@@ -6456,7 +6484,7 @@ mod tests {
         }
 
         #[test]
-        fn three_sides_pause_fire_fire_reach_one_result_in_any_order() {
+        fn three_sides_pause_fire_fire_reach_one_schedule_and_keep_the_pause_item_in_any_order() {
             let start = numbered(&holding(&[]), &create(sched(1, 1, "daily")), id(A));
             let mut pause = sched(1, 1, "daily");
             pause.paused = true;
@@ -6481,7 +6509,7 @@ mod tests {
         }
 
         #[test]
-        fn three_sides_fire_fire_pause_reach_one_result_in_any_order() {
+        fn three_sides_fire_fire_pause_reach_one_schedule_and_keep_the_pause_item_in_any_order() {
             let start = numbered(&holding(&[]), &create(sched(1, 1, "daily")), id(A));
             let mut pause = sched(1, 1, "daily");
             pause.paused = true;
@@ -6504,6 +6532,40 @@ mod tests {
                 id(C),
             );
             check_one_pause_two_fires([&a, &b, &c]);
+        }
+
+        #[test]
+        fn three_sides_fire_once_fire_twice_and_a_stale_pause_reach_one_schedule_and_keep_the_pause_item_in_any_order()
+         {
+            let start = numbered(&holding(&[]), &create(sched(1, 1, "daily")), id(A));
+            let mut f400 = sched(1, 1, "daily");
+            f400.fired = Some(400);
+            let mut f300 = sched(1, 1, "daily");
+            f300.fired = Some(300);
+            let mut pause = sched(1, 1, "daily");
+            pause.paused = true;
+            // F: B fires once. G: C fires twice. X: A pauses, three edits up, with a stale `fired`.
+            let f = numbered(&start, &create(f400), id(B));
+            let g = numbered(
+                &numbered(&start, &create(f300.clone()), id(C)),
+                &create(f300),
+                id(C),
+            );
+            let x = numbered(
+                &numbered(
+                    &numbered(&start, &create(pause.clone()), id(A)),
+                    &create(pause.clone()),
+                    id(A),
+                ),
+                &create(pause),
+                id(A),
+            );
+            check_one_pause_two_fires([&f, &g, &x]);
+            for (order, result) in every_order([&f, &g, &x]) {
+                let schedule = &result.schedules[&sid(1)];
+                assert_eq!(schedule.fired, Some(400), "{order}");
+                assert!(schedule.paused, "{order}");
+            }
         }
 
         #[test]
