@@ -116,7 +116,9 @@
 //!   (`resume-turn-waiting <session> <turn> <generation> <ms>`) on the same clock and with the
 //!   same rules as `resume-turn-failing`, so a takeover or a reset clock starts the count again;
 //!   a turn record that shows clears it (`resume-turn-shown <session> <turn>`), and the turn is
-//!   then read as any other. A turn that has not shown by the limit sends the run stuck as below.
+//!   then read as any other. A turn that has not shown by the limit sends the run stuck as below,
+//!   with the text its machine answered kept for the person and a ledger detail that says the
+//!   turn record did not show.
 //!   Any other answer, an error included, sends the run stuck at once in that pass
 //!   (`session-failed-at-launch`), with no resume spent, so a probe that never decides cannot
 //!   leave the run to `limits.minutes`. Nothing more is asked of the session's machine (no
@@ -661,6 +663,15 @@ enum Ended {
         session: SessionId,
         what: &'static str,
     },
+    /// Its process ended, as `what` says, with no prompt, no turn shown and none read, and its
+    /// machine answered its first turn (`text`), whose record did not show for
+    /// [`TURN_FAILING_FOR`] from the first answer (#614). It goes stuck as [`Ended::AtLaunch`]
+    /// does, keeping what was answered.
+    FirstTurnUnshown {
+        session: SessionId,
+        what: &'static str,
+        text: Option<String>,
+    },
 }
 
 impl Ended {
@@ -693,6 +704,23 @@ impl Ended {
                         "the build session {session} failed when it launched: it ended as {what} \
                          before it took its launch"
                     )),
+                    ..Stop::default()
+                },
+            ),
+            Ended::FirstTurnUnshown {
+                session,
+                what,
+                text,
+            } => (
+                STUCK_AT_LAUNCH,
+                Stop {
+                    reason: messages::session_failed_at_launch(session),
+                    detail: Some(format!(
+                        "the build session {session} ended as {what} with no turn shown: its \
+                         machine answered its first turn, and its turn record did not show for 15 \
+                         minutes"
+                    )),
+                    session_text: text.clone(),
                     ..Stop::default()
                 },
             ),
@@ -1298,8 +1326,16 @@ fn ended(
             {
                 let generation = ctx.held()?;
                 return Ok(match ctx.worker.turn(session, 1) {
-                    Ok(_) if !turn_waited_out(ctx, run, waiting, generation, session, 1)? => None,
-                    Ok(_) | Err(_) => Some(Ended::AtLaunch { session, what }),
+                    Ok(said) => {
+                        turn_waited_out(ctx, run, waiting, generation, session, 1)?.then(|| {
+                            Ended::FirstTurnUnshown {
+                                session,
+                                what,
+                                text: prepared(&said.message),
+                            }
+                        })
+                    }
+                    Err(_) => Some(Ended::AtLaunch { session, what }),
                 });
             }
             // Its turn has shown since the first one was waited for: the wait is cleared, and the
