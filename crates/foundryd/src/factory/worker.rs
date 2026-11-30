@@ -249,8 +249,9 @@ pub trait Worker: Send + Sync {
     /// Whether the host has room for one more step that starts a workspace: the conditions of
     /// "Claiming" hold, and the vCPU in use leaves room for the machine of the gate's template
     /// when `gate`, else the build template's. `Err` says why not. Nothing is changed on the
-    /// host: it may look its workspaces up read-only, once a pass, to count what runs. The fleet
-    /// always has room.
+    /// host: it may look its workspaces up read-only to count what runs, and remembers what it
+    /// found until the pass writes a record or sends a call, after which it may ask again. The
+    /// fleet always has room.
     fn room(&self, _gate: bool) -> Result<(), String> {
         Ok(())
     }

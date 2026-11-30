@@ -8874,6 +8874,73 @@ mod tests {
             );
         }
 
+        /// A run that reported its pull request, with a gate requested at Vims and not made.
+        fn a_vims_gate_requested(rig: &mut Rig) -> RunId {
+            use crate::factory::runs::progress::GATE_REQUESTED;
+            let run = super::following_a_building_run::building_with_report(rig);
+            let sha = "1111111111111111111111111111111111111111";
+            let cause = Cause::new(CauseStep::Start, "test");
+            rig.ledger
+                .write(
+                    &run,
+                    &Event::PrOpened {
+                        pr: 12,
+                        url: format!("https://github.com/{REPO}/pull/12"),
+                    },
+                    &cause,
+                )
+                .unwrap();
+            rig.ledger
+                .write(
+                    &run,
+                    &Event::StepChanged {
+                        step: format!("{GATE_REQUESTED}1 1 {sha} {sha} vims"),
+                    },
+                    &cause,
+                )
+                .unwrap();
+            run
+        }
+
+        /// A Vims gate that waited is made with the gate slot the pass takes for it; with the one
+        /// slot another project's, it waits for one and nothing is made (P2c, V9). A made gate
+        /// holds its slot by `gating::gate_holds_slot`.
+        #[test]
+        fn a_vims_gate_with_room_takes_the_gate_slot_when_it_is_made_or_waits_for_one() {
+            use crate::factory::runs::gating::NO_GATE_SLOT;
+            let mut rig = on_vims();
+            rig.fleet_settings(|f| f.max_gates = 1);
+            a_vims_gate_requested(&mut rig);
+            let report = rig.pass();
+            assert_eq!(
+                rig.creates().len(),
+                1,
+                "the gate is made: {:?}",
+                report.runs
+            );
+            // The one slot is another project's: the gate waits for it, and nothing is made.
+            let mut rig = on_vims();
+            rig.fleet_settings(|f| f.max_gates = 1);
+            let run_b = a_vims_gate_requested(&mut rig);
+            let fleet = rig.book.ticket(other_project());
+            assert!(rig.book.begin(
+                fleet,
+                Held {
+                    gates: 1,
+                    ..Held::default()
+                }
+            ));
+            let report = rig.pass();
+            assert!(rig.creates().is_empty(), "{:?}", report.runs);
+            let said: Vec<&String> = report
+                .runs
+                .iter()
+                .filter(|(r, _)| *r == run_b)
+                .map(|(_, said)| said)
+                .collect();
+            assert!(said.iter().any(|s| s.contains(NO_GATE_SLOT)), "{said:?}");
+        }
+
         #[test]
         fn room_goes_to_a_wake_then_a_gate_then_the_rest_in_the_order_of_a_pass() {
             let mut rig = on_vims();
