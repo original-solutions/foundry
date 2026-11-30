@@ -126,8 +126,9 @@ fn names(api: &Api) -> Vec<String> {
 }
 
 /// Machine 0 is first in priority and sleeps over a slot that machine 1 fires: its loop stops,
-/// and starts again when it wakes. When it wakes it believes it acts, on its copy from before it slept, until the link to machine 1 is back; the
-/// role then comes to it with machine 1's fired slot, and it fires nothing for that slot.
+/// and starts again when it wakes. When it wakes it believes it acts, on its copy from before it
+/// slept, until the link to machine 1 is back; the role then comes to it with machine 1's fired
+/// slot, and it fires nothing for that slot.
 #[tokio::test(start_paused = true)]
 async fn a_machine_that_takes_the_role_after_a_gap_fires_nothing_for_a_slot_already_fired() {
     let slot = ms("2026-12-01T09:00:00+10:00");
