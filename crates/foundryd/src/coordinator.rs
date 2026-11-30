@@ -5218,7 +5218,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_template_changed_while_vims_is_on_is_checked_with_vims() {
-        // One that Vims does not have, one that is retired, and a gate template.
+        // One that Vims does not have, and one that is retired.
         for (answer, words) in [
             (
                 Reply::refused("NOT_FOUND", ""),
@@ -5253,7 +5253,8 @@ mod tests {
         let h = hosted(on_already);
         linked(&h.vims, "tomkaczocha");
         numbered_ok(&h, &templates_edit("other", "", false)).await;
-        assert_eq!(h.vims.calls().len(), 2);
+        // Only the template is asked of Vims, never the login.
+        assert_eq!(h.vims.calls().len(), 1);
     }
 
     #[tokio::test]
@@ -5300,5 +5301,85 @@ mod tests {
         store_status(&h, id(8), 1, true, 2, true);
         let why = refused(&h, &host_edit(false, "portal", "")).await;
         assert!(why.contains("still to be removed"), "{why}");
+    }
+
+    #[tokio::test]
+    async fn a_template_change_asks_vims_about_the_templates_only() {
+        let h = hosted(on_already);
+        linked(&h.vims, "tomkaczocha");
+        numbered_ok(&h, &templates_edit("other", "", false)).await;
+        let calls = h.vims.calls();
+        assert!(
+            calls.iter().all(|call| call.command() == "templates show"),
+            "{calls:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_template_change_is_numbered_for_a_project_whose_login_is_not_the_fleets() {
+        let h = hosted(|held| {
+            on_already(held);
+            held.host.insert(
+                HostKind::Vims,
+                HostSettings::Vims(VimsSettings {
+                    login: "robot".into(),
+                    ..VimsSettings::default()
+                }),
+            );
+        });
+        h.vims.on("templates show", good_template());
+        numbered_ok(&h, &templates_edit("other", "", false)).await;
+        let stored = stored_host(&h).await.unwrap();
+        assert_eq!(stored.login, "tomkaczocha");
+        assert_eq!(
+            stored.options,
+            HostOptions::Vims(VimsOptions {
+                template: "other".into(),
+                gate_template: String::new()
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refused_template_change_says_so_in_its_lead() {
+        let h = hosted(on_already);
+        h.vims.on(
+            "templates show",
+            Reply::ok(
+                r#"{"template":{"name":"t","retired":true,"sources":[{"repo":"Trilogy-Care/portal","path":"/w"}]}}"#,
+            ),
+        );
+        let why = refused(&h, &templates_edit("other", "", false)).await;
+        assert_eq!(
+            why,
+            "cannot change the vims templates: the template is retired"
+        );
+        let why = refused(&h, &templates_edit("-other", "", false)).await;
+        assert!(why.starts_with("cannot change the vims templates"), "{why}");
+    }
+
+    #[tokio::test]
+    async fn a_template_change_is_numbered_with_a_listed_machine_on_protocol_7() {
+        let h = hosted(|held| {
+            on_already(held);
+            held.machines = vec![machine(5)];
+        });
+        lock(&h.coordinator.speaks).insert(id(5), HOSTS_SINCE - 1);
+        h.vims.on("templates show", good_template());
+        numbered_ok(&h, &templates_edit("other", "", false)).await;
+    }
+
+    #[tokio::test]
+    async fn turning_vims_off_is_numbered_whatever_templates_the_edit_carries_and_asks_nothing() {
+        for (template, gate) in [("", ""), ("other", "gate")] {
+            let h = hosted(on_already);
+            let edit = Edit::SetProjectHost {
+                project: portal().id,
+                host: host(false, template, gate, ""),
+            };
+            numbered_ok(&h, &edit).await;
+            assert!(!stored_host(&h).await.unwrap().on);
+            assert!(h.vims.calls().is_empty());
+        }
     }
 }

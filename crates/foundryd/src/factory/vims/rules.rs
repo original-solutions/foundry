@@ -280,11 +280,11 @@ mod tests {
     use super::*;
     use crate::factory::vims::{FakeVims, Reply};
 
-    fn ask() -> TurnOn {
-        TurnOn {
+    fn ask() -> VimsAsk {
+        VimsAsk {
             owner: "Trilogy-Care".into(),
             repo: "Trilogy-Care/portal".into(),
-            login: "tomkaczocha".into(),
+            login: Some("tomkaczocha".into()),
             template: "portal".into(),
             gate_template: None,
         }
@@ -309,12 +309,12 @@ mod tests {
     }
 
     /// Asks `vims` about `ask`, far from any deadline.
-    async fn check(vims: impl Vims + 'static, ask: &TurnOn) -> Result<(), String> {
+    async fn check(vims: impl Vims + 'static, ask: &VimsAsk) -> Result<(), String> {
         let until = tokio::time::Instant::now() + std::time::Duration::from_secs(60);
         ask_vims(Arc::new(vims), ask.clone(), until).await
     }
 
-    async fn refusal(vims: impl Vims + 'static, ask: &TurnOn) -> String {
+    async fn refusal(vims: impl Vims + 'static, ask: &VimsAsk) -> String {
         check(vims, ask).await.expect_err("refused")
     }
 
@@ -462,6 +462,67 @@ mod tests {
             .expect_err("refused");
         assert!(why.contains("did not answer in time"), "{why}");
         assert!(started.elapsed() < std::time::Duration::from_millis(250));
+    }
+
+    #[tokio::test]
+    async fn the_asks_for_three_calls_run_together_inside_one_limit() {
+        let mut gated = ask();
+        gated.gate_template = Some("gate".into());
+        let slow = testing::Slow {
+            inner: Arc::new(by_template(template("Trilogy-Care/portal", ""))),
+            delay: std::time::Duration::from_millis(200),
+        };
+        // Three calls of 200 ms one after the other would take 600 ms.
+        let until = tokio::time::Instant::now() + std::time::Duration::from_millis(450);
+        assert_eq!(ask_vims(Arc::new(slow), gated, until).await, Ok(()));
+    }
+
+    #[tokio::test]
+    async fn a_change_of_templates_asks_nothing_of_the_login_and_leads_with_the_change() {
+        let mut change = ask();
+        change.login = None;
+        // Vims has no logins scripted: a `github` call would fail the ask.
+        let fake = FakeVims::new();
+        fake.on("templates show", template("Trilogy-Care/portal", ""));
+        let vims = Arc::new(fake);
+        let until = tokio::time::Instant::now() + std::time::Duration::from_secs(60);
+        assert_eq!(ask_vims(vims.clone(), change.clone(), until).await, Ok(()));
+        assert!(
+            vims.calls()
+                .iter()
+                .all(|call| call.command() == "templates show"),
+            "{:?}",
+            vims.calls()
+        );
+        let retired = FakeVims::new();
+        retired.on(
+            "templates show",
+            template("Trilogy-Care/portal", r#","retired":true"#),
+        );
+        assert_eq!(
+            refusal(retired, &change).await,
+            "cannot change the vims templates: the template is retired"
+        );
+        let slow = testing::Slow {
+            inner: Arc::new(FakeVims::new()),
+            delay: std::time::Duration::from_millis(300),
+        };
+        let until = tokio::time::Instant::now() + std::time::Duration::from_millis(30);
+        let why = ask_vims(Arc::new(slow), change.clone(), until)
+            .await
+            .expect_err("refused");
+        assert!(
+            why.starts_with("cannot change the vims templates: "),
+            "{why}"
+        );
+        assert!(why.contains("did not answer in time"), "{why}");
+        let why = refusal(FakeVims::new(), &change).await;
+        assert!(
+            why.starts_with("cannot change the vims templates: "),
+            "{why}"
+        );
+        assert_eq!(change.lead(), "cannot change the vims templates");
+        assert_eq!(ask().lead(), "cannot turn vims on");
     }
 
     #[test]
