@@ -2118,6 +2118,150 @@ mod tests {
     }
 
     #[test]
+    fn an_overwritten_schedule_is_labelled_by_its_name_and_shows_when_and_where() {
+        use foundry_proto::ids::ScheduleId;
+        use foundry_proto::settings::{Day, Schedule, When};
+
+        let mut world = World::new();
+        let (me, peer) = (world.me, world.peer);
+        let schedule = |name: &str, when: When, paused: bool| Schedule {
+            id: ScheduleId::random(),
+            project: ProjectId::random(),
+            base: String::new(),
+            name: name.into(),
+            model: "opus".into(),
+            prompt: "a prompt that must not be shown".into(),
+            when,
+            zone: "Australia/Brisbane".into(),
+            paused,
+            armed: 1,
+            fired: None,
+        };
+        // Held: the label is the name of the schedule the copy holds.
+        let held = schedule("triage", When::Weekday { hour: 9, minute: 0 }, false);
+        world.settings.schedules.insert(held.id, held.clone());
+        world.settings.overwritten.insert(
+            SettingKey::Schedule(held.id),
+            Overwritten {
+                kept: Some(SettingValue::Schedule(held.clone())),
+                lost: Some(SettingValue::Schedule(Schedule {
+                    when: When::Week {
+                        day: Day::Mon,
+                        hour: 9,
+                        minute: 5,
+                    },
+                    paused: true,
+                    ..held.clone()
+                })),
+                lost_stamp: Stamp { seq: 2, by: me },
+            },
+        );
+        // Removed here: the name comes from a value the item holds.
+        let removed = schedule(
+            "nightly",
+            When::Day {
+                hour: 23,
+                minute: 30,
+            },
+            false,
+        );
+        world.settings.overwritten.insert(
+            SettingKey::Schedule(removed.id),
+            Overwritten {
+                kept: None,
+                lost: Some(SettingValue::Schedule(removed.clone())),
+                lost_stamp: Stamp { seq: 2, by: peer },
+            },
+        );
+        // Nothing to name it by.
+        let unknown = ScheduleId::random();
+        world.settings.overwritten.insert(
+            SettingKey::Schedule(unknown),
+            Overwritten {
+                kept: None,
+                lost: None,
+                lost_stamp: Stamp { seq: 2, by: peer },
+            },
+        );
+        let items = world.of(Kind::SettingOverwritten);
+        assert_eq!(items.len(), 3, "{items:?}");
+        let find = |id: ScheduleId| {
+            items
+                .iter()
+                .find(|i| i.id.ends_with(&format!("schedule:{id}")))
+                .unwrap()
+        };
+        assert!(
+            find(held.id).what.contains(
+                "edited the schedule triage: kept triage \u{b7} Weekdays at 09:00 \u{b7} \
+                 Australia/Brisbane; replaced triage \u{b7} Every Monday at 09:05 \u{b7} \
+                 Australia/Brisbane \u{b7} paused"
+            ),
+            "{}",
+            find(held.id).what
+        );
+        assert!(
+            find(removed.id).what.contains(
+                "edited the schedule nightly: kept removed; replaced nightly \u{b7} Every day \
+                 at 23:30 \u{b7} Australia/Brisbane"
+            ),
+            "{}",
+            find(removed.id).what
+        );
+        assert!(
+            find(unknown)
+                .what
+                .contains("edited a schedule: kept removed; replaced removed"),
+            "{}",
+            find(unknown).what
+        );
+        for item in &items {
+            assert!(!item.what.contains("must not be shown"), "{}", item.what);
+        }
+    }
+
+    #[test]
+    fn a_schedule_in_words_reads_each_shape() {
+        use foundry_proto::settings::{Day, When};
+        for (when, words) in [
+            (When::Day { hour: 9, minute: 0 }, "Every day at 09:00"),
+            (When::Weekday { hour: 0, minute: 5 }, "Weekdays at 00:05"),
+            (
+                When::Week {
+                    day: Day::Mon,
+                    hour: 9,
+                    minute: 0,
+                },
+                "Every Monday at 09:00",
+            ),
+            (
+                When::Week {
+                    day: Day::Sun,
+                    hour: 23,
+                    minute: 59,
+                },
+                "Every Sunday at 23:59",
+            ),
+        ] {
+            assert_eq!(when_in_words(&when), words);
+        }
+        for (day, name) in [
+            (Day::Tue, "Tuesday"),
+            (Day::Wed, "Wednesday"),
+            (Day::Thu, "Thursday"),
+            (Day::Fri, "Friday"),
+            (Day::Sat, "Saturday"),
+        ] {
+            let when = When::Week {
+                day,
+                hour: 1,
+                minute: 2,
+            };
+            assert_eq!(when_in_words(&when), format!("Every {name} at 01:02"));
+        }
+    }
+
+    #[test]
     fn a_dismissed_setting_clears_setting_overwritten() {
         let mut world = World::new();
         let (key, _) = overwrite_project(&mut world);
