@@ -9,13 +9,15 @@
 //! The real client signs in with the machine's Vims token, `secrets::VIMS`, which reaches `vims`
 //! only through the child's environment, named by `--token-ref env:FOUNDRY_VIMS_TOKEN`.
 //!
-//! Vims is the first host of several (P2c, "Hosts"). What is here is Vims's own. Nothing calls
-//! it yet: the Vims host does, once it is built.
+//! Vims is the first host of several (P2c, "Hosts"). What is here is Vims's own. The acting
+//! coordinator calls it to check a turn-on ([`rules`]); the Vims host does for the rest, once it
+//! is built.
 
 pub mod answer;
 pub mod cli;
 pub mod fake;
 pub mod keys;
+pub mod rules;
 
 use std::fmt;
 
@@ -23,7 +25,7 @@ pub use answer::{
     Change, Connection, GithubLink, GithubLinks, OpState, Operation, Template, TemplateSource,
     Workspace, WorkspaceState,
 };
-pub use cli::{LIMIT, Outcome, TOKEN_REF, TOKEN_VAR, VimsCli};
+pub use cli::{LIMIT, Outcome, SignedIn, TOKEN_REF, TOKEN_VAR, VimsCli};
 pub use fake::{FakeVims, Reply};
 pub use keys::{Role, Step, key};
 
