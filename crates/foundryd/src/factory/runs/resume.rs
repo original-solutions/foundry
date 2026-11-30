@@ -7328,6 +7328,41 @@ mod tests {
             assert_eq!(rig.worker.calls(), vec![probe(1), probe(1), probe(1)]);
         }
 
+        /// The read again fails when the cut-short stuck path is finished: the run is still
+        /// finished under the same code and words, with no text from the session.
+        #[test]
+        fn a_waited_out_turn_cut_short_is_finished_when_its_read_again_fails() {
+            let (rig, run) = answered_and_not_shown();
+            waits(&rig, &run);
+            minutes(&rig, 15);
+            say(&rig, DONE_MESSAGE);
+            rig.sim.fail("could not finish this issue", 1);
+            assert!(advance(&rig.ctx(), &run).is_err());
+            assert!(!rig.finished(&run));
+            rig.worker
+                .on_turn(Err(WorkerError::Unreachable("timed out".into())));
+            let reason = first_turn_unshown(&session());
+            assert_eq!(
+                pass(&rig, &run),
+                ResumeStep::Stuck {
+                    reason: reason.clone()
+                }
+            );
+            assert!(rig.finished(&run));
+            let stuck = rig
+                .events(&run)
+                .into_iter()
+                .find(|e| e.event == "stuck")
+                .unwrap();
+            assert_eq!(stuck.cause.unwrap()["reason"], STUCK_AT_LAUNCH);
+            let recorded = stuck.data["reason"].as_str().unwrap();
+            assert!(!recorded.contains("pull/12"), "{recorded}");
+            let comment = the_stuck_comment(&rig);
+            assert!(comment.contains(&reason), "{comment}");
+            assert!(!comment.contains("pull/12"), "{comment}");
+            assert_eq!(rig.worker.calls(), vec![probe(1), probe(1), probe(1)]);
+        }
+
         /// A session that failed at launch with an error answered after a wait was recorded is
         /// not asked again when its stuck path is finished: only a waited-out answered turn is.
         #[test]
