@@ -107,15 +107,19 @@ impl VimsWorker<'_> {
         let operation = match self.op_for(vims, workspace, &key) {
             Ok(Some(operation)) => operation,
             Ok(None) => return self.send_change(vims, run, entry, step, &key),
-            // A lookup that cannot be read never allows a repeat; a change to the workspace
-            // is still seen through by what Vims shows of it, which sends nothing.
-            Err(VimsError::Unknown { .. })
+            // A lookup that cannot be read never allows a repeat. A change to the workspace
+            // that Vims shows done is done, which sends nothing; anything else waits, since the
+            // key may never have been sent.
+            Err(error @ VimsError::Unknown { .. })
                 if matches!(
                     step,
                     Step::Pause(_) | Step::Start(_) | Step::Stop | Step::Remove
                 ) =>
             {
-                return Ok(self.by_show(vims, entry, workspace, &key, step));
+                return Ok(match self.by_show(vims, entry, workspace, &key, step) {
+                    Came::Done => Came::Done,
+                    _ => Came::NoAnswer(said(&error)),
+                });
             }
             Err(error) => return Ok(Came::NoAnswer(said(&error))),
         };

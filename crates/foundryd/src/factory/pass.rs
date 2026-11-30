@@ -1366,6 +1366,13 @@ fn failed(
         .unwrap_or_else(|| PassResults::new(world.project.id));
     results.pass = pass;
     results.generation = generation;
+    // The host's workspaces as the worker's records hold them, which needs no read of GitHub
+    // or the host; a worker that answers none may not have read them at all, so the last good
+    // list stands.
+    let listed = world.worker.to_remove();
+    if !listed.is_empty() {
+        results.to_remove = listed;
+    }
     if memo.failures >= IDLE_AFTER_FAILURES {
         results.idle = Some(format!(
             "{} passes in a row failed; the last: {error}",
