@@ -121,27 +121,27 @@ The acting machine checks each edit in `breaks`, beside the project rules:
 
 Refusals are `CoordinatorError::Conflict`.
 
-`breaks` rewrites every accepted create, pause and fired edit to `Verdict::Holds(Edit::CreateSchedule { schedule })`, carrying the full value it computed. That way `Edit::value` always yields `Some(SettingValue::Schedule(..))`. The host turn-on uses the same rewrite (`coordinator.rs:1349-1356`).
+`breaks` rewrites every accepted create, pause and fired edit to `Verdict::Holds(Edit::CreateSchedule { schedule })`, carrying the full value it computed. That way `Edit::value` always yields `Some(SettingValue::Schedule(..))`. The host turn-on uses the same rewrite (`project_host` in `coordinator.rs`).
 
 If `numbered` is ever handed a raw `PauseSchedule` or `ScheduleFired`, it leaves the held value in place. It never removes. A test pins this. Schedule edits exist only from protocol 9, so they always carry an edit id and never take the no-id path.
 
 **Merge.** The existing rule keeps the higher stamp's whole value. Schedules add two exceptions:
 
-- When both copies hold the same schedule, the merged `fired` is the later of the two. A stale pause can never roll back a fired slot. `merge` already gives a new `seq` to a result that differs from both copies (`coordinator.rs:1741-1754`), so the later `fired` spreads.
-- A removed schedule stays removed, whatever the stamps, as a machine removal does (`coordinator.rs:1682-1685`). An edit numbered on the far side of a split cannot bring a deleted schedule back.
+- When both copies hold the same schedule, the merged `fired` is the later of the two. A stale pause can never roll back a fired slot. `merge` already gives a new `seq` to a result that differs from both copies (the `is_top` rule at the end of `merge` in `coordinator.rs`), so the later `fired` spreads.
+- A removed schedule stays removed, whatever the stamps, as a machine removal does (`merge`'s `crate::join::is_removed` arm in `coordinator.rs`). An edit numbered on the far side of a split cannot bring a deleted schedule back.
 
 Other fields, including `armed` and `paused`, follow the higher stamp. When both copies hold the schedule, `merge` ignores `fired` and `armed` when deciding whether to raise an overwritten item: a split whose only difference is a fired slot or a rearm raises none, since those fields are not shown and the one item slot per setting would otherwise go to the later fire. A removal against a concurrent live edit raises one under the existing conflict rules. An item stores both values as they are. Across a split, a pause on one side can lose to a fire on the other. The item then shows both values. A later split where the two live copies differ only in `fired` or `armed` raises nothing, so it leaves that item and its stamp in place (see Risks).
 
 **Protocol 9.** `PROTOCOL` becomes 9, and `SCHEDULES_SINCE = 9` is added beside `HOSTS_SINCE`, which stays 8. `SettingKey` gains `is_schedule()`, and `since()` returns 9 for it. The family copies #499's host pattern at each site:
 
-- A `schedule_seen` map. `numbered` raises it (`coordinator.rs:1514-1516`). `merge` judges a schedule key by it, not by `seen` (`coordinator.rs:1663-1670`). The `is_top` rebuild copies it the way it copies `host_seen` (`coordinator.rs:1744-1752`). This stops a protocol 8 relay from hiding a split.
+- A `schedule_seen` map. `numbered` raises it, as it raises `host_seen`. `merge` judges a schedule key by it, not by `seen` (`merge`'s `seen` closure). The `is_top` rebuild copies it the way it copies `host_seen`. This stops a protocol 8 relay from hiding a split.
 - `for_protocol` drops schedule values, stamps, overwritten items and `schedule_seen` below 9.
 - `keep_schedules`, so a copy merged from an older peer leaves the held schedules as they are.
-- A schedule branch in the older-peer text (`coordinator.rs:169-184`). Another goes in the refusal to forward a schedule edit to an acting machine below protocol 9 (`coordinator.rs:550-560`).
+- A schedule branch in the older-peer text (`older` in `coordinator.rs`). Another goes in the refusal to forward a schedule edit to an acting machine below protocol 9 (`passed_on_refusal` in `coordinator.rs`).
 - The `messages.rs` asserts at lines 310 and 329.
 - A frozen protocol 8 parser test.
 
-**Rollout.** Only `CreateSchedule` is refused unless every machine in the machine list speaks protocol 9. This matches the host turn-on (`coordinator.rs:1370-1388`). Pause, fired and remove need only the acting machine to speak 9. After a restart the protocol cache is empty, and a sleeping peer's protocol is unknown. That gap must not stop a catch-up run.
+**Rollout.** Only `CreateSchedule` is refused unless every machine in the machine list speaks protocol 9. This matches the host turn-on (`behind` in `coordinator.rs`). Pause, fired and remove need only the acting machine to speak 9. After a restart the protocol cache is empty, and a sleeping peer's protocol is unknown. That gap must not stop a catch-up run.
 
 A protocol 8 machine that takes the coordinator role numbers no schedule edits, and it has no firing loop. Schedules wait until a protocol 9 machine acts again. Downgrading below protocol 9 once a schedule exists is not supported, as with hosts at 8.
 

@@ -200,7 +200,8 @@ fn older(speaks: u16) -> String {
 
 /// The wall clock a coordinator reads when it judges a schedule edit. It feeds only the due rule
 /// (`armed` and `fired`); nothing is ordered by it. It is a trait, not the ledger's `WallClock`
-/// alias, because the firing loop of a later issue shares this one seam with the coordinator.
+/// alias, because the firing loop of a later issue shares this one seam with the coordinator:
+/// #586 takes it as `wall: Arc<dyn WallClock>`.
 pub trait WallClock: Send + Sync {
     /// Milliseconds since the Unix epoch.
     fn now(&self) -> u64;
@@ -1286,6 +1287,8 @@ fn schedule_verdict(held: &SharedSettings, edit: &Edit, facts: &Facts) -> Option
                 ..held.clone()
             })
         }
+        // The refusals are exactly #584's Fired list. No bound on a future slot: the only sender,
+        // #586's firing loop, sends `latest_due(s, now)`, a slot at or before its clock's now.
         Edit::ScheduleFired { id, slot } => {
             let Some(schedule) = held.schedules.get(id) else {
                 return breaks("holds no schedule with that id");
