@@ -1041,6 +1041,7 @@ fn one_pass<H: Host>(
                 repo: watched.repo.clone(),
                 project: watched.project,
                 options: options.clone(),
+                hide: shared.host.hide(),
             },
             runs,
         )

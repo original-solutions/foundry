@@ -221,11 +221,12 @@ pub const END_SCRIPT: &str = concat!(
 pid=$(cat "$t/pid")
 case "$pid" in '' | *[!0-9]*) exit 0 ;; esac
 start=$(cat "$t/start" 2> /dev/null)
-declare -A parent state session
+declare -A parent state session stime tracked
 snapshot() {
   parent=()
   state=()
   session=()
+  stime=()
   local f p s
   for f in /proc/[0-9]*/stat; do
     p=${f#/proc/}
@@ -236,27 +237,45 @@ snapshot() {
     state[$p]=$1
     parent[$p]=$2
     session[$p]=$4
+    stime[$p]=${20}
   done
 }
+# Whether the process `$1` is there, is no zombie, and is the one first found (its start time).
+alive() {
+  [ -n "${tracked[$1]:-}" ] && [ "${stime[$1]:-}" = "${tracked[$1]}" ] && [ "${state[$1]:-Z}" != Z ]
+}
+# Everything found so far stays tracked, each by its start time, across every round: the
+# supervisor while it is there, every member of its session, and the descendants by parent of
+# every tracked process. Later rounds add what the tracked ones started since.
 collect() {
   snapshot
-  local found=" " p changed now
-  now=$(starttime "$pid")
-  if [ -n "$now" ] && [ "$now" = "$start" ]; then
-    found=" $pid "
-    changed=1
-    while [ "$changed" = 1 ]; do
-      changed=0
-      for p in "${!parent[@]}"; do
-        case "$found" in *" $p "*) continue ;; esac
-        case "$found" in *" ${parent[$p]} "*) found="$found$p "; changed=1 ;; esac
-      done
+  local p q changed scan=1
+  if [ -n "${stime[$pid]:-}" ] && [ "${state[$pid]:-Z}" != Z ]; then
+    if [ "${stime[$pid]}" = "$start" ]; then
+      tracked[$pid]=$start
+    else
+      # A live process with this id that is not the supervisor: the id was reused.
+      scan=0
+    fi
+  fi
+  if [ "$scan" = 1 ]; then
+    for p in "${!session[@]}"; do
+      if [ "${session[$p]}" = "$pid" ] && [ "$p" != "$pid" ] && [ -z "${tracked[$p]:-}" ]; then
+        tracked[$p]=${stime[$p]}
+      fi
     done
   fi
-  for p in "${!session[@]}"; do
-    if [ "${session[$p]}" = "$pid" ] && [ "$p" != "$pid" ]; then
-      case "$found" in *" $p "*) ;; *) found="$found$p " ;; esac
-    fi
+  changed=1
+  while [ "$changed" = 1 ]; do
+    changed=0
+    for p in "${!parent[@]}"; do
+      [ -n "${tracked[$p]:-}" ] && continue
+      q=${parent[$p]}
+      if alive "$q"; then
+        tracked[$p]=${stime[$p]}
+        changed=1
+      fi
+    done
   done
   protect=" 1 $$ "
   p=$$
@@ -265,10 +284,9 @@ collect() {
     protect="$protect$p "
   done
   targets=""
-  for p in $found; do
+  for p in "${!tracked[@]}"; do
     case "$protect" in *" $p "*) continue ;; esac
-    [ "${state[$p]:-Z}" = Z ] && continue
-    targets="$targets $p"
+    alive "$p" && targets="$targets $p"
   done
 }
 collect

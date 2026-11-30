@@ -267,16 +267,16 @@ pub fn advance(ctx: &RunContext<'_>, run: &RunId) -> Result<BuildStep, RunError>
     // A host that launched nothing, because the script that launches a turn ran, failed and
     // left no trace, is a result and never run again: the run is stuck with its output, and no
     // resume is spent (the session reads as working, so `resume` never sees an end).
-    if let Some(reason) = ctx.view.session_refused(session) {
+    if let Some(output) = ctx.view.session_refused(session) {
+        let stop = Stop {
+            reason: messages::TURN_REFUSED.into(),
+            session_text: Some(messages::prepare_output_tail(&output)),
+            recorded_text: Some(crate::factory::text::sanitize(&output, true)),
+            ..Stop::default()
+        };
+        let reason = recorded_reason(&stop);
         return Ok(stuck_step(
-            go_stuck(
-                ctx,
-                issue,
-                &mut at,
-                TURN_REFUSED_CODE,
-                Stop::new(reason.clone()),
-                None,
-            )?,
+            go_stuck(ctx, issue, &mut at, TURN_REFUSED_CODE, stop, None)?,
             BuildStep::Stuck { reason },
         ));
     }
@@ -3994,6 +3994,28 @@ mod tests {
             assert_eq!(rig.events(&run).len(), before);
             clock_to(&cell, LIMIT_MS + 1);
             assert_eq!(limit(&rig, &run, &cell), stopped(TIME_LIMIT));
+        }
+
+        /// P2c, "Turns": a host's turn whose folder holds no process id reads as working, and is
+        /// waited on, with no interruption and no resend, until the limit stops the run. The
+        /// fleet harness's clock is not the ledger's, so this is the run's own limit.
+        #[test]
+        fn a_session_a_host_reads_as_working_is_waited_on_until_the_limit_with_no_interruption() {
+            let (mut rig, run, cell) = timed_built();
+            show_with(&mut rig, SessionState::Working, 0, 1, false);
+            for minutes in [1, 30, 89] {
+                clock_to(&cell, minutes * MINUTE);
+                assert_eq!(pass(&rig, &run), BuildStep::Running);
+                assert_eq!(limit(&rig, &run, &cell), LimitStep::Within);
+            }
+            assert_eq!(calls(&rig), vec![]);
+            clock_to(&cell, LIMIT_MS + 1);
+            assert_eq!(limit(&rig, &run, &cell), stopped(TIME_LIMIT));
+            assert!(
+                rig.events(&run)
+                    .iter()
+                    .all(|event| event.event != "session_interrupted")
+            );
         }
 
         #[test]

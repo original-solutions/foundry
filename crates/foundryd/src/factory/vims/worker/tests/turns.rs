@@ -278,6 +278,7 @@ fn a_turn_2_after_a_failed_gate_carries_the_model_effort_and_resume_with_turn_1_
     say(&rig, "exec", "foundry:body", OP_BODY2);
     say(&rig, "operation show", "op_body2", BODY2_DONE);
     say(&rig, "exec", "foundry:turn", OP_TURN2);
+    rig.on("show", RUNNING);
     let count = rig
         .worker()
         .send(session(), gate_failed(), Some(1))
@@ -348,6 +349,7 @@ fn a_send_is_refused_unless_the_turn_before_ended_and_is_made_once_for_a_ledger_
     say(&rig, "exec", "foundry:body", OP_BODY2);
     say(&rig, "operation show", "op_body2", BODY2_DONE);
     say(&rig, "exec", "foundry:turn", OP_TURN2);
+    rig.on("show", RUNNING);
     assert_eq!(rig.worker().send(session(), gate_failed(), Some(1)), Ok(1));
     // The same ledger message again, with the count it was sent with: the count rose.
     assert_eq!(
@@ -368,6 +370,7 @@ fn a_send_with_no_body_writes_none_and_a_reminder_is_a_turn() {
     ended_with(&rig, &result_json("ok"));
     rig.worker().tidy();
     say(&rig, "exec", "foundry:turn", OP_TURN2);
+    rig.on("show", RUNNING);
     let reminder = Message {
         line: "Please end with FACTORY-DONE <url>".into(),
         body: None,
@@ -400,6 +403,7 @@ fn a_turn_whose_start_is_sent_twice_or_whose_answer_is_lost_is_started_once() {
     // Its answer lost: Vims took the call, and the key finds its operation.
     let rig = Rig::new();
     set_up(&rig);
+    rig.on("show", RUNNING);
     say(&rig, "exec", "foundry:body", OP_BODY1);
     say(&rig, "operation show", "op_body1", BODY1_DONE);
     rig.fake
@@ -414,6 +418,7 @@ fn a_turn_whose_start_is_sent_twice_or_whose_answer_is_lost_is_started_once() {
     // Vims never took it: sent again under the same key, and only once.
     let rig = Rig::new();
     set_up(&rig);
+    rig.on("show", RUNNING);
     say(&rig, "exec", "foundry:body", OP_BODY1);
     say(&rig, "operation show", "op_body1", BODY1_DONE);
     rig.fake.when("exec", "foundry:turn", Reply::timeout());
@@ -422,6 +427,7 @@ fn a_turn_whose_start_is_sent_twice_or_whose_answer_is_lost_is_started_once() {
         .start_session(build_id(), start(), first())
         .unwrap();
     assert_eq!(execs(&rig, "foundry:turn").len(), 1);
+    rig.on("show", RUNNING);
     rig.worker().tidy();
     rig.worker().tidy();
     let sent = execs(&rig, "foundry:turn");
@@ -433,6 +439,7 @@ fn a_turn_whose_start_is_sent_twice_or_whose_answer_is_lost_is_started_once() {
 fn a_body_still_being_written_holds_back_the_turn_and_one_that_failed_launches_nothing() {
     let rig = Rig::new();
     set_up(&rig);
+    rig.on("show", RUNNING);
     say(&rig, "exec", "foundry:body", OP_BODY1);
     say(&rig, "operation show", "op_body1", OP_BODY1);
     rig.worker()
@@ -443,6 +450,7 @@ fn a_body_still_being_written_holds_back_the_turn_and_one_that_failed_launches_n
     // The body is written, and the next pass launches the turn.
     say(&rig, "operation show", "op_body1", BODY1_DONE);
     say(&rig, "exec", "foundry:turn", OP_TURN1);
+    rig.on("show", RUNNING);
     rig.worker().tidy();
     assert_eq!(execs(&rig, "foundry:turn").len(), 1);
     assert_eq!(rig.entry().launch.unwrap().body, None);
@@ -450,6 +458,7 @@ fn a_body_still_being_written_holds_back_the_turn_and_one_that_failed_launches_n
     // A body that could not be written is a launch that cannot happen: refused with the output.
     let rig = Rig::new();
     set_up(&rig);
+    rig.on("show", RUNNING);
     say(&rig, "exec", "foundry:body", OP_BODY1);
     say(
         &rig,
@@ -938,6 +947,7 @@ fn a_takeover_reads_the_same_turns_and_a_record_without_claude_s_session_id_take
     say(&rig, "exec", "foundry:body", OP_BODY2);
     say(&rig, "operation show", "op_body2", BODY2_DONE);
     say(&rig, "exec", "foundry:turn", OP_TURN2);
+    rig.on("show", RUNNING);
     assert_eq!(worker.send(session(), gate_failed(), Some(1)), Ok(1));
     let turn = &execs(&rig, "foundry:turn")[1];
     assert_eq!(
@@ -1285,6 +1295,7 @@ fn a_launch_whose_outcome_cannot_be_told_is_ended_by_vims_stop_and_one_never_tak
     // A launch Vims never took: nothing ran, and nothing is stopped for it.
     let rig = Rig::new();
     set_up(&rig);
+    rig.on("show", RUNNING);
     say(&rig, "exec", "foundry:body", OP_BODY1);
     say(&rig, "operation show", "op_body1", BODY1_DONE);
     rig.fake.when("exec", "foundry:turn", Reply::timeout());
@@ -1522,6 +1533,7 @@ fn a_launch_vims_refuses_for_a_precondition_is_sent_again_under_the_next_attempt
     let view = view_with(&rig, &rig.state);
     assert_eq!(HostSource::session_refused(&view, session()), None);
     say(&rig, "exec", "foundry:turn", OP_TURN1);
+    rig.on("show", RUNNING);
     rig.worker().tidy();
     let turns: Vec<_> = execs(&rig, "foundry:turn")
         .iter()

@@ -43,6 +43,7 @@ use super::{
 use crate::factory::gate;
 use crate::factory::github::read::{is_branch_path, is_plain_ref_name};
 use crate::factory::github::{OtherKind, Tracker, TrackerError};
+use crate::factory::ledger::Hide;
 use crate::factory::messages::Message;
 use crate::factory::runs::progress::{build_name, feedback_name, resume_name};
 use crate::factory::worker::{
@@ -409,7 +410,7 @@ fn source_repo(text: &str) -> String {
 }
 
 /// What the worker needs to know of the project it works for.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Scope {
     /// This machine, the writer of the record.
     pub me: MachineId,
@@ -419,6 +420,8 @@ pub struct Scope {
     pub project: ProjectId,
     /// The project's Vims options: its templates.
     pub options: VimsOptions,
+    /// Hides what the machine knows to be secret, as the fleet does for a message's body.
+    pub hide: Hide,
 }
 
 /// The template a workspace is made from, as far as the worker needs it.

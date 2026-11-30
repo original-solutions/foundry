@@ -9,6 +9,8 @@
 //! whether the supervisor is there and whether a result is published. Nothing here orders
 //! anything by time.
 
+use std::cell::Cell;
+
 use foundry_proto::factory::{SessionTurn, VimsLaunch};
 use foundry_proto::ids::ProjectId;
 use foundry_proto::record::Session;
@@ -16,7 +18,7 @@ use foundry_proto::state::SessionState;
 
 use super::ends::{Came, Rounds, key_at, no_vims_id};
 use super::*;
-use crate::factory::lifecycle::result_line::{ends_on_result_line, split_last_line};
+use crate::factory::lifecycle::result_line::{self, SessionResult, split_last_line};
 use crate::factory::messages::{host_token_sentence, token_sentence};
 use crate::factory::vims::turns as scripts;
 use crate::factory::vims::turns::{Probe, TurnResult};
@@ -125,30 +127,39 @@ pub(super) fn key_of(run: &RunId, entry: &VimsWorkspace, step: &Step) -> String 
 }
 
 /// `text` as it reaches an event or a comment: through P2's rule for comments, with the result
-/// line read first, from the text as it came, and left as it is.
-fn hidden(text: &str) -> String {
-    match split_last_line(text) {
-        Some((before, last)) if ends_on_result_line(text) => {
-            if before.trim().is_empty() {
-                last.to_owned()
-            } else {
-                format!("{}\n{last}", text::for_comment(before))
-            }
-        }
-        _ => text::for_comment(text),
+/// line read first, from the text as it came. The last line is left as it came only when it is a
+/// well-formed result line (exactly `FACTORY-STOP: needs-info` or `FACTORY-STOP: stuck`, or a
+/// `FACTORY-DONE: <url>` the run reads as a pull request on `repo`), since the run reads it
+/// from what is returned; anything else is hidden whole.
+fn hidden(text: &str, repo: &str) -> String {
+    let Some((before, last)) = split_last_line(text) else {
+        return text::for_comment(text);
+    };
+    let well_formed = matches!(last, "FACTORY-STOP: needs-info" | "FACTORY-STOP: stuck")
+        || matches!(
+            result_line::read(Some(text), repo),
+            SessionResult::Done { .. }
+        );
+    if !well_formed {
+        return text::for_comment(text);
+    }
+    if before.trim().is_empty() {
+        last.to_owned()
+    } else {
+        format!("{}\n{last}", text::for_comment(before))
     }
 }
 
 /// A result as the run reads it: an error with no denied permission is a turn that will not be
 /// written (an interruption); anything else is its text and, for a denial, the question.
-fn text_of(n: u32, result: &TurnResult) -> Result<TurnText, WorkerError> {
+fn text_of(n: u32, result: &TurnResult, repo: &str) -> Result<TurnText, WorkerError> {
     if result.error && result.denied.is_empty() {
         return Err(WorkerError::NotWritten(format!(
             "turn {n} ended in an error"
         )));
     }
     Ok(TurnText {
-        message: hidden(&result.result),
+        message: hidden(&result.result, repo),
         question: (!result.denied.is_empty()).then(|| text::for_comment(&result.denied.join("; "))),
     })
 }
@@ -183,7 +194,17 @@ fn poll_exec(
             sent.id
         }
     };
-    let shown = vims.operation(&op)?;
+    let shown = match vims.operation(&op) {
+        Ok(shown) => shown,
+        // An operation Vims no longer knows, or an answer that cannot be read, is not read
+        // again: the next pass sends a fresh one.
+        Err(error) => {
+            if matches!(error, VimsError::Unknown { .. }) || error.code() == Some("NOT_FOUND") {
+                state.set_op(workspace, n, slot, None);
+            }
+            return Err(error);
+        }
+    };
     match shown.state {
         OpState::Running | OpState::Other(_) => Ok(Polled::Pending),
         OpState::Finished if shown.exit_code == Some(0) => {
@@ -299,9 +320,11 @@ fn settle(
     let workspace = workspace_id(run, entry.role);
     let key = key_of(run, entry, &Step::Turn(n));
     let op = op_by_key(vims, state, workspace, &key).ok()??;
+    // The launch was taken and the turn is not settled: its workspace is held awake, whatever
+    // else this pass cannot read, until the turn is settled or the workspace is seen asleep.
+    state.set_flags(workspace, true, false);
     let launched = vims.operation(&op).ok()?;
     if matches!(launched.state, OpState::Running | OpState::Other(_)) {
-        state.set_flags(workspace, true, false);
         return None;
     }
     let vims_id = entry.vims_id.as_deref()?;
@@ -318,10 +341,7 @@ fn settle(
     }
     let dir = scripts::session_dir(session_id(run, entry.role));
     match probe_turn(vims, state, workspace, vims_id, &dir, n)? {
-        Probe::Alive => {
-            state.set_flags(workspace, true, false);
-            None
-        }
+        Probe::Alive => None,
         // A reservation with no process id is waited on.
         Probe::NoPid => None,
         Probe::NoFolder => {
@@ -334,6 +354,7 @@ fn settle(
             );
             let seen = TurnSeen::Refused(why);
             state.see_turn(workspace, n, seen.clone());
+            state.set_flags(workspace, false, false);
             Some(seen)
         }
         Probe::Gone { result } => {
@@ -342,6 +363,7 @@ fn settle(
                 .and_then(TurnResult::read)
                 .map_or(TurnSeen::Lost, TurnSeen::Ended);
             state.see_turn(workspace, n, seen.clone());
+            state.set_flags(workspace, false, false);
             Some(seen)
         }
     }
@@ -351,10 +373,22 @@ fn settle(
 enum Launching {
     /// Vims has the operation of the step.
     Op(String),
-    /// No answer yet: tried again next pass.
+    /// Nothing can be sent yet: tried again next pass.
     Wait,
-    /// Vims refused the step: it is never sent again.
+    /// The workspace sleeps: it is started, and the step is sent on a later pass.
+    Asleep,
+    /// Vims refused the step for a precondition or a limit: it goes under its next attempt.
+    Again,
+    /// Vims refused the step for good: the launch never happened.
     Refused(String),
+}
+
+/// Whether a workspace runs, as far as a call to it is concerned.
+#[derive(Clone, Copy)]
+enum Ready {
+    Run,
+    Asleep,
+    Wait,
 }
 
 impl VimsWorker<'_> {
@@ -390,6 +424,13 @@ impl VimsWorker<'_> {
         }
         let vims = self.client()?;
         if entry.attempts.contains_key("turn:1") {
+            // A session whose turns were ended will not run: it is no session to answer with.
+            if turns_ending(&entry) {
+                return Err(WorkerError::Failed(format!(
+                    "the turns of the {} workspace of {run} were ended, so its session does not run",
+                    entry.role
+                )));
+            }
             self.carry_launch(vims, &run, &entry)?;
             return Ok(session);
         }
@@ -398,15 +439,19 @@ impl VimsWorker<'_> {
                 "the first message has a body and its line names no file".into(),
             ));
         }
-        let line = first
-            .line
-            .replace(BODY_PATH, &scripts::body_path(session, 1));
+        // What the machine knows to be secret is hidden before anything is written or sent.
+        let hide = &self.scope.hide;
+        let line = hide(
+            &first
+                .line
+                .replace(BODY_PATH, &scripts::body_path(session, 1)),
+        );
         let body = first.body.map(|body| {
-            body.replacen(
+            hide(&body.replacen(
                 &token_sentence(&start.login),
                 &host_token_sentence(HostKind::Vims, &start.login),
                 1,
-            )
+            ))
         });
         let has_body = body.is_some();
         let written = self.write_entry(&run, entry.role, |e| {
@@ -474,17 +519,21 @@ impl VimsWorker<'_> {
                 .map_err(|e| failed(e.to_string()))?,
         };
         let next = last + 1;
-        let line = message
-            .line
-            .replace(BODY_PATH, &scripts::body_path(session, next));
-        let has_body = message.body.is_some();
+        let hide = &self.scope.hide;
+        let line = hide(
+            &message
+                .line
+                .replace(BODY_PATH, &scripts::body_path(session, next)),
+        );
+        let body = message.body.map(|body| hide(&body));
+        let has_body = body.is_some();
         let written = self
             .write_entry(&run, entry.role, |e| {
                 e.session = Some(claude);
                 e.launch = Some(VimsLaunch {
                     turn: next,
                     line,
-                    body: message.body,
+                    body,
                 });
                 if has_body {
                     e.attempts.insert(Step::Body(next).to_string(), 1);
@@ -558,7 +607,7 @@ impl VimsWorker<'_> {
             .ok_or_else(|| WorkerError::Failed(format!("turn {n} was not launched")))?;
         let workspace = workspace_id(&run, entry.role);
         match self.state.turn_seen(workspace, n) {
-            Some(TurnSeen::Ended(result)) => return text_of(n, &result),
+            Some(TurnSeen::Ended(result)) => return text_of(n, &result, &self.scope.repo),
             Some(TurnSeen::Lost) => {
                 return Err(WorkerError::NotWritten(format!(
                     "turn {n}'s process ended with no result"
@@ -571,11 +620,18 @@ impl VimsWorker<'_> {
             }
             None => {}
         }
+        // The newest turn is settled by the view, which looks at its supervisor; reading its file
+        // here could take a result for the whole of a turn whose process still runs.
+        if n == last {
+            return Err(WorkerError::Unreachable(format!(
+                "turn {n} is settled by the pass's read of Vims, which has not done it yet"
+            )));
+        }
         let vims = self.client()?;
         let result = self.read_result(vims, &run, &entry, n)?;
         self.state
             .see_turn(workspace, n, TurnSeen::Ended(result.clone()));
-        text_of(n, &result)
+        text_of(n, &result, &self.scope.repo)
     }
 
     /// Carries on the launch the record holds, as far as Vims lets it this pass: the body, then
@@ -602,20 +658,20 @@ impl VimsWorker<'_> {
         ) {
             return Ok(());
         }
-        let Some(vims_id) = entry.vims_id.as_deref() else {
+        if entry.vims_id.is_none() {
             return Ok(());
-        };
+        }
         let dir = scripts::session_dir(session_id(run, entry.role));
+        // Whether the workspace runs is read once, the first time a call is to be sent.
+        let ready = Cell::new(None);
         if let Some(body) = &launch.body {
-            let key = key_of(run, entry, &Step::Body(n));
+            let step = Step::Body(n);
+            let key = key_of(run, entry, &step);
             let exec = scripts::body_exec(&dir, n, body);
-            let op = match self.launch_op(vims, workspace, vims_id, &key, &exec)? {
+            let sent = self.launch_op(vims, run, entry, &ready, &key, &exec)?;
+            let op = match sent {
                 Launching::Op(op) => op,
-                Launching::Wait => return Ok(()),
-                Launching::Refused(why) => {
-                    self.state.see_turn(workspace, n, TurnSeen::Refused(why));
-                    return Ok(());
-                }
+                other => return self.launch_stopped(vims, run, entry, &step, other),
             };
             let shown = match vims.operation(&op) {
                 Ok(shown) => shown,
@@ -636,6 +692,11 @@ impl VimsWorker<'_> {
                         }
                     })?;
                 }
+                // The body script moves a file into place, so it is safe to run again.
+                OpState::Failed | OpState::Cancelled if shown.exit_code.is_none() => {
+                    self.again(run, entry, &step)?;
+                    return Ok(());
+                }
                 _ => {
                     let why = logs_reason(
                         vims,
@@ -647,7 +708,8 @@ impl VimsWorker<'_> {
                 }
             }
         }
-        let key = key_of(run, entry, &Step::Turn(n));
+        let step = Step::Turn(n);
+        let key = key_of(run, entry, &step);
         // Sent already, by this holder or an earlier one: the view reads it.
         if self.state.op(workspace, &key).is_some() {
             return Ok(());
@@ -678,22 +740,83 @@ impl VimsWorker<'_> {
             }
         };
         let exec = scripts::launch_exec(&dir, n, &checkout, model, effort, resume, &launch.line);
-        if let Launching::Refused(why) = self.launch_op(vims, workspace, vims_id, &key, &exec)? {
-            self.state.see_turn(workspace, n, TurnSeen::Refused(why));
+        match self.launch_op(vims, run, entry, &ready, &key, &exec)? {
+            Launching::Op(_) => Ok(()),
+            other => self.launch_stopped(vims, run, entry, &step, other),
         }
-        Ok(())
     }
 
-    /// The operation of `key`: the one Vims took (found by the key), or the call sent now. A
-    /// call Vims refused is never sent under another attempt: it is `Refused`.
+    /// What follows a launch step that has no operation: a workspace asleep is started and the
+    /// step sent on a later pass; a step Vims refused for a precondition or a limit is moved to
+    /// its next attempt, since the same key only returns the old refusal, and the workspace is
+    /// started if it sleeps; any other refusal is a launch that never happened.
+    fn launch_stopped(
+        &self,
+        vims: &dyn Vims,
+        run: &RunId,
+        entry: &VimsWorkspace,
+        step: &Step,
+        launching: Launching,
+    ) -> Result<(), WorkerError> {
+        let workspace = workspace_id(run, entry.role);
+        match launching {
+            Launching::Op(_) | Launching::Wait => Ok(()),
+            Launching::Asleep => self.start_for_sleep(vims, run, entry.clone()),
+            Launching::Refused(why) => {
+                let n = match step {
+                    Step::Body(n) | Step::Turn(n) => *n,
+                    _ => return Ok(()),
+                };
+                self.state.see_turn(workspace, n, TurnSeen::Refused(why));
+                Ok(())
+            }
+            Launching::Again => {
+                let moved = self.again(run, entry, step)?;
+                let asleep = moved.vims_id.as_deref().is_some_and(|id| {
+                    matches!(
+                        vims.show(id).map(|shown| shown.state),
+                        Ok(WorkspaceState::Paused | WorkspaceState::Asleep)
+                    )
+                });
+                if asleep && !Rounds::of(&moved).at_rest() {
+                    self.start_for_sleep(vims, run, moved)?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// Whether the workspace runs, so a call may be sent to it: read once with `vims show`.
+    fn ready(&self, vims: &dyn Vims, entry: &VimsWorkspace, memo: &Cell<Option<Ready>>) -> Ready {
+        if let Some(ready) = memo.get() {
+            return ready;
+        }
+        let ready = match entry.vims_id.as_deref().map(|id| vims.show(id)) {
+            Some(Ok(shown)) => match shown.state {
+                WorkspaceState::Running => Ready::Run,
+                WorkspaceState::Paused | WorkspaceState::Asleep if !Rounds::of(entry).at_rest() => {
+                    Ready::Asleep
+                }
+                _ => Ready::Wait,
+            },
+            _ => Ready::Wait,
+        };
+        memo.set(Some(ready));
+        ready
+    }
+
+    /// The operation of `key`: the one Vims took (found by the key), or the call sent now, when
+    /// the workspace runs.
     fn launch_op(
         &self,
         vims: &dyn Vims,
-        workspace: WorkspaceId,
-        vims_id: &str,
+        run: &RunId,
+        entry: &VimsWorkspace,
+        ready: &Cell<Option<Ready>>,
         key: &str,
         exec: &Exec,
     ) -> Result<Launching, WorkerError> {
+        let workspace = workspace_id(run, entry.role);
         match op_by_key(vims, &self.state, workspace, key) {
             Ok(Some(op)) => return Ok(Launching::Op(op)),
             Ok(None) => {}
@@ -705,6 +828,15 @@ impl VimsWorker<'_> {
                 return Ok(Launching::Wait);
             }
         }
+        // Vims never took it. A workspace that does not run is not sent a call.
+        match self.ready(vims, entry, ready) {
+            Ready::Run => {}
+            Ready::Asleep => return Ok(Launching::Asleep),
+            Ready::Wait => return Ok(Launching::Wait),
+        }
+        let Some(vims_id) = entry.vims_id.as_deref() else {
+            return Ok(Launching::Wait);
+        };
         self.guard
             .check()
             .map_err(|lost| WorkerError::Failed(lost.to_string()))?;
@@ -712,6 +844,14 @@ impl VimsWorker<'_> {
             Ok(operation) => {
                 self.state.keep_op(workspace, key, &operation.id);
                 Launching::Op(operation.id)
+            }
+            // A refusal made no operation, and the same key would only return it: for a
+            // precondition (the workspace is not running) or a limit the step is sent under its
+            // next attempt; anything else is a launch that cannot happen.
+            Err(VimsError::Refused { refusal, .. })
+                if refusal.code == "PRECONDITION_FAILED" || refusal.limit.is_some() =>
+            {
+                Launching::Again
             }
             Err(error @ VimsError::Refused { .. }) => Launching::Refused(said(&error)),
             Err(error) => {

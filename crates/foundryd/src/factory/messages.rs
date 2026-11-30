@@ -609,6 +609,10 @@ pub fn time_limit_reason(worked_ms: u64, quiet_ms: Option<u64>) -> String {
 /// The public reason when the session a run had is gone.
 pub const SESSION_GONE: &str = "the session no longer exists";
 
+/// The public reason when a host could not launch a session's turn: the script that launches it
+/// ran, failed and left nothing behind. Its output is quoted under it.
+pub const TURN_REFUSED: &str = "the host could not launch the session's turn";
+
 /// The public reason of a run whose build session ended before it took its launch. A comment
 /// hides a whole id as a token, so the session is named by the first block of its id; the
 /// ledger keeps the whole id.
