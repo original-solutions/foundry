@@ -298,6 +298,20 @@ describe("ProjectFactoryControls", () => {
     expect(calls[1].body).toEqual({ on: true, paused: true, logins: ["bot"] });
   });
 
+  it("sends the login the daemon chose at turn-on in the very next change, before any settings arrive", async () => {
+    const c = controls({ on: false, logins: [], login: "", paused: false, priority: "normal" });
+    const calls = mockFetch(json(200, { unreadable: true, factory: { on: true, logins: ["•••"], login: "•••", paused: false }, default_login: "bot" }), json(200, { unreadable: false, factory: { on: true, logins: ["bot"], login: "bot", paused: true } }));
+    await renderApp(<c.Harness />);
+    fireEvent.click(c.toggle());
+    await waitFor(() => expect(calls).toHaveLength(1));
+    await c.ready();
+    expect(calls[0].body).toEqual({ on: true, paused: false });
+    expect(c.box().value).toBe("bot");
+    fireEvent.click(c.pause());
+    await waitFor(() => expect(calls).toHaveLength(2));
+    expect(calls[1].body).toEqual({ on: true, paused: true, logins: ["bot"] });
+  });
+
   it("keeps the login Save login sent, not the one held before, when the daemon answers it is unreadable", async () => {
     const c = controls({ on: true, logins: ["bot"], login: "bot", paused: false, priority: "normal" });
     const calls = mockFetch(json(200, { unreadable: true, factory: { on: true, logins: ["•••"], login: "•••", paused: false } }), json(200, { factory: { on: true, logins: ["bot2"], login: "bot2", paused: true } }));

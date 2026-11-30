@@ -2948,6 +2948,64 @@ mod view_tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_turn_on_with_no_login_answers_the_default_login_it_chose_and_one_that_named_a_login_answers_none()
+     {
+        let fleet = fleet(2, &format!("https://github.com/{REPO}"), None).await;
+        let (coordinator, other) = (&fleet[0], &fleet[1]);
+        coordinator
+            .secrets
+            .set(GITHUB_DEFAULT, "coord-bot")
+            .unwrap();
+        let (status, answer) = other
+            .post(
+                &project_path(),
+                Some(json!({ "on": true, "paused": false })),
+            )
+            .await;
+        assert_eq!(status, 200, "{answer}");
+        assert_eq!(answer["default_login"], json!("coord-bot"), "{answer}");
+        assert_eq!(answer["unreadable"], json!(false), "{answer}");
+        let (status, answer) = other
+            .post(
+                &project_path(),
+                Some(json!({ "on": true, "paused": true, "login": "named-bot" })),
+            )
+            .await;
+        assert_eq!(status, 200, "{answer}");
+        assert!(answer.get("default_login").is_none(), "{answer}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_default_login_is_answered_in_the_clear_when_the_store_stops_reading_after_the_check()
+     {
+        let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
+        let alone = &fleet[0];
+        alone.secrets.set(GITHUB_DEFAULT, "coord-bot").unwrap();
+        alone.secrets.readable_for(2);
+        let (status, said) = alone
+            .send(
+                "POST",
+                &project_path(),
+                Some(json!({ "on": true, "paused": false })),
+                &[],
+            )
+            .await;
+        assert_eq!(status, 200, "{said}");
+        let answer: Value = serde_json::from_str(&said).unwrap();
+        assert_eq!(answer["unreadable"], json!(true), "{answer}");
+        assert_eq!(
+            answer["factory"]["logins"],
+            json!([crate::secrets::HIDDEN_UNREADABLE]),
+            "{answer}"
+        );
+        assert_eq!(answer["default_login"], json!("coord-bot"), "{answer}");
+        assert_eq!(
+            factory_of(alone).map(|f| f.logins),
+            Some(vec!["coord-bot".to_owned()])
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_project_edit_that_is_not_what_the_route_takes_is_refused() {
         let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
         let alone = &fleet[0];
