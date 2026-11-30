@@ -610,7 +610,28 @@ fn a_supervisor_gone_with_no_result_or_a_result_that_says_error_is_an_interrupti
     assert_eq!(seen(&again).0, Some(SessionState::Failed));
     assert_eq!(rig.fake.calls().len(), calls + 1);
 
-    // A result that cannot be read is a turn lost.
+    // A published result whose bytes cannot be read is read again on the next passes; the
+    // third such read is a turn lost.
+    let rig = Rig::new();
+    launched(&rig);
+    for pass in 1..=3 {
+        let id = format!("op_probe{pass}");
+        let view = read(
+            &rig,
+            &rig.state,
+            TURN1_DONE,
+            RUNNING,
+            Some((&id, "gone published\nnot json\n")),
+        );
+        let shown = if pass < 3 {
+            SessionState::Working
+        } else {
+            SessionState::Failed
+        };
+        assert_eq!(seen(&view).0, Some(shown), "pass {pass}");
+    }
+    assert_eq!(execs(&rig, "foundry:probe").len(), 3);
+    // One read that fails, then one that reads: the turn ended as it said.
     let rig = Rig::new();
     launched(&rig);
     let view = read(
@@ -620,7 +641,15 @@ fn a_supervisor_gone_with_no_result_or_a_result_that_says_error_is_an_interrupti
         RUNNING,
         Some(("op_probe1", "gone published\nnot json\n")),
     );
-    assert_eq!(seen(&view).0, Some(SessionState::Failed));
+    assert_eq!(seen(&view).0, Some(SessionState::Working));
+    let view = read(
+        &rig,
+        &rig.state,
+        TURN1_DONE,
+        RUNNING,
+        Some(("op_probe2", &published(&result_json("ok")))),
+    );
+    assert_eq!(seen(&view).0, Some(SessionState::Idle));
 
     // An error result.
     let rig = Rig::new();

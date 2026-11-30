@@ -169,7 +169,10 @@ fn a_result_is_read_from_the_whole_text_or_its_last_line() {
     assert!(!read.error);
     assert!(read.denied.is_empty());
     let noticed = format!("Waiting for your agent profile\n{whole}\n");
-    assert_eq!(TurnResult::read(&noticed), Some(read));
+    assert_eq!(TurnResult::read(&noticed), Some(read.clone()));
+    // A line after it, as a login shell's logout may print, still leaves the result read.
+    let trailed = format!("{whole}\nlogout\n\n");
+    assert_eq!(TurnResult::read(&trailed), Some(read));
     assert_eq!(TurnResult::read("not json"), None);
     assert_eq!(TurnResult::read(""), None);
     assert_eq!(TurnResult::read("[1,2]"), None);

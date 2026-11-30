@@ -32,6 +32,10 @@ const UNREADABLE: &str =
 /// The name of the hold the holder renews while a turn runs.
 const HOLD: &str = "foundry";
 
+/// How many probes of a turn whose published result does not read are made before the turn is
+/// lost.
+const RESULT_READS: u32 = 3;
+
 /// Which of the two short keyless execs a held operation is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Slot {
@@ -64,6 +68,8 @@ pub(super) struct Turns {
     /// Each turn's launch operation that has finished, by its id: it cannot change, so it is
     /// read from Vims once.
     launched: HashMap<String, Operation>,
+    /// How many times each turn's published result has been probed and has not read.
+    unreadable: HashMap<u32, u32>,
     /// The keys of the sleep starts this holder wrote or first sent.
     starts: std::collections::BTreeSet<String>,
     /// This pass's read found the workspace put to sleep with a turn unfinished.
@@ -418,12 +424,27 @@ fn settle(
             Some(seen)
         }
         Probe::Gone { result } => {
-            let seen = result
-                .as_deref()
-                .and_then(TurnResult::read)
-                .map_or(TurnSeen::Lost, TurnSeen::Ended);
-            state.see_turn(workspace, n, seen.clone());
             state.set_flags(workspace, false, false);
+            let seen = match result.as_deref().map(TurnResult::read) {
+                Some(Some(read)) => TurnSeen::Ended(read),
+                // A result is published, which the supervisor does only for a JSON object, and
+                // its bytes did not read: they may have come back cut short or mixed with other
+                // output. It is probed again on the next passes; the last of
+                // [`RESULT_READS`] such reads is a turn lost, as one with no result is.
+                Some(None) => {
+                    let reads = state.turns(workspace, |t| {
+                        let reads = t.unreadable.entry(n).or_default();
+                        *reads += 1;
+                        *reads
+                    });
+                    if reads < RESULT_READS {
+                        return None;
+                    }
+                    TurnSeen::Lost
+                }
+                None => TurnSeen::Lost,
+            };
+            state.see_turn(workspace, n, seen.clone());
             Some(seen)
         }
     }

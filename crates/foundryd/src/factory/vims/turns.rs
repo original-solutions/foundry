@@ -458,14 +458,13 @@ pub struct TurnResult {
 const DENIED_LIMIT: usize = 120;
 
 impl TurnResult {
-    /// Reads a result from `text`: the whole text, else its last non-empty line, as the JSON
-    /// (a notice may come before it). An array of messages gives its last result message.
-    /// `None` when neither is Claude Code's result.
+    /// Reads a result from `text`: the whole text, else the last line that is Claude Code's
+    /// result, as the JSON (a notice may come before it, and a login shell's logout may print a
+    /// line after it). An array of messages gives its last result message. `None` when no
+    /// candidate is Claude Code's result.
     pub fn read(text: &str) -> Option<TurnResult> {
-        let last = text.lines().rev().find(|line| !line.trim().is_empty());
-        [Some(text), last]
-            .into_iter()
-            .flatten()
+        std::iter::once(text)
+            .chain(text.lines().rev().filter(|line| !line.trim().is_empty()))
             .find_map(|candidate| Self::from_json(&serde_json::from_str(candidate.trim()).ok()?))
     }
 
