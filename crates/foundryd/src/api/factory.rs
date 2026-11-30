@@ -3004,6 +3004,24 @@ mod view_tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_default_login_is_hidden_like_any_string_when_the_store_reads() {
+        let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
+        let alone = &fleet[0];
+        alone.secrets.set(GITHUB_DEFAULT, "coord-bot").unwrap();
+        alone.secrets.set("github:someone", "coord-bot").unwrap();
+        let (status, answer) = alone
+            .post(
+                &project_path(),
+                Some(json!({ "on": true, "paused": false })),
+            )
+            .await;
+        assert_eq!(status, 200, "{answer}");
+        assert_eq!(answer["unreadable"], json!(false), "{answer}");
+        assert!(!answer.to_string().contains("coord-bot"), "{answer}");
+        assert_eq!(answer["default_login"], json!("***"), "{answer}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn the_default_login_is_answered_in_the_clear_when_the_store_stops_reading_after_the_check()
      {
         let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
