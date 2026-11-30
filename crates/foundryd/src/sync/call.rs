@@ -16,9 +16,10 @@
 //! A call goes only to a machine in the machine list, heard from within [`OFFLINE_AFTER`], with
 //! an open record link that speaks the protocol its route needs ([`needs`]): [`UPDATES_SINCE`]
 //! for a machine's install, [`MACHINE_SETTINGS_SINCE`] for its secret or default login (a
-//! host's token needs the host's protocol, [`HOSTS_SINCE`](foundry_proto::messages::HOSTS_SINCE),
-//! and the machine's own record must report that host's token flag, which a build that refuses
-//! the name never writes), [`CALLS_SINCE`] for every other. Any other is refused before a link opens, so the refusal
+//! host's token needs the host's protocol, [`HOSTS_SINCE`], and the machine's own record must
+//! report that host's token flag, which a build that refuses the name never writes),
+//! [`HOSTS_SINCE`] for a project's host setting, [`CALLS_SINCE`] for every other. Any other is
+//! refused before a link opens, so the refusal
 //! changes nothing anywhere and an older machine is never sent one. No end ever logs a body.
 //!
 //! A route whose answer must leave before this daemon stops, a machine's install, asks for the
@@ -39,7 +40,7 @@ use bytes::Bytes;
 use foundry_proto::factory::HostKind;
 use foundry_proto::ids::MachineId;
 use foundry_proto::messages::{
-    CALLS_SINCE, Call, MACHINE_SETTINGS_SINCE, PROTOCOL, PeerMessage, UPDATES_SINCE,
+    CALLS_SINCE, Call, HOSTS_SINCE, MACHINE_SETTINGS_SINCE, PROTOCOL, PeerMessage, UPDATES_SINCE,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::{Receiver, Sender};
@@ -95,8 +96,8 @@ fn tokens_in(path: &str, body: &[u8]) -> Vec<HostKind> {
 /// The protocol a link must speak for a call to `path` with `body`: [`UPDATES_SINCE`] for a
 /// machine's install and [`MACHINE_SETTINGS_SINCE`] for a machine's secret or default login,
 /// which an older machine does not serve, except that a secret that may be a host's token
-/// ([`tokens_in`]) needs that host's protocol ([`HostKind::since`]); [`CALLS_SINCE`] for every
-/// other route. A secret's body that does not read as `{name}` fails closed: it needs the
+/// ([`tokens_in`]) needs that host's protocol ([`HostKind::since`]); [`HOSTS_SINCE`] for a
+/// project's host setting; [`CALLS_SINCE`] for every other route. A secret's body that does not read as `{name}` fails closed: it needs the
 /// highest protocol any host's token needs. A machine at that protocol may still be a build
 /// that refuses the name, so [`Peers::call`] also asks its own record whether it holds the
 /// token's flag.
@@ -109,6 +110,8 @@ fn needs(path: &str, body: &[u8]) -> u16 {
             .map(HostKind::since)
             .fold(MACHINE_SETTINGS_SINCE, u16::max),
         ["", "api", "machines", _, "github", "default"] => MACHINE_SETTINGS_SINCE,
+        // A project's host setting, which only a build at the hosts' protocol serves.
+        ["", "api", "projects", _, "host"] => HOSTS_SINCE,
         _ => CALLS_SINCE,
     }
 }
@@ -662,6 +665,16 @@ mod tests {
                 "{path}"
             );
         }
+    }
+
+    #[test]
+    fn a_projects_host_setting_needs_hosts_since() {
+        let id = uuid::Uuid::new_v4();
+        assert_eq!(needs(&format!("/api/projects/{id}/host"), b""), HOSTS_SINCE);
+        assert_eq!(
+            needs(&format!("/api/projects/{id}/factory"), b""),
+            CALLS_SINCE
+        );
     }
 
     #[test]

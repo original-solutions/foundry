@@ -4,8 +4,8 @@
 //! - `POST /api/machines/{id}/secrets` `{"name": "...", "value": "..."}`: stores a secret in
 //!   machine `{id}`'s secret store ([`store_value`]), `204` with no body. The names are
 //!   `gateway`, `gateway-management`, a host's token (`vims`) and `github:<login>`. A `gateway`
-//!   key is read by the next session start there, and the Vims token by the sessions started
-//!   after a restart. A `gateway-management` key that cleared what the gateway reader held
+//!   key is read by the next session start there, and the Vims token by the next call to `vims`
+//!   there, with no restart. A `gateway-management` key that cleared what the gateway reader held
 //!   ([`Reader::stored`]) is `200` `{"health_check": "next"}`, saying the next health check
 //!   reads it.
 //! - `POST /api/machines/{id}/github/default` `{"login": "..."}`: names the machine's default

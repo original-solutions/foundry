@@ -100,10 +100,10 @@
 //!   compared without case, keep the first.
 //! - `POST /api/projects/{id}/host` `{kind, on, paused, template, gate_template}` and an
 //!   optional `login`: the project's host setting for the host `kind` (`vims`; any other is
-//!   `422`), sent through the coordinator, `200 {host}` with the setting as the coordinator
-//!   wrote it: on a machine that does not coordinate, once its own copy holds the edit (waited
-//!   for up to five seconds; when it does not in time, the setting sent, with the login the
-//!   store held for the project before the edit, which may then be stale). The templates are
+//!   `422`), `200 {host}` with the setting as the coordinator wrote it, login included. The
+//!   coordinator writes the login, so the request is carried to the acting coordinator and
+//!   made there, as a turn-on of `POST /api/projects/{id}/factory` with no login is; one carried
+//!   to a machine that no longer acts is `503`, never carried on. The templates are
 //!   trimmed. A field left out or one it does not have is `422`, a
 //!   project not held is `404`, and an edit that breaks a project rule (a blank template while
 //!   on, an owner not listed, a host turned on beside the fleet switch, and so on) is `409`
@@ -121,7 +121,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use axum::Json;
 use axum::Router;
@@ -1298,6 +1297,7 @@ struct ProjectHostEdit {
 
 async fn project_host(
     State(view): State<Arc<View>>,
+    headers: HeaderMap,
     Path(id): Path<String>,
     body: Bytes,
 ) -> Result<Response, ApiError> {
@@ -1315,12 +1315,12 @@ async fn project_host(
     if !settings.projects.iter().any(|p| p.id == project) {
         return Err(ApiError::NotFound(format!("no project {project} here")));
     }
-    // The login the store held for the project before this edit: the answer's, when the edit's
-    // own copy does not arrive in time.
-    let before = settings
-        .project_host
-        .get(&project)
-        .map(|held| held.login.clone());
+    // The coordinator writes the login, so the edit is made there and answered with the setting
+    // as it stored it.
+    let path = format!("/api/projects/{project}/host");
+    if let Some(answer) = view.at_coordinator(&headers, &path, &body).await? {
+        return Ok(answer);
+    }
     let template = sent.template.trim().to_owned();
     let gate_template = sent.gate_template.trim().to_owned();
     let options = match kind {
@@ -1345,41 +1345,17 @@ async fn project_host(
             host: host.clone(),
         })
         .await?;
-    // The coordinator writes the login, so the answer is the setting as it was stored. On a
-    // machine that does not coordinate, its answer arrives before this machine's copy holds the
-    // edit: wait for the copy to hold the edit's stamp. When it does not in time, the answer is
-    // the setting sent, with the login the store held before the edit, which may be stale.
-    match held_at(&view, project, stamp).await {
-        Some(stored) => host = stored,
-        None => {
-            if let Some(login) = before {
-                host.login = login;
-            }
-        }
+    // Numbered here, so this machine's copy holds it already, unless the role moved on while
+    // the edit was made: then the answer is the setting as sent.
+    let key = StampKey::Setting(SettingKey::ProjectHost(project));
+    let held = on_store(&view.store, |store| store.settings()).await?;
+    if held.stamps.get(&key).is_some_and(|at| *at >= stamp)
+        && let Some(stored) = held.project_host.get(&project)
+    {
+        host = stored.clone();
     }
     view.answer_made(serde_json::json!({ "host": to_json(&host)? }))
         .await
-}
-
-/// How long [`held_at`] waits for this machine's copy of the settings to hold an edit.
-const HOLD_WITHIN: Duration = Duration::from_secs(5);
-
-/// The host setting of `project` once this machine's copy of the settings holds the edit
-/// stamped `stamp` or a later one, polled for at most [`HOLD_WITHIN`]; `None` when it does not
-/// in time, or the store cannot be read.
-async fn held_at(view: &View, project: ProjectId, stamp: Stamp) -> Option<ProjectHost> {
-    let key = StampKey::Setting(SettingKey::ProjectHost(project));
-    let until = tokio::time::Instant::now() + HOLD_WITHIN;
-    loop {
-        let settings = on_store(&view.store, |store| store.settings()).await.ok()?;
-        if settings.stamps.get(&key).is_some_and(|held| *held >= stamp) {
-            return settings.project_host.get(&project).cloned();
-        }
-        if tokio::time::Instant::now() >= until {
-            return None;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
 }
 
 #[cfg(test)]
@@ -3401,6 +3377,26 @@ mod view_tests {
         assert_eq!(status, 200, "{answer}");
         assert_eq!(answer["host"]["on"], json!(true), "{answer}");
         assert_eq!(answer["host"]["login"], json!("fleet-bot"), "{answer}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_project_host_edit_carried_to_a_machine_that_does_not_act_is_refused_and_sent_nowhere()
+     {
+        let fleet = fleet(2, &format!("https://github.com/{REPO}"), None).await;
+        let (coordinator, other) = (&fleet[0], &fleet[1]);
+        let (status, said) = other
+            .send(
+                "POST",
+                &host_path(),
+                Some(host_body(false, true, "portal", "")),
+                &[(CARRIED, "1")],
+            )
+            .await;
+        assert_eq!(status, 503, "{said}");
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        for machine in [coordinator, other] {
+            assert_eq!(host_of(machine), None);
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

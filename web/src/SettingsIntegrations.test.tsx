@@ -106,7 +106,8 @@ describe("SettingsIntegrations", () => {
     });
 
     it("puts the route's shape sentence beside the vCPU field", () => {
-      expect(refusalKey("the body is not owners, login and vcpu_limit, all of them")).toBe("vcpu_limit");
+      // The sentence `read_fields` in crates/foundryd/src/api/factory.rs sends for this route, word for word.
+      expect(refusalKey("the body must be exactly a JSON object of owners, login and vcpu_limit, each of the type it has")).toBe("vcpu_limit");
     });
 
     it("sends a vCPU limit of 1", async () => {

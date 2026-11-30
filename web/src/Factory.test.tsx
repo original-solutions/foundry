@@ -616,6 +616,26 @@ describe("Factory", () => {
       expect(within(project).getByRole("button", { name: "Stop #12" })).toBeDefined();
     });
 
+    it("shows Vims's pause when only the Vims switch is on, and puts the project on the line", async () => {
+      const paused: SharedSettings = { ...shared, project_host: { p1: { ...onVims.project_host!.p1, paused: true } } };
+      const s = vimsRun();
+      const { project } = await show(overview({ status: s, factory: off }), { p1: s }, [], () => {}, paused);
+      expect(within(project).getByText("Claims paused")).toBeDefined();
+      expect(within(project).getByRole("list", { name: "Line for foundry" })).toBeDefined();
+      expect(screen.getByText("across 1 project")).toBeDefined();
+    });
+
+    it("shows the fleet's pause, not Vims's, when both switches are on", async () => {
+      const vimsPaused: SharedSettings = { ...shared, project_host: { p1: { ...onVims.project_host!.p1, paused: true } } };
+      const fleetOn: ProjectFactory = { on: true, logins: ["bot"], login: "bot", paused: false, priority: "normal" };
+      const s = vimsRun();
+      const { project } = await show(overview({ status: s, factory: fleetOn }), { p1: s }, [], () => {}, vimsPaused);
+      expect(within(project).queryByText("Claims paused")).toBeNull();
+      cleanup();
+      const fleetPaused = await show(overview({ status: s, factory: { ...fleetOn, paused: true } }), { p1: s }, [], () => {}, onVims);
+      expect(within(fleetPaused.project).getByText("Claims paused")).toBeDefined();
+    });
+
     it("lists the workspaces still to be removed with both switches off", async () => {
       const s = status({ to_remove: [{ kind: "vims", run: RUN, name: "vims-ws-old" }] });
       const { project } = await show(overview({ status: s, factory: off }), { p1: s });

@@ -1133,9 +1133,7 @@ pub fn set_command(name: &str) -> ExitCode {
 /// daemon starts after a restart, the gateway's management key by the next gateway check, and
 /// every other secret, a GitHub token or App among them, at each use, so it needs no restart.
 fn stored_message(name: &str) -> String {
-    if name == VIMS {
-        format!("foundryd secret set {name}: stored; restart foundryd so new sessions use it")
-    } else if name == GATEWAY_MANAGEMENT {
+    if name == GATEWAY_MANAGEMENT {
         // The gateway reader keeps a key the gateway takes, and reads the store again while it
         // holds none or once the gateway refuses the one it holds.
         format!(
@@ -3906,17 +3904,14 @@ mod tests {
     }
 
     #[test]
-    fn storing_an_app_a_token_or_the_gateway_key_needs_no_restart_and_vims_does() {
-        for name in ["github-app:acme", "github:octocat", GATEWAY] {
+    fn storing_an_app_a_token_the_gateway_key_or_the_vims_token_needs_no_restart() {
+        // The Vims token is read from the store at each call to `vims` (`factory::vims::SignedIn`).
+        for name in ["github-app:acme", "github:octocat", GATEWAY, VIMS] {
             assert_eq!(
                 stored_message(name),
                 format!("foundryd secret set {name}: stored; no restart is needed")
             );
         }
-        assert_eq!(
-            stored_message(VIMS),
-            "foundryd secret set vims: stored; restart foundryd so new sessions use it"
-        );
         assert!(
             stored_message(GATEWAY_MANAGEMENT).contains("checks the gateway with it next"),
             "{}",

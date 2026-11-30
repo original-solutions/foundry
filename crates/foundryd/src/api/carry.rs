@@ -32,11 +32,12 @@
 //! machine: it runs here, where a handler refuses anything this machine does not own, and is
 //! never carried on. Every other request, and one that names nothing elsewhere, runs here.
 //!
-//! Three Factory view routes are taken from a peer too, and carried by their own handlers
+//! Four Factory view routes are taken from a peer too, and carried by their own handlers
 //! ([`super::factory::view_router`], [`crate::attention`]), never by this layer:
 //! `POST /api/factory/runs/{id}/stop`, to the machine believed to hold the run's lease,
 //! `POST /api/projects/{id}/factory`, to the acting coordinator when it must fill in its
-//! default login, and `POST /api/attention/run_stuck:{run}/retry`, to the acting coordinator,
+//! default login, `POST /api/projects/{id}/host`, to the acting coordinator, which writes the
+//! host's login, and `POST /api/attention/run_stuck:{run}/retry`, to the acting coordinator,
 //! which holds the project's login.
 //!
 //! The factory's worker routes ([`super::factory`]) are carried too, but never by this layer: a
@@ -101,7 +102,7 @@ enum Target {
     Worker(Worker),
     /// A Factory view route whose handler carries it: a stop, to the lease holder, a
     /// project's factory edit, to the acting coordinator when it must fill in its default
-    /// login, and a stuck run's retry, to the acting coordinator.
+    /// login, a project's host edit and a stuck run's retry, to the acting coordinator.
     View,
 }
 
@@ -188,7 +189,7 @@ fn target(path: &str) -> Option<Target> {
             run.parse::<foundry_proto::factory::RunId>().ok()?;
             Some(Target::View)
         }
-        ["projects", id, "factory"] => {
+        ["projects", id, "factory" | "host"] => {
             id.parse::<uuid::Uuid>().ok()?;
             Some(Target::View)
         }
@@ -606,6 +607,7 @@ mod tests {
         for path in [
             "/api/factory/runs/rawphp__softfac__8__1/stop".to_owned(),
             format!("/api/projects/{project}/factory"),
+            format!("/api/projects/{project}/host"),
         ] {
             assert!(carries(&path), "{path} is taken from a peer");
             assert!(matches!(target(&path), Some(Target::View)), "{path}");
@@ -615,7 +617,9 @@ mod tests {
             "/api/factory/runs/not-a-run/stop".to_owned(),
             "/api/factory/runs/rawphp__softfac__8__1".to_owned(),
             "/api/projects/not-an-id/factory".to_owned(),
+            "/api/projects/not-an-id/host".to_owned(),
             format!("/api/projects/{project}/remove"),
+            format!("/api/projects/{project}/host/more"),
             format!("/api/projects/{project}/factory/more"),
             "/api/factory/settings".to_owned(),
         ] {

@@ -124,7 +124,7 @@ import { SettingsPage } from "./SettingsPage";
  * The first-run page has no board, so there the strip holds the waiting list and the Fleet alerts group in place of the chip.
  *
  * Settings (`/settings`, `/settings/$category`, `/settings/machines/$machine`, `/settings/integrations/$integration`) takes the place of the
- * board: categories on the left in two groups, Fleet (Factory, Projects, Machines) and This browser
+ * board: categories on the left in two groups, Fleet (Factory, Projects, Machines, Integrations) and This browser
  * (Notifications, Appearance, Keyboard), each but Keyboard with a line of its current values (hidden
  * below 720px, where the nav is one row of categories), and the chosen category's page on the right. Changes to shared settings collect in a review bar and are saved
  * together; a browser setting saves as it changes. The Settings link (three sliders) at the right of the top bar, which carries a dot and goes to
