@@ -56,7 +56,7 @@ To see which credential a project uses, read the **GitHub credential** line in t
 
 ## Settings for the whole fleet
 
-Under the line, **Settings for every project** shows them all on one line, such as `opus · high effort · 2 runs at once · 3 gates at once · looks every 30s · feedback every 300s`. Click it to open **Settings → Factory**, where you change them. They apply to every project.
+Under the line, one line shows them all, such as `opus · high effort · 2 runs at once · 3 gates at once · looks every 30s · feedback every 300s`, followed by a **Factory settings** link. The link opens **Settings → Factory**, where you change them. They apply to every project.
 
 - **Pause claims**. Stops every project from claiming new issues. Runs already going carry on.
 - **Model** and **Effort**. What each build session starts with. Each is one word.

@@ -79,10 +79,19 @@ describe("Machines", () => {
     expect(within(states).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["1 needs you", "1 working", "1 ready"]);
   });
 
-  it("lists the machine's workspaces, each opening its most urgent terminal", async () => {
+  it("counts the machine's workspaces and sessions in one link to the board filtered to it, offline machines too", async () => {
     await show();
-    const link = within(card("studio")).getByRole("link", { name: /fix login/ });
-    expect(link.getAttribute("href")).toBe("/terminals/t2");
+    const link = within(card("studio")).getByRole("link", { name: "2 workspaces · 3 sessions" });
+    expect(link.getAttribute("href")).toBe(`/?machine=${ME}`);
+    expect(within(card("laptop")).getByRole("link", { name: "1 workspace · 1 session" }).getAttribute("href")).toBe(`/?machine=${OTHER}`);
+    // The workspaces are listed on the board, not on the card.
+    expect(within(card("studio")).queryByRole("list", { name: /Workspaces on/ })).toBeNull();
+    expect(within(card("studio")).queryByRole("link", { name: /fix login/ })).toBeNull();
+  });
+
+  it("says a machine with no workspaces has none, still as a link", async () => {
+    await renderApp(<Machines machines={fleet([sample(ME, 1)], settings({ machines: [{ id: ME, name: "studio", address: "" }] }))} history={{}} here={ME} connected />);
+    expect(within(card("studio")).getByRole("link", { name: "0 workspaces · 0 sessions" }).getAttribute("href")).toBe(`/?machine=${ME}`);
   });
 
   it("says an offline machine's terminals are unreachable until it is heard from, and its numbers are its last", async () => {
@@ -245,10 +254,11 @@ describe("Machines", () => {
       expect(within(head()).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["studio: sessions 3 at limit 3", "laptop: load 0.3 over limit 0.25"]);
     });
 
-    it("starts a task where Foundry chooses from the head, and on one machine from its card", async () => {
+    it("keeps the head's sentence but offers no New task button there, and starts a task on one machine from its card", async () => {
       const onCreate = await showRoom();
-      fireEvent.click(within(head()).getByRole("button", { name: "New task, Foundry chooses the machine" }));
-      expect(onCreate).toHaveBeenLastCalledWith("choose");
+      expect(head().textContent).toMatch(/laptop takes the next task/);
+      expect(within(head()).queryByRole("button")).toBeNull();
+      expect(screen.queryByRole("button", { name: "New task, Foundry chooses the machine" })).toBeNull();
       fireEvent.click(within(card("studio")).getByRole("button", { name: "New task here on studio" }));
       // This machine is the task box's default, named by no id.
       expect(onCreate).toHaveBeenLastCalledWith("");

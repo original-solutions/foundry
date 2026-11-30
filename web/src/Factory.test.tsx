@@ -472,9 +472,9 @@ describe("Factory", () => {
       await show(overview(), { p1: holding });
       expect(screen.queryByRole("form", { name: "Factory settings" })).toBeNull();
       expect(screen.getByText("opus · high effort · 2 runs at once · 3 gates at once · looks every 30s · feedback every 300s")).toBeDefined();
-      const link = screen.getByRole("link", { name: /Settings for every project/ });
+      const link = screen.getByRole("link", { name: "Factory settings" });
       expect(link.getAttribute("href")).toBe("/settings/factory");
-      expect(screen.queryByRole("button", { name: "Settings for every project" })).toBeNull();
+      expect(screen.queryByText(/Settings for every project/)).toBeNull();
     });
 
     it("says when claims are paused, for every project or for one", async () => {
