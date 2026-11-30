@@ -65,13 +65,13 @@ pub(super) async fn hook(
 }
 
 /// The text a hook carries that is kept whole for a factory session: a `Stop`'s
-/// `last_assistant_message`, a `Notification`'s `message` and what a `PermissionRequest` asks
-/// about ([`asked`]), empty when absent.
+/// `last_assistant_message`, a `Notification`'s `message`, and the call a `PermissionRequest`
+/// asks about or a `PreToolUse` makes, in the same words ([`asked`]), empty when absent.
 fn text_of(hook: Hook, payload: &serde_json::Value) -> String {
     let key = match hook {
         Hook::Stop | Hook::StopAwaitingBackground => "last_assistant_message",
         Hook::Notification => "message",
-        Hook::PermissionRequest => return asked(payload),
+        Hook::PermissionRequest | Hook::PreToolUse => return asked(payload),
         _ => return String::new(),
     };
     payload

@@ -2438,6 +2438,33 @@ exec "$agent" "$@""#;
         assert_eq!(f.state(id), Some(SessionState::WaitingForYou));
     }
 
+    /// The `PreToolUse` of the call a request asks about does not drop it, whichever of the two
+    /// Claude Code posts first: the question still names the call.
+    #[tokio::test]
+    async fn a_permission_prompt_names_its_call_when_the_calls_pre_tool_use_comes_after_the_request()
+     {
+        let f = Fx::new(&format!(
+            "{IDLE}- wait_prompt\n\
+             - hook: {{event: PermissionRequest, tool_name: Bash, \
+             tool_input: {{command: \"rm -rf \\\"$(cat x)\\\"\"}}}}\n\
+             - hook: {{event: PreToolUse, tool_name: Bash, \
+             tool_input: {{command: \"rm -rf \\\"$(cat x)\\\"\"}}}}\n\
+             - notify: \"Claude needs your permission\"\n- wait_input\n"
+        ))
+        .await;
+        let id = f
+            .start_factory(WorkspaceId::random(), ProjectId::random())
+            .await;
+
+        until("the question", || f.turn_of(id).is_some_and(|t| t.question)).await;
+
+        let asked = f.sessions.turn_text(id, 0).await.unwrap();
+        assert_eq!(
+            asked.question.as_deref(),
+            Some("Claude needs your permission\n\nTool: Bash\nCommand: rm -rf \"$(cat x)\"")
+        );
+    }
+
     /// A refused request is over once the agent makes its next call: a dialog that shows later
     /// in the same turn, for a call whose request was never posted, does not name it.
     #[tokio::test]

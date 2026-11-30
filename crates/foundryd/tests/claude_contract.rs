@@ -536,8 +536,9 @@ async fn a_factory_session_refuses_a_permission_request_and_never_waits_on_it() 
             )
         });
     assert_eq!(request["tool_name"], "Bash", "{request}");
-    // The call's `PreToolUse` comes before its request: `sessions` drops a kept request at the
-    // next `PreToolUse`, which would otherwise drop this one before a dialog could name it.
+    // The call's `PreToolUse` comes before its request, as Claude Code's hooks reference says.
+    // `sessions` keeps the request through its own call's `PreToolUse` in either order; this
+    // records which one Claude Code uses.
     let asked_at = hooks[submitted..stopped]
         .iter()
         .position(|hook| std::ptr::eq(hook, request))

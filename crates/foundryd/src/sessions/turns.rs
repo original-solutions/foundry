@@ -5,8 +5,8 @@
 //! file. A `UserPromptSubmit` adds one to the prompt count and takes the question away; a
 //! `Notification` that makes the session wait writes `question.txt`. A `PermissionRequest`
 //! writes what it asks about to `asked.txt`, which the question names when the dialog shows
-//! after all; the next call's `PreToolUse`, a prompt, a `Stop` and that question take it
-//! away. A session keeps the counts it `want`s in memory, and the counts its record holds as
+//! after all; the `PreToolUse` of another call, a prompt, a `Stop` and that question take
+//! it away. A session keeps the counts it `want`s in memory, and the counts its record holds as
 //! `stored`; both are read from the store when the daemon has not seen the session since it
 //! started.
 //!
@@ -39,7 +39,7 @@ const TURNS: &str = "turns";
 const QUESTION: &str = "question.txt";
 
 /// The file in a session's folder that holds what the newest permission request asked about,
-/// until the dialog shows, the next call starts, a prompt comes or the turn ends.
+/// until the dialog shows, another call starts, a prompt comes or the turn ends.
 const ASKED: &str = "asked.txt";
 
 /// The file in a session's folder that holds the counts it wants.
@@ -319,8 +319,8 @@ impl Inner {
     }
 
     /// Applies `hook` to a factory session, with `text`, which is `last_assistant_message` of
-    /// a `Stop`, `message` of a `Notification` and what a `PermissionRequest` asks about, and
-    /// empty for any other hook. `prepared` says whether [`Inner::prepare`] already succeeded
+    /// a `Stop`, `message` of a `Notification` and the call a `PermissionRequest` asks about or
+    /// a `PreToolUse` makes, and empty for any other hook. `prepared` says whether [`Inner::prepare`] already succeeded
     /// for this hook, and is set when it does, so a caller that tries again does not count the
     /// hook twice. A session that is not a live factory session just takes the event.
     pub(super) async fn hook_step(
@@ -371,13 +371,21 @@ impl Inner {
             Hook::PermissionRequest => {
                 self.write_file(asked_file(&folder), text).await?;
             }
-            // A new call: the request before it is over, so a dialog from here on is not about
-            // it. Claude Code's hooks reference runs `PreToolUse` before every call and
-            // `PermissionRequest` only when it is about to ask, so a call's `PreToolUse` comes
-            // first; no run here has shown that order yet (the ignored contract test checks it).
-            // One request is kept per session, whichever agent made it, and any agent's call
-            // drops it: keeping one per agent was left out of #624.
-            Hook::PreToolUse => remove(asked_file(&folder), "the asked file").await?,
+            // Another call: the request before it is over, so a dialog from here on is not
+            // about it. The `PreToolUse` of the very call the request asks about keeps it, as
+            // `text` names that call in the same words: Claude Code's hooks reference runs
+            // `PreToolUse` first, which no run here has shown yet, and either order keeps it.
+            // One request is kept per session, whichever agent made it, and any agent's other
+            // call drops it: keeping one per agent was left out of #624.
+            Hook::PreToolUse => {
+                let asked = asked_file(&folder);
+                if let Some(kept) = read_asked(id, asked.clone()).await? {
+                    let (hider, call) = (self.hider(), text.to_owned());
+                    if kept != blocking(move || hider.hide(&call)).await? {
+                        remove(asked, "the asked file").await?;
+                    }
+                }
+            }
             // Claude Code's notice after a minute idle is `Hook::IdleNotice`, which asks
             // nothing and writes no question.
             Hook::Notification => {
