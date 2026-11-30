@@ -130,7 +130,9 @@ The machine's card then shows them, such as `At most 3 sessions · load 1.5 per 
 
 ### Pause a machine
 
-Pause a machine when runs placed on it keep failing, for example because its service lost a setting, or when you want it to finish its work and take no more. Set **Max sessions** to 0, give the other two limits, and save. Placement then starts no new runs there, and no task you let Foundry choose a machine for. A task you start on the machine by name still starts. Runs already on the machine carry on, and the factory still sends gates to it, since a gate starts no session.
+Pause a machine when runs placed on it keep failing, for example because its service lost a setting, or when you want it to finish its work and take no more. Set **Max sessions** to 0, give the other two limits, and save. Placement then starts no new runs there, and no task you let Foundry choose a machine for. A task you start on the machine by name still starts, and runs already on the machine carry on.
+
+A pause does not stop gates. A gate starts no session, so the factory still sends gates to a paused machine, and since a paused machine is often the idlest, a gate may well go there. If gates fail there too, also set **Max load per core** below the machine's load, for example 0.001: Foundry skips a machine at its load limit for gates as well as runs. Set it back when the machine is fixed.
 
 The machine's card and its page say **Paused** while its session limit is 0.
 
