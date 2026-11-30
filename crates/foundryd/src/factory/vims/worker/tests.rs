@@ -3015,6 +3015,189 @@ fn the_wait_on_a_refusal_is_kept_as_a_span_open_while_it_lasts_and_closed_once_i
     assert_eq!(closed.waits_on, None);
 }
 
+/// The start of the waits the excused-time tests make, in seconds: far enough in that two hours
+/// before a pass is still positive.
+const WAITED_FROM: u64 = 10_000;
+
+impl Rig {
+    /// A worker under another lease generation, with a state of its own: another holder that
+    /// took the lease over, reading the records the store holds as synced ones.
+    fn holder(&self, generation: u64, state: Arc<VimsState>, now: u64) -> VimsWorker<'_> {
+        self.wall.store(now * 1_000, Ordering::SeqCst);
+        // A guard that lives as long as the test process: a few bytes a call.
+        let guard: &'static AlwaysHeld = Box::leak(Box::new(AlwaysHeld(generation)));
+        VimsWorker::read(
+            Some(self.spy.clone()),
+            state,
+            &self.store,
+            guard,
+            &self.hub,
+            Self::scope(),
+        )
+        .unwrap()
+        .with_wall(self.wall())
+        .paced(paced_room(100, now))
+    }
+
+    /// The excused spans of the newest record of run 7, and its generation.
+    fn recorded(&self) -> (u64, Vec<(u64, u64)>) {
+        let runs = self
+            .store
+            .lock()
+            .unwrap()
+            .host_runs("acme/widgets")
+            .unwrap();
+        let host = runs.into_iter().find(|h| h.run == run()).expect("a record");
+        let HostRunBody::Vims(vims) = host.body;
+        (host.generation, vims.excused)
+    }
+
+    /// The next factory version the store would give: two reads in a row differ by one when
+    /// nothing was written between them.
+    fn version(&self) -> u64 {
+        let mut store = self.store.lock().unwrap();
+        store.own_next_factory_version().unwrap()
+    }
+
+    /// Run 7's create, refused for quota at `WAITED_FROM`, then a pass (the worker's tidy) every
+    /// 10 minutes for `minutes` minutes.
+    fn waited_on_quota(&self, minutes: u64) {
+        self.on("templates show", TEMPLATE);
+        self.fake.on(
+            "new",
+            Reply::refused("QUOTA_EXCEEDED", "the quota is spent"),
+        );
+        self.paced(100, WAITED_FROM)
+            .create(VIMS, new_branch("fac/7-1", "main"))
+            .unwrap();
+        for k in 1..=minutes / 10 {
+            self.paced(100, WAITED_FROM + k * 600).tidy();
+        }
+    }
+
+    /// Vims takes the create at `at` seconds, the wait ends and the pass tidies.
+    fn quota_returns(&self, at: u64) {
+        self.on("new", NEW_OP);
+        let granted = self.paced(100, at);
+        Worker::grant(&granted, &run());
+        granted.advance(build_id()).unwrap();
+        granted.tidy();
+    }
+}
+
+/// What a run that began working at `now - 120 minutes` has worked, in milliseconds, by `now`
+/// seconds, as `place` excuses it.
+fn worked_by(place: &HostPlace, now: u64) -> u64 {
+    let now_ms = now * 1_000;
+    let seen = crate::factory::runs::progress::Seen {
+        working_since: Some(now_ms - 120 * 60_000),
+        ..Default::default()
+    };
+    crate::factory::runs::building::worked_ms(&seen, now_ms, &place.excused)
+}
+
+#[test]
+fn a_run_that_waited_an_hour_on_quota_is_not_over_its_limit_after_a_restart_and_one_that_did_not_wait_is()
+ {
+    let limit = 90 * 60_000;
+    let now = WAITED_FROM + 7_200;
+    let rig = Rig::new();
+    rig.waited_on_quota(60);
+    rig.quota_returns(WAITED_FROM + 3_600);
+    let restarted = rig.holder(3, Arc::default(), now);
+    let place = rig.place(&restarted);
+    assert!(worked_by(&place, now) <= limit, "{:?}", place.excused);
+
+    let rig = Rig::new();
+    rig.on("templates show", TEMPLATE);
+    rig.on("new", NEW_OP);
+    rig.paced(100, WAITED_FROM)
+        .create(VIMS, new_branch("fac/7-1", "main"))
+        .unwrap();
+    rig.paced(100, WAITED_FROM + 3_600).tidy();
+    let restarted = rig.holder(3, Arc::default(), now);
+    let place = rig.place(&restarted);
+    assert!(worked_by(&place, now) > limit, "{:?}", place.excused);
+}
+
+#[test]
+fn a_lease_move_keeps_the_excused_time_of_the_holder_before() {
+    let now = WAITED_FROM + 7_200;
+    let rig = Rig::new();
+    rig.waited_on_quota(60);
+    rig.quota_returns(WAITED_FROM + 3_600);
+    let (generation, spans) = rig.recorded();
+    assert_eq!(generation, 3);
+    assert_eq!(
+        spans,
+        [(WAITED_FROM * 1_000, (WAITED_FROM + 3_600) * 1_000)]
+    );
+    let second = rig.holder(4, Arc::default(), now);
+    let place = rig.place(&second);
+    assert_eq!(place.excused, spans);
+    // The second holder waits on its own, and its record still holds the first's span.
+    rig.fake.on(
+        "new",
+        Reply::refused("QUOTA_EXCEEDED", "the quota is spent"),
+    );
+    let Err(_) = second.create(VIMS, new_branch("fac/7-1", "main")) else {
+        panic!("a refused create waits");
+    };
+    rig.holder(4, second.state.clone(), now + 600).tidy();
+    rig.holder(4, second.state.clone(), now + 1_200).tidy();
+    let (generation, kept) = rig.recorded();
+    assert_eq!(generation, 4);
+    assert!(kept.contains(&spans[0]), "{kept:?}");
+    let third = rig.holder(5, Arc::default(), now + 1_200);
+    assert!(rig.place(&third).excused.contains(&spans[0]));
+}
+
+#[test]
+fn a_wait_still_open_is_recorded_once_it_has_grown_five_minutes_and_one_that_ended_at_the_next_pass()
+ {
+    let rig = Rig::new();
+    rig.on("templates show", TEMPLATE);
+    rig.fake.on(
+        "new",
+        Reply::refused("QUOTA_EXCEEDED", "the quota is spent"),
+    );
+    rig.paced(100, WAITED_FROM)
+        .create(VIMS, new_branch("fac/7-1", "main"))
+        .unwrap();
+    rig.paced(100, WAITED_FROM + 299).tidy();
+    assert_eq!(rig.recorded().1, []);
+    rig.paced(100, WAITED_FROM + 300).tidy();
+    assert_eq!(
+        rig.recorded().1,
+        [(WAITED_FROM * 1_000, (WAITED_FROM + 300) * 1_000)]
+    );
+    // A pass with nothing new writes no record.
+    rig.paced(100, WAITED_FROM + 400).tidy();
+    let before = rig.version();
+    rig.paced(100, WAITED_FROM + 500).tidy();
+    assert_eq!(rig.version(), before + 1, "no record was written");
+    // A wait that ended shortly after is recorded whatever its length.
+    rig.quota_returns(WAITED_FROM + 520);
+    assert_eq!(
+        rig.recorded().1,
+        [(WAITED_FROM * 1_000, (WAITED_FROM + 520) * 1_000)]
+    );
+    let before = rig.version();
+    rig.paced(100, WAITED_FROM + 900).tidy();
+    assert_eq!(rig.version(), before + 1, "a closed span is written once");
+}
+
+#[test]
+fn a_wait_under_five_minutes_that_ended_is_recorded_on_the_next_pass() {
+    let rig = Rig::new();
+    rig.waited_on_quota(0);
+    rig.quota_returns(WAITED_FROM + 60);
+    assert_eq!(
+        rig.recorded().1,
+        [(WAITED_FROM * 1_000, (WAITED_FROM + 60) * 1_000)]
+    );
+}
+
 #[test]
 fn a_hold_for_a_failing_condition_is_not_excused_and_one_for_room_is() {
     let rig = Rig::new();
