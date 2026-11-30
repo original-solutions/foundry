@@ -2301,6 +2301,7 @@ pub(crate) mod testing {
 
 #[cfg(test)]
 mod tests {
+    use foundry_proto::factory::HostKind;
     use foundry_proto::ids::MachineId;
 
     use super::testing::*;
@@ -3542,6 +3543,32 @@ mod tests {
             let intent = names.iter().rposition(|n| n == "step_changed").unwrap();
             let stuck = names.iter().position(|n| n == "stuck").unwrap();
             assert!(intent < stuck);
+        }
+
+        #[test]
+        fn a_stuck_comment_on_a_host_says_when_its_kept_workspace_is_removed_and_on_the_fleet_does_not()
+         {
+            for (host, says) in [(None, false), (Some(HostKind::Vims), true)] {
+                let mut rig = Rig::new();
+                rig.project.host = host;
+                let run = run_id(1);
+                building(&rig, &run);
+                let mut at = progress(&rig, &run, State::Building);
+                let _ = go_stuck(&rig.ctx(), ISSUE, &mut at, "c", stuck_stop(), None).unwrap();
+                let comments = rig.sim.comments();
+                let stuck = comments
+                    .iter()
+                    .find(|c| c.contains("Reason: the session said stuck"))
+                    .expect("a stuck comment");
+                assert!(stuck.starts_with(STUCK_HEADER), "{stuck}");
+                assert_eq!(
+                    stuck.contains(
+                        "Its Vims workspace is stopped and kept. It is removed when this issue leaves `factory:stuck`, or 14 days after the stop, whichever comes first."
+                    ),
+                    says,
+                    "{stuck}"
+                );
+            }
         }
 
         #[test]

@@ -3246,8 +3246,8 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use foundry_proto::factory::{
-        FactorySettings, FactoryStatus, MachineHeld, NotHolding, Priority, ProjectFactory, RunId,
-        SessionTurn,
+        FactorySettings, FactoryStatus, HostKind, HostWorkspace, MachineHeld, NotHolding, Priority,
+        ProjectFactory, RunId, SessionTurn,
     };
     use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
     use foundry_proto::record::{MachineSample, Record, Session, Workspace};
@@ -3264,8 +3264,8 @@ mod tests {
     use crate::factory::messages::Message;
     use crate::factory::runs::RunProject;
     use crate::factory::worker::{
-        AlwaysHeld, Call, CreateWorkspace, FakeWorker, Guard, LeaseLost, Lost, StoreView, Target,
-        Worker, WorkerError,
+        AlwaysHeld, Call, CreateWorkspace, FakeWorker, Guard, HostCall, LeaseLost, Lost, StoreView,
+        Target, Worker, WorkerError,
     };
     use crate::sessions::factory::{FactoryStart, SendRefused};
     use crate::sessions::turns::TurnText;
@@ -3413,10 +3413,13 @@ mod tests {
         /// Whether the host of a project on one answers this pass; `None` leaves the fleet's
         /// view as it is, which reads every host as not answering.
         host_online: Option<bool>,
+        /// The host's workspaces still to be removed, as its view gives them while
+        /// `host_online` is set.
+        to_remove: Vec<HostWorkspace>,
     }
 
     /// The fleet's view with a host that answers, or does not.
-    struct HostOnline<'a>(&'a StoreView, bool);
+    struct HostOnline<'a>(&'a StoreView, bool, &'a [HostWorkspace]);
 
     impl FleetView for HostOnline<'_> {
         fn workspaces_named(&self, p: ProjectId, n: &str) -> Vec<&Record<Workspace>> {
@@ -3451,6 +3454,9 @@ mod tests {
         }
         fn held(&self, target: Target) -> Option<&MachineHeld> {
             self.0.held(target)
+        }
+        fn to_remove(&self) -> Vec<HostWorkspace> {
+            self.2.to_vec()
         }
     }
 
@@ -3563,6 +3569,7 @@ mod tests {
                 memo: Memo::default(),
                 credential: None,
                 host_online: None,
+                to_remove: Vec::new(),
             }
         }
 
@@ -3586,7 +3593,11 @@ mod tests {
         }
 
         fn pass(&mut self) -> PassReport {
-            let hosted = HostOnline(&self.view, self.host_online.unwrap_or(false));
+            let hosted = HostOnline(
+                &self.view,
+                self.host_online.unwrap_or(false),
+                &self.to_remove,
+            );
             let view: &dyn FleetView = match self.host_online {
                 Some(_) => &hosted,
                 None => &self.view,
@@ -3744,6 +3755,52 @@ mod tests {
                     generation: 4
                 })
             );
+        }
+
+        #[test]
+        fn a_pass_that_holds_the_lease_carries_on_what_its_host_owes_once_and_one_that_does_not_never()
+         {
+            let tidies = |rig: &Rig| {
+                rig.worker
+                    .inner
+                    .host_calls()
+                    .iter()
+                    .filter(|(_, call)| *call == HostCall::Tidy)
+                    .count()
+            };
+            let mut rig = Rig::new();
+            rig.pass();
+            assert_eq!(tidies(&rig), 1);
+            rig.pass();
+            assert_eq!(tidies(&rig), 2);
+            rig.lease = LeaseState::Unknown { reason: "x" };
+            rig.guard = Box::new(Lost);
+            rig.pass();
+            assert_eq!(tidies(&rig), 2);
+        }
+
+        #[test]
+        fn the_status_lists_the_workspaces_its_host_still_has_to_remove() {
+            let mut rig = Rig::new();
+            rig.pass();
+            assert!(rig.status().to_remove.is_empty());
+            let left = HostWorkspace {
+                kind: HostKind::Vims,
+                run: RunId::new(REPO, 4, 1).unwrap(),
+                name: "fac/4-1".into(),
+                waits_on: Some(
+                    "Vims cannot be reached, so the workspace may still be running".into(),
+                ),
+            };
+            rig.host_online = Some(false);
+            rig.to_remove = vec![left.clone()];
+            rig.pass();
+            assert_eq!(rig.status().to_remove, vec![left]);
+            // A status that does not hold the lease lists none.
+            rig.lease = LeaseState::Unknown { reason: "x" };
+            rig.guard = Box::new(Lost);
+            rig.pass();
+            assert!(rig.status().to_remove.is_empty());
         }
 
         #[test]

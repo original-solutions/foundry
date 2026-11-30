@@ -1032,6 +1032,8 @@ fn sweep(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
     use std::time::Duration;
 
     use foundry_proto::ids::{MachineId, WorkspaceId};
@@ -3536,6 +3538,63 @@ mod tests {
                         workspaces: vec![ws()]
                     }
                 );
+            }
+
+            /// The stuck run's `finished` time, and a ledger whose wall clock reads `now`.
+            fn on_host_at(rig: &mut Rig, run: &RunId) -> (u64, Arc<AtomicU64>) {
+                rig.project.host = Some(foundry_proto::factory::HostKind::Vims);
+                let stopped = rig
+                    .events(run)
+                    .iter()
+                    .rev()
+                    .find(|e| e.event == "finished")
+                    .expect("a finished stuck run")
+                    .ms;
+                let now = Arc::new(AtomicU64::new(stopped));
+                let read = now.clone();
+                rig.ledger = rig
+                    .ledger
+                    .clone()
+                    .with_wall(Arc::new(move || read.load(AtomicOrdering::SeqCst)));
+                (stopped, now)
+            }
+
+            const DAYS_14: u64 = 14 * 24 * 60 * 60 * 1000;
+
+            #[test]
+            fn on_a_host_is_removed_14_days_after_the_stop_though_the_issue_is_still_stuck() {
+                let (mut rig, run) = stuck_run();
+                let (stopped, now) = on_host_at(&mut rig, &run);
+                now.store(stopped + DAYS_14 - 1, AtomicOrdering::SeqCst);
+                assert_eq!(pass(&rig, &run), ReconcileStep::Unchanged);
+                assert_eq!(archives(&rig), 0);
+                now.store(stopped + DAYS_14, AtomicOrdering::SeqCst);
+                assert_eq!(rig.sim.labels(), vec!["factory:stuck"]);
+                assert_eq!(
+                    pass(&rig, &run),
+                    ReconcileStep::Archived {
+                        workspaces: vec![ws()]
+                    }
+                );
+                assert_eq!(archives(&rig), 1);
+            }
+
+            #[test]
+            fn on_a_host_is_removed_before_14_days_once_the_issue_leaves_stuck() {
+                let (mut rig, run) = stuck_run();
+                on_host_at(&mut rig, &run);
+                rig.sim.set_labels(&["factory:ready"]);
+                assert!(matches!(pass(&rig, &run), ReconcileStep::Archived { .. }));
+            }
+
+            #[test]
+            fn on_the_fleet_is_kept_past_14_days_while_the_issue_is_stuck() {
+                let (mut rig, run) = stuck_run();
+                let (stopped, now) = on_host_at(&mut rig, &run);
+                rig.project.host = None;
+                now.store(stopped + 30 * DAYS_14, AtomicOrdering::SeqCst);
+                assert_eq!(pass(&rig, &run), ReconcileStep::Unchanged);
+                assert_eq!(archives(&rig), 0);
             }
 
             #[test]

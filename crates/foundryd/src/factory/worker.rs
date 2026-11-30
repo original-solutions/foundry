@@ -777,6 +777,8 @@ pub enum HostCall {
     Wake { workspace: WorkspaceId },
     /// [`Worker::keep`].
     Keep { workspace: WorkspaceId },
+    /// [`Worker::tidy`].
+    Tidy,
 }
 
 /// A worker that answers from a script and records every call, in order.
