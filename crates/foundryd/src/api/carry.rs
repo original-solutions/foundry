@@ -5,8 +5,13 @@
 //! - `POST /api/workspaces/{id}/sessions`, `/shells`, `/archive` and `/pr` for a workspace
 //!   another machine owns. An owner on a build from before `/pr` was carried answers it `400`,
 //!   as it answers any route it does not carry.
+//! - `POST /api/workspaces/{id}/changes` and `/commits/{hash}` for a workspace another machine
+//!   owns: the read of what its branch changed, and of one commit's diff, each answered as its
+//!   `GET` is. An owner on a build from before they were carried answers them `400`.
 //! - `POST /api/terminals/{id}/close` for a terminal another machine owns.
-//! - `POST /api/sessions/{id}/rename` for a session another machine owns.
+//! - `POST /api/sessions/{id}/rename` for a session another machine owns, and `POST
+//!   /api/sessions/{id}/trail`, the read of its steps, answered as its `GET` is. An owner on a
+//!   build from before the trail was carried answers it `400`.
 //! - `POST /api/machines/{id}/update` for another machine: it installs that machine's ready
 //!   release ([`super::machine_update`]), and goes only on a link that speaks
 //!   [`UPDATES_SINCE`](foundry_proto::messages::UPDATES_SINCE) or later.
@@ -143,11 +148,16 @@ fn target(path: &str) -> Option<Target> {
     let parts: Vec<&str> = path.strip_prefix("/api/")?.split('/').collect();
     match parts.as_slice() {
         ["workspaces"] => Some(Target::Create),
-        ["workspaces", id, "sessions" | "shells" | "archive" | "pr"] => {
+        [
+            "workspaces",
+            id,
+            "sessions" | "shells" | "archive" | "pr" | "changes",
+        ]
+        | ["workspaces", id, "commits", _] => {
             Some(Target::Workspace(WorkspaceId(id.parse().ok()?)))
         }
         ["terminals", id, "close"] => Some(Target::Terminal(TerminalId(id.parse().ok()?))),
-        ["sessions", id, "rename"] => Some(Target::Session(SessionId(id.parse().ok()?))),
+        ["sessions", id, "rename" | "trail"] => Some(Target::Session(SessionId(id.parse().ok()?))),
         ["machines", id, "update"]
         | ["machines", id, "secrets"]
         | ["machines", id, "github", "default"] => {
