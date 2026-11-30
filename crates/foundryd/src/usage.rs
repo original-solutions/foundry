@@ -457,6 +457,74 @@ mod tests {
         assert_ne!(rows(&store)[0].at, kept, "the 60th tick deletes it");
     }
 
+    /// A reader that counts its reads and always reads cpu 10, memory 20.
+    struct Counting(Arc<std::sync::atomic::AtomicUsize>);
+
+    impl Reader for Counting {
+        fn read(&mut self) -> Result<Reading, String> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            ok(10.0, 20.0)
+        }
+    }
+
+    /// Each tick runs on the blocking pool, so wait in real time, up to 5 s, for `reads` to
+    /// reach `n`, and give what it is then.
+    async fn reads_reach(reads: &std::sync::atomic::AtomicUsize, n: usize) -> usize {
+        for _ in 0..1_000 {
+            if reads.load(Ordering::SeqCst) >= n {
+                break;
+            }
+            tokio::task::yield_now().await;
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        reads.load(Ordering::SeqCst)
+    }
+
+    async fn settle() {
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn run_primes_at_once_and_records_a_row_a_minute_later() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Mutex::new(
+            Store::open(dir.path().join("foundry.db")).unwrap(),
+        ));
+        let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let recorder = Recorder::new(Counting(reads.clone()), || TEN + 30);
+        let task = tokio::spawn(run_with(store.clone(), recorder));
+
+        assert_eq!(reads_reach(&reads, 1).await, 1, "a first tick at once");
+        settle().await;
+        assert_eq!(rows(&store), vec![], "the first tick only primes");
+
+        tokio::time::advance(USAGE_EVERY - Duration::from_millis(100)).await;
+        settle().await;
+        assert_eq!(reads.load(Ordering::SeqCst), 1, "no tick before the minute");
+
+        tokio::time::advance(Duration::from_millis(100)).await;
+        assert_eq!(reads_reach(&reads, 2).await, 2);
+        for _ in 0..1_000 {
+            if !rows(&store).is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(
+            rows(&store),
+            vec![UsageRow {
+                at: TEN,
+                cpu: 10.0,
+                memory: 20.0
+            }],
+            "one recorder keeps its priming from tick to tick"
+        );
+
+        task.abort();
+    }
+
     #[test]
     fn this_machine_reads_as_percentages() {
         let mut reader = SystemReader::default();
