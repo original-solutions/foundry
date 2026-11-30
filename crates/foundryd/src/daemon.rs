@@ -285,11 +285,11 @@ async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
     peers.serve_terminals(terminals.clone());
     peers.serve_calls(loopback(port));
     // Peers hold the coordinator weakly; this binding keeps it for the daemon's life.
-    let coordinator = Arc::new(crate::coordinator::Coordinator::new(
-        me,
-        store.clone(),
-        peers.clone(),
-    ));
+    let coordinator = Arc::new(
+        crate::coordinator::Coordinator::new(me, store.clone(), peers.clone()).with_vims(Arc::new(
+            crate::factory::vims::SignedIn::new(secrets.clone(), clock::system()),
+        )),
+    );
     peers.coordinate(coordinator.clone());
     // One freshness for the daemon's life: the peers tell it of each status they store, and the
     // attention list reads it.

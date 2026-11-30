@@ -3233,6 +3233,13 @@ async fn a_branch_name_that_is_no_plain_branch_is_unprocessable() {
 }
 
 #[tokio::test]
+async fn no_default_branch_is_unprocessable_and_asks_for_the_branch() {
+    assert_answered(WorkspaceError::NoDefaultBase, 422).await;
+    let (_, body) = answered(ApiError::Workspace(WorkspaceError::NoDefaultBase)).await;
+    assert!(body.contains("name the branch to start from"), "{body}");
+}
+
+#[tokio::test]
 async fn a_commit_that_is_no_full_commit_id_is_unprocessable() {
     assert_answered(WorkspaceError::NotACommitId("abc123".into()), 422).await;
 }

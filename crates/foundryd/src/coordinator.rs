@@ -39,6 +39,23 @@
 //! neither check holds across a split. An edit with no id, from a machine before
 //! [`ANSWERS_SINCE`], is numbered unchecked: nobody answers it, so a refusal would drop it unseen.
 //!
+//! The host rules keep a project from being half on the fleet and half on a host. Its
+//! `factory:<project>` and `host:<project>` switches are never both turned on, in either order.
+//! A host setting is taken only for a project whose repo's owner the host builds for (for Vims,
+//! `host:vims.owners`), and the project's login is never edited: turning the host on writes it
+//! from the fleet's setting. A host is turned on only when every machine in the machine list
+//! speaks [`HOSTS_SINCE`] or later, the template is not blank, the project has no run that has
+//! not ended (while the host was off, every run was a fleet run), this machine holds the login's
+//! token, and the host itself, asked with the store's lock released, names the login for the
+//! repo's owner and has the templates ([`crate::factory::vims::rules`] for Vims). It is turned
+//! off, or given other templates, only when the project has no run that has not ended (a run
+//! waiting on a pull request or stuck included) and no workspace is still to be removed from
+//! it. A project is removed, or has its repo changed, only while its host switch is off and no
+//! workspace is still to be removed from its host, and an owner is taken out of the host's owners
+//! only while no project of that owner has its host switch on. The calls to the host for a
+//! turn-on end within [`ASK_LIMIT`], else the turn-on is refused. Each refusal is a fixed phrase
+//! that names the rule and no setting value.
+//!
 //! [`Coordinator`] runs this on a machine. Record links hand it every copy of the settings a
 //! peer sends and every edit forwarded to this machine ([`crate::sync::Peers::coordinate`]).
 //! A machine that comes to act numbers nothing until it has taken a copy from every other
@@ -68,6 +85,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use foundry_proto::factory::{HostKind, HostOptions, HostSettings, ProjectHost};
 use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::messages::{ANSWERS_SINCE, FACTORY_SINCE, HOSTS_SINCE};
 use foundry_proto::record::{Record, Workspace};
@@ -77,6 +95,10 @@ use foundry_proto::settings::{
 use serde::Serialize;
 use tokio::time::Instant;
 
+use crate::factory::github_repo;
+use crate::factory::ledger::events::names::FINISHED;
+use crate::factory::vims::Vims;
+use crate::factory::vims::rules::{self, VimsAsk};
 use crate::store::{Store, StoreError};
 use crate::sync::{OFFLINE_AFTER, Peers, Unsent, lock, on_store};
 
@@ -98,6 +120,18 @@ const KEEP_FORWARDED: Duration = OFFLINE_AFTER.saturating_mul(2);
 /// window matters only when the role moves before the resend: then it must cover what the fleet
 /// numbered in between.
 const NUMBERED_KEPT: u64 = 128;
+
+/// How many times a turn-on is checked with Vims before it is refused for the project changing
+/// under it each time ([`Coordinator::number`]).
+const ASKS: usize = 3;
+
+/// How long the calls to Vims for one turn-on may take together, all the asks of one numbering
+/// included. An edit may have waited [`OFFLINE_AFTER`] before it is numbered, and its sender
+/// gives up [`KEEP_FORWARDED`] after it arrived, twice that, so what is left when Vims is asked
+/// is at least [`OFFLINE_AFTER`]. This sits well under it, so a slow Vims is answered with a
+/// refusal the sender sees, not with the silence of [`CoordinatorError::NoAnswer`], which leaves
+/// open whether the edit was numbered.
+const ASK_LIMIT: Duration = Duration::from_secs(10);
 
 /// Why an edit was not made.
 #[derive(Debug, thiserror::Error)]
@@ -174,6 +208,11 @@ pub struct Coordinator {
     queue: Mutex<Queue>,
     /// What this machine knows of each id it waits on, or waited on within [`KEEP_FORWARDED`].
     known: Mutex<BTreeMap<EditId, Known>>,
+    /// The Vims this machine asks before it numbers a turn-on ([`breaks`]). With none, a turn-on
+    /// that reaches the checks Vims answers is refused.
+    vims: Option<Arc<dyn Vims>>,
+    /// How long the calls to Vims for one turn-on may take together: [`ASK_LIMIT`].
+    ask_limit: Duration,
 }
 
 impl Coordinator {
@@ -187,7 +226,23 @@ impl Coordinator {
             started: Instant::now(),
             queue: Mutex::new(Queue::default()),
             known: Mutex::new(BTreeMap::new()),
+            vims: None,
+            ask_limit: ASK_LIMIT,
         }
+    }
+
+    /// The coordinator giving the calls to Vims for one turn-on `limit` in place of [`ASK_LIMIT`],
+    /// for tests.
+    #[cfg(test)]
+    fn with_ask_limit(mut self, limit: Duration) -> Self {
+        self.ask_limit = limit;
+        self
+    }
+
+    /// The coordinator asking `vims` whether a project may be turned onto it.
+    pub fn with_vims(mut self, vims: Arc<dyn Vims>) -> Self {
+        self.vims = Some(vims);
+        self
     }
 
     /// The machine that holds the role, as this machine sees it now.
@@ -385,6 +440,9 @@ impl Coordinator {
         let mut write_logged: Option<String> = None;
         let mut ignored = false;
         let mut broke_logged = false;
+        // What Vims said of this edit's turn-on, kept across the rounds so a refusal held back
+        // does not ask Vims again every step.
+        let mut asked: Option<(VimsAsk, Result<(), String>)> = None;
         loop {
             let answered = self.known().get(&id).and_then(|known| known.answer.clone());
             if let Some(Outcome::Numbered { stamp }) = answered {
@@ -429,7 +487,7 @@ impl Coordinator {
                         // A failed write here is a cause to refuse; a failed read says nothing
                         // of the id. Any other failure ends only this machine's own edit that
                         // was never sent; otherwise it is logged and tried again.
-                        Next::Number => match self.number(Some(id), &edit).await {
+                        Next::Number => match self.number_with(Some(id), &edit, &mut asked).await {
                             Ok(stamp) => return Ok(self.settled(id, stamp)),
                             // A rule refusal follows the same rule as a failed write; this
                             // machine's own edit never sent fails with it.
@@ -437,7 +495,7 @@ impl Coordinator {
                                 if self.may_refuse(id, from, Cause::Here)
                                     || (from.is_none() && sent.is_none())
                                 {
-                                    return Err(self.conflict(why));
+                                    return Err(self.conflict(&why));
                                 }
                                 if !broke_logged {
                                     broke_logged = true;
@@ -680,32 +738,77 @@ impl Coordinator {
     /// Gives the edit the next number, on the copy held at that moment, unless that copy
     /// already holds a stamp for its `id`, which is returned. An edit with an id that breaks a
     /// project rule in that copy and store ([`breaks`]) is not numbered; one with none is not
-    /// checked.
+    /// checked. See [`Coordinator::number_with`].
     async fn number(&self, id: Option<EditId>, edit: &Edit) -> Result<Stamp, Unnumbered> {
+        self.number_with(id, edit, &mut None).await
+    }
+
+    /// [`Coordinator::number`], keeping in `answer` what Vims said of a turn-on, so a caller that
+    /// numbers the same edit again does not ask again while the project asks the same.
+    ///
+    /// A turn-on that passes every rule that reads only this machine's copy and store is checked
+    /// with Vims, which is asked with the store's lock released, as the calls can take as long
+    /// as [`ASK_LIMIT`]. The edit is then judged again on the copy held by then, and the answer
+    /// is used only if what it was asked is what that copy now asks; else Vims is asked again,
+    /// up to [`ASKS`] times within the one [`ASK_LIMIT`].
+    async fn number_with(
+        &self,
+        id: Option<EditId>,
+        edit: &Edit,
+        answer: &mut Option<(VimsAsk, Result<(), String>)>,
+    ) -> Result<Stamp, Unnumbered> {
         let me = self.me;
-        let edit = edit.clone();
-        on_store(&self.store, move |store| {
-            let held = store.settings().map_err(Unnumbered::read)?;
-            if let Some(stamp) = id.and_then(|id| held.numbered.get(&id)) {
-                return Ok(*stamp);
-            }
-            if id.is_some()
-                && let Some(why) = breaks(store, &held, &edit).map_err(Unnumbered::read)?
-            {
-                return Err(Unnumbered::Breaks(why));
-            }
-            let mut next = numbered(&held, &edit, me);
-            let stamp = Stamp {
-                seq: next.seq,
-                by: me,
+        let mut protocols = lock(&self.speaks).clone();
+        protocols.extend(self.peers.protocols());
+        let until = Instant::now() + self.ask_limit;
+        let mut asks = 0;
+        loop {
+            let edit = edit.clone();
+            let facts = Facts {
+                me,
+                protocols: protocols.clone(),
+                vims: answer.clone(),
             };
-            if let Some(id) = id {
-                remember(&mut next, id, stamp);
+            let asked = on_store(&self.store, move |store| {
+                let held = store.settings().map_err(Unnumbered::read)?;
+                if let Some(stamp) = id.and_then(|id| held.numbered.get(&id)) {
+                    return Ok(Numbering::Numbered(*stamp));
+                }
+                let edit = if id.is_some() {
+                    match breaks(store, &held, &edit, &facts).map_err(Unnumbered::read)? {
+                        Verdict::Holds(edit) => edit,
+                        Verdict::Breaks(why) => return Err(Unnumbered::Breaks(why)),
+                        Verdict::Ask(turn_on) => return Ok(Numbering::Ask(turn_on)),
+                    }
+                } else {
+                    edit
+                };
+                let mut next = numbered(&held, &edit, me);
+                let stamp = Stamp {
+                    seq: next.seq,
+                    by: me,
+                };
+                if let Some(id) = id {
+                    remember(&mut next, id, stamp);
+                }
+                store.apply_settings(next).map_err(Unnumbered::write)?;
+                Ok(Numbering::Numbered(stamp))
+            })
+            .await?;
+            let turn_on = match asked {
+                Numbering::Numbered(stamp) => return Ok(stamp),
+                Numbering::Ask(turn_on) => turn_on,
+            };
+            let Some(vims) = self.vims.clone() else {
+                return Err(Unnumbered::Breaks(rules::no_client(&turn_on)));
+            };
+            if asks == ASKS {
+                return Err(Unnumbered::Breaks(rules::changed_while_asked(&turn_on)));
             }
-            store.apply_settings(next).map_err(Unnumbered::write)?;
-            Ok(stamp)
-        })
-        .await
+            asks += 1;
+            let result = rules::ask_vims(vims, turn_on.clone(), until).await;
+            *answer = Some((turn_on, result));
+        }
     }
 
     /// The settings held, and whether a copy of them was taken from `from` after `arrived`,
@@ -965,7 +1068,7 @@ enum Unnumbered {
     /// for the id, or from the read.
     Store { error: StoreError, write: bool },
     /// The edit breaks a project rule, for this fixed phrase ([`breaks`]).
-    Breaks(&'static str),
+    Breaks(String),
 }
 
 impl Unnumbered {
@@ -981,26 +1084,341 @@ impl Unnumbered {
     }
 }
 
+/// What one try at numbering an edit came to, when it did not break a rule.
+enum Numbering {
+    /// The edit holds the stamp.
+    Numbered(Stamp),
+    /// The edit is a turn-on, or a change of templates with Vims on, that waits on Vims's answer
+    /// to this.
+    Ask(VimsAsk),
+}
+
+/// What [`breaks`] found of an edit.
+enum Verdict {
+    /// No rule is broken: number this edit, which is the one given with a login written in.
+    Holds(Edit),
+    /// A rule is broken, for this fixed phrase.
+    Breaks(String),
+    /// Every rule that reads this machine's copy and store holds, and the edit is a turn-on, or a
+    /// change of templates with Vims on, that Vims has still to answer.
+    Ask(VimsAsk),
+}
+
+/// What [`breaks`] knows beside the copy and the store.
+struct Facts {
+    /// This machine, which a turn-on does not wait on for its protocol.
+    me: MachineId,
+    /// The protocol each machine speaks, as far as this machine knows: the newest of its open
+    /// links, else that of its last copy of the settings.
+    protocols: BTreeMap<MachineId, u16>,
+    /// What Vims answered for an ask, with what it was asked. It is used only for the ask the
+    /// copy makes now.
+    vims: Option<(VimsAsk, Result<(), String>)>,
+}
+
 /// The project rule `edit` breaks in `held` and the workspaces `store` holds, as a fixed phrase
-/// that names no setting value, or `None`. A project for an id `held` does not hold breaks it
-/// when another project has its name, compared trimmed and in any case. Removing a project
-/// breaks it while a live workspace in `store`, from any machine, was made from it. An entry
+/// that names no setting value, or the edit to number. A project for an id `held` does not hold
+/// breaks it when another project has its name, compared trimmed and in any case. Removing a
+/// project breaks it while a live workspace in `store`, from any machine, was made from it, while
+/// its host switch is on and while a workspace of it is still to be removed from a host. An entry
 /// for a machine `held` shows removed breaks the rule that a removal is one-way.
+///
+/// The host rules keep a project from being half on the fleet and half on a host
+/// ([`project_host`], [`host_refusal`]): the switches `factory:<project>` and `host:<project>`
+/// are never both turned on, a host is turned on only when it is safe to, and not turned off, or
+/// given other templates, while its runs have not ended or a workspace is left on it.
 fn breaks(
     store: &Store,
     held: &SharedSettings,
     edit: &Edit,
-) -> Result<Option<&'static str>, StoreError> {
-    Ok(match edit {
+    facts: &Facts,
+) -> Result<Verdict, StoreError> {
+    if let Edit::SetProjectHost { project, host } = edit {
+        return project_host(store, held, *project, host, facts);
+    }
+    Ok(match host_refusal(store, held, edit)? {
+        Some(why) => Verdict::Breaks(why),
+        None => Verdict::Holds(edit.clone()),
+    })
+}
+
+/// The rule `edit` breaks that is not a rule of one project's host setting ([`project_host`]).
+fn host_refusal(
+    store: &Store,
+    held: &SharedSettings,
+    edit: &Edit,
+) -> Result<Option<String>, StoreError> {
+    let why = match edit {
         Edit::SetProject { project } if !held.projects.iter().any(|p| p.id == project.id) => held
             .project_named(&project.name)
-            .map(|_| "holds another project with that name"),
-        Edit::RemoveProject { id } => (!holding(store, *id)?.is_empty())
-            .then_some("holds a live workspace made from that project"),
-        Edit::SetMachine { machine } if crate::join::is_removed(held, machine.id) => {
-            Some("holds that machine removed from the machine list")
+            .map(|_| "holds another project with that name".to_owned()),
+        Edit::SetProject { project } => {
+            let prev = held.projects.iter().find(|p| p.id == project.id);
+            match prev.filter(|prev| repo_key(&prev.repo) != repo_key(&project.repo)) {
+                Some(_) => keeps_repo(store, held, project.id)?,
+                None => None,
+            }
         }
+        Edit::RemoveProject { id } => {
+            if !holding(store, *id)?.is_empty() {
+                Some("holds a live workspace made from that project".to_owned())
+            } else if let Some(host) = held.project_host.get(id).filter(|host| host.on) {
+                Some(format!(
+                    "cannot remove a project while its {} switch is on",
+                    host.kind()
+                ))
+            } else if left_on_host(store, *id)? {
+                Some(still_to_remove(
+                    "remove a project",
+                    held.project_host.get(id),
+                ))
+            } else {
+                None
+            }
+        }
+        Edit::SetMachine { machine } if crate::join::is_removed(held, machine.id) => {
+            Some("holds that machine removed from the machine list".to_owned())
+        }
+        Edit::SetProjectFactory { project, factory }
+            if factory.on && !held.project_factory.get(project).is_some_and(|f| f.on) =>
+        {
+            held.project_host
+                .get(project)
+                .filter(|host| host.on)
+                .map(|host| {
+                    format!(
+                        "cannot turn the fleet switch (factory:<project>) on while the {} switch \
+                     (host:<project>) is on",
+                        host.kind()
+                    )
+                })
+        }
+        Edit::SetHost {
+            settings: HostSettings::Vims(new),
+        } => owner_in_use(held, new).then(|| rules::OWNER_IN_USE.to_owned()),
         _ => None,
+    };
+    Ok(why)
+}
+
+/// The reason a project may not `action` while a workspace of it is still to be removed from its
+/// host. `host` is the project's host setting, which names the kind when there is one.
+fn still_to_remove(action: &str, host: Option<&ProjectHost>) -> String {
+    let from = host.map_or_else(|| "its host".to_owned(), |host| host.kind().to_string());
+    format!("cannot {action} while a workspace of the project is still to be removed from {from}")
+}
+
+/// The repo at `url` as runs and owners fold it: `owner/name` in lower case for a GitHub clone
+/// URL in any spelling, else the URL trimmed and in lower case.
+fn repo_key(url: &str) -> String {
+    github_repo(url).map_or_else(
+        || url.trim().to_ascii_lowercase(),
+        |repo| repo.to_ascii_lowercase(),
+    )
+}
+
+/// The reason the repo of `project` may not change, when it may not: its host switch is on, or a
+/// workspace of it is still to be removed. A host built a workspace from the repo, and its runs
+/// are read by it.
+fn keeps_repo(
+    store: &Store,
+    held: &SharedSettings,
+    project: ProjectId,
+) -> Result<Option<String>, StoreError> {
+    let host = held.project_host.get(&project);
+    if let Some(host) = host.filter(|host| host.on) {
+        return Ok(Some(format!(
+            "cannot change a project's repo while its {} switch is on",
+            host.kind()
+        )));
+    }
+    Ok(left_on_host(store, project)?.then(|| still_to_remove("change a project's repo", host)))
+}
+
+/// Whether `new` takes out of the owners Vims builds for one that a project with Vims on has.
+fn owner_in_use(held: &SharedSettings, new: &foundry_proto::factory::VimsSettings) -> bool {
+    let was = rules::owners(held);
+    held.project_host
+        .iter()
+        .filter(|(_, host)| host.on && host.kind() == HostKind::Vims)
+        .filter_map(|(id, _)| held.projects.iter().find(|p| p.id == *id))
+        .filter_map(|project| rules::owner_of(&project.repo))
+        .any(|owner| rules::owner_listed(&was, &owner) && !rules::owner_listed(&new.owners, &owner))
+}
+
+/// Whether the project has a run that has not ended: one with no `finished` event, which a run
+/// that waits on a pull request or is stuck has not. Read of the repo, `url` its clone URL.
+fn run_not_ended(store: &Store, url: &str) -> Result<bool, StoreError> {
+    let Some(repo) = github_repo(url) else {
+        return Ok(false);
+    };
+    for run in store.runs_of(&repo)? {
+        if !store.run_has_event(&run, FINISHED)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether a workspace of `project` is still to be removed from a host, as the lease holder says:
+/// the statuses that hold the lease at the highest generation among those that hold it.
+fn left_on_host(store: &Store, project: ProjectId) -> Result<bool, StoreError> {
+    let statuses = store.statuses(project)?;
+    let newest = statuses
+        .iter()
+        .filter(|(_, status)| status.holds)
+        .map(|(_, status)| status.generation)
+        .max();
+    Ok(newest.is_some_and(|newest| {
+        statuses.iter().any(|(_, status)| {
+            status.holds && status.generation == newest && !status.to_remove.is_empty()
+        })
+    }))
+}
+
+/// The verdict on setting one project's host setting to `new`, against `held` and `store`.
+///
+/// A host's owner, and login, rules come first, then those of turning on, and Vims is asked last.
+/// Vims is asked at turn-on, about the login and the templates, and when the edit leaves Vims on
+/// with other templates, about the templates only: the login is checked at turn-on alone. The
+/// edit that holds carries the login the coordinator writes: at turn-on, the one the fleet names;
+/// otherwise the one the project had.
+fn project_host(
+    store: &Store,
+    held: &SharedSettings,
+    project: ProjectId,
+    new: &ProjectHost,
+    facts: &Facts,
+) -> Result<Verdict, StoreError> {
+    let breaks = |why: String| Ok(Verdict::Breaks(why));
+    let kind = new.kind();
+    let Some(entry) = held.projects.iter().find(|p| p.id == project) else {
+        return breaks("holds no project for that host setting".to_owned());
+    };
+    // Vims is the only host: a second `HostOptions` variant stops this compiling, and that is
+    // where the per-host rules split.
+    let HostOptions::Vims(options) = &new.options;
+    // Any host setting, turning off included: the owner is matched "in any case" (#359, P2c
+    // "Settings and sync"). These rules never leave a project on for an owner not listed.
+    if !rules::allowed(held, &entry.repo) {
+        return breaks(rules::OWNER_NOT_LISTED.to_owned());
+    }
+    let prev = held.project_host.get(&project);
+    let was_on = prev.is_some_and(|prev| prev.on);
+    let turning_on = new.on && !was_on;
+    let fleet_login = rules::fleet_login(held).trim().to_owned();
+    let written = if turning_on {
+        fleet_login.clone()
+    } else {
+        prev.map(|prev| prev.login.clone()).unwrap_or_default()
+    };
+    let given = new.login.trim();
+    // A turn-on may carry the login the project already has, as an edit that echoes the stored
+    // setting does; the fleet's is written all the same.
+    let stored = prev.map_or("", |prev| prev.login.trim());
+    let echoes = turning_on && !stored.is_empty() && given.eq_ignore_ascii_case(stored);
+    if !given.is_empty() && !given.eq_ignore_ascii_case(&written) && !echoes {
+        return breaks(rules::LOGIN_EDITED.to_owned());
+    }
+    if new.on && options.template().is_none() {
+        return breaks(format!("cannot have {kind} on with a blank template"));
+    }
+    // The templates are changed when Vims was on and the edit leaves it on with other ones.
+    let changed = new.on
+        && prev.filter(|prev| prev.on).is_some_and(|prev| {
+            let HostOptions::Vims(before) = &prev.options;
+            options.template() != before.template()
+                || options.gate_template() != before.gate_template()
+        });
+    if let Some(prev) = prev.filter(|prev| prev.on)
+        && (!new.on || changed)
+    {
+        if run_not_ended(store, &entry.repo)? {
+            return breaks(format!(
+                "cannot turn {kind} off or change its templates while the project has a run \
+                 that has not ended"
+            ));
+        }
+        if left_on_host(store, project)? {
+            return breaks(still_to_remove(
+                &format!("turn {kind} off or change its templates"),
+                Some(prev),
+            ));
+        }
+    }
+    let mut number = new.clone();
+    number.login = written.clone();
+    // Only a turn-on, or other templates for a host that stays on, are asked of the host.
+    if !turning_on && !changed {
+        return Ok(Verdict::Holds(Edit::SetProjectHost {
+            project,
+            host: number,
+        }));
+    }
+    if turning_on && held.project_factory.get(&project).is_some_and(|f| f.on) {
+        return breaks(format!(
+            "cannot turn {kind} on while the fleet switch (factory:<project>) is on"
+        ));
+    }
+    let dashed = |name: Option<&str>| name.is_some_and(|name| name.starts_with('-'));
+    if dashed(options.template()) || dashed(options.gate_template()) {
+        return breaks(rules::template_dash(rules::lead(turning_on)));
+    }
+    if turning_on {
+        if fleet_login.is_empty() {
+            return breaks(rules::NO_FLEET_LOGIN.to_owned());
+        }
+        for machine in held.machines.iter().filter(|m| m.id != facts.me) {
+            match facts.protocols.get(&machine.id) {
+                Some(speaks) if *speaks >= HOSTS_SINCE => {}
+                Some(speaks) => {
+                    return breaks(format!(
+                        "cannot turn {kind} on while machine {} speaks protocol {speaks}, below \
+                         {HOSTS_SINCE}",
+                        machine.id
+                    ));
+                }
+                None => {
+                    return breaks(format!(
+                        "cannot turn {kind} on while the protocol of machine {} is not known",
+                        machine.id
+                    ));
+                }
+            }
+        }
+        if run_not_ended(store, &entry.repo)? {
+            return breaks(format!(
+                "cannot turn {kind} on while the project has a fleet run that has not ended"
+            ));
+        }
+        let holds_token = store.held(facts.me)?.is_some_and(|held| {
+            held.logins
+                .iter()
+                .any(|login| login.eq_ignore_ascii_case(&fleet_login))
+        });
+        if !holds_token {
+            return breaks(rules::NO_TOKEN.to_owned());
+        }
+    }
+    let (Some(owner), Some(repo)) = (rules::owner_of(&entry.repo), github_repo(&entry.repo)) else {
+        return breaks(rules::OWNER_NOT_LISTED.to_owned());
+    };
+    let ask = VimsAsk {
+        owner,
+        repo,
+        login: turning_on.then_some(written),
+        template: options.template().unwrap_or_default().to_owned(),
+        gate_template: options.gate_template().map(str::to_owned),
+    };
+    Ok(match &facts.vims {
+        Some((asked, answer)) if *asked == ask => match answer {
+            Ok(()) => Verdict::Holds(Edit::SetProjectHost {
+                project,
+                host: number,
+            }),
+            Err(why) => Verdict::Breaks(why.clone()),
+        },
+        _ => Verdict::Ask(ask),
     })
 }
 
@@ -3810,5 +4228,1228 @@ mod tests {
             conflict(made),
             format!("{peer} holds another project with that name")
         );
+    }
+
+    // --- the rules for a host setting ---
+
+    use foundry_proto::factory::{
+        FactoryBody, FactoryRecord, HostKind, HostOptions, HostSettings, HostWorkspace,
+        MachineHeld, NotHolding, ProjectFactory, ProjectHost, RunEvent, RunId, VimsOptions,
+        VimsSettings,
+    };
+
+    use crate::factory::vims::{FakeVims, Reply};
+
+    /// A coordinator with a scripted Vims, a project `portal` on GitHub, and a token for the
+    /// login `tomkaczocha`.
+    struct Hosted {
+        _dir: tempfile::TempDir,
+        coordinator: Arc<Coordinator>,
+        vims: Arc<FakeVims>,
+    }
+
+    fn portal() -> Project {
+        Project {
+            id: project(1, "").id,
+            name: "portal".into(),
+            repo: "https://github.com/Trilogy-Care/portal".into(),
+        }
+    }
+
+    fn machine(n: u128) -> Machine {
+        Machine {
+            id: id(n),
+            name: format!("m{n}"),
+            address: format!("100.64.0.{n}"),
+            key: String::new(),
+        }
+    }
+
+    fn held_for(coordinator: &Coordinator, logins: &[&str]) {
+        let me = coordinator.me;
+        let mut store = lock(&coordinator.store);
+        let version = store.own_next_factory_version().unwrap();
+        store
+            .apply_factory(
+                &FactoryRecord {
+                    owner: me,
+                    version,
+                    body: FactoryBody::Held(MachineHeld {
+                        logins: logins.iter().map(|l| (*l).to_owned()).collect(),
+                        skill: false,
+                        default: None,
+                        gateway: None,
+                    }),
+                },
+                me,
+            )
+            .unwrap();
+    }
+
+    fn hosted(change: impl FnOnce(&mut SharedSettings)) -> Hosted {
+        hosted_over(change, |vims, _| vims)
+    }
+
+    /// [`hosted`] with the Vims `wrap` makes of the scripted one, given the coordinator's store.
+    fn hosted_over(
+        change: impl FnOnce(&mut SharedSettings),
+        wrap: impl FnOnce(Arc<FakeVims>, Arc<Mutex<Store>>) -> Arc<dyn Vims>,
+    ) -> Hosted {
+        hosted_limited(ASK_LIMIT, change, wrap)
+    }
+
+    /// [`hosted_over`] where the calls to Vims for a turn-on may take `limit`.
+    fn hosted_limited(
+        limit: Duration,
+        change: impl FnOnce(&mut SharedSettings),
+        wrap: impl FnOnce(Arc<FakeVims>, Arc<Mutex<Store>>) -> Arc<dyn Vims>,
+    ) -> Hosted {
+        let dir = tempfile::tempdir().unwrap();
+        let me = MachineId::random();
+        let store = Arc::new(Mutex::new(
+            Store::open(dir.path().join("foundry.db")).unwrap(),
+        ));
+        let peers = Peers::new(me, store.clone(), Arc::new(NoDial));
+        let vims = Arc::new(FakeVims::new());
+        let over = wrap(vims.clone(), store.clone());
+        let coordinator = Arc::new(
+            Coordinator::new(me, store, peers)
+                .with_vims(over)
+                .with_ask_limit(limit),
+        );
+        let mut held = SharedSettings {
+            seq: 1,
+            projects: vec![portal()],
+            ..SharedSettings::default()
+        };
+        change(&mut held);
+        lock(&coordinator.store).apply_settings(held).unwrap();
+        held_for(&coordinator, &["tomkaczocha"]);
+        Hosted {
+            _dir: dir,
+            coordinator,
+            vims,
+        }
+    }
+
+    /// Vims names `login` for Trilogy-Care and has a template `portal` that checks out its repo,
+    /// to answer one turn-on.
+    fn linked(vims: &FakeVims, login: &str) {
+        vims.on(
+            "github",
+            Reply::ok(format!(
+                r#"{{"installations":[{{"account":{{"login":"Trilogy-Care"}},"login":"{login}"}}]}}"#
+            )),
+        );
+        vims.on("templates show", good_template());
+    }
+
+    fn good_template() -> Reply {
+        Reply::ok(
+            r#"{"template":{"name":"portal","sources":[{"repo":"Trilogy-Care/portal","path":"/w/portal"}]}}"#,
+        )
+    }
+
+    fn host(on: bool, template: &str, gate: &str, login: &str) -> ProjectHost {
+        ProjectHost {
+            on,
+            paused: false,
+            login: login.into(),
+            options: HostOptions::Vims(VimsOptions {
+                template: template.into(),
+                gate_template: gate.into(),
+            }),
+        }
+    }
+
+    fn host_edit(on: bool, template: &str, login: &str) -> Edit {
+        Edit::SetProjectHost {
+            project: portal().id,
+            host: host(on, template, "", login),
+        }
+    }
+
+    fn turn_on(template: &str) -> Edit {
+        host_edit(true, template, "")
+    }
+
+    /// Vims is on for `portal`, with its login written and template `portal`.
+    fn on_already(held: &mut SharedSettings) {
+        held.project_host
+            .insert(portal().id, host(true, "portal", "", "tomkaczocha"));
+    }
+
+    fn fleet_on(held: &mut SharedSettings) {
+        held.project_factory.insert(
+            portal().id,
+            ProjectFactory {
+                on: true,
+                logins: vec!["tomkaczocha".into()],
+                ..ProjectFactory::default()
+            },
+        );
+    }
+
+    fn run_event(h: &Hosted, issue: u64, event: &str) {
+        let me = h.coordinator.me;
+        let mut store = lock(&h.coordinator.store);
+        let version = store.own_next_factory_version().unwrap();
+        store
+            .apply_factory(
+                &FactoryRecord {
+                    owner: me,
+                    version,
+                    body: FactoryBody::RunEvent(RunEvent {
+                        run: RunId::new("Trilogy-Care/portal", issue, 1).unwrap(),
+                        generation: 1,
+                        ts: "2026-10-04T10:00:00.000Z".into(),
+                        ms: 0,
+                        event: event.into(),
+                        data: serde_json::json!({}),
+                        cause: None,
+                    }),
+                },
+                me,
+            )
+            .unwrap();
+    }
+
+    /// `writer` stores, at `version`, a status of `portal` at `generation`, that holds the lease
+    /// or not, and lists a workspace still to be removed when `listed`.
+    fn store_status(
+        h: &Hosted,
+        writer: MachineId,
+        version: u64,
+        holds: bool,
+        generation: u64,
+        listed: bool,
+    ) {
+        let mut status = crate::factory::status::not_holding(
+            portal().id,
+            NotHolding::NoToken {
+                login: String::new(),
+            },
+        );
+        status.not_holding = None;
+        status.holds = holds;
+        status.generation = generation;
+        if listed {
+            status.to_remove = vec![HostWorkspace {
+                kind: HostKind::Vims,
+                run: RunId::new("Trilogy-Care/portal", 9, 1).unwrap(),
+                name: "portal-9-build".into(),
+            }];
+        }
+        lock(&h.coordinator.store)
+            .apply_factory(
+                &FactoryRecord {
+                    owner: writer,
+                    version,
+                    body: FactoryBody::Status(status),
+                },
+                writer,
+            )
+            .unwrap();
+    }
+
+    /// This machine stores a status of `portal` that lists a workspace still to be removed.
+    fn store_to_remove(h: &Hosted, holds: bool, generation: u64) {
+        let me = h.coordinator.me;
+        let version = lock(&h.coordinator.store)
+            .own_next_factory_version()
+            .unwrap();
+        store_status(h, me, version, holds, generation, true);
+    }
+
+    /// The reason `edit` is refused for, which names no value the settings hold.
+    async fn refused(h: &Hosted, edit: &Edit) -> String {
+        match h.coordinator.number(Some(EditId::random()), edit).await {
+            Err(Unnumbered::Breaks(why)) => {
+                for value in ["Trilogy-Care", "trilogy-care", "tomkaczocha", "portal"] {
+                    assert!(!why.contains(value), "{value} in {why}");
+                }
+                why
+            }
+            Err(Unnumbered::Store { .. }) => panic!("a store error"),
+            Ok(_) => panic!("numbered an edit that breaks a rule"),
+        }
+    }
+
+    async fn numbered_ok(h: &Hosted, edit: &Edit) {
+        match h.coordinator.number(Some(EditId::random()), edit).await {
+            Ok(_) => {}
+            Err(Unnumbered::Breaks(why)) => panic!("refused: {why}"),
+            Err(Unnumbered::Store { .. }) => panic!("a store error"),
+        }
+    }
+
+    async fn stored_host(h: &Hosted) -> Option<ProjectHost> {
+        h.coordinator
+            .held()
+            .await
+            .unwrap()
+            .project_host
+            .get(&portal().id)
+            .cloned()
+    }
+
+    #[tokio::test]
+    async fn a_turn_on_that_passes_every_rule_is_numbered_with_the_fleet_login_written() {
+        let h = hosted(|held| held.machines = vec![machine(5)]);
+        lock(&h.coordinator.speaks).insert(id(5), HOSTS_SINCE);
+        linked(&h.vims, "tomkaczocha");
+        run_event(&h, 3, "finished");
+        numbered_ok(&h, &turn_on("portal")).await;
+        let stored = stored_host(&h).await.unwrap();
+        assert!(stored.on);
+        assert_eq!(stored.login, "tomkaczocha");
+        assert_eq!(h.vims.calls().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn the_login_written_at_turn_on_is_the_fleets_not_the_edits() {
+        let h = hosted(|held| {
+            held.host.insert(
+                HostKind::Vims,
+                HostSettings::Vims(VimsSettings {
+                    login: "robot".into(),
+                    ..VimsSettings::default()
+                }),
+            );
+        });
+        held_for(&h.coordinator, &["robot"]);
+        linked(&h.vims, "robot");
+        numbered_ok(&h, &host_edit(true, "portal", "ROBOT")).await;
+        assert_eq!(stored_host(&h).await.unwrap().login, "robot");
+    }
+
+    #[tokio::test]
+    async fn turning_vims_on_is_refused_while_a_listed_machine_speaks_a_protocol_below_8() {
+        let h = hosted(|held| held.machines = vec![machine(5)]);
+        lock(&h.coordinator.speaks).insert(id(5), HOSTS_SINCE - 1);
+        let why = refused(&h, &turn_on("portal")).await;
+        assert!(why.contains("cannot turn vims on"), "{why}");
+        assert!(why.contains(&id(5).to_string()), "{why}");
+        assert!(why.contains("protocol 7"), "{why}");
+        assert!(h.vims.calls().is_empty());
+    }
+
+    #[tokio::test]
+    async fn turning_vims_on_is_refused_while_a_listed_machines_protocol_is_not_known() {
+        let h = hosted(|held| held.machines = vec![machine(5)]);
+        let why = refused(&h, &turn_on("portal")).await;
+        assert!(why.contains("protocol"), "{why}");
+        assert!(why.contains("not known"), "{why}");
+        assert!(h.vims.calls().is_empty());
+    }
+
+    /// Opens a link from machine `n` to the coordinator's peers that says hello in `protocol`,
+    /// and waits until the peers count it. The link stays open while the returned end lives.
+    async fn link_from(h: &Hosted, n: u128, protocol: u16) -> Conn {
+        let (here, there) = Conn::pair();
+        let peers = h.coordinator.peers.clone();
+        tokio::spawn(async move { peers.accept(here).await });
+        let hello = foundry_proto::messages::PeerMessage::Hello {
+            protocol,
+            machine: id(n),
+            versions: BTreeMap::new(),
+            factory_versions: BTreeMap::new(),
+        };
+        there
+            .send
+            .send(serde_json::to_string(&hello).unwrap())
+            .await
+            .unwrap();
+        let until = Instant::now() + Duration::from_secs(5);
+        while h.coordinator.peers.protocols().get(&id(n)) != Some(&protocol) {
+            assert!(
+                Instant::now() < until,
+                "the link from machine {n} never opened"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        there
+    }
+
+    #[tokio::test]
+    async fn turning_vims_on_is_refused_while_a_listed_machines_open_link_speaks_below_8() {
+        let h = hosted(|held| held.machines = vec![machine(5)]);
+        // Its last copy of the settings came in protocol 8, but its open link speaks 7.
+        lock(&h.coordinator.speaks).insert(id(5), HOSTS_SINCE);
+        let _link = link_from(&h, 5, HOSTS_SINCE - 1).await;
+        linked(&h.vims, "tomkaczocha");
+        let why = refused(&h, &turn_on("portal")).await;
+        assert!(why.contains(&id(5).to_string()), "{why}");
+        assert!(why.contains("protocol 7"), "{why}");
+        assert!(h.vims.calls().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_listed_machines_open_link_in_protocol_8_lets_a_turn_on_go_on_over_an_older_copy() {
+        let h = hosted(|held| held.machines = vec![machine(5)]);
+        // Its last copy of the settings came in protocol 7, but its open link speaks 8.
+        lock(&h.coordinator.speaks).insert(id(5), HOSTS_SINCE - 1);
+        let _link = link_from(&h, 5, HOSTS_SINCE).await;
+        linked(&h.vims, "tomkaczocha");
+        numbered_ok(&h, &turn_on("portal")).await;
+        assert!(stored_host(&h).await.unwrap().on);
+    }
+
+    #[tokio::test]
+    async fn turning_vims_on_with_a_blank_template_is_refused() {
+        let h = hosted(|_| {});
+        for blank in ["", "  "] {
+            let why = refused(&h, &turn_on(blank)).await;
+            assert!(why.contains("blank template"), "{why}");
+        }
+        assert!(h.vims.calls().is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_edit_that_leaves_vims_on_with_a_blank_template_is_refused() {
+        let h = hosted(on_already);
+        let why = refused(&h, &host_edit(true, "", "")).await;
+        assert!(why.contains("blank template"), "{why}");
+    }
+
+    #[tokio::test]
+    async fn a_host_setting_for_a_repo_whose_owner_is_not_in_the_owners_is_refused() {
+        let h = hosted(|held| {
+            held.host.insert(
+                HostKind::Vims,
+                HostSettings::Vims(VimsSettings {
+                    owners: vec!["Acme".into()],
+                    ..VimsSettings::default()
+                }),
+            );
+        });
+        for edit in [turn_on("portal"), host_edit(false, "portal", "")] {
+            let why = refused(&h, &edit).await;
+            assert!(why.contains("host:vims.owners"), "{why}");
+        }
+        assert!(h.vims.calls().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_host_setting_for_a_repo_that_is_not_on_github_is_refused_as_having_no_owner() {
+        let h = hosted(|held| {
+            held.projects[0].repo = "https://example.invalid/portal.git".into();
+        });
+        let why = refused(&h, &host_edit(false, "portal", "")).await;
+        assert!(why.contains("host:vims.owners"), "{why}");
+    }
+
+    #[tokio::test]
+    async fn the_owners_are_compared_without_case() {
+        let h = hosted(|held| {
+            held.host.insert(
+                HostKind::Vims,
+                HostSettings::Vims(VimsSettings {
+                    owners: vec!["TRILOGY-care".into()],
+                    ..VimsSettings::default()
+                }),
+            );
+        });
+        numbered_ok(&h, &host_edit(false, "portal", "")).await;
+    }
+
+    #[tokio::test]
+    async fn a_host_setting_for_a_project_the_copy_does_not_hold_is_refused() {
+        let h = hosted(|_| {});
+        let edit = Edit::SetProjectHost {
+            project: project(9, "").id,
+            host: host(false, "portal", "", ""),
+        };
+        let why = refused(&h, &edit).await;
+        assert!(
+            why.contains("holds no project for that host setting"),
+            "{why}"
+        );
+    }
+
+    #[tokio::test]
+    async fn turning_vims_on_is_refused_while_the_project_has_a_fleet_run_that_has_not_ended() {
+        let h = hosted(|_| {});
+        run_event(&h, 3, "step_changed");
+        run_event(&h, 4, "finished");
+        let why = refused(&h, &turn_on("portal")).await;
+        assert!(why.contains("a fleet run that has not ended"), "{why}");
+        assert!(h.vims.calls().is_empty());
+    }
+
+    #[tokio::test]
+    async fn turning_vims_on_is_refused_while_this_machine_holds_no_token_for_the_fleet_login() {
+        let h = hosted(|_| {});
+        held_for(&h.coordinator, &["someone-else"]);
+        let why = refused(&h, &turn_on("portal")).await;
+        assert!(why.contains("github:<login>"), "{why}");
+        assert!(why.contains("host:vims.login"), "{why}");
+        assert!(h.vims.calls().is_empty());
+        // A login is held without case.
+        held_for(&h.coordinator, &["TomKaczocha"]);
+        linked(&h.vims, "tomkaczocha");
+        numbered_ok(&h, &turn_on("portal")).await;
+    }
+
+    #[tokio::test]
+    async fn turning_vims_on_with_a_blank_fleet_login_is_refused() {
+        let h = hosted(|held| {
+            held.host.insert(
+                HostKind::Vims,
+                HostSettings::Vims(VimsSettings {
+                    login: " ".into(),
+                    ..VimsSettings::default()
+                }),
+            );
+        });
+        let why = refused(&h, &turn_on("portal")).await;
+        assert!(why.contains("host:vims.login"), "{why}");
+    }
+
+    #[tokio::test]
+    async fn turning_vims_on_is_refused_unless_vims_names_the_fleet_login_for_the_owner() {
+        let h = hosted(|_| {});
+        linked(&h.vims, "someone-else");
+        let why = refused(&h, &turn_on("portal")).await;
+        assert!(why.contains("host:vims.login"), "{why}");
+        assert!(why.contains("Vims"), "{why}");
+        assert!(stored_host(&h).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn turning_vims_on_is_refused_for_a_template_vims_does_not_have() {
+        let h = hosted(|_| {});
+        h.vims.on(
+            "github",
+            Reply::ok(
+                r#"{"installations":[{"account":{"login":"Trilogy-Care"},"login":"tomkaczocha"}]}"#,
+            ),
+        );
+        h.vims
+            .on("templates show", Reply::refused("NOT_FOUND", "no such"));
+        let why = refused(&h, &turn_on("portal")).await;
+        assert!(why.contains("the template does not exist on Vims"), "{why}");
+    }
+
+    #[tokio::test]
+    async fn turning_vims_on_is_refused_for_a_retired_template_or_one_for_another_repo() {
+        for (answer, words) in [
+            (
+                r#"{"template":{"name":"t","retired":true,"sources":[{"repo":"Trilogy-Care/portal","path":"/w"}]}}"#,
+                "the template is retired",
+            ),
+            (
+                r#"{"template":{"name":"t","sources":[{"repo":"Trilogy-Care/other","path":"/w"}]}}"#,
+                "the template does not have the project's repo as its source",
+            ),
+        ] {
+            let h = hosted(|_| {});
+            h.vims.on(
+                "github",
+                Reply::ok(
+                    r#"{"installations":[{"account":{"login":"Trilogy-Care"},"login":"tomkaczocha"}]}"#,
+                ),
+            );
+            h.vims.on("templates show", Reply::ok(answer));
+            let why = refused(&h, &turn_on("portal")).await;
+            assert!(why.contains(words), "{why}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_gate_template_is_checked_too() {
+        use crate::factory::vims::rules::testing::ByTemplate;
+        let h = hosted_over(
+            |_| {},
+            |_, _| {
+                let github = FakeVims::new();
+                linked(&github, "tomkaczocha");
+                let template = |reply| {
+                    let fake = FakeVims::new();
+                    fake.on("templates show", reply);
+                    fake
+                };
+                Arc::new(ByTemplate {
+                    github,
+                    templates: [
+                        ("portal".to_owned(), template(good_template())),
+                        ("gate".to_owned(), template(Reply::refused("NOT_FOUND", ""))),
+                    ]
+                    .into(),
+                })
+            },
+        );
+        let edit = Edit::SetProjectHost {
+            project: portal().id,
+            host: host(true, "portal", "gate", ""),
+        };
+        let why = refused(&h, &edit).await;
+        assert!(
+            why.contains("the gate template does not exist on Vims"),
+            "{why}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_vims_that_cannot_be_asked_refuses_the_turn_on_without_its_error() {
+        let h = hosted(|_| {});
+        h.vims.on("github", Reply::not_run("vims is gone"));
+        let why = refused(&h, &turn_on("portal")).await;
+        assert!(why.contains("Vims could not be asked"), "{why}");
+        assert!(!why.contains("vims is gone"), "{why}");
+    }
+
+    #[tokio::test]
+    async fn a_coordinator_with_no_vims_client_refuses_a_turn_on_that_needs_to_ask() {
+        let (_dir, coordinator) = alone();
+        let mut held = SharedSettings {
+            seq: 1,
+            projects: vec![portal()],
+            ..SharedSettings::default()
+        };
+        held.project_host.clear();
+        lock(&coordinator.store).apply_settings(held).unwrap();
+        held_for(&coordinator, &["tomkaczocha"]);
+        match coordinator
+            .number(Some(EditId::random()), &turn_on("portal"))
+            .await
+        {
+            Err(Unnumbered::Breaks(why)) => assert!(why.contains("no Vims client"), "{why}"),
+            _ => panic!("not refused"),
+        }
+    }
+
+    #[tokio::test]
+    async fn an_answer_from_vims_for_another_turn_on_is_not_used() {
+        let h = hosted(|_| {});
+        let store = lock(&h.coordinator.store);
+        let held = store.settings().unwrap();
+        let rules = |vims| Facts {
+            me: h.coordinator.me,
+            protocols: [(h.coordinator.me, HOSTS_SINCE)].into(),
+            vims,
+        };
+        let asks = match breaks(&store, &held, &turn_on("portal"), &rules(None)).unwrap() {
+            Verdict::Ask(asks) => asks,
+            _ => panic!("not asked"),
+        };
+        let mut stale = asks.clone();
+        stale.template = "another".into();
+        let verdict = breaks(
+            &store,
+            &held,
+            &turn_on("portal"),
+            &rules(Some((stale, Ok(())))),
+        );
+        assert!(matches!(verdict.unwrap(), Verdict::Ask(again) if again == asks));
+        let verdict = breaks(
+            &store,
+            &held,
+            &turn_on("portal"),
+            &rules(Some((asks.clone(), Ok(())))),
+        );
+        assert!(matches!(verdict.unwrap(), Verdict::Holds(_)));
+        let verdict = breaks(
+            &store,
+            &held,
+            &turn_on("portal"),
+            &rules(Some((asks, Err("cannot turn vims on: no".into())))),
+        );
+        assert!(matches!(verdict.unwrap(), Verdict::Breaks(why) if why.contains("no")));
+    }
+
+    #[tokio::test]
+    async fn turning_vims_off_or_changing_a_template_is_refused_while_a_run_has_not_ended() {
+        let h = hosted(on_already);
+        run_event(&h, 3, "pr_opened");
+        let gate = Edit::SetProjectHost {
+            project: portal().id,
+            host: host(true, "portal", "gate", "tomkaczocha"),
+        };
+        for edit in [
+            host_edit(false, "portal", ""),
+            host_edit(true, "other", ""),
+            gate,
+        ] {
+            let why = refused(&h, &edit).await;
+            assert!(why.contains("a run that has not ended"), "{why}");
+        }
+        assert!(h.vims.calls().is_empty());
+    }
+
+    #[tokio::test]
+    async fn turning_vims_off_or_changing_a_template_is_refused_while_a_workspace_is_to_be_removed()
+    {
+        let h = hosted(on_already);
+        store_to_remove(&h, true, 3);
+        for edit in [host_edit(false, "portal", ""), host_edit(true, "other", "")] {
+            let why = refused(&h, &edit).await;
+            assert!(why.contains("still to be removed"), "{why}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_workspace_listed_by_a_status_that_does_not_hold_the_lease_is_not_waited_on() {
+        let h = hosted(on_already);
+        store_to_remove(&h, false, 9);
+        numbered_ok(&h, &host_edit(false, "portal", "")).await;
+    }
+
+    #[tokio::test]
+    async fn turning_vims_off_with_every_run_ended_and_no_workspace_left_is_numbered() {
+        let h = hosted(on_already);
+        run_event(&h, 3, "step_changed");
+        run_event(&h, 3, "finished");
+        numbered_ok(&h, &host_edit(false, "portal", "")).await;
+        let stored = stored_host(&h).await.unwrap();
+        assert!(!stored.on);
+        // Its login stays as it was written.
+        assert_eq!(stored.login, "tomkaczocha");
+    }
+
+    #[tokio::test]
+    async fn an_edit_that_keeps_vims_on_and_its_templates_is_numbered_while_a_run_is_live() {
+        let h = hosted(on_already);
+        run_event(&h, 3, "step_changed");
+        store_to_remove(&h, true, 3);
+        let mut host = host(true, "portal", "", "");
+        host.paused = true;
+        let edit = Edit::SetProjectHost {
+            project: portal().id,
+            host,
+        };
+        numbered_ok(&h, &edit).await;
+        let stored = stored_host(&h).await.unwrap();
+        assert!(stored.paused);
+        assert_eq!(stored.login, "tomkaczocha");
+    }
+
+    #[tokio::test]
+    async fn removing_a_project_is_refused_while_its_vims_switch_is_on() {
+        let h = hosted(on_already);
+        let why = refused(&h, &remove_project(1)).await;
+        assert!(why.contains("while its vims switch is on"), "{why}");
+        assert_eq!(h.coordinator.held().await.unwrap().projects.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn removing_a_project_is_refused_while_a_workspace_is_to_be_removed() {
+        let h = hosted(|_| {});
+        store_to_remove(&h, true, 2);
+        let why = refused(&h, &remove_project(1)).await;
+        assert!(why.contains("still to be removed"), "{why}");
+    }
+
+    #[tokio::test]
+    async fn removing_a_project_with_vims_off_and_nothing_to_remove_is_numbered() {
+        let h = hosted(|_| {});
+        numbered_ok(&h, &remove_project(1)).await;
+        assert!(h.coordinator.held().await.unwrap().projects.is_empty());
+    }
+
+    fn owners(owners: &[&str]) -> Edit {
+        Edit::SetHost {
+            settings: HostSettings::Vims(VimsSettings {
+                owners: owners.iter().map(|o| (*o).to_owned()).collect(),
+                ..VimsSettings::default()
+            }),
+        }
+    }
+
+    #[tokio::test]
+    async fn taking_an_owner_out_of_the_owners_is_refused_while_a_project_of_it_has_vims_on() {
+        let h = hosted(on_already);
+        for edit in [owners(&[]), owners(&["Acme"])] {
+            let why = refused(&h, &edit).await;
+            assert!(why.contains("host:vims.owners"), "{why}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_owners_may_change_when_no_project_of_a_removed_owner_has_vims_on() {
+        let h = hosted(on_already);
+        numbered_ok(&h, &owners(&["trilogy-CARE", "Acme"])).await;
+        let off = hosted(|_| {});
+        numbered_ok(&off, &owners(&["Acme"])).await;
+    }
+
+    #[tokio::test]
+    async fn the_fleet_switch_cannot_be_turned_on_while_the_vims_switch_is_on() {
+        let h = hosted(on_already);
+        let edit = Edit::SetProjectFactory {
+            project: portal().id,
+            factory: ProjectFactory {
+                on: true,
+                logins: vec!["tomkaczocha".into()],
+                ..ProjectFactory::default()
+            },
+        };
+        let why = refused(&h, &edit).await;
+        assert!(why.contains("factory:<project>"), "{why}");
+        assert!(why.contains("host:<project>"), "{why}");
+        // Turning it off, or leaving it off, is not refused.
+        let off = Edit::SetProjectFactory {
+            project: portal().id,
+            factory: ProjectFactory::default(),
+        };
+        numbered_ok(&h, &off).await;
+    }
+
+    #[tokio::test]
+    async fn the_vims_switch_cannot_be_turned_on_while_the_fleet_switch_is_on() {
+        let h = hosted(fleet_on);
+        let why = refused(&h, &turn_on("portal")).await;
+        assert!(why.contains("factory:<project>"), "{why}");
+        assert!(why.contains("fleet switch"), "{why}");
+        assert!(h.vims.calls().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_vims_projects_login_cannot_be_edited_directly() {
+        let h = hosted(on_already);
+        let why = refused(&h, &host_edit(true, "portal", "mallory")).await;
+        assert!(why.contains("login"), "{why}");
+        assert!(why.contains("host:vims.login"), "{why}");
+        // Turning off with another login is refused as well, and so is a turn-on.
+        refused(&h, &host_edit(false, "portal", "mallory")).await;
+        let fresh = hosted(|_| {});
+        let why = refused(&fresh, &host_edit(true, "portal", "mallory")).await;
+        assert!(why.contains("host:vims.login"), "{why}");
+    }
+
+    #[tokio::test]
+    async fn an_edit_that_gives_the_stored_login_or_none_keeps_it() {
+        for login in ["", "tomkaczocha", "TOMKACZOCHA"] {
+            let h = hosted(on_already);
+            let mut host = host(true, "portal", "", login);
+            host.paused = true;
+            let edit = Edit::SetProjectHost {
+                project: portal().id,
+                host,
+            };
+            numbered_ok(&h, &edit).await;
+            assert_eq!(stored_host(&h).await.unwrap().login, "tomkaczocha");
+        }
+    }
+
+    // --- a project's repo, its templates while Vims is on, and the workspaces left on a host ---
+
+    fn set_repo(repo: &str) -> Edit {
+        Edit::SetProject {
+            project: Project {
+                repo: repo.into(),
+                ..portal()
+            },
+        }
+    }
+
+    /// Vims is off for `portal`, though its host setting is held.
+    fn off_already(held: &mut SharedSettings) {
+        held.project_host
+            .insert(portal().id, host(false, "portal", "", "tomkaczocha"));
+    }
+
+    #[tokio::test]
+    async fn a_projects_repo_cannot_change_while_its_vims_switch_is_on() {
+        let h = hosted(on_already);
+        let why = refused(&h, &set_repo("https://github.com/Trilogy-Care/other")).await;
+        assert!(why.contains("change a project's repo"), "{why}");
+        assert!(why.contains("vims switch is on"), "{why}");
+        // Spelt another way, it is the same repo.
+        for same in [
+            "https://github.com/trilogy-care/PORTAL.git",
+            "git@github.com:Trilogy-Care/portal.git",
+        ] {
+            numbered_ok(&h, &set_repo(same)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_projects_repo_cannot_change_while_a_workspace_is_to_be_removed() {
+        let h = hosted(|_| {});
+        store_to_remove(&h, true, 2);
+        let why = refused(&h, &set_repo("https://github.com/Trilogy-Care/other")).await;
+        assert!(why.contains("change a project's repo"), "{why}");
+        assert!(why.contains("still to be removed"), "{why}");
+    }
+
+    #[tokio::test]
+    async fn a_projects_repo_changes_with_vims_off_and_nothing_to_remove() {
+        for off in [false, true] {
+            let h = hosted(|held| {
+                if off {
+                    off_already(held);
+                }
+            });
+            numbered_ok(&h, &set_repo("https://github.com/Trilogy-Care/other")).await;
+            let held = h.coordinator.held().await.unwrap();
+            assert_eq!(
+                held.projects[0].repo,
+                "https://github.com/Trilogy-Care/other"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn the_workspace_to_remove_is_read_at_the_highest_generation_that_holds() {
+        let (a, b) = (id(7), id(8));
+        let h = hosted(on_already);
+        store_status(&h, a, 1, true, 2, true);
+        store_status(&h, b, 1, true, 3, false);
+        numbered_ok(&h, &host_edit(false, "portal", "")).await;
+        let h = hosted(on_already);
+        store_status(&h, a, 1, true, 3, true);
+        store_status(&h, b, 1, true, 2, false);
+        let why = refused(&h, &host_edit(false, "portal", "")).await;
+        assert!(why.contains("still to be removed"), "{why}");
+    }
+
+    #[tokio::test]
+    async fn a_host_setting_that_is_off_does_not_hold_back_a_removal_a_fleet_switch_or_an_owner_change()
+     {
+        let h = hosted(off_already);
+        let on = Edit::SetProjectFactory {
+            project: portal().id,
+            factory: ProjectFactory {
+                on: true,
+                logins: vec!["tomkaczocha".into()],
+                ..ProjectFactory::default()
+            },
+        };
+        numbered_ok(&h, &on).await;
+        numbered_ok(&h, &owners(&["Acme"])).await;
+        numbered_ok(&h, &remove_project(1)).await;
+        assert!(h.coordinator.held().await.unwrap().projects.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_turn_on_that_carries_the_stored_login_is_accepted_and_the_fleets_is_written() {
+        let h = hosted(|held| {
+            held.project_host
+                .insert(portal().id, host(false, "portal", "", "legacy"));
+        });
+        linked(&h.vims, "tomkaczocha");
+        numbered_ok(&h, &host_edit(true, "portal", "legacy")).await;
+        assert_eq!(stored_host(&h).await.unwrap().login, "tomkaczocha");
+        let h = hosted(|_| {});
+        let why = refused(&h, &host_edit(true, "portal", "mallory")).await;
+        assert!(why.contains("host:vims.login"), "{why}");
+    }
+
+    #[tokio::test]
+    async fn a_template_name_that_starts_with_a_dash_is_refused_without_asking_vims() {
+        let h = hosted(|_| {});
+        for (template, gate) in [("-x", ""), ("--help", ""), ("portal", "-gate")] {
+            let edit = Edit::SetProjectHost {
+                project: portal().id,
+                host: host(true, template, gate, ""),
+            };
+            let why = refused(&h, &edit).await;
+            assert!(why.contains("starts with `-`"), "{why}");
+            assert!(why.contains("template"), "{why}");
+        }
+        assert!(h.vims.calls().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_vims_that_does_not_answer_in_time_refuses_the_turn_on_and_does_not_hang_it() {
+        use crate::factory::vims::rules::testing::Slow;
+        let h = hosted_limited(
+            Duration::from_millis(50),
+            |_| {},
+            |vims, _| {
+                linked(&vims, "tomkaczocha");
+                Arc::new(Slow {
+                    inner: vims,
+                    delay: Duration::from_millis(600),
+                })
+            },
+        );
+        let started = std::time::Instant::now();
+        let why = refused(&h, &turn_on("portal")).await;
+        assert!(started.elapsed() < Duration::from_millis(500));
+        assert!(why.contains("did not answer in time"), "{why}");
+        assert!(stored_host(&h).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn vims_is_asked_once_across_the_rounds_of_an_edit_that_waits() {
+        let h = hosted(|_| {});
+        linked(&h.vims, "someone-else");
+        let id = EditId::random();
+        // Another task here may number the id, so the refusal is held back and the edit looks
+        // again every step.
+        let _other = h.coordinator.wait_on(id);
+        let waited = tokio::time::timeout(
+            Duration::from_millis(1000),
+            h.coordinator.edit_from(
+                Some(MachineId::random()),
+                Instant::now(),
+                id,
+                turn_on("portal"),
+            ),
+        )
+        .await;
+        assert!(waited.is_err(), "the edit went on waiting");
+        // One ask is two calls: the logins, and the template.
+        assert_eq!(h.vims.calls().len(), 2, "{:?}", h.vims.calls());
+    }
+
+    #[tokio::test]
+    async fn a_fleet_switch_turned_on_while_vims_is_asked_refuses_the_turn_on() {
+        use crate::factory::vims::rules::testing::Hooked;
+        let h = hosted_over(
+            |_| {},
+            |vims, store| {
+                linked(&vims, "tomkaczocha");
+                Arc::new(Hooked {
+                    inner: vims,
+                    hook: Box::new(move || {
+                        let mut store = lock(&store);
+                        let mut held = store.settings().unwrap();
+                        fleet_on(&mut held);
+                        held.seq += 1;
+                        store.apply_settings(held).unwrap();
+                    }),
+                })
+            },
+        );
+        let why = refused(&h, &turn_on("portal")).await;
+        assert!(why.contains("fleet switch (factory:<project>)"), "{why}");
+        assert!(stored_host(&h).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_project_that_changes_under_every_ask_is_refused_after_the_ask_limit() {
+        use crate::factory::vims::rules::testing::Hooked;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let h = hosted_over(
+            |_| {},
+            |vims, store| {
+                for _ in 0..=ASKS {
+                    linked(&vims, "tomkaczocha");
+                }
+                let calls = AtomicUsize::new(0);
+                Arc::new(Hooked {
+                    inner: vims,
+                    hook: Box::new(move || {
+                        let n = calls.fetch_add(1, Ordering::SeqCst) + 1;
+                        let mut store = lock(&store);
+                        let mut held = store.settings().unwrap();
+                        // Another repo of the same owner, so the ask is not the one answered.
+                        held.projects[0].repo = format!("https://github.com/Trilogy-Care/p{n}");
+                        held.seq += 1;
+                        store.apply_settings(held).unwrap();
+                    }),
+                })
+            },
+        );
+        let why = refused(&h, &turn_on("portal")).await;
+        assert!(why.contains("changed while Vims was asked"), "{why}");
+        let asks = h
+            .vims
+            .calls()
+            .iter()
+            .filter(|call| call.command() == "github")
+            .count();
+        assert_eq!(asks, ASKS);
+        assert!(stored_host(&h).await.is_none());
+    }
+
+    fn templates_edit(template: &str, gate: &str, paused: bool) -> Edit {
+        let mut host = host(true, template, gate, "");
+        host.paused = paused;
+        Edit::SetProjectHost {
+            project: portal().id,
+            host,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_template_name_that_starts_with_a_dash_is_refused_while_vims_is_on_without_asking() {
+        let h = hosted(on_already);
+        for (template, gate) in [("-x", ""), ("portal", "--gate")] {
+            let why = refused(&h, &templates_edit(template, gate, false)).await;
+            assert!(why.contains("starts with `-`"), "{why}");
+        }
+        assert!(h.vims.calls().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_template_changed_while_vims_is_on_is_checked_with_vims() {
+        // One that Vims does not have, and one that is retired.
+        for (answer, words) in [
+            (
+                Reply::refused("NOT_FOUND", ""),
+                "the template does not exist on Vims",
+            ),
+            (
+                Reply::ok(
+                    r#"{"template":{"name":"t","retired":true,"sources":[{"repo":"Trilogy-Care/portal","path":"/w"}]}}"#,
+                ),
+                "the template is retired",
+            ),
+        ] {
+            let h = hosted(on_already);
+            h.vims.on(
+                "github",
+                Reply::ok(
+                    r#"{"installations":[{"account":{"login":"Trilogy-Care"},"login":"tomkaczocha"}]}"#,
+                ),
+            );
+            h.vims.on("templates show", answer);
+            let why = refused(&h, &templates_edit("other", "", false)).await;
+            assert!(why.contains(words), "{why}");
+            let held = stored_host(&h).await.unwrap();
+            assert_eq!(
+                held.options,
+                HostOptions::Vims(VimsOptions {
+                    template: "portal".into(),
+                    gate_template: String::new()
+                })
+            );
+        }
+        let h = hosted(on_already);
+        linked(&h.vims, "tomkaczocha");
+        numbered_ok(&h, &templates_edit("other", "", false)).await;
+        // Only the template is asked of Vims, never the login.
+        assert_eq!(h.vims.calls().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_gate_template_changed_while_vims_is_on_is_checked_with_vims() {
+        use crate::factory::vims::rules::testing::ByTemplate;
+        let h = hosted_over(on_already, |_, _| {
+            let github = FakeVims::new();
+            linked(&github, "tomkaczocha");
+            let template = |reply| {
+                let fake = FakeVims::new();
+                fake.on("templates show", reply);
+                fake
+            };
+            Arc::new(ByTemplate {
+                github,
+                templates: [
+                    ("portal".to_owned(), template(good_template())),
+                    ("gate".to_owned(), template(Reply::refused("NOT_FOUND", ""))),
+                ]
+                .into(),
+            })
+        });
+        let why = refused(&h, &templates_edit("portal", "gate", false)).await;
+        assert!(
+            why.contains("the gate template does not exist on Vims"),
+            "{why}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_edit_that_changes_only_pause_while_vims_is_on_asks_vims_nothing() {
+        let h = hosted(on_already);
+        numbered_ok(&h, &templates_edit("portal", "", true)).await;
+        assert!(stored_host(&h).await.unwrap().paused);
+        assert!(h.vims.calls().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_workspace_is_waited_on_only_from_a_status_that_holds_the_lease() {
+        // A status that does not hold, at a higher generation, lists none; one that holds, at a
+        // lower generation, lists one.
+        let h = hosted(on_already);
+        store_status(&h, id(7), 1, false, 5, false);
+        store_status(&h, id(8), 1, true, 2, true);
+        let why = refused(&h, &host_edit(false, "portal", "")).await;
+        assert!(why.contains("still to be removed"), "{why}");
+    }
+
+    #[tokio::test]
+    async fn a_template_change_asks_vims_about_the_templates_only() {
+        let h = hosted(on_already);
+        linked(&h.vims, "tomkaczocha");
+        numbered_ok(&h, &templates_edit("other", "", false)).await;
+        let calls = h.vims.calls();
+        assert!(
+            calls.iter().all(|call| call.command() == "templates show"),
+            "{calls:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_template_change_is_numbered_for_a_project_whose_login_is_not_the_fleets() {
+        let h = hosted(|held| {
+            on_already(held);
+            held.host.insert(
+                HostKind::Vims,
+                HostSettings::Vims(VimsSettings {
+                    login: "robot".into(),
+                    ..VimsSettings::default()
+                }),
+            );
+        });
+        h.vims.on("templates show", good_template());
+        numbered_ok(&h, &templates_edit("other", "", false)).await;
+        let stored = stored_host(&h).await.unwrap();
+        assert_eq!(stored.login, "tomkaczocha");
+        assert_eq!(
+            stored.options,
+            HostOptions::Vims(VimsOptions {
+                template: "other".into(),
+                gate_template: String::new()
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refused_template_change_says_so_in_its_lead() {
+        let h = hosted(on_already);
+        h.vims.on(
+            "templates show",
+            Reply::ok(
+                r#"{"template":{"name":"t","retired":true,"sources":[{"repo":"Trilogy-Care/portal","path":"/w"}]}}"#,
+            ),
+        );
+        let why = refused(&h, &templates_edit("other", "", false)).await;
+        assert_eq!(
+            why,
+            "cannot change the vims templates: the template is retired"
+        );
+        let why = refused(&h, &templates_edit("-other", "", false)).await;
+        assert!(why.starts_with("cannot change the vims templates"), "{why}");
+    }
+
+    #[tokio::test]
+    async fn a_template_change_is_numbered_with_a_listed_machine_on_protocol_7() {
+        let h = hosted(|held| {
+            on_already(held);
+            held.machines = vec![machine(5)];
+        });
+        lock(&h.coordinator.speaks).insert(id(5), HOSTS_SINCE - 1);
+        h.vims.on("templates show", good_template());
+        numbered_ok(&h, &templates_edit("other", "", false)).await;
+    }
+
+    #[tokio::test]
+    async fn turning_vims_off_is_numbered_whatever_templates_the_edit_carries_and_asks_nothing() {
+        for (template, gate) in [("", ""), ("other", "gate")] {
+            let h = hosted(on_already);
+            let edit = Edit::SetProjectHost {
+                project: portal().id,
+                host: host(false, template, gate, ""),
+            };
+            numbered_ok(&h, &edit).await;
+            assert!(!stored_host(&h).await.unwrap().on);
+            assert!(h.vims.calls().is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_non_holding_status_at_the_holders_generation_does_not_hold_back_an_edit() {
+        let h = hosted(on_already);
+        // The holder, at generation 3, lists nothing; a status that does not hold, at the same
+        // generation, lists a workspace.
+        store_status(&h, id(7), 1, true, 3, false);
+        store_status(&h, id(8), 1, false, 3, true);
+        numbered_ok(&h, &host_edit(false, "portal", "")).await;
+        assert!(!stored_host(&h).await.unwrap().on);
     }
 }

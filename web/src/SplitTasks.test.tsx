@@ -71,9 +71,9 @@ describe("a task written as a list", () => {
 
     await waitFor(() => expect(calls).toHaveLength(6));
     expect(calls.map((c) => c.url)).toEqual(["/api/workspaces", "/api/workspaces/w7/sessions", "/api/workspaces", "/api/workspaces/w8/sessions", "/api/workspaces", "/api/workspaces/w9/sessions"]);
-    expect(calls[0].body).toEqual({ project: "p1", base: "main", name: "fix the footer" });
+    expect(calls[0].body).toEqual({ project: "p1", base: "", name: "fix the footer" });
     expect(calls[1].body).toEqual({ model: "opus", prompt: "Fix the footer\nIt overlaps the cart." });
-    expect(calls[2].body).toEqual({ project: "p1", base: "main", name: "tidy the readme" });
+    expect(calls[2].body).toEqual({ project: "p1", base: "", name: "tidy the readme" });
     expect(calls[5].body).toEqual({ model: "opus", prompt: "Add CSV export" });
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(created).not.toHaveBeenCalled();
@@ -99,7 +99,7 @@ describe("a task written as a list", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Start" }));
 
     await waitFor(() => expect(calls).toHaveLength(2));
-    expect(calls[0].body).toEqual({ project: "p1", base: "main", name: "fix the footer" });
+    expect(calls[0].body).toEqual({ project: "p1", base: "", name: "fix the footer" });
     expect(calls[1].body).toEqual({ model: "opus", prompt: "- Fix the footer\n- Tidy the README" });
   });
 

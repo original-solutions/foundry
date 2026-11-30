@@ -1277,9 +1277,14 @@ fn cannot_start(
     if slots.runs_free == 0 {
         return Some(NO_SLOT.into());
     }
-    placing::place_run(ctx.view, shared, &ctx.project.login, &mut reserved.clone())
-        .err()
-        .map(|reasons| waiting_reason(&reasons))
+    placing::place_run(
+        ctx.view,
+        shared,
+        &ctx.project.login,
+        &mut reserved.counting(),
+    )
+    .err()
+    .map(|reasons| waiting_reason(&reasons))
 }
 
 fn waiting_reason(reasons: &[String]) -> String {
