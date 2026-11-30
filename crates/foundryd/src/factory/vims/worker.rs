@@ -799,7 +799,21 @@ fn checkout_command(branch: &str, commit: &str, existing: bool) -> String {
 /// record's `setup`.
 fn steps_of(entry: &VimsWorkspace) -> Vec<Step> {
     if is_gate(entry.role) {
-        let provisions = entry.provisions.map_or(0, |n| n as usize);
+        // With no count on record, as a build from before it writes the record, the `provision`
+        // steps the record shows sent: the step under way keeps its name, so its end can find
+        // and cancel it, though `advance` sends no step after it.
+        let provisions = entry.provisions.map_or_else(
+            || {
+                (1..)
+                    .take_while(|i| {
+                        entry
+                            .attempts
+                            .contains_key(&Step::Provision(*i).to_string())
+                    })
+                    .count()
+            },
+            |n| n as usize,
+        );
         return vims_gate::steps(entry.setup.len().saturating_sub(2), provisions);
     }
     let mut steps = vec![Step::Create];

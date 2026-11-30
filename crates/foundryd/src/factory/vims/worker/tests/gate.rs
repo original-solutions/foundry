@@ -1331,3 +1331,14 @@ fn a_gate_record_rewritten_without_its_provision_count_or_its_path_runs_nothing_
         assert_eq!(gate_steps(&rig, 1), sent, "{lost}");
     }
 }
+
+#[test]
+fn a_gate_whose_record_lost_its_provision_count_still_has_its_running_provision_cancelled() {
+    let rig = Rig::new();
+    gate_running_at(&rig, "provision:1");
+    // A build that predates the count takes the lease and writes the record without it.
+    rig.worker()
+        .write_entry(&run(), Role::Gate(1), |entry| entry.provisions = None)
+        .unwrap();
+    end_the_running_gate(&rig);
+}
