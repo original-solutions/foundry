@@ -138,7 +138,6 @@ describe("Sidebar", () => {
   it("shows each machine with its state (offline: one session is unreachable) and numbers", async () => {
     await renderApp(<Sidebar machines={machines()} {...props} />);
 
-    expect(screen.getByRole("heading", { name: "Foundry" })).toBeDefined();
     const studio = screen.getByRole("region", { name: "studio" });
     expect(within(studio).getByText("offline")).toBeDefined();
     const stats = within(studio).getByText("0.42/core · 12.3 GB mem · 120.5 GB disk · 4 sessions");
@@ -312,7 +311,7 @@ describe("Sidebar", () => {
     expect(screen.getByRole("link", { name: /Open/ }).getAttribute("aria-current")).toBeNull();
   });
 
-  it("keeps its header above the scrolling list, with only the title able to give way, so its buttons never run past the sidebar's edge", async () => {
+  it("keeps its header above the scrolling list, its buttons at the right edge, so they never scroll away or run past the sidebar's edge", async () => {
     await renderApp(<Sidebar machines={machines()} onRail={() => {}} {...props} />);
     const nav = screen.getByRole("navigation", { name: "Workspaces" });
     const title = screen.getByRole("heading", { name: "Foundry" });
@@ -321,19 +320,16 @@ describe("Sidebar", () => {
     expect(list.className).toMatch(/(^| )overflow-y-auto( |$)/);
     expect(list.contains(title)).toBe(false);
     expect(nav.className).not.toMatch(/overflow-/);
-    // The buttons keep their size; the title is the part that shortens if the row runs out of room.
-    expect(screen.getByRole("button", { name: "Collapse sidebar" }).parentElement!.className).toMatch(/(^| )shrink-0( |$)/);
-    expect(title.className).toMatch(/(^| )min-w-0( |$)/);
+    // The buttons keep their size and stay at the right, with or without the title beside them.
+    const buttons = screen.getByRole("button", { name: "Collapse sidebar" }).parentElement!;
+    expect(buttons.className).toMatch(/(^| )shrink-0( |$)/);
+    expect(buttons.className).toMatch(/(^| )ml-auto( |$)/);
   });
 
-  it("shows the mark alone when the header has no room for the word, never a cut \"F…\", and keeps the word for a screen reader", async () => {
+  it("shows its mark and name only in the phone drawer, which covers the top bar: from md the top bar above carries them", async () => {
     await renderApp(<Sidebar machines={machines()} {...props} />);
     const title = screen.getByRole("heading", { name: "Foundry" });
-    expect(title.className).toMatch(/(^| )@container( |$)/);
-    const word = within(title).getByText("Foundry");
-    expect(word.className).toMatch(/(^| )sr-only( |$)/);
-    expect(word.className).toMatch(/(^| )@\[6rem\]:not-sr-only( |$)/);
-    expect(word.className).not.toMatch(/(^| )truncate( |$)/);
+    expect(title.className).toMatch(/(^| )md:hidden( |$)/);
   });
 
   it("puts an unfolded workspace's actions in its header row, between the name and the factory mark, shown on hover or focus on a fine pointer", async () => {

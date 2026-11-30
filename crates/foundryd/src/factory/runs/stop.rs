@@ -189,7 +189,7 @@ use super::progress::{
 };
 use super::resume;
 use super::{
-    Closing, Progress, RunContext, RunError, Stop, StuckStop, abandon, closed_issue,
+    Closing, Progress, RunContext, RunError, Stop, StuckEnd, StuckStop, abandon, closed_issue,
     closed_issue_live, end_own_merge, end_run, go_stuck, issue_detail, moved_on_by_closing,
     progress_from, recorded_reason, without_session, workspace_id,
 };
@@ -360,8 +360,8 @@ pub fn advance(ctx: &RunContext<'_>, run: &RunId) -> Result<StopStep, RunError> 
     let mut at = progress_from(run, CauseStep::Advance, &seen, State::Building);
     if begun(&seen) {
         forget_unreachable_session(ctx, run, &events, &mut at);
-        let reason = finish_begun(ctx, run, &seen, &mut at)?;
-        return Ok(StopStep::Stuck { reason });
+        let (reason, end) = finish_begun(ctx, run, &seen, &mut at)?;
+        return Ok(stop_step(end, StopStep::Stuck { reason }));
     }
     if seen.state != Some(State::Building) {
         return Ok(StopStep::Skipped {
@@ -398,7 +398,7 @@ pub fn advance(ctx: &RunContext<'_>, run: &RunId) -> Result<StopStep, RunError> 
     if unreachable {
         at.worktree = None;
     }
-    go_stuck(
+    let end = go_stuck(
         ctx,
         run.issue(),
         &mut at,
@@ -406,9 +406,32 @@ pub fn advance(ctx: &RunContext<'_>, run: &RunId) -> Result<StopStep, RunError> 
         Stop::new(STOPPED_BY_HAND),
         None,
     )?;
-    Ok(StopStep::Stuck {
-        reason: STOPPED_BY_HAND.into(),
-    })
+    Ok(stop_step(
+        end,
+        StopStep::Stuck {
+            reason: STOPPED_BY_HAND.into(),
+        },
+    ))
+}
+
+/// The step of a run [`go_stuck`] ended as `end`: `stuck` when it went stuck, else the step of
+/// the end it found instead (a person closed the issue, or the run's own merge did).
+fn stop_step(end: StuckEnd, stuck: StopStep) -> StopStep {
+    match end {
+        StuckEnd::Stuck => stuck,
+        StuckEnd::Abandoned => StopStep::Abandoned,
+        StuckEnd::Ended => StopStep::Ended,
+    }
+}
+
+/// The step of a run [`go_stuck`] ended as `end`: `stuck` when it went stuck, else the step of
+/// the end it found instead (a person closed the issue, or the run's own merge did).
+fn reconcile_step(end: StuckEnd, stuck: ReconcileStep) -> ReconcileStep {
+    match end {
+        StuckEnd::Stuck => stuck,
+        StuckEnd::Abandoned => ReconcileStep::Abandoned,
+        StuckEnd::Ended => ReconcileStep::Ended,
+    }
 }
 
 /// `seen` as a stop must read it while a resume is being set up: an interruption's resume
@@ -438,13 +461,14 @@ fn begun(seen: &Seen) -> bool {
 }
 
 /// Carries out the stuck path the ledger shows begun, with the words it recorded, and answers
-/// the reason it records. The session's text is not in the decision and is not quoted again.
+/// the reason it records, with how the run ended (a closed issue ends it as abandoned or merged
+/// instead). The session's text is not in the decision and is not quoted again.
 fn finish_begun(
     ctx: &RunContext<'_>,
     run: &RunId,
     seen: &Seen,
     at: &mut Progress,
-) -> Result<String, RunError> {
+) -> Result<(String, StuckEnd), RunError> {
     let issue = run.issue();
     if let Some(raw) = &seen.stuck_stop {
         let decision: StuckStop = serde_json::from_str(raw)
@@ -452,13 +476,13 @@ fn finish_begun(
         let mut stop = decision.stop;
         stop.detail = seen.stuck_detail.clone();
         let reason = recorded_reason(&stop);
-        go_stuck(ctx, issue, at, &decision.code, stop, None)?;
-        return Ok(reason);
+        let end = go_stuck(ctx, issue, at, &decision.code, stop, None)?;
+        return Ok((reason, end));
     }
     let Some(reason) = &seen.stuck else {
         return Err(RunError::Invalid(format!("run {run} has no stuck path")));
     };
-    go_stuck(
+    let end = go_stuck(
         ctx,
         issue,
         at,
@@ -466,7 +490,7 @@ fn finish_begun(
         Stop::new(reason.clone()),
         None,
     )?;
-    Ok(reason.clone())
+    Ok((reason.clone(), end))
 }
 
 /// Whether the machine of the workspace the run's session is in has been unreachable for as
@@ -582,8 +606,8 @@ pub fn reconcile(ctx: &RunContext<'_>, run: &RunId) -> Result<ReconcileStep, Run
         if own && matches!(seen.state, Some(State::Building | State::Stuck)) {
             let mut at = progress_from(run, CauseStep::Watch, &seen, State::Building);
             forget_unreachable_session(ctx, run, &events, &mut at);
-            let reason = finish_begun(ctx, run, &seen, &mut at)?;
-            return Ok(ReconcileStep::Stopped { reason });
+            let (reason, end) = finish_begun(ctx, run, &seen, &mut at)?;
+            return Ok(reconcile_step(end, ReconcileStep::Stopped { reason }));
         }
         return Ok(ReconcileStep::Skipped {
             why: "not-building",
@@ -789,10 +813,12 @@ fn stuck(
 ) -> Result<ReconcileStep, RunError> {
     let mut at = progress_from(run, CauseStep::Watch, seen, State::Building);
     forget_unreachable_session(ctx, run, events, &mut at);
-    go_stuck(ctx, run.issue(), &mut at, code, Stop::new(reason), None)?;
-    Ok(ReconcileStep::Stopped {
-        reason: reason.into(),
-    })
+    Ok(reconcile_step(
+        go_stuck(ctx, run.issue(), &mut at, code, Stop::new(reason), None)?,
+        ReconcileStep::Stopped {
+            reason: reason.into(),
+        },
+    ))
 }
 
 /// A person closed the issue: the run's workspaces are wound up, then the run is ended.
@@ -1768,6 +1794,22 @@ mod tests {
             assert_eq!(stuck_comments(&rig), 1);
         }
 
+        /// The stop's own read finds the issue open, so the stuck path is reached with a stuck
+        /// decision already begun; its live read finds the issue closed by a person.
+        #[test]
+        fn a_stuck_decision_begun_on_an_issue_a_person_closed_abandons_the_run() {
+            let (mut rig, run) = requested();
+            rig.step(
+                &run,
+                "stuck-stop {\"code\":\"session-stuck\",\"stop\":{\"reason\":\"said so\"}}",
+            );
+            rig.sim.set_closed(true);
+            rig.snapshot = Some(snapshot_holding(&["factory:building"], &[LOGIN], UPDATED));
+            assert_eq!(pass(&rig, &run), StopStep::Abandoned);
+            assert!(rig.finished(&run));
+            assert!(rig.sim.writes().is_empty());
+        }
+
         #[test]
         fn is_left_to_gating_while_the_gate_holds_the_run() {
             let (rig, run) = requested();
@@ -2504,6 +2546,36 @@ mod tests {
                 rig.sim.set_pull(12, pull("CLOSED"));
                 assert!(matches!(pass(&rig, &run), ReconcileStep::Stopped { .. }));
                 assert_eq!(rig.sim.labels(), vec!["factory:stuck"]);
+            }
+
+            /// The snapshot holds the issue open and the stuck path's live read finds a person
+            /// closed it: the step is the run's abandonment, not a stop.
+            #[test]
+            fn abandons_a_run_whose_issue_a_person_closed_the_snapshot_still_holds() {
+                let (mut rig, run) = building_run();
+                rig.write(&run, pr_opened());
+                rig.sim.set_approval(stranger_edited());
+                rig.sim.set_closed(true);
+                rig.sim.set_pull(12, pull("CLOSED"));
+                rig.snapshot = Some(snapshot_holding(&["factory:building"], &[LOGIN], UPDATED));
+                assert_eq!(pass(&rig, &run), ReconcileStep::Abandoned);
+                assert!(rig.finished(&run));
+                assert!(rig.sim.writes().is_empty());
+            }
+
+            /// The same for a stuck decision of this step's own that the ledger holds.
+            #[test]
+            fn abandons_a_run_with_a_stuck_decision_begun_whose_issue_a_person_closed() {
+                let (mut rig, run) = building_run();
+                rig.step(
+                    &run,
+                    "stuck-stop {\"code\":\"text-changed-during-build\",\"stop\":{\"reason\":\"said so\"}}",
+                );
+                rig.sim.set_closed(true);
+                rig.snapshot = Some(snapshot_holding(&["factory:building"], &[LOGIN], UPDATED));
+                assert_eq!(pass(&rig, &run), ReconcileStep::Abandoned);
+                assert!(rig.finished(&run));
+                assert!(rig.sim.writes().is_empty());
             }
 
             #[test]

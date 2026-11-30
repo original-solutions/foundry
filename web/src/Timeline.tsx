@@ -61,7 +61,7 @@ const stripes = {
  *
  * A question splits its turn: from it to the step after it (or to now, while the session waits on
  * you) the turn stood waiting on you, drawn in amber stripes over the bar and counted apart from
- * agent work. Above the lanes, a "Waiting on you" row lays every session's waits over each other,
+ * agent work. Above the lanes, a "Time waited" row lays every session's waits over each other,
  * taller where more waited at once, so a glance says when the fleet stood waiting on you; while
  * any waits now, it opens the one that has waited longest.
  *
@@ -370,7 +370,7 @@ function YouRow({ lanes, from, to, waited, where, onSteps }: { lanes: Lane[]; fr
         <StateGlyph glyph="waiting" />
       </span>
       <span className="min-w-0 flex-1 leading-tight">
-        <span className="block truncate font-medium text-amber-300">Waiting on you</span>
+        <span className="block truncate font-medium text-amber-300">Time waited</span>
         <span className="block truncate text-[11px] text-neutral-500">
           {took(waited)}
           <span className="hidden sm:inline"> in {where}</span>
@@ -380,12 +380,12 @@ function YouRow({ lanes, from, to, waited, where, onSteps }: { lanes: Lane[]; fr
     </>
   );
   return (
-    <div role="group" aria-label="Waiting on you" className="grid grid-cols-[9rem_1fr] items-center border-b border-neutral-800 bg-amber-400/[0.04] pr-4 lg:grid-cols-[16rem_1fr]">
+    <div role="group" aria-label="Time waited" className="grid grid-cols-[9rem_1fr] items-center border-b border-neutral-800 bg-amber-400/[0.04] pr-4 lg:grid-cols-[16rem_1fr]">
       {longest ? (
         <button
           type="button"
           onClick={() => onSteps(longest.lane.terminal)}
-          aria-label={`Waiting on you: open ${longest.lane.name} in ${longest.lane.workspace}, waiting longest, ${took(to - longest.start)}`}
+          aria-label={`Time waited: open ${longest.lane.name} in ${longest.lane.workspace}, waiting longest, ${took(to - longest.start)}`}
           title={`Open ${longest.lane.name} in ${longest.lane.workspace}, waiting longest`}
           className="flex min-w-0 items-center gap-2 py-1.5 pr-3 pl-4 text-left text-sm hover:bg-amber-400/10 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-amber-400"
         >
