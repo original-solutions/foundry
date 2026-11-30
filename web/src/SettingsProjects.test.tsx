@@ -413,6 +413,22 @@ describe("SettingsProjects", () => {
       expect(input("GitHub logins for demo").closest("[data-row]")!.contains(message)).toBe(false);
     });
 
+    it("places a refusal that names the pause in the Pause row, and one that names the priority in the Priority row", async () => {
+      mockFetch(json(409, { error: "the pause is held elsewhere", field: "paused" }), json(409, { error: "the priority is held elsewhere", field: "priority" }));
+      await show();
+      type("GitHub logins for demo", "robot");
+      fireEvent.click(input("Pause claims for demo"));
+      fireEvent.click(screen.getByRole("button", { name: "Save 2 changes" }));
+      const paused = await within(block("demo")).findByText("the pause is held elsewhere");
+      expect(input("Pause claims for demo").closest("[data-row]")!.contains(paused)).toBe(true);
+      expect(input("GitHub logins for demo").closest("[data-row]")!.contains(paused)).toBe(false);
+
+      fireEvent.change(screen.getByLabelText("Priority for demo"), { target: { value: "high" } });
+      fireEvent.click(screen.getByRole("button", { name: /^Save \d+ changes$/ }));
+      const priority = await within(block("demo")).findByText("the priority is held elsewhere");
+      expect(screen.getByLabelText("Priority for demo").closest("[data-row]")!.contains(priority)).toBe(true);
+    });
+
     it("marks a row whose value changed elsewhere since it was edited, and asks for a look before it sends", async () => {
       const calls = mockFetch();
       await show();
