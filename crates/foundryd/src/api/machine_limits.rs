@@ -4,8 +4,10 @@
 //!
 //! - `POST /api/machines/{id}/limits` `{max_sessions, max_load_per_core, min_free_disk_gb}`:
 //!   sets a listed machine's limits, `204`. The disk limit is stored in bytes, rounded down. A
-//!   `max_sessions` that is not a whole number of at least 1, a `max_load_per_core` that is not
-//!   finite and above 0, or a `min_free_disk_gb` that is not finite and at least 0 is `422`.
+//!   `max_sessions` of 0 pauses the machine: placement starts no new session there, while a
+//!   gate, which has none, still goes to it. A `max_sessions` that is not a whole number of at
+//!   least 0, a `max_load_per_core` that is not finite and above 0, or a `min_free_disk_gb` that
+//!   is not finite and at least 0 is `422`.
 //! - `POST /api/machines/{id}/limits/clear`: removes the machine's limits, `204`.
 //!
 //! An id the machine list does not hold is `404`. Nothing is sent when a request is refused,
@@ -79,11 +81,11 @@ fn checked(wanted: &Wanted) -> Result<Limits, ApiError> {
     let sessions = wanted.max_sessions.unwrap_or(f64::NAN);
     if !sessions.is_finite()
         || sessions.fract() != 0.0
-        || sessions < 1.0
+        || sessions < 0.0
         || sessions > f64::from(u32::MAX)
     {
         return Err(unprocessable(format!(
-            "the maximum sessions is a whole number from 1 to {}",
+            "the maximum sessions is a whole number from 0 to {}",
             u32::MAX
         )));
     }
