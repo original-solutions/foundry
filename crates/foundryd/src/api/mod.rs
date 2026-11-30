@@ -48,7 +48,10 @@
 //!   `id` saying so: the workspace exists, and the id is how to reach it. A machine named, or
 //!   this one, is used even when it is over its limits, and the answer then has a `warning`
 //!   naming each limit it is over. An empty `base` means the remote's default branch (its
-//!   `HEAD`), and a remote that names none is a `422` asking for the branch.
+//!   `HEAD`), and a remote that names none is a `422` asking for the branch. A machine on a
+//!   release from before that reads an empty `base` as a branch named "" and refuses it, so
+//!   while a fleet is mid-update a create carried there needs its base typed. No protocol gate
+//!   covers this by decision (#560): the fleet's install from Settings updates every machine.
 //!
 //!   `"machine": "choose"` lets [`placement`](crate::placement) pick the machine, and takes the
 //!   `model` (and optional `prompt`) of the session a waiting request starts; no other create
