@@ -60,7 +60,7 @@ const block = (name: string) => screen.getByRole("region", { name });
 const input = (label: string) => screen.getByLabelText(label) as HTMLInputElement;
 const type = (label: string, value: string) => fireEvent.change(input(label), { target: { value } });
 const flip = (name: string) => fireEvent.click(within(block(name)).getByRole("switch", { name: `Factory for ${name}` }));
-const posts = (calls: { method: string }[]) => calls.filter((c) => c.method === "POST");
+const posts = <T extends { method: string }>(calls: T[]) => calls.filter((c) => c.method === "POST");
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 describe("SettingsProjects", () => {
@@ -780,7 +780,7 @@ describe("SettingsProjects: Vims", () => {
   const host = () => vimsBlock().getByTestId("host").textContent;
   const vimsSwitch = () => vimsBlock().getByRole("switch", { name: "Vims for foundry" });
   const flipVims = () => fireEvent.click(vimsSwitch());
-  const rowOf = (label: string) => screen.getByLabelText(label).closest("[data-row]") as HTMLElement;
+  const rowOf = (label: string) => vimsBlock().getByLabelText(label).closest("[data-row]") as HTMLElement;
 
   it("shows the Vims block only for a repo whose owner is in host:vims.owners, in any case", async () => {
     await showVims();
@@ -922,19 +922,19 @@ describe("SettingsProjects: Vims", () => {
     it("shows beside the template for a template reason", async () => {
       await refuse("cannot have vims on with a blank template", () => type("Vims template for foundry", ""));
       await shownIn("Vims template for foundry", /blank template/);
-      expect(within(rowOf("Vims gate template for foundry")).queryByRole("alert")).toBeNull();
+      expect(rowOf("Vims gate template for foundry").textContent).not.toContain("project rule");
     });
 
     it("shows beside the gate template for a gate template reason", async () => {
       await refuse("the gate template does not exist on Vims", () => type("Vims gate template for foundry", "x"));
       await shownIn("Vims gate template for foundry", /gate template does not exist/);
-      expect(within(rowOf("Vims template for foundry")).queryByRole("alert")).toBeNull();
+      expect(rowOf("Vims template for foundry").textContent).not.toContain("project rule");
     });
 
     it("shows beside the fleet switch for a fleet switch reason", async () => {
       await refuse("cannot turn vims on while the fleet switch (factory:p2) is on", flipVims);
-      await shownIn("Factory", /fleet switch/);
-      expect(within(rowOf("Vims for foundry")).queryByRole("alert")).toBeNull();
+      await shownIn("Factory for foundry", /fleet switch/);
+      expect(rowOf("Vims for foundry").textContent).not.toContain("project rule");
     });
 
     it("shows beside the Vims switch for any other reason", async () => {

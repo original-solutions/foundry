@@ -1,6 +1,6 @@
 import { useMutation } from "@tanstack/react-query";
 import { useState } from "react";
-import { HIDDEN, post, refused, setProjectFactory, type Priority, type ProjectFactory } from "./api";
+import { HIDDEN, post, refused, setProjectFactory, setProjectHost, type Priority, type ProjectFactory, type ProjectHost, type ProjectHostEdit } from "./api";
 
 /**
  * Adds a project through the daemon, which sends it to the acting coordinator, under `id`; its
@@ -51,6 +51,36 @@ export async function saveProjectFactory(id: string, factory: FactoryEdit, prior
   if (!answer.logins.includes(HIDDEN) && answer.login !== HIDDEN) return answer;
   const shown = answer.logins.map((login, i) => (login === HIDDEN ? (logins[i] ?? "") : login)).filter((login) => login !== "");
   return { ...answer, logins: shown, login: shown[0] ?? "" };
+}
+
+/** A project's host as the Projects page reads it from its two switches: the fleet's `factory:<project>` and Vims's `host:<project>`. */
+export type Host = "fleet" | "Vims" | "none" | "both";
+
+/** The host the two switches say; it is stored nowhere. */
+export function projectHost(fleetOn: boolean, vimsOn: boolean): Host {
+  if (fleetOn && vimsOn) return "both";
+  return fleetOn ? "fleet" : vimsOn ? "Vims" : "none";
+}
+
+/** Saves a project's whole Vims host setting, with the templates trimmed and no login (the coordinator writes it at turn-on and refuses an edited one). The setting the coordinator answers it holds. */
+export async function saveProjectHost(id: string, edit: ProjectHostEdit): Promise<ProjectHost> {
+  return setProjectHost(id, { ...edit, template: edit.template.trim(), gate_template: edit.gate_template.trim() });
+}
+
+/** The field of a project's Vims block a coordinator refusal is shown beside. */
+export type HostField = "gate" | "template" | "fleet" | "login" | "vims";
+
+/**
+ * The field a refusal's reason names: the gate template, else the template, else the fleet
+ * switch, else the login; any other reason is the Vims switch's.
+ */
+export function hostRefusalField(reason: string): HostField {
+  const text = reason.toLowerCase();
+  if (text.includes("gate template")) return "gate";
+  if (text.includes("template")) return "template";
+  if (text.includes("fleet switch")) return "fleet";
+  if (text.includes("login")) return "login";
+  return "vims";
 }
 
 /**
