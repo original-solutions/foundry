@@ -260,10 +260,28 @@ export interface Blockers {
 }
 
 /**
- * What the daemon puts in place of each string of an answer when its secret store cannot be read
- * (`secrets::HIDDEN_UNREADABLE`): never a value to show or send back.
+ * What a daemon that predates the `unreadable` flag puts in place of each string of an answer it
+ * could not read the secret store for (`secrets::HIDDEN_UNREADABLE`). Read only from an answer
+ * that carries no `unreadable` flag; never a value to show or send back.
  */
-export const HIDDEN = "[hidden: the secret store could not be read]";
+export const HIDDEN_BEFORE_FLAG = "[hidden: the secret store could not be read]";
+
+/** Whether any string in `value`, at any depth, is the text of a daemon that predates the `unreadable` flag. */
+function holdsPreFlagText(value: unknown): boolean {
+  if (typeof value === "string") return value === HIDDEN_BEFORE_FLAG;
+  if (Array.isArray(value)) return value.some(holdsPreFlagText);
+  if (value !== null && typeof value === "object") return Object.values(value).some(holdsPreFlagText);
+  return false;
+}
+
+/**
+ * Whether the daemon answered a write with its strings given as unreadable (its secret store
+ * could not be read after the write was made): its `unreadable` flag when it sends one, else
+ * whether any string of the answer is the text a daemon that predates the flag put in their place.
+ */
+export function unreadable(answer: Record<string, unknown>): boolean {
+  return typeof answer.unreadable === "boolean" ? answer.unreadable : holdsPreFlagText(answer);
+}
 
 /** A request the daemon refused, with the text it gave. */
 export class ApiError extends Error {
@@ -636,24 +654,36 @@ export async function factoryOverview(): Promise<FactoryOverview> {
 export async function stopRun(run: string): Promise<string> {
   const { status, json } = await post(`/api/factory/runs/${encodeURIComponent(run)}/stop`);
   if (status !== 200) throw refused(status, json);
-  // A stop made before the secret store stopped being readable is answered with its strings hidden.
-  return typeof json.message === "string" && json.message !== HIDDEN ? json.message : "Stop recorded.";
+  return typeof json.message === "string" && !unreadable(json) ? json.message : "Stop recorded.";
 }
 
 /** Saves the fleet's factory settings, every field; the settings as the daemon holds them. */
 export async function saveFactorySettings(settings: FactorySettings): Promise<FactorySettings> {
   const { status, json } = await post("/api/factory/settings", settings);
   if (status !== 200) throw refused(status, json);
-  return json.settings as FactorySettings;
+  const answered = json.settings as FactorySettings;
+  // Only strings are given as unreadable: the model and effort are the ones sent, the numbers and switches are as held.
+  return unreadable(json) ? { ...answered, model: settings.model, effort: settings.effort } : answered;
+}
+
+/** What a save of a project's factory setting answered: the setting, whether its strings are given as unreadable, and the default login the coordinator chose for a turn-on that named none (a login is no secret, so it is given in the clear). */
+export interface ProjectFactorySaved {
+  factory: ProjectFactory;
+  unreadable: boolean;
+  defaultLogin?: string;
 }
 
 /** Saves a project's factory setting, whole; no `logins` field names none (a coordinator on the previous release refuses a field it does not know, so none is sent rather than an empty list or null), and a priority left out keeps the stored one. Gives the setting as the daemon holds it, with the login the coordinator picked when none was named. */
-export async function setProjectFactory(project: string, factory: { on: boolean; paused: boolean; logins?: string[]; priority?: Priority }): Promise<ProjectFactory> {
+export async function setProjectFactory(project: string, factory: { on: boolean; paused: boolean; logins?: string[]; priority?: Priority }): Promise<ProjectFactorySaved> {
   const { status, json } = await post(`/api/projects/${project}/factory`, factory);
   if (status !== 200) throw refused(status, json);
   // A coordinator on the previous release answers a blank turn-on with `login` alone: that is the one login.
   const answer = json.factory as Omit<ProjectFactory, "logins"> & { logins?: string[] };
-  return { ...answer, logins: answer.logins ?? (answer.login ? [answer.login] : []) };
+  return {
+    factory: { ...answer, logins: answer.logins ?? (answer.login ? [answer.login] : []) },
+    unreadable: unreadable(json),
+    ...(typeof json.default_login === "string" ? { defaultLogin: json.default_login } : {}),
+  };
 }
 
 /** Saves the `host:vims` fleet settings, whole; the settings as the daemon holds them. */

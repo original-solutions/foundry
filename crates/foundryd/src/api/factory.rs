@@ -120,7 +120,10 @@
 //!
 //! Every answer is `503` when the secret store cannot be read, since its strings must have the
 //! known secrets hidden. A write is refused so before it is made; one made before the store
-//! stopped being readable is still `200`, with its strings given as unreadable.
+//! stopped being readable is still `200`, with every string of it given as unreadable. The
+//! answer to every write (the run stop, the fleet's settings, a project's factory, `host:vims`
+//! and a project's host) carries `unreadable`, a boolean: `true` when its strings were given as
+//! unreadable, `false` when they were hidden as the store read them.
 //!
 //! Every string these answers hold is passed through [`secrets::hide_known`] first, so a token
 //! a writer left unhidden in a status or a run event is not shown.
@@ -816,22 +819,32 @@ impl View {
         Ok(())
     }
 
-    /// The `200` answer to a write that was made: `value` hidden, or, should the secret store
-    /// stop being readable since [`View::readable`], with every string of it given as
-    /// [`HIDDEN_UNREADABLE`](secrets::HIDDEN_UNREADABLE), so it is never answered as not made.
-    async fn answer_made(&self, value: Value) -> Result<Response, ApiError> {
+    /// The answer to a write that was made, as a value: `value` hidden with `"unreadable":
+    /// false`, or, should the secret store stop being readable since [`View::readable`], with
+    /// every string of it given as [`HIDDEN_UNREADABLE`](secrets::HIDDEN_UNREADABLE) and
+    /// `"unreadable": true`, so it is never answered as not made.
+    async fn made(&self, value: Value) -> Value {
         let mut shown = value.clone();
-        match self.hidden(value).await {
-            Ok(hidden) => Ok(Json(hidden).into_response()),
+        let (mut answer, unreadable) = match self.hidden(value).await {
+            Ok(hidden) => (hidden, false),
             Err(_) => {
                 let mut texts = Vec::new();
                 strings_of(&mut shown, &mut texts);
                 for text in texts {
                     *text = secrets::HIDDEN_UNREADABLE.to_owned();
                 }
-                Ok(Json(shown).into_response())
+                (shown, true)
             }
+        };
+        if let Some(fields) = answer.as_object_mut() {
+            fields.insert("unreadable".to_owned(), Value::Bool(unreadable));
         }
+        answer
+    }
+
+    /// The `200` answer to a write that was made, as [`View::made`] gives it.
+    async fn answer_made(&self, value: Value) -> Result<Response, ApiError> {
+        Ok(Json(self.made(value).await).into_response())
     }
 
     /// `text` with the known secrets hidden.
@@ -3178,7 +3191,7 @@ mod view_tests {
         assert_eq!(status, 200, "{answer}");
         assert_eq!(
             answer,
-            json!({ "settings": {
+            json!({ "unreadable": false, "settings": {
                 "kind": "vims", "owners": ["rawphp", "Trilogy-Care"],
                 "login": "softfac-bot", "vcpu_limit": 4,
             } })

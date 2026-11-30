@@ -30,9 +30,6 @@ export function ProjectFactoryControls({ project, factory }: { project: Project;
     onSuccess: (answer, { base, prior, savingLogin, sentTyped }) => {
       // Typing is cleared when it is what was sent or the daemon now holds it; typing since stays.
       setTyped((t) => (t === undefined || (savingLogin && t === sentTyped) || sameLogins(parseLogins(t), answer.logins) ? undefined : t));
-      // A turn-on that named no login took the coordinator's default, which an answer whose login is
-      // hidden hides, so the login stays blank until the settings arrive; a change sent before then
-      // names none and is refused, and the refusal shows.
       setAnswered(keepAnswer(prior, answer, base));
       return client.invalidateQueries({ queryKey: factoryKey });
     },
