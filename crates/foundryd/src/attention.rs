@@ -2191,8 +2191,13 @@ mod tests {
         world.settings.overwritten.insert(
             SettingKey::Schedule(held.id),
             Overwritten {
-                kept: Some(SettingValue::Schedule(held.clone())),
+                // Named otherwise than the held copy: the label comes from the held copy first.
+                kept: Some(SettingValue::Schedule(Schedule {
+                    name: "kept name".into(),
+                    ..held.clone()
+                })),
                 lost: Some(SettingValue::Schedule(Schedule {
+                    name: "lost name".into(),
                     when: When::Week {
                         day: Day::Mon,
                         hour: 9,
@@ -2241,8 +2246,8 @@ mod tests {
         };
         assert!(
             find(held.id).what.contains(
-                "edited the schedule triage: kept triage \u{b7} Weekdays at 09:00 \u{b7} \
-                 Australia/Brisbane; replaced triage \u{b7} Every Monday at 09:05 \u{b7} \
+                "edited the schedule triage: kept kept name \u{b7} Weekdays at 09:00 \u{b7} \
+                 Australia/Brisbane; replaced lost name \u{b7} Every Monday at 09:05 \u{b7} \
                  Australia/Brisbane \u{b7} paused"
             ),
             "{}",
