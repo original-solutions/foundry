@@ -1124,8 +1124,22 @@ mod tests {
             serde_json::from_str(&reply),
             Ok(PeerMessage::Hello { protocol: 1, .. })
         ));
+        // The link writes to the store (`factory::spoke`) before it starts sending, so a hold
+        // taken now could land on link open rather than on a round. Its first round's empty
+        // records say it is sending. The hold then lands half a tick later, between that round
+        // and the next, which waits on the store: its tick passes with no heartbeat (the round
+        // is not late yet), so the first heartbeat comes a tick and a half into the hold.
+        let first = timeout(WAIT, theirs.recv.recv()).await.unwrap().unwrap();
+        assert!(
+            matches!(
+                serde_json::from_str(&first),
+                Ok(PeerMessage::Records { protocol: 1, ref records }) if records.is_empty()
+            ),
+            "the first message after the hello: {first}"
+        );
+        tokio::time::sleep(TICK / 2).await;
 
-        let held_for = Duration::from_millis(3500);
+        let held_for = Duration::from_millis(4000);
         let written = Arc::new(Mutex::new(Vec::new()));
         let writing = written.clone();
         let held = hold_store(
