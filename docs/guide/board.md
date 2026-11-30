@@ -2,7 +2,7 @@
 
 The board is the home of Foundry once any workspace exists. It shows every workspace as a card, with what each session is doing and what the workspace has changed. The sidebar beside it lists the same workspaces and terminals, and stays with you when you open a terminal.
 
-![The board grouped by attention: the strip to what needs you, the task line, the counts, and workspace cards in Needs you, Working and Quiet](images/board-attention.png)
+![The board grouped by attention: the task line, the counts, a workspace card under Needs you with the Fleet alerts group beneath it, and workspace cards under Working](images/board-attention.png)
 
 To get back to the board from anywhere, click **Foundry** or **Board** in the bar across the top of every page. On a phone, **Board** is in the bar at the bottom.
 
@@ -136,7 +136,7 @@ A thin bar hangs from each workspace's face to its bottom, folded or not, so you
 
 The workspace you are in unfolds by itself and folds again when you leave. One you unfolded yourself stays open. Which are open is kept in this browser.
 
-![The sidebar: the header's buttons, the machine line, two workspaces unfolded with the actions of one shown, and two folded](images/board-sidebar.png)
+![The sidebar: the header's button, the machine line, two workspaces unfolded with the actions of one shown, and two folded](images/board-sidebar.png)
 
 ### A workspace's actions
 
@@ -271,7 +271,7 @@ If the page has never heard from the daemon and remembers nothing, it fills with
 
 On a phone, the board is the home and the sidebar is a drawer.
 
-![The board on a phone: the strip to what needs you, a one-line summary, the task box, and the bottom bar](images/board-narrow.png)
+![The board on a phone: a one-line summary, the task box, two cards under Needs you with the Fleet alerts group beneath them, and the bottom bar](images/board-narrow.png)
 
 - A line above the task box sums the fleet, such as "2 need you · 2 working · 1 quiet": the terminals that need you, the same count as the **Board** badge, then the workspaces working and quiet.
 - A bar at the bottom has **Board**, **Factory**, **Machines** and **Workspaces**. The first three are the top bar's links, and the page you are on is marked. **Board** carries a badge with how many terminals need you, the same count as the top bar's **Board**, **Factory** one with how many runs are held up, and **Machines** a red dot while a machine is offline. The lens links, **Lanes**, **Shipping** and **Timeline**, sit in the board's head. **Workspaces** opens the sidebar as a drawer, and the close button or `Esc` shuts it.
