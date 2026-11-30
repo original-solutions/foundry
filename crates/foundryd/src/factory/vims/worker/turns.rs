@@ -1033,7 +1033,9 @@ impl VimsWorker<'_> {
     }
 
     /// Starts a workspace Vims put to sleep with a turn unfinished, under the next `start:<k>`
-    /// (recorded as no wake), or carries on the one sent that Vims has not yet done.
+    /// (recorded as no wake), or carries on the one sent that Vims has not yet done. As a wake,
+    /// it waits for the conditions and the room, and a refusal for quota, credit or a member's
+    /// limit waits with Vims's reason (#364).
     fn start_for_sleep(
         &self,
         vims: &dyn Vims,
@@ -1069,8 +1071,14 @@ impl VimsWorker<'_> {
             }
         };
         let step = Step::Start(k);
+        // A start Vims never took is sent only with the conditions and the room, as a wake's is
+        // (P2c, "Claiming"); one held back waits, its hold noted as the run's wait.
+        if self.may_start(vims, run, &entry, &step).is_err() {
+            return Ok(());
+        }
         match self.drive(vims, run, &entry, &step)? {
-            Came::Done | Came::Pending | Came::NoAnswer(_) => {}
+            Came::Done | Came::Pending => self.state.clear_wait(workspace, self.now_ms()),
+            Came::NoAnswer(_) => {}
             // A start that ran and failed is a result, as the wake's is, and is not sent again
             // ([`retry`]): it stands as Vims's refusal would.
             Came::Failed(why) => {
@@ -1078,8 +1086,21 @@ impl VimsWorker<'_> {
                 self.start_stands(vims, run, &entry, &step, why);
             }
             Came::Refused(refusal) => match retry(&step, attempt_of(&entry, &step), &refusal) {
+                // A refusal for quota, credit or a member's limit waits with Vims's reason, as a
+                // wake's does (V10): left out of `limits.minutes`, and paced by `may_start`.
                 Retry::Again => {
                     self.again(run, &entry, &step)?;
+                    if let Some(limit) = refusal.limit {
+                        let reason = text::for_comment(&format!("Vims refused it: {refusal}"));
+                        self.state.refuse(
+                            workspace,
+                            run,
+                            &reason,
+                            limit,
+                            self.now(),
+                            self.now_ms(),
+                        );
+                    }
                 }
                 Retry::Fail(why) => self.start_stands(vims, run, &entry, &step, why),
             },

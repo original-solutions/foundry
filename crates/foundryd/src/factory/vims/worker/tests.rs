@@ -3679,6 +3679,35 @@ fn a_holder_with_no_vims_token_is_idle_with_that_reason_at_once_and_its_waits_ar
 }
 
 #[test]
+fn a_refusal_s_wait_stops_being_excused_on_a_pass_whose_condition_fails_and_goes_on_after() {
+    let rig = Rig::new();
+    rig.on("templates show", TEMPLATE);
+    rig.fake.on(
+        "new",
+        Reply::refused("QUOTA_EXCEEDED", "the quota is spent"),
+    );
+    rig.paced(100, 100)
+        .create(VIMS, new_branch("fac/7-1", "main"))
+        .unwrap();
+    // The sign-in is refused from 200 on: a condition that fails, whose time counts.
+    rig.wall.store(200_000, Ordering::SeqCst);
+    let mut room = paced_room(100, 200);
+    room.ready = Err(NotReady::Refused(
+        "this machine cannot sign in to Vims: UNAUTHENTICATED".into(),
+    ));
+    let refused = rig.worker().paced(room);
+    rig.wall.store(400_000, Ordering::SeqCst);
+    assert_eq!(rig.place(&refused).excused, [(100_000, 200_000)]);
+    // The sign-in works again at 500: the refusal's wait is excused from there.
+    let back = rig.paced(100, 500);
+    rig.wall.store(600_000, Ordering::SeqCst);
+    assert_eq!(
+        rig.place(&back).excused,
+        [(100_000, 200_000), (500_000, 600_000)]
+    );
+}
+
+#[test]
 fn a_pass_that_cannot_ask_vims_for_one_project_leaves_another_project_s_waits_excused() {
     let rig = Rig::new();
     rig.on("templates show", TEMPLATE);

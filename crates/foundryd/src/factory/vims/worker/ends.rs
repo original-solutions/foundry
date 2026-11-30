@@ -1237,7 +1237,7 @@ impl VimsWorker<'_> {
 
     /// Whether the start `step` of the workspace is held back: it was never taken, and it has not
     /// waited out a refusal, or the conditions or the room fail. `Err` is the wait, noted.
-    fn may_start(
+    pub(super) fn may_start(
         &self,
         vims: &dyn Vims,
         run: &RunId,

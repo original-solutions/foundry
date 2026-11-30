@@ -350,7 +350,7 @@ impl VimsState {
     /// sleep-counting clock and `now_ms` on the ledger's wall clock. `excuse` says whether the
     /// hold is for room, which `limits.minutes` leaves out. A wait that Vims's refusal began
     /// keeps Vims's reason and stays excused until the step is taken, but for the passes that
-    /// cannot ask Vims ([`outage`](Self::outage)).
+    /// cannot ask Vims or find a condition failing ([`stop_excusing`](Self::stop_excusing)).
     fn hold(
         &self,
         workspace: WorkspaceId,
@@ -447,10 +447,10 @@ impl VimsState {
     }
 
     /// Ends the excused span of every wait of the runs of `repo` at `now_ms` on the ledger's
-    /// wall clock: a pass of its project could not ask Vims, and `limits.minutes` counts the time
-    /// Vims cannot be reached (P2c, V11), a wait on a refusal included. Other projects' waits are
-    /// theirs to end.
-    fn outage(&self, repo: &str, now_ms: u64) {
+    /// wall clock: a pass of its project could not ask Vims, or found a condition of "Claiming"
+    /// failing, and `limits.minutes` counts that time (P2c, V11), a wait on a refusal included.
+    /// Other projects' waits are theirs to end.
+    fn stop_excusing(&self, repo: &str, now_ms: u64) {
         let mut inner = self.lock();
         let closed: Vec<(RunId, (u64, u64))> = inner
             .waits
@@ -466,10 +466,10 @@ impl VimsState {
         }
     }
 
-    /// Excuses again, from `now_ms`, every wait of the runs of `repo` on a refusal that an
-    /// outage stopped excusing: a pass of its project asked Vims again. A hold for room is
-    /// excused again by the next hold for room.
-    fn reached(&self, repo: &str, now_ms: u64) {
+    /// Excuses again, from `now_ms`, every wait of the runs of `repo` on a refusal that
+    /// [`stop_excusing`](Self::stop_excusing) stopped excusing: a pass of its project found Vims
+    /// ready again. A hold for room is excused again by the next hold for room.
+    fn excuse_again(&self, repo: &str, now_ms: u64) {
         for wait in self.lock().waits.values_mut() {
             if wait.refused.is_some() && !wait.excused && of_repo(&wait.run, repo) {
                 wait.excused = true;
@@ -947,16 +947,17 @@ impl<'a> VimsWorker<'a> {
 
     /// The worker, paced by `room` for this pass: its creates, starts and retries wait for the
     /// conditions and the room, and [`Worker::room`] says whether a claim or a gate has any. A
-    /// pass that could not ask Vims stops every wait's excused span, and one that could excuses
-    /// the waits on a refusal again ([`VimsState::outage`], [`VimsState::reached`]).
+    /// pass that could not ask Vims or found a condition failing stops excusing the project's
+    /// waits, and one that found Vims ready excuses the waits on a refusal again
+    /// ([`VimsState::stop_excusing`], [`VimsState::excuse_again`]).
     #[must_use]
     pub fn paced(mut self, room: Room) -> Self {
         let now_ms = self.now_ms();
         let repo = &self.scope.repo;
-        if self.vims.is_none() || matches!(room.ready, Err(NotReady::Unasked(_))) {
-            self.state.outage(repo, now_ms);
+        if room.ready.is_ok() {
+            self.state.excuse_again(repo, now_ms);
         } else {
-            self.state.reached(repo, now_ms);
+            self.state.stop_excusing(repo, now_ms);
         }
         self.paced = Some(room);
         self
