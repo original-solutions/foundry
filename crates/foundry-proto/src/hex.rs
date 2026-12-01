@@ -3,7 +3,7 @@ use std::fmt;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(test, derive(ts_rs::TS), ts(type = "string"))]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS), ts(type = "string"))]
 pub struct Hex(String);
 
 impl Hex {

@@ -2063,6 +2063,7 @@ fn host_run(run: &RunId) -> FactoryBody {
                 provisions: None,
                 gate_path: None,
                 grant_connection: None,
+                rederived: false,
                 vcpu: None,
             }],
             excused: Vec::new(),

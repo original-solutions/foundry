@@ -158,7 +158,7 @@ export function ArchiveDialog({
 
         {blockers && (
           <Part title="Archiving now would lose this work" tone="text-red-400" icon="M8 2.5l6 11H2zM8 6.5v3M8 11.5v.01" warn>
-            {blockers.factorySessions.length > 0 && <p className="text-xs text-neutral-300">A factory build is running here. Archiving ends it.</p>}
+            {blockers.factory_sessions.length > 0 && <p className="text-xs text-neutral-300">A factory build is running here. Archiving ends it.</p>}
             {blockers.detached && (
               <p className="text-xs text-neutral-300">
                 Its folder is no longer a git worktree, so what is in it can't be checked. Archive anyway deletes the folder; branch <Branch name={workspace.branch ?? ""} /> stays.
