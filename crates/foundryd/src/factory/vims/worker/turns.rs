@@ -504,6 +504,15 @@ impl VimsWorker<'_> {
                 entry.role
             )));
         }
+        // An entry with no commit is a create a takeover found whose setup was never sent: one
+        // whose completion settled as failed or gone holds that only in memory, so after a
+        // restart the record is what tells, and no turn is launched in it.
+        if entry.commit.is_empty() {
+            return Err(WorkerError::Failed(format!(
+                "the {} workspace of {run} was found after a takeover and never set up, so no session is started in it",
+                entry.role
+            )));
+        }
         let vims = self.client()?;
         if entry.attempts.contains_key(&Step::Turn(1).to_string()) {
             // A session whose turns were ended will not run: it is no session to answer with.

@@ -3468,7 +3468,9 @@ impl VimsView {
                         // A found create that waits to be completed has no setup to wait on:
                         // the start step asks `create` again, which completes it. Once its
                         // setup has settled (failed, unknown, could not run) it has the
-                        // terminal that says so, so the run is not started in it.
+                        // terminal that says so, so the run is not started in it. A restart
+                        // forgets that settlement: `start_session` refuses an entry with no
+                        // commit, which the record keeps.
                         setup: (is_gate(w.role)
                             || !w.commit.is_empty()
                             || state.setup(id) != SetupState::Running)
