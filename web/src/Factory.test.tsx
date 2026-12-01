@@ -148,8 +148,10 @@ describe("Factory", () => {
 
   it("names the GitHub credential each project's newest pass used, or none", async () => {
     const cases: [string, Partial<FactoryStatus> | null, string][] = [
-      ["app", { credential: { kind: "app", slug: "original-solutions-foundry" } }, "GitHub credential: app original-solutions-foundry"],
-      ["login", { credential: { kind: "login", login: "tomkaczocha" } }, "GitHub credential: login tomkaczocha"],
+      ["app", { credential: { kind: "app", slug: "original-solutions-foundry", text: "app original-solutions-foundry" } }, "GitHub credential: app original-solutions-foundry"],
+      ["login", { credential: { kind: "login", login: "tomkaczocha", text: "login tomkaczocha" } }, "GitHub credential: login tomkaczocha"],
+      ["the daemon's words", { credential: { kind: "login", login: "tomkaczocha", text: "as the daemon says it" } }, "GitHub credential: as the daemon says it"],
+      ["a credential from a daemon that sends no words", { credential: { kind: "app", slug: "original-solutions-foundry" } }, "GitHub credential: app"],
       ["null", { credential: null }, "GitHub credential: none"],
       ["absent (an older daemon)", {}, "GitHub credential: none"],
       ["no status", null, "GitHub credential: none"],

@@ -1604,12 +1604,17 @@ pub(crate) mod tests {
         assert_eq!(login.to_string(), "login tomkaczocha");
         assert_eq!(
             serde_json::to_value(&app).unwrap(),
-            serde_json::json!({"kind": "app", "slug": "original-solutions-foundry"})
+            serde_json::json!({"kind": "app", "slug": "original-solutions-foundry", "text": "app original-solutions-foundry"})
         );
         assert_eq!(
             serde_json::to_value(&login).unwrap(),
-            serde_json::json!({"kind": "login", "login": "tomkaczocha"})
+            serde_json::json!({"kind": "login", "login": "tomkaczocha", "text": "login tomkaczocha"})
         );
+        let older: ActingAs =
+            serde_json::from_value(serde_json::json!({"kind": "login", "login": "tomkaczocha"}))
+                .unwrap();
+        assert_eq!(older, login);
+        assert_round_trip(&app);
     }
 
     pub(crate) fn held() -> MachineHeld {
