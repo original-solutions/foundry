@@ -3056,6 +3056,46 @@ fn a_create_records_the_vcpu_of_its_machine() {
 }
 
 #[test]
+fn this_projects_own_workspace_counts_at_the_vcpu_its_record_holds() {
+    let rig = Rig::new();
+    rig.on("templates show", TEMPLATE).on(
+        "new",
+        r#"{"id":"op_new7","status":"running","workspaceId":"wsp_7"}"#,
+    );
+    rig.paced_with(sized_room(100, 100, Sizes { build: 8, gate: 2 }))
+        .create(VIMS, new_branch("fac/7-1", "main"))
+        .unwrap();
+    let Err(why) = Worker::room(&rig.paced(8, 101), false) else {
+        panic!("a workspace made at 8 vCPU leaves no room under a limit of 8");
+    };
+    assert_eq!(
+        why,
+        "host:vims.vcpu_limit: 8 of 8 vCPU in use by running workspaces, and the template takes 4"
+    );
+}
+
+#[test]
+fn another_projects_workspace_woken_after_its_pause_runs_whatever_vims_shows_as_this_projects_own_do()
+ {
+    for shown in ["Asleep", "Paused", "Running"] {
+        let rig = Rig::new();
+        rig.beside(
+            1,
+            serde_json::json!({
+                "role": "build", "source": "golden:g", "commit": "abc",
+                "attempts": {"create": 1, "pause:1": 1, "start:1": 1}, "vims_id": "wsp_g", "vcpu": 8,
+            }),
+        );
+        rig.fake.when("show", "wsp_g", shown_gadgets(shown));
+        let Err(why) = Worker::room(&rig.paced(8, 100), false) else {
+            panic!("{shown}: a woken workspace counts");
+        };
+        assert!(why.contains("8 of 8 vCPU in use"), "{shown}: {why}");
+        assert!(rig.calls_of("show").is_empty(), "{shown}");
+    }
+}
+
+#[test]
 fn another_projects_running_workspace_counts_against_the_limit_at_the_vcpu_its_record_holds() {
     let rig = Rig::new();
     rig.beside(
@@ -3258,12 +3298,11 @@ fn another_projects_answer_holds_across_this_workers_writes_and_is_asked_again_w
         "attempts": {"create": 1, "pause:1": 1, "start:1": 1}, "vims_id": "wsp_g", "vcpu": 4,
     });
     rig.beside_at(1, 2, woken);
-    rig.fake.when("show", "wsp_g", shown_gadgets("Running"));
     let Err(why) = Worker::room(&worker, false) else {
         panic!("the woken workspace is counted");
     };
     assert!(why.contains("8 of 8 vCPU in use"), "{why}");
-    assert_eq!(rig.calls_of("show").len(), 2);
+    assert_eq!(rig.calls_of("show").len(), 1);
 }
 
 #[test]

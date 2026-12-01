@@ -11,7 +11,7 @@
 //! [`place_of`]: VimsWorker::place_of
 //! [`state_of`]: VimsWorker::state_of
 
-use super::ends::{Rounds, key_at};
+use super::ends::{Rounds, key_at, reached};
 use super::*;
 
 /// What a create that was refused waits on for a run slot.
@@ -83,18 +83,14 @@ impl VimsWorker<'_> {
         {
             return false;
         }
-        let asked = stop.is_some() || Rounds::of(entry).pauses > 0;
+        let rounds = Rounds::of(entry);
+        let asked = stop.is_some() || rounds.at_rest();
         let runs = match entry.vims_id.as_deref() {
             Some(id) if asked => {
                 let (runs, stopped) = match vims.show(id) {
                     Ok(shown) => (
-                        !matches!(
-                            shown.state,
-                            WorkspaceState::Paused
-                                | WorkspaceState::Stopped
-                                | WorkspaceState::Asleep
-                        ),
-                        shown.state == WorkspaceState::Stopped,
+                        !reached(&Step::Pause(rounds.pauses), &shown.state),
+                        reached(&Step::Stop, &shown.state),
                     ),
                     Err(VimsError::Refused { refusal, .. }) if refusal.code == "NOT_FOUND" => {
                         (false, true)
@@ -106,6 +102,7 @@ impl VimsWorker<'_> {
                 }
                 runs
             }
+            Some(_) if rounds.pauses > 0 => true,
             _ => self.runs_now_asked(vims, run, entry),
         };
         self.memo()
