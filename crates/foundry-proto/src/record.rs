@@ -144,6 +144,48 @@ pub(crate) mod tests {
     use super::*;
     use crate::{assert_round_trip, parse_error};
 
+    /// Two copies of a record, a case of `web/src/supersede_cases.json`.
+    #[derive(Deserialize)]
+    struct SupersedeCase {
+        about: String,
+        next: Copy,
+        held: Copy,
+        supersedes: bool,
+    }
+
+    #[derive(Deserialize)]
+    struct Copy {
+        owner: MachineId,
+        version: u64,
+    }
+
+    #[derive(Deserialize)]
+    struct SupersedeCases {
+        cases: Vec<SupersedeCase>,
+    }
+
+    /// The cases the web's fold of a record into its state (`web/src/fleet.ts`) is tested on too.
+    #[test]
+    fn every_shared_supersede_case_is_decided_as_it_says() {
+        let SupersedeCases { cases } =
+            serde_json::from_str(include_str!("../../../web/src/supersede_cases.json")).unwrap();
+        assert!(!cases.is_empty());
+        let copy = |c: &Copy| Record {
+            owner: c.owner,
+            version: c.version,
+            deleted: false,
+            body: (),
+        };
+        for case in cases {
+            assert_eq!(
+                copy(&case.next).supersedes(&copy(&case.held)),
+                case.supersedes,
+                "{}",
+                case.about
+            );
+        }
+    }
+
     pub(crate) fn workspace() -> Record<Workspace> {
         Record {
             owner: MachineId::random(),

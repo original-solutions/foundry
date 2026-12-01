@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { AnyRecord, FactoryStatus, MachineHeld, UiMessage } from "./api";
-import { apply, branchOf, byUrgency, coordinatorOrder, emptyState, factoryRuns, fleet, locate, needingRows, rows, runStage, terminalRunning, withFactory } from "./fleet";
+import { apply, branchOf, supersedes, byUrgency, coordinatorOrder, emptyState, factoryRuns, fleet, locate, needingRows, rows, runStage, terminalRunning, withFactory } from "./fleet";
 import type { Glyph } from "./labels";
 import { factoryStatus, ME, OTHER, sample, session, settings, terminal, workspace } from "./test-fixtures";
+import shared from "./supersede_cases.json?raw";
 
 const full = (records: AnyRecord[]): UiMessage => ({ type: "state", protocol: 1, records, settings: settings() });
 const one = (record: AnyRecord): UiMessage => ({ type: "record", protocol: 1, record });
@@ -67,6 +68,18 @@ describe("apply and the factory", () => {
     expect(next).toBe(state);
     expect(next.records).toHaveLength(1);
     expect(next.settings.machines[0].name).toBe("studio");
+  });
+});
+
+describe("supersedes", () => {
+  const { cases } = JSON.parse(shared) as { cases: { about: string; next: { owner: string; version: number }; held: { owner: string; version: number }; supersedes: boolean }[] };
+
+  it("has the daemon's cases to run", () => {
+    expect(cases.length).toBeGreaterThan(0);
+  });
+
+  it.each(cases.map((c) => [c.about, c]))("%s", (_, c) => {
+    expect(supersedes(c.next, c.held)).toBe(c.supersedes);
   });
 });
 
