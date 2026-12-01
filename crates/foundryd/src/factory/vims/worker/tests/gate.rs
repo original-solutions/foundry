@@ -1459,3 +1459,90 @@ fn a_gate_s_create_refused_for_quota_waits_and_is_sent_again_closed_from_its_rec
     assert_eq!(entry.grant_connection.as_deref(), Some("conn_gh"));
     assert_eq!(settle(&rig, 1, 10), SetupState::Done);
 }
+
+/// A machine of the fleet other than this one.
+fn peer() -> MachineId {
+    MachineId(uuid::Uuid::from_u128(0x55))
+}
+
+/// Lists this machine and [`peer`] in the store's settings, as the coordinator holds them.
+fn list_peer(rig: &Rig) {
+    let store = &mut *rig.store.lock().unwrap();
+    let mut held = store.settings().unwrap();
+    held.seq += 1;
+    held.machines = [me(), peer()]
+        .into_iter()
+        .map(|id| foundry_proto::settings::Machine {
+            id,
+            name: id.to_string(),
+            address: String::new(),
+            key: String::new(),
+        })
+        .collect();
+    assert!(store.apply_settings(held).unwrap());
+}
+
+/// Notes that the last link to [`peer`] spoke `protocol`, as a link does when it opens.
+fn peer_speaks(rig: &Rig, protocol: u16) {
+    rig.store
+        .lock()
+        .unwrap()
+        .note_factory_link(peer(), protocol)
+        .unwrap();
+}
+
+#[test]
+fn a_gate_waits_while_a_listed_machine_speaks_protocol_10_and_is_made_once_it_speaks_11() {
+    let rig = Rig::new();
+    round(&rig);
+    script_gate(&rig, 1, &[]);
+    list_peer(&rig);
+    // A build that speaks host settings but not gates, which would read the gate's record as a
+    // build's if it took the lease mid-gate.
+    peer_speaks(&rig, 10);
+    let why = format!(
+        "no gate is made while machine {} speaks protocol 10, below 11",
+        peer()
+    );
+    assert_eq!(
+        Worker::gate_room(&rig.paced(100, 100), &run(), 1),
+        Err(why.clone())
+    );
+    // A worker given no room to pace by holds the gate back as well.
+    assert_eq!(
+        Worker::gate_room(&rig.worker(), &run(), 1),
+        Err(why.clone())
+    );
+    // The run's place says which machine is behind; the wait counts, as a condition's does.
+    let waiting = rig.place(&rig.paced(100, 160));
+    assert_eq!(waiting.waits_on.as_deref(), Some(why.as_str()));
+    assert!(waiting.excused.is_empty(), "{:?}", waiting.excused);
+    assert!(gate_steps(&rig, 1).is_empty(), "{:?}", gate_steps(&rig, 1));
+    assert!(rig.record().iter().all(|w| w.role != Role::Gate(1)));
+    // Once it speaks 11 the gate has room, is made, and the wait has ended.
+    peer_speaks(&rig, 11);
+    let ready = rig.paced(100, 200);
+    assert_eq!(Worker::gate_room(&ready, &run(), 1), Ok(()));
+    ready
+        .create(VIMS, gate_request(1, HEAD, commands()))
+        .unwrap();
+    assert_eq!(rig.place(&rig.paced(100, 210)).waits_on, None);
+    assert_eq!(settle(&rig, 1, 10), SetupState::Done);
+}
+
+#[test]
+fn a_gate_waits_while_a_listed_machine_s_protocol_is_not_known() {
+    let rig = Rig::new();
+    round(&rig);
+    // This machine is listed too, with no link noted: it is never waited on.
+    list_peer(&rig);
+    let why = format!(
+        "no gate is made while the protocol of machine {} is not known",
+        peer()
+    );
+    let worker = rig.paced(100, 100);
+    assert_eq!(Worker::gate_room(&worker, &run(), 1), Err(why.clone()));
+    assert_eq!(rig.place(&worker).waits_on.as_deref(), Some(why.as_str()));
+    peer_speaks(&rig, 11);
+    assert_eq!(Worker::gate_room(&rig.paced(100, 130), &run(), 1), Ok(()));
+}

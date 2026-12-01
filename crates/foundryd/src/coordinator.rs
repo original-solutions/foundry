@@ -4658,6 +4658,7 @@ mod tests {
     };
 
     use crate::factory::vims::{FakeVims, Reply};
+    use foundry_proto::messages::{HOST_GATES_SINCE, REFUSED_FIELDS_SINCE};
 
     /// A coordinator with a scripted Vims, a project `portal` on GitHub, and a token for the
     /// login `tomkaczocha`.
@@ -4924,7 +4925,7 @@ mod tests {
     #[tokio::test]
     async fn a_turn_on_that_passes_every_rule_is_numbered_with_the_fleet_login_written() {
         let h = hosted(|held| held.machines = vec![machine(5)]);
-        lock(&h.coordinator.speaks).insert(id(5), HOSTS_SINCE);
+        lock(&h.coordinator.speaks).insert(id(5), HOST_GATES_SINCE);
         linked(&h.vims, "tomkaczocha");
         run_event(&h, 3, "finished");
         numbered_ok(&h, &turn_on("portal")).await;
@@ -4935,8 +4936,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_turn_on_is_numbered_with_a_listed_machine_above_protocol_8() {
-        for speaks in [HOSTS_SINCE + 1, SCHEDULES_SINCE] {
+    async fn a_turn_on_is_numbered_with_a_listed_machine_on_protocol_11_or_above() {
+        for speaks in [HOST_GATES_SINCE, HOST_GATES_SINCE + 1] {
             let h = hosted(|held| held.machines = vec![machine(5)]);
             lock(&h.coordinator.speaks).insert(id(5), speaks);
             linked(&h.vims, "tomkaczocha");
@@ -4973,6 +4974,25 @@ mod tests {
         assert!(why.contains(&id(5).to_string()), "{why}");
         assert!(why.contains("protocol 7"), "{why}");
         assert!(h.vims.calls().is_empty());
+    }
+
+    #[tokio::test]
+    async fn turning_vims_on_is_refused_while_a_listed_machine_speaks_protocol_10_naming_it() {
+        // A build that speaks host settings but not gates reads a gate's record as a build's.
+        let h = hosted(|held| held.machines = vec![machine(5)]);
+        lock(&h.coordinator.speaks).insert(id(5), REFUSED_FIELDS_SINCE);
+        linked(&h.vims, "tomkaczocha");
+        let (why, field) = refusal(&h, &turn_on("portal")).await;
+        assert_eq!(field, Some("on"));
+        assert_eq!(
+            why,
+            format!(
+                "cannot turn vims on while machine {} speaks protocol 10, below 11",
+                id(5)
+            )
+        );
+        assert!(h.vims.calls().is_empty());
+        assert_eq!(stored_host(&h).await, None);
     }
 
     #[tokio::test]
@@ -5014,24 +5034,24 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn turning_vims_on_is_refused_while_a_listed_machines_open_link_speaks_below_8() {
+    async fn turning_vims_on_is_refused_while_a_listed_machines_open_link_speaks_below_11() {
         let h = hosted(|held| held.machines = vec![machine(5)]);
-        // Its last copy of the settings came in protocol 8, but its open link speaks 7.
-        lock(&h.coordinator.speaks).insert(id(5), HOSTS_SINCE);
-        let _link = link_from(&h, 5, HOSTS_SINCE - 1).await;
+        // Its last copy of the settings came in protocol 11, but its open link speaks 10.
+        lock(&h.coordinator.speaks).insert(id(5), HOST_GATES_SINCE);
+        let _link = link_from(&h, 5, REFUSED_FIELDS_SINCE).await;
         linked(&h.vims, "tomkaczocha");
         let why = refused(&h, &turn_on("portal")).await;
         assert!(why.contains(&id(5).to_string()), "{why}");
-        assert!(why.contains("protocol 7"), "{why}");
+        assert!(why.contains("protocol 10"), "{why}");
         assert!(h.vims.calls().is_empty());
     }
 
     #[tokio::test]
-    async fn a_listed_machines_open_link_in_protocol_8_lets_a_turn_on_go_on_over_an_older_copy() {
+    async fn a_listed_machines_open_link_in_protocol_11_lets_a_turn_on_go_on_over_an_older_copy() {
         let h = hosted(|held| held.machines = vec![machine(5)]);
-        // Its last copy of the settings came in protocol 7, but its open link speaks 8.
-        lock(&h.coordinator.speaks).insert(id(5), HOSTS_SINCE - 1);
-        let _link = link_from(&h, 5, HOSTS_SINCE).await;
+        // Its last copy of the settings came in protocol 10, but its open link speaks 11.
+        lock(&h.coordinator.speaks).insert(id(5), REFUSED_FIELDS_SINCE);
+        let _link = link_from(&h, 5, HOST_GATES_SINCE).await;
         linked(&h.vims, "tomkaczocha");
         numbered_ok(&h, &turn_on("portal")).await;
         assert!(stored_host(&h).await.unwrap().on);
