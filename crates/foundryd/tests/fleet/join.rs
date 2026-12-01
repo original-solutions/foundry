@@ -26,7 +26,7 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use crate::relay::{Keyed, Nowhere, ServedBy, admit, keys};
-use crate::{lock, until};
+use crate::{STEP_BOUND, lock, until};
 
 /// Dials through B's keys once B runs, and fails until then.
 #[derive(Clone, Default)]
@@ -763,7 +763,9 @@ async fn a_removed_machine_that_holds_its_removal_never_lists_itself_again_and_o
     );
 
     // D, which never heard of the removal, links with C first. It takes C's copy, which still
-    // has C removed, and revokes it.
+    // has C removed, and revokes it once it has held the removal for REMOVAL_SENT, on its own
+    // watch of the list. Each step is waited for in turn; STEP_BOUND is only the outer bound on
+    // each, as a loaded machine stretches these steps of a second or two many times over.
     lock(&d_net.0).insert(
         c_id,
         ServedBy {
@@ -771,7 +773,11 @@ async fn a_removed_machine_that_holds_its_removal_never_lists_itself_again_and_o
             peers: c.peers.clone(),
         },
     );
-    until(Duration::from_secs(30), "D revokes C", || {
+    until(STEP_BOUND, "D holds C's copy, which has C removed", || {
+        join::is_removed(&d.settings(), c_id)
+    })
+    .await;
+    until(STEP_BOUND, "D revokes C", || {
         d.keys.state(c_id) == KeyState::Revoked
     })
     .await;
