@@ -629,6 +629,30 @@ mod tests {
     }
 
     #[test]
+    fn a_path_a_pax_header_gives_is_judged_by_the_same_rules() {
+        for path in ["../SKILL.md", "/etc/passwd", "a//b"] {
+            let mut builder = tar::Builder::new(Vec::new());
+            let mut header = tar::Header::new_ustar();
+            header.set_size(good().len() as u64);
+            header.set_mode(0o644);
+            builder
+                .append_data(&mut header, "SKILL.md", good().as_slice())
+                .unwrap();
+            builder
+                .append_pax_extensions([("path", path.as_bytes())])
+                .unwrap();
+            let mut header = tar::Header::new_ustar();
+            header.set_size(1);
+            header.set_mode(0o644);
+            builder
+                .append_data(&mut header, "fine.md", b"x".as_slice())
+                .unwrap();
+            let refusal = refused(&builder.into_inner().unwrap());
+            assert!(refusal.contains(&format!("{path:?}")), "{path}: {refusal}");
+        }
+    }
+
+    #[test]
     fn an_absolute_path_is_refused() {
         let bytes = raw(&[
             (b"SKILL.md", tar::EntryType::Regular, &good()),

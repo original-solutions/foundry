@@ -359,6 +359,10 @@ mod tests {
         }
 
         async fn numbering(&self, peer: MachineId) {
+            self.linked(peer, PROTOCOL).await;
+        }
+
+        async fn linked(&self, peer: MachineId, protocol: u16) {
             let (ours, theirs) = Conn::pair();
             tokio::spawn({
                 let peers = self.peers.clone();
@@ -366,16 +370,20 @@ mod tests {
             });
             let Conn { send, mut recv } = theirs;
             let hello = PeerMessage::Hello {
-                protocol: PROTOCOL,
+                protocol,
                 machine: peer,
                 versions: BTreeMap::new(),
                 factory_versions: BTreeMap::new(),
             };
             let nothing = PeerMessage::Records {
-                protocol: PROTOCOL,
+                protocol,
                 records: Vec::new(),
             };
-            for message in [hello, nothing] {
+            let copy = PeerMessage::Settings {
+                protocol,
+                settings: Box::new(self.settings()),
+            };
+            for message in [hello, nothing, copy] {
                 send.send(serde_json::to_string(&message).unwrap())
                     .await
                     .unwrap();
@@ -387,7 +395,7 @@ mod tests {
                         continue;
                     };
                     let answer = PeerMessage::Answer {
-                        protocol: PROTOCOL,
+                        protocol,
                         id,
                         outcome: Outcome::Numbered {
                             stamp: Stamp { seq: 1, by: peer },
@@ -624,6 +632,70 @@ mod tests {
         assert_eq!(reply.json()["id"], Value::Null);
         assert_eq!(reply.json()["replaced"], true);
         assert_eq!(served.settings().skills[&held].digest, "a".repeat(64));
+    }
+
+    #[tokio::test]
+    async fn an_upload_the_coordinator_refuses_answers_its_status_and_adds_no_skill() {
+        let peer = MachineId::random();
+        let served = Served::new(move |me, s| {
+            s.machines = vec![Machine {
+                id: peer,
+                name: "trilogy-mac".into(),
+                address: "100.64.0.2".into(),
+                key: Hex::default(),
+            }];
+            s.priority = vec![me, peer];
+        })
+        .await;
+        served
+            .linked(peer, foundry_proto::messages::SKILLS_SINCE - 1)
+            .await;
+        let reply = served
+            .upload(&archive(&[("SKILL.md", &skill_md("weekly-deps"))]))
+            .await;
+        assert_eq!(reply.status, 409, "{}", reply.text());
+        let error = reply.json()["error"].as_str().unwrap().to_owned();
+        assert!(error.contains("speaks protocol 11, below 12"), "{error}");
+        assert!(served.settings().skills.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_remove_while_the_acting_machine_speaks_an_older_protocol_is_503_and_keeps_it() {
+        let peer = MachineId::random();
+        let held = SkillId::random();
+        let served = Served::new(move |me, s| {
+            s.machines = vec![Machine {
+                id: peer,
+                name: "trilogy-mac".into(),
+                address: "100.64.0.2".into(),
+                key: Hex::default(),
+            }];
+            s.priority = vec![peer, me];
+            s.skills.insert(
+                held,
+                Skill {
+                    id: held,
+                    name: "weekly-deps".into(),
+                    description: "d".into(),
+                    digest: "a".repeat(64),
+                    size: 1,
+                    files: 1,
+                },
+            );
+        })
+        .await;
+        served
+            .linked(peer, foundry_proto::messages::SKILLS_SINCE - 1)
+            .await;
+        let reply = served
+            .post(
+                &format!("/api/skills/{held}/remove"),
+                "application/json",
+                b"",
+            )
+            .await;
+        assert_eq!(reply.status, 503, "{}", reply.text());
+        assert!(served.settings().skills.contains_key(&held));
     }
 
     #[tokio::test]
