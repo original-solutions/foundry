@@ -228,6 +228,21 @@ describe("SettingsMachine", () => {
     expect(row("Max sessions").textContent).not.toContain(message);
   });
 
+  it.each([
+    ["no field", { error: "the limits are not taken" }],
+    ["a field the form does not show", { error: "the limits are not taken", field: "colour" }],
+  ])("places a limits refusal naming %s beside the limit that changed, and keeps the edit", async (_, answer) => {
+    mockFetch(json(422, answer));
+    await show(OTHER);
+
+    type("Max load per core", "2");
+    fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
+
+    await waitFor(() => expect(row("Max load per core").textContent).toContain("the limits are not taken"));
+    expect(row("Max sessions").textContent).not.toContain("the limits are not taken");
+    expect(bar()?.textContent).toContain("Max load per core 1.5 → 2");
+  });
+
   it("puts no range on the limit inputs, only their step", async () => {
     await show(OTHER);
     for (const label of ["Max sessions", "Max load per core", "Min free disk (GB)"]) expect(field(label).hasAttribute("min")).toBe(false);
