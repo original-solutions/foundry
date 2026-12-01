@@ -40,6 +40,18 @@ interface Props {
   onCreate?: (machine: string) => void;
 }
 
+/** The machines on a page of their own, under a "Machines" heading headed like Factory's, as `/machines` shows them. */
+export function MachinesPage(props: Props) {
+  return (
+    <div className="absolute inset-0 overflow-y-auto">
+      <div className="mx-auto flex max-w-7xl flex-col gap-5 px-4 pt-4 pb-16 md:px-6 md:pt-6">
+        <h1 className="text-lg font-semibold text-neutral-100">Machines</h1>
+        <Machines {...props} />
+      </div>
+    </div>
+  );
+}
+
 /**
  * Every machine in the fleet as a card: online or offline and when this page last heard from it,
  * its load per core drawn over the last ten minutes (or since the page opened), its free memory and disk, its terminals

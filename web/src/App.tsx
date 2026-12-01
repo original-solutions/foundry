@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { createRootRoute, createRoute, createRouter, Link, useNavigate, useParams, useRouterState } from "@tanstack/react-router";
-import { type ComponentProps, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Board, lensOf } from "./Board";
 import { FactoryView } from "./FactoryView";
 import { FactoryContext } from "./factory";
@@ -31,7 +31,7 @@ import { Away } from "./Away";
 import { Toasts } from "./Toasts";
 import { onPlace, TopBar } from "./TopBar";
 import { PhoneNav } from "./PhoneNav";
-import { Machines } from "./Machines";
+import { MachinesPage } from "./Machines";
 import { useMemory } from "./memory";
 import { MD, useMediaQuery } from "./media";
 import { FleetAlerts, useFleetAlerts, type FleetAlertsSummary } from "./attention/AttentionList";
@@ -545,22 +545,6 @@ function Layout() {
         </SplitEnded.Provider>
       </Faces.Provider>
     </FactoryContext.Provider>
-  );
-}
-
-/**
- * The machines on a page of their own, under a "Machines" heading headed like Factory's, as
- * `/machines` shows them. It lives here because Machines.tsx is outside #446's files; #448, which
- * edits Machines.tsx, can move it there.
- */
-function MachinesPage(props: ComponentProps<typeof Machines>) {
-  return (
-    <div className="absolute inset-0 overflow-y-auto">
-      <div className="mx-auto flex max-w-7xl flex-col gap-5 px-4 pt-4 pb-16 md:px-6 md:pt-6">
-        <h1 className="text-lg font-semibold text-neutral-100">Machines</h1>
-        <Machines {...props} />
-      </div>
-    </div>
   );
 }
 
