@@ -68,24 +68,16 @@ fn no_file_has_more_comments_than_its_baseline() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let counts = workspace_counts(&root);
     let baseline_path = root.join(BASELINE);
+    let baseline = read_baseline(&baseline_path);
 
     if std::env::var(WRITE_VAR).as_deref() == Ok("write") {
-        let text: String = counts
-            .iter()
-            .map(|(path, count)| format!("{path} {count}\n"))
-            .collect();
+        let text = lowered(&counts, &baseline).unwrap_or_else(|over| panic!("{}", gained(&over)));
         fs::write(&baseline_path, text).expect("the baseline is written");
         return;
     }
 
-    let (over, under) = drift(&counts, &read_baseline(&baseline_path));
-
-    assert!(
-        over.is_empty(),
-        "Foundry code carries no comments (docs/adr/0001-no-code-comments.md). \
-         Delete the comments these files gained:\n{}",
-        over.join("\n")
-    );
+    let (over, under) = drift(&counts, &baseline);
+    assert!(over.is_empty(), "{}", gained(&over));
     assert!(
         under.is_empty(),
         "These files lost comments. Lower the baseline with \
@@ -128,6 +120,49 @@ fn drift_names_each_file_over_or_under_its_baseline_once() {
             "  shrank.rs: 1 comment lines, baseline 5",
         ]
     );
+}
+
+#[test]
+fn writing_the_baseline_lowers_it_and_never_raises_it() {
+    let map = |pairs: &[(&str, usize)]| -> BTreeMap<String, usize> {
+        pairs.iter().map(|(p, n)| (p.to_string(), *n)).collect()
+    };
+    let baseline = map(&[("gone.rs", 4), ("same.rs", 2), ("shrank.rs", 5)]);
+
+    assert_eq!(
+        lowered(&map(&[("same.rs", 2), ("shrank.rs", 1)]), &baseline),
+        Ok("same.rs 2\nshrank.rs 1\n".to_string())
+    );
+    assert_eq!(
+        lowered(&map(&[("same.rs", 3), ("shrank.rs", 1)]), &baseline),
+        Err(vec!["  same.rs: 3 comment lines, baseline 2".to_string()])
+    );
+    assert_eq!(
+        lowered(&map(&[("new.rs", 1)]), &baseline),
+        Err(vec!["  new.rs: 1 comment lines, baseline 0".to_string()])
+    );
+}
+
+fn lowered(
+    counts: &BTreeMap<String, usize>,
+    baseline: &BTreeMap<String, usize>,
+) -> Result<String, Vec<String>> {
+    let (over, _) = drift(counts, baseline);
+    if !over.is_empty() {
+        return Err(over);
+    }
+    Ok(counts
+        .iter()
+        .map(|(path, count)| format!("{path} {count}\n"))
+        .collect())
+}
+
+fn gained(over: &[String]) -> String {
+    format!(
+        "Foundry code carries no comments (docs/adr/0001-no-code-comments.md). \
+         Delete the comments these files gained:\n{}",
+        over.join("\n")
+    )
 }
 
 fn drift(
