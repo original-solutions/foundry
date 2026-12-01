@@ -1,0 +1,193 @@
+import { act, renderHook } from "@testing-library/react";
+import { createElement, StrictMode, type ReactNode } from "react";
+import { describe, expect, it, vi } from "vitest";
+import { ComposerDraftsContext, createComposerDrafts, useComposerDraft, type Draft } from "./composerDraft";
+
+/** A fresh store for one test, and a way to open a box on it: every box of the test shares its drafts. */
+function boxes(strict = false) {
+  const store = createComposerDrafts();
+  const wrapper = ({ children }: { children: ReactNode }) => {
+    const provided = createElement(ComposerDraftsContext.Provider, { value: store }, children);
+    return strict ? createElement(StrictMode, null, provided) : provided;
+  };
+  const useComposerDraft_ = (id: string, initial?: Partial<Draft>, keep?: boolean) => renderHook(() => useComposerDraft(id, initial, keep), { wrapper });
+  return { store, box: useComposerDraft_, wrapper };
+}
+
+describe("composerDraft", () => {
+  it("keeps the drafts of two separately provided stores apart, and a pending pick too", () => {
+    const one = boxes();
+    const two = boxes();
+    const a = one.box("task");
+    act(() => a.result.current[1]({ task: "one's" }));
+    act(() => one.store.pickProject("p9"));
+    expect(two.box("task").result.current[0]).toMatchObject({ task: "", projectId: "" });
+    expect(one.box("other").result.current[0].projectId).toBe("p9");
+  });
+
+  it("reads a box with no draft as one frozen default, writing nothing", () => {
+    const { store } = boxes();
+    const first = store.read("a");
+    expect(Object.isFrozen(first)).toBe(true);
+    expect(store.read("b")).toBe(first);
+    const listener = vi.fn();
+    store.subscribe(listener);
+    store.read("c");
+    expect(listener).not.toHaveBeenCalled();
+    store.forgetSent("a", first);
+    expect(store.read("a")).toBe(first);
+  });
+
+  it("writes nothing to the store while a box renders, only once it has mounted", () => {
+    const { store, wrapper } = boxes();
+    const open = vi.spyOn(store, "open");
+    const seen: number[] = [];
+    const { result } = renderHook(
+      () => {
+        const drafted = useComposerDraft("task", { task: "typed" });
+        seen.push(open.mock.calls.length);
+        return drafted;
+      },
+      { wrapper },
+    );
+    expect(seen[0]).toBe(0);
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(result.current[0].task).toBe("typed");
+  });
+
+  it("opens the same draft when mounted twice, as StrictMode does, and uses a pick once", () => {
+    const { store, box } = boxes(true);
+    act(() => store.pickProject("p9"));
+    const kept = box("board-task", { task: "typed" });
+    expect(kept.result.current[0]).toMatchObject({ task: "typed", projectId: "p9" });
+    act(() => store.clear("board-task"));
+    expect(kept.result.current[0].projectId).toBe("");
+  });
+
+  it("does not open a box again when it renders with a new initial", () => {
+    const { wrapper } = boxes();
+    const { result, rerender } = renderHook(({ initial }) => useComposerDraft("task", initial), { wrapper, initialProps: { initial: { task: "first" } } });
+    act(() => result.current[1]({ task: "edited" }));
+    rerender({ initial: { task: "second" } });
+    expect(result.current[0].task).toBe("edited");
+  });
+
+  it("starts from the defaults and keeps a change across mounts", () => {
+    const { box } = boxes();
+    const first = box("task");
+    expect(first.result.current[0]).toEqual({ task: "", name: "", base: "", model: "opus", projectId: "", machine: "" });
+    act(() => first.result.current[1]({ task: "Fix it", model: "sonnet" }));
+    expect(first.result.current[0].task).toBe("Fix it");
+    first.unmount();
+
+    const again = box("task");
+    expect(again.result.current[0]).toMatchObject({ task: "Fix it", model: "sonnet", base: "" });
+  });
+
+  it("keeps a draft per id", () => {
+    const { box } = boxes();
+    const a = box("a");
+    const b = box("b");
+    act(() => a.result.current[1]({ task: "one" }));
+    expect(b.result.current[0].task).toBe("");
+  });
+
+  it("gives the same object until the draft changes", () => {
+    const { box } = boxes();
+    const { result, rerender } = box("task");
+    const before = result.current[0];
+    rerender();
+    expect(result.current[0]).toBe(before);
+  });
+
+  it("applies what it is opened with once, over nothing kept", () => {
+    const { box } = boxes();
+    const { result } = box("task", { task: "typed", machine: "m2" });
+    expect(result.current[0]).toMatchObject({ task: "typed", machine: "m2" });
+  });
+
+  it("leaves a kept draft alone when opened with nothing given", () => {
+    const { box } = boxes();
+    const first = box("task");
+    act(() => first.result.current[1]({ task: "kept", machine: "m3" }));
+    first.unmount();
+    const again = box("task", { task: "", machine: "" });
+    expect(again.result.current[0]).toMatchObject({ task: "kept", machine: "m3" });
+  });
+
+  it("sets the project on every kept draft", () => {
+    const { store, box } = boxes();
+    const a = box("a");
+    const b = box("b");
+    act(() => store.pickProject("p9"));
+    expect(a.result.current[0].projectId).toBe("p9");
+    expect(b.result.current[0].projectId).toBe("p9");
+  });
+
+  it("starts a draft made after a project was added on that project", () => {
+    const { store, box } = boxes();
+    act(() => store.pickProject("p9"));
+    const { result } = box("board-task");
+    expect(result.current[0].projectId).toBe("p9");
+  });
+
+  it("chooses an added project only in the first box shown after the add, not in a draft made after that box started a task", () => {
+    const { store, box } = boxes();
+    act(() => store.pickProject("p9"));
+    const board = box("board-task");
+    expect(board.result.current[0].projectId).toBe("p9");
+    act(() => store.clear("board-task"));
+    expect(board.result.current[0].projectId).toBe("");
+    board.unmount();
+    expect(box("launch-task").result.current[0].projectId).toBe("");
+  });
+
+  it("ends the pick once a box whose draft was kept is shown again, so its next draft is back on the first project", () => {
+    const { store, box } = boxes();
+    const first = box("board-task");
+    act(() => first.result.current[1]({ task: "kept" }));
+    first.unmount();
+    act(() => store.pickProject("p9"));
+    const back = box("board-task");
+    expect(back.result.current[0]).toMatchObject({ task: "kept", projectId: "p9" });
+    act(() => store.clear("board-task"));
+    expect(back.result.current[0].projectId).toBe("");
+  });
+
+  it("opens a box that keeps nothing on what it is given, not on a project just added, and leaves the pick for the next box", () => {
+    const { store, box } = boxes();
+    act(() => store.pickProject("p9"));
+    const dialog = box("new-task", {}, false);
+    expect(dialog.result.current[0].projectId).toBe("");
+    expect(box("board-task").result.current[0].projectId).toBe("p9");
+  });
+
+  it("forgets a cleared draft", () => {
+    const { store, box } = boxes();
+    const { result } = box("task");
+    act(() => result.current[1]({ task: "x", projectId: "p1" }));
+    act(() => store.clear("task"));
+    expect(result.current[0]).toMatchObject({ task: "", projectId: "" });
+  });
+
+  it("applies what a box is opened with over a kept draft, keeping the rest of it", () => {
+    const { box } = boxes();
+    const first = box("task");
+    act(() => first.result.current[1]({ task: "old", machine: "m1" }));
+    first.unmount();
+    const again = box("task", { task: "new" });
+    expect(again.result.current[0]).toMatchObject({ task: "new", machine: "m1" });
+  });
+
+  it("starts a box that keeps nothing fresh with what it is given, empty values included, each time it mounts", () => {
+    const { box } = boxes();
+    const first = box("task", {}, false);
+    act(() => first.result.current[1]({ task: "abandoned", machine: "m1", base: "dev" }));
+    first.unmount();
+    const again = box("task", { task: "", machine: "" }, false);
+    expect(again.result.current[0]).toEqual({ task: "", name: "", base: "", model: "opus", projectId: "", machine: "" });
+    again.unmount();
+    const given = box("task", { task: "new", machine: "m2" }, false);
+    expect(given.result.current[0]).toMatchObject({ task: "new", machine: "m2", base: "" });
+  });
+});
