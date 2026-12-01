@@ -8,7 +8,7 @@ use crate::factory::{
     FactorySettings, HostKind, HostSettings, Priority, ProjectFactory, ProjectHost,
 };
 use crate::hex::Hex;
-use crate::ids::{MachineId, ProjectId, ScheduleId};
+use crate::ids::{MachineId, ProjectId, ScheduleId, SkillId};
 use crate::units::{Bytes, EpochMs};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -72,6 +72,18 @@ pub struct SharedSettings {
         ts(optional, as = "Option<Box<BTreeMap<MachineId, u64>>>")
     )]
     pub schedule_seen: Box<BTreeMap<MachineId, u64>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[cfg_attr(
+        any(test, feature = "ts"),
+        ts(optional, as = "Option<BTreeMap<SkillId, Skill>>")
+    )]
+    pub skills: BTreeMap<SkillId, Skill>,
+    #[serde(default, skip_serializing_if = "is_unseen")]
+    #[cfg_attr(
+        any(test, feature = "ts"),
+        ts(optional, as = "Option<Box<BTreeMap<MachineId, u64>>>")
+    )]
+    pub skill_seen: Box<BTreeMap<MachineId, u64>>,
 }
 
 fn is_unseen(seen: &BTreeMap<MachineId, u64>) -> bool {
@@ -84,6 +96,18 @@ impl SharedSettings {
         self.projects
             .iter()
             .find(|p| p.name.trim().to_lowercase() == wanted)
+    }
+
+    pub fn skill_named(&self, name: &str) -> Option<&Skill> {
+        self.skills
+            .values()
+            .filter(|skill| skill.name == name)
+            .max_by_key(|skill| {
+                self.stamps
+                    .get(&StampKey::Setting(SettingKey::Skill(skill.id)))
+                    .copied()
+                    .unwrap_or(Stamp::NONE)
+            })
     }
 
     pub fn priority_of(&self, project: ProjectId) -> Priority {
@@ -111,6 +135,10 @@ impl SharedSettings {
         if protocol < crate::messages::SCHEDULES_SINCE {
             copy.schedules.clear();
             copy.schedule_seen.clear();
+        }
+        if protocol < crate::messages::SKILLS_SINCE {
+            copy.skills.clear();
+            copy.skill_seen.clear();
         }
         if protocol < crate::messages::LOGINS_SINCE {
             for factory in copy.project_factory.values_mut() {
@@ -191,6 +219,7 @@ pub enum SettingKey {
     Host(HostKind),
     ProjectHost(ProjectId),
     Schedule(ScheduleId),
+    Skill(SkillId),
 }
 
 impl SettingKey {
@@ -206,12 +235,18 @@ impl SettingKey {
         matches!(self, Self::Schedule(_))
     }
 
+    pub fn is_skill(&self) -> bool {
+        matches!(self, Self::Skill(_))
+    }
+
     pub fn is_plain(&self) -> bool {
-        !self.is_factory() && !self.is_host() && !self.is_schedule()
+        !self.is_factory() && !self.is_host() && !self.is_schedule() && !self.is_skill()
     }
 
     pub fn since(&self) -> u16 {
-        if self.is_schedule() {
+        if self.is_skill() {
+            crate::messages::SKILLS_SINCE
+        } else if self.is_schedule() {
             crate::messages::SCHEDULES_SINCE
         } else if self.is_host() {
             crate::messages::HOSTS_SINCE
@@ -250,6 +285,7 @@ impl fmt::Display for SettingKey {
             Self::Host(kind) => write!(f, "host:{kind}"),
             Self::ProjectHost(id) => write!(f, "host:{id}"),
             Self::Schedule(id) => write!(f, "schedule:{id}"),
+            Self::Skill(id) => write!(f, "skill:{id}"),
         }
     }
 }
@@ -272,6 +308,7 @@ impl FromStr for SettingKey {
             "limits" => Ok(Self::Limits(MachineId(id(rest)?))),
             "factory" => Ok(Self::ProjectFactory(ProjectId(id(rest)?))),
             "schedule" => Ok(Self::Schedule(ScheduleId(id(rest)?))),
+            "skill" => Ok(Self::Skill(SkillId(id(rest)?))),
             "host" => match rest.parse::<HostKind>() {
                 Ok(kind) => Ok(Self::Host(kind)),
                 Err(_) => Ok(Self::ProjectHost(ProjectId(id(rest)?))),
@@ -369,6 +406,7 @@ pub enum SettingValue {
     Host(HostSettings),
     ProjectHost(ProjectHost),
     Schedule(Schedule),
+    Skill(Skill),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -435,6 +473,12 @@ pub enum Edit {
     RemoveSchedule {
         id: ScheduleId,
     },
+    PutSkill {
+        skill: Skill,
+    },
+    RemoveSkill {
+        id: SkillId,
+    },
 }
 
 impl Edit {
@@ -470,6 +514,8 @@ impl Edit {
             Self::PauseSchedule { id, .. }
             | Self::ScheduleFired { id, .. }
             | Self::RemoveSchedule { id } => SettingKey::Schedule(*id),
+            Self::PutSkill { skill } => SettingKey::Skill(skill.id),
+            Self::RemoveSkill { id } => SettingKey::Skill(*id),
         };
         StampKey::Setting(setting)
     }
@@ -493,8 +539,10 @@ impl Edit {
             Self::CreateSchedule { schedule } => {
                 EditValue::Sets(SettingValue::Schedule(schedule.clone()))
             }
+            Self::PutSkill { skill } => EditValue::Sets(SettingValue::Skill(skill.clone())),
             Self::PauseSchedule { .. } | Self::ScheduleFired { .. } => EditValue::AdjustsHeld,
-            Self::RemoveSchedule { .. }
+            Self::RemoveSkill { .. }
+            | Self::RemoveSchedule { .. }
             | Self::RemoveMachine { .. }
             | Self::RemoveProject { .. }
             | Self::RemoveLimits { .. }
@@ -626,6 +674,57 @@ pub struct Schedule {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct Skill {
+    pub id: SkillId,
+    pub name: String,
+    pub description: String,
+    pub digest: String,
+    pub size: u64,
+    pub files: u32,
+}
+
+pub const SKILL_MAX_BYTES: u64 = 10 * 1024 * 1024;
+pub const SKILL_MAX_FILES: u32 = 2000;
+pub const SKILL_DESCRIPTION_MAX: usize = 1024;
+pub const SKILL_NAME_MAX: usize = 64;
+
+pub fn skill_name_ok(name: &str) -> bool {
+    let name = name.as_bytes();
+    (1..=SKILL_NAME_MAX).contains(&name.len())
+        && (name[0].is_ascii_lowercase() || name[0].is_ascii_digit())
+        && name
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
+}
+
+impl Skill {
+    pub fn refusal(&self) -> Option<&'static str> {
+        if !skill_name_ok(&self.name) {
+            return Some("the skill name is not 1 to 64 lowercase letters, digits and hyphens");
+        }
+        if !(1..=SKILL_DESCRIPTION_MAX).contains(&self.description.chars().count()) {
+            return Some("the skill description is not 1 to 1024 characters");
+        }
+        if self.digest.len() != 64
+            || !self
+                .digest
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return Some("the skill digest is not 64 lowercase hex characters");
+        }
+        if self.size > SKILL_MAX_BYTES {
+            return Some("the skill is larger than 10 MiB");
+        }
+        if !(1..=SKILL_MAX_FILES).contains(&self.files) {
+            return Some("the skill does not hold 1 to 2000 files");
+        }
+        None
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
 pub struct Machine {
     pub id: MachineId,
     pub name: String,
@@ -673,6 +772,7 @@ pub(crate) mod tests {
             SettingKey::Host(HostKind::Vims),
             SettingKey::ProjectHost(ProjectId::random()),
             SettingKey::Schedule(ScheduleId::random()),
+            SettingKey::Skill(SkillId::random()),
         ];
         assert!(plain.iter().all(SettingKey::is_plain));
         assert!(not_plain.iter().all(|key| !key.is_plain()));
@@ -823,6 +923,8 @@ pub(crate) mod tests {
             host_seen: Box::default(),
             schedules: BTreeMap::new(),
             schedule_seen: Box::default(),
+            skills: BTreeMap::new(),
+            skill_seen: Box::default(),
         }
     }
 
@@ -2569,6 +2671,407 @@ pub(crate) mod tests {
         }
     }
 
+    pub(crate) fn skill(n: u128) -> Skill {
+        Skill {
+            id: SkillId(uuid::Uuid::from_u128(n)),
+            name: "weekly-deps".into(),
+            description: "Update the dependencies each week.".into(),
+            digest: "0123456789abcdef".repeat(4),
+            size: 4096,
+            files: 3,
+        }
+    }
+
+    pub(crate) fn settings_with_skills() -> SharedSettings {
+        let mut settings = settings_with_schedules();
+        let (mac, vps) = (settings.machines[0].id, settings.machines[1].id);
+        let held = skill(1);
+        let key = SettingKey::Skill(held.id);
+        settings.skills.insert(held.id, held.clone());
+        settings
+            .stamps
+            .insert(StampKey::Setting(key.clone()), Stamp { seq: 54, by: mac });
+        settings.stamps.insert(
+            StampKey::Overwritten(key.clone()),
+            Stamp { seq: 55, by: mac },
+        );
+        settings.overwritten.insert(
+            key,
+            Overwritten {
+                kept: Some(SettingValue::Skill(held.clone())),
+                lost: Some(SettingValue::Skill(Skill {
+                    digest: "f".repeat(64),
+                    ..held
+                })),
+                lost_stamp: Stamp { seq: 53, by: vps },
+            },
+        );
+        *settings.skill_seen = [(mac, 55), (vps, 53)].into();
+        settings.seq = 55;
+        settings
+    }
+
+    #[test]
+    fn a_skill_is_written_with_the_spec_fields() {
+        let held = skill(1);
+        let json = serde_json::to_value(&held).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "id": "00000000-0000-0000-0000-000000000001",
+                "name": "weekly-deps",
+                "description": "Update the dependencies each week.",
+                "digest": "0123456789abcdef".repeat(4),
+                "size": 4096,
+                "files": 3,
+            })
+        );
+        assert_round_trip(&held);
+    }
+
+    #[test]
+    fn a_skill_setting_key_is_written_as_text_and_read_back() {
+        let id = SkillId::random();
+        let key = SettingKey::Skill(id);
+        let text = format!("skill:{id}");
+        assert_eq!(key.to_string(), text);
+        assert_eq!(text.parse::<SettingKey>().unwrap(), key);
+        assert_round_trip(&key);
+        assert!(key.is_skill());
+        assert!(!key.is_host() && !key.is_factory() && !key.is_schedule() && !key.is_plain());
+        let stamp_key = StampKey::Setting(key.clone());
+        assert_eq!(text.parse::<StampKey>().unwrap(), stamp_key);
+        assert_round_trip(&stamp_key);
+        let item = StampKey::Overwritten(key);
+        assert_eq!(
+            format!("overwritten:{text}").parse::<StampKey>().unwrap(),
+            item
+        );
+        assert_round_trip(&item);
+        for bad in ["skill", "skill:", "skill:nope", "skills:x"] {
+            assert!(bad.parse::<SettingKey>().is_err(), "{bad}");
+        }
+        for key in [
+            SettingKey::Priority,
+            SettingKey::Host(HostKind::Vims),
+            SettingKey::Schedule(ScheduleId::random()),
+        ] {
+            assert!(!key.is_skill(), "{key}");
+        }
+    }
+
+    #[test]
+    fn a_skill_key_needs_protocol_12() {
+        assert_eq!(
+            SettingKey::Skill(SkillId::random()).since(),
+            crate::messages::SKILLS_SINCE
+        );
+        assert_eq!(crate::messages::SKILLS_SINCE, 12);
+    }
+
+    #[test]
+    fn each_skill_edit_names_its_setting_and_the_value_it_leaves() {
+        let held = skill(1);
+        let id = held.id;
+        let key = StampKey::Setting(SettingKey::Skill(id));
+        let edits = [
+            (
+                Edit::PutSkill {
+                    skill: held.clone(),
+                },
+                EditValue::Sets(SettingValue::Skill(held.clone())),
+            ),
+            (Edit::RemoveSkill { id }, EditValue::Removes),
+        ];
+        for (edit, value) in edits {
+            assert_eq!(edit.key(), key, "{edit:?}");
+            assert_eq!(edit.value(), value, "{edit:?}");
+            assert_round_trip(&edit);
+        }
+        assert_eq!(
+            serde_json::from_str::<Edit>(&format!(r#"{{"kind":"remove_skill","id":"{id}"}}"#))
+                .unwrap(),
+            Edit::RemoveSkill { id }
+        );
+        let put = serde_json::to_value(Edit::PutSkill { skill: held }).unwrap();
+        assert_eq!(put["kind"], "put_skill");
+        assert_eq!(put["skill"]["name"], "weekly-deps");
+        assert_eq!(
+            Edit::Dismiss {
+                setting: SettingKey::Skill(id)
+            }
+            .key(),
+            StampKey::Overwritten(SettingKey::Skill(id))
+        );
+    }
+
+    #[test]
+    fn shared_settings_hold_the_skills_by_id() {
+        let settings = settings_with_skills();
+        let (id, _) = settings.skills.iter().next().unwrap();
+        let json = serde_json::to_value(&settings).unwrap();
+        assert_eq!(json["skills"][id.to_string()]["name"], "weekly-deps");
+        assert_eq!(json["stamps"][format!("skill:{id}")]["seq"], 54);
+        assert_eq!(
+            json["overwritten"][format!("skill:{id}")]["kept"]["setting"],
+            "skill"
+        );
+        let mac = settings.machines[0].id;
+        assert_eq!(json["skill_seen"][mac.to_string()], 55, "{json}");
+        let read: SharedSettings = serde_json::from_value(json).unwrap();
+        assert_eq!(read, settings);
+    }
+
+    #[test]
+    fn settings_without_skills_are_written_as_they_were_before_them() {
+        let settings = settings_with_schedules();
+        assert!(settings.skills.is_empty() && settings.skill_seen.is_empty());
+        let json = serde_json::to_value(&settings).unwrap();
+        for field in ["skills", "skill_seen"] {
+            assert!(json.get(field).is_none(), "{field}: {json}");
+        }
+        let read: SharedSettings = serde_json::from_value(json).unwrap();
+        assert_eq!(read, settings);
+    }
+
+    #[test]
+    fn a_skill_at_every_cap_is_a_few_kilobytes_on_the_wire_and_holds_no_file_content() {
+        let largest = Skill {
+            id: SkillId::random(),
+            name: "z".repeat(SKILL_NAME_MAX),
+            description: "\u{1}".repeat(SKILL_DESCRIPTION_MAX),
+            digest: "f".repeat(64),
+            size: SKILL_MAX_BYTES,
+            files: SKILL_MAX_FILES,
+        };
+        assert_eq!(largest.refusal(), None);
+        let edit = serde_json::to_vec(&Edit::PutSkill {
+            skill: largest.clone(),
+        })
+        .unwrap();
+        assert!(edit.len() <= 8 * 1024, "{}", edit.len());
+        let mut settings = settings_with_skills();
+        let before = serde_json::to_vec(&settings).unwrap().len();
+        settings.skills.insert(largest.id, largest);
+        let after = serde_json::to_vec(&settings).unwrap().len();
+        assert!(after - before <= 8 * 1024, "{}", after - before);
+        let json = serde_json::to_value(skill(1)).unwrap();
+        let mut fields: Vec<&str> = json
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        fields.sort_unstable();
+        assert_eq!(
+            fields,
+            ["description", "digest", "files", "id", "name", "size"]
+        );
+    }
+
+    #[test]
+    fn a_copy_naming_a_setting_kind_this_build_does_not_know_is_refused_whole() {
+        let stamp = serde_json::json!({ "seq": 56, "by": MachineId::random() });
+        let with = |kind: &str| {
+            let mut json = serde_json::to_value(settings_with_skills()).unwrap();
+            json["stamps"][format!("{kind}:{}", SkillId::random())] = stamp.clone();
+            serde_json::from_value::<SharedSettings>(json)
+        };
+        assert!(with("skill").is_ok());
+        assert!(with("lesson").is_err());
+    }
+
+    #[test]
+    fn a_copy_for_protocol_12_is_the_whole_copy() {
+        let settings = settings_with_skills();
+        assert_eq!(settings.for_protocol(12), settings);
+        assert_eq!(settings.for_protocol(13), settings);
+    }
+
+    #[test]
+    fn a_copy_before_protocol_12_drops_the_skills_their_stamps_their_items_and_their_seen() {
+        let settings = settings_with_skills();
+        for protocol in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] {
+            let copy = settings.for_protocol(protocol);
+            assert!(copy.skills.is_empty(), "protocol {protocol}");
+            assert!(copy.skill_seen.is_empty(), "protocol {protocol}");
+            assert!(
+                copy.stamps.keys().all(|key| !key.setting().is_skill()),
+                "protocol {protocol}"
+            );
+            assert!(
+                copy.overwritten.keys().all(|key| !key.is_skill()),
+                "protocol {protocol}"
+            );
+        }
+        let mut bare = settings.clone();
+        bare.skills.clear();
+        bare.skill_seen.clear();
+        bare.stamps.retain(|key, _| !key.setting().is_skill());
+        bare.overwritten.retain(|key, _| !key.is_skill());
+        assert_eq!(settings.for_protocol(11), bare);
+        assert_eq!(settings.for_protocol(9).schedules, settings.schedules);
+        assert_eq!(settings.for_protocol(8).schedules.len(), 0);
+    }
+
+    #[test]
+    fn a_copy_for_protocol_11_parses_with_the_protocol_11_settings_parser() {
+        let settings = settings_with_skills();
+        let copy = serde_json::to_string(&settings.for_protocol(11)).unwrap();
+        let read: v11::SharedSettings = serde_json::from_str(&copy).expect(&copy);
+        assert_eq!(read.seq, settings.seq);
+        assert_eq!(read.host, settings.host);
+        assert_eq!(read.schedules, settings.schedules);
+        assert_eq!(read.schedule_seen, *settings.schedule_seen);
+        assert_eq!(read.seen, settings.seen);
+        assert_eq!(read.stamps.len(), 13);
+        assert_eq!(read.overwritten.len(), 6);
+
+        let whole = serde_json::to_string(&settings).unwrap();
+        assert!(serde_json::from_str::<v11::SharedSettings>(&whole).is_err());
+    }
+
+    mod v11 {
+        #![allow(dead_code)]
+
+        use std::collections::BTreeMap;
+        use std::str::FromStr;
+
+        use serde::{Deserialize, Deserializer};
+
+        use crate::factory::{
+            FactorySettings, HostKind, HostSettings, ProjectFactory, ProjectHost,
+        };
+        use crate::ids::{MachineId, ProjectId, ScheduleId};
+        use crate::settings::{EditId, Limits, Machine, Project, Schedule, Stamp};
+
+        #[derive(Debug, Deserialize)]
+        pub struct SharedSettings {
+            pub seq: u64,
+            pub machines: Vec<Machine>,
+            pub priority: Vec<MachineId>,
+            pub projects: Vec<Project>,
+            pub limits: BTreeMap<MachineId, Limits>,
+            #[serde(default)]
+            pub stamps: BTreeMap<StampKey, Stamp>,
+            #[serde(default)]
+            pub seen: BTreeMap<MachineId, u64>,
+            #[serde(default)]
+            pub overwritten: BTreeMap<SettingKey, Overwritten>,
+            #[serde(default)]
+            pub numbered: BTreeMap<EditId, Stamp>,
+            #[serde(default)]
+            pub factory: Option<FactorySettings>,
+            #[serde(default)]
+            pub project_factory: BTreeMap<ProjectId, ProjectFactory>,
+            #[serde(default)]
+            pub factory_seen: BTreeMap<MachineId, u64>,
+            #[serde(default)]
+            pub host: BTreeMap<HostKind, HostSettings>,
+            #[serde(default)]
+            pub project_host: BTreeMap<ProjectId, ProjectHost>,
+            #[serde(default)]
+            pub host_seen: BTreeMap<MachineId, u64>,
+            #[serde(default)]
+            pub schedules: BTreeMap<ScheduleId, Schedule>,
+            #[serde(default)]
+            pub schedule_seen: BTreeMap<MachineId, u64>,
+        }
+
+        #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub enum SettingKey {
+            Machine(MachineId),
+            Priority,
+            Project(ProjectId),
+            Limits(MachineId),
+            Factory,
+            ProjectFactory(ProjectId),
+            Host(HostKind),
+            ProjectHost(ProjectId),
+            Schedule(ScheduleId),
+        }
+
+        #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub enum StampKey {
+            Setting(SettingKey),
+            Overwritten(SettingKey),
+        }
+
+        impl FromStr for SettingKey {
+            type Err = String;
+
+            fn from_str(text: &str) -> Result<Self, Self::Err> {
+                let refused = || format!("`{text}` names no setting");
+                let id = |rest: &str| rest.parse::<uuid::Uuid>().map_err(|_| refused());
+                match text {
+                    "priority" => return Ok(Self::Priority),
+                    "factory" => return Ok(Self::Factory),
+                    _ => {}
+                }
+                let (kind, rest) = text.split_once(':').ok_or_else(refused)?;
+                match kind {
+                    "machine" => Ok(Self::Machine(MachineId(id(rest)?))),
+                    "project" => Ok(Self::Project(ProjectId(id(rest)?))),
+                    "limits" => Ok(Self::Limits(MachineId(id(rest)?))),
+                    "factory" => Ok(Self::ProjectFactory(ProjectId(id(rest)?))),
+                    "schedule" => Ok(Self::Schedule(ScheduleId(id(rest)?))),
+                    "host" => match rest.parse::<HostKind>() {
+                        Ok(kind) => Ok(Self::Host(kind)),
+                        Err(_) => Ok(Self::ProjectHost(ProjectId(id(rest)?))),
+                    },
+                    _ => Err(refused()),
+                }
+            }
+        }
+
+        impl FromStr for StampKey {
+            type Err = String;
+
+            fn from_str(text: &str) -> Result<Self, Self::Err> {
+                match text.strip_prefix("overwritten:") {
+                    Some(rest) => rest.parse().map(Self::Overwritten),
+                    None => text.parse().map(Self::Setting),
+                }
+            }
+        }
+
+        macro_rules! from_text {
+            ($key:ty) => {
+                impl<'de> Deserialize<'de> for $key {
+                    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                        String::deserialize(d)?
+                            .parse()
+                            .map_err(serde::de::Error::custom)
+                    }
+                }
+            };
+        }
+
+        from_text!(SettingKey);
+        from_text!(StampKey);
+
+        #[derive(Debug, Deserialize)]
+        #[serde(tag = "setting", content = "value", rename_all = "snake_case")]
+        pub enum SettingValue {
+            Machine(Machine),
+            Priority(Vec<MachineId>),
+            Project(Project),
+            Limits(Limits),
+            Factory(FactorySettings),
+            ProjectFactory(ProjectFactory),
+            Host(HostSettings),
+            ProjectHost(ProjectHost),
+            Schedule(Schedule),
+        }
+
+        #[derive(Debug, Deserialize)]
+        pub struct Overwritten {
+            pub kept: Option<SettingValue>,
+            pub lost: Option<SettingValue>,
+            pub lost_stamp: Stamp,
+        }
+    }
+
     mod v7 {
         #![allow(dead_code)]
 
@@ -2808,5 +3311,143 @@ pub(crate) mod tests {
         for key in ["", "00ff", "ABCD"] {
             serde_json::from_str::<Machine>(&machine_json(key)).expect(key);
         }
+    }
+
+    fn rules_skill() -> Skill {
+        skill(1)
+    }
+
+    #[test]
+    fn a_skill_within_every_rule_has_no_refusal() {
+        assert_eq!(rules_skill().refusal(), None);
+        let edge = Skill {
+            name: format!("a{}", "-".repeat(63)),
+            description: "d".repeat(SKILL_DESCRIPTION_MAX),
+            digest: "f".repeat(64),
+            size: SKILL_MAX_BYTES,
+            files: SKILL_MAX_FILES,
+            ..rules_skill()
+        };
+        assert_eq!(edge.refusal(), None);
+        let least = Skill {
+            name: "0".into(),
+            description: "d".into(),
+            size: 0,
+            files: 1,
+            ..rules_skill()
+        };
+        assert_eq!(least.refusal(), None);
+    }
+
+    #[test]
+    fn each_skill_field_rule_refuses_with_its_own_phrase() {
+        let named = |name: &str| Skill {
+            name: name.into(),
+            ..rules_skill()
+        };
+        for name in ["", "-a", "A", "a_b", "a b", "\u{e9}", &"a".repeat(65)] {
+            assert_eq!(
+                named(name).refusal(),
+                Some("the skill name is not 1 to 64 lowercase letters, digits and hyphens"),
+                "{name:?}"
+            );
+        }
+        for description in [String::new(), "d".repeat(SKILL_DESCRIPTION_MAX + 1)] {
+            let skill = Skill {
+                description,
+                ..rules_skill()
+            };
+            assert_eq!(
+                skill.refusal(),
+                Some("the skill description is not 1 to 1024 characters")
+            );
+        }
+        let wide = Skill {
+            description: "\u{e9}".repeat(SKILL_DESCRIPTION_MAX),
+            ..rules_skill()
+        };
+        assert_eq!(wide.refusal(), None);
+        for digest in [
+            "",
+            "a",
+            &"a".repeat(63),
+            &"a".repeat(65),
+            &"A".repeat(64),
+            &"g".repeat(64),
+        ] {
+            let skill = Skill {
+                digest: digest.into(),
+                ..rules_skill()
+            };
+            assert_eq!(
+                skill.refusal(),
+                Some("the skill digest is not 64 lowercase hex characters"),
+                "{digest:?}"
+            );
+        }
+        let big = Skill {
+            size: SKILL_MAX_BYTES + 1,
+            ..rules_skill()
+        };
+        assert_eq!(big.refusal(), Some("the skill is larger than 10 MiB"));
+        for files in [0, SKILL_MAX_FILES + 1] {
+            let skill = Skill {
+                files,
+                ..rules_skill()
+            };
+            assert_eq!(
+                skill.refusal(),
+                Some("the skill does not hold 1 to 2000 files")
+            );
+        }
+    }
+
+    #[test]
+    fn skill_name_ok_accepts_only_a_lowercase_slug_of_up_to_64() {
+        assert!(skill_name_ok("a"));
+        assert!(skill_name_ok("9-lives"));
+        assert!(skill_name_ok(&"a".repeat(64)));
+        assert!(!skill_name_ok(""));
+        assert!(!skill_name_ok("-x"));
+        assert!(!skill_name_ok("X"));
+        assert!(!skill_name_ok(&"a".repeat(65)));
+    }
+
+    #[test]
+    fn skill_named_picks_the_live_skill_with_the_higher_stamp() {
+        let low = MachineId(uuid::Uuid::from_u128(1));
+        let high = MachineId(uuid::Uuid::from_u128(2));
+        let (one, two) = (skill(1), skill(2));
+        let other = Skill {
+            name: "other".into(),
+            ..skill(3)
+        };
+        let mut settings = SharedSettings::default();
+        assert!(settings.skill_named("weekly-deps").is_none());
+        for held in [&one, &two, &other] {
+            settings.skills.insert(held.id, held.clone());
+        }
+        let mut stamped = |a: (u64, MachineId), b: (u64, MachineId)| {
+            for (held, (seq, by)) in [(&one, a), (&two, b)] {
+                settings.stamps.insert(
+                    StampKey::Setting(SettingKey::Skill(held.id)),
+                    Stamp { seq, by },
+                );
+            }
+            settings.clone()
+        };
+        let named = |s: &SharedSettings| s.skill_named("weekly-deps").cloned();
+        assert_eq!(named(&stamped((3, low), (4, low))), Some(two.clone()));
+        assert_eq!(named(&stamped((5, low), (4, high))), Some(one.clone()));
+        assert_eq!(named(&stamped((4, high), (4, low))), Some(two.clone()));
+        assert_eq!(named(&stamped((4, low), (4, high))), Some(one.clone()));
+        let both = stamped((1, low), (1, low));
+        assert_eq!(both.skill_named("other"), Some(&other));
+        assert_eq!(both.skill_named("absent"), None);
+        let mut settings = both;
+        settings.skills.remove(&two.id);
+        assert_eq!(named(&settings), Some(one.clone()));
+        settings.skills.remove(&one.id);
+        assert_eq!(named(&settings), None);
     }
 }

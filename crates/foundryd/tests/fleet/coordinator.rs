@@ -11,7 +11,7 @@ use foundry_proto::factory::{
     HostRunBody, HostSettings, HostWorkspace, LiveRun, ProjectFactory, ProjectHost, RunId,
     RunOnHost, VimsOptions, VimsRun, VimsSettings, VimsWorkspace, WorkspaceRole,
 };
-use foundry_proto::ids::{MachineId, ProjectId, ScheduleId, WorkspaceId};
+use foundry_proto::ids::{MachineId, ProjectId, ScheduleId, SkillId, WorkspaceId};
 use foundry_proto::messages::{
     ANSWERS_SINCE, EDITS_SINCE, FACTORY_SINCE, HOSTS_SINCE, LOGINS_SINCE, PROTOCOL, PeerMessage,
     REFUSED_FIELDS_SINCE,
@@ -19,7 +19,7 @@ use foundry_proto::messages::{
 use foundry_proto::record::AnyRecord;
 use foundry_proto::settings::{
     Edit, EditId, Hour, Limits, Minute, Outcome, Overwritten, Project, Schedule, SettingKey,
-    SettingValue, SharedSettings, Stamp, StampKey, When,
+    SettingValue, SharedSettings, Skill, Stamp, StampKey, When,
 };
 use foundry_proto::state::TerminalState;
 use foundry_proto::units::{Bytes, EpochMs};
@@ -752,6 +752,74 @@ async fn a_schedule_removed_on_one_side_stays_removed_after_a_fired_edit_on_the_
             armed: EpochMs(0),
             fired: None,
         },
+    });
+    assert!(matches!(
+        again.await,
+        Err(CoordinatorError::Conflict { .. })
+    ));
+}
+
+fn uploaded(id: SkillId, digest: char) -> Skill {
+    Skill {
+        id,
+        name: "weekly-deps".into(),
+        description: "Update the dependencies each week.".into(),
+        digest: digest.to_string().repeat(64),
+        size: 100,
+        files: 2,
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_skill_removed_on_one_side_stays_removed_after_a_put_on_the_other() {
+    let fleet = Fleet::start_coordinated(3);
+    settled(&fleet, fleet.daemons[0].id).await;
+    let first = fleet.daemons[0].coordinator();
+    let id = SkillId::random();
+    first
+        .edit(Edit::PutSkill {
+            skill: uploaded(id, 'a'),
+        })
+        .await
+        .unwrap();
+    let held = agreed(&fleet, &[0, 1, 2], "the skill reaches everyone").await;
+    assert_eq!(held.skills[&id], uploaded(id, 'a'));
+    split(&fleet).await;
+
+    first.edit(Edit::RemoveSkill { id }).await.unwrap();
+    let removed = Stamp {
+        seq: fleet.daemons[0].settings().seq,
+        by: fleet.daemons[0].id,
+    };
+    let other = fleet.daemons[1].coordinator();
+    for max in [1, 2] {
+        other
+            .edit(set_limits(fleet.daemons[2].id, max))
+            .await
+            .unwrap();
+    }
+    other
+        .edit(Edit::PutSkill {
+            skill: uploaded(SkillId::random(), 'b'),
+        })
+        .await
+        .unwrap();
+    let replaced = fleet.daemons[1].settings();
+    assert_eq!(replaced.skills[&id].digest, "b".repeat(64));
+    assert!(replaced.stamps[&StampKey::Setting(SettingKey::Skill(id))] > removed);
+    agreed(&fleet, &[1, 2], "the rest agree").await;
+
+    fleet.heal(0);
+    let settings = agreed(&fleet, &[0, 1, 2], "the sides rejoin").await;
+    assert!(settings.skills.is_empty(), "{:?}", settings.skills);
+    assert_eq!(
+        settings.stamps[&StampKey::Setting(SettingKey::Skill(id))],
+        removed
+    );
+    assert_eq!(settings.limits[&fleet.daemons[2].id].max_sessions, 2);
+    let coordinator = fleet.daemons[0].coordinator();
+    let again = coordinator.edit(Edit::PutSkill {
+        skill: uploaded(id, 'c'),
     });
     assert!(matches!(
         again.await,

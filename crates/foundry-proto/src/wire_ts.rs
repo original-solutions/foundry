@@ -11,11 +11,11 @@ use crate::factory::{
     ActingAs, FactorySettings, FactoryStatus, GatewayKeys, HostSettings, MachineHeld, NotHolding,
     Priority, ProjectHost, VimsSettings,
 };
-use crate::ids::{MachineId, ProjectId, ScheduleId, SessionId, TerminalId, WorkspaceId};
+use crate::ids::{MachineId, ProjectId, ScheduleId, SessionId, SkillId, TerminalId, WorkspaceId};
 use crate::messages::{Capabilities, MachineStatus, PROTOCOL, UiMessage};
 use crate::record::tests::{machine_sample, session, terminal, workspace};
 use crate::record::{AnyRecord, MachineSample, Record, Session, Terminal, Workspace};
-use crate::settings::tests::settings_with_schedules;
+use crate::settings::tests::settings_with_skills;
 use crate::settings::{Limits, Machine, Project, SharedSettings};
 use crate::state::{SessionState, TerminalState};
 
@@ -73,6 +73,7 @@ fn decls() -> BTreeMap<String, String> {
     collect.visit::<MachineId>();
     collect.visit::<ProjectId>();
     collect.visit::<ScheduleId>();
+    collect.visit::<SkillId>();
     collect.visit::<WorkspaceId>();
     collect.visit::<TerminalId>();
     collect.visit::<SessionId>();
@@ -346,7 +347,7 @@ impl Wire {
 }
 
 fn sent() -> Vec<UiMessage> {
-    let mut settings = settings_with_schedules();
+    let mut settings = settings_with_skills();
     let (mac, vps) = (settings.machines[0].id, settings.machines[1].id);
     *settings.factory_seen = [(mac, 46), (vps, 12)].into();
     let mut filled = vims_status();
