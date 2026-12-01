@@ -1,0 +1,23 @@
+{
+  "session_id": "1ccbc607-6ff8-4e68-87ab-ff2ce6d77a38",
+  "transcript_path": "/root/.claude/projects/-root--cache-hookcap-work/1ccbc607-6ff8-4e68-87ab-ff2ce6d77a38.jsonl",
+  "cwd": "/root/.cache/hookcap/work",
+  "prompt_id": "8fc4b078-3016-4168-9280-082e71beff01",
+  "permission_mode": "default",
+  "effort": {
+    "level": "medium"
+  },
+  "hook_event_name": "Stop",
+  "stop_hook_active": false,
+  "last_assistant_message": "started",
+  "background_tasks": [
+    {
+      "id": "bt5c8fuom",
+      "type": "shell",
+      "status": "running",
+      "description": "Sleep then print bg-done in background",
+      "command": "sleep 20; echo bg-done"
+    }
+  ],
+  "session_crons": []
+}

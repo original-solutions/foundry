@@ -1,0 +1,9 @@
+{
+  "session_id": "1ccbc607-6ff8-4e68-87ab-ff2ce6d77a38",
+  "transcript_path": "/root/.claude/projects/-root--cache-hookcap-work/1ccbc607-6ff8-4e68-87ab-ff2ce6d77a38.jsonl",
+  "cwd": "/root/.cache/hookcap/work",
+  "prompt_id": "ba690756-356a-470e-817b-75954dae6178",
+  "permission_mode": "default",
+  "hook_event_name": "UserPromptSubmit",
+  "prompt": "<task-notification>\n<task-id>bt5c8fuom</task-id>\n<tool-use-id>toolu_015spwePDhySkdr2su7zuozW</tool-use-id>\n<output-file>/tmp/claude-0/-root--cache-hookcap-work/1ccbc607-6ff8-4e68-87ab-ff2ce6d77a38/tasks/bt5c8fuom.output</output-file>\n<status>completed</status>\n<summary>Background command \"Sleep then print bg-done in background\" completed (exit code 0)</summary>\n</task-notification>"
+}
