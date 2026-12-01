@@ -72,7 +72,7 @@ impl VimsWorker<'_> {
     /// what `vims show` gives decides. One Vims no longer has runs no more, as its own holder
     /// reads a stop or a removal, and one Vims does not answer for counts as running. Else it
     /// runs once its create was taken, as this project's own do. Asked once a pass, and again
-    /// when its record's entry changes.
+    /// when its record's entry changes; a stop seen through is kept across passes.
     fn runs_elsewhere(&self, vims: &dyn Vims, run: &RunId, entry: &VimsWorkspace) -> bool {
         let workspace = workspace_id(run, entry.role);
         let known = self
@@ -84,17 +84,38 @@ impl VimsWorker<'_> {
         if let Some(runs) = known {
             return runs;
         }
-        let asked =
-            entry.attempts.contains_key(&Step::Stop.to_string()) || Rounds::of(entry).pauses > 0;
+        // A stop seen through is kept as this project's own are: a stopped workspace does not
+        // start again, so it is not shown again while its entry names the same stop.
+        let stop = key_at(run, entry, &Step::Stop);
+        if stop
+            .as_deref()
+            .is_some_and(|key| self.state.is_done(workspace, key))
+        {
+            return false;
+        }
+        let asked = stop.is_some() || Rounds::of(entry).pauses > 0;
         let runs = match entry.vims_id.as_deref() {
-            Some(id) if asked => match vims.show(id) {
-                Ok(shown) => !matches!(
-                    shown.state,
-                    WorkspaceState::Paused | WorkspaceState::Stopped | WorkspaceState::Asleep
-                ),
-                Err(VimsError::Refused { refusal, .. }) => refusal.code != "NOT_FOUND",
-                Err(_) => true,
-            },
+            Some(id) if asked => {
+                let (runs, stopped) = match vims.show(id) {
+                    Ok(shown) => (
+                        !matches!(
+                            shown.state,
+                            WorkspaceState::Paused
+                                | WorkspaceState::Stopped
+                                | WorkspaceState::Asleep
+                        ),
+                        shown.state == WorkspaceState::Stopped,
+                    ),
+                    Err(VimsError::Refused { refusal, .. }) if refusal.code == "NOT_FOUND" => {
+                        (false, true)
+                    }
+                    Err(_) => (true, false),
+                };
+                if let Some(key) = stop.as_deref().filter(|_| stopped) {
+                    self.state.mark_done(workspace, key);
+                }
+                runs
+            }
             _ => self.runs_now_asked(vims, run, entry),
         };
         self.memo()

@@ -26,8 +26,8 @@
 //! checkout, then the coordinator's `provision` and `gate` commands.
 //!
 //! A worker given a [`Room`] (see [`VimsWorker::paced`]) starts a create or a start only when the
-//! conditions of P2c's "Claiming" hold and the vCPU of the workspaces its records hold as running
-//! leaves room for the machine ([`room`](super::room)). A create or a start Vims refuses for quota,
+//! conditions of P2c's "Claiming" hold and the vCPU of the workspaces every Vims project's
+//! `host_run` records hold as running leaves room for the machine ([`room`](super::room)). A create or a start Vims refuses for quota,
 //! credit or a member's limit, or that is held back, waits where it is: [`VimsState`] keeps the
 //! wait, with Vims's reason, and [`Worker::host_place`] and [`Worker::host_state`] say it. Such a
 //! wait spends no retry and holds no slot for a create that was refused.
