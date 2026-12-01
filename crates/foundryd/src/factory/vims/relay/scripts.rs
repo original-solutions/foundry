@@ -119,12 +119,24 @@ owned() {
 running() {
   t has-session -t "$name" 2> /dev/null || { echo "the session is not running"; exit 1; }
 }
+claim() {
+  local said
+  if said=$(mkdir "$1" 2>&1); then
+    return 0
+  fi
+  if [ -d "$1" ]; then
+    echo "$2 was claimed by an earlier attempt"
+    exit 7
+  fi
+  echo "$2 could not be claimed: $said"
+  exit 1
+}
 "#
     };
 }
 
 pub const FENCE_SCRIPT: &str = concat!(
-    "# foundry-fence\n",
+    "# foundry:relay-fence\n",
     prelude!(),
     r#"higher() {
   [ "${#1}" -gt "${#2}" ] || { [ "${#1}" -eq "${#2}" ] && (export LC_ALL=C; [[ "$1" > "$2" ]]); }
@@ -167,7 +179,7 @@ echo "fenced for generation $gen on machine $machine"
 );
 
 pub const LAUNCH_SCRIPT: &str = concat!(
-    "# foundry-launch\n",
+    "# foundry:relay-launch\n",
     prelude!(),
     r#"checkout=$1
 shift
@@ -221,10 +233,6 @@ def whole_lines(chunk):
             yield line
 
 
-def prompts(chunk):
-    return sum(
-        1 for line in whole_lines(chunk) if line.get("hook_event_name") == "UserPromptSubmit"
-    )
 
 
 def last_word(message):
@@ -253,9 +261,11 @@ try:
         launched = int(mark.read().strip() or "0")
 except (FileNotFoundError, ValueError):
     launched = 0
-since_launch = data[launched:]
+prompts = sum(
+    1 for line in whole_lines(data) if line.get("hook_event_name") == "UserPromptSubmit"
+)
 state = "starting"
-for line in whole_lines(since_launch):
+for line in whole_lines(data[launched:]):
     if state == "finished":
         break
     hook = line.get("hook_event_name")
@@ -281,11 +291,11 @@ for line in whole_lines(since_launch):
             state = "working"
         else:
             state = "idle"
-print(state, prompts(data), prompts(since_launch))
+print(state, prompts)
 FOUNDRY_GUARD
 )
-  read -r state count since <<< "$(python3 -c "$guard" "$dir/events.ndjson" "$dir/launch-offset" < /dev/null)"
-  if [ -z "$since" ]; then
+  read -r state count <<< "$(python3 -c "$guard" "$dir/events.ndjson" "$dir/launch-offset" < /dev/null)"
+  if [ -z "$count" ]; then
     echo "the journal could not be read"
     exit 1
   fi
@@ -295,21 +305,18 @@ FOUNDRY_GUARD
 }
 
 pub const PROMPT_SCRIPT: &str = concat!(
-    "# foundry-prompt\n",
+    "# foundry:relay-prompt\n",
     prelude!(),
     guard!(),
     r#"owned
 running
 journal_state
-if [ "$state" != idle ] || [ "$since" != 0 ]; then
-  echo "the session is $state with $since prompts since its launch, so the first prompt was not typed"
+if [ "$state" = starting ]; then
+  echo "the session has not started since its launch, so the first prompt was not typed"
   exit 5
 fi
+claim "$dir/prompted" "the first prompt"
 t load-buffer -b "$name" - 2>&1 || { echo "the prompt could not be loaded"; exit 1; }
-if ! mkdir "$dir/prompted" 2> /dev/null; then
-  echo "the first prompt was typed already"
-  exit 7
-fi
 t paste-buffer -p -d -b "$name" -t "$name" 2>&1 || { echo "the prompt could not be pasted"; exit 1; }
 t send-keys -t "$name" Enter 2>&1 || { echo "the prompt was pasted and Enter could not be typed"; exit 1; }
 echo prompted
@@ -317,7 +324,7 @@ echo prompted
 );
 
 pub const SEND_SCRIPT: &str = concat!(
-    "# foundry-send\n",
+    "# foundry:relay-send\n",
     prelude!(),
     guard!(),
     r#"n=$1
@@ -344,10 +351,7 @@ if [ "$body" = body ]; then
     exit 1
   fi
 fi
-if ! mkdir "$dir/sent-$n" 2> /dev/null; then
-  echo "message $n was typed already"
-  exit 7
-fi
+claim "$dir/sent-$n" "message $n"
 t send-keys -l -t "$name" -- "$line" 2>&1 || { echo "the line of message $n could not be typed"; exit 1; }
 t send-keys -t "$name" Enter 2>&1 || { echo "the line of message $n was typed and Enter could not be"; exit 1; }
 echo "sent message $n"
@@ -355,7 +359,7 @@ echo "sent message $n"
 );
 
 pub const ATTACH_SCRIPT: &str = concat!(
-    "# foundry-attach\n",
+    "# foundry:relay-attach\n",
     prelude!(),
     r#"access=$1
 owned
@@ -369,7 +373,7 @@ esac
 );
 
 pub const CAPTURE_SCRIPT: &str = concat!(
-    "# foundry-capture\n",
+    "# foundry:relay-capture\n",
     prelude!(),
     r#"owned
 running
@@ -378,7 +382,7 @@ t capture-pane -p -e -S -10000 -t "$name"
 );
 
 pub const KILL_SCRIPT: &str = concat!(
-    "# foundry-kill\n",
+    "# foundry:relay-kill\n",
     prelude!(),
     r#"owned
 if ! t has-session -t "$name" 2> /dev/null; then
@@ -391,7 +395,7 @@ echo killed
 );
 
 pub const READ_SCRIPT: &str = concat!(
-    "# foundry-read\n",
+    "# foundry:relay-read\n",
     prelude!(),
     r#"offset=$1
 limit=$2
@@ -404,15 +408,27 @@ else
   echo nopane
 fi
 journal="$dir/events.ndjson"
+cut=$(cat <<'FOUNDRY_CUT'
+import sys
+
+source = sys.stdin.buffer
+chunk = source.read(int(sys.argv[1]))
+if chunk and not chunk.endswith(b"\n"):
+    chunk += source.readline()
+sys.stdout.buffer.write(chunk)
+while source.read(65536):
+    pass
+FOUNDRY_CUT
+)
 if [ -f "$journal" ]; then
-  head -c "$((offset + limit))" "$journal" | tail -c +"$((offset + 1))"
+  tail -c +"$((offset + 1))" "$journal" | python3 -c "$cut" "$limit"
   [ "${PIPESTATUS[0]}${PIPESTATUS[1]}" = 00 ] || exit 1
 fi
 "#
 );
 
 pub const CHECK_SCRIPT: &str = concat!(
-    "# foundry-check\n",
+    "# foundry:relay-check\n",
     prelude!(),
     r#"checkout=$1
 branch=$2
@@ -484,7 +500,7 @@ fn exec_of(script: &str, name: &str, caller: &Caller, args: Vec<String>, stdin: 
 pub fn fence_exec(caller: &Caller) -> Exec {
     exec_of(
         FENCE_SCRIPT,
-        "foundry-fence",
+        "foundry-relay-fence",
         caller,
         Vec::new(),
         Vec::new(),
@@ -506,7 +522,7 @@ pub fn launch_exec(caller: &Caller, launch: &Launch) -> Exec {
     }
     exec_of(
         LAUNCH_SCRIPT,
-        "foundry-launch",
+        "foundry-relay-launch",
         caller,
         args,
         launch.hooks.as_bytes().to_vec(),
@@ -516,7 +532,7 @@ pub fn launch_exec(caller: &Caller, launch: &Launch) -> Exec {
 pub fn prompt_exec(caller: &Caller, prompt: &str) -> Exec {
     exec_of(
         PROMPT_SCRIPT,
-        "foundry-prompt",
+        "foundry-relay-prompt",
         caller,
         Vec::new(),
         prompt.as_bytes().to_vec(),
@@ -529,7 +545,7 @@ pub fn send_exec(caller: &Caller, n: u32, prompts: u64, line: &str, body: Option
     let has_body = if body.is_some() { "body" } else { "nobody" };
     exec_of(
         SEND_SCRIPT,
-        "foundry-send",
+        "foundry-relay-send",
         caller,
         vec![n.to_string(), prompts.to_string(), has_body.to_owned()],
         stdin,
@@ -546,7 +562,7 @@ pub fn attach_exec(caller: &Caller, access: Access) -> Exec {
         no_wait: false,
         ..exec_of(
             ATTACH_SCRIPT,
-            "foundry-attach",
+            "foundry-relay-attach",
             caller,
             vec![access.to_owned()],
             Vec::new(),
@@ -557,7 +573,7 @@ pub fn attach_exec(caller: &Caller, access: Access) -> Exec {
 pub fn capture_exec(caller: &Caller) -> Exec {
     exec_of(
         CAPTURE_SCRIPT,
-        "foundry-capture",
+        "foundry-relay-capture",
         caller,
         Vec::new(),
         Vec::new(),
@@ -565,13 +581,19 @@ pub fn capture_exec(caller: &Caller) -> Exec {
 }
 
 pub fn kill_exec(caller: &Caller) -> Exec {
-    exec_of(KILL_SCRIPT, "foundry-kill", caller, Vec::new(), Vec::new())
+    exec_of(
+        KILL_SCRIPT,
+        "foundry-relay-kill",
+        caller,
+        Vec::new(),
+        Vec::new(),
+    )
 }
 
 pub fn read_exec(caller: &Caller, offset: u64) -> Exec {
     exec_of(
         READ_SCRIPT,
-        "foundry-read",
+        "foundry-relay-read",
         caller,
         vec![offset.to_string(), READ_LIMIT.to_string()],
         Vec::new(),
@@ -581,7 +603,7 @@ pub fn read_exec(caller: &Caller, offset: u64) -> Exec {
 pub fn check_exec(caller: &Caller, checkout: &str, branch: &str) -> Exec {
     exec_of(
         CHECK_SCRIPT,
-        "foundry-check",
+        "foundry-relay-check",
         caller,
         vec![checkout.to_owned(), branch.to_owned()],
         Vec::new(),
