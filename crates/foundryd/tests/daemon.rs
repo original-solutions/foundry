@@ -1852,6 +1852,61 @@ fn the_schedule_routes_refuse_a_request_from_another_site() {
     }
 }
 
+#[test]
+fn the_skill_routes_refuse_a_request_from_another_site() {
+    use std::io::{Read as _, Write as _};
+    let mut fixture = Fixture::new();
+    fixture.start();
+    let ask = |path: &str, host: &str, origin: Option<&str>, kind: &str, body: &[u8]| {
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", fixture.port)).unwrap();
+        let origin = origin.map_or_else(String::new, |o| format!("Origin: {o}\r\n"));
+        write!(
+            stream,
+            "POST {path} HTTP/1.1\r\nHost: {host}\r\n{origin}Connection: close\r\n\
+             Content-Type: {kind}\r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        )
+        .unwrap();
+        stream.write_all(body).unwrap();
+        let mut response = Vec::new();
+        stream.read_to_end(&mut response).unwrap();
+        String::from_utf8_lossy(&response)
+            .split(' ')
+            .nth(1)
+            .unwrap()
+            .parse::<u16>()
+            .unwrap()
+    };
+    let skill = b"---\nname: weekly-deps\ndescription: Updates the dependencies.\n---\n";
+    let mut builder = tar::Builder::new(Vec::new());
+    let mut header = tar::Header::new_ustar();
+    header.set_size(skill.len() as u64);
+    header.set_mode(0o644);
+    builder
+        .append_data(&mut header, "SKILL.md", skill.as_slice())
+        .unwrap();
+    let archive = builder.into_inner().unwrap();
+    let chunk = format!(r#"{{"digest": "{}", "from": 0, "len": 1}}"#, "a".repeat(64));
+    let remove = "/api/skills/00000000-0000-0000-0000-000000000001/remove";
+    let asks: [(&str, &str, &[u8]); 3] = [
+        ("/api/skills", "application/x-tar", &archive),
+        (remove, "application/json", b""),
+        ("/api/skills/bundle", "application/json", chunk.as_bytes()),
+    ];
+    let here = format!("127.0.0.1:{}", fixture.port);
+    let foreign = Some("http://evil.example");
+    for (path, kind, _) in asks {
+        assert_eq!(ask(path, &here, foreign, kind, b""), 403, "{path}");
+        assert_eq!(ask(path, "evil.example", None, kind, b""), 403, "{path}");
+    }
+    let skills = fixture.home.path().join("skills");
+    assert!(!skills.exists(), "{}", skills.display());
+    assert_eq!(ask(asks[2].0, &here, None, asks[2].1, asks[2].2), 404);
+    assert_eq!(ask(asks[1].0, &here, None, asks[1].1, asks[1].2), 404);
+    assert_eq!(ask(asks[0].0, &here, None, asks[0].1, asks[0].2), 201);
+    assert!(skills.exists(), "{}", skills.display());
+}
+
 fn share(port: u16, host: &str, headers: &str, expect: bool) -> (u16, bool, String) {
     use std::io::Write as _;
     let boundary = "----foundry-daemon-share";

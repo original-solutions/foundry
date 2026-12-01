@@ -31,6 +31,7 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 serde_yaml_ng = "0.10.0"
 sysinfo = { version = "0.40.4", default-features = false, features = ["system", "network"] }
+tar = { version = "0.4.46", default-features = false }
 tempfile = "3.27.0"
 thiserror = "2.0.21"
 ts-rs = { version = "12.0.1", features = ["no-serde-warnings"] }

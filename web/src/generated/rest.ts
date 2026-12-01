@@ -1,4 +1,4 @@
-import type { FactorySettings, FactoryStatus, MachineId, ProjectFactory, ProjectId, SessionId } from "./wire";
+import type { FactorySettings, FactoryStatus, MachineId, ProjectFactory, ProjectId, SessionId, SkillId } from "./wire";
 
 export type Blockers = { error: string, uncommitted: Array<string>, unpushed: Array<string>, submodules: Array<string>, detached: boolean, factory_sessions: Array<SessionId>, };
 
@@ -47,6 +47,8 @@ export type Review = "none" | "required" | "approved" | "changes_requested";
 export type Room = { "kind": "pick" } | { "kind": "room" } | { "kind": "full", over: Array<string>, } | { "kind": "offline" } | { "kind": "unknown" };
 
 export type Shipping = { branch: string, pushed: boolean, unpushed: number, pr: PullRequest | null, unreachable: boolean, };
+
+export type SkillUploaded = { id: SkillId | null, name: string, replaced: boolean, };
 
 export type Step = { kind: StepKind, text: string, tool?: string, };
 

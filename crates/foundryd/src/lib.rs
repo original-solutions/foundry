@@ -21,6 +21,7 @@ pub mod schedule;
 pub mod secrets;
 pub mod service;
 pub mod sessions;
+pub mod skills;
 pub mod status;
 pub mod store;
 pub mod sync;

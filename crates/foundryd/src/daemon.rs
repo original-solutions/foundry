@@ -330,6 +330,8 @@ async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
         .layer(middleware::from_fn_with_state(api.clone(), api::same_site));
     let schedule_routes = api::schedules::router(coordinator.clone(), store.clone())
         .layer(middleware::from_fn_with_state(api.clone(), api::same_site));
+    let skill_routes = api::skills::router(home.clone(), coordinator.clone(), store.clone())
+        .layer(middleware::from_fn_with_state(api.clone(), api::same_site));
     let machine_name_routes = api::machine_names::router(coordinator.clone(), store.clone())
         .layer(middleware::from_fn_with_state(api.clone(), api::same_site));
     let lister = Lister::new(coordinator.clone(), store.clone());
@@ -374,6 +376,7 @@ async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
         .merge(attention_routes)
         .merge(project_routes)
         .merge(schedule_routes)
+        .merge(skill_routes)
         .merge(machine_name_routes)
         .merge(join_routes)
         .merge(machine_add_routes)
