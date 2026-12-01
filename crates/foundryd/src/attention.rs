@@ -956,7 +956,7 @@ fn value_text(fleet: &Fleet, value: Option<&SettingValue>) -> String {
             "{} \u{b7} {} \u{b7} {}",
             skill.name,
             skill.size,
-            &skill.digest[..skill.digest.len().min(8)]
+            skill.digest.chars().take(8).collect::<String>()
         ),
     }
 }

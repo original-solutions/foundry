@@ -98,6 +98,18 @@ impl SharedSettings {
             .find(|p| p.name.trim().to_lowercase() == wanted)
     }
 
+    pub fn skill_named(&self, name: &str) -> Option<&Skill> {
+        self.skills
+            .values()
+            .filter(|skill| skill.name == name)
+            .max_by_key(|skill| {
+                self.stamps
+                    .get(&StampKey::Setting(SettingKey::Skill(skill.id)))
+                    .copied()
+                    .unwrap_or(Stamp::NONE)
+            })
+    }
+
     pub fn priority_of(&self, project: ProjectId) -> Priority {
         self.project_factory
             .get(&project)
@@ -669,6 +681,46 @@ pub struct Skill {
     pub digest: String,
     pub size: u64,
     pub files: u32,
+}
+
+pub const SKILL_MAX_BYTES: u64 = 10 * 1024 * 1024;
+pub const SKILL_MAX_FILES: u32 = 2000;
+pub const SKILL_DESCRIPTION_MAX: usize = 1024;
+pub const SKILL_NAME_MAX: usize = 64;
+
+pub fn skill_name_ok(name: &str) -> bool {
+    let name = name.as_bytes();
+    (1..=SKILL_NAME_MAX).contains(&name.len())
+        && (name[0].is_ascii_lowercase() || name[0].is_ascii_digit())
+        && name
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
+}
+
+impl Skill {
+    pub fn refusal(&self) -> Option<&'static str> {
+        if !skill_name_ok(&self.name) {
+            return Some("the skill name is not 1 to 64 lowercase letters, digits and hyphens");
+        }
+        if !(1..=SKILL_DESCRIPTION_MAX).contains(&self.description.chars().count()) {
+            return Some("the skill description is not 1 to 1024 characters");
+        }
+        if self.digest.len() != 64
+            || !self
+                .digest
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return Some("the skill digest is not 64 lowercase hex characters");
+        }
+        if self.size > SKILL_MAX_BYTES {
+            return Some("the skill is larger than 10 MiB");
+        }
+        if !(1..=SKILL_MAX_FILES).contains(&self.files) {
+            return Some("the skill does not hold 1 to 2000 files");
+        }
+        None
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

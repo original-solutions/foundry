@@ -191,21 +191,24 @@ fn older(speaks: u16) -> String {
         "which does not answer edits, so the edit was not sent".to_owned()
     } else if speaks < FACTORY_SINCE {
         format!(
-            "which does not carry factory, host or schedule settings, so the edit was not sent; a \
-             factory setting can be edited once the acting coordinator speaks protocol \
-             {FACTORY_SINCE}, a host setting once it speaks protocol {HOSTS_SINCE}, and a \
-             schedule once it speaks protocol {SCHEDULES_SINCE}"
+            "which does not carry factory, host, schedule or skill settings, so the edit was not \
+             sent; a factory setting can be edited once the acting coordinator speaks protocol \
+             {FACTORY_SINCE}, a host setting once it speaks protocol {HOSTS_SINCE}, a schedule \
+             once it speaks protocol {SCHEDULES_SINCE} and a skill once it speaks protocol \
+             {SKILLS_SINCE}"
         )
     } else if speaks < HOSTS_SINCE {
         format!(
-            "which does not carry host or schedule settings, so the edit was not sent; a host \
-             setting can be edited once the acting coordinator speaks protocol {HOSTS_SINCE}, \
-             and a schedule once it speaks protocol {SCHEDULES_SINCE}"
+            "which does not carry host, schedule or skill settings, so the edit was not sent; a \
+             host setting can be edited once the acting coordinator speaks protocol \
+             {HOSTS_SINCE}, a schedule once it speaks protocol {SCHEDULES_SINCE} and a skill \
+             once it speaks protocol {SKILLS_SINCE}"
         )
     } else if speaks < SCHEDULES_SINCE {
         format!(
-            "which does not carry schedules, so the edit was not sent; a schedule can be \
-             edited once the acting coordinator speaks protocol {SCHEDULES_SINCE}"
+            "which does not carry schedule or skill settings, so the edit was not sent; a \
+             schedule can be edited once the acting coordinator speaks protocol \
+             {SCHEDULES_SINCE} and a skill once it speaks protocol {SKILLS_SINCE}"
         )
     } else {
         format!(
@@ -924,7 +927,7 @@ impl Coordinator {
     /// one now on protocol 4. Deciding on the chosen link needs a change to `send_edit`.
     fn uncarried(&self, acting: MachineId, edit: &Edit) -> Option<u16> {
         // A plain setting needs only a link that answers edits, which `send_edit` checks; a
-        // factory, host or schedule setting needs the protocol that first carries it.
+        // factory, host, schedule or skill setting needs the protocol that first carries it.
         let needs = edit.key().setting().since();
         if needs <= ANSWERS_SINCE {
             return None;
@@ -1358,51 +1361,14 @@ fn schedule_verdict(held: &SharedSettings, edit: &Edit, facts: &Facts) -> Option
     }
 }
 
-const SKILL_MAX_SIZE: u64 = 10 * 1024 * 1024;
-
-fn skill_field_refusal(skill: &Skill) -> Option<&'static str> {
-    let name = skill.name.as_bytes();
-    let name_ok = (1..=64).contains(&name.len())
-        && (name[0].is_ascii_lowercase() || name[0].is_ascii_digit())
-        && name
-            .iter()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-');
-    if !name_ok {
-        return Some("the skill name is not 1 to 64 lowercase letters, digits and hyphens");
-    }
-    if !(1..=1024).contains(&skill.description.chars().count()) {
-        return Some("the skill description is not 1 to 1024 characters");
-    }
-    if skill.digest.len() != 64
-        || !skill
-            .digest
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-    {
-        return Some("the skill digest is not 64 lowercase hex characters");
-    }
-    if skill.size > SKILL_MAX_SIZE {
-        return Some("the skill is larger than 10 MiB");
-    }
-    if !(1..=2000).contains(&skill.files) {
-        return Some("the skill does not hold 1 to 2000 files");
-    }
-    None
-}
-
 fn skill_verdict(held: &SharedSettings, edit: &Edit, facts: &Facts) -> Option<Verdict> {
     let breaks = |why: &str| Some(Verdict::Breaks(Refusal::of(why, None)));
     match edit {
         Edit::PutSkill { skill } => {
-            if let Some(why) = skill_field_refusal(skill) {
+            if let Some(why) = skill.refusal() {
                 return breaks(why);
             }
-            let stamp_of = |id: SkillId| stamp(held, &StampKey::Setting(SettingKey::Skill(id)));
-            let replaced = held
-                .skills
-                .values()
-                .filter(|other| other.name == skill.name)
-                .max_by_key(|other| stamp_of(other.id));
+            let replaced = held.skill_named(&skill.name);
             if let Some(replaced) = replaced {
                 return Some(Verdict::Holds(Edit::PutSkill {
                     skill: Skill {
@@ -2015,8 +1981,8 @@ pub fn keep_skills(held: &SharedSettings, copy: &mut SharedSettings) {
 }
 
 /// Puts in `copy` the stamps and "setting overwritten" items `held` holds of the settings
-/// `family` picks, in place of any `copy` has: the part [`keep_factory`], [`keep_hosts`] and
-/// [`keep_schedules`] share.
+/// `family` picks, in place of any `copy` has: the part [`keep_factory`], [`keep_hosts`],
+/// [`keep_schedules`] and [`keep_skills`] share.
 fn keep_stamps_and_items(
     held: &SharedSettings,
     copy: &mut SharedSettings,
@@ -2046,7 +2012,8 @@ fn keep_stamps_and_items(
 /// when that is later. Whether a copy had seen the other's edit is read from the factory edits it
 /// includes ([`factory_seen`]) for a factory setting, from the host edits it includes
 /// ([`host_seen`]) for a host setting, from the schedule edits it includes ([`schedule_seen`])
-/// for a schedule, and from `seen` for every other. `seen` and the factory, host and schedule
+/// for a schedule, from the skill edits it includes ([`skill_seen`]) for a skill, and from `seen`
+/// for every other. `seen` and the factory, host, schedule and skill
 /// edits included are each the higher of each machine's.
 ///
 /// A schedule is the exception to "the higher stamp's value holds" twice: when both copies hold
@@ -2182,7 +2149,7 @@ pub fn merge(a: &SharedSettings, b: &SharedSettings) -> SharedSettings {
     *out.schedule_seen = higher_of_each(&schedule_a, &schedule_b);
     *out.skill_seen = higher_of_each(&skill_a, &skill_b);
     let top = a.seq.max(b.seq);
-    // Each copy with its factory, host and schedule `seen` as read above, so one written without
+    // Each copy with its factory, host, schedule and skill `seen` as read above, so one written without
     // the field, whose edits are implied by what it holds, takes no new number for that alone.
     let is_top = [
         (a, &factory_a, &host_a, &schedule_a, &skill_a),
