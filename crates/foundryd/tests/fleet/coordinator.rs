@@ -11,15 +11,17 @@ use foundry_proto::factory::{
     HostRunBody, HostSettings, HostWorkspace, LiveRun, ProjectFactory, ProjectHost, RunId,
     RunOnHost, VimsOptions, VimsRun, VimsSettings, VimsWorkspace, WorkspaceRole,
 };
-use foundry_proto::ids::{MachineId, ProjectId, ScheduleId, SkillId, WorkspaceId};
+use foundry_proto::ids::{
+    LessonId, MachineId, ProjectId, ScheduleId, SessionId, SkillId, WorkspaceId,
+};
 use foundry_proto::messages::{
     ANSWERS_SINCE, EDITS_SINCE, FACTORY_SINCE, HOSTS_SINCE, LOGINS_SINCE, PROTOCOL, PeerMessage,
     REFUSED_FIELDS_SINCE,
 };
 use foundry_proto::record::AnyRecord;
 use foundry_proto::settings::{
-    Edit, EditId, Hour, Limits, Minute, Outcome, Overwritten, Project, Schedule, SettingKey,
-    SettingValue, SharedSettings, Skill, Stamp, StampKey, When,
+    Edit, EditId, Hour, Lesson, Limits, Minute, Outcome, Overwritten, Project, Schedule,
+    SettingKey, SettingValue, SharedSettings, Skill, Stamp, StampKey, When,
 };
 use foundry_proto::state::TerminalState;
 use foundry_proto::units::{Bytes, EpochMs};
@@ -825,6 +827,159 @@ async fn a_skill_removed_on_one_side_stays_removed_after_a_put_on_the_other() {
         again.await,
         Err(CoordinatorError::Conflict { .. })
     ));
+}
+
+mod lesson_setting {
+    use super::*;
+
+    fn lesson(n: u8, text: &str) -> Lesson {
+        Lesson {
+            id: LessonId([n; 16]),
+            skill: "weekly-deps".into(),
+            text: text.into(),
+            session: SessionId::random(),
+            project: None,
+            at: 1,
+            exported: false,
+        }
+    }
+
+    fn key(n: u8) -> StampKey {
+        StampKey::Setting(SettingKey::Lesson(LessonId([n; 16])))
+    }
+
+    async fn holding_the_skill(fleet: &Fleet, which: &[usize]) {
+        settled(fleet, fleet.daemons[0].id).await;
+        fleet.daemons[0]
+            .coordinator()
+            .edit(Edit::PutSkill {
+                skill: uploaded(SkillId::random(), 'a'),
+            })
+            .await
+            .unwrap();
+        agreed(fleet, which, "the skill reaches everyone").await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_lesson_added_on_one_machine_shows_in_the_others_copy() {
+        let fleet = Fleet::start_coordinated(2);
+        holding_the_skill(&fleet, &[0, 1]).await;
+        let added = lesson(1, "- run the audit first");
+        fleet.daemons[1]
+            .coordinator()
+            .edit(Edit::AddLesson {
+                lesson: Lesson {
+                    exported: true,
+                    ..added.clone()
+                },
+            })
+            .await
+            .unwrap();
+        let settings = agreed(&fleet, &[0, 1], "the lesson reaches both").await;
+        assert_eq!(settings.lessons[&added.id], added);
+        assert!(settings.stamps.contains_key(&key(1)));
+        assert_eq!(
+            fleet.daemons[0].settings().lessons,
+            fleet.daemons[1].settings().lessons
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn one_skill_given_a_lesson_on_each_side_of_a_split_keeps_both_after_the_merge() {
+        let fleet = Fleet::start_coordinated(3);
+        holding_the_skill(&fleet, &[0, 1, 2]).await;
+        split(&fleet).await;
+        let (left, right) = (lesson(1, "- from the left"), lesson(2, "- from the right"));
+        fleet.daemons[0]
+            .coordinator()
+            .edit(Edit::AddLesson {
+                lesson: left.clone(),
+            })
+            .await
+            .unwrap();
+        fleet.daemons[1]
+            .coordinator()
+            .edit(Edit::AddLesson {
+                lesson: right.clone(),
+            })
+            .await
+            .unwrap();
+        agreed(&fleet, &[1, 2], "the rest agree").await;
+        assert_eq!(fleet.daemons[0].settings().lessons.len(), 1);
+        assert_eq!(fleet.daemons[1].settings().lessons.len(), 1);
+
+        fleet.heal(0);
+        let settings = agreed(&fleet, &[0, 1, 2], "the sides rejoin").await;
+        assert_eq!(settings.lessons.len(), 2, "{:?}", settings.lessons);
+        assert_eq!(settings.lessons[&left.id], left);
+        assert_eq!(settings.lessons[&right.id], right);
+        assert_eq!(settings.skills.len(), 1);
+        assert!(
+            settings.overwritten.is_empty(),
+            "{:?}",
+            settings.overwritten
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_lesson_removed_on_one_side_stays_removed_after_an_export_on_the_other() {
+        let fleet = Fleet::start_coordinated(3);
+        holding_the_skill(&fleet, &[0, 1, 2]).await;
+        let first = fleet.daemons[0].coordinator();
+        let added = lesson(1, "- run the audit first");
+        first
+            .edit(Edit::AddLesson {
+                lesson: added.clone(),
+            })
+            .await
+            .unwrap();
+        let held = agreed(&fleet, &[0, 1, 2], "the lesson reaches everyone").await;
+        assert_eq!(held.lessons[&added.id], added);
+        split(&fleet).await;
+
+        first
+            .edit(Edit::RemoveLesson { id: added.id })
+            .await
+            .unwrap();
+        let removed = Stamp {
+            seq: fleet.daemons[0].settings().seq,
+            by: fleet.daemons[0].id,
+        };
+        let other = fleet.daemons[1].coordinator();
+        for max in [1, 2] {
+            other
+                .edit(set_limits(fleet.daemons[2].id, max))
+                .await
+                .unwrap();
+        }
+        other
+            .edit(Edit::ExportLesson { id: added.id })
+            .await
+            .unwrap();
+        let exported = fleet.daemons[1].settings();
+        assert!(exported.lessons[&added.id].exported);
+        assert!(exported.stamps[&key(1)] > removed);
+        agreed(&fleet, &[1, 2], "the rest agree").await;
+
+        fleet.heal(0);
+        let settings = agreed(&fleet, &[0, 1, 2], "the sides rejoin").await;
+        assert!(settings.lessons.is_empty(), "{:?}", settings.lessons);
+        assert_eq!(settings.stamps[&key(1)], removed);
+        assert_eq!(settings.limits[&fleet.daemons[2].id].max_sessions, 2);
+        let coordinator = fleet.daemons[0].coordinator();
+        for edit in [
+            Edit::AddLesson {
+                lesson: added.clone(),
+            },
+            Edit::ExportLesson { id: added.id },
+            Edit::RemoveLesson { id: added.id },
+        ] {
+            assert!(matches!(
+                coordinator.edit(edit).await,
+                Err(CoordinatorError::Conflict { .. })
+            ));
+        }
+    }
 }
 
 #[tokio::test(start_paused = true)]

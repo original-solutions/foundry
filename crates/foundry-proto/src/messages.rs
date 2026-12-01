@@ -8,7 +8,7 @@ use crate::ids::{MachineId, TerminalId};
 use crate::record::AnyRecord;
 use crate::settings::{Edit, EditId, Outcome, SharedSettings};
 
-pub const PROTOCOL: u16 = 12;
+pub const PROTOCOL: u16 = 13;
 
 pub const EDITS_SINCE: u16 = 2;
 
@@ -33,6 +33,8 @@ pub const LOGINS_SINCE: u16 = 8;
 pub const HOST_GATES_SINCE: u16 = 11;
 
 pub const SKILLS_SINCE: u16 = 12;
+
+pub const LESSONS_SINCE: u16 = 13;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -338,7 +340,7 @@ mod tests {
     fn factory_records_are_carried_from_protocol_5_and_this_build_speaks_the_newest_protocol() {
         assert_eq!(FACTORY_SINCE, ANSWERS_SINCE + 1);
         assert_eq!(FACTORY_SINCE, 5);
-        assert_eq!(PROTOCOL, SKILLS_SINCE);
+        assert_eq!(PROTOCOL, LESSONS_SINCE);
     }
 
     #[test]
@@ -378,11 +380,21 @@ mod tests {
     }
 
     #[test]
-    fn skills_are_carried_from_protocol_12_the_protocol_after_host_gates_and_this_build_speaks_it()
-    {
+    fn skills_are_carried_from_protocol_12_the_protocol_after_host_gates() {
         assert_eq!(SKILLS_SINCE, HOST_GATES_SINCE + 1);
         assert_eq!(SKILLS_SINCE, 12);
-        assert_eq!(PROTOCOL, 12);
+    }
+
+    mod lesson_setting {
+        use super::*;
+
+        #[test]
+        fn lessons_are_carried_from_protocol_13_the_protocol_after_skills_and_this_build_speaks_it()
+        {
+            assert_eq!(LESSONS_SINCE, SKILLS_SINCE + 1);
+            assert_eq!(LESSONS_SINCE, 13);
+            assert_eq!(PROTOCOL, 13);
+        }
     }
 
     #[test]

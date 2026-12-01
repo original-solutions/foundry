@@ -630,6 +630,21 @@ pub fn fleet_items(fleet: &Fleet, factory: &FactoryFleet<'_>) -> Vec<Item> {
                     None => "a skill".to_owned(),
                 }
             }
+            SettingKey::Lesson(id) => {
+                let held = fleet.settings.lessons.get(id).or_else(|| {
+                    [&overwritten.kept, &overwritten.lost]
+                        .into_iter()
+                        .flatten()
+                        .find_map(|value| match value {
+                            SettingValue::Lesson(lesson) => Some(lesson),
+                            _ => None,
+                        })
+                });
+                match held {
+                    Some(lesson) => format!("a lesson for {}", lesson.skill),
+                    None => "a skill lesson".to_owned(),
+                }
+            }
         };
         items.push(fleet.item(
             Kind::SettingOverwritten,
@@ -958,6 +973,7 @@ fn value_text(fleet: &Fleet, value: Option<&SettingValue>) -> String {
             skill.size,
             skill.digest.chars().take(8).collect::<String>()
         ),
+        Some(SettingValue::Lesson(lesson)) => format!("a lesson for {}", lesson.skill),
     }
 }
 
@@ -2421,6 +2437,147 @@ mod tests {
         };
         let text = value_text(&fleet, Some(&SettingValue::Skill(skill)));
         assert_eq!(text, "odd \u{b7} 5 \u{b7} abcdefg\u{e9}");
+    }
+
+    mod lesson_setting {
+        use foundry_proto::ids::{LessonId, SessionId};
+        use foundry_proto::settings::Lesson;
+
+        use super::*;
+
+        const SECRET: &str = "- never quote this lesson text";
+
+        fn lesson(n: u8, skill: &str) -> Lesson {
+            Lesson {
+                id: LessonId([n; 16]),
+                skill: skill.into(),
+                text: SECRET.into(),
+                session: SessionId::random(),
+                project: None,
+                at: 1,
+                exported: false,
+            }
+        }
+
+        fn fleet_of(world: &World) -> Fleet {
+            Fleet {
+                me: world.me,
+                records: Vec::new(),
+                settings: world.settings.clone(),
+                online: BTreeSet::new(),
+            }
+        }
+
+        #[test]
+        fn an_overwritten_lesson_is_labelled_by_its_skill_and_never_quotes_the_lesson() {
+            let mut world = World::new();
+            let (me, peer) = (world.me, world.peer);
+            let held = lesson(1, "weekly-deps");
+            world.settings.lessons.insert(held.id, held.clone());
+            world.settings.overwritten.insert(
+                SettingKey::Lesson(held.id),
+                Overwritten {
+                    kept: Some(SettingValue::Lesson(lesson(1, "kept-skill"))),
+                    lost: Some(SettingValue::Lesson(lesson(1, "lost-skill"))),
+                    lost_stamp: Stamp { seq: 2, by: me },
+                },
+            );
+            let removed = lesson(2, "nightly");
+            world.settings.overwritten.insert(
+                SettingKey::Lesson(removed.id),
+                Overwritten {
+                    kept: None,
+                    lost: Some(SettingValue::Lesson(removed.clone())),
+                    lost_stamp: Stamp { seq: 2, by: peer },
+                },
+            );
+            let unknown = LessonId([3; 16]);
+            world.settings.overwritten.insert(
+                SettingKey::Lesson(unknown),
+                Overwritten {
+                    kept: None,
+                    lost: None,
+                    lost_stamp: Stamp { seq: 2, by: peer },
+                },
+            );
+            let items = world.of(Kind::SettingOverwritten);
+            assert_eq!(items.len(), 3, "{items:?}");
+            let find = |id: LessonId| {
+                items
+                    .iter()
+                    .find(|i| i.id.ends_with(&format!("lesson:{id}")))
+                    .unwrap()
+            };
+            assert!(
+                find(held.id).what.contains(
+                    "edited a lesson for weekly-deps: kept a lesson for kept-skill; \
+                     replaced a lesson for lost-skill"
+                ),
+                "{}",
+                find(held.id).what
+            );
+            assert!(
+                find(removed.id).what.contains(
+                    "edited a lesson for nightly: kept removed; replaced a lesson for nightly"
+                ),
+                "{}",
+                find(removed.id).what
+            );
+            assert!(
+                find(unknown)
+                    .what
+                    .contains("edited a skill lesson: kept removed; replaced removed"),
+                "{}",
+                find(unknown).what
+            );
+            for item in &items {
+                assert!(!item.what.contains(SECRET), "{}", item.what);
+                assert!(!item.what.contains("never quote"), "{}", item.what);
+            }
+        }
+
+        #[test]
+        fn an_overwritten_lesson_not_held_is_labelled_by_the_skill_of_its_kept_value() {
+            let mut world = World::new();
+            let id = LessonId([4; 16]);
+            world.settings.overwritten.insert(
+                SettingKey::Lesson(id),
+                Overwritten {
+                    kept: Some(SettingValue::Lesson(lesson(4, "kept-skill"))),
+                    lost: Some(SettingValue::Lesson(lesson(4, "lost-skill"))),
+                    lost_stamp: Stamp {
+                        seq: 2,
+                        by: world.peer,
+                    },
+                },
+            );
+            let items = world.of(Kind::SettingOverwritten);
+            assert_eq!(items.len(), 1, "{items:?}");
+            assert!(
+                items[0].what.contains("edited a lesson for kept-skill:"),
+                "{}",
+                items[0].what
+            );
+        }
+
+        #[test]
+        fn a_lesson_value_reads_as_a_lesson_for_its_skill_and_never_as_its_text() {
+            let world = World::new();
+            let fleet = fleet_of(&world);
+            let text = value_text(
+                &fleet,
+                Some(&SettingValue::Lesson(lesson(1, "weekly-deps"))),
+            );
+            assert_eq!(text, "a lesson for weekly-deps");
+            let exported = Lesson {
+                exported: true,
+                ..lesson(1, "weekly-deps")
+            };
+            assert_eq!(
+                value_text(&fleet, Some(&SettingValue::Lesson(exported))),
+                "a lesson for weekly-deps"
+            );
+        }
     }
 
     #[test]
