@@ -28,6 +28,9 @@ export const emptyState: FleetState = {
 /** A machine sample is one per owner; every other record is one per kind and body id. */
 const key = (record: AnyRecord) => (record.kind === "machine_sample" ? `sample:${record.owner}` : `${record.kind}:${record.body.id}`);
 
+/** Whether copy `next` of a record replaces copy `held`: the daemon's `Record::supersedes`, run on its cases (`supersede_cases.json`). */
+export const supersedes = (next: { owner: string; version: number }, held: { owner: string; version: number }): boolean => next.owner === held.owner && next.version > held.version;
+
 /** Folds one message from the events socket into the state. */
 export function apply(state: FleetState, message: UiMessage): FleetState {
   switch (message.type) {
@@ -54,9 +57,7 @@ export function apply(state: FleetState, message: UiMessage): FleetState {
       const nextKey = key(next);
       const at = state.records.findIndex((r) => key(r) === nextKey);
       if (at < 0) return { ...state, records: [...state.records, next] };
-      const old = state.records[at];
-      // Mirror Record::supersedes: the same owner, a higher version.
-      if (old.owner !== next.owner || next.version <= old.version) return state;
+      if (!supersedes(next, state.records[at])) return state;
       const records = state.records.slice();
       records[at] = next;
       return { ...state, records };
