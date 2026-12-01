@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { useState, type ComponentProps } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useComposerDraft } from "./composerDraft";
@@ -16,7 +16,6 @@ const open = fleet(
   settings({ projects }),
 ).flatMap((m) => m.workspaces);
 
-/** The dialog behind a "New task" button, as the layout holds it. */
 function Harness(props: Partial<ComponentProps<typeof NewTask>>) {
   const [shown, setShown] = useState(false);
   return (
@@ -56,19 +55,18 @@ describe("NewTask", () => {
   });
 
   describe("what it keeps", () => {
-    /** The dialog opened from two places: with a machine given, and with nothing. */
     function TwoWays() {
       const [shown, setShown] = useState(false);
-      const [machine, setMachine] = useState("");
+      const [machine, setMachine] = useState<string | undefined>(undefined);
       return (
         <>
           <button type="button" onClick={() => (setMachine("m2"), setShown(true))}>
             Open on m2
           </button>
-          <button type="button" onClick={() => (setMachine(""), setShown(true))}>
+          <button type="button" onClick={() => (setMachine(undefined), setShown(true))}>
             Open plain
           </button>
-          <output aria-label="Machine">{useComposerDraft("new-task")[0].machine}</output>
+          <output aria-label="Machine">{String(useComposerDraft("new-task")[0].machine)}</output>
           <NewTask projects={projects} workspaces={open} open={shown} onOpenChange={setShown} machine={machine} onCreated={() => {}} />
         </>
       );
@@ -84,9 +82,8 @@ describe("NewTask", () => {
 
       fireEvent.click(screen.getByRole("button", { name: "Open plain" }));
       const plain = await screen.findByRole("dialog", { name: "New task" });
-      // A change tells the probe what the box holds.
       fireEvent.change(taskBox(plain), { target: { value: "x" } });
-      expect(screen.getByRole("status", { name: "Machine", hidden: true }).textContent).toBe("");
+      expect(screen.getByRole("status", { name: "Machine", hidden: true }).textContent).toBe("undefined");
     });
 
     it("opens empty after a task was typed and the dialog closed with Escape", async () => {
@@ -210,7 +207,31 @@ describe("NewTask", () => {
     expect(calls[1]).toEqual({ url: "/api/workspaces/w9/sessions", method: "POST", body: { model: "opus", prompt: "Far work" } });
   });
 
-  /** The fleet's machines, and `answers` to the requests the dialog sends, which it records. */
+  it("sends no machine after the machine picked is put back to this machine", async () => {
+    const machines = { me: ME, machines: [{ id: ME, name: "studio", online: true }, { id: "m2", name: "laptop", online: true }] };
+    const calls: Call[] = [];
+    const answers = [json(201, { id: "w9" }), json(201, { id: "s9" })];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init: RequestInit = {}) => {
+        if (url === "/api/machines") return json(200, machines);
+        calls.push({ url, method: init.method ?? "GET", body: init.body ? JSON.parse(String(init.body)) : undefined });
+        return answers.shift() ?? json(500, { error: "unexpected request" });
+      }),
+    );
+    await renderApp(<Harness />);
+    const dialog = await show();
+    const machine = (await within(dialog).findByLabelText("Machine")) as HTMLSelectElement;
+    fireEvent.change(taskBox(dialog), { target: { value: "Near work" } });
+    fireEvent.change(machine, { target: { value: "m2" } });
+    fireEvent.change(machine, { target: { value: "" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Start" }));
+
+    await waitFor(() => expect(calls).toHaveLength(2));
+    expect(calls[0].body).toEqual({ project: "p1", base: "", name: "near work" });
+    expect(Object.keys(calls[0].body as object)).not.toContain("machine");
+  });
+
   function fleetOf(...answers: Response[]): Call[] {
     const machines = {
       me: ME,
@@ -247,6 +268,26 @@ describe("NewTask", () => {
     expect(calls[1]).toEqual({ url: "/api/workspaces/w9/sessions", method: "POST", body: { model: "opus", prompt: "Fix the footer." } });
     await waitFor(() => expect(created).toHaveBeenCalledWith("s9"));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it.each([
+    ["the machine picked", "m2"],
+    ["Foundry choosing, with each item's own prompt", "choose"],
+  ])("starts each item of a split list on %s", async (_, picked) => {
+    const placement = (prompt: string) => (picked === "choose" ? { machine: "choose", model: "opus", prompt } : { machine: picked });
+    const calls = fleetOf(json(201, { id: "w7", machine: "m2" }), json(201, { id: "s7" }), json(201, { id: "w8", machine: "m2" }), json(201, { id: "s8" }));
+    await renderApp(<Harness />);
+
+    const dialog = await show();
+    const machine = (await within(dialog).findByLabelText("Machine")) as HTMLSelectElement;
+    fireEvent.change(taskBox(dialog), { target: { value: "- Fix the footer\n- Tidy the README" } });
+    fireEvent.change(machine, { target: { value: picked } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Split into 2 tasks" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Start 2" }));
+
+    await waitFor(() => expect(calls).toHaveLength(4));
+    expect(calls[0]).toEqual({ url: "/api/workspaces", method: "POST", body: { project: "p1", base: "", name: "fix the footer", ...placement("Fix the footer") } });
+    expect(calls[2]).toEqual({ url: "/api/workspaces", method: "POST", body: { project: "p1", base: "", name: "tidy the readme", ...placement("Tidy the README") } });
   });
 
   it("opens set to the machine it was given, as the machines view asks for one", async () => {
@@ -396,12 +437,10 @@ describe("NewTask", () => {
 describe("NewTask repeat", () => {
   afterEach(() => vi.restoreAllMocks());
 
-  /** 2026-12-01 09:00 in Brisbane, which keeps UTC+10 all year. */
   const TUE_9AM_BRISBANE = Date.UTC(2026, 10, 30, 23, 0);
   const repeat = (dialog: HTMLElement) => within(dialog).getByLabelText("Repeat") as HTMLSelectElement;
   const choose = (dialog: HTMLElement, value: string) => fireEvent.change(repeat(dialog), { target: { value } });
   const button = (dialog: HTMLElement, name: string) => within(dialog).getByRole("button", { name }) as HTMLButtonElement;
-  /** The browser's zone, as `Intl` gives it to the dialog. */
   const inZone = (timeZone: string) => {
     const real = Intl.DateTimeFormat.prototype.resolvedOptions;
     vi.spyOn(Intl.DateTimeFormat.prototype, "resolvedOptions").mockImplementation(function (this: Intl.DateTimeFormat) {
@@ -713,5 +752,333 @@ describe("NewTask repeat", () => {
     const status = await within(dialog).findByRole("status");
     expect(within(status).getByText("Scheduled.")).toBeDefined();
     expect(status.textContent).not.toContain("Next run");
+  });
+});
+
+describe("NewTask attachments", () => {
+  const make = vi.fn((file: File) => `blob:${file.name}`);
+  const revoke = vi.fn();
+  afterEach(() => {
+    make.mockClear();
+    revoke.mockClear();
+  });
+  const stubUrls = () => vi.stubGlobal("URL", Object.assign(URL, { createObjectURL: make, revokeObjectURL: revoke }));
+
+  const shot = (name = "shot.png") => new File(["png"], name, { type: "image/png" });
+  const sized = (name: string, size: number) => {
+    const file = new File(["x"], name);
+    Object.defineProperty(file, "size", { value: size });
+    return file;
+  };
+  const pick = (dialog: HTMLElement, ...files: File[]) => fireEvent.change(within(dialog).getByLabelText("Attach files"), { target: { files } });
+  const chips = (dialog: HTMLElement) => within(dialog).queryAllByRole("listitem").map((li) => li.textContent);
+  const start = (dialog: HTMLElement) => within(dialog).getByRole("button", { name: "Start" }) as HTMLButtonElement;
+  const MB = 1024 * 1024;
+
+  function recording(over: (url: string) => Response | undefined = () => undefined) {
+    const calls: { url: string; body: unknown }[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init: RequestInit = {}) => {
+        if (url === "/api/machines") return json(200, { me: "me", machines: [] });
+        if (url === "/api/briefs") return json(200, {});
+        if (url === "/api/attention") return json(200, { items: [] });
+        if (url === "/api/placements") return json(200, { requests: [] });
+        const body = init.body instanceof File ? init.body : init.body ? JSON.parse(String(init.body)) : undefined;
+        calls.push({ url, body });
+        const answer = over(url);
+        if (answer) return answer;
+        if (url === "/api/workspaces") return json(201, { id: "w9" });
+        if (url.includes("/files?name=")) return json(201, { path: `/kept/${decodeURIComponent(url.split("name=")[1])}` });
+        return json(201, { id: "s9" });
+      }),
+    );
+    return calls;
+  }
+
+  it("shows a paperclip beside the task box that opens a multiple file input with no filter", async () => {
+    mockFetch();
+    await renderApp(<Harness />);
+    const dialog = await show();
+    const input = within(dialog).getByLabelText("Attach files") as HTMLInputElement;
+    expect(input.type).toBe("file");
+    expect(input.multiple).toBe(true);
+    expect(input.hasAttribute("accept")).toBe(false);
+  });
+
+  it("adds a picked file as a chip with its name and size, and the x removes it, releasing its thumbnail", async () => {
+    stubUrls();
+    mockFetch();
+    await renderApp(<Harness />);
+    const dialog = await show();
+    pick(dialog, shot(), new File(["a"], "notes.txt"));
+    expect(chips(dialog).map((c) => c?.replace("×", ""))).toEqual(["shot.png3 B", "notes.txt1 B"]);
+    expect(make).toHaveBeenCalledTimes(1);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Remove shot.png" }));
+    expect(chips(dialog)).toHaveLength(1);
+    expect(revoke).toHaveBeenCalledWith("blob:shot.png");
+  });
+
+  it("releases the thumbnails when the dialog closes, and a reopened dialog starts with no files", async () => {
+    stubUrls();
+    mockFetch();
+    await renderApp(<Harness />);
+    let dialog = await show();
+    pick(dialog, shot());
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(revoke).toHaveBeenCalledWith("blob:shot.png");
+    dialog = await show();
+    expect(chips(dialog)).toEqual([]);
+  });
+
+  it("adds pasted files and inserts no text, and leaves a text paste alone", async () => {
+    stubUrls();
+    mockFetch();
+    await renderApp(<Harness />);
+    const dialog = await show();
+    const event = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "clipboardData", { value: { files: [shot()], getData: () => "" } });
+    let kept = true;
+    act(() => {
+      kept = taskBox(dialog).dispatchEvent(event);
+    });
+    expect(kept).toBe(false);
+    expect(chips(dialog)).toHaveLength(1);
+    expect(taskBox(dialog).value).toBe("");
+
+    const text = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(text, "clipboardData", { value: { files: [], getData: () => "hello" } });
+    expect(taskBox(dialog).dispatchEvent(text)).toBe(true);
+    expect(chips(dialog)).toHaveLength(1);
+  });
+
+  it("adds files dropped on the dialog and never lets the browser open them", async () => {
+    stubUrls();
+    mockFetch();
+    await renderApp(<Harness />);
+    const dialog = await show();
+    const drop = new Event("drop", { bubbles: true, cancelable: true });
+    Object.defineProperty(drop, "dataTransfer", { value: { types: ["Files"], files: [shot(), shot("b.png")] } });
+    let kept = true;
+    act(() => {
+      kept = dialog.dispatchEvent(drop);
+    });
+    expect(kept).toBe(false);
+    expect(chips(dialog)).toHaveLength(2);
+
+    const over = new Event("dragover", { bubbles: true, cancelable: true });
+    Object.defineProperty(over, "dataTransfer", { value: { types: ["Files"], dropEffect: "" } });
+    expect(dialog.dispatchEvent(over)).toBe(false);
+  });
+
+  it("leaves a drop of text alone", async () => {
+    mockFetch();
+    await renderApp(<Harness />);
+    const dialog = await show();
+    const drop = new Event("drop", { bubbles: true, cancelable: true });
+    Object.defineProperty(drop, "dataTransfer", { value: { types: ["text/plain"], files: [] } });
+    expect(dialog.dispatchEvent(drop)).toBe(true);
+  });
+
+  it("does not add a file over 25 MB and says so, and refuses an 11th file", async () => {
+    mockFetch();
+    await renderApp(<Harness />);
+    const dialog = await show();
+    pick(dialog, sized("video.mov", 25 * MB + 1));
+    expect(chips(dialog)).toEqual([]);
+    expect(within(dialog).getByRole("alert").textContent).toBe("video.mov is over 25 MB");
+
+    pick(dialog, ...Array.from({ length: 11 }, (_, i) => new File(["x"], `f${i}.txt`)));
+    expect(chips(dialog)).toHaveLength(10);
+    expect(within(dialog).getByRole("alert").textContent).toBe("At most 10 files");
+  });
+
+  it("keeps Start off with files and no task, saying what to write, on the button and on screen", async () => {
+    mockFetch();
+    await renderApp(<Harness />);
+    const dialog = await show();
+    pick(dialog, shot());
+    expect(start(dialog).disabled).toBe(true);
+    expect(start(dialog).title).toBe("Say what Claude should do with the files");
+    expect(within(dialog).getByText("Say what Claude should do with the files")).toBeTruthy();
+    fireEvent.change(taskBox(dialog), { target: { value: "Look" } });
+    expect(start(dialog).disabled).toBe(false);
+    expect(within(dialog).queryByText("Say what Claude should do with the files")).toBeNull();
+  });
+
+  it("keeps Start off while Foundry chooses the machine, saying to pick one", async () => {
+    const machines = {
+      me: ME,
+      machines: [
+        { id: ME, name: "studio", online: true },
+        { id: "m2", name: "laptop", online: true },
+      ],
+    };
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => (url === "/api/machines" ? json(200, machines) : json(200, {}))));
+    await renderApp(<Harness />);
+    const dialog = await show();
+    fireEvent.change(taskBox(dialog), { target: { value: "Look" } });
+    pick(dialog, shot());
+    fireEvent.change(await within(dialog).findByLabelText("Machine"), { target: { value: "choose" } });
+    expect(start(dialog).disabled).toBe(true);
+    expect(start(dialog).title).toBe("Pick a machine to send files with the task");
+    expect(within(dialog).getByText("Pick a machine to send files with the task")).toBeTruthy();
+    fireEvent.change(within(dialog).getByLabelText("Machine"), { target: { value: "m2" } });
+    expect(start(dialog).disabled).toBe(false);
+  });
+
+  it("hides the split on a list task once files are attached, and never splits with them", async () => {
+    mockFetch();
+    await renderApp(<Harness />);
+    const dialog = await show();
+    fireEvent.change(taskBox(dialog), { target: { value: "- one\n- two" } });
+    expect(within(dialog).getByRole("button", { name: /split/i })).toBeTruthy();
+    pick(dialog, shot());
+    expect(within(dialog).queryByRole("button", { name: /split/i })).toBeNull();
+    expect(start(dialog).textContent).toBe("Start");
+  });
+
+  it("hides the paperclip and clears the files when a repeat is chosen", async () => {
+    stubUrls();
+    mockFetch();
+    await renderApp(<Harness />);
+    const dialog = await show();
+    pick(dialog, shot());
+    fireEvent.change(within(dialog).getByLabelText("Repeat"), { target: { value: "day" } });
+    expect(within(dialog).queryByLabelText("Attach files")).toBeNull();
+    expect(chips(dialog)).toEqual([]);
+    fireEvent.change(within(dialog).getByLabelText("Repeat"), { target: { value: "" } });
+    expect(within(dialog).getByLabelText("Attach files")).toBeTruthy();
+    expect(chips(dialog)).toEqual([]);
+  });
+
+  it("takes no dropped or pasted file while a repeat is chosen, and still keeps the browser from opening a drop", async () => {
+    stubUrls();
+    mockFetch();
+    await renderApp(<Harness />);
+    const dialog = await show();
+    fireEvent.change(within(dialog).getByLabelText("Repeat"), { target: { value: "day" } });
+    const drop = new Event("drop", { bubbles: true, cancelable: true });
+    Object.defineProperty(drop, "dataTransfer", { value: { types: ["Files"], files: [shot()] } });
+    let kept = true;
+    act(() => {
+      kept = dialog.dispatchEvent(drop);
+    });
+    expect(kept).toBe(false);
+    expect(chips(dialog)).toEqual([]);
+    const paste = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(paste, "clipboardData", { value: { files: [shot()], getData: () => "" } });
+    act(() => {
+      taskBox(dialog).dispatchEvent(paste);
+    });
+    expect(chips(dialog)).toEqual([]);
+  });
+
+  function fleet() {
+    const calls: { url: string }[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        if (url === "/api/machines") return json(200, { me: ME, machines: [{ id: ME, name: "studio", online: true }, { id: "m2", name: "laptop", online: true }] });
+        calls.push({ url });
+        return json(201, { id: "w9" });
+      }),
+    );
+    return calls;
+  }
+
+  it("keeps Start off for a file over 4 MB sent to another machine, saying so, and sends nothing; this machine or a 3 MB file is fine", async () => {
+    const calls = fleet();
+    await renderApp(<Harness />);
+    const dialog = await show();
+    const machine = (await within(dialog).findByLabelText("Machine")) as HTMLSelectElement;
+    fireEvent.change(taskBox(dialog), { target: { value: "Look" } });
+    pick(dialog, sized("big.bin", 5 * MB));
+    expect(chips(dialog)).toHaveLength(1);
+    expect(start(dialog).disabled).toBe(false);
+    fireEvent.change(machine, { target: { value: "m2" } });
+    const hint = "big.bin is over 4 MB, the most sent to another machine";
+    expect(start(dialog).disabled).toBe(true);
+    expect(start(dialog).title).toBe(hint);
+    expect(within(dialog).getByText(hint)).toBeTruthy();
+    fireEvent.keyDown(taskBox(dialog), { key: "Enter", ctrlKey: true });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(calls.filter((c) => c.url === "/api/workspaces")).toEqual([]);
+    fireEvent.change(machine, { target: { value: "" } });
+    expect(start(dialog).disabled).toBe(false);
+    expect(within(dialog).queryByText(hint)).toBeNull();
+  });
+
+  it("takes a 3 MB file to another machine", async () => {
+    fleet();
+    await renderApp(<Harness />);
+    const dialog = await show();
+    const machine = (await within(dialog).findByLabelText("Machine")) as HTMLSelectElement;
+    fireEvent.change(taskBox(dialog), { target: { value: "Look" } });
+    pick(dialog, sized("mid.bin", 3 * MB));
+    fireEvent.change(machine, { target: { value: "m2" } });
+    expect(start(dialog).disabled).toBe(false);
+  });
+
+  it("does not stop a paste of files while the workspace is being made", async () => {
+    stubUrls();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        if (url === "/api/workspaces") return new Promise<Response>(() => {});
+        if (url === "/api/machines") return json(200, { me: "me", machines: [] });
+        if (url === "/api/briefs") return json(200, {});
+        if (url === "/api/attention") return json(200, { items: [] });
+        if (url === "/api/placements") return json(200, { requests: [] });
+        return json(200, {});
+      }),
+    );
+    await renderApp(<Harness />);
+    const dialog = await show();
+    fireEvent.change(taskBox(dialog), { target: { value: "Look" } });
+    fireEvent.click(start(dialog));
+    await waitFor(() => expect(start(dialog).disabled).toBe(true));
+    const paste = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(paste, "clipboardData", { value: { files: [shot()], getData: () => "" } });
+    let kept = false;
+    act(() => {
+      kept = taskBox(dialog).dispatchEvent(paste);
+    });
+    expect(kept).toBe(true);
+    expect(chips(dialog)).toEqual([]);
+    const drop = new Event("drop", { bubbles: true, cancelable: true });
+    Object.defineProperty(drop, "dataTransfer", { value: { types: ["Files"], files: [shot()] } });
+    let dropKept = true;
+    act(() => {
+      dropKept = dialog.dispatchEvent(drop);
+    });
+    expect(dropKept).toBe(false);
+    expect(chips(dialog)).toEqual([]);
+  });
+
+  it("sends the files before the session, and starts it on the task then a blank line then the paths", async () => {
+    const calls = recording();
+    await renderApp(<Harness />);
+    const dialog = await show();
+    fireEvent.change(taskBox(dialog), { target: { value: "Fix this screen" } });
+    pick(dialog, shot(), new File(["a"], "notes.txt"));
+    fireEvent.click(start(dialog));
+    await waitFor(() => expect(calls).toHaveLength(4));
+    expect(calls.map((c) => c.url)).toEqual(["/api/workspaces", "/api/workspaces/w9/files?name=shot.png", "/api/workspaces/w9/files?name=notes.txt", "/api/workspaces/w9/sessions"]);
+    expect(calls[0].body).toMatchObject({ name: "fix this screen" });
+    expect(calls[3].body).toEqual({ model: "opus", prompt: "Fix this screen\n\n/kept/shot.png /kept/notes.txt" });
+  });
+
+  it("says the workspace was made and a file could not be sent, and starts no session", async () => {
+    const calls = recording((url) => (url.includes("/files") ? json(500, { error: "disk full" }) : undefined));
+    await renderApp(<Harness />);
+    const dialog = await show();
+    fireEvent.change(taskBox(dialog), { target: { value: "Fix this screen" } });
+    pick(dialog, shot());
+    fireEvent.click(start(dialog));
+    const alert = await within(dialog).findByText("The workspace was made, but shot.png could not be sent: disk full. Its session did not start.");
+    expect(alert).toBeTruthy();
+    expect(calls.some((c) => c.url.endsWith("/sessions"))).toBe(false);
   });
 });

@@ -7,18 +7,8 @@ import { plural, type Glyph } from "./labels";
 import { gone, pollEvery } from "./poll";
 import { touched, type FileTouch, type Ran, type Touch } from "./touched";
 
-/** How Steps shows a session: turn by turn, or by the files and commands it touched. */
 export type Lens = "turns" | "files";
 
-/**
- * A session's trail by what it touched instead of when: every file it read or changed, changed
- * ones first, with how often and a strip marking where along the trail; then the commands it ran
- * and its other tools, each once with how often. A file the workspace's changes hold shows its
- * lines and opens its diff. The changes are read on opening, when the session's state changes,
- * and every `GLANCE_EVERY` while this view is open, the header's pace, whether or not the header
- * has room for its changes button. A workspace whose read was answered 404 or 400 is not asked
- * again, on the timer or when the session's state changes.
- */
 export function StepsFiles({ trail, workspace, glyph, onFile }: { trail: Mark[]; workspace?: string; glyph: Glyph; onFile?: (path: string) => void }) {
   const client = useQueryClient();
   const { data } = useQuery({ ...changesQuery(workspace ?? ""), enabled: workspace !== undefined, refetchInterval: pollEvery(GLANCE_EVERY, true), retry: false });
@@ -27,7 +17,6 @@ export function StepsFiles({ trail, workspace, glyph, onFile }: { trail: Mark[];
     if (last.current === glyph || workspace === undefined) return;
     last.current = glyph;
     const { queryKey } = changesQuery(workspace);
-    // A workspace last answered 404 or 400 is not asked again when the state changes: its machine no longer has it, or runs an older Foundry.
     if (gone(client.getQueryState(queryKey)?.error)) return;
     void client.invalidateQueries({ queryKey, exact: true });
   }, [glyph, workspace, client]);
@@ -139,10 +128,6 @@ function RanRow({ ran, turns }: { ran: Ran; turns: number[] }) {
   );
 }
 
-/**
- * A row's second line: what was done, in a column of one width, so every row's strip starts at the
- * same place and a moment of the trail lines up down the whole list.
- */
 function Track({ label, ...strip }: { label: string } & Parameters<typeof Strip>[0]) {
   return (
     <span className="mt-1 flex items-center gap-2 pl-6 text-[11px] text-neutral-500">
@@ -154,7 +139,6 @@ function Track({ label, ...strip }: { label: string } & Parameters<typeof Strip>
 
 const ticks = { file: "", command: "bg-emerald-400/80", other: "bg-violet-400/70" };
 
-/** Where along the trail something was touched: a thin track from the first step to the last, a tick for each touch, a gap where each turn starts. */
 function Strip({ touches, turns, tone }: { touches: Touch[]; turns: number[]; tone: keyof typeof ticks }) {
   return (
     <span aria-hidden="true" className="relative h-2.5 min-w-12 flex-1 rounded-sm bg-neutral-800/70">

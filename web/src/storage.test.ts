@@ -6,7 +6,6 @@ afterEach(() => {
   localStorage.clear();
 });
 
-/** Makes every call on this browser's storage throw, as a blocked or full one does. */
 function block() {
   for (const method of ["getItem", "setItem", "removeItem"] as const) {
     vi.spyOn(Storage.prototype, method).mockImplementation(() => {

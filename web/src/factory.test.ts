@@ -80,7 +80,6 @@ describe("keepAnswer and stillKept", () => {
     const kept = keepAnswer(undefined, a1, s0);
     expect(kept.value).toEqual(a1);
     expect(stillKept(kept, s0)).toBe(true);
-    // A new object with the same setting, its fields in another order, is the same setting.
     expect(stillKept(kept, { paused: false, logins: [], login: "", on: false, priority: "normal" })).toBe(true);
   });
 
@@ -120,7 +119,6 @@ describe("keepAnswer and stillKept", () => {
     const kept = keepAnswer(undefined, high, normal);
     expect(stillKept(kept, normal)).toBe(true);
     expect(stillKept(kept, high)).toBe(false);
-    // A setting that names no priority is Normal.
     expect(stillKept(kept, { on: true, logins: ["bot"], login: "bot", paused: false } as ProjectFactory)).toBe(true);
   });
 });
