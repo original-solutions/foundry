@@ -32,7 +32,9 @@
 //!   rate limits and the rolled-back status have no counterpart: P1 marks a session `stuck`
 //!   after 10 minutes of silence, and the factory leaves it alone (`limits.minutes` ends it).
 //! - A session that waits for a person is stuck at once, with its question as the session text
-//!   ([`SESSION_WAITING`]): permissions are skipped, so nothing should ask.
+//!   ([`SESSION_WAITING`]). Permissions are skipped and the session's `PermissionRequest` hook
+//!   refuses what bypass mode still asks about, so nothing should ask; when a permission dialog
+//!   shows after all, the question names the tool and its command (#624).
 //! - A run with no session recorded is `start`'s while it is in `triage` ([`BuildStep::Running`]);
 //!   in any later state the ledger is broken and the pass is a [`RunError::Invalid`], where the
 //!   runner's `NoSessionError` stood.
@@ -58,10 +60,11 @@
 //!   the running stint ends at the system's wall clock, the base the ledger stamps with
 //!   ([`time_limit`] reads it; [`time_limit_at`] is given it), and `ctx.clock`, the
 //!   sleep-counting clock, is not read at all, since its readings are never compared with a
-//!   stored record. [`elapsed_ms`] never counts a negative span. A begun stuck path or
-//!   questions comment is `advance`'s to finish while it can (an idle session with its newest turn
-//!   unread since the launch), not taken over with the time-limit words. Questions already posted
-//!   it finishes from the ledger alone, whatever the session shows.
+//!   stored record. [`elapsed_ms`](crate::factory::text::elapsed_ms) never counts a negative
+//!   span. A begun stuck path or questions comment is `advance`'s to finish while it can (an
+//!   idle session with its newest turn unread since the launch), not taken over with the
+//!   time-limit words. Questions already posted it finishes from the ledger alone, whatever
+//!   the session shows.
 //!   The runner asked the thread for how recently the session was active and said so in the
 //!   reason; Foundry has no such read, so the reason is the plain [`messages::TIME_LIMIT`] and
 //!   the runner's cases about a busy or an idle session, a thread archived or unreadable, and
@@ -103,8 +106,8 @@ use foundry_proto::ids::SessionId;
 use foundry_proto::state::SessionState;
 
 use super::progress::{
-    RESULT_LINE_REMINDED, RESULT_LINE_REMINDING, Seen, SendTries, TIME_LIMIT as TIME_LIMIT_CODE,
-    TURN_READ, pending_relaunch, read_progress,
+    self, RESULT_LINE_REMINDED, RESULT_LINE_REMINDING, Seen, SendTries,
+    TIME_LIMIT as TIME_LIMIT_CODE, TURN_READ, pending_relaunch, read_progress,
 };
 use super::start::{self, StartStep};
 use super::{
@@ -124,7 +127,6 @@ use crate::factory::messages::{
     self, SESSION_GONE, WRONG_ACCOUNT, WRONG_ACCOUNT_PREFIX, prepare_session_text,
     time_limit_reason,
 };
-use crate::factory::text::elapsed_ms;
 use crate::sessions::factory::SendRefused;
 use crate::sessions::turns::TurnText;
 
@@ -983,61 +985,17 @@ impl Step<'_, '_> {
 /// stored record. See [`time_limit_at`].
 ///
 /// The part of `excused` that falls in the periods the run counts is left out of the time
-/// worked ([`worked_ms`]). Each span is (start, end) in milliseconds on the ledger's stamping
-/// base: a time a run on a host waited on a refusal for quota, credit or a member's limit, or for
-/// room (P2c, "Claiming"), which does not count toward `limits.minutes`. A wait before the run's
-/// last return to building, or in `pr-open`, excuses nothing. A fleet run gives none.
+/// worked ([`progress::worked_ms_at`]). Each span is (start, end) in milliseconds on the
+/// ledger's stamping base: a time a run on a host waited on a refusal for quota, credit or a
+/// member's limit, or for room (P2c, "Claiming"), which does not count toward `limits.minutes`.
+/// A wait before the run's last return to building, or in `pr-open`, excuses nothing. A fleet
+/// run gives none.
 pub fn time_limit(
     ctx: &RunContext<'_>,
     run: &RunId,
     excused: &[(u64, u64)],
 ) -> Result<LimitStep, RunError> {
     time_limit_at(ctx, run, crate::factory::ledger::system_ms(), excused)
-}
-
-/// The milliseconds a run has worked by `now_ms`: its closed periods and the stint under way,
-/// less the part of them in `excused` ([`excused_in`]). What `limits.minutes` is held to, and
-/// what the Factory view shows as `minutes_used`.
-pub(crate) fn worked_ms(seen: &Seen, now_ms: u64, excused: &[(u64, u64)]) -> u64 {
-    let open = seen
-        .working_since
-        .map_or(0, |since| elapsed_ms(since, now_ms));
-    (seen.worked_ms + open).saturating_sub(excused_in(seen, excused, now_ms))
-}
-
-/// How much of the time a run counts as worked, the periods it has closed and the stint that is
-/// running up to `now_ms`, falls in `spans`, each part once. A wait before the run's last return
-/// to building, or in `pr-open`, excuses nothing.
-pub(crate) fn excused_in(seen: &Seen, spans: &[(u64, u64)], now_ms: u64) -> u64 {
-    let closed: u64 = seen
-        .worked_periods
-        .iter()
-        .map(|(from, to)| overlap_ms(spans, *from, *to))
-        .sum();
-    closed
-        + seen
-            .working_since
-            .map_or(0, |since| overlap_ms(spans, since, now_ms))
-}
-
-/// How much of `spans` falls in `from..to`, each part counted once however the spans overlap.
-fn overlap_ms(spans: &[(u64, u64)], from: u64, to: u64) -> u64 {
-    let mut clipped: Vec<(u64, u64)> = spans
-        .iter()
-        .map(|(start, end)| ((*start).max(from), (*end).min(to)))
-        .filter(|(start, end)| start < end)
-        .collect();
-    clipped.sort_unstable();
-    let mut total = 0;
-    let mut reached = from;
-    for (start, end) in clipped {
-        let start = start.max(reached);
-        if end > start {
-            total += end - start;
-            reached = end;
-        }
-    }
-    total
 }
 
 /// Whether `turn` ended and was not read yet, `read` being the newest turn read since the last
@@ -1078,13 +1036,13 @@ fn advance_can_finish_questions(ctx: &RunContext<'_>, seen: &Seen) -> bool {
 
 /// [`time_limit`] with "now" given, in Unix epoch milliseconds on the ledger's stamping base:
 /// what the running stint's start (`working_since`) is on. A "now" before the start adds no
-/// time ([`elapsed_ms`]), as a wall clock that stepped back would give. Skips a finished run, a
-/// relaunch decided, a run that is not working, one stuck or asked to stop, one whose stuck
-/// path the advance step began, one whose questions comment it began while it can still finish
-/// it (an idle session with its newest turn unread since the launch; it finishes them with
-/// the words it decided on), and a launch sent with no session recorded. A pull request that was reported
-/// does not skip the run (spec, `limits.minutes`): the time a gate ran and the checks were
-/// waited for are already left out of [`Seen::worked_ms`].
+/// time ([`progress::worked_ms_at`]), as a wall clock that stepped back would give. Skips a
+/// finished run, a relaunch decided, a run that is not working, one stuck or asked to stop, one
+/// whose stuck path the advance step began, one whose questions comment it began while it can
+/// still finish it (an idle session with its newest turn unread since the launch; it finishes
+/// them with the words it decided on), and a launch sent with no session recorded. A pull
+/// request that was reported does not skip the run (spec, `limits.minutes`): the time a gate ran
+/// and the checks were waited for are already left out of [`Seen::worked_ms`].
 fn time_limit_at(
     ctx: &RunContext<'_>,
     run: &RunId,
@@ -1130,7 +1088,7 @@ fn time_limit_at(
     if seen.thread_id.is_none() && seen.launch_sent {
         return skipped("has a launch that was sent and no session recorded");
     }
-    let worked = worked_ms(&seen, now_ms, excused);
+    let worked = progress::worked_ms_at(&seen, now_ms, excused);
     if worked <= ctx.config.limits.minutes.saturating_mul(60_000) {
         return Ok(LimitStep::Within);
     }
@@ -1166,7 +1124,7 @@ mod tests {
     use foundry_proto::record::{Record, Session};
     use foundry_proto::state::SessionState;
 
-    use super::super::progress::LAUNCH_RESENDING;
+    use super::super::progress::{LAUNCH_RESENDING, excused_in};
     use super::super::start::{LAUNCH_RESENT, LAUNCH_TAKEN};
     use super::super::testing::*;
     use super::*;
@@ -5199,6 +5157,48 @@ mod tests {
                 .find(|comment| comment.contains("could not finish"))
                 .unwrap();
             assert!(comment.contains("Which database should I use?\n@\u{200b}octocat"));
+        }
+
+        /// A permission prompt is a wait like any other: stuck in the same pass, and the reason
+        /// and the comment carry the tool and command the session's question names (#624).
+        #[test]
+        fn a_session_waiting_on_a_permission_prompt_goes_stuck_at_once_naming_the_tool_and_command()
+        {
+            let question = "Claude needs your permission\n\nTool: Bash\n\
+                            Command: rm -rf \"$(cat .factory/warp-dir)\"";
+            let (mut rig, run) = built();
+            show_with(&mut rig, SessionState::WaitingForYou, 1, 1, true);
+            rig.worker.on_turn(Ok(TurnText {
+                message: String::new(),
+                question: Some(question.into()),
+            }));
+            let step = pass(&rig, &run);
+            assert_stuck(
+                &rig,
+                &run,
+                &step,
+                "session-waiting",
+                SESSION_WAITING,
+                None,
+                Some(question),
+            );
+            let BuildStep::Stuck { reason } = &step else {
+                unreachable!()
+            };
+            assert!(
+                reason.contains("Tool: Bash\nCommand: rm -rf \"$(cat .factory/warp-dir)\""),
+                "{reason}"
+            );
+            let comment = rig
+                .sim
+                .comments()
+                .into_iter()
+                .find(|comment| comment.contains("could not finish"))
+                .unwrap();
+            assert!(
+                comment.contains("Command: rm -rf \"$(cat .factory/warp-dir)\""),
+                "{comment}"
+            );
         }
 
         use crate::factory::runs::RunContext;

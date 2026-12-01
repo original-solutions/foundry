@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { FactorySettings, MachineSample, Project, ProjectFactory } from "./api";
+import type { FactorySettings, MachineSample, Project, ProjectFactory, Schedule } from "./api";
 import type { MachineView } from "./fleet";
 import { settingsLine } from "./factory";
 import type { Notify } from "./notify";
@@ -30,10 +30,10 @@ describe("navEntries", () => {
   it("groups the categories as Fleet and This browser", () => {
     const groups = navEntries(input());
     expect(groups.map((g) => [g.title, g.entries.map((e) => e.category)])).toEqual([
-      ["Fleet", ["factory", "projects", "machines", "integrations"]],
+      ["Fleet", ["factory", "projects", "schedules", "machines", "integrations"]],
       ["This browser", ["notifications", "appearance", "keyboard"]],
     ]);
-    expect(entries().map((e) => e.label)).toEqual(["Factory", "Projects", "Machines", "Integrations", "Notifications", "Appearance", "Keyboard"]);
+    expect(entries().map((e) => e.label)).toEqual(["Factory", "Projects", "Schedules", "Machines", "Integrations", "Notifications", "Appearance", "Keyboard"]);
   });
 
   it("summarises Factory as settingsLine, and nothing before the settings are read", () => {
@@ -44,6 +44,27 @@ describe("navEntries", () => {
   it("summarises Projects as how many, and on how many the factory is on", () => {
     expect(entry("projects").summary).toBe("3 projects · factory on 2");
     expect(entry("projects", { projects: projects.slice(0, 1), projectFactory: { a: off } }).summary).toBe("1 project · factory on 0");
+  });
+
+  it("summarises Schedules as how many the settings hold, and how many of them are paused", () => {
+    const schedule = (id: string, paused = false): Schedule => ({
+      id,
+      project: "a",
+      base: "",
+      name: id,
+      model: "opus",
+      prompt: "x",
+      when: { every: "day", hour: 9, minute: 0 },
+      zone: "UTC",
+      paused,
+      armed: 0,
+      fired: null,
+    });
+    expect(entry("schedules", { schedules: { s1: schedule("s1"), s2: schedule("s2") } }).summary).toBe("2 schedules");
+    expect(entry("schedules", { schedules: { s1: schedule("s1"), s2: schedule("s2", true) } }).summary).toBe("2 schedules · 1 paused");
+    expect(entry("schedules", { schedules: { s1: schedule("s1") } }).summary).toBe("1 schedule");
+    expect(entry("schedules", { schedules: {} }).summary).toBe("None");
+    expect(entry("schedules").summary).toBe("None");
   });
 
   it("summarises Machines as how many, and how many are offline", () => {

@@ -7,7 +7,7 @@ import type { Notify } from "./notify";
 import type { Theme } from "./theme";
 
 /** The categories of the Settings page, as `/settings/$category` names them. */
-export type Category = "factory" | "projects" | "machines" | "integrations" | "notifications" | "appearance" | "keyboard";
+export type Category = "factory" | "projects" | "schedules" | "machines" | "integrations" | "notifications" | "appearance" | "keyboard";
 
 /** What the nav's summaries are built from: state the page already holds, nothing fetched for it. */
 export interface NavInput {
@@ -18,6 +18,8 @@ export interface NavInput {
   machines: MachineView[];
   /** The shared settings' host section, which the integrations' summaries are built from. */
   host?: SharedSettings["host"];
+  /** The shared settings' schedules, which the Schedules summary counts. */
+  schedules?: SharedSettings["schedules"];
   notify: Notify;
   theme: Theme;
 }
@@ -42,6 +44,7 @@ export interface NavGroup {
 export const categories: { category: Category; label: string }[] = [
   { category: "factory", label: "Factory" },
   { category: "projects", label: "Projects" },
+  { category: "schedules", label: "Schedules" },
   { category: "machines", label: "Machines" },
   { category: "integrations", label: "Integrations" },
   { category: "notifications", label: "Notifications" },
@@ -62,6 +65,14 @@ function chip(machine: MachineView): NonNullable<NavEntry["machines"]>[number]["
   return undefined;
 }
 
+/** How many schedules there are, and how many of them are paused; `None` for none. */
+function schedulesSummary(schedules: SharedSettings["schedules"]): string {
+  const all = Object.values(schedules ?? {});
+  if (all.length === 0) return "None";
+  const paused = all.filter((s) => s.paused).length;
+  return paused > 0 ? `${plural(all.length, "schedule")} · ${paused} paused` : plural(all.length, "schedule");
+}
+
 function notifySummary(notify: Notify): string {
   const on = [notify.cards && "cards", notify.desktop && "desktop", notify.away && "catch-up"].filter((s): s is string => s !== false);
   return on.length > 0 ? on.join(" · ") : "all off";
@@ -78,6 +89,7 @@ export function navEntries(input: NavInput): NavGroup[] {
       entries: [
         { category: "factory", label: label("factory"), summary: input.factory && settingsLine(input.factory) },
         { category: "projects", label: label("projects"), summary: `${plural(input.projects.length, "project")} · factory on ${factoryOn}` },
+        { category: "schedules", label: label("schedules"), summary: schedulesSummary(input.schedules) },
         {
           category: "machines",
           label: label("machines"),

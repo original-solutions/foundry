@@ -3485,9 +3485,10 @@ mod view_tests {
         vims.on(
             "templates show",
             Reply::ok(
-                r#"{"template":{"name":"portal","sources":[{"repo":"rawphp/softfac","path":"/w/softfac"}]}}"#,
+                r#"{"template":{"name":"portal","vcpu":4,"sources":[{"repo":"rawphp/softfac","path":"/w/softfac"}]}}"#,
             ),
         );
+        vims.on("profile show", Reply::ok(r#"{"skills":["factory-build"]}"#));
         let project = (project_id(), &*format!("https://github.com/{REPO}"), None);
         let fleet = fleet_asking(2, &[project], Some(vims.clone())).await;
         let (coordinator, other) = (&fleet[0], &fleet[1]);
@@ -3703,9 +3704,10 @@ mod view_tests {
         vims.on(
             "templates show",
             Reply::ok(
-                r#"{"template":{"name":"portal","sources":[{"repo":"rawphp/softfac","path":"/w/softfac"}]}}"#,
+                r#"{"template":{"name":"portal","vcpu":4,"sources":[{"repo":"rawphp/softfac","path":"/w/softfac"}]}}"#,
             ),
         );
+        vims.on("profile show", Reply::ok(r#"{"skills":["factory-build"]}"#));
         let project = (project_id(), &*format!("https://github.com/{REPO}"), None);
         let fleet = fleet_asking(2, &[project], Some(vims.clone())).await;
         let (coordinator, other) = (&fleet[0], &fleet[1]);

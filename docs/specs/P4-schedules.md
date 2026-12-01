@@ -11,7 +11,7 @@ Status: approved by council 2026-11-30 (claude, gemini and grok approve; sol app
 - zones come only from the bundled database;
 - a removed schedule stays removed.
 
-Nothing is built.
+Built by #584, #585, #586 and #587.
 
 ## Why
 
@@ -241,6 +241,7 @@ A project removed while it has schedules leaves them in place. The loop skips th
 - **A full fleet stacks runs.** Each slot adds a waiting request. A broken base leaves one failed request per slot until someone cancels it. Both show in the existing placement list and its waiting item.
 - **The browser's zone is wrong.** A laptop that travels sets schedules in whatever zone it is in at the time. Every Schedules row prints the zone.
 - **The protocol bump.** No schedule can be created until every listed machine runs protocol 9.
+- **A wall clock that jumps forward parks a schedule.** If the acting machine's wall clock reads days ahead for one tick (a bad RTC, a manual date change, a wake before NTP), the loop fires that wrong date's slot, `fired` merges to it on every machine, and the schedule fires nothing until the slot after that one. Its Schedules row shows the future date as Last fired and the slot after it as Next run. The person removes the schedule and creates it again under a new name: the new one is armed on the acting machine's clock with no `fired`, so its workspace names (`<name>-<YYMMDD>-<HHMM>`) cannot meet the wrong date's. Recreated under the old name, it loses that date's slot when the date comes: the slot makes the same name, and a branch that already exists is refused. A guard would need a merge that reads a clock, which does not converge across machines, or a protocol 11 edit, for a case NTP rarely allows.
 
 **Council dissent, not adopted.** Sol (round 3) still asks for four changes:
 

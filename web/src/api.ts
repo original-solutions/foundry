@@ -22,6 +22,7 @@ import type {
   ProjectHost,
   Rec,
   RunOnHost,
+  Schedule,
   Session,
   SessionState,
   SharedSettings,
@@ -29,6 +30,7 @@ import type {
   TerminalState,
   UiMessage,
   Waiting as FactoryWaiting,
+  When,
   Workspace,
 } from "./generated/wire";
 
@@ -52,12 +54,14 @@ export type {
   ProjectFactory,
   ProjectHost,
   Rec,
+  Schedule,
   Session,
   SessionState,
   SharedSettings,
   Terminal,
   TerminalState,
   UiMessage,
+  When,
   Workspace,
 };
 /** Vims's fleet settings, the `host:vims` setting. */
