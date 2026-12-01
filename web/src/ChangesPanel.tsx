@@ -14,17 +14,12 @@ import { pollEvery } from "./poll";
 import { ShipLine } from "./Shipping";
 import { freshLines, loadViewed, nextUnviewed, progress, saveViewed, seen, standing, type Seen, type Standing, type Viewed } from "./review";
 
-/** How often an open panel reads the changes again, so an agent's edits show as it makes them. */
 export const CHANGES_EVERY = 3000;
 
-/** How often an open panel asks again where its branch stands: GitHub is asked, so not every few seconds. */
 const SHIPPING_EVERY = 30_000;
 
-/** A file with more diff lines than this starts folded. */
 const FOLDED_PAST = 400;
 
-/** The query an open panel keeps fresh. The header reads its cached counts. */
-/** How often a glance at a workspace's changes reads them again: the header's count and Steps' Files view. */
 export const GLANCE_EVERY = 15_000;
 
 export const changesQuery = (workspace: string) => ({ queryKey: ["changes", workspace], queryFn: () => workspaceChanges(workspace) });
@@ -40,41 +35,17 @@ export const fileStatus: Record<FileChange["status"], { letter: string; title: s
 interface Target {
   id: string;
   name: string;
-  branch: string;
-  /** The branch or commit it started from, which names it when it has no branch (`branchOf`). */
+  branch: string | null;
   base?: string;
-  /** Its sessions, which can take the comments written on its diff. */
   sessions?: SessionView[];
-  /** The factory run it belongs to, which decides how its sessions read. */
   factory?: FactoryRun;
 }
 
-/** The comment being written or changed: on a line of a file, and which comment when it is a change. */
 interface Editing extends Anchor {
   path: string;
   id?: number;
 }
 
-/**
- * Everything a workspace changed since it left its base, as a sheet over the right of the screen:
- * the totals, the commits on its branch, a list of files to jump between and each file's diff.
- * It reads again every few seconds while open, so what an agent writes shows up as it writes it.
- * On a narrow screen it takes the whole screen and the file list folds away.
- *
- * It is also a review: tick a file Viewed and it folds away and counts toward "n of m viewed".
- * When an agent changes a viewed file again, the file opens, says it changed since you viewed it
- * and marks the lines that are new since then. j and k step through the files, v ticks the one
- * you are on and moves to the next one still to view. What you viewed is kept in this browser.
- *
- * And it is how you answer the change: click a line number to leave Claude a comment on that line,
- * as many as you like, then send them to one of the workspace's idle sessions as one message.
- * Unsent comments outlive the sheet closing, not a reload.
- *
- * And it tells the branch's story: its commits, oldest first, each one a step to read on its own,
- * with only what that commit changed. [ and ] step through them, and back to all changes before
- * the first. A commit is read, not reviewed: Viewed and comments belong to all changes, as the
- * work stands now.
- */
 export function ChangesPanel({ workspace, file, onClose }: { workspace?: Target; file?: string; onClose: () => void }) {
   const [notes, setNotes] = useState<Record<string, Note[]>>({});
   return (
@@ -97,7 +68,6 @@ export function ChangesPanel({ workspace, file, onClose }: { workspace?: Target;
 
 interface SheetProps {
   workspace: Target;
-  /** The file to open at, as a terminal named it; the sheet starts on it and scrolls it into view once. */
   file?: string;
   onClose: () => void;
   notes: Note[];
@@ -113,13 +83,11 @@ function Sheet({ workspace, file, onClose, notes, onNotes }: SheetProps) {
   const [editing, setEditing] = useState<Editing>();
   const [step, setStep] = useState<string>();
   const story = data ? [...data.commits].reverse() : [];
-  // A commit amended or rebased away is no step any more: the sheet shows all changes again.
   const picked = story.findIndex((c) => c.hash === step);
   const commit = useQuery({
     queryKey: ["commit", workspace.id, step],
     queryFn: () => workspaceCommit(workspace.id, step!),
     enabled: picked >= 0,
-    // A commit never changes, so it is read once.
     staleTime: Infinity,
     retry: false,
   });
@@ -300,7 +268,6 @@ function Key({ children }: { children: string }) {
   return <kbd className="rounded border border-neutral-700 px-1 font-mono text-[10px] text-neutral-400">{children}</kbd>;
 }
 
-/** How far through reviewing the change you are, as a bar and words; amber when files changed since you viewed them. */
 function Progress({ total, viewed, changed }: { total: number; viewed: number; changed: number }) {
   const all = viewed === total;
   return (
@@ -349,7 +316,6 @@ function StatusChip({ file }: { file: FileChange }) {
   );
 }
 
-/** Five blocks split between added and removed lines, as a glance at the size and kind of change. */
 function Bar({ file }: { file: FileChange }) {
   const added = file.added ?? 0;
   const removed = file.removed ?? 0;
@@ -401,10 +367,8 @@ function Tick() {
   );
 }
 
-/** A commit's diff takes no Viewed tick and no comments: these do nothing. */
 const still = { onViewed: () => {}, notes: [], editing: undefined, onComment: () => {}, onEdit: () => {}, onSave: () => {}, onCancel: () => {}, onDelete: () => {} };
 
-/** The branch's commits as steps down a line, oldest first, after all changes; the one shown is pressed. */
 function Story({ commits, branch, picked, onPick }: { commits: Commit[]; branch: string; picked: number; onPick: (i: number) => void }) {
   return (
     <section aria-label="Commits" className="rounded-lg border border-neutral-800 bg-neutral-900/60 px-2 py-2">
@@ -450,7 +414,6 @@ function StepButton({ pressed, onClick, children }: { pressed: boolean; onClick:
   );
 }
 
-/** A step's mark on the line: a ring for all changes, a dot for a commit, filled when it is the one shown. */
 function Dot({ pressed, all }: { pressed: boolean; all?: boolean }) {
   return (
     <span
@@ -462,7 +425,6 @@ function Dot({ pressed, all }: { pressed: boolean; all?: boolean }) {
   );
 }
 
-/** The commit being read: which step it is, what it says and changed, and the way to the ones either side. */
 function CommitHead({ commit, n, of, changes, onPick }: { commit: Commit; n: number; of: number; changes: Changes | undefined; onPick: (by: number) => void }) {
   const label = `Commit ${n} of ${of}`;
   const t = changes && totals(changes);
@@ -500,15 +462,11 @@ export const marker = { added: "+", removed: "-", same: " " };
 
 interface FileDiffProps {
   file: FileChange;
-  /** A commit's diff: read only, with no Viewed tick and no comments. */
   readOnly?: boolean;
   state: Standing;
-  /** The file as it was when viewed, to mark the lines new since then. */
   kept: Seen | undefined;
-  /** The file j, k and v act on. */
   current: boolean;
   onViewed: (on: boolean) => void;
-  /** The comments on this file, and the one being written, if it is on this file. */
   notes: Note[];
   editing: Editing | undefined;
   onComment: (at: Anchor) => void;
@@ -522,7 +480,6 @@ function Num({ n }: { n: number }) {
   return <span className="w-full pr-2 text-right">{n}</span>;
 }
 
-/** A line number that opens a comment on its line; on a mouse, the row shows a plus over it. */
 function LineButton({ at }: { at: Anchor & { onComment: (at: Anchor) => void } }) {
   const { onComment, ...where } = at;
   return (
@@ -549,11 +506,9 @@ function LineButton({ at }: { at: Anchor & { onComment: (at: Anchor) => void } }
   );
 }
 
-/** One file's diff. The parent remounts it when its standing changes, so ticking Viewed folds it and a change since opens it. */
 function FileDiff({ file, readOnly, state, kept, current, onViewed, notes, editing, onComment, onEdit, onSave, onCancel, onDelete }: FileDiffProps) {
   const lines = useMemo(() => (file.patch === null ? [] : diffLines(file.patch)), [file.patch]);
   const [open, setOpen] = useState(state !== "viewed" && lines.length <= FOLDED_PAST);
-  // Coloured once per patch, and only once the file is open: the sheet reads again every few seconds.
   const painted = useMemo(() => (open ? paint(lines, file.path) : []), [open, lines, file.path]);
   const fresh = state === "changed" ? freshLines(lines, kept) : new Set<number>();
   const { dir, name } = splitPath(file.path);
@@ -590,7 +545,6 @@ function FileDiff({ file, readOnly, state, kept, current, onViewed, notes, editi
             </span>
           )}
           {file.status === "untracked" && <span className="hidden rounded bg-violet-400/10 px-1.5 py-px text-violet-300 sm:inline">New</span>}
-          {/* At every width: the head counts the uncommitted files, and only this says which. */}
           {file.uncommitted && <span className="shrink-0 rounded bg-amber-400/10 px-1.5 py-px text-amber-300">Uncommitted</span>}
           <Counts file={file} />
           <span className="hidden sm:flex">

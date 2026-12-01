@@ -26,7 +26,6 @@ const held = (over: Partial<MachineHeld> = {}): MachineHeld => ({
   ...over,
 });
 
-/** What a machine whose link speaks `protocol` is told it can take. */
 const speaking = (protocol: number): Capabilities => ({ machine_settings: protocol >= 7, hosts: protocol >= 8 });
 
 function show(over: { machine?: MachineView; held?: MachineHeld; capabilities?: Record<string, Capabilities>; here?: string } = {}) {
@@ -50,7 +49,6 @@ const noSecret = (client: { getMutationCache(): { getAll(): { state: unknown }[]
 };
 const UNCONFIRMED = "Save could not be confirmed. Check laptop's page once it reports again.";
 
-/** Renders the section with capabilities the test can change, as the events socket changes them. */
 async function showLockable() {
   let setCapabilities: (p: Record<string, Capabilities>) => void = () => {};
   function Harness() {
@@ -395,7 +393,6 @@ describe("MachineKept", () => {
       expect(within(row()).getByText("Set")).toBeTruthy();
       expect(screen.getByLabelText("New gateway key")).toBeTruthy();
       expect(screen.getByLabelText("Token")).toBeTruthy();
-      // The section itself is not locked.
       expect(screen.queryByRole("status")).toBeNull();
     });
 

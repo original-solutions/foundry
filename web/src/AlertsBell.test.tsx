@@ -7,7 +7,6 @@ import { pageProps } from "./test-utils";
 import { fleet } from "./fleet";
 import { ME, sample, session, settings, terminal, workspace } from "./test-fixtures";
 
-/** Stands in for the browser's Notification: records each one shown. */
 class FakeNotification {
   static permission: NotificationPermission = "default";
   static shown: FakeNotification[] = [];

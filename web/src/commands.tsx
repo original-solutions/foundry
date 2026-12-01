@@ -14,24 +14,15 @@ import { SettingsIcon } from "./ThemeButton";
 import { setTheme, useTheme, type Theme } from "./theme";
 
 interface Options {
-  /** What is on screen now, from the route, so its view says "Here": a terminal, the board (grouped by attention or by shipping), the timeline, the machines, the factory or Settings. */
   screen: "terminal" | "board" | "shipping" | "timeline" | "machines" | "factory" | "settings";
-  /** The terminal that needs you next, and how many others do, when any does. */
   next?: { next: Needing; others: number };
   onNext: (terminal: string) => void;
   onCreate: () => void;
   onKeys: () => void;
-  /** Opens or closes the Sessions list on a wide screen, and shows the Sessions page on a phone. */
   onSessions: () => void;
-  /** The open terminal's workspace, whose changes can be opened from here. */
   changes?: { workspace: string; open: () => void };
 }
 
-/**
- * What the jump palette offers besides the fleet's terminals: every view of the app (the board,
- * its shipping grouping, the timeline, the machines, the factory and Settings), each at a URL of its own, so each is a few letters away from anywhere,
- * a phone included, and the app's actions with the key that does each from anywhere, the theme's flip among them.
- */
 export function useCommands({ screen, next, onNext, onCreate, onKeys, onSessions, changes }: Options): Command[] {
   const navigate = useNavigate();
   const theme = useTheme();
@@ -169,7 +160,6 @@ export function useCommands({ screen, next, onNext, onCreate, onKeys, onSessions
       run: onKeys,
     },
   ];
-  // After the actions, so a word that names one finds it first.
   const pages: Command[] = categories.map(({ category, label }) => ({
     key: `settings-${category}`,
     title: `Settings: ${label}`,
@@ -182,7 +172,6 @@ export function useCommands({ screen, next, onNext, onCreate, onKeys, onSessions
   return [...views, ...actions, ...pages];
 }
 
-/** A bar with an arrow leaving it: work on its way out. */
 function ShippingIcon() {
   return (
     <svg viewBox="0 0 16 16" className="size-3.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -191,7 +180,6 @@ function ShippingIcon() {
   );
 }
 
-/** The theme button's marks: a sun while dark (it would switch to light), a moon while light. */
 function ThemeIcon({ theme }: { theme: Theme }) {
   return theme === "dark" ? (
     <svg viewBox="0 0 16 16" className="size-3.5" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
@@ -216,7 +204,6 @@ function KeyIcon() {
 
 function ChangesIcon() {
   return (
-    // The header's Changes button's mark: a plus over a bar, as a diff counts lines.
     <svg viewBox="0 0 16 16" className="size-3.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
       <path d="M8 2.5v6M5 5.5h6M5 12.5h6" />
     </svg>
