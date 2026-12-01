@@ -419,18 +419,6 @@ impl HostRunBody {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VimsRun {
     pub workspaces: Vec<VimsWorkspace>,
-    /// The spans (start, end), in Unix epoch milliseconds, each stamped by the ledger wall
-    /// clock of the holder that saw the wait (a record carries a former holder's spans forward),
-    /// in which the run waited in waits that `limits.minutes` leaves out (P2c,
-    /// "Claiming"). They are merged: sorted, with no two overlapping or touching. They are kept
-    /// so that a holder that restarts, or takes the lease over, leaves them out of
-    /// `limits.minutes` too. A build from before this field ignores it when it reads (nothing in a
-    /// host run denies unknown fields) and drops it from a record it writes itself, so its runs
-    /// count the whole wait, as they did. A machine that stored the record while on such a build
-    /// holds it without the spans, and keeps it so after it upgrades until the holder writes the
-    /// record again (on the next growth of a wait, or any step); a holder that takes the lease
-    /// from such a copy counts the whole wait. A record written before the field reads with
-    /// none. The protocol is not bumped.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub excused: Vec<(u64, u64)>,
 }
@@ -1292,7 +1280,6 @@ pub(crate) mod tests {
         vims.excused = vec![(1_000, 5_000), (9_000, 12_000)];
         let json = serde_json::to_string(&held).unwrap();
         assert_eq!(serde_json::from_str::<HostRun>(&json).unwrap(), held);
-        // A run with none writes no key, and a record written before the field reads with none.
         let plain = serde_json::to_value(host_run()).unwrap();
         assert!(!plain.to_string().contains("\"excused\""), "{plain}");
         let read: HostRun = serde_json::from_value(plain).unwrap();

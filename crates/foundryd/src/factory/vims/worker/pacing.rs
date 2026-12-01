@@ -10,7 +10,6 @@
 //!
 //! [`place_of`]: VimsWorker::place_of
 //! [`state_of`]: VimsWorker::state_of
-//! [`keep_excused`]: VimsWorker::keep_excused
 
 use super::ends::{Rounds, key_at};
 use super::*;
@@ -18,24 +17,9 @@ use super::*;
 /// What a create that was refused waits on for a run slot.
 const NO_SLOT: &str = "no run slot is free to send the create again";
 
-/// How far a run's record may fall behind on a wait still open: the least growth of the
-/// excused time that is written. A holder that dies loses at most this much of it, and the time
-/// no holder ran counts as `limits.minutes` has it (P2c, "Keys").
 const KEEP_EVERY: u64 = 5 * 60_000;
 
 impl VimsWorker<'_> {
-    /// Writes the spans each run waited in that `limits.minutes` leaves out to its record, so a
-    /// holder that restarts or takes the lease over leaves them out of `limits.minutes` too. A
-    /// pass writes a run's record when a wait has ended and its span is not in the record, or the
-    /// open waits have grown the excused time by [`KEEP_EVERY`]; otherwise it writes nothing. It
-    /// runs in the pass's tidy, before the runs, so a wait that ends during a pass's runs is
-    /// written by the next pass that holds the lease. A run with no record is not written: a
-    /// record of this holder's generation with no workspace would hide, for good, a former
-    /// holder's record that syncs late, with its workspaces, its source keys and its spans. So a
-    /// run whose first create waits for room keeps that wait in memory only, until the create
-    /// writes the run's first record and the next pass writes the span to it. A holder that
-    /// restarts before then counts the wait. A record that cannot be written is told of and the
-    /// pass goes on.
     pub(super) fn keep_excused(&self) {
         let now = self.now_ms();
         let runs: Vec<(RunId, Vec<(u64, u64)>)> = self
@@ -333,8 +317,6 @@ impl VimsWorker<'_> {
             .map(|w| workspace_id(run, w.role))
             .collect();
         let waits_on = self.state.waits_of(run, &ignored);
-        // This holder's own spans, then the record's that they do not cover: what a holder that
-        // restarted or took the lease over was not there for.
         let mut excused = self.state.excused(run, self.now_ms());
         let own = merge(excused.iter().copied());
         excused.extend(recorded.into_iter().filter(|span| !covered(&own, *span)));

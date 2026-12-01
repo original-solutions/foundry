@@ -3561,7 +3561,6 @@ mod tests {
     /// What a test runs after an archive call, with the workspace archived.
     type ArchiveHook = Box<dyn Fn(WorkspaceId) + Send + Sync>;
 
-    /// What a test answers for a run's place on its host in the fake worker's stead.
     type PlaceHook = Box<dyn Fn(&RunId) -> Option<crate::factory::worker::HostPlace> + Send + Sync>;
 
     /// The fake worker, with every call made after the guard first failed recorded as late.
@@ -3571,7 +3570,6 @@ mod tests {
         late: Mutex<Vec<String>>,
         /// Run after each archive call, with the workspace archived.
         after_archive: Mutex<Option<ArchiveHook>>,
-        /// When set, answers [`Worker::host_place`] instead of the fake worker.
         place_from: Mutex<Option<PlaceHook>>,
     }
 
@@ -9238,10 +9236,6 @@ mod tests {
             );
         }
 
-        /// After a restart the pass reads a run's excused time from its `host_run` record: a
-        /// Vims worker with nothing in memory places the hour the record holds, and the
-        /// `limits.minutes` check leaves it out, so two hours worked stay under the 90-minute
-        /// limit. The same run with no such record is stopped by the limit (#628).
         #[test]
         fn an_hour_excused_in_the_host_run_record_keeps_a_restarted_holder_s_run_under_the_time_limit()
          {
@@ -9252,8 +9246,6 @@ mod tests {
                 FactoryBody, FactoryRecord, HostRun, HostRunBody, VimsOptions, VimsRun,
             };
             const HOUR_MS: u64 = 60 * 60 * 1000;
-            // Each pass asks a Vims worker made then, from the store, with a fresh state: a
-            // holder that restarted and knows of no wait of its own.
             let restarted = |rig: &Rig| {
                 let store = rig.store.clone();
                 *rig.worker.place_from.lock().unwrap() = Some(Box::new(move |run: &RunId| {
@@ -9304,7 +9296,6 @@ mod tests {
                 store.apply_factory(&record, me()).unwrap();
             }
             restarted(&rig);
-            // The session's turn ended with no result line: it is sent its one reminder.
             rig.worker.inner.on_turn(Ok(TurnText {
                 message: "Still at it.".into(),
                 question: None,

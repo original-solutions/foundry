@@ -12,10 +12,7 @@
 //! everything but the waits is found again from the `host_run` record, which names the attempt
 //! each step is on, and from the keys, which Vims keeps. A step is never sent twice: the record
 //! is written before a call, so a holder that dies after Vims took the call finds it by its key,
-//! and one that dies before sends it once. The waits themselves stay in memory, but their
-//! excused spans, which `limits.minutes` leaves out, are written to the record too
-//! ([`VimsWorker::keep_excused`]), so a holder that restarts or takes the lease over leaves them
-//! out of `limits.minutes` too.
+//! and one that dies before sends it once.
 //!
 //! [`VimsView`] is what the pass reads of Vims, once: whether `vims` answers, how long it has
 //! not, the workspaces the `host_run` records hold, and how each one's setup stands.
@@ -249,7 +246,6 @@ impl Inner {
     }
 }
 
-/// `spans` sorted, with the empty ones dropped and any that overlap or touch made one.
 fn merge(spans: impl IntoIterator<Item = (u64, u64)>) -> Vec<(u64, u64)> {
     let mut spans: Vec<(u64, u64)> = spans.into_iter().filter(|(from, to)| from < to).collect();
     spans.sort_unstable();
@@ -263,12 +259,10 @@ fn merge(spans: impl IntoIterator<Item = (u64, u64)>) -> Vec<(u64, u64)> {
     merged
 }
 
-/// The milliseconds `merged` (see [`merge`]) covers.
 fn measure(merged: &[(u64, u64)]) -> u64 {
     merged.iter().map(|(from, to)| to - from).sum()
 }
 
-/// Whether `span` lies within one of `merged` (see [`merge`]). An empty span lies in any.
 fn covered(merged: &[(u64, u64)], span: (u64, u64)) -> bool {
     span.0 >= span.1
         || merged
@@ -280,12 +274,7 @@ fn covered(merged: &[(u64, u64)], span: (u64, u64)) -> bool {
 /// answered, and for each workspace how its setup stands, the operation of each key it has seen
 /// taken and the path of its checkout. After a restart it is empty and the record and the keys
 /// give all of that again. The waits are the exception: they are noted nowhere else, so a holder
-/// that restarts, or takes the lease over, knows of no wait before its own passes. Their excused
-/// spans are not lost with them: each pass writes those to the run's record
-/// ([`VimsWorker::keep_excused`]) and reads the record's back ([`VimsWorker::place_of`]), so
-/// `limits.minutes` leaves them out whoever holds the lease. A holder that dies loses at most
-/// the last few minutes of a wait, open or ended since its last pass, and the whole of a wait
-/// before the run's first record, which is never written on its own.
+/// that restarts, or takes the lease over, knows of no wait before its own passes.
 #[derive(Debug, Default)]
 pub struct VimsState {
     inner: Mutex<Inner>,
@@ -792,7 +781,6 @@ impl VimsState {
         spans
     }
 
-    /// The spans `run` waited in that `limits.minutes` leaves out and that have ended.
     fn closed_spans(&self, run: &RunId) -> Vec<(u64, u64)> {
         self.lock().spans.get(run).cloned().unwrap_or_default()
     }
@@ -2320,8 +2308,6 @@ impl Worker for VimsWorker<'_> {
             Turn::Round
         };
         self.start_room(vims, &run, id, None, turn, |sizes| sizes.build)?;
-        // The wait for room ends on the pass that finds the room, whatever the rest of the create
-        // then meets: a refusal opens its own wait.
         self.state.clear_wait(id, self.now_ms());
         // Read before every round's first create, never copied from another role's.
         let chosen = self.template(vims)?;

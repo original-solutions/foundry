@@ -2442,8 +2442,6 @@ fn a_sleep_start_leaves_its_own_workspace_out_of_the_room_it_counts() {
     assert_eq!(rig.place(&rig.paced(8, 100)).waits_on, None);
 }
 
-/// A sleep start held for room stops excusing on the pass that finds room and sends the start,
-/// though Vims gives no answer to it nor to the lookups after.
 #[test]
 fn a_sleep_start_held_for_room_stops_excusing_on_the_pass_that_finds_room_though_vims_gives_no_answer()
  {

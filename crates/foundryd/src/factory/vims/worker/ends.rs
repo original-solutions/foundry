@@ -500,8 +500,6 @@ impl VimsWorker<'_> {
                 ))
             }
             Came::NoAnswer(why) => {
-                // The start was sent, so its wait for room is over; Vims not answering it is
-                // not a wait for room.
                 self.state.clear_wait(workspace, self.now_ms());
                 Err(WorkerError::Unreachable(format!(
                     "starting the workspace: {why}"
