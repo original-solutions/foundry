@@ -4,7 +4,7 @@ Status: accepted, 2026-12-01
 
 ## Context
 
-Every Vims room check, and one tidy pass per factory pass, reads the newest `host_run` record of every run of every other repo. Nothing prunes a run's records once it ends, and the rows are synced, so a peer catching up from zero would send a pruned row back. Without a memo the read grows with every run the fleet has made (#744).
+Every Vims room check, and one tidy pass per factory pass, reads the newest `host_run` record of every run of every other repo. Nothing prunes a run's records once it ends, and the rows are synced, so a peer catching up from zero would send a pruned row back. Without a memo every count decodes the newest record of every run the fleet has made (#744). The memo bounds that decoding and nothing else: each count still scans every `host_run` row's key and version, looks each up in the memo, and keeps one entry per run.
 
 ## Decision
 
