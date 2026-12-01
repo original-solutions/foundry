@@ -211,9 +211,14 @@ fn shown(process: Option<&Process>) -> String {
 mod tests {
     use super::*;
 
+    /// `line` through the whole chain, with a hider that holds `secret`.
+    fn line(sent: Sent, read: impl Fn(i32) -> Option<Process>) -> String {
+        super::line(sent, read, |text| text.replace("held-value-1234", "***"))
+    }
+
     fn term(pid: i32) -> Sent {
         Sent {
-            signal: Signal::Term,
+            signal: Signal::SIGTERM,
             pid,
             uid: 1000,
         }
@@ -304,7 +309,7 @@ mod tests {
     #[test]
     fn sigint_has_the_same_line_with_its_own_name() {
         let sent = Sent {
-            signal: Signal::Int,
+            signal: Signal::SIGINT,
             pid: 5,
             uid: 0,
         };
@@ -380,5 +385,95 @@ mod tests {
         child.wait().unwrap();
 
         assert_eq!(read_process(pid), None);
+    }
+
+    #[test]
+    fn a_held_value_in_an_argument_is_hidden() {
+        let cmd = r#"curl -H "Authorization: Bearer held-value-1234" https://host"#;
+
+        let line = line(term(42), |_| process(cmd, None));
+
+        assert!(!line.contains("held-value-1234"), "{line}");
+        assert!(line.contains("Bearer ***"), "{line}");
+    }
+
+    #[test]
+    fn a_held_value_past_the_cut_is_hidden_before_the_cut() {
+        let cmd = format!("{}held-value-1234", "a ".repeat(98));
+
+        let line = line(term(42), |_| process(&cmd, None));
+
+        assert!(!line.contains("held-valu"), "{line}");
+    }
+
+    #[test]
+    fn a_token_shaped_word_no_store_holds_is_hidden() {
+        let line = line(term(42), |_| {
+            process("GH_TOKEN=ghp_ab12cd34ef56gh78ij90 gh api", None)
+        });
+
+        assert!(!line.contains("ghp_ab12cd34ef56gh78ij90"), "{line}");
+        assert!(line.contains("gh api"), "{line}");
+    }
+
+    #[test]
+    fn control_characters_in_an_argument_do_not_split_the_line() {
+        let line = line(term(42), |_| process("a\nb\rc\td\u{1b}e", None));
+
+        assert!(!line.chars().any(char::is_control), "{line:?}");
+        assert!(line.contains(": a b c d e;"), "{line:?}");
+    }
+
+    #[test]
+    fn a_decoded_signal_that_is_not_a_known_one_is_invalid_data() {
+        let error = decode(&record(0, 1, 2)).unwrap_err();
+
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn a_record_decodes_to_its_signal_pid_and_uid() {
+        let sent = decode(&record(libc::SIGINT, 42, 1000)).unwrap();
+
+        assert_eq!(
+            sent,
+            Sent {
+                signal: Signal::SIGINT,
+                pid: 42,
+                uid: 1000
+            }
+        );
+    }
+
+    fn record(signo: i32, pid: i32, uid: u32) -> [u8; RECORD] {
+        let mut record = [0u8; RECORD];
+        record[..4].copy_from_slice(&signo.to_ne_bytes());
+        record[4..8].copy_from_slice(&pid.to_ne_bytes());
+        record[8..].copy_from_slice(&uid.to_ne_bytes());
+        record
+    }
+
+    #[tokio::test]
+    async fn a_reader_that_blocks_past_the_limit_gives_gone() {
+        let read = |_pid: i32| {
+            std::thread::sleep(std::time::Duration::from_secs(5));
+            None
+        };
+
+        let line = described(term(42), read, |t| t.to_owned(), Duration::from_millis(50)).await;
+
+        assert!(
+            line.starts_with("SIGTERM from pid 42 (uid 1000): gone; its parent gone;"),
+            "{line}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_reader_that_answers_in_time_gives_its_line() {
+        let read = |_pid: i32| process("kill", None);
+
+        let line = described(term(42), read, |t| t.to_owned(), Duration::from_secs(5)).await;
+
+        assert!(line.contains("(uid 1000): kill;"), "{line}");
     }
 }

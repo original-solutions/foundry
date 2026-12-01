@@ -541,7 +541,12 @@ fn a_sigterm_from_a_shell_is_logged_with_that_shells_pid_and_its_kill() {
         .spawn()
         .unwrap();
 
-    let exit = wait_for("the daemon to exit", || daemon.try_wait().unwrap());
+    let exit = exit_within(&mut daemon, WAIT);
+    let Some(exit) = exit else {
+        let _ = shell.kill();
+        let _ = shell.wait();
+        panic!("the daemon did not stop; {}", fixture.log());
+    };
     shell.wait().unwrap();
 
     let log = fixture.log();
@@ -553,7 +558,12 @@ fn a_sigterm_from_a_shell_is_logged_with_that_shells_pid_and_its_kill() {
     );
     let from = log.find(&head).unwrap_or_else(|| panic!("{log}"));
     let line = log[from..].lines().next().unwrap();
-    assert!(line[head.len()..].contains("kill"), "{line}");
+    // Only the sender's own part: the parent's command line holds this test's name.
+    let sender = &line[head.len()..line.find("; its parent ").unwrap()];
+    assert!(
+        sender.starts_with(&format!("sh -c kill -TERM {target};")),
+        "{line}"
+    );
     assert!(
         line.contains(&format!("; its parent {}: ", std::process::id())),
         "{line}"
