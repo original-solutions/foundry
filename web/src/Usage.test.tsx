@@ -85,6 +85,13 @@ describe("Usage", () => {
     expect(within(row).getByText("Runs an older Foundry. Update it to see its usage.")).toBeDefined();
   });
 
+  it("reads the not_carried reason, not the sentence", async () => {
+    stub((id) => (id === "m2" ? json(400, { error: "another sentence", reason: "not_carried" }) : json(200, body([0]))));
+    await renderApp(<Usage machines={machines} />);
+    const row = await screen.findByRole("listitem", { name: "laptop" });
+    expect(within(row).getByText("Runs an older Foundry. Update it to see its usage.")).toBeDefined();
+  });
+
   it("shows the message when a machine cannot be reached", async () => {
     stub((id) => (id === "m2" ? json(503, { error: "machine is offline" }) : json(200, body([0]))));
     await renderApp(<Usage machines={machines} />);

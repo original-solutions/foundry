@@ -1,6 +1,6 @@
 // A machine's CPU and memory utilisation over 1, 7, 30 or 90 days, and the pure sums the Utilisation section shows.
 
-import { post, refused } from "./api";
+import { ApiError, post, refused } from "./api";
 
 /** The days a range can cover. */
 export type Days = 1 | 7 | 30 | 90;
@@ -24,7 +24,7 @@ export interface UsageAnswer {
   points: UsagePoint[];
 }
 
-/** What the daemon answers (400) when a call is carried to an owner that does not know the route; see `crates/foundryd/src/sync/call.rs`. */
+/** The sentence a daemon that predates the `not_carried` reason answers (400) when a call is carried to an owner that does not know the route; read only when a refusal names no reason. See `crates/foundryd/src/sync/call.rs`. */
 export const NOT_CARRIED = "a carried call names a route that is not carried";
 
 /**
@@ -66,9 +66,10 @@ export async function fetchUsage(machine: string, days: Days, signal?: AbortSign
   return { ...json, points } as unknown as UsageAnswer;
 }
 
-/** Whether a refusal says the machine runs a Foundry too old to answer. */
-export function isOlder(status: number | undefined, message: string): boolean {
-  return status === 404 || (status === 400 && message === NOT_CARRIED);
+/** Whether `error` is a refusal that says the machine runs a Foundry too old to answer. */
+export function isOlder(error: unknown): boolean {
+  if (!(error instanceof ApiError)) return false;
+  return error.status === 404 || (error.status === 400 && (error.reason === "not_carried" || (error.reason === undefined && error.message === NOT_CARRIED)));
 }
 
 /** A whole-number percentage, rounded half up. */

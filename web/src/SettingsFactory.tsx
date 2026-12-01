@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useId, useState, type FC } from "react";
-import { factoryOverview, HIDDEN, saveFactorySettings, type FactoryOverview, type FactorySettings } from "./api";
+import { factoryOverview, saveFactorySettings, type FactoryOverview, type FactorySettings } from "./api";
 import { checkSettings, factoryKey } from "./factory";
 import { couldNot } from "./labels";
 import { field } from "./Modal";
@@ -64,19 +64,10 @@ export const SettingsFactory: FC<PageProps> = () => {
   );
 };
 
-function Form({ saved: overview }: { saved: FactorySettings }) {
+function Form({ saved }: { saved: FactorySettings }) {
   const client = useQueryClient();
   const id = useId();
   const [refusals, setRefusals] = useState<Refusal[]>([]);
-  // A model or effort the daemon could not show (its secret store is unreadable) is kept as last read or sent.
-  const [known, setKnown] = useState({ model: overview.model === HIDDEN ? "" : overview.model, effort: overview.effort === HIDDEN ? "" : overview.effort });
-  // Adopted when the overview changes, not on every render, so a word just sent is not put back by the overview it replaces.
-  const [seen, setSeen] = useState({ model: overview.model, effort: overview.effort });
-  if (overview.model !== seen.model || overview.effort !== seen.effort) {
-    setSeen({ model: overview.model, effort: overview.effort });
-    setKnown({ model: overview.model === HIDDEN ? known.model : overview.model, effort: overview.effort === HIDDEN ? known.effort : overview.effort });
-  }
-  const saved: FactorySettings = { ...overview, model: overview.model === HIDDEN ? known.model : overview.model, effort: overview.effort === HIDDEN ? known.effort : overview.effort };
 
   const now = texts(saved);
   // A number typed as another form of the saved one ("03" for 3) is the saved value, so it follows the overview again.
@@ -120,12 +111,8 @@ function Form({ saved: overview }: { saved: FactorySettings }) {
     const settle = draft.send(sent);
     try {
       const answer = await saveFactorySettings(next);
-      // A word the daemon could not show is kept as it was sent.
-      const settings = { ...answer, model: answer.model === HIDDEN ? next.model : answer.model, effort: answer.effort === HIDDEN ? next.effort : answer.effort };
-      // Set here too: a re-read that hides the word can land before the overview shows the one just sent.
-      setKnown({ model: settings.model, effort: settings.effort });
-      client.setQueryData<FactoryOverview>(factoryKey, (old) => old && { ...old, settings });
-      const answered = texts(settings);
+      client.setQueryData<FactoryOverview>(factoryKey, (old) => old && { ...old, settings: answer });
+      const answered = texts(answer);
       // Typing since the send is kept, and is measured from what the save made the overview.
       settle(Object.fromEntries(sent.map((key) => [key, answered[key]])) as Partial<Texts>);
       void client.invalidateQueries({ queryKey: factoryKey });
