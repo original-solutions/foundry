@@ -60,20 +60,20 @@ The conditions most likely to hurt in use. Each has a test in the task named.
 | 5 host delivery | 4, 1 | 6, 7, 9 |
 | 6 Vims delivery | 5 (and the probe before ready) | 10 |
 | 7 Skills page | 5 | 12 |
-| 8 lesson setting | 2 | 9 |
-| 9 host lessons | 8, 5 | 10, 11 |
-| 10 Vims lessons | 9, 6, 11 | none |
-| 11 lesson routes | 9, 3 | 10, 12 |
+| 8 lesson setting | 2 | 9, 11 |
+| 9 host lessons | 8, 5 | 10 |
+| 10 Vims lessons | 9, 6 | none |
+| 11 lesson routes | 8, 3 | 12 |
 | 12 lessons on the page | 11, 7 | none |
 
 - Task 1 starts at once.
 - P5's tasks run in a line, because each needs the last one's code.
 - Task 8 runs beside tasks 3 to 5.
 - After task 5, tasks 6, 7 and 9 can run together.
-- Task 10 waits for task 11 as well, so the two never edit `lessons.rs` or `daemon.rs` at once. It is a leaf, so the longest chain does not grow.
+- Edits to `daemon.rs` at different places do not chain tasks, as P6 says for B and D. Tasks 9, 10 and 11 each edit it at their own place (the lessons queue and its consumer, the `Factory::run` call, the lessons mount), so task 11 runs beside tasks 9 and 10.
 - Planned stops for a person: tasks 1, 5 and 9 add `claude_contract.rs` tests. No factory test spends model calls, so their runs are likely owed. Each of those PRs then uses `Refs`, and its dependants wait until a person runs the contract test and closes the issue. Task 6 waits for the hand probe before it is ready. These waits are planned, not stalls.
 
-The factory's run and gate limits (Settings → Factory) set how many build at once. The longest chain is seven tasks deep: 2, 3, 4, 5, 9, 11, 12.
+The factory's run and gate limits (Settings → Factory) set how many build at once. The longest chain is six tasks deep, such as 2, 3, 4, 5, 9, 10.
 
 ## Interfaces shared by tasks
 
@@ -116,11 +116,13 @@ pub fn quote_path(path: &str) -> String;                     // task 1
 pub fn allow_skills(settings: &mut Value, folder: &Path);    // task 5: additionalDirectories <folder>/foundry
 pub fn allow_lessons(settings: &mut Value, folder: &Path);   // task 9: one Edit rule inside <folder>/foundry
 
-// foundryd::lessons (task 9 creates it; tasks 10 and 11 add to it)
+// foundryd::lessons (task 9 creates it; task 10 adds to it)
 pub fn prepare(folder: &Path, skills: &[(String, String)],
                settings: &SharedSettings) -> io::Result<()>;  // task 9: lessons files and delivered copies
 pub fn write_prompt(folder: &Path, shown_as: &str) -> io::Result<()>; // task 10: lessons-prompt.md, Vims only
 pub fn id(session: SessionId, skill: &str, text: &str) -> LessonId;
+
+// foundryd::api::lessons (task 11, beside the routes)
 pub fn taken(settings: &SharedSettings, skill: &str, file: Option<&[u8]>) -> Vec<LessonId>;
 pub fn of_skill(settings: &SharedSettings, skill: &str) -> Vec<LessonId>;
 ```
@@ -292,7 +294,7 @@ Session folder layout, from P5 "Delivery":
   - The contract test, covering `--append-system-prompt` and the `Edit` rule form.
   - Review focus 5, the host side.
 
-### 10. feat: factory sessions on Vims read and capture field lessons [9, 6, 11]
+### 10. feat: factory sessions on Vims read and capture field lessons [9, 6]
 
 - **Spec:** P6 §1 (the Vims prompt), §2 "When, on Vims" and the harvest script. Tests "Vims".
 - **Files:**
@@ -308,21 +310,20 @@ Session folder layout, from P5 "Delivery":
   - `Slot::EndHarvest` in `ends.rs::end`, after `end_turn` and before stop or remove, which also covers `end_sessions_of`;
   - the `VimsState` marks, `with_lessons` on `VimsWorker`, and the placeholder check on `Scope.hide`.
 - **Tests:** P6 Tests "Vims", and the Vims placeholder case of "Unit, harvest". Review focus 5, the Vims side.
-- **Blocked by 11:** both edit `lessons.rs` and `daemon.rs`.
+- **Not blocked by 11:** task 11 does not edit `lessons.rs`, and its `daemon.rs` edit is the lessons mount, apart from this task's `Factory::run` call. Issue #768 says the same.
 
-### 11. feat: lesson routes, and a re-upload clears the lessons it took [9, 3]
+### 11. feat: lesson routes, and a re-upload clears the lessons it took [8, 3]
 
 - **Spec:** P6 §4 "Re-upload" and "Removal", and §5 "API". Tests "Unit, `taken` and `of_skill`" and "Route".
 - **Files:**
-  - `crates/foundryd/src/api/mod.rs` (`pub mod lessons;`), new `crates/foundryd/src/api/lessons.rs`;
+  - `crates/foundryd/src/api/mod.rs` (`pub mod lessons;`), new `crates/foundryd/src/api/lessons.rs` (the routes, `taken` and `of_skill`);
   - `crates/foundryd/src/daemon.rs` (only the mount, beside the skills mount);
-  - `crates/foundryd/src/lessons.rs` (`taken`, `of_skill`);
-  - `crates/foundryd/src/api/skills.rs` (after an accepted put, `bundle::lessons_file` and `taken`; before a remove, the name read from the local copy, and after it, `of_skill`).
+  - `crates/foundryd/src/api/skills.rs` (after an accepted put, `bundle::lessons_file` and `taken`; before a remove, the name read from the local copy, and after it, `of_skill` unless another held skill still has the name).
 - **Produces:**
   - `GET /api/lessons`, `POST /api/lessons/exported` and `POST /api/lessons/{id}/remove`;
-  - `RemoveLesson` for taken lessons on every accepted put, and for all of a skill's lessons on its removal.
+  - `RemoveLesson` for taken lessons on every accepted put, and for all of a skill's lessons on its removal while no other held skill has its name.
 - **Tests:** P6 Tests "Unit, `taken` and `of_skill`" and "Route". Review focus 6.
-- **Blocked by 9:** task 9 creates `lessons.rs`.
+- **Blocked by 8 and 3, not 9:** `taken` and `of_skill` live in `api/lessons.rs`, so task 11 does not edit task 9's `lessons.rs`. It needs task 8's `Lesson` and `RemoveLesson`, and task 3's `api/skills.rs` and `bundle::lessons_file`.
 
 ### 12. feat: the Skills page shows new lessons and writes them back to the skill's folder [11, 7]
 
@@ -341,7 +342,7 @@ Session folder layout, from P5 "Delivery":
 
 - **P5's Cut blocks issue A on PR #733.** A blocker must be an issue, so task 2 is blocked by #707, the issue #733 closes.
 - **Task 5 also waits for task 1.** The long-prompt spec says it neither waits nor is waited on, but both tasks edit `Inner::start`, the settings JSON and `sessions/tests.rs`, so they are chained to avoid a collision.
-- **Task 11 waits for task 9, and task 10 waits for task 11.** P6 says its D can be built beside B. Tasks 9, 10 and 11 all edit `lessons.rs` and `daemon.rs`, so they are chained.
+- **Task 11 runs beside tasks 9 and 10.** P6 says its D can be built beside B, and task 11 is: it keeps `taken` and `of_skill` in `api/lessons.rs` and does not edit `lessons.rs`, and its `daemon.rs` edit is at a place of its own. Task 10 adds to task 9's `lessons.rs`, so it waits for task 9, not task 11.
 - **P5's `deliver` is split in two.** P5 describes one `deliver` with a wait, reached on Vims from the pass thread with `block_on`. Since #747, factory starts never wait, and the Vims worker is synchronous. So the plan adds `deliver_now`, which never waits, and gives both an `into` path, so task 6 can deliver into its temp folder without editing the host call.
 - **P5 seam 6 is a function, not a marker.** New code carries no comments, so task 3 provides `bundle::lessons_file` and task 11 makes the calls.
 - **Task 6 needs a person first.** P5 makes the 25 MB probe the first step of its issue E. The factory has no Vims credentials, so a person runs it before the issue is ready.

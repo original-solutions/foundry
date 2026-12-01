@@ -925,7 +925,7 @@ fn an_attach_waits_on_its_terminal_and_the_others_answer_at_once() {
 }
 
 #[test]
-fn the_capture_prints_the_pane_with_its_colours_and_ten_thousand_lines() {
+fn the_capture_prints_the_visible_pane_with_tmux_s_wraps_joined() {
     let rig = Rig::new();
     let me = launched(&rig);
     fs::write(rig.state("screen"), "\u{1b}[1mclaude\u{1b}[0m> \n").unwrap();
@@ -937,10 +937,7 @@ fn the_capture_prints_the_pane_with_its_colours_and_ten_thousand_lines() {
     );
     assert_eq!(
         rig.calls_of("capture-pane"),
-        [format!(
-            "capture-pane -p -e -S -10000 -t {}",
-            tmux_name(session())
-        )]
+        [format!("capture-pane -p -J -t {}", tmux_name(session()))]
     );
 }
 

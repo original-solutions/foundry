@@ -6,7 +6,7 @@ import { plural } from "./labels";
 import type { Notify } from "./notify";
 import type { Theme } from "./theme";
 
-export type Category = "factory" | "projects" | "schedules" | "machines" | "integrations" | "notifications" | "appearance" | "keyboard";
+export type Category = "factory" | "projects" | "schedules" | "skills" | "machines" | "integrations" | "notifications" | "appearance" | "keyboard";
 
 export interface NavInput {
   factory?: FactorySettings;
@@ -15,6 +15,7 @@ export interface NavInput {
   machines: MachineView[];
   host?: SharedSettings["host"];
   schedules?: SharedSettings["schedules"];
+  skills?: SharedSettings["skills"];
   notify: Notify;
   theme: Theme;
 }
@@ -36,6 +37,7 @@ export const categories: { category: Category; label: string }[] = [
   { category: "factory", label: "Factory" },
   { category: "projects", label: "Projects" },
   { category: "schedules", label: "Schedules" },
+  { category: "skills", label: "Skills" },
   { category: "machines", label: "Machines" },
   { category: "integrations", label: "Integrations" },
   { category: "notifications", label: "Notifications" },
@@ -61,6 +63,11 @@ function schedulesSummary(schedules: SharedSettings["schedules"]): string {
   return paused > 0 ? `${plural(all.length, "schedule")} · ${paused} paused` : plural(all.length, "schedule");
 }
 
+function skillsSummary(skills: SharedSettings["skills"]): string {
+  const count = Object.keys(skills ?? {}).length;
+  return count === 0 ? "None" : plural(count, "skill");
+}
+
 function notifySummary(notify: Notify): string {
   const on = [notify.cards && "cards", notify.desktop && "desktop", notify.away && "catch-up"].filter((s): s is string => s !== false);
   return on.length > 0 ? on.join(" · ") : "all off";
@@ -77,6 +84,7 @@ export function navEntries(input: NavInput): NavGroup[] {
         { category: "factory", label: label("factory"), summary: input.factory && settingsLine(input.factory) },
         { category: "projects", label: label("projects"), summary: `${plural(input.projects.length, "project")} · factory on ${factoryOn}` },
         { category: "schedules", label: label("schedules"), summary: schedulesSummary(input.schedules) },
+        { category: "skills", label: label("skills"), summary: skillsSummary(input.skills) },
         {
           category: "machines",
           label: label("machines"),

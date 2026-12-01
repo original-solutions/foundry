@@ -406,9 +406,14 @@ esac
 pub const CAPTURE_SCRIPT: &str = concat!(
     "# foundry:relay-capture\n",
     prelude!(),
-    r#"owned
+    "hider=$(cat <<'FOUNDRY_HIDER'\n",
+    super::hook::hide_program!(),
+    r#"FOUNDRY_HIDER
+)
+owned
 running
-t capture-pane -p -e -S -10000 -t "$name"
+t capture-pane -p -J -t "$name" 2>&1 | python3 -I -c "$hider"
+[ "${PIPESTATUS[0]}${PIPESTATUS[1]}" = 00 ] || exit 1
 "#
 );
 
