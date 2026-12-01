@@ -1129,6 +1129,130 @@ fn a_failure_reads_the_same_after_a_restart() {
     assert_eq!(rig.exec_keys().len(), 3);
 }
 
+// A failed step whose logs cannot be read (#702).
+
+#[test]
+fn a_failed_step_whose_logs_answer_on_the_second_read_settles_with_them() {
+    let rig = Rig::new();
+    rig.fake
+        .on("operation logs", Reply::not_run("vims did not start"));
+    rig.on("operation logs", NOISY);
+    build_ending(&rig, r#"{"id":"op_3","status":"succeeded","exitCode":2}"#).unwrap();
+    // The read errored: the failure waits for its output.
+    assert_eq!(rig.state.setup(build_id()), SetupState::Running);
+    rig.worker().advance(build_id()).unwrap();
+    assert!(
+        matches!(
+            rig.state.setup(build_id()),
+            SetupState::Failed { code: Some(2), .. }
+        ),
+        "{:?}",
+        rig.state.setup(build_id())
+    );
+    let tail = rig
+        .worker()
+        .tail(setup_terminal(&run(), Role::Build))
+        .unwrap();
+    assert!(tail.contains("https://github.com/o/r/pull/1"), "{tail}");
+    assert!(!tail.contains("abcdefghij0123456789klmnopqr"), "{tail}");
+    assert!(!tail.contains("could not be read"), "{tail}");
+    assert_eq!(rig.calls_of("operation logs").len(), 2);
+    // The step is a result, run never again.
+    assert_eq!(rig.exec_keys().len(), 3);
+}
+
+#[test]
+fn a_failed_step_whose_logs_never_answer_settles_after_three_passes_with_the_fallback_and_says_so()
+{
+    let rig = Rig::new();
+    build_ending(&rig, r#"{"id":"op_3","status":"succeeded","exitCode":2}"#).unwrap();
+    assert_eq!(rig.state.setup(build_id()), SetupState::Running);
+    rig.worker().advance(build_id()).unwrap();
+    assert_eq!(rig.state.setup(build_id()), SetupState::Running);
+    rig.worker().advance(build_id()).unwrap();
+    assert!(
+        matches!(
+            rig.state.setup(build_id()),
+            SetupState::Failed { code: Some(2), .. }
+        ),
+        "{:?}",
+        rig.state.setup(build_id())
+    );
+    let tail = rig
+        .worker()
+        .tail(setup_terminal(&run(), Role::Build))
+        .unwrap();
+    assert!(
+        tail.contains("provision:1") && tail.contains("exit code 2"),
+        "{tail}"
+    );
+    assert!(tail.contains("could not be read"), "{tail}");
+    assert_eq!(rig.calls_of("operation logs").len(), 3);
+    // Settled: no failure waits for its logs, and nothing more is read or sent.
+    assert_eq!(rig.state.unread_code(build_id(), "op_3"), None);
+    let before = rig.fake.calls().len();
+    rig.worker().advance(build_id()).unwrap();
+    assert_eq!(rig.fake.calls().len(), before);
+    assert_eq!(rig.exec_keys().len(), 3);
+}
+
+#[test]
+fn reads_of_a_failed_step_s_logs_in_one_pass_count_as_one_pass() {
+    let rig = Rig::new();
+    build_ending(&rig, r#"{"id":"op_3","status":"succeeded","exitCode":2}"#).unwrap();
+    // One pass that advances the workspace twice reads twice and counts once.
+    let pass = rig.worker();
+    pass.advance(build_id()).unwrap();
+    pass.advance(build_id()).unwrap();
+    assert_eq!(rig.calls_of("operation logs").len(), 3);
+    assert_eq!(rig.state.setup(build_id()), SetupState::Running);
+    rig.worker().advance(build_id()).unwrap();
+    assert!(
+        matches!(
+            rig.state.setup(build_id()),
+            SetupState::Failed { code: Some(2), .. }
+        ),
+        "{:?}",
+        rig.state.setup(build_id())
+    );
+}
+
+#[test]
+fn a_failure_waiting_for_its_logs_is_known_only_by_its_operation_and_until_it_settles() {
+    let state = VimsState::default();
+    let workspace = build_id();
+    assert_eq!(state.logs_unread(workspace, "op_a", 2, 1), 1);
+    assert_eq!(state.unread_code(workspace, "op_a"), Some(2));
+    // Another operation of the workspace is no failure waiting for its logs.
+    assert_eq!(state.unread_code(workspace, "op_b"), None);
+    assert_eq!(state.logs_unread(workspace, "op_a", 2, 2), 2);
+    state.logs_settled(workspace);
+    assert_eq!(state.unread_code(workspace, "op_a"), None);
+    // A settled failure counts afresh.
+    assert_eq!(state.logs_unread(workspace, "op_a", 2, 3), 1);
+}
+
+#[test]
+fn a_failed_step_whose_logs_answer_empty_at_once_settles_with_the_fallback_alone() {
+    let rig = Rig::new();
+    rig.on("operation logs", "");
+    build_ending(&rig, r#"{"id":"op_3","status":"succeeded","exitCode":2}"#).unwrap();
+    assert!(matches!(
+        rig.state.setup(build_id()),
+        SetupState::Failed { code: Some(2), .. }
+    ));
+    let tail = rig
+        .worker()
+        .tail(setup_terminal(&run(), Role::Build))
+        .unwrap();
+    assert!(
+        tail.contains("provision:1") && tail.contains("exit code 2"),
+        "{tail}"
+    );
+    assert!(!tail.contains("could not be read"), "{tail}");
+    assert_eq!(rig.calls_of("operation logs").len(), 1);
+}
+
 #[test]
 fn a_command_past_its_limit_reads_as_124() {
     let rig = Rig::new();
@@ -1137,6 +1261,10 @@ fn a_command_past_its_limit_reads_as_124() {
         r#"{"id":"op_3","status":"failed","error":{"code":"HOST_COMMAND_TIMEOUT","message":"too long"}}"#,
     )
     .unwrap();
+    // The logs could not be read: they are read again on the next two passes.
+    for _ in 0..2 {
+        rig.worker().advance(build_id()).unwrap();
+    }
     let terminal = setup_terminal(&run(), Role::Build);
     let view = view_of(&rig, None, Duration::ZERO);
     assert_eq!(
@@ -1144,10 +1272,10 @@ fn a_command_past_its_limit_reads_as_124() {
         Some((TerminalState::Exited, Some(124)))
     );
     assert_eq!(rig.exec_keys().len(), 3);
-    // The logs could not be read: the output still names the step and its code.
+    // Still unread: the output names the step and its code, and says so.
     let tail = rig.worker().tail(terminal).unwrap();
     assert!(
-        tail.contains("provision:1") && tail.contains("124"),
+        tail.contains("provision:1") && tail.contains("124") && tail.contains("could not be read"),
         "{tail}"
     );
 }
@@ -1155,6 +1283,7 @@ fn a_command_past_its_limit_reads_as_124() {
 #[test]
 fn a_failed_command_with_an_exit_code_is_a_result_and_never_zero() {
     let rig = Rig::new();
+    rig.on("operation logs", "");
     build_ending(&rig, r#"{"id":"op_3","status":"failed","exitCode":0}"#).unwrap();
     assert!(matches!(
         rig.state.setup(build_id()),
