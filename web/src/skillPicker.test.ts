@@ -124,7 +124,8 @@ describe("pathRefusal", () => {
     expect(ok(`${"d".repeat(155)}/${"f".repeat(100)}`)).toBeUndefined();
     expect(ok(`${"d".repeat(156)}/${"f".repeat(100)}`)).toBeDefined();
     expect(ok(`${"d".repeat(155)}/${"f".repeat(101)}`)).toBeDefined();
-    expect(ok(`${"d".repeat(100)}/${"e".repeat(100)}/${"f".repeat(50)}`)).toBeUndefined();
+    expect(ok(`${"d".repeat(60)}/${"e".repeat(60)}/${"f".repeat(60)}`)).toBeUndefined();
+    expect(ok(`${"d".repeat(100)}/${"e".repeat(100)}/${"f".repeat(50)}`)).toBeDefined();
   });
 
   it("refuses two files with the same path, compared case-folded", () => {

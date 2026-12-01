@@ -6,7 +6,7 @@ import { json } from "./test-utils";
 afterEach(() => vi.unstubAllGlobals());
 
 function answer(response: Response) {
-  const fetch = vi.fn(async (_url: string, _init?: RequestInit) => response);
+  const fetch = vi.fn(async (...args: [string, RequestInit?]) => (args.length > 0 ? response : response));
   vi.stubGlobal("fetch", fetch);
   return fetch;
 }
