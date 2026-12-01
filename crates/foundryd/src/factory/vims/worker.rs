@@ -53,6 +53,7 @@ use super::{
     Change, Egress, Exec, Limit, OpState, Operation, PRECONDITION_FAILED, Refusal, Role, Step,
     Template, Vims, VimsError, WorkspaceState, key,
 };
+use crate::coordinator::behind;
 use crate::factory::gate;
 use crate::factory::github::read::{is_branch_path, is_plain_ref_name};
 use crate::factory::github::{OtherKind, Tracker, TrackerError};
@@ -2496,13 +2497,13 @@ impl<'a> VimsWorker<'a> {
     fn fleet_behind_gates(&self) -> Option<String> {
         let store = self.store.lock().unwrap_or_else(PoisonError::into_inner);
         let behind = store.settings().and_then(|held| {
+            let mut protocols = BTreeMap::new();
             for machine in held.machines.iter().filter(|m| m.id != self.scope.me) {
-                match store.factory_catch_up(machine.id)?.spoke {
-                    Some(speaks) if speaks >= HOST_GATES_SINCE => {}
-                    speaks => return Ok(Some((machine.id, speaks))),
+                if let Some(speaks) = store.factory_catch_up(machine.id)?.spoke {
+                    protocols.insert(machine.id, speaks);
                 }
             }
-            Ok(None)
+            Ok(behind(&held, self.scope.me, &protocols, HOST_GATES_SINCE))
         });
         match behind {
             Ok(None) => None,
