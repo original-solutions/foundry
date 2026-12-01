@@ -1774,6 +1774,11 @@ fn a_found_gate_whose_show_fails_once_is_completed_by_advance_with_no_second_new
     // A later pass completes it: the key from `vims show`, the checks, the connection.
     rig.fake.when("show", "wsp_g1", Reply::ok(GATE_SHOWN));
     rig.on("connection list", CONNECTIONS);
+    rig.fake.when(
+        "operation show",
+        "op_g1new",
+        Reply::ok(r#"{"id":"op_g1new","status":"succeeded","workspaceId":"wsp_g1"}"#),
+    );
     rig.worker_with(state).advance(gate_id(1)).unwrap();
     let done = gate_entry(&rig, 1);
     assert_eq!(done.source, "golden:gate9");
@@ -1825,13 +1830,13 @@ fn a_found_gate_s_provision_and_gate_commands_an_earlier_holder_sent_are_not_ado
         panic!("the provision is not adopted");
     };
     assert!(reason.contains("earlier holder"), "{reason}");
-    // And the gate command, found by the step after a provision this holder saw finish.
-    let state: Arc<VimsState> = Arc::default();
-    rig.worker_with(state.clone())
-        .create(VIMS, gate_request(1, HEAD, commands()))
+    // And the gate command, at its own step.
+    state.set_setup(gate_id(1), SetupState::Running);
+    rig.worker()
+        .write_entry(&run(), Role::Gate(1), |e| {
+            e.attempts.insert("gate:1".into(), 1);
+        })
         .unwrap();
-    rig.fake
-        .when("operation show", "op_p", Reply::ok(exited("op_p", 0)));
     rig.worker_with(state.clone()).advance(gate_id(1)).unwrap();
     assert!(matches!(
         state.setup(gate_id(1)),

@@ -82,6 +82,9 @@ const NO_RECORDED_CONNECTION: &str = "the record names no GitHub connection for 
 /// they run, cannot be told.
 const GATE_RECORD_INCOMPLETE: &str = "the gate's record holds no provision count or checkout path, so which of its commands ran, or where, cannot be told";
 
+/// What a found workspace's setup says when Vims no longer has the workspace its create made.
+const GONE: &str = "Vims no longer has the workspace its create made";
+
 /// Why a gate waits when the round's gate key is not known.
 const GATE_KEY_UNKNOWN: &str =
     "the round's gate key is not known: no record or workspace of the round shows it";
@@ -869,6 +872,15 @@ fn steps_of(entry: &VimsWorkspace) -> Vec<Step> {
     steps
 }
 
+/// Whether a gate's entry holds only what its request gave, as a create Vims took that could not
+/// be completed yet leaves it: no provision count, no connection, and no step after the create.
+fn gate_incomplete(entry: &VimsWorkspace) -> bool {
+    entry.provisions.is_none()
+        && entry.grant_connection.is_none()
+        && entry.attempts.len() == 1
+        && entry.attempts.contains_key(&Step::Create.to_string())
+}
+
 /// How many of a gate's commands are `provision` commands, as its record holds it: `None` for
 /// a record with no count, where `provision` ends cannot be told.
 fn gate_provisions(entry: &VimsWorkspace) -> Option<usize> {
@@ -1547,9 +1559,12 @@ impl<'a> VimsWorker<'a> {
         let Some(workspace) = workspace else {
             return Ok((None, None));
         };
-        let shown = vims
-            .show(&workspace)
-            .map_err(|e| wait("reading the workspace a create made", said(&e)))?;
+        let shown = vims.show(&workspace).map_err(|e| match &e {
+            VimsError::Refused { refusal, .. } if refusal.code == "NOT_FOUND" => {
+                WorkerError::Failed(format!("{GONE}: {}", said(&e)))
+            }
+            _ => wait("reading the workspace a create made", said(&e)),
+        })?;
         match shown.source_key {
             Some(source) => Ok((Some(workspace), Some(source))),
             None => Err(wait(
@@ -1928,7 +1943,7 @@ impl<'a> VimsWorker<'a> {
                 Ok(Some(_)) => {
                     // A setup step this holder did not send, under commands it worked out
                     // itself, cannot be told from one sent with others.
-                    self.foreign_setup(workspace, next, &next_key, generation);
+                    self.foreign_setup(workspace, written.role, next, &next_key, generation);
                     return Ok(());
                 }
                 // Unread: the next pass looks again.
@@ -2007,14 +2022,59 @@ impl<'a> VimsWorker<'a> {
         role: Role,
         done: Result<(), WorkerError>,
     ) -> Result<WorkspaceId, WorkerError> {
+        self.settle_found(id, role, done).map(|()| id)
+    }
+
+    /// [`after_found`](Self::after_found) for a found entry completed on a later pass. A
+    /// workspace Vims no longer has has no setup to carry on: it is `Unknown` with that, and the
+    /// record keeps it until the end path has Vims's word that it has gone.
+    fn settle_found(
+        &self,
+        id: WorkspaceId,
+        role: Role,
+        done: Result<(), WorkerError>,
+    ) -> Result<(), WorkerError> {
         match done {
-            Ok(()) => Ok(id),
+            Ok(()) => Ok(()),
+            Err(WorkerError::Failed(why)) if why.starts_with(GONE) => {
+                self.state.set_setup(
+                    id,
+                    SetupState::Unknown {
+                        reason: text::for_comment(&why),
+                    },
+                );
+                Ok(())
+            }
             Err(WorkerError::Failed(why)) => {
                 self.cannot(id, role, &Step::Create, &text::for_comment(&why));
-                Ok(id)
+                Ok(())
             }
             Err(other) => Err(other),
         }
+    }
+
+    /// Completes a found gate whose entry holds only what its request gave (the commit and the
+    /// commands): the key and path, the checks and the connection are read now. A gate whose
+    /// create Vims no longer shows waits.
+    fn complete_gate(
+        &self,
+        vims: &dyn Vims,
+        run: &RunId,
+        entry: &VimsWorkspace,
+    ) -> Result<(), WorkerError> {
+        let role = entry.role;
+        let from = entry.attempts[&Step::Create.to_string()];
+        let followed = self.followed(vims, run, role, from)?;
+        if !matches!(followed, Followed::Taken { .. }) {
+            return Err(WorkerError::Unreachable(format!(
+                "the record of {run} holds the create of its {role} workspace, and Vims no longer shows it"
+            )));
+        }
+        let commands = entry.setup.get(2..).unwrap_or_default().to_vec();
+        let done = self
+            .gate_rest(vims, run, role, &entry.commit, &commands, &followed)
+            .map(drop);
+        self.settle_found(workspace_id(run, role), role, done)
     }
 
     /// Records the create of the build, feedback or resume workspace of `role` that Vims has a
@@ -2181,10 +2241,20 @@ impl<'a> VimsWorker<'a> {
             attempt, workspace, ..
         } = &followed
         {
+            // What the request gives is recorded with it, so a read that fails leaves a gate that
+            // [`advance`](Worker::advance) completes.
+            let mut setup = vec![
+                vims_gate::fetch_command(sha),
+                vims_gate::checkout_command(sha),
+            ];
+            setup.extend(commands.iter().cloned());
             self.write(run, |vims| {
                 if !vims.workspaces.iter().any(|w| w.role == role) {
-                    vims.workspaces
-                        .push(Self::found_entry(role, *attempt, workspace.clone()));
+                    vims.workspaces.push(VimsWorkspace {
+                        commit: sha.clone(),
+                        setup,
+                        ..Self::found_entry(role, *attempt, workspace.clone())
+                    });
                 }
             })?;
             self.state.create_settled(id);
@@ -2312,7 +2382,10 @@ impl<'a> VimsWorker<'a> {
             }
             // Refused for a limit before this attempt: sent later, once it has a slot.
             Followed::Never(_) => {}
-            Followed::Taken { .. } => self.state.create_settled(id),
+            Followed::Taken { .. } => {
+                self.state.create_settled(id);
+                self.state.mark_rederived(id);
+            }
             Followed::Refused { refusal, .. } => self.cannot(
                 id,
                 role,
@@ -2543,11 +2616,19 @@ impl<'a> VimsWorker<'a> {
     fn foreign_setup(
         &self,
         workspace: WorkspaceId,
+        role: Role,
         step: &Step,
         key: &str,
         generation: u64,
     ) -> bool {
-        if !matches!(step, Step::Checkout | Step::Provision(_))
+        // A gate's fetch and checkout are of its fixed commit, and may be adopted; its provision
+        // and gate commands are not.
+        let setup_step = match step {
+            Step::Provision(_) | Step::Gate(_) => true,
+            Step::Checkout => !is_gate(role),
+            _ => false,
+        };
+        if !setup_step
             || !self.state.is_rederived(workspace)
             || self.state.was_sent(workspace, key, generation)
         {
@@ -2594,11 +2675,14 @@ impl<'a> VimsWorker<'a> {
     ) -> Result<VimsWorkspace, WorkerError> {
         let shown = vims
             .show(named)
-            .map_err(|e| {
-                WorkerError::Unreachable(format!(
+            .map_err(|e| match &e {
+                VimsError::Refused { refusal, .. } if refusal.code == "NOT_FOUND" => {
+                    WorkerError::Failed(format!("{GONE}: {}", said(&e)))
+                }
+                _ => WorkerError::Unreachable(format!(
                     "reading the workspace a create made: {}",
                     said(&e)
-                ))
+                )),
             })?
             .source_key
             .ok_or_else(|| {
@@ -2681,9 +2765,9 @@ impl<'a> VimsWorker<'a> {
                 .map_err(|e| from_vims(&format!("looking up the {step} step"), &e))?
         };
         let key = key(run, entry.role, &step, attempt);
-        if found.is_some() && matches!(step, Step::Checkout | Step::Provision(_)) {
+        if found.is_some() && matches!(step, Step::Checkout | Step::Provision(_) | Step::Gate(_)) {
             let generation = self.lease_held()?;
-            if self.foreign_setup(workspace, &step, &key, generation) {
+            if self.foreign_setup(workspace, entry.role, &step, &key, generation) {
                 return Ok(());
             }
         }
@@ -2751,7 +2835,13 @@ impl<'a> VimsWorker<'a> {
             && entry.source.is_empty()
             && let Some(named) = entry.vims_id.clone()
         {
-            entry = self.fill_source(vims, run, entry, &named)?;
+            let role = entry.role;
+            entry = match self.fill_source(vims, run, entry, &named) {
+                Ok(filled) => filled,
+                Err(error) => {
+                    return self.settle_found(workspace, role, Err(error));
+                }
+            };
         }
         let unknown = |why: &str| {
             self.state.set_setup(
@@ -2994,6 +3084,9 @@ impl Worker for VimsWorker<'_> {
         // commands) is made whole by `create`, asked again, and sends no step before.
         if entry.commit.is_empty() {
             return Ok(());
+        }
+        if is_gate(entry.role) && gate_incomplete(&entry) {
+            return self.complete_gate(self.client()?, &run, &entry);
         }
         // Read with no provision count, a gate's steps would be numbered afresh, and a command
         // that ran would be sent again under another step's key.
@@ -3256,7 +3349,9 @@ impl VimsView {
                         branch: name.clone(),
                         name,
                         base: String::new(),
-                        setup: Some(terminal),
+                        // A found create that waits to be completed has no setup to wait on:
+                        // the start step asks `create` again, which completes it.
+                        setup: (is_gate(w.role) || !w.commit.is_empty()).then_some(terminal),
                     },
                 });
                 terminals.insert(terminal, as_terminal(&state.setup(id)));
