@@ -1907,6 +1907,44 @@ fn the_skill_routes_refuse_a_request_from_another_site() {
     assert!(skills.exists(), "{}", skills.display());
 }
 
+#[test]
+fn the_lesson_routes_refuse_a_request_from_another_site() {
+    use std::io::{Read as _, Write as _};
+    let mut fixture = Fixture::new();
+    fixture.start();
+    let ask = |method: &str, path: &str, host: &str, origin: Option<&str>, body: &str| {
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", fixture.port)).unwrap();
+        let origin = origin.map_or_else(String::new, |o| format!("Origin: {o}\r\n"));
+        write!(
+            stream,
+            "{method} {path} HTTP/1.1\r\nHost: {host}\r\n{origin}Connection: close\r\n\
+             Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).unwrap();
+        response.split(' ').nth(1).unwrap().parse::<u16>().unwrap()
+    };
+    let here = format!("127.0.0.1:{}", fixture.port);
+    let foreign = Some("http://evil.example");
+    let remove = "/api/lessons/00000000-0000-0000-0000-000000000001/remove";
+    let asks = [
+        ("GET", "/api/lessons", ""),
+        ("POST", "/api/lessons/exported", r#"{"ids": []}"#),
+        ("POST", remove, ""),
+    ];
+    for (method, path, _) in asks {
+        assert_eq!(ask(method, path, &here, foreign, ""), 403, "{path}");
+        assert_eq!(ask(method, path, "evil.example", None, ""), 403, "{path}");
+    }
+    let served: Vec<u16> = asks
+        .iter()
+        .map(|(method, path, body)| ask(method, path, &here, None, body))
+        .collect();
+    assert_eq!(served, [200, 204, 404]);
+}
+
 fn share(port: u16, host: &str, headers: &str, expect: bool) -> (u16, bool, String) {
     use std::io::Write as _;
     let boundary = "----foundry-daemon-share";
