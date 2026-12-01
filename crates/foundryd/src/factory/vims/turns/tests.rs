@@ -637,12 +637,24 @@ esac
     fn the_end_stops_the_supervisor_its_descendants_and_a_command_in_a_session_of_its_own() {
         let rig = Rig::new();
         assert!(rig.launch(1, &[], "one", "child").status.success());
+        // `echo $! > sleep.pid` makes the file before it writes the pid.
+        let pid_in = |name: &str| -> Option<u32> {
+            fs::read_to_string(rig.fake(name))
+                .ok()
+                .and_then(|text| text.trim().parse().ok())
+        };
         rig.wait("the children to start", || {
-            rig.fake("started").exists() && rig.fake("sleep.pid").exists()
+            rig.fake("started").exists() && pid_in("sleep.pid").is_some()
         });
         let supervisor: u32 = read(&rig.turn(1).join("pid")).trim().parse().unwrap();
         let child: u32 = read(&rig.fake("child.pid")).trim().parse().unwrap();
-        let sleeper: u32 = read(&rig.fake("sleep.pid")).trim().parse().unwrap();
+        let sleeper = pid_in("sleep.pid").unwrap();
+        // `$!` is the forked shell's pid, which then execs `setsid`, which execs `sleep`: until
+        // the second exec is done its command line is the fake Claude Code's, `setsid`'s, or
+        // empty mid-exec.
+        rig.wait("the child to exec its sleep", || {
+            cmdline(child).starts_with("sleep ")
+        });
         assert!(cmdline(child).contains(CHILD_SLEEP), "{}", cmdline(child));
         assert!(lives(supervisor) && lives(child) && lives(sleeper));
         let out = rig.end(1);

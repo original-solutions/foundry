@@ -16,7 +16,7 @@ import { splitPath, totals } from "./changes";
 import { branchOf, factoryLetsGo, locate, rows as rowsOf, type FactoryRun, type MachineView } from "./fleet";
 import { MD, useMediaQuery } from "./media";
 import type { FactoryStatus, Project } from "./api";
-import { FactoryMark, RunPr } from "./FactoryMark";
+import { FactoryMark, OpenPrLink, RunPr } from "./FactoryMark";
 import { BoardPeek, BoardPeeking, PEEKS, peekOnClick, usePeeking } from "./BoardPeek";
 import { Composer, useCreateWorkspace } from "./Composer";
 import { couldNot, plural, words, type Glyph } from "./labels";
@@ -25,7 +25,7 @@ import { Named, Now } from "./Now";
 import { reply } from "./reply";
 import { Said } from "./Said";
 import { BOARD_BUSY_EVERY } from "./poll";
-import { useCardChanges, useOnScreen } from "./cardChanges";
+import { useCardChanges, useCardPr, useOnScreen } from "./cardChanges";
 import { LayoutSwitch, loadLayout, saveLayout, WorkspaceLine, type Layout } from "./BoardList";
 import { Timeline } from "./Timeline";
 import { ProjectFace } from "./ProjectFace";
@@ -502,8 +502,10 @@ function WorkspaceCard({ card, showMachine, onChanges, arrived = false }: { card
   const shown = rows.slice(0, ROWS_SHOWN);
   const terminals = useTerminalActions();
   const leaving = useLeaving(workspace.id);
+  const here = terminals?.here === machine.id;
+  const pr = useCardPr(card, onScreen);
   // The session offered the next step: the first idle one, on this machine, which can type into it.
-  const idle = terminals?.here === machine.id && !leaving ? rows.find((r) => r.session && r.glyph === "ready") : undefined;
+  const idle = here && !leaving ? rows.find((r) => r.session && r.glyph === "ready") : undefined;
   const peeking = usePeeking();
   const run = workspace.factory;
   // What opens the card's most urgent terminal in a peek: its head's name.
@@ -550,6 +552,7 @@ function WorkspaceCard({ card, showMachine, onChanges, arrived = false }: { card
           <p className="flex min-w-0 items-center gap-2 text-xs text-neutral-500">
             <FactoryMark run={run} compact />
             <RunPr run={run} />
+            <OpenPrLink pr={pr} />
             <span className="truncate" title={`Runs on ${machine.id}`}>
               {machine.name}
             </span>
@@ -561,6 +564,7 @@ function WorkspaceCard({ card, showMachine, onChanges, arrived = false }: { card
             <h3 id={id} className="min-w-0 flex-1 truncate text-[15px] font-semibold text-neutral-100">
               {opener(workspace.name)}
             </h3>
+            <OpenPrLink pr={pr} />
             {showMachine && (
               <span className="shrink-0 text-xs text-neutral-500" title={`Runs on ${machine.id}`}>
                 {machine.name}
@@ -610,7 +614,7 @@ function WorkspaceCard({ card, showMachine, onChanges, arrived = false }: { card
           <li className="flex flex-wrap items-baseline gap-x-3 px-2 py-1 text-xs text-neutral-500">
             No terminals
             {/* An empty workspace of this machine says what can start in it, as its menu does, until it is archiving. */}
-            {terminals?.here === machine.id && !leaving && (
+            {here && !leaving && (
               <>
                 <button type="button" aria-label={`New session in ${workspace.name}`} onClick={() => terminals.onNewSession(workspace.id, workspace.name)} className="text-sky-400 hover:text-sky-300">
                   New session
@@ -623,7 +627,7 @@ function WorkspaceCard({ card, showMachine, onChanges, arrived = false }: { card
           </li>
         )}
       </ul>
-      {terminals?.here === machine.id ? (
+      {terminals && here ? (
         <>
           <ChangesFooter card={card} onScreen={onScreen} onOpen={() => onChanges(workspace.id)} />
           <ShipLine
@@ -635,7 +639,7 @@ function WorkspaceCard({ card, showMachine, onChanges, arrived = false }: { card
           />
         </>
       ) : (
-        // Another machine's workspace: nothing of it is read from here, but its archive shows.
+        // Another machine's workspace: none of its changes are read from here, but its archive shows.
         leaving && <p className="mt-auto border-t border-neutral-800 bg-neutral-950/40 px-4 py-2.5 text-xs text-neutral-500">Archiving…</p>
       )}
     </article>

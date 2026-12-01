@@ -20,7 +20,7 @@ export const checksPending = (s: Shipping | undefined) => s?.pr?.state === "open
 /**
  * Reads `workspace`'s shared entry once after each change of `change` (its terminals' glyphs: a turn
  * that ends may have pushed or opened a pull request). A board card marks the same entry out of date
- * on the same change, before or after this caller (`useCardChanges` in cardChanges.ts, outside the
+ * on the same change, before or after this caller (`useCardPr` in cardChanges.ts, outside the
  * files #311 owns, so the two are not merged into one owner). Waiting a tick lets its read start (or
  * land) first, so the change is read once. A read that was out before the change may have asked
  * before a push, so it does not count: once it lands, the entry is read again unless another read
