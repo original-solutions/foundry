@@ -1,0 +1,9 @@
+{
+  "session_id": "1ccbc607-6ff8-4e68-87ab-ff2ce6d77a38",
+  "transcript_path": "/root/.claude/projects/-root--cache-hookcap-work/1ccbc607-6ff8-4e68-87ab-ff2ce6d77a38.jsonl",
+  "cwd": "/root/.cache/hookcap/work",
+  "prompt_id": "8fc4b078-3016-4168-9280-082e71beff01",
+  "permission_mode": "default",
+  "hook_event_name": "UserPromptSubmit",
+  "prompt": "Run the shell command `sleep 20; echo bg-done` with run_in_background set to true, then reply with only the word started."
+}

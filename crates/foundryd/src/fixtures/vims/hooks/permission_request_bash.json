@@ -1,0 +1,30 @@
+{
+  "session_id": "1ccbc607-6ff8-4e68-87ab-ff2ce6d77a38",
+  "transcript_path": "/root/.claude/projects/-root--cache-hookcap-work/1ccbc607-6ff8-4e68-87ab-ff2ce6d77a38.jsonl",
+  "cwd": "/root/.cache/hookcap/work",
+  "prompt_id": "64e61af1-c4ba-4108-b4e2-567321076fa5",
+  "permission_mode": "default",
+  "effort": {
+    "level": "medium"
+  },
+  "hook_event_name": "PermissionRequest",
+  "tool_name": "Bash",
+  "tool_input": {
+    "command": "touch made-by-capture",
+    "description": "Create empty file made-by-capture"
+  },
+  "permission_suggestions": [
+    {
+      "type": "addDirectories",
+      "directories": [
+        "/root/.cache/hookcap/work"
+      ],
+      "destination": "session"
+    },
+    {
+      "type": "setMode",
+      "mode": "acceptEdits",
+      "destination": "session"
+    }
+  ]
+}
