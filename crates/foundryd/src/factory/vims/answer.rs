@@ -364,66 +364,35 @@ pub struct TemplateSource {
 impl Template {
     pub(super) fn read(stdout: &str) -> Option<Self> {
         let value = json(stdout)?;
-        let value = inner(&value, "template");
-        let name = text(value, &[&["name"]])?;
-        let source_key = text(
-            value,
-            &[&["sourceKey"], &["source_key"], &["source", "key"]],
-        )
-        .or_else(|| {
+        let name = text(&value, &[&["name"]])?;
+        let source_key = text(&value, &[&["sourceKey"]]).or_else(|| {
             let mut keys = Vec::new();
-            golden_keys(value, &mut keys);
+            golden_keys(&value, &mut keys);
             keys.dedup();
             match keys.as_slice() {
                 [one] => Some(one.clone()),
                 _ => None,
             }
         });
-        let sources = first(
-            value,
-            &[
-                &["build", "sources"],
-                &["sources"],
-                &["repos"],
-                &["repositories"],
-            ],
-        )
-        .and_then(Value::as_array)
-        .map(|sources| {
-            sources
-                .iter()
-                .filter_map(|source| {
-                    Some(TemplateSource {
-                        repo: text(
-                            source,
-                            &[&["repository"], &["repo"], &["fullName"], &["url"]],
-                        ),
-                        path: text(source, &[&["path"], &["sourcePath"], &["mountPath"]])?,
+        let sources = first(&value, &[&["build", "sources"]])
+            .and_then(Value::as_array)
+            .map(|sources| {
+                sources
+                    .iter()
+                    .filter_map(|source| {
+                        Some(TemplateSource {
+                            repo: text(source, &[&["repository"]]),
+                            path: text(source, &[&["path"]])?,
+                        })
                     })
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-        let vcpu = first(value, &[&["machine", "cpuMillis"]])
+                    .collect()
+            })
+            .unwrap_or_default();
+        let vcpu = first(&value, &[&["machine", "cpuMillis"]])
             .and_then(Value::as_u64)
             .map(|millis| millis.div_ceil(1000))
-            .or_else(|| {
-                first(
-                    value,
-                    &[
-                        &["vcpu"],
-                        &["vcpus"],
-                        &["machine", "vcpu"],
-                        &["resources", "vcpu"],
-                    ],
-                )
-                .and_then(Value::as_u64)
-            })
             .and_then(|vcpu| u32::try_from(vcpu).ok());
-        let retired = text(value, &[&["retiredAt"]]).is_some()
-            || value.get("retired").and_then(Value::as_bool) == Some(true)
-            || text(value, &[&["status"]])
-                .is_some_and(|status| status.eq_ignore_ascii_case("retired"));
+        let retired = text(&value, &[&["retiredAt"]]).is_some();
         Some(Template {
             name,
             source_key,
@@ -488,158 +457,61 @@ pub struct GithubLinks {
 /// A GitHub login Vims acts as, and the owner (an organisation or a user) it is for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GithubLink {
-    /// The owner, or `None` when Vims names the login for every owner.
-    pub owner: Option<String>,
+    pub owner: String,
     pub login: String,
     pub repos: Option<Vec<String>>,
 }
 
 impl GithubLinks {
-    /// Whether Vims acts as `login` for `repo`, `owner/name`, without case: by any link named for
-    /// its owner that covers the repo, or, when none is named for the owner, one for every owner.
+    /// Whether Vims acts as `login` for `repo`, `owner/name`, without case: by a link named for
+    /// its owner that covers the repo.
     pub fn names(&self, repo: &str, login: &str) -> bool {
         let (owner, name) = repo.split_once('/').unwrap_or((repo, ""));
-        let for_owner = |link: &GithubLink| {
-            link.owner
-                .as_deref()
-                .is_some_and(|known| known.eq_ignore_ascii_case(owner))
-        };
-        let named = self.links.iter().any(for_owner);
-        self.links
-            .iter()
-            .filter(|link| {
-                if named {
-                    for_owner(link)
-                } else {
-                    link.owner.is_none()
-                }
-            })
-            .any(|link| {
-                link.login.eq_ignore_ascii_case(login)
-                    && link.repos.as_ref().is_none_or(|repos| {
-                        repos.iter().any(|listed| listed.eq_ignore_ascii_case(name))
-                    })
-            })
+        self.links.iter().any(|link| {
+            link.owner.eq_ignore_ascii_case(owner)
+                && link.login.eq_ignore_ascii_case(login)
+                && link.repos.as_ref().is_none_or(|repos| {
+                    repos.iter().any(|listed| listed.eq_ignore_ascii_case(name))
+                })
+        })
     }
 
     pub(super) fn read(stdout: &str) -> Option<Self> {
-        let value = json(stdout).filter(|value| value.is_object() || value.is_array())?;
-        let mut links = Vec::new();
-        let list = match &value {
-            Value::Array(list) => Some(list),
-            _ => first(
-                &value,
-                &[
-                    &["connections"],
-                    &["installations"],
-                    &["accounts"],
-                    &["links"],
-                    &["organizations"],
-                ],
-            )
-            .and_then(Value::as_array),
-        };
-        // An entry whose login or owner cannot be read makes the answer unreadable: dropped, or
-        // kept as no owner, it would let a login answer for owners it was never named for.
-        for item in list.into_iter().flatten() {
-            let login = text(
-                item,
-                &[&["as"], &["login"], &["user", "login"], &["githubLogin"]],
-            )?;
-            let owner = text(item, OWNER)?;
-            let repos = match item.get("repositories") {
-                None | Some(Value::Null) => None,
-                Some(Value::String(all)) if all == "all" => None,
-                Some(Value::Array(names)) => Some(
-                    names
-                        .iter()
-                        .map(|name| name.as_str().map(str::to_owned))
-                        .collect::<Option<Vec<_>>>()?,
-                ),
-                Some(_) => return None,
-            };
-            links.push(GithubLink {
-                owner: Some(owner),
-                login,
-                repos,
-            });
-        }
-        if !links.is_empty() || value.get("connections").is_some_and(Value::is_array) {
-            return Some(GithubLinks { links });
-        }
-        // A login at the top beside an owner, read as an entry's, is for that owner only.
-        if let Some(owner) = text(&value, OWNER) {
-            let login = text(&value, &[&["login"], &["user", "login"]])?;
-            links.push(GithubLink {
-                owner: Some(owner),
-                login,
-                repos: None,
-            });
-            return Some(GithubLinks { links });
-        }
-        // The answer names no owner the reader can place. Its login is for every owner only when
-        // nothing else in it could hold owners: a list under a name not guessed, or in a shape
-        // not guessed, would let the login answer for owners it was never named for.
-        if let Value::Object(fields) = &value {
-            let flat = |value: &Value| {
-                value
-                    .as_object()
-                    .is_some_and(|fields| fields.values().all(|field| !nested(field)))
-            };
-            if fields
-                .iter()
-                .any(|(name, field)| nested(field) && !(name == "user" && flat(field)))
-            {
-                return None;
-            }
-            if let Some(login) = text(&value, &[&["login"], &["user", "login"]]) {
-                links.push(GithubLink {
-                    owner: None,
-                    login,
-                    repos: None,
-                });
-            }
-        }
+        let value = json(stdout)?;
+        let connections = value.get("connections")?.as_array()?;
+        let links = connections
+            .iter()
+            .map(|connection| {
+                let repos = match connection.get("repositories") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::String(all)) if all == "all" => None,
+                    Some(Value::Array(names)) => Some(
+                        names
+                            .iter()
+                            .map(|name| name.as_str().map(str::to_owned))
+                            .collect::<Option<Vec<_>>>()?,
+                    ),
+                    Some(_) => return None,
+                };
+                Some(GithubLink {
+                    owner: text(connection, &[&["account"]])?,
+                    login: text(connection, &[&["as"]])?,
+                    repos,
+                })
+            })
+            .collect::<Option<Vec<_>>>()?;
         Some(GithubLinks { links })
     }
 }
 
-const OWNER: &[&[&str]] = &[
-    &["account"],
-    &["account", "login"],
-    &["owner"],
-    &["org"],
-    &["organization"],
-];
-
-/// Whether `value` is a list or an object.
-fn nested(value: &Value) -> bool {
-    value.is_array() || value.is_object()
-}
-
 /// Whether the profile `vims profile show` gives holds the skill named `skill`.
 pub(super) fn profile_has_skill(stdout: &str, skill: &str) -> Option<bool> {
-    fn found(value: &Value, skill: &str) -> bool {
-        match value {
-            Value::Object(fields) => fields.iter().any(|(name, item)| {
-                (name == "manifest"
-                    && item.as_object().is_some_and(|files| {
-                        files.contains_key(&format!("claude/skills/{skill}/SKILL.md"))
-                    }))
-                    || (name == "skills"
-                        && item.as_array().is_some_and(|skills| {
-                            skills.iter().any(|entry| {
-                                entry.as_str() == Some(skill)
-                                    || text(entry, &[&["name"], &["id"]]).as_deref() == Some(skill)
-                            })
-                        }))
-                    || found(item, skill)
-            }),
-            Value::Array(items) => items.iter().any(|item| found(item, skill)),
-            _ => false,
-        }
-    }
-    Some(found(&json(stdout)?, skill))
+    Some(
+        json(stdout)?
+            .get("manifest")?
+            .as_object()?
+            .contains_key(&format!("claude/skills/{skill}/SKILL.md")),
+    )
 }
 
 /// `text` read as JSON, or `None`.

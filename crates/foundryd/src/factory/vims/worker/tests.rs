@@ -15,6 +15,7 @@ use foundry_proto::state::TerminalState;
 use super::*;
 use crate::factory::github::{OtherKind, Tracker, TrackerError};
 use crate::factory::runs::progress::{build_name, feedback_name, resume_name};
+use crate::factory::vims::fake::real;
 use crate::factory::vims::ids::{session_id, setup_terminal, workspace_id};
 use crate::factory::vims::room::{Ask, NotReady, Sizes};
 use crate::factory::vims::{Call, FakeVims, Reply, Role, Vims, VimsError};
@@ -27,10 +28,22 @@ use crate::workspaces::{Checkout, FactoryTag, Setup};
 
 const BASE: &str = "1111111111111111111111111111111111111111";
 const BRANCH: &str = "2222222222222222222222222222222222222222";
-const TEMPLATE: &str = r#"{"name":"widgets","sourceKey":"golden:abc123","sources":[{"repo":"acme/widgets","path":"/workspace/widgets"}]}"#;
 const NEW_OP: &str = r#"{"id":"op_new","status":"running","workspaceId":"wsp_1"}"#;
 const NEW_DONE: &str = r#"{"id":"op_new","status":"succeeded","workspaceId":"wsp_1"}"#;
 const VIMS: Target = Target::Host(HostKind::Vims);
+
+fn template() -> String {
+    real::template(
+        "widgets",
+        Some("golden:abc123"),
+        &[("acme/widgets", "/workspace/widgets")],
+        None,
+    )
+}
+
+fn tom() -> String {
+    real::github(&[("acme", "tom")])
+}
 
 fn run() -> RunId {
     RunId::new("acme/widgets", 7, 1).unwrap()
@@ -254,7 +267,7 @@ impl Rig {
     /// Everything a build needs from Vims for `execs` steps after the create, each of which
     /// takes a pass to start and one to be seen finished.
     fn script_build(&self, execs: usize) {
-        self.on("templates show", TEMPLATE).on("new", NEW_OP);
+        self.on("templates show", &template()).on("new", NEW_OP);
         self.on("operation show", NEW_DONE);
         for n in 1..=execs {
             self.on("exec", &format!(r#"{{"id":"op_{n}","status":"running"}}"#));
@@ -478,7 +491,7 @@ fn a_tracker_that_cannot_be_reached_is_unreachable_and_one_that_refuses_is_a_fai
         Err(WorkerError::Unreachable(_))
     ));
     rig.hub.tips.lock().unwrap().remove("main");
-    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", &template());
     assert!(matches!(rig.create_build(), Err(WorkerError::Failed(_))));
     assert!(rig.calls_of("new").is_empty());
     assert!(rig.record().is_empty());
@@ -565,12 +578,17 @@ fn a_create_for_a_machine_or_without_a_token_does_nothing() {
 #[test]
 fn a_template_that_names_no_source_for_the_repo_or_no_key_fails_before_anything_is_written() {
     for template in [
-        r#"{"name":"widgets","sourceKey":"golden:abc","sources":[{"repo":"acme/other","path":"/w"}]}"#,
-        r#"{"name":"widgets","sources":[{"repo":"acme/widgets","path":"/w"}]}"#,
-        r#"{"name":"widgets","sourceKey":"golden:abc","sources":[{"repo":"acme/a","path":"/a"},{"repo":"acme/b","path":"/b"}]}"#,
+        real::template("widgets", Some("golden:abc"), &[("acme/other", "/w")], None),
+        real::template("widgets", None, &[("acme/widgets", "/w")], None),
+        real::template(
+            "widgets",
+            Some("golden:abc"),
+            &[("acme/a", "/a"), ("acme/b", "/b")],
+            None,
+        ),
     ] {
         let rig = Rig::new();
-        rig.on("templates show", template);
+        rig.on("templates show", &template);
         assert!(matches!(rig.create_build(), Err(WorkerError::Failed(_))));
         assert!(rig.calls_of("new").is_empty());
         assert!(rig.record().is_empty());
@@ -597,13 +615,13 @@ fn a_template_that_names_no_source_for_the_repo_or_no_key_fails_before_anything_
 #[test]
 fn a_template_source_named_by_url_or_by_owner_and_name_is_the_checkout() {
     for source in [
-        r#"{"repo":"https://github.com/Acme/Widgets.git","path":"/srv/w"}"#,
-        r#"{"repo":"ACME/widgets.git","path":"/srv/w"}"#,
+        r#"{"repository":"https://github.com/Acme/Widgets.git","path":"/srv/w"}"#,
+        r#"{"repository":"ACME/widgets.git","path":"/srv/w"}"#,
     ] {
         let rig = Rig::new();
         rig.on(
             "templates show",
-            &format!(r#"{{"name":"widgets","sourceKey":"golden:abc","sources":[{source}]}}"#),
+            &real::template_sources("widgets", Some("golden:abc"), &format!("[{source}]"), None),
         );
         rig.on("new", NEW_OP);
         rig.on("exec", r#"{"id":"op_1","status":"running"}"#);
@@ -625,7 +643,7 @@ fn a_template_whose_sources_name_no_repo_fails_create_and_sends_no_new() {
         let rig = Rig::new();
         rig.on(
             "templates show",
-            &format!(r#"{{"name":"widgets","sourceKey":"golden:abc","sources":{sources}}}"#),
+            &real::template_sources("widgets", Some("golden:abc"), sources, None),
         );
         rig.on("new", NEW_OP);
         let Err(WorkerError::Failed(said)) = rig.create_build() else {
@@ -637,14 +655,17 @@ fn a_template_whose_sources_name_no_repo_fails_create_and_sends_no_new() {
     }
 }
 
+fn enveloped_data(answer: &str) -> String {
+    serde_json::from_str::<serde_json::Value>(answer).unwrap()["data"].to_string()
+}
+
 /// What each check makes of a template with `sources`: the path of the source the rule finds,
 /// the checkout create sends (`None` when create fails and sends no `new`), and whether turn-on
 /// and a pass's readiness each accept the template.
 fn the_source_at_each_check(sources: &str) -> (Option<String>, Option<String>, bool, bool) {
-    let template =
-        format!(r#"{{"name":"widgets","sourceKey":"golden:abc","vcpu":4,"sources":{sources}}}"#);
+    let template = real::template_sources("widgets", Some("golden:abc"), sources, Some(4));
     let rule = crate::factory::vims::rules::repo_source(
-        &crate::factory::vims::Template::read(&template).unwrap(),
+        &crate::factory::vims::Template::read(&enveloped_data(&template)).unwrap(),
         "acme/widgets",
     )
     .map(|source| source.path.clone());
@@ -668,10 +689,10 @@ fn the_source_at_each_check(sources: &str) -> (Option<String>, Option<String>, b
         Err(other) => panic!("{sources}: {other:?}"),
     };
 
-    let links = r#"{"installations":[{"account":{"login":"acme"},"login":"tomkaczocha"}]}"#;
+    let links = real::github(&[("acme", "tomkaczocha")]);
     let vims = Arc::new(FakeVims::new());
     vims.on("github", Reply::ok(links));
-    vims.on("profile show", Reply::ok(r#"{"skills":["factory-build"]}"#));
+    vims.on("profile show", Reply::ok(real::profile(&["factory-build"])));
     vims.on("templates show", Reply::ok(template.clone()));
     let ask = crate::factory::vims::rules::VimsAsk {
         repo: "acme/widgets".into(),
@@ -699,7 +720,7 @@ fn the_source_at_each_check(sources: &str) -> (Option<String>, Option<String>, b
 
     let vims = FakeVims::new();
     vims.on("templates show", Reply::ok(template));
-    vims.on("profile show", Reply::ok(r#"{"skills":["factory-build"]}"#));
+    vims.on("profile show", Reply::ok(real::profile(&["factory-build"])));
     let options = VimsOptions {
         template: "widgets".into(),
         gate_template: String::new(),
@@ -711,7 +732,7 @@ fn the_source_at_each_check(sources: &str) -> (Option<String>, Option<String>, b
     };
     let github = Ok(crate::factory::vims::GithubLinks {
         links: vec![crate::factory::vims::GithubLink {
-            owner: Some("acme".into()),
+            owner: "acme".into(),
             login: "tomkaczocha".into(),
             repos: None,
         }],
@@ -736,11 +757,11 @@ fn the_source_at_each_check(sources: &str) -> (Option<String>, Option<String>, b
 fn the_source_rule_answers_alike_at_create_turn_on_and_readiness() {
     for (sources, found) in [
         (
-            r#"[{"repo":"https://github.com/Acme/Widgets.git","path":"/srv/w"}]"#,
+            r#"[{"repository":"https://github.com/Acme/Widgets.git","path":"/srv/w"}]"#,
             Some("/srv/w"),
         ),
         (
-            r#"[{"repo":"acme/other","path":"/srv/o"},{"repo":"ACME/widgets","path":"/srv/w"}]"#,
+            r#"[{"repository":"acme/other","path":"/srv/o"},{"repository":"ACME/widgets","path":"/srv/w"}]"#,
             Some("/srv/w"),
         ),
         (r#"[{"path":"/srv/w"}]"#, None),
@@ -783,7 +804,12 @@ fn a_later_round_reads_the_template_again_and_never_copies_the_key_of_another_ro
     rig.script_build(0);
     rig.on(
         "templates show",
-        r#"{"name":"widgets","sourceKey":"golden:newer","sources":[{"repo":"acme/widgets","path":"/workspace/widgets"}]}"#,
+        &real::template(
+            "widgets",
+            Some("golden:newer"),
+            &[("acme/widgets", "/workspace/widgets")],
+            None,
+        ),
     );
     rig.on(
         "new",
@@ -931,7 +957,7 @@ fn every_changing_call_is_sent_after_the_record_holds_its_attempt_and_one_step_g
 #[test]
 fn no_pass_sends_the_next_step_while_the_step_before_runs() {
     let rig = Rig::new();
-    rig.on("templates show", TEMPLATE).on("new", NEW_OP);
+    rig.on("templates show", &template()).on("new", NEW_OP);
     rig.on("operation show", r#"{"id":"op_new","status":"running"}"#);
     rig.on("operation show", NEW_DONE);
     rig.on("exec", r#"{"id":"op_1","status":"running"}"#);
@@ -949,7 +975,7 @@ fn no_pass_sends_the_next_step_while_the_step_before_runs() {
 #[test]
 fn a_create_whose_answer_is_lost_is_found_by_its_key_and_sent_no_second_time() {
     let rig = Rig::new();
-    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", &template());
     rig.fake.on("new", Reply::ok(NEW_OP).dropped());
     rig.on("operation show", NEW_DONE);
     rig.on("exec", r#"{"id":"op_1","status":"running"}"#);
@@ -974,7 +1000,7 @@ fn a_create_whose_answer_is_lost_is_found_by_its_key_and_sent_no_second_time() {
 #[test]
 fn a_lookup_that_gets_no_answer_sends_nothing_and_the_step_waits() {
     let rig = Rig::new();
-    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", &template());
     rig.fake.on("new", Reply::ok(NEW_OP).dropped());
     rig.create_build().unwrap();
     rig.fake.on("operation list", Reply::timeout());
@@ -989,7 +1015,7 @@ fn a_lookup_that_gets_no_answer_sends_nothing_and_the_step_waits() {
 #[test]
 fn a_create_vims_never_took_is_sent_again_under_the_same_key() {
     let rig = Rig::new();
-    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", &template());
     rig.fake.on("new", Reply::not_run("no vims"));
     rig.on("new", NEW_OP);
     rig.on("operation show", NEW_DONE);
@@ -1033,7 +1059,7 @@ fn a_coordinator_killed_between_two_setup_commands_runs_neither_twice() {
     // Each pass is a coordinator that knows nothing but the record and the keys, so it reads
     // the template's checkout path again before each command it sends.
     for _ in 0..3 {
-        rig.on("templates show", TEMPLATE);
+        rig.on("templates show", &template());
     }
     for _ in 0..4 {
         rig.worker_with(Arc::default()).advance(build_id()).unwrap();
@@ -1054,14 +1080,14 @@ fn a_coordinator_killed_between_two_setup_commands_runs_neither_twice() {
 #[test]
 fn a_coordinator_killed_after_the_record_and_before_the_send_sends_the_same_key() {
     let rig = Rig::new();
-    rig.on("templates show", TEMPLATE).on("new", NEW_OP);
+    rig.on("templates show", &template()).on("new", NEW_OP);
     rig.on("operation show", NEW_DONE);
     rig.fake.on("exec", Reply::not_run("killed"));
     rig.on("exec", r#"{"id":"op_1","status":"running"}"#);
     rig.create_build().unwrap();
     rig.worker().advance(build_id()).unwrap();
     assert_eq!(rig.entry().attempts["fetch"], 1);
-    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", &template());
     rig.worker_with(Arc::default()).advance(build_id()).unwrap();
     assert_eq!(
         rig.exec_keys(),
@@ -1337,7 +1363,7 @@ fn a_finished_exec_with_no_exit_code_is_an_unknown_outcome() {
 #[test]
 fn an_operation_vims_no_longer_knows_is_an_unknown_outcome() {
     let rig = Rig::new();
-    rig.on("templates show", TEMPLATE).on("new", NEW_OP);
+    rig.on("templates show", &template()).on("new", NEW_OP);
     // The create's operation is known from its answer; Vims then says it does not know it.
     rig.create_build().unwrap();
     rig.fake
@@ -1369,7 +1395,7 @@ fn read_at(rig: &Rig, answer: Option<Reply>, now: u64) -> VimsView {
 #[test]
 fn vims_is_online_while_github_answers_even_with_a_refusal_and_not_otherwise() {
     let rig = Rig::new();
-    let ok = Reply::ok(r#"{"login":"tom"}"#);
+    let ok = Reply::ok(tom());
     assert!(read_at(&rig, Some(ok), 0).online());
     let refused = Reply::refused("UNAUTHORIZED", "no");
     assert!(read_at(&rig, Some(refused), 0).online());
@@ -1385,7 +1411,7 @@ fn a_view_makes_one_read_of_vims() {
     rig.script_build(0);
     rig.create_build().unwrap();
     let before = rig.fake.calls().len();
-    let view = read_at(&rig, Some(Reply::ok(r#"{"login":"tom"}"#)), 0);
+    let view = read_at(&rig, Some(Reply::ok(tom())), 0);
     assert!(view.online());
     let calls = rig.fake.calls();
     assert_eq!(calls.len(), before + 1);
@@ -1395,7 +1421,7 @@ fn a_view_makes_one_read_of_vims() {
 #[test]
 fn unreachable_for_counts_only_while_vims_does_not_answer_and_is_zero_once_it_does() {
     let rig = Rig::new();
-    let ok = || Some(Reply::ok(r#"{"login":"tom"}"#));
+    let ok = || Some(Reply::ok(tom()));
     assert_eq!(read_at(&rig, ok(), 100).unreachable_for(), Duration::ZERO);
     assert_eq!(
         read_at(&rig, Some(Reply::timeout()), 110).unreachable_for(),
@@ -1556,7 +1582,7 @@ fn a_lasting_refusal_ends_the_setup_at_once_with_no_resend() {
 #[test]
 fn a_create_refused_for_good_ends_the_setup_when_it_is_sent() {
     let rig = Rig::new();
-    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", &template());
     rig.fake
         .on("new", Reply::refused("UNAUTHORIZED", "bad token"));
     assert_eq!(rig.create_build().unwrap(), build_id());
@@ -1571,7 +1597,7 @@ fn a_create_refused_for_good_ends_the_setup_when_it_is_sent() {
 #[test]
 fn a_create_refused_for_a_limit_waits_and_is_tried_again_under_each_next_attempt() {
     let rig = Rig::new();
-    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", &template());
     for _ in 0..5 {
         rig.fake.on(
             "new",
@@ -1590,7 +1616,7 @@ fn a_create_refused_for_a_limit_waits_and_is_tried_again_under_each_next_attempt
 #[test]
 fn a_command_whose_operation_ended_with_no_exit_code_is_never_sent_again() {
     let rig = Rig::new();
-    rig.on("templates show", TEMPLATE).on("new", NEW_OP);
+    rig.on("templates show", &template()).on("new", NEW_OP);
     rig.on("operation show", NEW_DONE);
     rig.on("exec", r#"{"id":"op_1","status":"running"}"#);
     rig.on(
@@ -1624,7 +1650,12 @@ fn a_restarted_worker_reads_the_checkout_path_of_a_retired_template_and_goes_on(
     rig.create_build().unwrap();
     rig.on(
         "templates show",
-        r#"{"name":"widgets","retired":true,"sources":[{"repo":"acme/widgets","path":"/moved/widgets"}]}"#,
+        &real::retired(&real::template(
+            "widgets",
+            None,
+            &[("acme/widgets", "/moved/widgets")],
+            None,
+        )),
     );
     rig.worker_with(Arc::default()).advance(build_id()).unwrap();
     let argv = rig.calls_of("exec")[0].argv();
@@ -1645,7 +1676,7 @@ fn a_restarted_worker_waits_for_a_template_it_cannot_read_and_fails_one_that_los
     assert!(rig.exec_keys().is_empty());
     rig.on(
         "templates show",
-        r#"{"name":"widgets","sources":[{"repo":"acme/other","path":"/o"}]}"#,
+        &real::template("widgets", None, &[("acme/other", "/o")], None),
     );
     let state: Arc<VimsState> = Arc::default();
     rig.worker_with(state.clone()).advance(build_id()).unwrap();
@@ -1665,7 +1696,7 @@ fn a_second_workspace_of_a_run_is_made_and_set_up_once_the_first_is_removed() {
         rig.worker().advance(build_id()).unwrap();
     }
     removed_build(&rig);
-    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", &template());
     rig.on(
         "new",
         r#"{"id":"op_f","status":"running","workspaceId":"wsp_2"}"#,
@@ -1685,7 +1716,7 @@ fn a_second_workspace_of_a_run_is_made_and_set_up_once_the_first_is_removed() {
     );
     assert_eq!(rig.calls_of("templates show").len(), templates + 1);
     // A restarted holder: only the new workspace's keys are looked up and written.
-    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", &template());
     let lists = rig.calls_of("operation list").len();
     rig.worker_with(Arc::default()).advance(feedback).unwrap();
     let record = rig.record();
@@ -1739,7 +1770,7 @@ fn a_worker_keeps_its_own_writes_for_the_pass() {
 #[test]
 fn a_new_refused_for_a_quota_is_tried_again_under_create_2_and_its_workspace_set_up() {
     let rig = Rig::new();
-    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", &template());
     rig.fake.on(
         "new",
         Reply::refused("QUOTA_EXCEEDED", "the quota is spent"),
@@ -1764,7 +1795,7 @@ fn a_new_refused_for_a_quota_is_tried_again_under_create_2_and_its_workspace_set
 #[test]
 fn a_new_refused_with_a_precondition_fails_the_setup_with_no_second_new() {
     let rig = Rig::new();
-    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", &template());
     rig.fake
         .on("new", Reply::refused("PRECONDITION_FAILED", "busy"));
     rig.create_build().unwrap();
@@ -1813,7 +1844,7 @@ fn an_exec_refused_for_a_limit_fails_the_setup_with_no_resend() {
 #[test]
 fn a_create_op_that_failed_fails_the_setup_and_the_record_keeps_its_workspace() {
     let rig = Rig::new();
-    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", &template());
     rig.on(
         "new",
         r#"{"id":"op_a","status":"running","workspaceId":"wsp_A"}"#,
@@ -1835,7 +1866,7 @@ fn a_create_op_that_failed_fails_the_setup_and_the_record_keeps_its_workspace() 
 #[test]
 fn a_create_found_failed_naming_a_workspace_the_record_lacks_records_it_and_fails_the_setup() {
     let rig = Rig::new();
-    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", &template());
     // The answer is lost, and the operation Vims took names a workspace.
     rig.fake.on(
         "new",
@@ -1863,7 +1894,7 @@ fn a_create_found_failed_naming_a_workspace_the_record_lacks_records_it_and_fail
 #[test]
 fn a_create_still_running_naming_a_workspace_the_record_lacks_records_it_and_waits() {
     let rig = Rig::new();
-    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", &template());
     rig.fake.on(
         "new",
         Reply::ok(r#"{"id":"op_a","status":"running"}"#).dropped(),
@@ -2190,7 +2221,7 @@ fn a_resume_is_held_back_until_the_earlier_workspace_is_removed() {
     rig.on("operation show", r#"{"id":"op_rm","status":"succeeded"}"#);
     rig.worker().tidy();
     assert!(rig.record().iter().all(|w| w.role != Role::Build));
-    rig.on("templates show", TEMPLATE).on("new", NEW_OP);
+    rig.on("templates show", &template()).on("new", NEW_OP);
     resume().unwrap();
     assert_eq!(rig.calls_of("new").len(), 2);
     assert_eq!(rig.entry().role, Role::Resume(1));
@@ -2255,7 +2286,7 @@ fn a_remove_whose_answer_is_lost_is_found_by_its_key_and_the_workspace_kept_unti
 #[test]
 fn a_workspace_vims_never_made_is_let_go_on_its_removal_with_nothing_sent() {
     let rig = Rig::new();
-    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", &template());
     rig.fake.on("new", Reply::timeout());
     rig.create_build().unwrap();
     rig.worker().archive(build_id()).unwrap();
@@ -2267,7 +2298,7 @@ fn a_workspace_vims_never_made_is_let_go_on_its_removal_with_nothing_sent() {
 #[test]
 fn a_workspace_whose_create_vims_took_is_found_by_its_key_and_removed() {
     let rig = Rig::new();
-    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", &template());
     rig.fake.on("new", Reply::ok(NEW_OP).dropped());
     rig.create_build().unwrap();
     assert_eq!(rig.entry().vims_id, None);
@@ -2373,7 +2404,7 @@ fn a_remove_vims_answers_not_found_lets_the_workspace_go_and_a_resume_be_made() 
     assert_eq!(rig.calls_of("remove").len(), 1);
     assert!(rig.record().is_empty());
     rig.hub.tip("fac/7-1", BRANCH);
-    rig.on("templates show", TEMPLATE).on("new", NEW_OP);
+    rig.on("templates show", &template()).on("new", NEW_OP);
     rig.worker()
         .create(VIMS, existing(&resume_name(&run(), 1), "fac/7-1"))
         .unwrap();
@@ -2439,7 +2470,7 @@ fn a_create_whose_outcome_cannot_be_told_keeps_its_workspace_listed_and_holds_ba
         ),
     ] {
         let rig = Rig::new();
-        rig.on("templates show", TEMPLATE);
+        rig.on("templates show", &template());
         rig.fake.on("new", Reply::timeout());
         rig.create_build().unwrap();
         rig.fake.on("operation list", list);
@@ -2511,13 +2542,13 @@ fn a_later_attempt_of_the_issue_waits_for_the_earlier_attempt_s_workspace_and_an
         panic!("attempt 2 waits while attempt 1's workspace may still run");
     };
     assert!(said.contains("removed"), "{said}");
-    rig.on("templates show", TEMPLATE).on("new", NEW_OP);
+    rig.on("templates show", &template()).on("new", NEW_OP);
     attempt(8, 1).unwrap();
     assert_eq!(rig.calls_of("new").len(), 2, "issue 8's build is made");
     // Attempt 1's workspace has gone: attempt 2 is made.
     rig.on("stop", "{}").on("remove", "{}");
     rig.worker().archive(build_id()).unwrap();
-    rig.on("templates show", TEMPLATE).on("new", NEW_OP);
+    rig.on("templates show", &template()).on("new", NEW_OP);
     attempt(7, 2).unwrap();
     assert_eq!(rig.calls_of("new").len(), 3);
 }
@@ -2919,7 +2950,7 @@ impl Rig {
 
     /// The build workspace of `issue`, made by a worker with no room to count: it runs.
     fn running(&self, issue: u64) -> WorkspaceId {
-        self.on("templates show", TEMPLATE);
+        self.on("templates show", &template());
         self.on(
             "new",
             &format!(r#"{{"id":"op_new{issue}","status":"running","workspaceId":"wsp_{issue}"}}"#),
@@ -2960,7 +2991,7 @@ fn a_create_held_back_for_room_sends_nothing_records_nothing_and_waits_with_the_
     let rig = Rig::new();
     rig.running(8);
     rig.running(9);
-    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", &template());
     let worker = rig.paced(8, 100);
     let Err(WorkerError::Unreachable(said)) = worker.create(VIMS, new_branch("fac/7-1", "main"))
     else {
@@ -2982,7 +3013,7 @@ fn a_create_held_back_for_room_sends_nothing_records_nothing_and_waits_with_the_
 fn a_create_goes_ahead_when_the_running_workspaces_leave_room_for_its_machine() {
     let rig = Rig::new();
     rig.running(8);
-    rig.on("templates show", TEMPLATE).on("new", NEW_OP);
+    rig.on("templates show", &template()).on("new", NEW_OP);
     rig.paced(8, 100)
         .create(VIMS, new_branch("fac/7-1", "main"))
         .unwrap();
@@ -3110,8 +3141,8 @@ fn a_start_with_no_answer_counts_as_running_for_its_own_pass_only() {
 #[test]
 fn a_create_this_pass_sent_with_no_answer_counts_as_running() {
     let rig = Rig::new();
-    rig.on("templates show", TEMPLATE);
-    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", &template());
+    rig.on("templates show", &template());
     rig.fake.on("new", Reply::timeout());
     let worker = rig.paced(4, 100);
     worker.create(VIMS, request_of(&run_of(8))).unwrap();
@@ -3125,7 +3156,7 @@ fn a_create_this_pass_sent_with_no_answer_counts_as_running() {
 #[test]
 fn a_create_refused_for_quota_waits_with_vims_s_reason_holds_no_slot_and_spends_nothing() {
     let rig = Rig::new();
-    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", &template());
     rig.fake.on(
         "new",
         Reply::refused("QUOTA_EXCEEDED", "the quota is spent"),
@@ -3155,7 +3186,7 @@ fn a_create_refused_for_quota_waits_with_vims_s_reason_holds_no_slot_and_spends_
 #[test]
 fn a_refused_create_is_sent_again_only_once_the_pass_grants_a_slot() {
     let rig = Rig::new();
-    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", &template());
     rig.fake.on(
         "new",
         Reply::refused("QUOTA_EXCEEDED", "the quota is spent"),
@@ -3185,7 +3216,7 @@ fn a_refused_create_is_sent_again_only_once_the_pass_grants_a_slot() {
 #[test]
 fn a_refused_create_s_wait_for_a_slot_stays_left_out_of_the_time_limit_until_its_retry_is_sent() {
     let rig = Rig::new();
-    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", &template());
     rig.fake.on(
         "new",
         Reply::refused("QUOTA_EXCEEDED", "the quota is spent"),
@@ -3213,7 +3244,7 @@ fn a_refused_create_s_wait_for_a_slot_stays_left_out_of_the_time_limit_until_its
 #[test]
 fn a_refused_create_waits_for_room_by_our_own_count_before_it_is_sent_again() {
     let rig = Rig::new();
-    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", &template());
     rig.fake.on(
         "new",
         Reply::refused("QUOTA_EXCEEDED", "the quota is spent"),
@@ -3238,7 +3269,7 @@ fn a_refused_create_waits_for_room_by_our_own_count_before_it_is_sent_again() {
 #[test]
 fn a_create_refused_for_credit_is_sent_again_only_after_feedback_seconds() {
     let rig = Rig::new();
-    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", &template());
     rig.fake
         .on("new", Reply::refused("CREDIT_EXHAUSTED", "out of credit"));
     rig.paced(100, 100)
@@ -3258,7 +3289,7 @@ fn a_create_refused_for_credit_is_sent_again_only_after_feedback_seconds() {
 #[test]
 fn the_wait_on_a_refusal_is_kept_as_a_span_open_while_it_lasts_and_closed_once_it_ends() {
     let rig = Rig::new();
-    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", &template());
     rig.fake.on(
         "new",
         Reply::refused("QUOTA_EXCEEDED", "the quota is spent"),
@@ -3330,7 +3361,7 @@ impl Rig {
     }
 
     fn waited_on_quota(&self, minutes: u64) {
-        self.on("templates show", TEMPLATE);
+        self.on("templates show", &template());
         self.fake.on(
             "new",
             Reply::refused("QUOTA_EXCEEDED", "the quota is spent"),
@@ -3379,7 +3410,7 @@ fn a_run_that_waited_an_hour_on_quota_is_not_over_its_limit_after_a_restart_and_
     assert!(worked_by(&place, now) <= limit, "{:?}", place.excused);
 
     let rig = Rig::new();
-    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", &template());
     rig.on("new", NEW_OP);
     rig.paced(100, WAITED_FROM)
         .create(VIMS, new_branch("fac/7-1", "main"))
@@ -3447,7 +3478,7 @@ fn a_first_create_held_for_room_writes_no_record_while_it_waits_and_its_create_s
     let rig = Rig::new();
     rig.running(8);
     rig.running(9);
-    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", &template());
     assert!(
         rig.paced(8, WAITED_FROM)
             .create(VIMS, new_branch("fac/7-1", "main"))
@@ -3477,7 +3508,7 @@ fn a_first_create_held_for_room_stops_excusing_on_the_pass_that_finds_room_thoug
     let rig = Rig::new();
     rig.running(8);
     rig.running(9);
-    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", &template());
     assert!(
         rig.paced(8, WAITED_FROM)
             .create(VIMS, new_branch("fac/7-1", "main"))
@@ -3513,7 +3544,7 @@ fn a_first_create_held_for_room_stops_excusing_on_the_pass_that_finds_room_thoug
 fn a_wait_still_open_is_recorded_once_it_has_grown_five_minutes_and_one_that_ended_at_the_next_pass()
  {
     let rig = Rig::new();
-    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", &template());
     rig.fake.on(
         "new",
         Reply::refused("QUOTA_EXCEEDED", "the quota is spent"),
@@ -3636,7 +3667,7 @@ fn host_run_version(rig: &Rig) -> i64 {
 fn a_create_refused_for_quota_while_our_count_shows_room_is_sent_again_only_after_feedback_seconds()
 {
     let rig = Rig::new();
-    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", &template());
     // Vims refuses every create for quota.
     for _ in 0..13 {
         rig.fake.on(
@@ -3723,7 +3754,7 @@ fn a_wake_refused_for_quota_while_our_count_shows_room_is_sent_again_only_after_
 fn a_create_found_after_a_restart_holds_its_slot_until_it_is_looked_up_then_waits_to_be_sent_again()
 {
     let rig = Rig::new();
-    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", &template());
     rig.fake.on(
         "new",
         Reply::refused("QUOTA_EXCEEDED", "the quota is spent"),
@@ -3764,7 +3795,7 @@ fn a_create_found_after_a_restart_holds_its_slot_until_it_is_looked_up_then_wait
 #[test]
 fn a_granted_retry_that_gets_no_answer_still_holds_its_slot_and_is_found_by_its_key() {
     let rig = Rig::new();
-    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", &template());
     rig.fake.on(
         "new",
         Reply::refused("QUOTA_EXCEEDED", "the quota is spent"),
@@ -3892,7 +3923,7 @@ fn a_stopped_workspace_and_a_create_vims_never_took_count_nothing() {
     assert_eq!(Worker::room(&rig.paced(4, 100), false), Ok(()));
     // (b) A create Vims refused for quota made no workspace: it counts nothing.
     let rig = Rig::new();
-    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", &template());
     rig.fake.on(
         "new",
         Reply::refused("QUOTA_EXCEEDED", "the quota is spent"),
@@ -3923,7 +3954,7 @@ fn a_wake_takes_the_last_room_before_a_claim_can() {
 #[test]
 fn a_pass_asks_vims_once_however_often_room_is_asked() {
     let rig = Rig::new();
-    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", &template());
     rig.fake.on(
         "new",
         Reply::refused("QUOTA_EXCEEDED", "the quota is spent"),
@@ -3997,15 +4028,17 @@ fn what_a_run_s_place_says_is_its_newest_live_workspace_and_whether_it_is_at_res
 #[test]
 fn a_view_read_with_the_project_asked_makes_one_read_of_github_and_says_if_the_project_is_ready() {
     let rig = Rig::new();
-    rig.on(
-        "github",
-        r#"{"installations":[{"account":{"login":"acme"},"login":"tomkaczocha"}]}"#,
-    );
+    rig.on("github", &real::github(&[("acme", "tomkaczocha")]));
     rig.on(
         "templates show",
-        r#"{"name":"widgets","sourceKey":"golden:abc","vcpu":4,"sources":[{"repo":"acme/widgets","path":"/w"}]}"#,
+        &real::template(
+            "widgets",
+            Some("golden:abc"),
+            &[("acme/widgets", "/w")],
+            Some(4),
+        ),
     );
-    rig.on("profile show", r#"{"skills":["factory-build"]}"#);
+    rig.on("profile show", &real::profile(&["factory-build"]));
     let options = VimsOptions {
         template: "widgets".into(),
         gate_template: String::new(),
@@ -4028,7 +4061,7 @@ fn a_view_read_with_the_project_asked_makes_one_read_of_github_and_says_if_the_p
     assert_eq!(view.readiness(), Some(Ok(Sizes { build: 4, gate: 4 })));
     assert_eq!(rig.calls_of("github").len(), 1);
     // A view read with no ask reads no conditions.
-    let plain = read_at(&rig, Some(Reply::ok(r#"{"login":"tom"}"#)), 1);
+    let plain = read_at(&rig, Some(Reply::ok(tom())), 1);
     assert_eq!(plain.readiness(), None);
 }
 
@@ -4055,7 +4088,7 @@ fn a_room_hold_then_an_unasked_pass_ends_the_excused_span_at_the_outage() {
 #[test]
 fn a_create_with_no_answer_then_a_kept_workspace_counts_nothing() {
     let rig = Rig::new();
-    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", &template());
     rig.fake.on("new", Reply::timeout());
     let id = {
         let worker = rig.worker();
@@ -4201,7 +4234,7 @@ fn a_rest_that_waits_on_its_pause_is_the_run_s_wait_and_counts_until_the_pause_i
 #[test]
 fn a_refusal_s_excused_wait_stops_at_a_pass_that_cannot_ask_vims_and_goes_on_once_one_can() {
     let rig = Rig::new();
-    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", &template());
     rig.fake.on(
         "new",
         Reply::refused("QUOTA_EXCEEDED", "the quota is spent"),
@@ -4332,7 +4365,7 @@ fn a_holder_with_no_vims_token_is_idle_with_that_reason_at_once_and_its_waits_ar
 #[test]
 fn a_refusal_s_wait_stops_being_excused_on_a_pass_whose_condition_fails_and_goes_on_after() {
     let rig = Rig::new();
-    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", &template());
     rig.fake.on(
         "new",
         Reply::refused("QUOTA_EXCEEDED", "the quota is spent"),
@@ -4362,7 +4395,7 @@ fn a_refusal_s_wait_stops_being_excused_on_a_pass_whose_condition_fails_and_goes
 fn a_credit_refusal_s_wait_is_not_excused_again_by_its_interval_on_a_pass_that_cannot_ask_vims() {
     // A create refused for credit at 100, its retry not due before 160.
     let rig = Rig::new();
-    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", &template());
     rig.fake
         .on("new", Reply::refused("CREDIT_EXHAUSTED", "out of credit"));
     rig.paced(100, 100)
@@ -4397,7 +4430,7 @@ fn a_credit_refusal_s_wait_is_not_excused_again_by_its_interval_on_a_pass_that_c
 fn a_create_s_refusal_wait_ends_when_its_retry_fails_or_its_outcome_cannot_be_told() {
     // The retry is refused with a code that is no limit: the setup fails.
     let rig = Rig::new();
-    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", &template());
     rig.fake.on(
         "new",
         Reply::refused("QUOTA_EXCEEDED", "the quota is spent"),
@@ -4421,7 +4454,7 @@ fn a_create_s_refusal_wait_ends_when_its_retry_fails_or_its_outcome_cannot_be_to
     assert_eq!(place.excused, [(100_000, 200_000)]);
     // The retry's answer is lost and Vims no longer knows its operation: the outcome is unknown.
     let rig = Rig::new();
-    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", &template());
     rig.fake.on(
         "new",
         Reply::refused("QUOTA_EXCEEDED", "the quota is spent"),
@@ -4562,7 +4595,7 @@ fn a_wake_held_back_for_room_keeps_the_pass_s_gate_back_though_the_gate_would_fi
 fn a_refused_create_s_retry_waits_while_the_pass_s_gate_waits_for_room() {
     let rig = Rig::new();
     rig.running(8);
-    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", &template());
     rig.fake.on(
         "new",
         Reply::refused("QUOTA_EXCEEDED", "the quota is spent"),
@@ -4607,7 +4640,7 @@ fn a_lookup_with_no_answer_after_a_restart_counts_the_workspace_as_running() {
     // Run 8's create was sent and not answered; a new holder knows nothing of it, and its
     // lookup by key gets no answer either: it counts as running, so a claim waits.
     let rig = Rig::new();
-    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", &template());
     rig.fake.on("new", Reply::timeout());
     rig.worker().create(VIMS, request_of(&run_of(8))).unwrap();
     rig.fake.on("operation list", Reply::timeout());
@@ -4677,7 +4710,7 @@ fn a_holder_that_gets_the_lease_back_ends_what_it_kept_of_the_project_s_waits_at
 #[test]
 fn a_pass_writes_no_record_for_another_project_s_run_that_has_none() {
     let rig = Rig::new();
-    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", &template());
     rig.fake.on(
         "new",
         Reply::refused("QUOTA_EXCEEDED", "the quota is spent"),
@@ -4705,7 +4738,7 @@ fn a_pass_writes_no_record_for_another_project_s_run_that_has_none() {
 #[test]
 fn a_pass_that_cannot_ask_vims_for_one_project_leaves_another_project_s_waits_excused() {
     let rig = Rig::new();
-    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", &template());
     rig.fake.on(
         "new",
         Reply::refused("QUOTA_EXCEEDED", "the quota is spent"),
@@ -4752,7 +4785,7 @@ fn a_pass_that_cannot_ask_vims_says_so_in_the_project_s_standing() {
 #[test]
 fn a_run_that_ended_leaves_nothing_of_its_waits_behind() {
     let rig = Rig::new();
-    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", &template());
     rig.fake.on(
         "new",
         Reply::refused("QUOTA_EXCEEDED", "the quota is spent"),
@@ -4818,7 +4851,7 @@ fn a_feedback_round_s_or_a_resume_s_create_refused_for_quota_holds_no_slot_and_i
     for name in [feedback_name(&run(), 1), resume_name(&run(), 1)] {
         let rig = Rig::new();
         rig.hub.tip("fac/7-1", BRANCH);
-        rig.on("templates show", TEMPLATE);
+        rig.on("templates show", &template());
         rig.fake.on(
             "new",
             Reply::refused("QUOTA_EXCEEDED", "the quota is spent"),
@@ -4847,7 +4880,7 @@ fn a_feedback_round_s_or_a_resume_s_create_refused_for_quota_holds_no_slot_and_i
 #[test]
 fn a_grant_taken_back_holds_the_retry_again() {
     let rig = Rig::new();
-    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", &template());
     rig.fake.on(
         "new",
         Reply::refused("QUOTA_EXCEEDED", "the quota is spent"),
@@ -4867,7 +4900,7 @@ fn a_grant_taken_back_holds_the_retry_again() {
 #[test]
 fn a_pass_whose_lease_check_fails_stops_excusing_and_keeps_the_spans_already_closed() {
     let rig = Rig::new();
-    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", &template());
     rig.fake.on(
         "new",
         Reply::refused("QUOTA_EXCEEDED", "the quota is spent"),
@@ -4911,7 +4944,7 @@ fn a_pass_whose_lease_check_fails_stops_excusing_and_keeps_the_spans_already_clo
 #[test]
 fn a_repo_forgotten_leaves_another_repo_s_waits_alone() {
     let rig = Rig::new();
-    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", &template());
     rig.fake.on(
         "new",
         Reply::refused("QUOTA_EXCEEDED", "the quota is spent"),
@@ -4939,7 +4972,7 @@ fn a_repo_forgotten_leaves_another_repo_s_waits_alone() {
 #[test]
 fn a_wait_noted_after_its_repo_was_forgotten_is_let_go_by_the_next_pass_here() {
     let rig = Rig::new();
-    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", &template());
     rig.fake.on("new", Reply::timeout());
     rig.paced(100, 100)
         .create(VIMS, new_branch("fac/7-1", "main"))
@@ -5000,7 +5033,7 @@ fn a_coordinator_killed_after_vims_took_a_new_and_before_its_record_synced_is_fo
     let rig = Rig::new();
     old_new(&rig, 1, Reply::ok(NEW_OP));
     let sent = rig.calls_of("new").len();
-    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", &template());
     rig.on("show", OLD_SHOWN);
     rig.on("operation show", NEW_DONE);
     rig.on("exec", r#"{"id":"op_1","status":"running"}"#);
@@ -5050,7 +5083,7 @@ fn the_same_after_two_refusals_and_a_third_attempt_vims_took_none_of_them_synced
     old_new(&rig, 3, Reply::ok(NEW_OP));
     let sent = rig.calls_of("new").len();
     assert_eq!(sent, 3);
-    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", &template());
     rig.on("show", OLD_SHOWN);
     rig.worker_with(Arc::default())
         .create(VIMS, new_branch("fac/7-1", "main"))
@@ -5072,7 +5105,7 @@ fn a_takeover_that_finds_only_refusals_waits_for_a_slot_at_the_attempt_after_the
         Reply::refused("QUOTA_EXCEEDED", "no room for 4 vCPU"),
     );
     let sent = rig.calls_of("new").len();
-    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", &template());
     rig.worker_with(Arc::default())
         .create(VIMS, new_branch("fac/7-1", "main"))
         .unwrap();
@@ -5092,7 +5125,7 @@ fn a_takeover_that_finds_only_refusals_sends_the_next_attempt_once_after_feedbac
         1,
         Reply::refused("QUOTA_EXCEEDED", "no room for 4 vCPU"),
     );
-    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", &template());
     let state: Arc<VimsState> = Arc::default();
     rig.worker_with(state.clone())
         .create(VIMS, new_branch("fac/7-1", "main"))
@@ -5120,7 +5153,7 @@ fn a_takeover_that_finds_only_refusals_sends_the_next_attempt_once_after_feedbac
 #[test]
 fn a_create_or_a_wake_an_earlier_holder_retried_at_a_later_attempt_counts_as_running() {
     let rig = Rig::new();
-    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", &template());
     rig.fake.on(
         "new",
         Reply::refused("QUOTA_EXCEEDED", "no room for 4 vCPU").dropped(),
@@ -5155,7 +5188,7 @@ fn a_create_or_a_wake_an_earlier_holder_retried_at_a_later_attempt_counts_as_run
 #[test]
 fn a_create_an_earlier_holder_retried_at_a_later_attempt_that_still_runs_is_cancelled_by_the_end() {
     let rig = Rig::new();
-    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", &template());
     rig.fake.on(
         "new",
         Reply::refused("QUOTA_EXCEEDED", "no room for 4 vCPU").dropped(),
@@ -5177,7 +5210,7 @@ fn a_create_an_earlier_holder_retried_at_a_later_attempt_that_still_runs_is_canc
 #[test]
 fn a_record_behind_vims_follows_to_the_attempt_vims_took_and_sends_nothing_new() {
     let rig = Rig::new();
-    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", &template());
     rig.fake.on(
         "new",
         Reply::refused("QUOTA_EXCEEDED", "no room for 4 vCPU"),
@@ -5192,7 +5225,7 @@ fn a_record_behind_vims_follows_to_the_attempt_vims_took_and_sends_nothing_new()
     old_new(&rig, 3, Reply::ok(NEW_OP));
     let sent = rig.calls_of("new").len();
     rig.on("operation show", NEW_DONE);
-    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", &template());
     rig.on("exec", r#"{"id":"op_1","status":"running"}"#);
     let state: Arc<VimsState> = Arc::default();
     rig.worker_with(state.clone()).advance(build_id()).unwrap();
@@ -5208,7 +5241,7 @@ fn a_takeover_whose_create_has_no_workspace_yet_lists_it_and_fills_its_key_once_
     let rig = Rig::new();
     old_new(&rig, 1, Reply::ok(r#"{"id":"op_new","status":"running"}"#));
     let sent = rig.calls_of("new").len();
-    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", &template());
     rig.on("operation show", r#"{"id":"op_new","status":"running"}"#);
     let state: Arc<VimsState> = Arc::default();
     rig.worker_with(state.clone())
@@ -5248,7 +5281,7 @@ fn a_lookup_that_cannot_be_read_in_a_takeover_sends_nothing_and_writes_nothing()
     assert!(rig.record().is_empty());
     let rig = Rig::new();
     old_new(&rig, 1, Reply::ok(NEW_OP));
-    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", &template());
     for shown in [
         Reply::timeout(),
         Reply::ok(r#"{"id":"wsp_1","status":"running"}"#),
@@ -5289,7 +5322,7 @@ fn a_step_after_an_adopted_outcome_is_looked_up_and_one_vims_took_is_not_sent_ag
         .exec("wsp_1", &old, &format!("{KEY}/fetch/1"))
         .unwrap();
     let execs = rig.calls_of("exec").len();
-    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", &template());
     rig.on("operation show", NEW_DONE);
     let state: Arc<VimsState> = Arc::default();
     rig.worker_with(state.clone()).advance(build_id()).unwrap();
@@ -5319,7 +5352,7 @@ const FAILED_FOR_QUOTA: &str =
 #[test]
 fn a_create_vims_took_that_later_failed_for_quota_is_not_a_refusal_and_is_not_followed() {
     let rig = Rig::new();
-    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", &template());
     rig.on("operation list", FAILED_FOR_QUOTA);
     rig.on("operation show", r#"{"id":"op_a","status":"failed"}"#);
     rig.worker_with(Arc::default())
@@ -5339,7 +5372,7 @@ fn a_takeover_that_finds_a_create_refused_for_no_limit_follows_nothing_and_fails
         Reply::refused("INVALID_ARGUMENT", "no such source"),
     );
     let sent = rig.calls_of("new").len();
-    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", &template());
     let state: Arc<VimsState> = Arc::default();
     rig.worker_with(state.clone())
         .create(VIMS, new_branch("fac/7-1", "main"))
@@ -5366,7 +5399,7 @@ fn a_create_found_whose_later_reads_fail_stays_in_the_record_and_is_completed_by
     rig.worker_with(Arc::default()).advance(build_id()).unwrap();
     assert!(rig.calls_of("exec").is_empty());
     rig.on("show", OLD_SHOWN);
-    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", &template());
     rig.worker_with(Arc::default())
         .create(VIMS, new_branch("fac/7-1", "main"))
         .unwrap();
@@ -5407,7 +5440,7 @@ fn a_lease_lost_while_a_found_create_is_completed_is_no_failure_of_the_create_an
  {
     let rig = Rig::new();
     old_new(&rig, 1, Reply::ok(NEW_OP));
-    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", &template());
     rig.on("show", OLD_SHOWN);
     let state: Arc<VimsState> = Arc::default();
     let guard = HeldFor(AtomicU64::new(1));
@@ -5435,7 +5468,7 @@ fn a_lease_lost_while_a_found_create_is_completed_is_no_failure_of_the_create_an
 fn a_lease_lost_while_a_found_create_s_key_is_filled_is_no_failure_of_the_create() {
     let rig = Rig::new();
     old_new(&rig, 1, Reply::ok(r#"{"id":"op_new","status":"running"}"#));
-    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", &template());
     rig.on("operation show", r#"{"id":"op_new","status":"running"}"#);
     let state: Arc<VimsState> = Arc::default();
     rig.worker_with(state.clone())
@@ -5462,7 +5495,7 @@ fn a_lease_lost_while_a_found_create_s_key_is_filled_is_no_failure_of_the_create
 fn a_found_build_with_no_source_key_whose_create_vims_no_longer_lists_sends_no_second_new() {
     let rig = Rig::new();
     old_new(&rig, 1, Reply::ok(r#"{"id":"op_new","status":"running"}"#));
-    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", &template());
     rig.on("operation show", r#"{"id":"op_new","status":"running"}"#);
     rig.worker_with(Arc::default())
         .create(VIMS, new_branch("fac/7-1", "main"))
@@ -5509,7 +5542,7 @@ fn a_create_called_again_for_a_found_entry_looks_its_key_up_from_the_attempt_the
         Reply::ok("[]"),
     );
     rig.on("show", OLD_SHOWN);
-    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", &template());
     rig.worker_with(Arc::default())
         .create(VIMS, new_branch("fac/7-1", "main"))
         .unwrap();
@@ -5524,7 +5557,7 @@ fn a_create_called_again_for_a_found_entry_looks_its_key_up_from_the_attempt_the
 fn a_create_listed_rejected_for_a_limit_is_followed_and_one_listed_refused_with_no_code_is_not_taken()
  {
     let rig = Rig::new();
-    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", &template());
     rig.fake.when(
         "operation list",
         &format!("{KEY}/create/1"),
@@ -5538,7 +5571,7 @@ fn a_create_listed_rejected_for_a_limit_is_followed_and_one_listed_refused_with_
     assert!(rig.calls_of("new").is_empty());
     assert_eq!(rig.entry().attempts["create"], 2);
     let rig = Rig::new();
-    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", &template());
     rig.fake.when(
         "operation list",
         &format!("{KEY}/create/1"),
@@ -5562,13 +5595,13 @@ fn a_recorded_create_with_a_workspace_whose_key_vims_no_longer_lists_waits_and_s
         let rig = Rig::new();
         if found {
             old_new(&rig, 1, Reply::ok(NEW_OP));
-            rig.on("templates show", TEMPLATE);
+            rig.on("templates show", &template());
             rig.on("show", OLD_SHOWN);
             rig.worker_with(Arc::default())
                 .create(VIMS, new_branch("fac/7-1", "main"))
                 .unwrap();
         } else {
-            rig.on("templates show", TEMPLATE).on("new", NEW_OP);
+            rig.on("templates show", &template()).on("new", NEW_OP);
             rig.create_build().unwrap();
         }
         let entry = rig.entry();
@@ -5613,7 +5646,7 @@ fn a_setup_step_after_the_fetch_that_an_earlier_holder_sent_is_not_adopted_under
             .unwrap();
     }
     let execs = rig.calls_of("exec").len();
-    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", &template());
     rig.on("show", OLD_SHOWN);
     rig.on("operation show", NEW_DONE);
     rig.fake.when(
@@ -5654,7 +5687,7 @@ fn a_build_fetch_an_earlier_holder_sent_is_not_adopted_under_a_commit_worked_out
         .exec("wsp_1", &old, &format!("{KEY}/fetch/1"))
         .unwrap();
     let execs = rig.calls_of("exec").len();
-    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", &template());
     rig.on("show", OLD_SHOWN);
     rig.on("operation show", NEW_DONE);
     rig.fake.when(
@@ -5682,7 +5715,7 @@ fn a_lookup_error_before_the_step_after_an_adopted_outcome_sends_nothing_and_the
  {
     let rig = Rig::new();
     old_new(&rig, 1, Reply::ok(NEW_OP));
-    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", &template());
     rig.on("show", OLD_SHOWN);
     rig.on("operation show", NEW_DONE);
     rig.on("exec", r#"{"id":"op_1","status":"running"}"#);
@@ -5807,7 +5840,7 @@ fn a_pause_refused_that_an_earlier_holder_got_taken_under_the_next_attempt_is_fo
 fn a_create_the_record_holds_behind_vims_is_found_by_the_end_and_its_workspace_removed_not_let_go()
 {
     let rig = Rig::new();
-    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", &template());
     rig.fake
         .on("new", Reply::refused("QUOTA_EXCEEDED", "no room"));
     rig.create_build().unwrap();
@@ -5840,7 +5873,7 @@ fn the_view_lists_a_found_build_that_waits_to_be_completed_with_no_setup_and_a_c
     assert_eq!(listed.len(), 1, "the entry is listed");
     assert_eq!(listed[0].body.setup, None, "with no setup to wait on");
     rig.on("show", OLD_SHOWN);
-    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", &template());
     rig.worker_with(Arc::default())
         .create(VIMS, new_branch("fac/7-1", "main"))
         .unwrap();
@@ -5874,7 +5907,7 @@ fn a_found_workspace_vims_no_longer_has_settles_its_setup_as_unknown_and_stays_r
 #[test]
 fn a_record_behind_vims_whose_next_create_was_refused_for_good_settles_as_that_refusal() {
     let rig = Rig::new();
-    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", &template());
     rig.fake
         .on("new", Reply::refused("QUOTA_EXCEEDED", "no room"));
     rig.create_build().unwrap();
@@ -5924,7 +5957,7 @@ fn a_create_waiting_to_be_completed_that_vims_no_longer_shows_sends_no_second_ne
 fn a_takeover_with_no_record_carries_on_to_done_with_the_steps_it_sends_itself() {
     let rig = Rig::new();
     old_new(&rig, 1, Reply::ok(NEW_OP));
-    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", &template());
     rig.on("show", OLD_SHOWN);
     rig.on("operation show", NEW_DONE);
     for n in 1..=3 {
@@ -5961,7 +5994,7 @@ fn a_checkout_an_earlier_holder_sent_is_not_adopted_when_the_record_already_name
     rig.fake
         .exec("wsp_1", &old, &format!("{KEY}/checkout/1"))
         .unwrap();
-    rig.on("templates show", TEMPLATE);
+    rig.on("templates show", &template());
     rig.on("show", OLD_SHOWN);
     let state: Arc<VimsState> = Arc::default();
     rig.worker_with(state.clone())

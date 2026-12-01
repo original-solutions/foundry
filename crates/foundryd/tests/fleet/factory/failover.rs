@@ -35,6 +35,7 @@ use foundryd::factory::github::{
 };
 use foundryd::factory::ledger::Hide;
 use foundryd::factory::status::Freshness;
+use foundryd::factory::vims::fake::real;
 use foundryd::factory::vims::{Call, FakeVims, Reply, Vims, VimsError};
 use foundryd::factory::worker::{CreateWorkspace, Target, Worker};
 use foundryd::factory::{Answering, Factory, Host, Leases, Leasing, Watched};
@@ -46,7 +47,7 @@ use foundryd::workspaces::{Checkout, FactoryTag, Setup, Workspaces};
 use serde_json::Value;
 use tokio::task::JoinHandle;
 
-use super::build::{PROFILE, TEMPLATE, turn_result};
+use super::build::{profile, template, turn_result};
 use super::{
     FakeTracker, FleetHost, Harness, Held, LOGIN, Machine, Options, REPO, SHIM, WAIT, Watching,
     built, config, git, isolated, live, write_held,
@@ -816,9 +817,9 @@ fn vims_with_a_turn_and_a_gate(result: &str) -> Arc<FakeVims> {
         }
     };
     for _ in 0..5000 {
-        fake.on("github", Reply::ok(format!(r#"{{"login":"{LOGIN}"}}"#)));
-        fake.on("templates show", Reply::ok(TEMPLATE));
-        fake.on("profile show", Reply::ok(PROFILE));
+        fake.on("github", Reply::ok(real::github(&[("acme", LOGIN)])));
+        fake.on("templates show", Reply::ok(template()));
+        fake.on("profile show", Reply::ok(profile()));
     }
     for _ in 0..10 {
         fake.on(

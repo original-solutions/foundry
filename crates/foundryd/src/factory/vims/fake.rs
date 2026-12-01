@@ -266,10 +266,33 @@ pub mod real {
         })
     }
 
+    pub fn github_repos(account: &str, login: &str, repositories: &[&str]) -> String {
+        edited(GITHUB, |data| {
+            data["connections"] = json!([{
+                "account": account,
+                "as": login,
+                "repositories": repositories,
+            }]);
+        })
+    }
+
     pub fn template(
         name: &str,
         source_key: Option<&str>,
         sources: &[(&str, &str)],
+        vcpu: Option<u32>,
+    ) -> String {
+        let sources = sources
+            .iter()
+            .map(|(repository, path)| json!({"repository": repository, "path": path}))
+            .collect::<Vec<_>>();
+        template_sources(name, source_key, &Value::from(sources).to_string(), vcpu)
+    }
+
+    pub fn template_sources(
+        name: &str,
+        source_key: Option<&str>,
+        sources: &str,
         vcpu: Option<u32>,
     ) -> String {
         edited(TEMPLATE, |data| {
@@ -282,10 +305,7 @@ pub mod real {
                         .remove("sourceKey");
                 }
             }
-            data["build"]["sources"] = sources
-                .iter()
-                .map(|(repository, path)| json!({"repository": repository, "path": path}))
-                .collect();
+            data["build"]["sources"] = serde_json::from_str(sources).expect("sources are JSON");
             let machine = data["machine"]
                 .as_object_mut()
                 .expect("machine is an object");

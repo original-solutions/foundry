@@ -869,10 +869,13 @@ mod tests {
     fn each_read_has_its_shape() {
         let fake = FakeVims::new();
         fake.on("show", Reply::ok(r#"{"id":"wsp_1"}"#))
-            .on("templates show", Reply::ok(r#"{"name":"t"}"#))
+            .on(
+                "templates show",
+                Reply::ok(fake::real::template("t", None, &[], None)),
+            )
             .on("connection list", Reply::ok("[]"))
-            .on("github", Reply::ok("{}"))
-            .on("profile show", Reply::ok("{}"));
+            .on("github", Reply::ok(fake::real::github(&[])))
+            .on("profile show", Reply::ok(fake::real::profile(&[])));
         fake.show("wsp_1").unwrap();
         assert_eq!(argv(&fake), strings(&["show", "wsp_1", "--json"]));
         fake.template("tc-supplier-portal-v2").unwrap();
@@ -1307,7 +1310,15 @@ mod tests {
         let fake = FakeVims::new();
         fake.on(
             "templates show",
-            Reply::ok(r#"{"template":{"name":"tc-supplier-portal-v2","sourceKey":"golden:abc123","vcpu":4,"retired":false,"sources":[{"repo":"Trilogy-Care/tc-supplier-portal-v2","path":"/workspace/tc-supplier-portal-v2"}]}}"#),
+            Reply::ok(fake::real::template(
+                "tc-supplier-portal-v2",
+                Some("golden:abc123"),
+                &[(
+                    "Trilogy-Care/tc-supplier-portal-v2",
+                    "/workspace/tc-supplier-portal-v2",
+                )],
+                Some(4),
+            )),
         );
         let template = fake.template("tc-supplier-portal-v2").unwrap();
         assert_eq!(template.name, "tc-supplier-portal-v2");
@@ -1323,27 +1334,34 @@ mod tests {
         );
     }
 
+    fn template_with(edit: impl FnOnce(&mut serde_json::Value)) -> Reply {
+        let mut answer: serde_json::Value =
+            serde_json::from_str(&fake::real::template("t", None, &[], None)).unwrap();
+        edit(&mut answer["data"]);
+        Reply::ok(answer.to_string())
+    }
+
     #[test]
     fn a_template_with_one_golden_key_anywhere_gives_it_and_with_two_gives_none() {
         let fake = FakeVims::new();
         fake.on(
             "templates show",
-            Reply::ok(r#"{"name":"t","current":{"build":{"key":"golden:one"}}}"#),
+            template_with(|data| data["build"]["key"] = "golden:one".into()),
         )
         .on(
             "templates show",
-            Reply::ok(r#"{"name":"t","builds":[{"key":"golden:one"},{"key":"golden:two"}]}"#),
+            template_with(|data| {
+                data["build"]["key"] = "golden:one".into();
+                data["setBack"]["key"] = "golden:two".into();
+            }),
         )
-        .on(
-            "templates show",
-            Reply::ok(r#"{"name":"t","status":"retired"}"#),
-        );
+        .on("templates show", template_with(|_| {}));
         assert_eq!(
             fake.template("t").unwrap().source_key.as_deref(),
             Some("golden:one")
         );
         assert_eq!(fake.template("t").unwrap().source_key, None);
-        assert!(fake.template("t").unwrap().retired);
+        assert_eq!(fake.template("t").unwrap().source_key, None);
     }
 
     #[test]
@@ -1365,9 +1383,9 @@ mod tests {
         );
     }
 
-    const REAL_GITHUB: &str = include_str!("../../fixtures/vims/github.json");
-    const REAL_TEMPLATE: &str = include_str!("../../fixtures/vims/template.json");
-    const REAL_PROFILE: &str = include_str!("../../fixtures/vims/profile.json");
+    const REAL_GITHUB: &str = fake::real::GITHUB;
+    const REAL_TEMPLATE: &str = fake::real::TEMPLATE;
+    const REAL_PROFILE: &str = fake::real::PROFILE;
 
     #[test]
     fn the_real_github_answer_gives_the_login_for_each_connected_owner() {
@@ -1622,91 +1640,36 @@ mod tests {
     }
 
     #[test]
-    fn github_gives_the_login_for_an_owner() {
+    fn github_gives_the_login_for_each_owner_it_names() {
         let fake = FakeVims::new();
         fake.on(
             "github",
-            Reply::ok(
-                r#"{"installations":[{"account":{"login":"Trilogy-Care"},"login":"tomkaczocha"}]}"#,
-            ),
+            Reply::ok(fake::real::github(&[("Trilogy-Care", "tomkaczocha")])),
         )
-        .on("github", Reply::ok(r#"{"login":"tomkaczocha"}"#));
+        .on("github", Reply::ok(fake::real::github(&[])));
         let links = fake.github().unwrap();
         assert!(links.names("trilogy-care/app", "tomkaczocha"));
         assert!(!links.names("rawphp/app", "tomkaczocha"));
-        let one = fake.github().unwrap();
-        assert!(one.names("anyone/app", "tomkaczocha"));
+        let none = fake.github().unwrap();
+        assert!(none.links.is_empty());
+        assert!(!none.names("anyone/app", "tomkaczocha"));
     }
 
     #[test]
-    fn a_login_at_the_top_is_for_every_owner_only_when_no_owner_is_named() {
-        let fake = FakeVims::new();
-        fake.on(
-            "github",
-            Reply::ok(
-                r#"{"login":"tomkaczocha","installations":[{"account":{"login":"Trilogy-Care"},"login":"tomkaczocha"}]}"#,
-            ),
-        );
-        let links = fake.github().unwrap();
-        assert!(links.names("Trilogy-Care/app", "tomkaczocha"));
-        assert!(!links.names("rawphp/app", "tomkaczocha"));
-    }
-
-    #[test]
-    fn a_github_entry_whose_owner_or_login_cannot_be_read_makes_the_answer_unreadable() {
+    fn a_github_connection_whose_account_or_login_cannot_be_read_makes_the_answer_unreadable() {
         for answer in [
-            r#"{"installations":[{"account":{"id":42,"name":"Trilogy-Care"},"login":"bot"}]}"#,
-            r#"{"login":"tomkaczocha","installations":[{"account":{"login":"Trilogy-Care"},"actor":{"login":"bot"}}]}"#,
-            r#"[{"account":{"login":"Trilogy-Care"}}]"#,
-            r#"[{"login":"bot","target":"Trilogy-Care"}]"#,
-            r#"{"installations":[{"account":{"login":"Trilogy-Care"},"login":"tomkaczocha"},{"account":{"slug":"rawphp"},"login":"bot"}]}"#,
+            r#"{"connections":[{"as":"bot"}]}"#,
+            r#"{"connections":[{"account":"Trilogy-Care"}]}"#,
+            r#"{"connections":[{"account":"Trilogy-Care","as":"tomkaczocha"},{"account":"rawphp"}]}"#,
+            r#"{"connections":[{"account":"","as":"bot"}]}"#,
+            r#"{"connections":[{"account":"Trilogy-Care","as":""}]}"#,
+            r#"{"connections":{"account":"Trilogy-Care","as":"bot"}}"#,
         ] {
             let fake = FakeVims::new();
             fake.on("github", Reply::ok(answer));
             let error = fake.github().unwrap_err();
             assert!(matches!(error, VimsError::Unknown { .. }), "{answer}");
         }
-    }
-
-    #[test]
-    fn a_login_at_the_top_beside_owners_the_reader_cannot_place_makes_the_answer_unreadable() {
-        for answer in [
-            r#"{"login":"tomkaczocha","orgs":[{"login":"Trilogy-Care"}]}"#,
-            r#"{"login":"tomkaczocha","installations":{"Trilogy-Care":{"login":"bot"}}}"#,
-            r#"{"login":"tomkaczocha","installations":[]}"#,
-            r#"{"user":{"login":"tomkaczocha","orgs":["Trilogy-Care"]}}"#,
-        ] {
-            let fake = FakeVims::new();
-            fake.on("github", Reply::ok(answer));
-            let error = fake.github().unwrap_err();
-            assert!(matches!(error, VimsError::Unknown { .. }), "{answer}");
-        }
-        let fake = FakeVims::new();
-        fake.on(
-            "github",
-            Reply::ok(r#"{"user":{"login":"tomkaczocha","id":7},"scope":"repo"}"#),
-        );
-        assert!(fake.github().unwrap().names("anyone/app", "tomkaczocha"));
-    }
-
-    #[test]
-    fn a_login_at_the_top_beside_an_owner_is_for_that_owner_only() {
-        for answer in [
-            r#"{"login":"bot","org":"Trilogy-Care"}"#,
-            r#"{"login":"bot","owner":"Trilogy-Care"}"#,
-            r#"{"login":"bot","organization":"Trilogy-Care"}"#,
-            r#"{"login":"bot","account":"Trilogy-Care"}"#,
-            r#"{"login":"bot","account":{"login":"Trilogy-Care"}}"#,
-        ] {
-            let fake = FakeVims::new();
-            fake.on("github", Reply::ok(answer));
-            let links = fake.github().unwrap();
-            assert!(links.names("trilogy-care/app", "bot"), "{answer}");
-            assert!(!links.names("rawphp/app", "bot"), "{answer}");
-        }
-        let fake = FakeVims::new();
-        fake.on("github", Reply::ok(r#"{"org":"Trilogy-Care"}"#));
-        assert!(matches!(fake.github(), Err(VimsError::Unknown { .. })));
     }
 
     #[test]
@@ -1714,16 +1677,13 @@ mod tests {
         let fake = FakeVims::new();
         fake.on(
             "profile show",
-            Reply::ok(r#"{"profile":{"skills":[{"name":"factory-build"},{"name":"other"}]}}"#),
+            Reply::ok(fake::real::profile(&["factory-build", "other"])),
         )
-        .on("profile show", Reply::ok(r#"{"skills":["other"]}"#))
-        .on(
-            "profile show",
-            Reply::ok(r#"{"claude":{"skills":["factory-build"]}}"#),
-        );
+        .on("profile show", Reply::ok(fake::real::profile(&["other"])))
+        .on("profile show", Reply::ok(fake::real::profile(&[])));
         assert!(fake.profile_has_skill("factory-build").unwrap());
         assert!(!fake.profile_has_skill("factory-build").unwrap());
-        assert!(fake.profile_has_skill("factory-build").unwrap());
+        assert!(!fake.profile_has_skill("factory-build").unwrap());
     }
 
     #[test]
@@ -1759,7 +1719,8 @@ mod tests {
     #[test]
     fn a_github_answer_in_a_guessed_shape_is_unreadable() {
         for answer in [
-            r#"{"installations":[{"account":"Trilogy-Care","as":"bot"}]}"#,
+            r#"{"links":[{"account":"Trilogy-Care","as":"bot"}]}"#,
+            r#"{"organizations":[{"account":"Trilogy-Care","as":"bot"}]}"#,
             r#"{"accounts":[{"account":"Trilogy-Care","as":"bot"}]}"#,
             r#"{"login":"tomkaczocha"}"#,
             r#"{"user":{"login":"tomkaczocha"}}"#,
@@ -1795,16 +1756,22 @@ mod tests {
 
     #[test]
     fn a_profile_answer_without_a_top_level_manifest_is_unreadable() {
+        let data: serde_json::Value = serde_json::from_str(fake::real::PROFILE).unwrap();
+        let data = data["data"].clone();
+        let mut skills = data.clone();
+        skills.as_object_mut().unwrap().remove("manifest");
+        skills["skills"] = serde_json::json!(["factory-build"]);
+        let mut array = data.clone();
+        array["manifest"] = serde_json::json!(["claude/skills/factory-build/SKILL.md"]);
         for answer in [
-            r#"{"skills":["factory-build"]}"#,
-            r#"{"profile":{"skills":[{"name":"factory-build"}]}}"#,
-            r#"{"profile":{"manifest":{"claude/skills/factory-build/SKILL.md":{}}}}"#,
-            r#"{"claude":{"skills":["factory-build"]}}"#,
-            r#"{}"#,
-            r#"{"manifest":["claude/skills/factory-build/SKILL.md"]}"#,
+            skills,
+            serde_json::json!({"profile": data}),
+            serde_json::json!({"claude": {"skills": ["factory-build"]}}),
+            array,
+            serde_json::json!({}),
         ] {
             let fake = FakeVims::new();
-            fake.on("profile show", Reply::ok(answer));
+            fake.on("profile show", Reply::ok(answer.to_string()));
             let error = fake.profile_has_skill("factory-build").unwrap_err();
             assert!(matches!(error, VimsError::Unknown { .. }), "{answer}");
         }

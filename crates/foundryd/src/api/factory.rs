@@ -3749,20 +3749,24 @@ mod view_tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_project_host_turn_on_answers_the_login_the_coordinator_wrote_from_a_machine_that_does_not_coordinate()
      {
+        use crate::factory::vims::fake::real;
         use crate::factory::vims::{FakeVims, Reply};
         use foundry_proto::factory::{FactoryBody, FactoryRecord, MachineHeld};
         let vims = Arc::new(FakeVims::new());
         vims.on(
             "github",
-            Reply::ok(r#"{"installations":[{"account":{"login":"rawphp"},"login":"fleet-bot"}]}"#),
+            Reply::ok(real::github(&[("rawphp", "fleet-bot")])),
         );
         vims.on(
             "templates show",
-            Reply::ok(
-                r#"{"template":{"name":"portal","vcpu":4,"sources":[{"repo":"rawphp/softfac","path":"/w/softfac"}]}}"#,
-            ),
+            Reply::ok(real::template(
+                "portal",
+                None,
+                &[("rawphp/softfac", "/w/softfac")],
+                Some(4),
+            )),
         );
-        vims.on("profile show", Reply::ok(r#"{"skills":["factory-build"]}"#));
+        vims.on("profile show", Reply::ok(real::profile(&["factory-build"])));
         let project = (project_id(), &*format!("https://github.com/{REPO}"), None);
         let fleet = fleet_asking(2, &[project], Some(vims.clone())).await;
         let (coordinator, other) = (&fleet[0], &fleet[1]);
@@ -3968,20 +3972,24 @@ mod view_tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_vims_settings_edit_the_coordinator_refuses_is_409_with_its_field_from_either_machine()
      {
+        use crate::factory::vims::fake::real;
         use crate::factory::vims::{FakeVims, Reply};
         use foundry_proto::factory::{FactoryBody, FactoryRecord, MachineHeld};
         let vims = Arc::new(FakeVims::new());
         vims.on(
             "github",
-            Reply::ok(r#"{"installations":[{"account":{"login":"rawphp"},"login":"fleet-bot"}]}"#),
+            Reply::ok(real::github(&[("rawphp", "fleet-bot")])),
         );
         vims.on(
             "templates show",
-            Reply::ok(
-                r#"{"template":{"name":"portal","vcpu":4,"sources":[{"repo":"rawphp/softfac","path":"/w/softfac"}]}}"#,
-            ),
+            Reply::ok(real::template(
+                "portal",
+                None,
+                &[("rawphp/softfac", "/w/softfac")],
+                Some(4),
+            )),
         );
-        vims.on("profile show", Reply::ok(r#"{"skills":["factory-build"]}"#));
+        vims.on("profile show", Reply::ok(real::profile(&["factory-build"])));
         let project = (project_id(), &*format!("https://github.com/{REPO}"), None);
         let fleet = fleet_asking(2, &[project], Some(vims.clone())).await;
         let (coordinator, other) = (&fleet[0], &fleet[1]);
