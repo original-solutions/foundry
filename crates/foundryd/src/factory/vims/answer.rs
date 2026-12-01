@@ -463,8 +463,6 @@ pub struct GithubLink {
 }
 
 impl GithubLinks {
-    /// Whether Vims acts as `login` for `repo`, `owner/name`, without case: by a link named for
-    /// its owner that covers the repo.
     pub fn names(&self, repo: &str, login: &str) -> bool {
         let (owner, name) = repo.split_once('/').unwrap_or((repo, ""));
         self.links.iter().any(|link| {

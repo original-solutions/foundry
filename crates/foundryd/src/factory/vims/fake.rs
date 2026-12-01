@@ -249,7 +249,7 @@ pub mod real {
 
     const RETIRED_AT: &str = "2026-11-30T00:00:00.000Z";
 
-    fn edited(fixture: &str, edit: impl FnOnce(&mut Value)) -> String {
+    pub fn edited(fixture: &str, edit: impl FnOnce(&mut Value)) -> String {
         let mut answer: Value = serde_json::from_str(fixture).expect("fixture is JSON");
         edit(&mut answer["data"]);
         answer.to_string()
@@ -286,13 +286,13 @@ pub mod real {
             .iter()
             .map(|(repository, path)| json!({"repository": repository, "path": path}))
             .collect::<Vec<_>>();
-        template_sources(name, source_key, &Value::from(sources).to_string(), vcpu)
+        template_sources(name, source_key, Value::from(sources), vcpu)
     }
 
     pub fn template_sources(
         name: &str,
         source_key: Option<&str>,
-        sources: &str,
+        sources: Value,
         vcpu: Option<u32>,
     ) -> String {
         edited(TEMPLATE, |data| {
@@ -305,7 +305,7 @@ pub mod real {
                         .remove("sourceKey");
                 }
             }
-            data["build"]["sources"] = serde_json::from_str(sources).expect("sources are JSON");
+            data["build"]["sources"] = sources;
             let machine = data["machine"]
                 .as_object_mut()
                 .expect("machine is an object");
@@ -317,9 +317,12 @@ pub mod real {
     }
 
     pub fn retired(template: &str) -> String {
-        let mut answer: Value = serde_json::from_str(template).expect("template is JSON");
-        answer["data"]["retiredAt"] = json!(RETIRED_AT);
-        answer.to_string()
+        edited(template, |data| data["retiredAt"] = json!(RETIRED_AT))
+    }
+
+    pub fn data(answer: &str) -> String {
+        let answer: Value = serde_json::from_str(answer).expect("answer is JSON");
+        answer["data"].to_string()
     }
 
     pub fn profile(skills: &[&str]) -> String {

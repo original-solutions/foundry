@@ -1067,7 +1067,7 @@ fn a_turn_whose_checkout_path_vims_will_not_give_is_a_refused_launch_with_the_re
             Reply::ok(real::template_sources(
                 "tpl",
                 None,
-                r#"[{"path":"/workspace/w"}]"#,
+                serde_json::json!([{"path": "/workspace/w"}]),
                 None,
             )),
             "no longer has a source",

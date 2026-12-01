@@ -1335,10 +1335,10 @@ mod tests {
     }
 
     fn template_with(edit: impl FnOnce(&mut serde_json::Value)) -> Reply {
-        let mut answer: serde_json::Value =
-            serde_json::from_str(&fake::real::template("t", None, &[], None)).unwrap();
-        edit(&mut answer["data"]);
-        Reply::ok(answer.to_string())
+        Reply::ok(fake::real::edited(
+            &fake::real::template("t", None, &[], None),
+            edit,
+        ))
     }
 
     #[test]
@@ -1788,20 +1788,22 @@ mod tests {
     fn a_profile_answer_without_a_top_level_manifest_is_unreadable() {
         let data: serde_json::Value = serde_json::from_str(fake::real::PROFILE).unwrap();
         let data = data["data"].clone();
-        let mut skills = data.clone();
-        skills.as_object_mut().unwrap().remove("manifest");
-        skills["skills"] = serde_json::json!(["factory-build"]);
-        let mut array = data.clone();
-        array["manifest"] = serde_json::json!(["claude/skills/factory-build/SKILL.md"]);
+        let skills = fake::real::edited(fake::real::PROFILE, |data| {
+            data.as_object_mut().unwrap().remove("manifest");
+            data["skills"] = serde_json::json!(["factory-build"]);
+        });
+        let array = fake::real::edited(fake::real::PROFILE, |data| {
+            data["manifest"] = serde_json::json!(["claude/skills/factory-build/SKILL.md"]);
+        });
         for answer in [
             skills,
-            serde_json::json!({"profile": data}),
-            serde_json::json!({"claude": {"skills": ["factory-build"]}}),
+            serde_json::json!({"profile": data}).to_string(),
+            serde_json::json!({"claude": {"skills": ["factory-build"]}}).to_string(),
             array,
-            serde_json::json!({}),
+            serde_json::json!({}).to_string(),
         ] {
             let fake = FakeVims::new();
-            fake.on("profile show", Reply::ok(answer.to_string()));
+            fake.on("profile show", Reply::ok(answer.clone()));
             let error = fake.profile_has_skill("factory-build").unwrap_err();
             assert!(matches!(error, VimsError::Unknown { .. }), "{answer}");
         }

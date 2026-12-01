@@ -621,7 +621,12 @@ fn a_template_source_named_by_url_or_by_owner_and_name_is_the_checkout() {
         let rig = Rig::new();
         rig.on(
             "templates show",
-            &real::template_sources("widgets", Some("golden:abc"), &format!("[{source}]"), None),
+            &real::template_sources(
+                "widgets",
+                Some("golden:abc"),
+                serde_json::json!([serde_json::from_str::<serde_json::Value>(source).unwrap()]),
+                None,
+            ),
         );
         rig.on("new", NEW_OP);
         rig.on("exec", r#"{"id":"op_1","status":"running"}"#);
@@ -643,7 +648,7 @@ fn a_template_whose_sources_name_no_repo_fails_create_and_sends_no_new() {
         let rig = Rig::new();
         rig.on(
             "templates show",
-            &real::template_sources("widgets", Some("golden:abc"), sources, None),
+            &real::template_sources("widgets", Some("golden:abc"), sources_json(sources), None),
         );
         rig.on("new", NEW_OP);
         let Err(WorkerError::Failed(said)) = rig.create_build() else {
@@ -655,17 +660,22 @@ fn a_template_whose_sources_name_no_repo_fails_create_and_sends_no_new() {
     }
 }
 
-fn enveloped_data(answer: &str) -> String {
-    serde_json::from_str::<serde_json::Value>(answer).unwrap()["data"].to_string()
+fn sources_json(sources: &str) -> serde_json::Value {
+    serde_json::from_str(sources).unwrap()
 }
 
 /// What each check makes of a template with `sources`: the path of the source the rule finds,
 /// the checkout create sends (`None` when create fails and sends no `new`), and whether turn-on
 /// and a pass's readiness each accept the template.
 fn the_source_at_each_check(sources: &str) -> (Option<String>, Option<String>, bool, bool) {
-    let template = real::template_sources("widgets", Some("golden:abc"), sources, Some(4));
+    let template = real::template_sources(
+        "widgets",
+        Some("golden:abc"),
+        sources_json(sources),
+        Some(4),
+    );
     let rule = crate::factory::vims::rules::repo_source(
-        &crate::factory::vims::Template::read(&enveloped_data(&template)).unwrap(),
+        &crate::factory::vims::Template::read(&real::data(&template)).unwrap(),
         "acme/widgets",
     )
     .map(|source| source.path.clone());

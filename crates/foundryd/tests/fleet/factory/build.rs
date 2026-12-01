@@ -148,10 +148,11 @@ fn vims_ending(provision: Reply) -> std::sync::Arc<FakeVims> {
 fn vims_after(refusals: Vec<Reply>, provision: Reply) -> std::sync::Arc<FakeVims> {
     const OK: &str = r#"{"id":"op_x","status":"succeeded","exitCode":0,"workspaceId":"wsp_1"}"#;
     let fake = std::sync::Arc::new(FakeVims::new());
+    let (github, template, profile) = (real::github(&[("acme", LOGIN)]), template(), profile());
     for _ in 0..600 {
-        fake.on("github", Reply::ok(real::github(&[("acme", LOGIN)])));
-        fake.on("templates show", Reply::ok(template()));
-        fake.on("profile show", Reply::ok(profile()));
+        fake.on("github", Reply::ok(github.clone()));
+        fake.on("templates show", Reply::ok(template.clone()));
+        fake.on("profile show", Reply::ok(profile.clone()));
     }
     for refusal in refusals {
         fake.on("new", refusal);
@@ -180,8 +181,9 @@ fn vims_after(refusals: Vec<Reply>, provision: Reply) -> std::sync::Arc<FakeVims
 /// `template` on every pass: the conditions of P2c's "Claiming".
 fn vims_conditions(profile: Reply, template: Reply) -> std::sync::Arc<FakeVims> {
     let fake = std::sync::Arc::new(FakeVims::new());
+    let github = real::github(&[("acme", LOGIN)]);
     for _ in 0..600 {
-        fake.on("github", Reply::ok(real::github(&[("acme", LOGIN)])));
+        fake.on("github", Reply::ok(github.clone()));
         fake.on("templates show", template.clone());
         fake.on("profile show", profile.clone());
     }
@@ -1071,10 +1073,11 @@ fn vims_gated_reading(log: &str, grant1: Option<Reply>, later: &str) -> std::syn
         }
     };
     // The sign-in and the conditions of P2c's "Claiming", read each pass.
+    let (github, template, profile) = (real::github(&[("acme", LOGIN)]), template(), profile());
     for _ in 0..5000 {
-        fake.on("github", Reply::ok(real::github(&[("acme", LOGIN)])));
-        fake.on("templates show", Reply::ok(template()));
-        fake.on("profile show", Reply::ok(profile()));
+        fake.on("github", Reply::ok(github.clone()));
+        fake.on("templates show", Reply::ok(template.clone()));
+        fake.on("profile show", Reply::ok(profile.clone()));
     }
     for _ in 0..10 {
         fake.on(

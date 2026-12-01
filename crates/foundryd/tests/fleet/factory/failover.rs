@@ -816,10 +816,11 @@ fn vims_with_a_turn_and_a_gate(result: &str) -> Arc<FakeVims> {
             fake.when(command, needle, reply.clone());
         }
     };
+    let (github, template, profile) = (real::github(&[("acme", LOGIN)]), template(), profile());
     for _ in 0..5000 {
-        fake.on("github", Reply::ok(real::github(&[("acme", LOGIN)])));
-        fake.on("templates show", Reply::ok(template()));
-        fake.on("profile show", Reply::ok(profile()));
+        fake.on("github", Reply::ok(github.clone()));
+        fake.on("templates show", Reply::ok(template.clone()));
+        fake.on("profile show", Reply::ok(profile.clone()));
     }
     for _ in 0..10 {
         fake.on(
