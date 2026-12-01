@@ -181,7 +181,7 @@ Press **More** in the header, right-click a terminal anywhere it is listed, long
 - **End** the terminal, or **Clear** it once it has ended, and **Clear N ended in** the workspace.
 - **Archive** the workspace.
 
-Only a workspace on this machine gets the new entries. End, clear and archive show for any machine Foundry can reach.
+A workspace on this machine or on any online machine gets the new entries, and Foundry starts them on the machine that owns it; one on an offline or unknown machine does not. End, clear and archive show for any machine Foundry can reach.
 
 ## End, clear and archive
 

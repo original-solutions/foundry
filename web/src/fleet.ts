@@ -399,8 +399,9 @@ const atRest = (glyph: Glyph): boolean => glyph === "done" || glyph === "failed"
 export function rows(workspace: WorkspaceView): Row[] {
   const run = workspace.factory;
   const stage = run && runStage(run);
+  const staged = (glyph: Glyph): boolean => !!run && !!stage && atRest(glyph);
   const told = (label: string, glyph: Glyph, owned: string): Pick<Row, "label" | "fullLabel"> => {
-    if (!run || !stage || !atRest(glyph)) return { label, fullLabel: label };
+    if (!run || !stage || !staged(glyph)) return { label, fullLabel: label };
     const live = glyph === "ready" && run.held === undefined;
     const fullLabel = live ? `${label} — ${stage.full}. ${owned}` : glyph === "failed" ? `${label} — ${stage.full}` : stage.full;
     return { label: stage.label, fullLabel };
@@ -408,7 +409,7 @@ export function rows(workspace: WorkspaceView): Row[] {
   return [
     ...workspace.sessions.map((s) => {
       const glyph = sessionGlyph[s.state];
-      return { terminal: s.terminal, session: s.id, name: s.name, title: s.title, since: s.since, now: busy.includes(glyph) ? s.now : undefined, said: rests.includes(glyph) ? s.said : undefined, ...told(sessionLabelIn(s.state, workspace.factory), glyph, "The factory runs this session and archives its workspace when the run moves on."), glyph };
+      return { terminal: s.terminal, session: s.id, name: s.name, title: s.title, since: staged(glyph) ? undefined : s.since, now: busy.includes(glyph) ? s.now : undefined, said: rests.includes(glyph) ? s.said : undefined, ...told(sessionLabelIn(s.state, workspace.factory), glyph, "The factory runs this session and archives its workspace when the run moves on."), glyph };
     }),
     ...workspace.shells.map((t) => {
       const glyph = terminalGlyph(t.state, t.exitCode);

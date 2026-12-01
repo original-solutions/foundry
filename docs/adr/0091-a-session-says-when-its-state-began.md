@@ -14,6 +14,7 @@ A board card shows how long each session has held its state, such as `Working 14
 - A Vims session's record is written again on each pass from what Vims says, which gives no time its state began, so it carries none.
 - A session that started before its machine was updated carries none until its state next changes.
 - A session whose owner is offline is shown as unreachable with no time, since when it became unreachable is not known and the time it carries is for the state it had.
+- A row that shows its factory run's step in place of its session's state shows no time, since the time is the session's and not the step's.
 - A state that needs you takes its colour once it has held for 30 minutes.
 
 ## Code
@@ -23,5 +24,6 @@ A board card shows how long each session has held its state, such as `Working 14
 - `crates/foundryd/src/sync/mod.rs`: `as_seen`
 - `crates/foundryd/src/factory/vims/worker/turns.rs`: `since`
 - `web/src/trail.ts`: `inState`
+- `web/src/fleet.ts`: `rows`
 - `web/src/Board.tsx`: `InState`
 - `web/src/Board.tsx`: `LONG_WAIT`
