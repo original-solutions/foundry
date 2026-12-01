@@ -4,8 +4,13 @@
  * with it there.
  */
 
+import { ApiError, get } from "./api";
+
 /** What New task says when the share the address names is not kept any more. */
 export const SHARE_GONE = "That share is gone. Shares are kept for a day.";
+
+/** What New task says when the share the address names is kept but could not be read. */
+export const SHARE_FAILED = "That share could not be read. Reload to try again.";
 
 /** The texts of a share; one not shared is empty. */
 export interface SharedText {
@@ -29,24 +34,23 @@ export function taskFromShare({ title, text, url }: SharedText): string {
 }
 
 /**
- * Share `id`'s task and its files, each read into a `File` with its name and type, or nothing when
- * the share, or any of its files, is gone or cannot be read.
+ * Share `id`'s task and its files, each read into a `File` with its name and type. `"gone"` when
+ * the daemon does not keep the share or one of its files (`404`), and `"failed"` when it could not
+ * be reached or could not read them, so the share may still be read later.
  */
-export async function readShare(id: string): Promise<{ task: string; files: File[] } | undefined> {
+export async function readShare(id: string): Promise<{ task: string; files: File[] } | "gone" | "failed"> {
   const base = `/api/shares/${encodeURIComponent(id)}`;
   try {
-    const response = await fetch(base);
-    if (!response.ok) return undefined;
-    const share = (await response.json()) as Share;
+    const share = (await get(base)) as unknown as Share;
     const files = await Promise.all(
       share.files.map(async (file, n) => {
         const read = await fetch(`${base}/files/${n}`);
-        if (!read.ok) throw new Error(`file ${n} of the share is gone`);
+        if (!read.ok) throw new ApiError(`file ${n} of the share could not be read`, read.status);
         return new File([await read.blob()], file.name, { type: file.type });
       }),
     );
     return { task: taskFromShare(share), files };
-  } catch {
-    return undefined;
+  } catch (error) {
+    return error instanceof ApiError && error.status === 404 ? "gone" : "failed";
   }
 }

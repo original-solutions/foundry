@@ -44,12 +44,13 @@ describe("readShare", () => {
       }),
     );
     const share = await readShare("s1");
-    expect(share?.task).toBe("Fix this");
-    expect(share?.files.map((f) => [f.name, f.type, f.size])).toEqual([
+    if (typeof share === "string") throw new Error(`the share was ${share}`);
+    expect(share.task).toBe("Fix this");
+    expect(share.files.map((f) => [f.name, f.type, f.size])).toEqual([
       ["a.png", "image/png", 3],
       ["b.txt", "text/plain", 2],
     ]);
-    expect(await share?.files[1].text()).toBe("hi");
+    expect(await share.files[1].text()).toBe("hi");
     expect(fetched).toEqual(["/api/shares/s1", "/api/shares/s1/files/0", "/api/shares/s1/files/1"]);
   });
 

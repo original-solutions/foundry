@@ -368,8 +368,10 @@ async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
         move || shares.sweep()
     })
     .await?;
-    let share_routes = api::shares::router(shares)
-        .layer(middleware::from_fn_with_state(api.clone(), api::same_site));
+    let share_routes = api::shares::router(shares).layer(middleware::from_fn_with_state(
+        api.clone(),
+        api::shares::same_site,
+    ));
     let factory_routes = api::factory::view_router(api::factory::View {
         store: store.clone(),
         peers: peers.clone(),

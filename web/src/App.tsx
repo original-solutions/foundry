@@ -13,7 +13,7 @@ import { useCommands } from "./commands";
 import { Launchpad } from "./Launchpad";
 import { NewSession } from "./NewSession";
 import { NewTask } from "./NewTask";
-import { readShare, SHARE_GONE } from "./share";
+import { readShare, SHARE_FAILED, SHARE_GONE } from "./share";
 import { SessionList, useSessionsList } from "./SessionList";
 import { StepsPanel, type StepsOf } from "./StepsPanel";
 import { beside, follow, type Split } from "./split";
@@ -295,13 +295,15 @@ function Layout() {
   const openChanges = (workspace: string, file?: string) => setChangesOf({ workspace, file });
   const openCreate = (task = "", machine = "") => setCreate({ open: true, task, machine });
   // A phone's share lands at `/?share=<id>`: New task opens with it, or empty saying it is gone, and the address drops it.
+  // A share that could not be read stays in the address, so a reload tries again.
   const shared = useRouterState({ select: (s) => (s.location.search as Record<string, unknown>).share });
   useEffect(() => {
     if (shared === undefined) return;
     let live = true;
     void readShare(String(shared)).then((share) => {
       if (!live) return;
-      setCreate(share ? { open: true, task: share.task, machine: "", files: share.files } : { open: true, task: "", machine: "", note: SHARE_GONE });
+      if (share === "failed") return setCreate({ open: true, task: "", machine: "", note: SHARE_FAILED });
+      setCreate(share === "gone" ? { open: true, task: "", machine: "", note: SHARE_GONE } : { open: true, task: share.task, machine: "", files: share.files });
       void navigate({ to: ".", search: (search: Record<string, unknown>) => ({ ...search, share: undefined }), replace: true });
     });
     return () => {
