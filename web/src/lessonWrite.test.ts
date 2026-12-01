@@ -6,24 +6,40 @@ type Tree = { [name: string]: string | Tree };
 interface World {
   permission: PermissionState;
   asked: { folder: string; mode: string | undefined }[];
+  opened: number;
   failWrite?: Error;
+  failClose?: Error;
 }
 
+const encoder = new TextEncoder();
+
 function file(name: string, parent: Tree, world: World) {
+  const bytes = () => encoder.encode(parent[name] as string);
   return {
     kind: "file" as const,
     name,
-    getFile: async () => ({ text: async () => parent[name] as string }),
-    createWritable: async () => {
-      let written = "";
+    getFile: async () => ({ size: bytes().length, text: async () => new TextDecoder().decode(bytes()) }),
+    createWritable: async ({ keepExistingData = false }: { keepExistingData?: boolean } = {}) => {
+      world.opened += 1;
+      let buffer = keepExistingData ? bytes() : new Uint8Array();
+      let at = 0;
       return {
         abort: async () => {},
+        seek: async (position: number) => {
+          at = position;
+        },
         write: async (data: string) => {
           if (world.failWrite) throw world.failWrite;
-          written += data;
+          const chunk = encoder.encode(data);
+          const next = new Uint8Array(Math.max(buffer.length, at + chunk.length));
+          next.set(buffer);
+          next.set(chunk, at);
+          buffer = next;
+          at += chunk.length;
         },
         close: async () => {
-          parent[name] = written;
+          if (world.failClose) throw world.failClose;
+          parent[name] = new TextDecoder("utf-8", { ignoreBOM: true }).decode(buffer);
         },
       };
     },
@@ -61,7 +77,7 @@ function folder(name: string, tree: Tree, world: World): FileSystemDirectoryHand
   } as unknown as FileSystemDirectoryHandle;
 }
 
-const world = (extra: Partial<World> = {}): World => ({ permission: "granted", asked: [], ...extra });
+const world = (extra: Partial<World> = {}): World => ({ permission: "granted", asked: [], opened: 0, ...extra });
 const l = (id: string, text: string) => ({ id, text });
 
 afterEach(() => vi.unstubAllGlobals());
@@ -127,6 +143,32 @@ describe("writeLessons", () => {
   it("throws NotFoundError when a library's skill folder is gone", async () => {
     const error = await writeLessons({ handle: folder("lib", {}, world()), path: "review" }, "review", [l("1", "- new")]).catch((e: unknown) => e);
     expect((error as DOMException).name).toBe("NotFoundError");
+  });
+
+  it("keeps the file's own bytes and appends after them", async () => {
+    const tree: Tree = { references: { "field-lessons.md": "\uFEFF# r\n- caf\u00e9\n" } };
+    await writeLessons({ handle: folder("review", tree, world()), path: "" }, "review", [l("1", "- new")]);
+    expect((tree.references as Tree)["field-lessons.md"]).toBe("\uFEFF# r\n- caf\u00e9\n\n- new");
+  });
+
+  it("appends with the file's CRLF line ends", async () => {
+    const tree: Tree = { references: { "field-lessons.md": "# r\r\n- old\r\n" } };
+    await writeLessons({ handle: folder("review", tree, world()), path: "" }, "review", [l("1", "- new\n  more"), l("2", "- next")]);
+    expect((tree.references as Tree)["field-lessons.md"]).toBe("# r\r\n- old\r\n\r\n- new\r\n  more\r\n\r\n- next");
+  });
+
+  it("opens nothing for writing when every lesson is already in the file, and still returns every id", async () => {
+    const w = world();
+    const tree: Tree = { references: { "field-lessons.md": "# r\n- a\n- b\n" } };
+    expect(await writeLessons({ handle: folder("review", tree, w), path: "" }, "review", [l("1", "- a"), l("2", "- b")])).toEqual(["1", "2"]);
+    expect(w.opened).toBe(0);
+    expect((tree.references as Tree)["field-lessons.md"]).toBe("# r\n- a\n- b\n");
+  });
+
+  it("passes the error of a failed close on", async () => {
+    const tree: Tree = { references: { "field-lessons.md": "# r\n" } };
+    await expect(writeLessons({ handle: folder("review", tree, world({ failClose: new DOMException("The disk is full.", "QuotaExceededError") })), path: "" }, "review", [l("1", "- new")])).rejects.toThrow("The disk is full.");
+    expect((tree.references as Tree)["field-lessons.md"]).toBe("# r\n");
   });
 
   it("passes the error of a failed write on", async () => {
