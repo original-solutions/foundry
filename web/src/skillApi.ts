@@ -12,7 +12,7 @@ export async function uploadSkill(tar: Uint8Array<ArrayBuffer> | Blob): Promise<
     if (status !== 201) throw refused(status, json);
     return json as SkillUploaded;
   } catch (error) {
-    if (stop.signal.aborted) throw new Error("The machine did not answer within 2 minutes. The skill may still have been added: check the library.", { cause: error });
+    if (stop.signal.aborted) throw new Error("The machine did not answer within 2 minutes. The skill may still have been added, but this browser did not keep its folder: import it again.", { cause: error });
     throw error;
   } finally {
     clearTimeout(timer);

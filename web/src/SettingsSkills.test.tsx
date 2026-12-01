@@ -512,6 +512,9 @@ describe("SettingsSkills library", () => {
     await waitFor(() => expect(calls).toHaveLength(1));
     expect(calls[0]!.url).toBe("/api/skills/k1/remove");
     expect(calls[0]!.init.method).toBe("POST");
+    expect(await screen.findByRole("button", { name: "Remove alpha" })).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Remove skill" })).toBeNull();
+    expect(within(screen.getByRole("listitem", { name: "alpha" })).queryByRole("alert")).toBeNull();
   });
 
   it("backs out of a remove with Cancel", async () => {
