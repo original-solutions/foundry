@@ -3231,6 +3231,33 @@ fn another_projects_stopped_workspace_is_shown_once_across_passes() {
 }
 
 #[test]
+fn another_projects_stop_vims_could_not_show_is_asked_about_again_and_counts_meanwhile() {
+    let rig = Rig::new();
+    rig.beside(
+        1,
+        serde_json::json!({
+            "role": "build", "source": "golden:g", "commit": "abc",
+            "attempts": {"create": 1, "stop": 1}, "vims_id": "wsp_g", "vcpu": 8,
+        }),
+    );
+    rig.fake.when("show", "wsp_g", Reply::timeout());
+    let Err(why) = Worker::room(&rig.paced(8, 100), false) else {
+        panic!("a workspace Vims does not answer for counts");
+    };
+    assert!(why.contains("8 of 8 vCPU in use"), "{why}");
+    rig.fake.when("show", "wsp_g", shown_gadgets("Running"));
+    let Err(why) = Worker::room(&rig.paced(8, 101), false) else {
+        panic!("a stop not seen through still counts");
+    };
+    assert!(why.contains("8 of 8 vCPU in use"), "{why}");
+    assert_eq!(
+        rig.calls_of("show").len(),
+        2,
+        "the stop is asked about again"
+    );
+}
+
+#[test]
 fn another_projects_workspace_shown_paused_after_its_stop_is_asked_about_again() {
     let rig = Rig::new();
     rig.beside(
