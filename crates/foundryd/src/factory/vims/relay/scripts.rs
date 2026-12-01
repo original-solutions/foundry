@@ -311,8 +311,8 @@ pub const PROMPT_SCRIPT: &str = concat!(
     r#"owned
 running
 journal_state
-if [ "$state" = starting ]; then
-  echo "the session has not started since its launch, so the first prompt was not typed"
+if [ "$state" != idle ]; then
+  echo "the session is $state, not idle, so the first prompt was not typed"
   exit 5
 fi
 claim "$dir/prompted" "the first prompt"
