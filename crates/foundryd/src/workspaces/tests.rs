@@ -6146,9 +6146,26 @@ async fn sweep_removes_the_files_folder_an_archive_left_and_keeps_a_live_workspa
 
     assert!(folders[0].join("shot.png").exists(), "a live workspace's");
     assert!(!folders[1].exists(), "an archived workspace's");
-    assert!(!gone.exists(), "a workspace with no record");
+    assert!(gone.exists(), "a workspace with no record is left");
     assert!(stray.exists(), "a folder that is no workspace's is left");
     assert!(logs.text().contains("notes"), "{}", logs.text());
+}
+
+/// A store made again over the same data directory holds no workspace records: a files folder
+/// is then not known to be an archived workspace's, so it is kept.
+#[tokio::test]
+async fn sweep_over_a_fresh_store_keeps_a_live_workspaces_files() {
+    let setup = Setup::new();
+    let remote = setup.project(&[("README.md", "hello\n")]);
+    let id = setup.create(&remote, "main", "live").await;
+    let kept = setup.workspaces.keep_file(id, write_shot).await.unwrap().unwrap();
+    let fresh = Arc::new(Mutex::new(
+        Store::open(setup.data.path().join("fresh.db")).unwrap(),
+    ));
+
+    setup.workspaces_as(setup.me, fresh).sweep().await.unwrap();
+
+    assert!(kept.exists(), "{}", kept.display());
 }
 
 #[tokio::test]
