@@ -92,13 +92,16 @@ Files are not kept in the box's draft. Closing the dialog drops them.
 
 On a phone, share a screenshot, a photo, a file, a link or some text to Foundry, and the New task dialog opens with it already in it. Shared text becomes the task: the title, the text and the link, one per line, with the link left out when the text already holds it. Shared files are attached, as in [Attach images and files](#attach-images-and-files). Add what Claude should do and press **Start**.
 
-The share is kept on the machine the phone reached for a day. Open it later than that and New task opens empty, saying "That share is gone. Shares are kept for a day." A share can hold up to 10 files of up to 25 MB each. A larger file, or an eleventh, is refused and nothing is kept.
+The share is kept on the machine the phone reached for a day. Open it later than that and New task opens empty, saying "That share is gone. Shares are kept for a day." If the machine cannot read a share it still keeps, New task says "That share could not be read. Reload to try again." and the share stays in the address, so reloading the page tries again. A share can hold up to 10 files of up to 25 MB each. A larger file, or an eleventh, is refused and nothing is kept.
 
 ### Android
 
-1. Open Foundry over HTTPS in Chrome. A browser installs a web app, and so puts it in the share sheet, only over HTTPS, and Foundry's own address is plain `http`. On the machine, `tailscale serve --bg 7433` (or your `FOUNDRY_PORT`) serves it at `https://<machine>.<tailnet>.ts.net/`.
-2. In Chrome's menu, press **Add to Home screen**, then **Install**.
-3. Share from any app. Foundry is in the share sheet.
+Foundry must be open over HTTPS. A browser installs a web app, and so puts it in the share sheet, only over HTTPS, and Foundry's own address is plain `http`. Putting a machine behind HTTPS is a setup step of its own, which this guide does not cover yet. The usual way, `tailscale serve`, does not work with Foundry today: it serves the machine at its `<machine>.<tailnet>.ts.net` name, and Foundry answers only to its short name, its addresses and `localhost`, so it refuses every request there.
+
+Once Foundry is open over HTTPS:
+
+1. In Chrome's menu, press **Add to Home screen**, then **Install**.
+2. Share from any app. Foundry is in the share sheet.
 
 ### iPhone
 
