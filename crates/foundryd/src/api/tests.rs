@@ -4751,6 +4751,52 @@ fn choose(project: ProjectId, name: &str) -> serde_json::Value {
     })
 }
 
+const PROVISIONING: &str = "factory:\n  provision:\n    - echo hi\n";
+
+#[tokio::test]
+async fn a_create_whose_setup_cannot_start_is_201_with_the_workspace_and_its_error_hidden() {
+    let holder = PathBuf::from("/no/such/https://u:s3cret@example.com/foundry-holder");
+    let daemon = Daemon::start(TURN, holder, &[]).await;
+    let project = daemon.project_with(&[(".dw/config.yml", PROVISIONING)]);
+    let reply = daemon
+        .call(
+            "POST",
+            "/api/workspaces",
+            Some(serde_json::json!({"project": project, "base": "main", "name": "no holder"})),
+        )
+        .await;
+    assert_eq!(reply.status, 201, "{}", reply.body);
+    let json = reply.json();
+    assert_eq!(keys_of(&json), ["error", "id"], "{json}");
+    let error = json["error"].as_str().unwrap();
+    assert!(error.contains("could not be started"), "{error}");
+    assert!(!reply.body.to_string().contains("s3cret"), "{}", reply.body);
+    let made = daemon
+        .workspace_named("no holder")
+        .expect("the workspace is kept");
+    assert_eq!(json["id"], serde_json::json!(made.id));
+}
+
+#[tokio::test]
+async fn a_choose_create_whose_setup_cannot_start_is_201_with_its_machine_and_error() {
+    let holder = PathBuf::from("/no/such/https://u:s3cret@example.com/foundry-holder");
+    let daemon = Daemon::start(TURN, holder, &[]).await;
+    let project = daemon.project_with(&[(".dw/config.yml", PROVISIONING)]);
+    daemon.list_me("studio");
+    daemon.limit(daemon.me, 4, 1.0);
+    daemon.sample(daemon.me, 1, 0.3);
+    let reply = daemon
+        .call("POST", "/api/workspaces", Some(choose(project, "chosen")))
+        .await;
+    assert_eq!(reply.status, 201, "{}", reply.body);
+    let json = reply.json();
+    assert_eq!(keys_of(&json), ["error", "id", "machine"], "{json}");
+    assert_eq!(json["machine"], serde_json::json!(daemon.me));
+    let error = json["error"].as_str().unwrap();
+    assert!(error.contains("could not be started"), "{error}");
+    assert!(!reply.body.to_string().contains("s3cret"), "{}", reply.body);
+}
+
 #[tokio::test]
 async fn choose_makes_the_workspace_on_a_machine_under_its_limits_and_answers_which() {
     let daemon = Daemon::new(TURN).await;
