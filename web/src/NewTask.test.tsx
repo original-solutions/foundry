@@ -274,6 +274,26 @@ describe("NewTask", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
+  it.each([
+    ["the machine picked", "m2"],
+    ["Foundry choosing, with each item's own prompt", "choose"],
+  ])("starts each item of a split list on %s", async (_, picked) => {
+    const placement = (prompt: string) => (picked === "choose" ? { machine: "choose", model: "opus", prompt } : { machine: picked });
+    const calls = fleetOf(json(201, { id: "w7", machine: "m2" }), json(201, { id: "s7" }), json(201, { id: "w8", machine: "m2" }), json(201, { id: "s8" }));
+    await renderApp(<Harness />);
+
+    const dialog = await show();
+    const machine = (await within(dialog).findByLabelText("Machine")) as HTMLSelectElement;
+    fireEvent.change(taskBox(dialog), { target: { value: "- Fix the footer\n- Tidy the README" } });
+    fireEvent.change(machine, { target: { value: picked } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Split into 2 tasks" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Start 2" }));
+
+    await waitFor(() => expect(calls).toHaveLength(4));
+    expect(calls[0]).toEqual({ url: "/api/workspaces", method: "POST", body: { project: "p1", base: "", name: "fix the footer", ...placement("Fix the footer") } });
+    expect(calls[2]).toEqual({ url: "/api/workspaces", method: "POST", body: { project: "p1", base: "", name: "tidy the readme", ...placement("Tidy the README") } });
+  });
+
   it("opens set to the machine it was given, as the machines view asks for one", async () => {
     const calls = fleetOf(json(201, { id: "w9", machine: "m2" }), json(201, { id: "s9" }));
     await renderApp(<Harness machine="m2" />);
