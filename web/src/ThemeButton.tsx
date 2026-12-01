@@ -3,7 +3,6 @@ import type { MouseEvent } from "react";
 import { flushSync } from "react-dom";
 import { setTheme, useTheme, type Theme } from "./theme";
 
-/** Flips between the dark and light themes. The new theme spreads out from the button as a circle. */
 export function ThemeButton({ className = "" }: { className?: string }) {
   const theme = useTheme();
   const next: Theme = theme === "dark" ? "light" : "dark";
@@ -47,7 +46,6 @@ export function ThemeButton({ className = "" }: { className?: string }) {
   );
 }
 
-/** Three sliders, each at a different setting: Settings' icon, in the palette and the link beside the theme button. Not a gear, which beside the sun reads as a second sun. */
 export function SettingsIcon({ className = "size-4" }: { className?: string }) {
   return (
     <svg viewBox="0 0 16 16" className={className} fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
@@ -59,7 +57,6 @@ export function SettingsIcon({ className = "size-4" }: { className?: string }) {
   );
 }
 
-/** The sliders that link to Settings, beside the theme button in the sidebar's header and at the rail's foot. */
 export function SettingsLink({ onClick }: { onClick?: () => void }) {
   return (
     <Link to="/settings" aria-label="Settings" title="Settings" onClick={onClick} className="rounded p-1 text-neutral-400 hover:bg-neutral-800 hover:text-neutral-200">

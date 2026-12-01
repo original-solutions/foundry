@@ -15,7 +15,6 @@ describe("SettingsSummary", () => {
     const row = link.parentElement!;
     expect(row.textContent).toContain(line);
     expect(row.textContent!.indexOf(line)).toBeLessThan(row.textContent!.indexOf("Factory settings"));
-    // The line itself is not the link.
     expect(row.getAttribute("href")).toBeNull();
     expect(screen.queryByText(/Settings for every project/)).toBeNull();
   });

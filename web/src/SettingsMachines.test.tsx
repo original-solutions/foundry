@@ -21,7 +21,6 @@ const laptopFirst = settings({
   priority: [OTHER, ME],
 });
 
-/** A sample of `owner` with the update fields given. */
 function at(owner: string, version: number, update: Partial<Pick<MachineSample, "version" | "update_ready">> = {}): AnyRecord {
   const r = sample(owner, version) as AnyRecord & { kind: "machine_sample" };
   return { ...r, body: { ...r.body, ...update } };
@@ -34,7 +33,6 @@ function show(given: SharedSettings = laptopFirst, online?: string[], extra: Any
   return renderApp(<SettingsMachines {...pageProps({ state: { ...emptyState, synced: true, settings: given }, machines, here: ME })} />);
 }
 
-/** Shows the page over settings the test can change, as the events socket would. */
 async function live(start: SharedSettings = laptopFirst) {
   let change: (next: SharedSettings) => void = () => {};
   function Live() {
@@ -100,7 +98,6 @@ describe("SettingsMachines", () => {
       await waitFor(() => expect(calls).toEqual([{ url: "/api/machines/priority", method: "POST", body: { order: [ME, OTHER] } }]));
     });
 
-    // With three machines a wrong neighbour no longer looks right: each move swaps with the next one.
     it.each([
       ["laptop", "up", ["machine-2", "machine-1", "machine-3"]],
       ["desk", "up", ["machine-1", "machine-3", "machine-2"]],
@@ -147,7 +144,6 @@ describe("SettingsMachines", () => {
       expect(moveButton("studio", "down").disabled).toBe(false);
       expect(calls).toHaveLength(1);
 
-      // Another machine moves it back: nothing is pending, so the moves are on.
       change(laptopFirst);
       expect(names()).toEqual(["laptop", "studio"]);
       expect(moves().filter((b) => b.disabled).map((b) => b.getAttribute("aria-label"))).toEqual(["Move laptop up in the coordinator order", "Move studio down in the coordinator order"]);

@@ -7,7 +7,6 @@ afterEach(() => vi.unstubAllGlobals());
 
 const input = { project: "p1", base: "", name: "look at this", where: { on: "here" as const }, model: "opus", prompt: "Look at this" };
 
-/** Stubs `fetch` with `answers` in order and records each request's url and method. */
 function stub(...answers: Response[]) {
   const calls: { url: string; method: string }[] = [];
   vi.stubGlobal(

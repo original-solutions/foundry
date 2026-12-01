@@ -36,7 +36,6 @@ describe("linksIn", () => {
   });
 });
 
-/** A buffer row as xterm keeps it: cells with their characters and widths, and whether it carries on the row above. */
 function row(text: string, wrapped = false, wide: number[] = []): Row {
   const cells: { chars: string; width: number }[] = [];
   for (const [i, ch] of [...text].entries()) {
@@ -58,7 +57,6 @@ describe("rowText", () => {
   it("counts a wide character as the two cells it takes", () => {
     const { text, cells } = rowText(() => row("🧠 a.ts", false, [0]), 0);
     expect(text).toBe("🧠 a.ts");
-    // The emoji is two UTF-16 units in one wide cell; the space after it is in cell 2.
     expect(cells[2]).toEqual({ x: 2, y: 0 });
     expect(cells[3]).toEqual({ x: 3, y: 0 });
   });

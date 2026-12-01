@@ -8,7 +8,6 @@ import { setTheme } from "./theme";
 
 type Screen = Parameters<typeof useCommands>[0]["screen"];
 
-/** Every command the palette offers on `screen`, as buttons that run it, with the path the router is on. */
 function Palette({ screen: on }: { screen: Screen }) {
   const commands = useCommands({ screen: on, onNext: vi.fn(), onCreate: vi.fn(), onKeys: vi.fn(), onSessions: vi.fn() });
   const path = useRouterState({ select: (s) => s.location.pathname });

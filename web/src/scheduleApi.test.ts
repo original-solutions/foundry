@@ -20,7 +20,6 @@ const schedule: Schedule = {
   fired: null,
 };
 
-/** 2026-12-01 09:00 in Brisbane, which keeps UTC+10 all year. */
 const TUE_9AM_BRISBANE = Date.UTC(2026, 10, 30, 23, 0);
 
 describe("schedule calls", () => {
@@ -120,14 +119,12 @@ describe("schedule fields", () => {
   });
 
   it("drops words from the end of a name until its branch is 40 bytes at most, as the daemon counts them", () => {
-    // Cyrillic letters are 2 bytes each: the first five words make 64 bytes once made a branch.
     expect(scheduleStem("проверяй размер базы данных каждый")).toBe("проверяй размер базы");
     expect(bytes("проверяй размер базы")).toBeLessThanOrEqual(40);
   });
 
   it("keeps a name whose branch is exactly 40 bytes, and cuts one of 41", () => {
     expect(scheduleStem("a".repeat(40))).toBe("a".repeat(40));
-    // 20 Cyrillic letters are 40 bytes; one more ASCII letter makes 41.
     expect(scheduleStem("д".repeat(20))).toBe("д".repeat(20));
     expect(scheduleStem("д".repeat(20) + "a")).toBe("д".repeat(20));
     expect(scheduleStem("a".repeat(41))).toBe("a".repeat(40));

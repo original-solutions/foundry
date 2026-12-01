@@ -4,13 +4,7 @@ import { jumpKey } from "./JumpPalette";
 import type { Needing } from "./needing";
 import { StateGlyph } from "./StateGlyph";
 
-/**
- * How the open terminal `terminal` stands for the strip, `needs` saying whether it needs you now:
- * `"needing"` while it does, `"answered"` once it stopped needing you while open, and nothing when
- * it has not needed you since it was opened (or no terminal is open).
- */
 export function useOpenStanding(terminal: string | undefined, needs: boolean): "needing" | "answered" | undefined {
-  // The terminal that needed you while open, until another one is opened.
   const [asked, setAsked] = useState<string>();
   const now = needs ? terminal : asked === terminal ? asked : undefined;
   if (now !== asked) setAsked(now);
@@ -19,25 +13,14 @@ export function useOpenStanding(terminal: string | undefined, needs: boolean): "
   return asked === terminal ? "answered" : undefined;
 }
 
-/** The key that goes to the next terminal that needs you, from anywhere. */
 export const nextKey = jumpKey === "⌘K" ? "⌘J" : "Ctrl J";
 
-/**
- * The one way into what needs you, at the head of every page while anything does: a strip that
- * says how many need you and leads to the next, by its workspace and what it asks. From a view
- * with no terminal open it leads to the first in the board's order; over a terminal (`open`), to
- * the one after it. It stays quiet while the open terminal still needs you, since that one comes
- * first; once it no longer does (you answered it), it fills and glows once, so the next one is the
- * obvious move. The whole strip is the link, so a thumb finds it on a phone.
- */
 export function NextUp({ next, others, open }: { next: Needing; others: number; open?: "needing" | "answered" }) {
   const answered = open === "answered";
   const count = `${others} ${open === "needing" ? "more " : ""}${others === 1 ? "needs" : "need"} you`;
-  // A factory run's whole reason: the strip has the room, and cuts it itself.
   const asks = next.now?.text ?? next.fullLabel;
   return (
     <Link
-      // A new element when it fills, so its glow plays once then.
       key={String(answered)}
       to="/terminals/$terminalId"
       params={{ terminalId: next.terminal }}

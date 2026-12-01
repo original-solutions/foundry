@@ -28,7 +28,6 @@ describe("remember", () => {
   });
 
   it("says a machine was heard only once a newer sample arrives than the one it was first seen with", () => {
-    // The first sample may be old news (an offline machine's last word), so it is not "heard".
     let h = remember({}, [sample(ME, 7)], 1_000);
     expect(h[ME].heard).toBeUndefined();
     h = remember(h, [sample(ME, 8)], 6_000);

@@ -5,26 +5,14 @@ import { reloadIfStale } from "./fresh";
 import { remember, type History } from "./samples";
 import { Backoff, socketUrl } from "./socket";
 
-/** The link to the daemon: since when it was lost, when it is tried next, and how many tries failed. */
 export interface Link {
-  /** When the socket that last sent something closed, or the first try failed; none while live. */
   lostAt?: number;
-  /** When the next try opens; none while one is under way. */
   retryAt?: number;
-  /** Closes since the daemon last sent something. */
   tries: number;
-  /** Once live again after being lost: for how long it was lost, and when it came back. */
   back?: { after: number; at: number };
-  /** Tries now instead of waiting out the backoff. */
   retry: () => void;
 }
 
-/**
- * The synced state from `/api/events`, reconnecting with a short backoff after a close, and each
- * machine's samples as they arrived while this page was open (up to `SAMPLES_WINDOW`), and the
- * link: lost from a close until the daemon sends something again. Each time the socket opens
- * again, the page reloads if the daemon now serves a newer bundle (`reloadIfStale`).
- */
 export function useFleet() {
   const [state, setState] = useState(emptyState);
   const [samples, setSamples] = useState<History>({});
@@ -49,8 +37,6 @@ export function useFleet() {
         opened = true;
       };
       socket.onmessage = (event) => {
-        // The backoff resets only once the daemon has sent something, so a socket that opens and
-        // fails at once is not retried every 500 ms.
         backoff.reset();
         setLink((current) => {
           if (current.lostAt === undefined) return current;
@@ -63,9 +49,7 @@ export function useFleet() {
           const records = message.type === "state" ? message.records : message.type === "record" ? [message.record] : [];
           const now = Date.now();
           setSamples((history) => remember(history, records, now));
-        } catch {
-          // A frame that is not a message is skipped.
-        }
+        } catch {}
       };
       socket.onclose = () => {
         setConnected(false);
@@ -77,7 +61,6 @@ export function useFleet() {
       };
     };
     retryNow.current = () => {
-      // Only while waiting: a try under way is not doubled.
       if (stopped || timer === undefined) return;
       clearTimeout(timer);
       setLink(({ lostAt, tries }) => ({ lostAt, tries }));

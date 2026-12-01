@@ -6,7 +6,6 @@ import { urgency } from "./labels";
 import { glyphColour, shapes } from "./StateGlyph";
 import { factoryStatus, ME, sample, session, settings, terminal, workspace } from "./test-fixtures";
 
-/** One workspace "tidy" with one opus session in `state`, plus whatever `more` adds. */
 function world(state: SessionState, more: AnyRecord[] = []) {
   return fleet([sample(ME, 1), workspace(ME, "w1", "tidy"), terminal(ME, "t1", "w1"), session(ME, "s1", "w1", "t1", state), ...more], settings());
 }
@@ -62,7 +61,6 @@ describe("alertsFor and the factory", () => {
   const RUN = "original-solutions__foundry__162__1";
   const live = factoryStatus("p1", { [RUN]: ["w1"] });
   const held = factoryStatus("p1", {}, { [RUN]: { kind: "stuck", workspaces: ["w1"] } });
-  /** Project p1's factory is switched on. */
   const on = { p1: { on: true, logins: ["bot"], login: "bot", paused: false, priority: "normal" as const } };
 
   it("raises nothing when a live factory run's session waits, is stuck or fails, since the factory tends it", () => {
@@ -85,19 +83,16 @@ describe("alertsFor and the factory", () => {
     const told = alertsFor(quiet.seen, withFactory(world("stuck"), held));
     expect(told.alerts.map((a) => a.body)).toEqual(["opus is stuck: no output for 10 minutes"]);
     expect(alertsFor(told.seen, withFactory(world("stuck"), held)).alerts).toEqual([]);
-    // Let go again, the run's stuck session is the factory's once more: no news.
     expect(alertsFor(told.seen, withFactory(world("stuck"), live)).alerts).toEqual([]);
   });
 
   it("raises nothing while a resend has dropped a tended run's mark, and raises once its run is held up", () => {
     const tended = alertsFor(alertsFor(undefined, withFactory(world("working"), live)).seen, withFactory(world("stuck"), live));
     expect(tended.alerts).toEqual([]);
-    // A state resend: the statuses are gone until they follow it, while p1's factory stays on.
     const bare = alertsFor(tended.seen, withFactory(world("stuck"), {}, on));
     expect(bare.alerts).toEqual([]);
     expect(alertsFor(bare.seen, withFactory(world("stuck"), live)).alerts).toEqual([]);
     expect(alertsFor(bare.seen, withFactory(world("stuck"), held)).alerts.map((a) => a.body)).toEqual(["opus is stuck: no output for 10 minutes"]);
-    // A session that moves on meanwhile is news by the usual rules.
     expect(alertsFor(bare.seen, withFactory(world("failed"), {}, on)).alerts.map((a) => a.body)).toEqual(["opus failed"]);
   });
 
@@ -114,7 +109,6 @@ describe("alertsFor and the factory", () => {
     const tended = alertsFor(alertsFor(undefined, withFactory(world("working"), live)).seen, withFactory(world("stuck"), live));
     const bare = alertsFor(tended.seen, withFactory(world("stuck"), {}, on));
     expect(alertsFor(bare.seen, withFactory(world("stuck"), factoryStatus("p1", {}), on)).alerts.map((a) => a.body)).toEqual(["opus is stuck: no output for 10 minutes"]);
-    // The run ended with no resend between: the same.
     expect(alertsFor(tended.seen, withFactory(world("stuck"), factoryStatus("p1", {}))).alerts.map((a) => a.body)).toEqual(["opus is stuck: no output for 10 minutes"]);
   });
 

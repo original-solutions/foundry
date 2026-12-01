@@ -3,7 +3,6 @@ import { createElement, StrictMode, type ReactNode } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { ComposerDraftsContext, ComposerDraftsProvider, createComposerDrafts, useComposerDraft, type Draft } from "./composerDraft";
 
-/** A fresh store for one test, and a way to open a box on it: every box of the test shares its drafts. */
 function boxes(strict = false) {
   const store = createComposerDrafts();
   const wrapper = ({ children }: { children: ReactNode }) => {

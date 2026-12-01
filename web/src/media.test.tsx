@@ -3,7 +3,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { matches, MD, useMediaQuery } from "./media";
 import { useWide } from "./Peek";
 
-/** A `matchMedia` whose answer for `query` is `on()` (and `false` for any other), keeping the `change` listeners added through it. */
 function stubMedia(query: string, on: () => boolean) {
   const listeners = new Set<() => void>();
   const added = vi.fn((_: string, f: () => void) => listeners.add(f));

@@ -21,12 +21,10 @@ describe("TabStrip", () => {
     await renderApp(<TabStrip workspace={machine.workspaces[0]} machine={machine} active="t1" changed={new Set()} />);
     const tab = screen.getByRole("tab");
     for (const look of ["shrink", "min-w-0", "overflow-hidden"]) expect(tab.classList.contains(look)).toBe(true);
-    // Beside the name on a phone, the strip takes two shares of the room to the name's one, so its state still reads.
     expect(screen.getByRole("tablist").classList.contains("max-md:grow-[2]")).toBe(true);
     expect(within(tab).getByText(/opus/).closest(".max-md\\:hidden")).not.toBeNull();
     const label = within(tab).getByText("Ready");
     expect(label.classList.contains("truncate")).toBe(true);
-    // It keeps its whole width while the name has room to give, and is cut only when it alone is wider than the tab.
     expect(label.classList.contains("shrink-0")).toBe(true);
     expect(label.classList.contains("max-w-[calc(100%-1.3125rem)]")).toBe(true);
   });
@@ -43,7 +41,6 @@ describe("TabStrip and the factory", () => {
     const open = screen.getByRole("tab", { name: /^opus/ });
     expect(open.getAttribute("title")).toBe(`fac/1027-2 / opus: Stuck · ${reason}`);
     expect(screen.getByRole("tab", { name: /^shell/ }).getAttribute("title")).toBe(`fac/1027-2 / shell: Stuck · ${reason}`);
-    // The open tab and the changed one say the label, cut to fit.
     expect(screen.getAllByText("Stuck · gate red: make check…")).toHaveLength(2);
     expect(screen.queryByText("Ended")).toBeNull();
   });

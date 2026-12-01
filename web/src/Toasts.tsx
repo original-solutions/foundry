@@ -8,16 +8,6 @@ import { Now } from "./Now";
 import { ReplyBox, unreached, useReply } from "./Said";
 import { glyphText, StateGlyph } from "./StateGlyph";
 
-/**
- * News from the sessions you are not looking at, while the page is in front: a session that
- * finishes its turn or comes to need you slides in a card at the top right (the top on a phone)
- * with what Claude said or asks, to open, or to answer on the spot when it rests on this machine,
- * without leaving the terminal you are in. A finished turn's card goes by itself after `TOAST_MS`
- * unless the pointer or the keyboard is on it; one that needs you stays while the session waits.
- * A card leaves once its session moves on or its terminal is opened. Which news becomes a card is
- * `useAlerts`' choice, so the same event never also raises a desktop alert. A screen reader hears
- * the same news from `Announcer`, so the cards are not a live region.
- */
 export function Toasts({
   news,
   machines,
@@ -26,14 +16,10 @@ export function Toasts({
   covered,
   onOpen,
 }: {
-  /** The news routed to cards, from `useAlerts`. */
   news: News | undefined;
   machines: MachineView[];
-  /** This daemon's machine: only its sessions can be answered from here. */
   here: string | undefined;
-  /** The terminals on screen, whose news needs no card. */
   onScreen: string[];
-  /** Sessions the catch-up lists: their line there is live, so they get no card of their own. */
   covered: string[];
   onOpen: (terminal: string) => void;
 }) {
@@ -73,7 +59,6 @@ function Card({ live, canReply, onOpen, onGone }: { live: Live; canReply: boolea
   const { toast, row } = live;
   const urgent = needsYou.includes(row.glyph);
   const answer = useReply(toast.terminal, onGone);
-  // Held while the pointer rests on the card, the keyboard is in it or a reply is begun, so a reply is never cut off.
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
   const held = hovered || focused || answer.draft !== "" || answer.trouble;
