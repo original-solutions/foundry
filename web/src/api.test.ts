@@ -147,7 +147,7 @@ describe("the machines", () => {
 });
 
 describe("createWorkspace", () => {
-  it("names the machine only when one is picked", async () => {
+  it("sends the machine's key only for a machine, and the model and prompt only for a choice", async () => {
     const sent: unknown[] = [];
     vi.stubGlobal(
       "fetch",
@@ -156,12 +156,18 @@ describe("createWorkspace", () => {
         return json(201, { id: "w1" });
       }),
     );
-    await createWorkspace({ project: "p1", base: "main", name: "here" });
-    await createWorkspace({ project: "p1", base: "main", name: "there", machine: "m2" });
+    await createWorkspace({ project: "p1", base: "main", name: "here", where: { on: "here" } });
+    await createWorkspace({ project: "p1", base: "main", name: "there", where: { on: "machine", machine: "m2" } });
+    await createWorkspace({ project: "p1", base: "main", name: "any", where: { on: "choose", model: "opus", prompt: "do it" } });
+    await createWorkspace({ project: "p1", base: "main", name: "any2", where: { on: "choose", model: "opus" } });
     expect(sent).toEqual([
       { project: "p1", base: "main", name: "here" },
       { project: "p1", base: "main", name: "there", machine: "m2" },
+      { project: "p1", base: "main", name: "any", machine: "choose", model: "opus", prompt: "do it" },
+      { project: "p1", base: "main", name: "any2", machine: "choose", model: "opus" },
     ]);
+    expect(Object.keys(sent[0] as object)).toEqual(["project", "base", "name"]);
+    expect(Object.keys(sent[3] as object)).not.toContain("prompt");
   });
 });
 
