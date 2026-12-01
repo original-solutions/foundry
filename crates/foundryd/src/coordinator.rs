@@ -1653,11 +1653,10 @@ fn project_host(
             return breaks(rules::NO_TOKEN.to_owned(), Some(field::LOGIN));
         }
     }
-    let (Some(owner), Some(repo)) = (rules::owner_of(&entry.repo), github_repo(&entry.repo)) else {
+    let (Some(_), Some(repo)) = (rules::owner_of(&entry.repo), github_repo(&entry.repo)) else {
         return breaks(rules::OWNER_NOT_LISTED.to_owned(), Some(field::OWNERS));
     };
     let ask = VimsAsk {
-        owner,
         repo,
         login: turning_on.then_some(written),
         template: options.template().unwrap_or_default().to_owned(),

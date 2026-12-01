@@ -674,7 +674,6 @@ fn the_source_at_each_check(sources: &str) -> (Option<String>, Option<String>, b
     vims.on("profile show", Reply::ok(r#"{"skills":["factory-build"]}"#));
     vims.on("templates show", Reply::ok(template.clone()));
     let ask = crate::factory::vims::rules::VimsAsk {
-        owner: "acme".into(),
         repo: "acme/widgets".into(),
         login: Some("tomkaczocha".into()),
         template: "widgets".into(),
@@ -714,6 +713,7 @@ fn the_source_at_each_check(sources: &str) -> (Option<String>, Option<String>, b
         links: vec![crate::factory::vims::GithubLink {
             owner: Some("acme".into()),
             login: "tomkaczocha".into(),
+            repos: None,
         }],
     });
     let readiness = match crate::factory::vims::room::ready(&vims, &ask, &github) {
