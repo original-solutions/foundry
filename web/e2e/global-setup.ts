@@ -47,9 +47,11 @@ function git(cwd: string, ...args: string[]) {
   );
 }
 
+const hasExited = (child: ChildProcess) => child.exitCode !== null || child.signalCode !== null;
+
 function exited(child: ChildProcess): Promise<void> {
   return new Promise((resolve) => {
-    if (child.exitCode !== null || child.signalCode !== null) return resolve();
+    if (hasExited(child)) return resolve();
     child.once("exit", () => resolve());
   });
 }
@@ -143,13 +145,16 @@ export default async function globalSetup() {
     const daemon = spawn(bin("foundryd"), ["run"], { env, stdio: ["ignore", "ignore", fd] });
     closeSync(fd);
     children.push(daemon);
+    const assertRunning = () => {
+      if (hasExited(daemon)) throw new Fatal(`the daemon exited: ${daemon.exitCode ?? daemon.signalCode}`);
+    };
     await until("the daemon to answer", async () => {
-      if (daemon.exitCode !== null || daemon.signalCode !== null) throw new Fatal(`the daemon exited: ${daemon.exitCode ?? daemon.signalCode}`);
+      assertRunning();
       return (await fetch(`http://127.0.0.1:${apiPort}/api/state`)).status === 200;
     });
     // A machine waits for peers' copies of the settings before it lists itself.
     await until("this machine in the machine list", async () => {
-      if (daemon.exitCode !== null || daemon.signalCode !== null) throw new Fatal(`the daemon exited: ${daemon.exitCode ?? daemon.signalCode}`);
+      assertRunning();
       const { me, machines } = (await (await fetch(`http://127.0.0.1:${apiPort}/api/machines`)).json()) as { me: string; machines: { id: string }[] };
       return machines.some((m) => m.id === me);
     });
