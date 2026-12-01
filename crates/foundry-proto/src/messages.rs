@@ -109,7 +109,7 @@ impl PeerMessage {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
 pub struct Capabilities {
     #[serde(default)]
     pub machine_settings: bool,
@@ -127,7 +127,7 @@ impl Capabilities {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum UiMessage {
     State {
@@ -135,22 +135,34 @@ pub enum UiMessage {
         records: Vec<AnyRecord>,
         settings: SharedSettings,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[cfg_attr(test, ts(optional))]
+        #[cfg_attr(any(test, feature = "ts"), ts(optional))]
         online: Option<Vec<MachineId>>,
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-        #[cfg_attr(test, ts(optional, as = "Option<BTreeMap<MachineId, MachineHeld>>"))]
+        #[cfg_attr(
+            any(test, feature = "ts"),
+            ts(optional, as = "Option<BTreeMap<MachineId, MachineHeld>>")
+        )]
         held: BTreeMap<MachineId, MachineHeld>,
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-        #[cfg_attr(test, ts(optional, as = "Option<BTreeMap<MachineId, u16>>"))]
+        #[cfg_attr(
+            any(test, feature = "ts"),
+            ts(optional, as = "Option<BTreeMap<MachineId, u16>>")
+        )]
         protocols: BTreeMap<MachineId, u16>,
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-        #[cfg_attr(test, ts(optional, as = "Option<BTreeMap<MachineId, MachineStatus>>"))]
+        #[cfg_attr(
+            any(test, feature = "ts"),
+            ts(optional, as = "Option<BTreeMap<MachineId, MachineStatus>>")
+        )]
         status: BTreeMap<MachineId, MachineStatus>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[cfg_attr(test, ts(optional))]
+        #[cfg_attr(any(test, feature = "ts"), ts(optional))]
         acting: Option<MachineId>,
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-        #[cfg_attr(test, ts(optional, as = "Option<BTreeMap<MachineId, Capabilities>>"))]
+        #[cfg_attr(
+            any(test, feature = "ts"),
+            ts(optional, as = "Option<BTreeMap<MachineId, Capabilities>>")
+        )]
         capabilities: BTreeMap<MachineId, Capabilities>,
     },
     Record {
@@ -161,7 +173,7 @@ pub enum UiMessage {
         protocol: u16,
         settings: SharedSettings,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[cfg_attr(test, ts(optional))]
+        #[cfg_attr(any(test, feature = "ts"), ts(optional))]
         acting: Option<MachineId>,
     },
     FactoryStatus {
@@ -176,7 +188,7 @@ pub enum UiMessage {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
 pub enum MachineStatus {
     Online,

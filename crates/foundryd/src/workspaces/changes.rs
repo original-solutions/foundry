@@ -36,6 +36,7 @@ const COMMITS_AT_MOST: usize = 200;
 
 /// A workspace's changes since its base.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Changes {
     /// The branch the workspace was made from.
     pub base: String,
@@ -47,6 +48,7 @@ pub struct Changes {
 
 /// One commit, by its short hash and its subject.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Commit {
     pub hash: String,
     pub subject: String,
@@ -54,6 +56,7 @@ pub struct Commit {
 
 /// One changed path.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct FileChange {
     pub path: String,
     /// The path it was renamed from.
@@ -70,6 +73,7 @@ pub struct FileChange {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum FileStatus {
     Added,

@@ -152,8 +152,8 @@ use foundry_proto::factory::{
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::settings::{Edit, SettingKey, SharedSettings, Stamp, StampKey};
-use serde::Deserialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use super::carry::{self, Owner, Worker};
@@ -721,6 +721,15 @@ fn strings_of<'a>(value: &'a mut Value, texts: &mut Vec<&'a mut String>) {
     }
 }
 
+fn all_unreadable(mut value: Value) -> Value {
+    let mut texts = Vec::new();
+    strings_of(&mut value, &mut texts);
+    for text in texts {
+        *text = secrets::HIDDEN_UNREADABLE.to_owned();
+    }
+    value
+}
+
 /// Every string in `value` passed through `hide`, which reads the secret store each time it is
 /// called: the strings are joined by [`JOINT`] and hidden in one call, or each in a call of its
 /// own when one of them holds the joint's middle character or the hidden text no longer splits
@@ -832,22 +841,22 @@ impl View {
     /// every string of it given as [`HIDDEN_UNREADABLE`](secrets::HIDDEN_UNREADABLE) and
     /// `"unreadable": true`, so it is never answered as not made.
     async fn made(&self, value: Value) -> Value {
-        let mut shown = value.clone();
-        let (mut answer, unreadable) = match self.hidden(value).await {
-            Ok(hidden) => (hidden, false),
-            Err(_) => {
-                let mut texts = Vec::new();
-                strings_of(&mut shown, &mut texts);
-                for text in texts {
-                    *text = secrets::HIDDEN_UNREADABLE.to_owned();
-                }
-                (shown, true)
-            }
-        };
-        if let Some(fields) = answer.as_object_mut() {
-            fields.insert("unreadable".to_owned(), Value::Bool(unreadable));
+        let (answer, unreadable) = self.shown(value).await;
+        if !answer.is_object() {
+            return answer;
         }
-        answer
+        serde_json::json!(Written {
+            value: answer,
+            unreadable,
+        })
+    }
+
+    async fn shown(&self, value: Value) -> (Value, bool) {
+        let unread = value.clone();
+        match self.hidden(value).await {
+            Ok(hidden) => (hidden, false),
+            Err(_) => (all_unreadable(unread), true),
+        }
     }
 
     /// The `200` answer to a write that was made, as [`View::made`] gives it.
@@ -935,6 +944,42 @@ fn to_json(value: &impl serde::Serialize) -> Result<Value, ApiError> {
     })
 }
 
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct FactoryOverview {
+    settings: FactorySettings,
+    projects: Vec<FactoryProject>,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct FactoryProject {
+    id: ProjectId,
+    name: String,
+    factory: ProjectFactory,
+    writer: Option<MachineId>,
+    status: Option<FactoryStatus>,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct Written<T> {
+    #[serde(flatten)]
+    #[cfg_attr(test, ts(flatten))]
+    value: T,
+    unreadable: bool,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct ProjectFactorySaved {
+    #[cfg_attr(test, ts(as = "ProjectFactory"))]
+    factory: Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    default_login: Option<String>,
+}
+
 async fn overview(State(view): State<Arc<View>>) -> Result<Response, ApiError> {
     let online = view.peers.online();
     let (settings, believed) = on_store(&view.store, move |store| {
@@ -954,16 +999,16 @@ async fn overview(State(view): State<Arc<View>>) -> Result<Response, ApiError> {
             Some((writer, status)) => (Some(*writer), Some(status)),
             None => (None, None),
         };
-        projects.push(serde_json::json!({
-            "id": project.id,
-            "name": project.name,
-            "factory": to_json(&factory.with_legacy_login())?,
-            "writer": writer,
-            "status": to_json(&status)?,
-        }));
+        projects.push(FactoryProject {
+            id: project.id,
+            name: project.name.clone(),
+            factory: factory.with_legacy_login(),
+            writer,
+            status: status.cloned(),
+        });
     }
-    let fleet = settings.factory.clone().unwrap_or_default();
-    view.answer(serde_json::json!({ "settings": to_json(&fleet)?, "projects": projects }))
+    let settings = settings.factory.clone().unwrap_or_default();
+    view.answer(to_json(&FactoryOverview { settings, projects })?)
         .await
 }
 
@@ -1331,17 +1376,20 @@ async fn project_factory(
     // A login is no secret, but it is hidden like any string while the store reads, and is given in
     // the clear when the rest of the answer is unreadable.
     let default_login = default_login.filter(|login| secrets::is_login(login));
-    let mut value = serde_json::json!({ "factory": to_json(&factory.with_legacy_login())? });
-    if let Some(login) = &default_login {
-        value["default_login"] = Value::String(login.clone());
-    }
-    let mut answer = view.made(value).await;
-    if let Some(login) = default_login
-        && answer["unreadable"] == Value::Bool(true)
-    {
-        answer["default_login"] = Value::String(login);
-    }
-    Ok(Json(answer).into_response())
+    let saved = ProjectFactorySaved {
+        factory: to_json(&factory.with_legacy_login())?,
+        default_login,
+    };
+    let (value, unreadable) = view.shown(to_json(&saved)?).await;
+    let value = if unreadable {
+        to_json(&ProjectFactorySaved {
+            factory: all_unreadable(saved.factory),
+            default_login: saved.default_login,
+        })?
+    } else {
+        value
+    };
+    Ok(Json(to_json(&Written { value, unreadable })?).into_response())
 }
 
 /// `host:vims` as an edit sends it: every field, whole.
@@ -2145,6 +2193,34 @@ mod view_tests {
                 "{view}"
             );
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_view_and_a_project_edit_have_exactly_their_documented_keys() {
+        let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
+        let alone = &fleet[0];
+        alone.secrets.set(GITHUB_DEFAULT, "coord-bot").unwrap();
+        let (_, view) = alone.get("/api/factory").await;
+        let mut keys: Vec<&String> = view.as_object().unwrap().keys().collect();
+        keys.sort();
+        assert_eq!(keys, ["projects", "settings"], "{view}");
+        let mut keys: Vec<&String> = view["projects"][0].as_object().unwrap().keys().collect();
+        keys.sort();
+        assert_eq!(
+            keys,
+            ["factory", "id", "name", "status", "writer"],
+            "{view}"
+        );
+        let (status, answer) = alone
+            .post(
+                &project_path(),
+                Some(json!({ "on": true, "paused": false })),
+            )
+            .await;
+        assert_eq!(status, 200, "{answer}");
+        let mut keys: Vec<&String> = answer.as_object().unwrap().keys().collect();
+        keys.sort();
+        assert_eq!(keys, ["default_login", "factory", "unreadable"], "{answer}");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -3155,7 +3231,15 @@ mod view_tests {
             json!([crate::secrets::HIDDEN_UNREADABLE]),
             "{answer}"
         );
+        assert_eq!(
+            answer["factory"]["login"],
+            json!(crate::secrets::HIDDEN_UNREADABLE),
+            "{answer}"
+        );
         assert_eq!(answer["default_login"], json!("coord-bot"), "{answer}");
+        let mut keys: Vec<&String> = answer.as_object().unwrap().keys().collect();
+        keys.sort();
+        assert_eq!(keys, ["default_login", "factory", "unreadable"], "{answer}");
         assert_eq!(
             factory_of(alone).map(|f| f.logins),
             Some(vec!["coord-bot".to_owned()])

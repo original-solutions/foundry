@@ -454,6 +454,7 @@ dependencies = [
  "tokio-tungstenite",
  "tracing",
  "tracing-subscriber",
+ "ts-rs",
  "ureq",
  "uuid",
 ]
