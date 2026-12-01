@@ -116,6 +116,12 @@ describe("pathRefusal", () => {
     expect(ok("a\0b")).toContain("NUL");
   });
 
+  it("refuses a path holding a lone surrogate, which cannot be written as UTF-8, and accepts a paired one", () => {
+    expect(ok("a\uD800b.md")).toContain("UTF-8");
+    expect(ok("dir/\uDC00")).toContain("UTF-8");
+    expect(ok("a😀.md")).toBeUndefined();
+  });
+
   it("accepts a plain relative path", () => {
     expect(ok("a/b/c.md")).toBeUndefined();
   });

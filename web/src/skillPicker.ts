@@ -139,6 +139,7 @@ function indexOf(all: string[]): Index {
 
 function refusalIn(path: string, { counts, folders }: Index): string | undefined {
   if (path.includes("\0")) return `"${path}" holds a NUL byte`;
+  if (/\p{Cs}/u.test(path)) return `"${path}" cannot be written as UTF-8`;
   if (path.startsWith("/")) return `"${path}" is not a relative path`;
   if (path.split("/").some((part) => part === "" || part === "." || part === "..")) return `"${path}" has a part that is empty, "." or ".."`;
   if (split(path) === undefined) return `"${path}" does not fit ustar's fields: a name of at most ${USTAR_NAME_BYTES} bytes, after a folder of at most ${USTAR_PREFIX_BYTES} bytes`;
