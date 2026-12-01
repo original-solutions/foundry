@@ -62,6 +62,7 @@ fn session(owner: MachineId, version: u64) -> AnyRecord {
             model: "claude-opus-5-5".into(),
             state: SessionState::Working,
             name: None,
+            since: None,
         },
     })
 }
@@ -1081,6 +1082,7 @@ fn live_session_count_counts_only_live_sessions_of_that_owner() {
                     model: "opus".into(),
                     state,
                     name: None,
+                    since: None,
                 },
             })
         };
@@ -3309,6 +3311,175 @@ fn host_runs_beside_leaves_out_a_row_whose_key_names_no_run() {
     body["generation"] = serde_json::json!("from a newer build");
     insert_unreadable_factory(&store, owner, 1, "host_run", "not-a-run/1", body);
     assert!(store.host_runs_beside("acme/widgets").unwrap().is_empty());
+}
+
+fn vims_host_run(run: &RunId, generation: u64, roles: &[&str]) -> foundry_proto::factory::HostRun {
+    use foundry_proto::factory::{HostRun, HostRunBody, VimsRun};
+
+    let workspaces = roles
+        .iter()
+        .map(|role| {
+            serde_json::from_value(serde_json::json!({
+                "role": role,
+                "source": "https://github.com/acme/tools",
+                "commit": "c0ffee",
+            }))
+            .unwrap()
+        })
+        .collect();
+    HostRun {
+        run: run.clone(),
+        generation,
+        body: HostRunBody::Vims(VimsRun {
+            workspaces,
+            excused: Vec::new(),
+        }),
+    }
+}
+
+fn put_host_run(
+    store: &mut Store,
+    owner: MachineId,
+    version: u64,
+    host: &foundry_proto::factory::HostRun,
+) {
+    assert_eq!(
+        store
+            .apply_factory(
+                &fr(owner, version, FactoryBody::HostRun(host.clone())),
+                owner
+            )
+            .unwrap(),
+        Applied::Stored
+    );
+}
+
+fn rewrite_host_run_in_place(
+    store: &Store,
+    owner: MachineId,
+    host: &foundry_proto::factory::HostRun,
+) {
+    let key = format!("{}/{}", host.run, host.generation);
+    let version: i64 = store
+        .conn
+        .query_row(
+            "SELECT version FROM factory_records WHERE kind = 'host_run' AND id = ?1",
+            params![key],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let record = fr(
+        owner,
+        version.try_into().unwrap(),
+        FactoryBody::HostRun(host.clone()),
+    );
+    let changed = store
+        .conn
+        .execute(
+            "UPDATE factory_records SET record = ?2 WHERE kind = 'host_run' AND id = ?1",
+            params![key, serde_json::to_string(&record).unwrap()],
+        )
+        .unwrap();
+    assert_eq!(changed, 1);
+}
+
+#[test]
+fn host_runs_beside_reads_an_ended_runs_record_once_a_start_and_a_running_runs_each_pass() {
+    let (dir, mut store) = open();
+    let owner = MachineId::random();
+    let (ended, running) = (run_id("acme/gadgets", 1, 1), run_id("acme/tools", 2, 1));
+    put_host_run(&mut store, owner, 1, &vims_host_run(&ended, 1, &["build"]));
+    let ended_newest = vims_host_run(&ended, 2, &[]);
+    put_host_run(&mut store, owner, 2, &ended_newest);
+    let running_newest = vims_host_run(&running, 1, &["build"]);
+    put_host_run(&mut store, owner, 3, &running_newest);
+    assert_eq!(
+        store.host_runs_beside("acme/widgets").unwrap(),
+        vec![ended_newest, running_newest]
+    );
+
+    let ended_rewritten = vims_host_run(&ended, 2, &["g1"]);
+    rewrite_host_run_in_place(&store, owner, &ended_rewritten);
+    let running_rewritten = vims_host_run(&running, 1, &["build", "g1"]);
+    rewrite_host_run_in_place(&store, owner, &running_rewritten);
+    for _ in 0..3 {
+        assert_eq!(
+            store.host_runs_beside("acme/widgets").unwrap(),
+            vec![running_rewritten.clone()]
+        );
+    }
+    assert_eq!(
+        store.host_runs("acme/gadgets").unwrap(),
+        vec![ended_rewritten.clone()]
+    );
+
+    drop(store);
+    let store = Store::open(dir.path().join("foundry.db")).unwrap();
+    assert_eq!(
+        store.host_runs_beside("acme/widgets").unwrap(),
+        vec![ended_rewritten, running_rewritten]
+    );
+}
+
+#[test]
+fn host_runs_beside_reads_a_remembered_run_again_once_a_newer_generation_or_version_is_stored() {
+    let (_dir, mut store) = open();
+    let owner = MachineId::random();
+    let (resumed, rewritten) = (run_id("acme/gadgets", 1, 1), run_id("acme/tools", 2, 1));
+    put_host_run(&mut store, owner, 1, &vims_host_run(&resumed, 1, &[]));
+    put_host_run(&mut store, owner, 2, &vims_host_run(&rewritten, 1, &[]));
+    assert_eq!(store.host_runs_beside("acme/widgets").unwrap().len(), 2);
+    assert!(store.host_runs_beside("acme/widgets").unwrap().is_empty());
+
+    let resumed_newest = vims_host_run(&resumed, 2, &["r1"]);
+    put_host_run(&mut store, owner, 3, &resumed_newest);
+    let rewritten_newest = vims_host_run(&rewritten, 1, &["build"]);
+    put_host_run(&mut store, owner, 4, &rewritten_newest);
+    for _ in 0..2 {
+        assert_eq!(
+            store.host_runs_beside("acme/widgets").unwrap(),
+            vec![resumed_newest.clone(), rewritten_newest.clone()]
+        );
+    }
+
+    let rewritten_ended = vims_host_run(&rewritten, 1, &[]);
+    put_host_run(&mut store, owner, 5, &rewritten_ended);
+    assert_eq!(
+        store.host_runs_beside("acme/widgets").unwrap(),
+        vec![resumed_newest.clone(), rewritten_ended]
+    );
+    assert_eq!(
+        store.host_runs_beside("acme/widgets").unwrap(),
+        vec![resumed_newest]
+    );
+}
+
+#[test]
+fn host_runs_beside_reads_every_run_each_count_while_the_store_cannot_remember_an_ended_one() {
+    let (_dir, mut store) = open();
+    let owner = MachineId::random();
+    let ended = vims_host_run(&run_id("acme/gadgets", 1, 1), 1, &[]);
+    put_host_run(&mut store, owner, 1, &ended);
+    let running = vims_host_run(&run_id("acme/tools", 2, 1), 1, &["build"]);
+    put_host_run(&mut store, owner, 2, &running);
+
+    store.refuse_writes(true);
+    for _ in 0..2 {
+        assert_eq!(
+            store.host_runs_beside("acme/widgets").unwrap(),
+            vec![ended.clone(), running.clone()]
+        );
+    }
+
+    store.refuse_writes(false);
+    assert_eq!(
+        store.host_runs_beside("acme/widgets").unwrap(),
+        vec![ended, running.clone()]
+    );
+    assert_eq!(
+        store.host_runs_beside("acme/widgets").unwrap(),
+        vec![running]
+    );
 }
 
 #[test]

@@ -23,7 +23,7 @@ export function useWide(): boolean {
   return useMediaQuery(MD, false);
 }
 
-export function TerminalPreview({ terminal, machines, here, read }: { terminal: string; machines: MachineView[]; here: string | undefined; read: boolean }) {
+function TerminalPreview({ terminal, machines, here, read }: { terminal: string; machines: MachineView[]; here: string | undefined; read: boolean }) {
   const found = locate(machines, terminal);
   if (!found) return null;
   const mine = found.machine.id === here;

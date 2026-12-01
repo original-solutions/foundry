@@ -82,7 +82,7 @@ export type Schedule = { id: ScheduleId, project: ProjectId, base: string, name:
 
 export type ScheduleId = string;
 
-export type Session = { id: SessionId, workspace: WorkspaceId, terminal: TerminalId, model: string, state: SessionState, name: string | null, };
+export type Session = { id: SessionId, workspace: WorkspaceId, terminal: TerminalId, model: string, state: SessionState, name: string | null, since: number | null, };
 
 export type SessionId = string;
 

@@ -365,8 +365,8 @@ describe("Machines", () => {
     };
     const rowNames = (region: HTMLElement) =>
       within(region)
-        .getAllByRole("listitem")
-        .map((li) => li.getAttribute("aria-label"));
+        .getAllByRole("rowheader")
+        .map((name) => name.closest('[role="row"]')!.getAttribute("aria-label"));
 
     it("charts the listed machines in the cards' order, and not an unlisted one", async () => {
       const sent = stubUsage();
@@ -375,7 +375,7 @@ describe("Machines", () => {
       expect(view.map((m) => m.name).slice(0, 2)).toEqual(["studio", "laptop"]);
       await renderApp(<Machines machines={view} history={{}} here={ME} connected />);
       const region = await screen.findByRole("region", { name: "Utilisation" });
-      await within(region).findByText("Fleet: no utilisation recorded in this range");
+      await within(await within(region).findByRole("row", { name: "Fleet" })).findByText("No utilisation recorded in this range");
       expect([...sent].sort()).toEqual([`POST /api/machines/${ME}/usage`, `POST /api/machines/${OTHER}/usage`]);
       expect(rowNames(region)).toEqual(["Fleet", "laptop", "studio"]);
     });
@@ -388,7 +388,7 @@ describe("Machines", () => {
       expect(mine.listed).toBe(false);
       await renderApp(<Machines machines={view} history={{}} here={ME} connected />);
       const region = await screen.findByRole("region", { name: "Utilisation" });
-      await within(region).findByText("Fleet: no utilisation recorded in this range");
+      await within(await within(region).findByRole("row", { name: "Fleet" })).findByText("No utilisation recorded in this range");
       expect([...sent].sort()).toEqual([`POST /api/machines/${ME}/usage`, `POST /api/machines/${OTHER}/usage`]);
       expect(rowNames(region)).toEqual(["Fleet", "laptop", mine.name]);
     });

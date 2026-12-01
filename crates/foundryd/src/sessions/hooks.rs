@@ -120,10 +120,7 @@ fn asked(payload: &serde_json::Value) -> String {
 fn note(inner: &Inner, live: &Live, payload: &serde_json::Value) {
     let memory = inner.live_secrets();
     let secrets: Vec<&str> = memory.iter().map(String::as_str).collect();
-    let at = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
-    lock(&live.brief).note(payload, &secrets, at);
+    lock(&live.brief).note(payload, &secrets, super::wall_ms());
 }
 
 /// Applies `hook` to the session, trying again for [`KEEP_TRYING_FOR`] while the store does not

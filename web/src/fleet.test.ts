@@ -504,6 +504,21 @@ describe("briefs", () => {
     expect(locate([machine], "t1")?.title).toBe("fix the login bug");
   });
 
+  it("gives no time to a row that shows its factory run's step instead of its session's state", () => {
+    const since = Date.now() - 3 * 3_600_000;
+    const timed = [workspace(ME, "w1", "fix login"), terminal(ME, "t1", "w1"), session(ME, "s1", "w1", "t1", "idle", { since }), terminal(ME, "t2", "w1"), session(ME, "s2", "w1", "t2", "working", { since })];
+    const [machine] = fleet(timed, settings());
+    const own = rows(machine.workspaces[0]);
+    expect(own.map((r) => r.since)).toEqual([since, since]);
+    const gating = { ...machine.workspaces[0], factory: { run: "r1", step: "building", gating: true as const } };
+    const list = rows(gating);
+    const idle = list.find((r) => r.session === "s1");
+    const working = list.find((r) => r.session === "s2");
+    expect(idle?.label).toBe("Gate");
+    expect(idle?.since).toBeUndefined();
+    expect(working?.since).toBe(since);
+  });
+
   it("says what a session is doing only while it is in a turn: starting, working, waiting or stuck", () => {
     const [machine] = fleet(records, settings(), briefs);
     const list = rows(machine.workspaces[0]);

@@ -4784,6 +4784,7 @@ mod tests {
         VimsSettings,
     };
 
+    use crate::factory::vims::fake::real;
     use crate::factory::vims::{FakeVims, Reply};
     use foundry_proto::messages::REFUSED_FIELDS_SINCE;
 
@@ -4885,18 +4886,19 @@ mod tests {
     fn linked(vims: &FakeVims, login: &str) {
         vims.on(
             "github",
-            Reply::ok(format!(
-                r#"{{"installations":[{{"account":{{"login":"Trilogy-Care"}},"login":"{login}"}}]}}"#
-            )),
+            Reply::ok(real::github(&[("Trilogy-Care", login)])),
         );
         vims.on("templates show", good_template());
-        vims.on("profile show", Reply::ok(r#"{"skills":["factory-build"]}"#));
+        vims.on("profile show", Reply::ok(real::profile(&["factory-build"])));
     }
 
     fn good_template() -> Reply {
-        Reply::ok(
-            r#"{"template":{"name":"portal","vcpu":4,"sources":[{"repo":"Trilogy-Care/portal","path":"/w/portal"}]}}"#,
-        )
+        Reply::ok(real::template(
+            "portal",
+            None,
+            &[("Trilogy-Care/portal", "/w/portal")],
+            Some(4),
+        ))
     }
 
     fn host(on: bool, template: &str, gate: &str, login: &str) -> ProjectHost {
@@ -5318,9 +5320,7 @@ mod tests {
         let h = hosted(|_| {});
         h.vims.on(
             "github",
-            Reply::ok(
-                r#"{"installations":[{"account":{"login":"Trilogy-Care"},"login":"tomkaczocha"}]}"#,
-            ),
+            Reply::ok(real::github(&[("Trilogy-Care", "tomkaczocha")])),
         );
         h.vims
             .on("templates show", Reply::refused("NOT_FOUND", "no such"));
@@ -5333,22 +5333,30 @@ mod tests {
     async fn turning_vims_on_is_refused_for_a_retired_template_or_one_for_another_repo() {
         for (answer, words) in [
             (
-                r#"{"template":{"name":"t","retired":true,"sources":[{"repo":"Trilogy-Care/portal","path":"/w"}]}}"#,
+                Reply::ok(real::retired(&real::template(
+                    "t",
+                    None,
+                    &[("Trilogy-Care/portal", "/w")],
+                    Some(4),
+                ))),
                 "the template is retired",
             ),
             (
-                r#"{"template":{"name":"t","sources":[{"repo":"Trilogy-Care/other","path":"/w"}]}}"#,
+                Reply::ok(real::template(
+                    "t",
+                    None,
+                    &[("Trilogy-Care/other", "/w")],
+                    Some(4),
+                )),
                 "the template does not have the project's repo as its source",
             ),
         ] {
             let h = hosted(|_| {});
             h.vims.on(
                 "github",
-                Reply::ok(
-                    r#"{"installations":[{"account":{"login":"Trilogy-Care"},"login":"tomkaczocha"}]}"#,
-                ),
+                Reply::ok(real::github(&[("Trilogy-Care", "tomkaczocha")])),
             );
-            h.vims.on("templates show", Reply::ok(answer));
+            h.vims.on("templates show", answer);
             let (why, field) = refusal(&h, &turn_on("portal")).await;
             assert_eq!(field, Some("template"));
             assert!(why.contains(words), "{why}");
@@ -5395,18 +5403,19 @@ mod tests {
         let h = hosted(|_| {});
         h.vims.on(
             "github",
-            Reply::ok(
-                r#"{"installations":[{"account":{"login":"Trilogy-Care"},"login":"tomkaczocha"}]}"#,
-            ),
+            Reply::ok(real::github(&[("Trilogy-Care", "tomkaczocha")])),
         );
         h.vims.on(
             "templates show",
-            Reply::ok(
-                r#"{"template":{"name":"t","sources":[{"repo":"Trilogy-Care/portal","path":"/w"}]}}"#,
-            ),
+            Reply::ok(real::template(
+                "t",
+                None,
+                &[("Trilogy-Care/portal", "/w")],
+                None,
+            )),
         );
         h.vims
-            .on("profile show", Reply::ok(r#"{"skills":["factory-build"]}"#));
+            .on("profile show", Reply::ok(real::profile(&["factory-build"])));
         let (why, field) = refusal(&h, &turn_on("portal")).await;
         assert_eq!(field, Some("template"));
         assert!(why.contains("the template gives no vCPU"), "{why}");
@@ -5418,13 +5427,11 @@ mod tests {
         let h = hosted(|_| {});
         h.vims.on(
             "github",
-            Reply::ok(
-                r#"{"installations":[{"account":{"login":"Trilogy-Care"},"login":"tomkaczocha"}]}"#,
-            ),
+            Reply::ok(real::github(&[("Trilogy-Care", "tomkaczocha")])),
         );
         h.vims.on("templates show", good_template());
         h.vims
-            .on("profile show", Reply::ok(r#"{"skills":["other"]}"#));
+            .on("profile show", Reply::ok(real::profile(&["other"])));
         let (why, field) = refusal(&h, &turn_on("portal")).await;
         assert_eq!(field, Some("on"));
         assert!(
@@ -6040,18 +6047,19 @@ mod tests {
                 "the template does not exist on Vims",
             ),
             (
-                Reply::ok(
-                    r#"{"template":{"name":"t","retired":true,"sources":[{"repo":"Trilogy-Care/portal","path":"/w"}]}}"#,
-                ),
+                Reply::ok(real::retired(&real::template(
+                    "t",
+                    None,
+                    &[("Trilogy-Care/portal", "/w")],
+                    Some(4),
+                ))),
                 "the template is retired",
             ),
         ] {
             let h = hosted(on_already);
             h.vims.on(
                 "github",
-                Reply::ok(
-                    r#"{"installations":[{"account":{"login":"Trilogy-Care"},"login":"tomkaczocha"}]}"#,
-                ),
+                Reply::ok(real::github(&[("Trilogy-Care", "tomkaczocha")])),
             );
             h.vims.on("templates show", answer);
             let (why, field) = refusal(&h, &templates_edit("other", "", false)).await;
@@ -6172,9 +6180,12 @@ mod tests {
         let h = hosted(on_already);
         h.vims.on(
             "templates show",
-            Reply::ok(
-                r#"{"template":{"name":"t","retired":true,"sources":[{"repo":"Trilogy-Care/portal","path":"/w"}]}}"#,
-            ),
+            Reply::ok(real::retired(&real::template(
+                "t",
+                None,
+                &[("Trilogy-Care/portal", "/w")],
+                Some(4),
+            ))),
         );
         let (why, field) = refusal(&h, &templates_edit("other", "", false)).await;
         assert_eq!(field, Some("template"));
