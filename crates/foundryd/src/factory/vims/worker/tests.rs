@@ -3052,6 +3052,61 @@ fn another_projects_workspace_vims_no_longer_has_counts_nothing_and_one_it_canno
         Reply::refused("NOT_FOUND", "no such workspace"),
     );
     assert!(Worker::room(&rig.paced(8, 101), false).is_ok());
+    // A refusal of anything else says nothing of whether it runs.
+    rig.fake
+        .when("show", "wsp_g", Reply::refused("FORBIDDEN", "not yours"));
+    let fresh = rig.worker_with(Arc::default()).paced(paced_room(8, 102));
+    assert!(Worker::room(&fresh, false).is_err());
+}
+
+/// Another project's workspace that Vims showed stopped, or no longer has, after its stop is
+/// not asked about again while its record's entry stays as it was: a stopped workspace does
+/// not start again, as this project's own stops are kept.
+#[test]
+fn another_projects_stopped_workspace_is_shown_once_across_passes() {
+    for answer in [
+        shown_gadgets("Stopped"),
+        Reply::refused("NOT_FOUND", "no such workspace"),
+    ] {
+        let rig = Rig::new();
+        rig.beside(
+            1,
+            serde_json::json!({
+                "role": "build", "source": "golden:g", "commit": "abc",
+                "attempts": {"create": 1, "stop": 1}, "vims_id": "wsp_g", "vcpu": 8,
+            }),
+        );
+        rig.fake.when("show", "wsp_g", answer);
+        assert!(Worker::room(&rig.paced(8, 100), false).is_ok());
+        assert!(Worker::room(&rig.paced(8, 101), false).is_ok());
+        assert_eq!(rig.calls_of("show").len(), 1);
+    }
+}
+
+/// Another project's workspace with no Vims id yet counts once Vims took its create, looked up
+/// read-only by its key, and not before.
+#[test]
+fn another_projects_workspace_with_no_vims_id_counts_once_its_create_was_taken() {
+    let rig = Rig::new();
+    rig.beside(
+        1,
+        serde_json::json!({
+            "role": "build", "source": "golden:g", "commit": "abc",
+            "attempts": {"create": 1}, "vcpu": 8,
+        }),
+    );
+    let create = "foundry/acme__gadgets__1__1/build/create/1";
+    rig.fake.when("operation list", create, Reply::ok("[]"));
+    assert!(Worker::room(&rig.paced(8, 100), false).is_ok());
+    rig.fake.when(
+        "operation list",
+        create,
+        Reply::ok(r#"[{"id":"op_gc","status":"running"}]"#),
+    );
+    let Err(why) = Worker::room(&rig.paced(8, 101), false) else {
+        panic!("a create Vims took counts");
+    };
+    assert!(why.contains("8 of 8 vCPU in use"), "{why}");
 }
 
 /// Another project's answer is asked once a pass, whatever this worker writes or sends, and
