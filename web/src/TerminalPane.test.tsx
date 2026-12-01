@@ -617,6 +617,19 @@ describe("TerminalPane", () => {
       expect(screen.getByText("Could not send shot.png: the file could not be kept: disk full")).toBeTruthy();
     });
 
+    it("says the daemon's sentence when the files kept on the machine are at their budget, and types nothing", async () => {
+      vi.stubGlobal("fetch", vi.fn(async () => json(507, { error: "the files sent to this machine's terminals, workspaces and shares are at most 1 GB in all: close a terminal, archive a workspace or wait for a share to expire after a day to free room" })));
+      const { socket } = mount();
+      act(() => socket.open());
+
+      await act(async () => {
+        fireEvent.drop(pane(), { dataTransfer: files(shot()) });
+      });
+
+      expect(sent(socket)).toEqual([]);
+      expect(screen.getByText("Could not send shot.png: the files sent to this machine's terminals, workspaces and shares are at most 1 GB in all: close a terminal, archive a workspace or wait for a share to expire after a day to free room")).toBeTruthy();
+    });
+
     it("takes no files for a terminal on another machine, and says so instead of letting the browser open the file", () => {
       const fetch = keeps();
       mount("t1", { running: true, here: false });
