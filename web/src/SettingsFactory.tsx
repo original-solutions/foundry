@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useId, useState, type FC } from "react";
-import { factoryOverview, HIDDEN, saveFactorySettings, type FactoryOverview, type FactorySettings } from "./api";
+import { factoryOverview, saveFactorySettings, type FactoryOverview, type FactorySettings } from "./api";
 import { checkSettings, factoryKey } from "./factory";
 import { couldNot } from "./labels";
 import { field } from "./Modal";
@@ -53,17 +53,10 @@ export const SettingsFactory: FC<PageProps> = () => {
   );
 };
 
-function Form({ saved: overview }: { saved: FactorySettings }) {
+function Form({ saved }: { saved: FactorySettings }) {
   const client = useQueryClient();
   const id = useId();
   const [refusals, setRefusals] = useState<Refusal[]>([]);
-  const [known, setKnown] = useState({ model: overview.model === HIDDEN ? "" : overview.model, effort: overview.effort === HIDDEN ? "" : overview.effort });
-  const [seen, setSeen] = useState({ model: overview.model, effort: overview.effort });
-  if (overview.model !== seen.model || overview.effort !== seen.effort) {
-    setSeen({ model: overview.model, effort: overview.effort });
-    setKnown({ model: overview.model === HIDDEN ? known.model : overview.model, effort: overview.effort === HIDDEN ? known.effort : overview.effort });
-  }
-  const saved: FactorySettings = { ...overview, model: overview.model === HIDDEN ? known.model : overview.model, effort: overview.effort === HIDDEN ? known.effort : overview.effort };
 
   const now = texts(saved);
   const draft = useReviewDraft(now, (a, b) => diff(a, b, defs), (key, value) => diff(now, { ...now, [key]: value }, defs).length === 0);
@@ -105,10 +98,8 @@ function Form({ saved: overview }: { saved: FactorySettings }) {
     const settle = draft.send(sent);
     try {
       const answer = await saveFactorySettings(next);
-      const settings = { ...answer, model: answer.model === HIDDEN ? next.model : answer.model, effort: answer.effort === HIDDEN ? next.effort : answer.effort };
-      setKnown({ model: settings.model, effort: settings.effort });
-      client.setQueryData<FactoryOverview>(factoryKey, (old) => old && { ...old, settings });
-      const answered = texts(settings);
+      client.setQueryData<FactoryOverview>(factoryKey, (old) => old && { ...old, settings: answer });
+      const answered = texts(answer);
       settle(Object.fromEntries(sent.map((key) => [key, answered[key]])) as Partial<Texts>);
       void client.invalidateQueries({ queryKey: factoryKey });
       return refuse([]);

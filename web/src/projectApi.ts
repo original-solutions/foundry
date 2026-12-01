@@ -1,6 +1,6 @@
 import { useMutation } from "@tanstack/react-query";
 import { useState } from "react";
-import { HIDDEN, post, refused, setProjectFactory, setProjectHost, type Priority, type ProjectFactory, type ProjectHost, type ProjectHostEdit } from "./api";
+import { post, refused, setProjectFactory, setProjectHost, type Priority, type ProjectFactory, type ProjectHost, type ProjectHostEdit } from "./api";
 
 export async function addProject({ name, repo, id }: { name: string; repo: string; id: string }): Promise<string> {
   const { status, json } = await post("/api/projects", { name, repo, id });
@@ -27,12 +27,28 @@ export const showLogins = (logins: string[]): string => logins.join(", ");
 
 export const sameLogins = (a: string[], b: string[]): boolean => a.length === b.length && a.every((login, i) => login === b[i]);
 
-export async function saveProjectFactory(id: string, factory: FactoryEdit, priority?: Priority): Promise<ProjectFactory> {
+export async function saveProjectFactory(id: string, factory: FactoryEdit, priority?: Priority, held?: Priority): Promise<ProjectFactory> {
   const logins = factory.logins.map((login) => login.trim()).filter((login) => login !== "");
-  const answer = await setProjectFactory(id, { on: factory.on, paused: factory.paused, ...(logins.length === 0 ? {} : { logins }), ...(priority === undefined ? {} : { priority }) });
-  if (!answer.logins.includes(HIDDEN) && answer.login !== HIDDEN) return answer;
-  const shown = answer.logins.map((login, i) => (login === HIDDEN ? (logins[i] ?? "") : login)).filter((login) => login !== "");
-  return { ...answer, logins: shown, login: shown[0] ?? "" };
+  const { factory: answer, unreadable, defaultLogin } = await setProjectFactory(id, { on: factory.on, paused: factory.paused, ...(logins.length === 0 ? {} : { logins }), ...(priority === undefined ? {} : { priority }) });
+  if (!unreadable) return answer;
+  const shown = logins.length === 0 && defaultLogin !== undefined ? [defaultLogin] : answer.logins.map((_, i) => logins[i] ?? "").filter((login) => login !== "");
+  return { ...answer, logins: shown, login: shown[0] ?? "", priority: priority ?? held ?? answer.priority };
+}
+
+export type FactoryField = "logins" | "on" | "paused" | "priority";
+
+export function factoryRefusalField(field: string | undefined): FactoryField | undefined {
+  switch (field) {
+    case "logins":
+    case "login":
+      return "logins";
+    case "on":
+    case "paused":
+    case "priority":
+      return field;
+    default:
+      return undefined;
+  }
 }
 
 export type Host = "fleet" | "Vims" | "none" | "both";

@@ -1,3 +1,4 @@
+
 export type SessionState = "starting" | "working" | "waiting_for_you" | "idle" | "finished" | "failed" | "stuck" | "unreachable";
 export type TerminalState = "running" | "exited" | "unreachable";
 
@@ -94,6 +95,11 @@ export interface MachineHeld {
   vims?: boolean | null;
 }
 
+export interface Capabilities {
+  machine_settings: boolean;
+  hosts: boolean;
+}
+
 export type UiMessage =
   | {
       type: "state";
@@ -103,6 +109,7 @@ export type UiMessage =
       online?: string[];
       held?: Record<string, MachineHeld>;
       protocols?: Record<string, number>;
+      capabilities?: Record<string, Capabilities>;
     }
   | { type: "held"; protocol: number; machine: string; held: MachineHeld }
   | { type: "record"; protocol: number; record: AnyRecord }
@@ -212,7 +219,18 @@ export interface Blockers {
   factorySessions: string[];
 }
 
-export const HIDDEN = "[hidden: the secret store could not be read]";
+export const HIDDEN_BEFORE_FLAG = "[hidden: the secret store could not be read]";
+
+function holdsPreFlagText(value: unknown): boolean {
+  if (typeof value === "string") return value === HIDDEN_BEFORE_FLAG;
+  if (Array.isArray(value)) return value.some(holdsPreFlagText);
+  if (value !== null && typeof value === "object") return Object.values(value).some(holdsPreFlagText);
+  return false;
+}
+
+export function unreadable(answer: Record<string, unknown>): boolean {
+  return typeof answer.unreadable === "boolean" ? answer.unreadable : holdsPreFlagText(answer);
+}
 
 export class ApiError extends Error {
   readonly status?: number;
@@ -491,20 +509,31 @@ export async function factoryOverview(): Promise<FactoryOverview> {
 export async function stopRun(run: string): Promise<string> {
   const { status, json } = await post(`/api/factory/runs/${encodeURIComponent(run)}/stop`);
   if (status !== 200) throw refused(status, json);
-  return typeof json.message === "string" && json.message !== HIDDEN ? json.message : "Stop recorded.";
+  return typeof json.message === "string" && !unreadable(json) ? json.message : "Stop recorded.";
 }
 
 export async function saveFactorySettings(settings: FactorySettings): Promise<FactorySettings> {
   const { status, json } = await post("/api/factory/settings", settings);
   if (status !== 200) throw refused(status, json);
-  return json.settings as FactorySettings;
+  const answered = json.settings as FactorySettings;
+  return unreadable(json) ? { ...answered, model: settings.model, effort: settings.effort } : answered;
 }
 
-export async function setProjectFactory(project: string, factory: { on: boolean; paused: boolean; logins?: string[]; priority?: Priority }): Promise<ProjectFactory> {
+export interface ProjectFactorySaved {
+  factory: ProjectFactory;
+  unreadable: boolean;
+  defaultLogin?: string;
+}
+
+export async function setProjectFactory(project: string, factory: { on: boolean; paused: boolean; logins?: string[]; priority?: Priority }): Promise<ProjectFactorySaved> {
   const { status, json } = await post(`/api/projects/${project}/factory`, factory);
   if (status !== 200) throw refused(status, json);
   const answer = json.factory as Omit<ProjectFactory, "logins"> & { logins?: string[] };
-  return { ...answer, logins: answer.logins ?? (answer.login ? [answer.login] : []) };
+  return {
+    factory: { ...answer, logins: answer.logins ?? (answer.login ? [answer.login] : []) },
+    unreadable: unreadable(json),
+    ...(typeof json.default_login === "string" ? { defaultLogin: json.default_login } : {}),
+  };
 }
 
 export async function saveVimsHost(host: { owners: string[]; login: string; vcpu_limit: number }): Promise<VimsHost> {

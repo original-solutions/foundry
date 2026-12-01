@@ -45,7 +45,7 @@ function Layout() {
   const { state: sent, connected, samples, link } = useFleet();
   const memory = useMemory(sent, link.lostAt === undefined);
   const remembering = !sent.synced && memory !== undefined;
-  const state = remembering ? { records: memory.records, settings: memory.settings, synced: true, held: {}, protocols: {} } : sent;
+  const state = remembering ? { records: memory.records, settings: memory.settings, synced: true, held: {}, capabilities: {} } : sent;
   const { terminalId } = useParams({ strict: false });
   const onMachines = useRouterState({ select: (s) => onPlace("/machines", s.location.pathname) });
   const onFactory = useRouterState({ select: (s) => onPlace("/factory", s.location.pathname) });

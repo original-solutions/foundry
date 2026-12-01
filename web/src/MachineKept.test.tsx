@@ -1,7 +1,7 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { MachineHeld } from "./api";
+import type { Capabilities, MachineHeld } from "./api";
 import type { MachineView } from "./fleet";
 import { MachineKept } from "./MachineKept";
 import { ME, OTHER, sample } from "./test-fixtures";
@@ -26,12 +26,14 @@ const held = (over: Partial<MachineHeld> = {}): MachineHeld => ({
   ...over,
 });
 
-function show(over: { machine?: MachineView; held?: MachineHeld; protocols?: Record<string, number>; here?: string } = {}) {
+const speaking = (protocol: number): Capabilities => ({ machine_settings: protocol >= 7, hosts: protocol >= 8 });
+
+function show(over: { machine?: MachineView; held?: MachineHeld; capabilities?: Record<string, Capabilities>; here?: string } = {}) {
   return renderApp(
     <MachineKept
       machine={over.machine ?? laptop()}
       held={"held" in over ? over.held : held()}
-      protocols={over.protocols ?? { [OTHER]: 7 }}
+      capabilities={over.capabilities ?? { [OTHER]: speaking(7) }}
       here={over.here ?? ME}
     />,
   );
@@ -48,14 +50,14 @@ const noSecret = (client: { getMutationCache(): { getAll(): { state: unknown }[]
 const UNCONFIRMED = "Save could not be confirmed. Check laptop's page once it reports again.";
 
 async function showLockable() {
-  let setProtocols: (p: Record<string, number>) => void = () => {};
+  let setCapabilities: (p: Record<string, Capabilities>) => void = () => {};
   function Harness() {
-    const [protocols, set] = useState<Record<string, number>>({ [OTHER]: 7 });
-    setProtocols = set;
-    return <MachineKept machine={laptop()} held={held()} protocols={protocols} here={ME} />;
+    const [capabilities, set] = useState<Record<string, Capabilities>>({ [OTHER]: speaking(7) });
+    setCapabilities = set;
+    return <MachineKept machine={laptop()} held={held()} capabilities={capabilities} here={ME} />;
   }
   await renderApp(<Harness />);
-  return (p: Record<string, number>) => act(() => setProtocols(p));
+  return (p: Record<string, Capabilities>) => act(() => setCapabilities(p));
 }
 
 function pending504() {
@@ -66,7 +68,7 @@ function pending504() {
 
 describe("MachineKept", () => {
   it("locks while the machine is offline, with the values as last reported", async () => {
-    await show({ protocols: {}, held: held({ logins: ["octo", "work"] }) });
+    await show({ capabilities: {}, held: held({ logins: ["octo", "work"] }) });
     const banner = screen.getByRole("status");
     expect(banner.textContent).toContain("laptop is offline");
     expect(banner.textContent).toContain("can be changed when it is back");
@@ -79,7 +81,7 @@ describe("MachineKept", () => {
   });
 
   it("locks on protocol 6 and offers the update only while one is ready", async () => {
-    const { unmount } = await show({ protocols: { [OTHER]: 6 }, held: held({ logins: ["octo", "work"] }) });
+    const { unmount } = await show({ capabilities: { [OTHER]: speaking(6) }, held: held({ logins: ["octo", "work"] }) });
     expect(screen.getByRole("status").textContent).toContain("Changing this from here needs a newer Foundry on laptop.");
     expect(screen.getByRole("status").textContent).not.toContain("Install the update above.");
     expect(screen.queryByLabelText("Token")).toBeNull();
@@ -87,12 +89,12 @@ describe("MachineKept", () => {
     expect(screen.queryByRole("button", { name: /Replace|Set/ })).toBeNull();
     expect(screen.queryByRole("button", { name: "Add token" })).toBeNull();
     unmount();
-    await show({ machine: laptop("v0.9.1"), protocols: { [OTHER]: 6 } });
+    await show({ machine: laptop("v0.9.1"), capabilities: { [OTHER]: speaking(6) } });
     expect(screen.getByRole("status").textContent).toContain("Install the update above.");
   });
 
   it("is editable on the machine serving the page with no protocol entry", async () => {
-    await show({ machine: { ...laptop(), id: ME }, protocols: {} });
+    await show({ machine: { ...laptop(), id: ME }, capabilities: {} });
     expect(screen.getByLabelText("Token")).toBeTruthy();
     expect(screen.queryByRole("status")).toBeNull();
   });
@@ -311,7 +313,7 @@ describe("MachineKept", () => {
     type("Token", "ghp_typed");
     await lock({});
     expect(document.body.innerHTML).not.toContain("ghp_typed");
-    await lock({ [OTHER]: 7 });
+    await lock({ [OTHER]: speaking(7) });
     expect(value("Login")).toBe("");
     expect(value("Token")).toBe("");
     expect(document.body.innerHTML).not.toContain("ghp_typed");
@@ -322,34 +324,34 @@ describe("MachineKept", () => {
     type("New gateway key", "k-typed");
     await lock({});
     expect(document.body.innerHTML).not.toContain("k-typed");
-    await lock({ [OTHER]: 7 });
+    await lock({ [OTHER]: speaking(7) });
     expect(value("New gateway key")).toBe("");
     expect(document.body.innerHTML).not.toContain("k-typed");
   });
 
   describe("the Vims token", () => {
-    const vimsOn = { [OTHER]: 8 };
+    const vimsOn = { [OTHER]: speaking(8) };
     const row = () => screen.getByRole("group", { name: "Vims token" });
 
     it("reads Set, Not set and unknown from held.vims", async () => {
-      const { unmount } = await show({ protocols: vimsOn, held: held({ vims: true }) });
+      const { unmount } = await show({ capabilities: vimsOn, held: held({ vims: true }) });
       expect(within(row()).getByText("Set")).toBeTruthy();
       expect(screen.getByRole("button", { name: "Replace Vims token" })).toBeTruthy();
       unmount();
-      const second = await show({ protocols: vimsOn, held: held({ vims: false }) });
+      const second = await show({ capabilities: vimsOn, held: held({ vims: false }) });
       expect(within(row()).getByText("Not set")).toBeTruthy();
       expect(screen.getByRole("button", { name: "Set Vims token" })).toBeTruthy();
       second.unmount();
-      const third = await show({ protocols: vimsOn, held: held({ vims: null }) });
+      const third = await show({ capabilities: vimsOn, held: held({ vims: null }) });
       expect(within(row()).getByText("unknown")).toBeTruthy();
       third.unmount();
-      await show({ protocols: vimsOn, held: held() });
+      await show({ capabilities: vimsOn, held: held() });
       expect(within(row()).getByText("unknown")).toBeTruthy();
     });
 
     it("stores the token under the name vims, clears the field and keeps the value out of the page", async () => {
       const calls = mockFetch(new Response(null, { status: 204 }));
-      const { client } = await show({ protocols: vimsOn, held: held({ vims: false }) });
+      const { client } = await show({ capabilities: vimsOn, held: held({ vims: false }) });
       expect(screen.getByLabelText("New Vims token").getAttribute("type")).toBe("password");
       expect(screen.getByLabelText("New Vims token").getAttribute("autocomplete")).toBe("new-password");
       type("New Vims token", "vims-secret");
@@ -363,7 +365,7 @@ describe("MachineKept", () => {
 
     it("shows the daemon's refusal, as a 503 from a link below protocol 8 gives it, and clears the field", async () => {
       mockFetch(json(503, { error: "the link to laptop is on a protocol that cannot take this" }));
-      await show({ protocols: vimsOn, held: held({ vims: true }) });
+      await show({ capabilities: vimsOn, held: held({ vims: true }) });
       type("New Vims token", "vims-secret");
       fireEvent.click(screen.getByRole("button", { name: "Replace Vims token" }));
       await screen.findByText("the link to laptop is on a protocol that cannot take this");
@@ -372,19 +374,19 @@ describe("MachineKept", () => {
     });
 
     it("is locked offline and on protocol 6 by the section, with P3's banner", async () => {
-      const { unmount } = await show({ protocols: {}, held: held({ vims: true }) });
+      const { unmount } = await show({ capabilities: {}, held: held({ vims: true }) });
       expect(screen.queryByLabelText("New Vims token")).toBeNull();
       expect(screen.queryByRole("button", { name: "Replace Vims token" })).toBeNull();
       expect(within(row()).getByText("Set")).toBeTruthy();
       expect(screen.getByRole("status").textContent).toContain("laptop is offline");
       unmount();
-      await show({ protocols: { [OTHER]: 6 }, held: held({ vims: true }) });
+      await show({ capabilities: { [OTHER]: speaking(6) }, held: held({ vims: true }) });
       expect(screen.queryByLabelText("New Vims token")).toBeNull();
       expect(screen.getByRole("status").textContent).toContain("Changing this from here needs a newer Foundry on laptop.");
     });
 
     it("is locked on protocol 7 with P3's older reason, while the gateway rows and logins stay editable", async () => {
-      await show({ protocols: { [OTHER]: 7 }, held: held({ vims: true }) });
+      await show({ capabilities: { [OTHER]: speaking(7) }, held: held({ vims: true }) });
       expect(screen.queryByLabelText("New Vims token")).toBeNull();
       expect(screen.queryByRole("button", { name: "Replace Vims token" })).toBeNull();
       expect(within(row()).getByText("Changing this from here needs a newer Foundry on laptop.")).toBeTruthy();
@@ -395,7 +397,7 @@ describe("MachineKept", () => {
     });
 
     it("is locked as older on protocol 8 while the machine's record reports no Vims flag, a v0.18.0 peer, and says unknown", async () => {
-      await show({ protocols: vimsOn, held: held() });
+      await show({ capabilities: vimsOn, held: held() });
       expect(screen.queryByLabelText("New Vims token")).toBeNull();
       expect(within(row()).getByText("unknown")).toBeTruthy();
       expect(within(row()).getByText("Changing this from here needs a newer Foundry on laptop.")).toBeTruthy();
@@ -403,30 +405,30 @@ describe("MachineKept", () => {
     });
 
     it("offers the update on a protocol 7 machine that has one waiting", async () => {
-      await show({ machine: laptop("v0.9.1"), protocols: { [OTHER]: 7 } });
+      await show({ machine: laptop("v0.9.1"), capabilities: { [OTHER]: speaking(7) } });
       expect(within(row()).getByText(/Install the update above\./)).toBeTruthy();
     });
 
     it("is editable on protocol 8 and on the machine serving the page whatever its link", async () => {
-      const { unmount } = await show({ protocols: vimsOn, held: held({ vims: false }) });
+      const { unmount } = await show({ capabilities: vimsOn, held: held({ vims: false }) });
       expect(screen.getByLabelText("New Vims token")).toBeTruthy();
       unmount();
-      await show({ machine: { ...laptop(), id: ME }, protocols: {} });
+      await show({ machine: { ...laptop(), id: ME }, capabilities: {} });
       expect(screen.getByLabelText("New Vims token")).toBeTruthy();
     });
 
     it("drops a typed but unsent token when the link falls below protocol 8", async () => {
-      let setProtocols: (p: Record<string, number>) => void = () => {};
+      let setCapabilities: (p: Record<string, Capabilities>) => void = () => {};
       function Harness() {
-        const [protocols, set] = useState<Record<string, number>>({ [OTHER]: 8 });
-        setProtocols = set;
-        return <MachineKept machine={laptop()} held={held({ vims: false })} protocols={protocols} here={ME} />;
+        const [capabilities, set] = useState<Record<string, Capabilities>>({ [OTHER]: speaking(8) });
+        setCapabilities = set;
+        return <MachineKept machine={laptop()} held={held({ vims: false })} capabilities={capabilities} here={ME} />;
       }
       await renderApp(<Harness />);
       type("New Vims token", "vims-typed");
-      await act(async () => setProtocols({ [OTHER]: 7 }));
+      await act(async () => setCapabilities({ [OTHER]: speaking(7) }));
       expect(document.body.innerHTML).not.toContain("vims-typed");
-      await act(async () => setProtocols({ [OTHER]: 8 }));
+      await act(async () => setCapabilities({ [OTHER]: speaking(8) }));
       expect(value("New Vims token")).toBe("");
     });
   });

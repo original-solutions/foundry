@@ -1,6 +1,4 @@
-import type { MachineHeld, SharedSettings, VimsHost } from "./api";
-
-export const HOSTS_SINCE = 8;
+import type { Capabilities, MachineHeld, SharedSettings, VimsHost } from "./api";
 
 export const VIMS_DEFAULTS: VimsHost = { kind: "vims", owners: ["Trilogy-Care"], login: "tomkaczocha", vcpu_limit: 8 };
 
@@ -13,7 +11,7 @@ export interface Integration {
   id: string;
   label: string;
   token: string;
-  since: number;
+  capability: keyof Capabilities;
   summary: (host: SharedSettings["host"]) => string;
   open: (workspace: string) => string;
   held: (held: MachineHeld) => boolean | null | undefined;
@@ -24,7 +22,7 @@ const entries = [
     id: "vims",
     label: "Vims",
     token: "vims",
-    since: HOSTS_SINCE,
+    capability: "hosts",
     summary: (host) => {
       const v = vimsSettings(host);
       return [v.owners.join(", "), v.login, `${v.vcpu_limit} vCPU`].join(" · ");

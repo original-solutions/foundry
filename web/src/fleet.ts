@@ -1,4 +1,4 @@
-import type { AnyRecord, FactoryStatus, HeldUp, MachineHeld, ProjectFactory, Briefs, Limits, MachineSample, SessionState, SharedSettings, Step, TerminalState, UiMessage } from "./api";
+import type { AnyRecord, Capabilities, FactoryStatus, HeldUp, MachineHeld, ProjectFactory, Briefs, Limits, MachineSample, SessionState, SharedSettings, Step, TerminalState, UiMessage } from "./api";
 import { issueUrl, parseRun } from "./factory";
 import { busy, needsYou, sessionLabel, sessionGlyph, terminalLabel, terminalGlyph, urgency, type Glyph } from "./labels";
 
@@ -9,7 +9,7 @@ export interface FleetState {
   online?: string[];
   factory?: Record<string, FactoryStatus>;
   held: Record<string, MachineHeld>;
-  protocols: Record<string, number>;
+  capabilities: Record<string, Capabilities>;
 }
 
 export const emptyState: FleetState = {
@@ -17,7 +17,7 @@ export const emptyState: FleetState = {
   settings: { seq: 0, machines: [], priority: [], projects: [], limits: {} },
   synced: false,
   held: {},
-  protocols: {},
+  capabilities: {},
 };
 
 const key = (record: AnyRecord) => (record.kind === "machine_sample" ? `sample:${record.owner}` : `${record.kind}:${record.body.id}`);
@@ -32,7 +32,7 @@ export function apply(state: FleetState, message: UiMessage): FleetState {
         online: message.online,
         factory: {},
         held: message.held ?? {},
-        protocols: message.protocols ?? {},
+        capabilities: message.capabilities ?? {},
       };
     case "held":
       return { ...state, held: { ...state.held, [message.machine]: message.held } };

@@ -20,6 +20,7 @@ export type AttentionKind =
 export interface AttentionItem {
   id: string;
   kind: AttentionKind | (string & {});
+  project?: string | null;
   machine: string;
   machine_name: string;
   what: string;

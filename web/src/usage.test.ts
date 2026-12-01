@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "./api";
-import { fetchUsage, fleetLine, fleetSummary, machineSummary, percent, runs, type UsageAnswer, type UsagePoint } from "./usage";
+import { fetchUsage, fleetLine, fleetSummary, isOlder, machineSummary, NOT_CARRIED, percent, runs, type UsageAnswer, type UsagePoint } from "./usage";
 import { json } from "./test-utils";
 
 const point = (at: number, minutes: number, cpu_mean: number, cpu_max: number, memory_mean: number): UsagePoint => ({ at, minutes, cpu_mean, cpu_max, memory_mean, memory_max: memory_mean });
@@ -145,5 +145,27 @@ describe("fetchUsage", () => {
       await fetchUsage("m1", 7);
       expect(vi.getTimerCount()).toBe(0);
     });
+  });
+});
+
+describe("isOlder", () => {
+  it("is true for a 404", () => {
+    expect(isOlder(new ApiError("not found", 404))).toBe(true);
+  });
+
+  it("is true for a 400 whose reason is not_carried, whatever sentence it gives", () => {
+    expect(isOlder(new ApiError("some other sentence", 400, "not_carried"))).toBe(true);
+  });
+
+  it("falls back to the sentence only when the refusal names no reason", () => {
+    expect(isOlder(new ApiError(NOT_CARRIED, 400))).toBe(true);
+    expect(isOlder(new ApiError(NOT_CARRIED, 400, "bad_days"))).toBe(false);
+  });
+
+  it("is false for any other refusal and for what is not a refusal", () => {
+    expect(isOlder(new ApiError("machine is offline", 503))).toBe(false);
+    expect(isOlder(new ApiError("some other sentence", 400))).toBe(false);
+    expect(isOlder(new Error(NOT_CARRIED))).toBe(false);
+    expect(isOlder(null)).toBe(false);
   });
 });

@@ -1,4 +1,5 @@
-import { post, refused } from "./api";
+
+import { ApiError, post, refused } from "./api";
 
 export type Days = 1 | 7 | 30 | 90;
 
@@ -50,8 +51,9 @@ export async function fetchUsage(machine: string, days: Days, signal?: AbortSign
   return { ...json, points } as unknown as UsageAnswer;
 }
 
-export function isOlder(status: number | undefined, message: string): boolean {
-  return status === 404 || (status === 400 && message === NOT_CARRIED);
+export function isOlder(error: unknown): boolean {
+  if (!(error instanceof ApiError)) return false;
+  return error.status === 404 || (error.status === 400 && (error.reason === "not_carried" || (error.reason === undefined && error.message === NOT_CARRIED)));
 }
 
 export function percent(n: number): string {
