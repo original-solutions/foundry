@@ -14,7 +14,7 @@ use axum::routing::{get, post};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::{Api, error, files};
+use super::{Api, ApiError, files};
 use crate::coordinator::WallClock;
 
 pub const KEPT_FOR: u64 = 24 * 60 * 60 * 1000;
@@ -129,58 +129,46 @@ fn made(path: &Path) -> Option<u64> {
     u64::try_from(since.as_millis()).ok()
 }
 
-struct Refusal(StatusCode, String);
-
-impl IntoResponse for Refusal {
-    fn into_response(self) -> Response {
-        error(self.0, self.1)
-    }
-}
-
-fn too_big() -> Refusal {
-    Refusal(
+fn too_big() -> ApiError {
+    ApiError::Rejected(
         StatusCode::PAYLOAD_TOO_LARGE,
         format!("a shared file is at most {} MB", files::MAX_FILE >> 20),
     )
 }
 
-fn too_many() -> Refusal {
-    Refusal(
+fn too_many() -> ApiError {
+    ApiError::Rejected(
         StatusCode::PAYLOAD_TOO_LARGE,
         format!("a share holds at most {MOST_FILES} files"),
     )
 }
 
-fn unreadable(e: &io::Error) -> Refusal {
-    tracing::warn!("shares: a kept share could not be read: {e}");
-    Refusal(
+fn unreadable(e: &io::Error) -> ApiError {
+    ApiError::Rejected(
         StatusCode::INTERNAL_SERVER_ERROR,
         format!("the share could not be read: {e}"),
     )
 }
 
-fn not_found() -> Refusal {
-    Refusal(
-        StatusCode::NOT_FOUND,
-        format!(
-            "that share is gone: shares are kept for {} hours",
-            KEPT_FOR / (60 * 60 * 1000)
-        ),
-    )
+fn not_found() -> ApiError {
+    ApiError::NotFound(format!(
+        "that share is gone: shares are kept for {} hours",
+        KEPT_FOR / (60 * 60 * 1000)
+    ))
 }
 
-fn unread(e: &MultipartError) -> Refusal {
+fn unread(e: &MultipartError) -> ApiError {
     if e.status() == StatusCode::PAYLOAD_TOO_LARGE {
-        Refusal(
+        ApiError::Rejected(
             StatusCode::PAYLOAD_TOO_LARGE,
             format!("a share is at most {} MB", BODY_LIMIT >> 20),
         )
     } else {
-        Refusal(e.status(), e.body_text())
+        ApiError::Rejected(e.status(), e.body_text())
     }
 }
 
-async fn limited(field: &mut Field<'_>, limit: usize) -> Result<Option<Vec<u8>>, Refusal> {
+async fn limited(field: &mut Field<'_>, limit: usize) -> Result<Option<Vec<u8>>, ApiError> {
     let mut bytes = Vec::new();
     while let Some(chunk) = field.chunk().await.map_err(|e| unread(&e))? {
         if bytes.len() + chunk.len() > limit {
@@ -199,15 +187,14 @@ async fn blocking<T: Send + 'static>(
         .unwrap_or_else(|e| Err(io::Error::other(e)))
 }
 
-fn not_kept(e: &io::Error) -> Refusal {
-    tracing::warn!("shares: a share could not be kept: {e}");
-    Refusal(
+fn not_kept(e: &io::Error) -> ApiError {
+    ApiError::Rejected(
         StatusCode::INTERNAL_SERVER_ERROR,
         format!("the share could not be kept: {e}"),
     )
 }
 
-async fn take(multipart: &mut Multipart, stage: &Path) -> Result<Share, Refusal> {
+async fn take(multipart: &mut Multipart, stage: &Path) -> Result<Share, ApiError> {
     let mut share = Share::default();
     while let Some(mut field) = multipart.next_field().await.map_err(|e| unread(&e))? {
         let name = field.name().unwrap_or_default().to_owned();
@@ -241,7 +228,7 @@ async fn take(multipart: &mut Multipart, stage: &Path) -> Result<Share, Refusal>
             }
             "title" | "text" | "url" => {
                 let bytes = limited(&mut field, MAX_TEXT).await?.ok_or_else(|| {
-                    Refusal(
+                    ApiError::Rejected(
                         StatusCode::PAYLOAD_TOO_LARGE,
                         format!("a shared {name} is at most {} MB", MAX_TEXT >> 20),
                     )
@@ -261,7 +248,7 @@ async fn take(multipart: &mut Multipart, stage: &Path) -> Result<Share, Refusal>
         && share.url.is_empty()
         && share.files.is_empty()
     {
-        return Err(Refusal(
+        return Err(ApiError::Rejected(
             StatusCode::UNPROCESSABLE_ENTITY,
             "a share needs some text, a link or a file".to_owned(),
         ));
@@ -276,7 +263,7 @@ async fn keep(
 ) -> Response {
     let mut multipart = match multipart {
         Ok(multipart) => multipart,
-        Err(e) => return error(e.status(), e.body_text()),
+        Err(e) => return ApiError::Rejected(e.status(), e.body_text()).into_response(),
     };
     {
         let shares = shares.clone();
@@ -351,7 +338,7 @@ fn wants_json(headers: &HeaderMap) -> bool {
         })
 }
 
-async fn record(shares: &Shares, id: &str) -> Result<(PathBuf, Share), Refusal> {
+async fn record(shares: &Shares, id: &str) -> Result<(PathBuf, Share), ApiError> {
     let Ok(id) = Uuid::parse_str(id) else {
         return Err(not_found());
     };
@@ -952,6 +939,24 @@ mod tests {
         let read = served.get(&format!("/api/shares/{id}")).await;
         assert_eq!(read.status, 500);
         assert!(read.json()["error"].is_string());
+    }
+
+    #[tokio::test]
+    async fn a_share_error_is_answered_redacted_as_every_other_route_answers_one() {
+        let failed = io::Error::other("fetch https://me:secret@example.com/x failed");
+        for refused in [unreadable(&failed), not_kept(&failed)] {
+            let response = refused.into_response();
+            assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let error = serde_json::from_slice::<Value>(&body).unwrap()["error"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            assert!(!error.contains("secret"), "{error}");
+            assert!(error.contains("https://***@example.com/x"), "{error}");
+        }
     }
 
     #[test]

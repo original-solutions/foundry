@@ -439,8 +439,8 @@ enum ApiError {
     Session(SessionError),
     Terminal(TerminalError),
     Store(StoreError),
-    /// A request axum refused before a handler ran: a body that is not the JSON wanted, or a
-    /// socket path asked for without an upgrade. Keeps axum's status.
+    /// An answer of `status` for `message`: a request axum refused before a handler ran (a body
+    /// not the JSON wanted, a socket path without an upgrade), or a handler's own refusal.
     Rejected(StatusCode, String),
     /// A refusal of a settings edit, in `status`, for `message`, that names the field of the
     /// setting it refuses by its key when it names one: answered as `{"error", "field"}`, so
