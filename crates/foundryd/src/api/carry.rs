@@ -8,6 +8,10 @@
 //! - `POST /api/workspaces/{id}/changes` and `/commits/{hash}` for a workspace another machine
 //!   owns: the read of what its branch changed, and of one commit's diff, each answered as its
 //!   `GET` is. An owner on a build from before they were carried answers them `400`.
+//! - `POST /api/workspaces/{id}/files?name=<name>` for a workspace another machine owns, its
+//!   query carried with it, and its body at most [`CARRIED_FILE`] bytes, a longer one `413` and
+//!   never sent. An owner on a build from before it was carried answers it `400`, and that
+//!   answer comes back unchanged.
 //! - `POST /api/terminals/{id}/close` for a terminal another machine owns.
 //! - `POST /api/sessions/{id}/rename` for a session another machine owns, and `POST
 //!   /api/sessions/{id}/trail`, the read of its steps, answered as its `GET` is. An owner on a
@@ -52,7 +56,8 @@
 
 use axum::body::{Body, Bytes};
 use axum::extract::{Request, State};
-use axum::http::{Method, StatusCode, header};
+use axum::http::uri::PathAndQuery;
+use axum::http::{Method, StatusCode, Uri, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use foundry_proto::ids::{MachineId, SessionId, TerminalId, WorkspaceId};
@@ -68,6 +73,34 @@ const BODY_LIMIT: usize = 2 * 1024 * 1024;
 /// The most bytes of a body carried for a machine's secret or default login, as read here: far
 /// over any token, and the body holds a secret, so no more is held in memory than needed.
 pub(super) const SETTINGS_BODY_LIMIT: usize = 4 * 1024;
+
+/// The most bytes of a file carried to another machine: what the link carries. `Peers::call`
+/// sends the body as hex, two characters a byte, in one JSON text frame, and waits
+/// [`OFFLINE_AFTER`](crate::sync::OFFLINE_AFTER) for the first answer, as the owner does for the
+/// frame. So the cap keeps the frame under tungstenite's 16 MiB limit, which the server side of
+/// the link uses, and its hex within that time on a link of 5 Mbit/s.
+pub(super) const CARRIED_FILE: usize = 4 * 1024 * 1024;
+
+/// The path a call is carried with: a workspace's files route keeps its query, which holds the
+/// name, and every other route its path alone, so a query never changes what the owner reads.
+fn carried_path(uri: &Uri) -> &str {
+    if is_files(uri.path()) {
+        uri.path_and_query()
+            .map_or_else(|| uri.path(), PathAndQuery::as_str)
+    } else {
+        uri.path()
+    }
+}
+
+/// Whether `path` is a workspace's files route.
+fn is_files(path: &str) -> bool {
+    matches!(
+        path.strip_prefix("/api/workspaces/")
+            .map(|rest| rest.split('/').collect::<Vec<_>>())
+            .as_deref(),
+        Some([_, "files"])
+    )
+}
 
 /// The answer to a body over `limit` bytes, or one that could not be read whole: one sentence
 /// for the carry layer and for the handler it carries to.
@@ -86,6 +119,7 @@ fn body_limit(path: &str) -> usize {
         .as_deref()
     {
         Some([_, "secrets"] | [_, "github", "default"]) => SETTINGS_BODY_LIMIT,
+        _ if is_files(path) => super::files::MAX_FILE,
         _ => BODY_LIMIT,
     }
 }
@@ -150,13 +184,20 @@ pub(super) fn worker(path: &str) -> Option<Worker> {
 
 /// The target of a `POST` to `path`, when it is a route a carried call may name.
 fn target(path: &str) -> Option<Target> {
+    // Only a workspace's files call keeps a query, which names the file; any other route with
+    // one is no target, as the sending side carries none.
+    let path = match path.split_once('?') {
+        Some((before, _)) if is_files(before) => before,
+        Some(_) => return None,
+        None => path,
+    };
     let parts: Vec<&str> = path.strip_prefix("/api/")?.split('/').collect();
     match parts.as_slice() {
         ["workspaces"] => Some(Target::Create),
         [
             "workspaces",
             id,
-            "sessions" | "shells" | "archive" | "pr" | "changes",
+            "sessions" | "shells" | "archive" | "pr" | "changes" | "files",
         ]
         | ["workspaces", id, "commits", _] => {
             Some(Target::Workspace(WorkspaceId(id.parse().ok()?)))
@@ -216,14 +257,28 @@ pub(super) async fn carry(State(api): State<Api>, request: Request, next: Next) 
     let create = matches!(target, Target::Create);
     let (parts, body) = request.into_parts();
     let limit = body_limit(parts.uri.path());
+    let files = is_files(parts.uri.path());
     let Ok(body) = axum::body::to_bytes(body, limit).await else {
-        return too_large(limit);
+        return if files {
+            super::files::too_large("a workspace")
+        } else {
+            too_large(limit)
+        };
     };
     let owner = match owner(&api, target, &body).await {
         Ok(Some(owner)) => owner,
         Ok(None) => return next.run(Request::from_parts(parts, Body::from(body))).await,
         Err(e) => return ApiError::from(e).into_response(),
     };
+    if files && body.len() > CARRIED_FILE {
+        return error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            format!(
+                "a file sent to a workspace on another machine is at most {} MB, what the link between machines carries",
+                CARRIED_FILE >> 20
+            ),
+        );
+    }
     let content_type = parts
         .headers
         .get(header::CONTENT_TYPE)
@@ -238,7 +293,7 @@ pub(super) async fn carry(State(api): State<Api>, request: Request, next: Next) 
     };
     match api
         .peers
-        .call(owner, parts.uri.path(), content_type, &body)
+        .call(owner, carried_path(&parts.uri), content_type, &body)
         .await
     {
         Ok(answer) => answered(warned(answer, warning)),
@@ -463,6 +518,8 @@ mod tests {
             "pr",
             "changes",
             "commits/abc1234",
+            "files",
+            "files?name=a.png",
         ] {
             let path = format!("/api/workspaces/{id}/{action}");
             assert!(matches!(target(&path), Some(Target::Workspace(w)) if w.0 == id));
@@ -495,6 +552,7 @@ mod tests {
             "/api/workspaces/not-an-id/changes".to_owned(),
             format!("/api/workspaces/{id}/commits"),
             format!("/api/workspaces/{id}/commits/abc1234/more"),
+            format!("/api/workspaces/{id}/files/more"),
             "/api/sessions/not-an-id/trail".to_owned(),
             format!("/api/terminals/{id}"),
             format!("/elsewhere/workspaces/{id}/shells"),
@@ -526,9 +584,14 @@ mod tests {
         for path in [
             format!("/api/machines/{id}/update"),
             "/api/workspaces".to_owned(),
+            format!("/api/workspaces/{id}/sessions"),
         ] {
             assert_eq!(body_limit(&path), BODY_LIMIT, "{path}");
         }
+        assert_eq!(
+            body_limit(&format!("/api/workspaces/{id}/files")),
+            crate::api::files::MAX_FILE
+        );
         for other in [
             format!("/api/machines/{id}/secrets/more"),
             format!("/api/machines/{id}/github"),
@@ -592,6 +655,7 @@ mod tests {
             format!("/api/workspaces/{id}/pr"),
             format!("/api/workspaces/{id}/changes"),
             format!("/api/workspaces/{id}/commits/abc1234"),
+            format!("/api/workspaces/{id}/files"),
             format!("/api/terminals/{id}/close"),
             format!("/api/sessions/{id}/rename"),
             format!("/api/sessions/{id}/trail"),
@@ -655,5 +719,75 @@ mod tests {
         assert_eq!(Owner::of(Some((other, true)), me), Owner::Here);
         assert_eq!(Owner::of(Some((me, false)), me), Owner::Here);
         assert_eq!(Owner::of(Some((me, true)), me), Owner::Here);
+    }
+
+    #[test]
+    fn only_the_files_route_may_name_a_query_in_a_carried_call() {
+        let id = uuid::Uuid::new_v4();
+        assert!(carries(&format!("/api/workspaces/{id}/files?name=a.png")));
+        assert!(carries(&format!("/api/workspaces/{id}/files")));
+        for path in [
+            format!("/api/workspaces/{id}/sessions?x=1"),
+            format!("/api/machines/{id}/secrets?x=1"),
+            format!("/api/workspaces/{id}/files/x?name=a"),
+        ] {
+            assert!(!carries(&path), "{path}");
+        }
+    }
+
+    #[test]
+    fn only_a_files_call_is_carried_with_its_query() {
+        let id = uuid::Uuid::new_v4();
+        let uri = |path: String| path.parse::<axum::http::Uri>().unwrap();
+        let files = uri(format!("/api/workspaces/{id}/files?name=a%20b.png"));
+        assert_eq!(
+            carried_path(&files),
+            format!("/api/workspaces/{id}/files?name=a%20b.png")
+        );
+        let sessions = uri(format!("/api/workspaces/{id}/sessions?x=1"));
+        assert_eq!(
+            carried_path(&sessions),
+            format!("/api/workspaces/{id}/sessions")
+        );
+        let secrets = uri(format!("/api/machines/{id}/secrets?x=1"));
+        assert_eq!(
+            carried_path(&secrets),
+            format!("/api/machines/{id}/secrets")
+        );
+        let bare = uri(format!("/api/workspaces/{id}/files"));
+        assert_eq!(carried_path(&bare), format!("/api/workspaces/{id}/files"));
+    }
+
+    #[test]
+    fn a_file_carried_is_capped_at_what_one_frame_of_the_link_holds() {
+        use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
+        let path = format!(
+            "/api/workspaces/{}/files?name={}",
+            uuid::Uuid::new_v4(),
+            "n".repeat(300)
+        );
+        // `Peers::call` sends the body as hex, two characters a byte, in one JSON text frame.
+        let message = foundry_proto::messages::PeerMessage::Call {
+            protocol: foundry_proto::messages::PROTOCOL,
+            machine: MachineId(uuid::Uuid::new_v4()),
+            call: foundry_proto::messages::Call {
+                path,
+                content_type: Some("application/octet-stream".to_owned()),
+                body: "0".repeat(CARRIED_FILE * 2),
+            },
+        };
+        let frame = serde_json::to_string(&message).unwrap().len();
+        let most = WebSocketConfig::default().max_frame_size.unwrap();
+        assert!(
+            frame < most,
+            "{frame} bytes is over the {most} a frame holds"
+        );
+        // The owner waits `OFFLINE_AFTER` for the whole frame, as does the caller for the first
+        // answer: it must cross a link of 5 Mbit/s within that.
+        let in_time = crate::sync::OFFLINE_AFTER.as_secs() as usize * 5_000_000 / 8;
+        assert!(
+            frame <= in_time,
+            "{frame} bytes are over the {in_time} a link of 5 Mbit/s carries in OFFLINE_AFTER"
+        );
     }
 }

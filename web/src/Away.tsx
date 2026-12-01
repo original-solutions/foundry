@@ -1,6 +1,6 @@
 import { useQueries } from "@tanstack/react-query";
 import { useLayoutEffect, useRef, useState } from "react";
-import { sessionTrail, type AnyRecord, type Mark } from "./api";
+import { trailQuery, type AnyRecord, type Mark } from "./api";
 import { AWAY_MS, keepLeft, leaving, moved, since, takeLeft, type Left, type Moved } from "./absence";
 import type { MachineView } from "./fleet";
 import { addsSteps, plural } from "./labels";
@@ -46,9 +46,7 @@ export function Away({
   const trails = useQueries({
     queries: list.map((m) => ({
       enabled: traced.has(m.row.session),
-      // The steps column's key, so they share what they read.
-      queryKey: ["trail", m.row.session],
-      queryFn: () => sessionTrail(m.row.session),
+      ...trailQuery(m.row.session),
       retry: false,
       refetchInterval: pollEvery(STEPS_EVERY, addsSteps.includes(m.row.glyph)),
     })),
