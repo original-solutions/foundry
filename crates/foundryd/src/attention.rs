@@ -81,7 +81,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use foundry_proto::factory::{
-    FactoryStatus, HeldUpKind, HostOptions, HostSettings, NotHolding, RunId,
+    FactoryStatus, HeldUpKind, HostOptions, HostSettings, NotHolding, RunId, Target,
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::record::{AnyRecord, Session, Terminal};
@@ -676,12 +676,14 @@ fn factory_items(
             let (kind, what, todo) = match held.kind {
                 HeldUpKind::Stuck => (
                     Kind::RunStuck,
-                    match &held.machine {
-                        Some(machine) => format!(
+                    match held.machine {
+                        Some(target) => format!(
                             "The factory's run of {} on {} is stuck",
                             issue(&held.run),
-                            // A machine id, or the kind of a host as the ledger writes it.
-                            machine_name(machine, &fleet.settings.machines)
+                            match target {
+                                Target::Machine(machine) => fleet.name(machine),
+                                Target::Host(kind) => kind.to_string(),
+                            }
                         ),
                         None => format!("The factory's run of {} is stuck", issue(&held.run)),
                     },
@@ -708,10 +710,9 @@ fn factory_items(
                 .clone()
                 .filter(|url| url.starts_with("https://github.com/"));
             item.terminal = held
-                .sessions
-                .iter()
-                .filter_map(|id| sessions.get(id).copied())
-                .find(|&terminal| !closed(terminal));
+                .session
+                .and_then(|id| sessions.get(&id).copied())
+                .filter(|&terminal| !closed(terminal));
             items.push(item);
         }
         for run in &status.gate_infra {

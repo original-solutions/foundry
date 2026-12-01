@@ -1788,13 +1788,11 @@ pub(super) fn parse_machine(text: &str) -> Option<MachineId> {
     uuid::Uuid::parse_str(text).ok().map(MachineId)
 }
 
-/// The session a run's progress says it launched last, as a list of at most one.
-pub(crate) fn sessions_of(seen: &Seen) -> Vec<SessionId> {
+/// The session a run's progress says it launched last.
+pub(crate) fn session_of(seen: &Seen) -> Option<SessionId> {
     seen.thread_id
         .as_deref()
         .and_then(|s| s.parse().ok().map(SessionId))
-        .into_iter()
-        .collect()
 }
 
 /// The workspaces a run's progress names, oldest first: the build workspace, then each resume and
@@ -1846,11 +1844,9 @@ pub(crate) fn run_machine(seen: &Seen) -> Option<String> {
 
 /// The machine a stuck run's comment and attention item name: [`run_machine`], for a run that
 /// placed a session; `None` for one that placed none.
-pub(crate) fn stuck_machine(seen: &Seen) -> Option<String> {
-    if sessions_of(seen).is_empty() {
-        return None;
-    }
-    run_machine(seen)
+pub(crate) fn stuck_machine(seen: &Seen) -> Option<Target> {
+    session_of(seen)?;
+    run_machine(seen)?.parse().ok()
 }
 
 /// The highest number `field` holds in the `event` lines of `events`, 0 for none.

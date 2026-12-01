@@ -2153,7 +2153,7 @@ async fn a_holders_status_received_at_9_minutes_keeps_factory_idle_away_at_10() 
         reason: "the gate failed".into(),
         workspaces: vec![],
         pr_url: None,
-        sessions: vec![],
+        session: None,
         retryable: true,
         approved_at: Some("2026-11-20T10:00:00Z".into()),
         machine: None,

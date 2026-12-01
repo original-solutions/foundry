@@ -7,8 +7,6 @@
 //! so a run is tested with no daemon.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::fmt;
-use std::str::FromStr;
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
@@ -67,51 +65,7 @@ impl WorkerError {
     }
 }
 
-/// Where a run's workspace goes: a machine of the fleet, or a host.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Target {
-    /// A machine of the fleet.
-    Machine(MachineId),
-    /// A host that makes the workspace itself.
-    Host(HostKind),
-}
-
-impl fmt::Display for Target {
-    /// A machine's id as [`MachineId`] shows it, and a host's kind as [`HostKind`] shows it.
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Machine(machine) => machine.fmt(f),
-            Self::Host(kind) => kind.fmt(f),
-        }
-    }
-}
-
-impl FromStr for Target {
-    type Err = String;
-
-    /// Parses a machine id in exactly the form Foundry writes it, else a host kind this build
-    /// knows.
-    fn from_str(text: &str) -> Result<Self, Self::Err> {
-        if let Ok(uuid) = uuid::Uuid::parse_str(text)
-            && uuid.to_string() == text
-        {
-            return Ok(Self::Machine(MachineId(uuid)));
-        }
-        text.parse().map(Self::Host)
-    }
-}
-
-impl Target {
-    /// The host a run's claim names, from its machine as the ledger writes it, or `None` for a
-    /// run claimed on the fleet or with no claim. The one reading of "claimed at a host", for
-    /// the stuck comment and the removal of a kept workspace.
-    pub fn claimed_host(claim: Option<&str>) -> Option<HostKind> {
-        match claim?.parse() {
-            Ok(Self::Host(kind)) => Some(kind),
-            _ => None,
-        }
-    }
-}
+pub use foundry_proto::factory::Target;
 
 /// The machine of the fleet a call is for. A worker that runs only on the fleet refuses a host
 /// with [`WorkerError::Failed`], naming its kind, and so does every path that needs a machine of

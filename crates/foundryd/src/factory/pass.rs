@@ -218,7 +218,7 @@ use super::runs::building::{self, BuildStep, LimitStep};
 use super::runs::feedback::{self, FeedbackStep};
 use super::runs::gating::{self, GateStep};
 use super::runs::progress::{
-    Seen, newest_round_machine, read_placement, read_progress, sessions_of, stuck_machine,
+    Seen, newest_round_machine, read_placement, read_progress, session_of, stuck_machine,
     workspaces_of,
 };
 use super::runs::resume::{self, ResumeStep};
@@ -2688,7 +2688,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                         reason: k.seen.stuck.clone().unwrap_or_default(),
                         workspaces: workspaces_of(&k.seen),
                         pr_url: k.seen.last_pr.as_ref().map(|pr| pr.url.clone()),
-                        sessions: sessions_of(&k.seen),
+                        session: session_of(&k.seen),
                         retryable: super::runs::retryable(&k.seen),
                         approved_at: k.seen.approved_at.clone(),
                         machine: stuck_machine(&k.seen),
@@ -2729,7 +2729,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                         gate_retries_used: used,
                         minutes_used: minutes_used(&k.seen, now_ms, &excused),
                         workspaces: workspaces_of(&k.seen),
-                        sessions: sessions_of(&k.seen),
+                        sessions: session_of(&k.seen).into_iter().collect(),
                         // A run whose create the host refused holds no slot, as `holding` counts.
                         holds_slot: holds_run_slot(&k.info, place.as_ref()),
                         holds_gate: gating::gate_holds_slot(&k.events),
@@ -2825,7 +2825,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                             .and_then(|seen| seen.last_pr.as_ref())
                             .map(|pr| pr.url.clone())
                             .or_else(|| done.run.pr_url.clone()),
-                        sessions: progress.as_ref().map(sessions_of).unwrap_or_default(),
+                        session: progress.as_ref().and_then(session_of),
                         retryable: progress.as_ref().is_some_and(super::runs::retryable),
                         approved_at: progress.as_ref().and_then(|seen| seen.approved_at.clone()),
                         machine: progress.as_ref().and_then(stuck_machine),
@@ -9998,14 +9998,14 @@ mod tests {
             stuck_run_reporting(&rig, 5, false, None);
             assert_eq!(
                 held_of(&mut rig, 5).machine,
-                Some(builder_machine().to_string())
+                Some(Target::Machine(builder_machine()))
             );
             // A finished one reads it from its events.
             let mut rig = Rig::new();
             stuck_run_reporting(&rig, 5, false, Some(None));
             assert_eq!(
                 held_of(&mut rig, 5).machine,
-                Some(builder_machine().to_string())
+                Some(Target::Machine(builder_machine()))
             );
         }
 
@@ -10014,7 +10014,7 @@ mod tests {
             let mut rig = Rig::new();
             let run = stuck_run_reporting(&rig, 5, false, None);
             steps(&rig, &run, &resumed(5));
-            assert_eq!(held_of(&mut rig, 5).machine, Some(mover().to_string()));
+            assert_eq!(held_of(&mut rig, 5).machine, Some(Target::Machine(mover())));
         }
 
         #[test]
@@ -10029,7 +10029,7 @@ mod tests {
                     format!("feedback-workspace 1 {}", round_workspace(5, 2)),
                 ],
             );
-            assert_eq!(held_of(&mut rig, 5).machine, Some(mover().to_string()));
+            assert_eq!(held_of(&mut rig, 5).machine, Some(Target::Machine(mover())));
         }
 
         #[test]
@@ -10037,7 +10037,7 @@ mod tests {
             let mut rig = Rig::new();
             let run = stuck_run_reporting(&rig, 5, false, None);
             steps(&rig, &run, &[format!("claim-moved {}", mover())]);
-            assert_eq!(held_of(&mut rig, 5).machine, Some(mover().to_string()));
+            assert_eq!(held_of(&mut rig, 5).machine, Some(Target::Machine(mover())));
             // A move given up again leaves the claim's own machine.
             let mut rig = Rig::new();
             let run = stuck_run_reporting(&rig, 5, false, None);
@@ -10051,7 +10051,7 @@ mod tests {
             );
             assert_eq!(
                 held_of(&mut rig, 5).machine,
-                Some(builder_machine().to_string())
+                Some(Target::Machine(builder_machine()))
             );
         }
 

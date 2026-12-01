@@ -675,7 +675,7 @@ mod tests {
             gate_retries_used: 1,
             minutes_used: 12,
             workspaces: vec![],
-            session: None,
+            sessions: vec![],
             holds_slot: false,
             holds_gate: false,
             relaunching: false,

@@ -32,7 +32,7 @@ crates/foundryd/src/api/schedules.rs 50
 crates/foundryd/src/api/terminals.rs 30
 crates/foundryd/src/api/tests.rs 197
 crates/foundryd/src/api/trail.rs 4
-crates/foundryd/src/attention.rs 325
+crates/foundryd/src/attention.rs 324
 crates/foundryd/src/base64.rs 12
 crates/foundryd/src/clock.rs 29
 crates/foundryd/src/coordinator.rs 765
@@ -94,7 +94,7 @@ crates/foundryd/src/factory/vims/worker/tests.rs 211
 crates/foundryd/src/factory/vims/worker/tests/gate.rs 107
 crates/foundryd/src/factory/vims/worker/tests/turns.rs 164
 crates/foundryd/src/factory/vims/worker/turns.rs 164
-crates/foundryd/src/factory/worker.rs 332
+crates/foundryd/src/factory/worker.rs 323
 crates/foundryd/src/gateway.rs 99
 crates/foundryd/src/git_auth.rs 177
 crates/foundryd/src/join.rs 329

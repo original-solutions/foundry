@@ -711,14 +711,86 @@ pub struct HeldUp {
     pub workspaces: Vec<WorkspaceId>,
     #[serde(default)]
     pub pr_url: Option<String>,
-    #[serde(default)]
-    pub sessions: Vec<SessionId>,
+    #[serde(default, rename = "sessions", with = "last_session")]
+    #[cfg_attr(test, ts(rename = "sessions", as = "Vec<SessionId>"))]
+    pub session: Option<SessionId>,
     #[serde(default)]
     pub retryable: bool,
     #[serde(default)]
     pub approved_at: Option<String>,
-    #[serde(default)]
-    pub machine: Option<String>,
+    #[serde(default, deserialize_with = "known_target")]
+    #[cfg_attr(test, ts(type = "string | null"))]
+    pub machine: Option<Target>,
+}
+
+mod last_session {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    use crate::ids::SessionId;
+
+    pub fn serialize<S: Serializer>(session: &Option<SessionId>, s: S) -> Result<S::Ok, S::Error> {
+        s.collect_seq(session)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<SessionId>, D::Error> {
+        Ok(Vec::<SessionId>::deserialize(d)?.pop())
+    }
+}
+
+fn known_target<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Target>, D::Error> {
+    Ok(Option::<String>::deserialize(d)?.and_then(|text| text.parse().ok()))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(type = "string"))]
+pub enum Target {
+    Machine(MachineId),
+    Host(HostKind),
+}
+
+impl fmt::Display for Target {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Machine(machine) => machine.fmt(f),
+            Self::Host(kind) => kind.fmt(f),
+        }
+    }
+}
+
+impl FromStr for Target {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        if let Ok(uuid) = uuid::Uuid::parse_str(text)
+            && uuid.to_string() == text
+        {
+            return Ok(Self::Machine(MachineId(uuid)));
+        }
+        text.parse().map(Self::Host)
+    }
+}
+
+impl Target {
+    pub fn claimed_host(claim: Option<&str>) -> Option<HostKind> {
+        match claim?.parse() {
+            Ok(Self::Host(kind)) => Some(kind),
+            _ => None,
+        }
+    }
+}
+
+impl Serialize for Target {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.collect_str(self)
+    }
+}
+
+impl<'de> Deserialize<'de> for Target {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        String::deserialize(d)?
+            .parse()
+            .map_err(serde::de::Error::custom)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
