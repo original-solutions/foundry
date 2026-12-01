@@ -993,6 +993,7 @@ fn the_gate_s_steps_and_commands_follow_its_record() {
         provisions,
         gate_path: None,
         grant_connection: None,
+        vcpu: None,
     };
     assert_eq!(
         steps_of(&entry(Some(1), 3)),
@@ -1571,6 +1572,17 @@ fn a_gate_command_whose_outcome_cannot_be_told_is_unknown_and_nothing_more_is_se
             "{step}: {steps:?}"
         );
     }
+}
+
+#[test]
+fn a_gate_s_create_records_the_vcpu_of_the_gate_template_s_machine() {
+    let rig = Rig::new();
+    round(&rig);
+    script_gate(&rig, 1, &[]);
+    rig.paced_with(sized_room(100, 100, Sizes { build: 4, gate: 2 }))
+        .create(VIMS, gate_request(1, HEAD, commands()))
+        .unwrap();
+    assert_eq!(gate_entry(&rig, 1).vcpu, Some(2));
 }
 
 #[test]

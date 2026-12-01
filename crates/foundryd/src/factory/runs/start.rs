@@ -1740,8 +1740,6 @@ pub(super) fn launched(
     if at.state != State::Building {
         finish_building(ctx, run.issue(), at)?;
     }
-    // The launch is the session's first prompt, so its count before the send is none. A session
-    // that is idle with no turn ended, or whose turn record shows no prompt, has not taken it.
     let idle = ctx.view.session_state(session) == Some(SessionState::Idle);
     let untouched = ctx
         .view

@@ -3136,6 +3136,7 @@ fn vims_host_run() -> FactoryBody {
                 provisions: None,
                 gate_path: None,
                 grant_connection: None,
+                vcpu: None,
             }],
             excused: Vec::new(),
         }),
