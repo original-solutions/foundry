@@ -210,7 +210,7 @@ A peer reaches the route through `Peers::call`, so each answer stays well inside
 
 - **Its loop** ticks every 15 seconds, and when a launch wakes it. On each tick it:
   - reads `store.settings()`, as the schedule loop does;
-  - calls `cleanup`;
+  - calls `cleanup`, once the first settings have arrived (`seq` > 0): before them no live skill names any bundle, so it would delete every one held;
   - fetches every live skill's digest that this machine does not hold. Digests a launch is waiting on go first.
 - **A fetch** asks online peers in priority order, starting at offset 0.
   - Each `Peers::call` is wrapped in a 20-second timeout.
