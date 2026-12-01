@@ -9,7 +9,8 @@ use std::time::{Duration, SystemTime};
 
 use foundry_proto::hex::Hex;
 use foundry_proto::settings::{
-    SKILL_DESCRIPTION_MAX, SKILL_MAX_BYTES, SKILL_MAX_FILES, SharedSettings, skill_name_ok,
+    SKILL_DESCRIPTION_MAX, SKILL_MAX_BYTES, SKILL_MAX_FILES, SKILL_NAME_MAX, SharedSettings,
+    skill_name_ok,
 };
 
 pub static LOCK: Mutex<()> = Mutex::new(());
@@ -127,6 +128,9 @@ fn kind_name(kind: tar::EntryType) -> &'static str {
 }
 
 pub fn path_refusal(path: &str) -> Option<String> {
+    if path.contains('\0') {
+        return Some(format!("{path:?} holds a NUL byte"));
+    }
     if path.starts_with('/') {
         return Some(format!("{path:?} is not a relative path"));
     }
@@ -153,11 +157,10 @@ fn fits_ustar(path: &str) -> bool {
 
 fn frontmatter(skill: &[u8]) -> Result<(String, String), Refused> {
     let no_name = || {
-        Refused(
-            "SKILL.md's frontmatter has no name of 1 to 64 lowercase letters, digits and \
-             hyphens, starting with a letter or digit"
-                .to_owned(),
-        )
+        Refused(format!(
+            "SKILL.md's frontmatter has no name of 1 to {SKILL_NAME_MAX} lowercase letters, \
+             digits and hyphens, starting with a letter or digit"
+        ))
     };
     let text = std::str::from_utf8(skill).map_err(|_| no_name())?;
     let mut lines = text.lines().map(|line| line.trim_end_matches('\r'));
@@ -267,8 +270,11 @@ pub fn settle(data_dir: &Path, part: &Path, digest: &str) -> io::Result<()> {
             format!("the bundle's sha256 is {held}, not its digest {digest}"),
         ));
     }
-    let _held = lock();
-    fs::rename(part, path(data_dir, digest))
+    {
+        let _held = lock();
+        fs::rename(part, path(data_dir, digest))?;
+    }
+    File::open(dir(data_dir))?.sync_all()
 }
 
 fn hash_file(path: &Path) -> io::Result<String> {
@@ -630,7 +636,7 @@ mod tests {
 
     #[test]
     fn a_path_a_pax_header_gives_is_judged_by_the_same_rules() {
-        for path in ["../SKILL.md", "/etc/passwd", "a//b"] {
+        for path in ["../SKILL.md", "/etc/passwd", "a//b", "SKILL.md\0x"] {
             let mut builder = tar::Builder::new(Vec::new());
             let mut header = tar::Header::new_ustar();
             header.set_size(good().len() as u64);
@@ -650,6 +656,15 @@ mod tests {
             let refusal = refused(&builder.into_inner().unwrap());
             assert!(refusal.contains(&format!("{path:?}")), "{path}: {refusal}");
         }
+    }
+
+    #[test]
+    fn a_path_that_is_not_utf8_is_refused() {
+        let bytes = raw(&[
+            (b"SKILL.md", tar::EntryType::Regular, &good()),
+            (b"bad\xff.md", tar::EntryType::Regular, b"x"),
+        ]);
+        assert!(refused(&bytes).contains("not UTF-8"));
     }
 
     #[test]
@@ -818,7 +833,9 @@ mod tests {
         for good in ["SKILL.md", "a/b/c.md", "a\\b", ".hidden", "a..b"] {
             assert_eq!(path_refusal(good), None, "{good}");
         }
-        for bad in ["", "/a", "a/", "/", "a//b", ".", "..", "a/./b", "a/../b"] {
+        for bad in [
+            "", "/a", "a/", "/", "a//b", ".", "..", "a/./b", "a/../b", "a\0b", "\0",
+        ] {
             assert!(path_refusal(bad).is_some(), "{bad:?}");
         }
     }
@@ -863,6 +880,19 @@ mod tests {
             names,
             [std::ffi::OsString::from(format!("{}.tar", bundle.digest))]
         );
+    }
+
+    #[test]
+    fn a_store_is_an_error_when_its_folder_cannot_be_opened_to_sync_the_rename() {
+        let data = tempfile::tempdir().unwrap();
+        let bundle = canonical(&upload(&[("SKILL.md", &good())])).unwrap();
+        make_dir(data.path()).unwrap();
+        let folder = dir(data.path());
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o300)).unwrap();
+        let stored = store(data.path(), &bundle.digest, &bundle.tar);
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(stored.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        assert!(path(data.path(), &bundle.digest).exists());
     }
 
     #[test]
