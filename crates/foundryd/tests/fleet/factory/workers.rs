@@ -112,6 +112,15 @@ async fn hurry(h: &Harness, by: Duration) {
     }
 }
 
+async fn shown_offline(h: &Harness, machine: MachineId) {
+    until(
+        WAIT,
+        "the coordinator shows the cut machine offline",
+        || !h.fleet.daemons[0].peers.online().contains(&machine),
+    )
+    .await;
+}
+
 /// The index of `machine` in the fleet.
 fn index(h: &Harness, machine: MachineId) -> usize {
     h.fleet
@@ -597,6 +606,7 @@ fn a_claim_whose_machine_never_answers_is_launched_on_another() {
                     .any(|c| c.contains("<!-- foundry:claim ") && c.contains(&cut_off.to_string()))
             })
             .await;
+            shown_offline(&h, cut_off).await;
 
             hurry(&h, Duration::from_secs(15 * 60 + 30)).await;
             let build = h.made("fac/12-1").await;
@@ -699,12 +709,7 @@ async fn gate_machine_cut_off(on_build: bool) {
     .await;
     let gone = index(&h, first.owner);
     h.fleet.cut(gone);
-    until(
-        WAIT,
-        "the coordinator shows the gate's machine offline",
-        || !h.fleet.daemons[0].peers.online().contains(&first.owner),
-    )
-    .await;
+    shown_offline(&h, first.owner).await;
 
     // Five minutes unreachable: the gate could not run and is tried elsewhere.
     hurry(&h, Duration::from_secs(5 * 60 + 30)).await;
