@@ -55,15 +55,16 @@ fn marks(name: &str) -> String {
     format!(": > \"$MARKS/{name}\"\n")
 }
 
-/// Cuts off the machine a claim of issue `issue` names before the claim's pass asks it for the
-/// build, and answers that machine.
+/// Cuts off the machine a claim of issue `issue` names before the claim's pass can reach it with
+/// the build, and answers that machine.
 ///
 /// The pass asks for the build with a call, which opens a link of its own to the machine, and
 /// opens none to any machine before the `claimed` event is in the coordinator's store. Every
 /// dial in the fleet is held from before the claim: a call made after the claim waits until the
-/// watcher, on a thread of its own, has read the event and cut the machine, and only then is it
-/// answered, refused for the machine cut off. However late the watcher runs, the build cannot
-/// reach that machine. Links already open, which carry the records, pass messages throughout.
+/// watcher, on a thread of its own, has read the event and cut the machine, and is then refused,
+/// or gives up unanswered at the daemon's dial timeout if the watcher is later still. Either way
+/// the build never reaches that machine. Links already open, which carry the records, pass
+/// messages until the cut closes those of the machine cut off.
 fn cut_off_at_claim(h: &Harness, issue: u64) -> std::thread::JoinHandle<MachineId> {
     let daemons: Vec<_> = h
         .fleet
@@ -588,8 +589,8 @@ fn a_claim_whose_machine_never_answers_is_launched_on_another() {
                     "{COMMITS}agent '- hook: {{event: SessionStart}}\n- wait_prompt\n{DONE}'\n"
                 ),
             );
-            // The claim names a machine, which is cut off before the claim's pass asks it for
-            // the build.
+            // The claim names a machine, which is cut off before the claim's pass can reach it
+            // with the build: the pass's call for it is held until the cut, then refused.
             let cutting = cut_off_at_claim(&h, 12);
             h.ready(12, "Make the widgets faster");
             until(WAIT, "the claimed machine is cut off", || {
