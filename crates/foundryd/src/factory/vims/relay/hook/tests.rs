@@ -665,6 +665,51 @@ mod append {
     }
 
     #[test]
+    fn an_append_waits_for_the_journal_s_lock() {
+        let journal = Journal::new();
+        fs::write(journal.path(), "").unwrap();
+        let mut holder = Command::new("python3")
+            .args([
+                "-I",
+                "-c",
+                "import fcntl, sys\nf = open(sys.argv[1], 'a')\nfcntl.flock(f, fcntl.LOCK_EX)\nprint('held', flush=True)\nsys.stdin.read()\n",
+            ])
+            .arg(journal.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut held = String::new();
+        std::io::BufRead::read_line(
+            &mut std::io::BufReader::new(holder.stdout.take().unwrap()),
+            &mut held,
+        )
+        .unwrap();
+        assert_eq!(held, "held\n");
+        let mut hook = Command::new("sh")
+            .arg("-c")
+            .arg(command(&journal.folder(), REPO))
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        hook.stdin
+            .take()
+            .unwrap()
+            .write_all(fixture("stop").to_string().as_bytes())
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        assert!(
+            hook.try_wait().unwrap().is_none(),
+            "the append did not wait"
+        );
+        assert_eq!(journal.raw(), "");
+        drop(holder.stdin.take());
+        assert!(holder.wait().unwrap().success());
+        assert!(hook.wait().unwrap().success());
+        assert_eq!(journal.lines().len(), 1);
+    }
+
+    #[test]
     fn the_journal_is_private_to_its_user() {
         let journal = Journal::new();
         journal.append(&fixture("stop"));
@@ -905,15 +950,106 @@ mod pane {
 
     #[test]
     fn rows_that_hold_no_secret_come_through_as_they_were() {
+        for screen in [
+            format!(
+                "\u{1b}[1m\u{23fa}\u{1b}[0m Opened https://github.com/acme/widgets/pull/12/commits/{SHA}\n  \u{23bf}  cargo test -p foundryd\n\nFACTORY-STOP: stuck\n"
+            ),
+            "Opened https://github.com/acme/widgets/pull/12\n  test_hide_pull_request ok\n".into(),
+            "See https://github.com/acme/widgets/pull/12#issuecomment-1234567890\n  abcdefghijklmnopqrstu\n".into(),
+            "the implementation\nresponsibilities here".into(),
+            "step1\nRun it".into(),
+            "abc1\nabcdefghijklmnopqrs".into(),
+            "Docs: \u{1b}]8;;https://example.com\u{1b}\\https://example.com\u{1b}]8;;\u{1b}\\\n  git@github.com:o/r.git".into(),
+            "see https://github.com\nbob@example.com wrote\n".into(),
+        ] {
+            assert_eq!(pane(&screen), screen, "{screen:?}");
+        }
+    }
+
+    #[test]
+    fn a_word_a_row_break_splits_is_judged_whole() {
+        let key = "aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3zA5bC7d";
+        for (screen, shown) in [
+            (
+                "tok ghp_abcdefghijklmnopqrstuvwxyzAB\nC4dE5fG end".to_owned(),
+                "tok •••\n••• end",
+            ),
+            (
+                "tok abcde1\n23456789012345678901234567 end".into(),
+                "tok •••\n••• end",
+            ),
+            (
+                "SLACK_BOT_TOKEN=xoxb-123456789012-1234567890123-AbCd\n   EfGhIjKlMnOpQrStUvWx"
+                    .into(),
+                "SLACK_BOT_TOKEN=•••\n   •••",
+            ),
+            (
+                "  export GH_TOKEN=ghp_aB3dE5fG7hJ9\nQwErTyUiOpAsDfGhJkLzXcVbNm\n".into(),
+                "  export GH_TOKEN=•••\n•••\n",
+            ),
+            (
+                format!("key {}\n{} end", &key[..30], &key[30..]),
+                "key •••\n••• end",
+            ),
+            (
+                format!("key {}\n{} end", &key[..10], &key[10..]),
+                "key •••\n••• end",
+            ),
+            (
+                "x ab1cd2ef3g\nhi4jk5lm6no7pq8rs9tu\nv0wx1yz2ab c".into(),
+                "x •••\n•••\n••• c",
+            ),
+            (
+                "  aBcDeFgHiJkLmNoPqRsTuVwXyZ\n  q1w2e3r4".into(),
+                "  •••\n  •••",
+            ),
+            ("abc1\nabcdefghijklmnopqrst".into(), "•••\n•••"),
+            ("id\n12345678901234567890123456".into(), "•••\n•••"),
+            (format!("Token\n{KEY}"), "•••\n•••"),
+        ] {
+            assert_eq!(pane(&screen), shown, "{screen:?}");
+        }
+    }
+
+    #[test]
+    fn a_token_a_hyperlink_wraps_is_hidden_and_the_link_kept_whole() {
+        let target = "https://example.com/cb?code=ghp_Ab1Cd2Ef3Gh4Ij5Kl6Mn7Op8Qr9St0Uv1Wx2Y";
         let screen = format!(
-            "\u{1b}[1m\u{23fa}\u{1b}[0m Opened https://github.com/acme/widgets/pull/12/commits/{SHA}\n  \u{23bf}  cargo test -p foundryd\n\nFACTORY-STOP: stuck\n"
+            "Open \u{1b}]8;;{target}\u{1b}\\https://example.com/cb?code=ghp_Ab1Cd2Ef3Gh4Ij5Kl\u{1b}]8;;\u{1b}\\\n\u{1b}]8;;{target}\u{1b}\\6Mn7Op8Qr9St0Uv1Wx2Y\u{1b}]8;;\u{1b}\\ to finish"
         );
-        assert_eq!(pane(&screen), screen);
+        assert_eq!(
+            pane(&screen),
+            "Open \u{1b}]8;;https://example.com/cb?code=•••\u{1b}\\https://example.com/cb?code=•••\u{1b}]8;;\u{1b}\\\n\u{1b}]8;;https://example.com/cb?code=•••\u{1b}\\•••\u{1b}]8;;\u{1b}\\ to finish"
+        );
+        let hook = "https://hooks.slack.com/services/T0ABCD1EF/B0ABCD1EF/Xy7kq2LmN8pQ";
+        let screen = format!(
+            "\u{1b}]8;;{hook}4rS6tU1vW3zA\u{7}{hook}\u{1b}]8;;\u{7}\n\u{1b}]8;;{hook}4rS6tU1vW3zA\u{7}4rS6tU1vW3zA\u{1b}]8;;\u{7}"
+        );
+        let shown = pane(&screen);
+        assert!(!shown.contains("Xy7kq2LmN8pQ"), "{shown:?}");
+        assert!(!shown.contains("4rS6tU1vW3zA"), "{shown:?}");
+        assert_eq!(shown.matches("\u{1b}]8;;").count(), 4, "{shown:?}");
+    }
+
+    #[test]
+    fn a_password_after_escapes_or_wrapped_in_a_box_is_hidden() {
+        for (screen, shown) in [
+            (
+                "\u{1b}[1m\u{1b}[2mgit clone https://bob:hunter2pass@github.com/o/r\u{1b}[0m",
+                "\u{1b}[1m\u{1b}[2mgit clone https://***@github.com/o/r\u{1b}[0m",
+            ),
+            (
+                "\u{2502} https://bob:hunter \u{2502}\n\u{2502} 2pass@github.com/o/r \u{2502}",
+                "\u{2502} https://*** \u{2502}\n\u{2502} ***@github.com/o/r \u{2502}",
+            ),
+        ] {
+            assert_eq!(pane(screen), shown, "{screen:?}");
+        }
     }
 
     #[test]
     fn a_full_pane_is_hidden_in_one_pass() {
-        let row = format!("{} {KEY}\u{1b}[0m\n", "word ".repeat(34));
+        let row = format!("{} {KEY}\u{1b}[0m done\n", "word ".repeat(34));
         let screen = row.repeat(10_000);
         let started = std::time::Instant::now();
         let shown = pane(&screen);
@@ -1002,7 +1138,7 @@ esac
     fn the_pane_capture_hides_a_secret_and_keeps_a_pull_request_link_and_result_line_whole() {
         let pane = Pane::new();
         let screen = format!(
-            "\u{1b}[1m> export TOKEN={KEY}\u{1b}[0m\nOpened https://github.com/acme/widgets/pull/12/commits/{SHA}\n  key ghp_Ab1Cd2Ef3Gh4Ij\n  5Kl6Mn7Op8Qr9St0Uv1Wx2Y\nFACTORY-STOP: stuck\n"
+            "\u{1b}[1m> export TOKEN={KEY};\u{1b}[0m\nOpened https://github.com/acme/widgets/pull/12/commits/{SHA}\n  key ghp_Ab1Cd2Ef3Gh4Ij\n  5Kl6Mn7Op8Qr9St0Uv1Wx2Y.\nFACTORY-STOP: stuck\n"
         );
         pane.screen(&screen);
         let out = pane.run(&scripts::capture_exec(&pane.caller));
@@ -1011,7 +1147,7 @@ esac
         assert_eq!(
             shown,
             format!(
-                "\u{1b}[1m> export TOKEN=•••\u{1b}[0m\nOpened https://github.com/acme/widgets/pull/12/commits/{SHA}\n  key •••\n  •••\nFACTORY-STOP: stuck\n"
+                "\u{1b}[1m> export TOKEN=•••;\u{1b}[0m\nOpened https://github.com/acme/widgets/pull/12/commits/{SHA}\n  key •••\n  •••.\nFACTORY-STOP: stuck\n"
             )
         );
         assert!(!shown.contains(KEY));
