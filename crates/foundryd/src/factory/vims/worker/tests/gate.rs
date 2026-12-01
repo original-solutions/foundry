@@ -2328,6 +2328,46 @@ fn a_second_takeover_does_not_adopt_a_gate_s_provision_the_first_holder_sent_onc
 }
 
 #[test]
+fn a_restart_after_a_takeover_re_derived_a_gate_adopts_the_steps_that_holder_sent_itself() {
+    let rig = Rig::new();
+    round(&rig);
+    old_gate(&rig, GATE_NEW);
+    rig.fake.when("show", "wsp_g1", Reply::ok(GATE_SHOWN));
+    script_gate(&rig, 1, &[]);
+    let state: Arc<VimsState> = Arc::default();
+    rig.worker_with(state.clone())
+        .create(VIMS, gate_request(1, HEAD, commands()))
+        .unwrap();
+    assert!(gate_entry(&rig, 1).rederived);
+    for _ in 0..4 {
+        rig.worker_with(state.clone()).advance(gate_id(1)).unwrap();
+    }
+    assert!(gate_steps(&rig, 1).contains(&"exec provision:1".to_owned()));
+    assert!(!gate_entry(&rig, 1).rederived);
+    let state: Arc<VimsState> = Arc::default();
+    for _ in 0..8 {
+        if state.setup(gate_id(1)) != SetupState::Running {
+            break;
+        }
+        rig.worker_with(state.clone()).advance(gate_id(1)).unwrap();
+    }
+    assert_eq!(state.setup(gate_id(1)), SetupState::Done);
+    let steps = gate_steps(&rig, 1);
+    for step in [
+        "exec fetch",
+        "exec checkout",
+        "exec provision:1",
+        "exec gate:1",
+    ] {
+        assert_eq!(
+            steps.iter().filter(|s| *s == step).count(),
+            1,
+            "{step}: {steps:?}"
+        );
+    }
+}
+
+#[test]
 fn a_found_gate_s_checkout_an_earlier_holder_sent_is_adopted_since_it_is_of_the_gate_s_own_commit()
 {
     let rig = Rig::new();

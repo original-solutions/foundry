@@ -6025,6 +6025,41 @@ fn a_second_takeover_does_not_adopt_a_checkout_the_first_holder_sent_once_anothe
 }
 
 #[test]
+fn a_restart_after_a_takeover_re_derived_the_setup_adopts_the_steps_that_holder_sent_itself() {
+    let rig = Rig::new();
+    old_new(&rig, 1, Reply::ok(NEW_OP));
+    rig.on("templates show", TEMPLATE);
+    rig.on("show", OLD_SHOWN);
+    rig.on("operation show", NEW_DONE);
+    for n in 1..=3 {
+        rig.on("exec", &format!(r#"{{"id":"op_{n}","status":"running"}}"#));
+        rig.on(
+            "operation show",
+            &format!(r#"{{"id":"op_{n}","status":"succeeded","exitCode":0}}"#),
+        );
+    }
+    let state: Arc<VimsState> = Arc::default();
+    rig.worker_with(state.clone())
+        .create(VIMS, new_branch("fac/7-1", "main"))
+        .unwrap();
+    assert!(rig.entry().rederived);
+    for _ in 0..2 {
+        rig.worker_with(state.clone()).advance(build_id()).unwrap();
+    }
+    assert_eq!(
+        rig.exec_keys(),
+        [format!("{KEY}/fetch/1"), format!("{KEY}/checkout/1")]
+    );
+    assert!(!rig.entry().rederived);
+    let state: Arc<VimsState> = Arc::default();
+    for _ in 0..8 {
+        rig.worker_with(state.clone()).advance(build_id()).unwrap();
+    }
+    assert_eq!(state.setup(build_id()), SetupState::Done);
+    assert_eq!(rig.exec_keys().len(), 3);
+}
+
+#[test]
 fn a_build_made_by_this_holder_is_not_marked_re_derived() {
     let rig = Rig::new();
     rig.on("templates show", TEMPLATE).on("new", NEW_OP);
