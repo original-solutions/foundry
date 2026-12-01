@@ -9,6 +9,9 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::*;
+use crate::factory::lifecycle::result_line::{
+    self, NEEDS_INFO_LINE, STUCK_LINE, SessionResult, split_last_line,
+};
 use crate::factory::text::for_comment;
 use crate::factory::vims::Exec;
 use crate::factory::vims::relay::scripts::{self, Caller, Kind, Owner};
@@ -70,24 +73,86 @@ fn piped(mut command: Command, stdin: &[u8]) -> Output {
     child.wait_with_output().unwrap()
 }
 
-fn hide(text: &str, repo: &str) -> String {
+const HIDE_TEXT: &str = concat!(
+    hider!(),
+    r#"
+import sys
+
+text = sys.stdin.buffer.read().decode("utf-8")
+sys.stdout.buffer.write(hide(text, sys.argv[1]).encode("utf-8"))
+"#
+);
+
+fn python(program: &str, args: &[&str], stdin: &[u8]) -> Vec<u8> {
     let mut command = Command::new("python3");
-    command.args(["-I", "-c", HIDE, repo]);
-    let out = piped(command, text.as_bytes());
-    assert!(out.status.success(), "{}", self::text(&out));
-    String::from_utf8(out.stdout).unwrap()
+    command.args(["-I", "-c", program]).args(args);
+    let out = piped(command, stdin);
+    assert!(out.status.success(), "{}", text(&out));
+    out.stdout
+}
+
+fn hide(text: &str, repo: &str) -> String {
+    String::from_utf8(python(HIDE_TEXT, &[repo], text.as_bytes())).unwrap()
+}
+
+fn pane(text: &str) -> String {
+    String::from_utf8(python(HIDE, &[], text.as_bytes())).unwrap()
+}
+
+fn samples() -> Vec<String> {
+    let sha256 = "0123456789abcdef".repeat(4);
+    vec![
+        format!("the key is {KEY}, from .env"),
+        format!("Opened https://github.com/o/r/pull/123 for {KEY}."),
+        format!("https://github.com/o/r/pull/1/commits/{SHA} and {SHA}"),
+        format!("https://github.com/o/r/pull/12/files/{SHA}..{SHA}"),
+        format!("https://github.com/o/r/pull/12/files#diff-{sha256}L3-R20."),
+        "https://github.com/o/r/pull/123#pullrequestreview-12345678901234".into(),
+        "https://github.com/o/r/pull/123#discussion_r1234567890123!".into(),
+        format!("https://github.com/o/r/pull/123#{KEY}"),
+        format!("https://github.com/o/r/pull/123?token={KEY}"),
+        format!("https://github.com/acme/{LONG_REPO}/pull/7"),
+        format!("https://github.com/o/r/compare/{SHA}...main"),
+        format!("HTTPS://GitHub.com/o/r/commit/{SHA}.patch"),
+        format!("https://github.com/o/r/blob/{SHA}/a.rs#L12"),
+        format!("https://github.com/o/r/tree/{KEY}/docs"),
+        format!("https://user:{KEY}@github.com/o/r/pull/1"),
+        "https://user:short-pass@example.com/x".into(),
+        "https://user:pw\u{1c}more@host/x".into(),
+        "https://bob:hunter2\u{1f}@github.com/o/r".into(),
+        format!("http\u{17f}://github.com/o/r/commit/{SHA}"),
+        "git clone https://x-access-token:abc@github.com/o/r.git".into(),
+        format!("https://hooks.example.com/services/{KEY}"),
+        format!("see {KEY}https://github.com/o/r/pull/1"),
+        format!("https://github.com/o/r/pull/1{KEY}"),
+        format!("(https://github.com/o/r/commit/{SHA}), \"{KEY}\""),
+        format!("naïve {KEY}é https://github.com/o/r/pull/1\u{2028}{SHA}"),
+        "a_b-c_d-e_f-g_h-i_j-k_l-m_n-1".into(),
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 1111111111111111111111111111".into(),
+        "FACTORY-DONE: https://github.com/acme/widgets/pull/12 trailing".into(),
+        "https://".into(),
+        String::new(),
+    ]
 }
 
 struct Journal {
     root: tempfile::TempDir,
+    repo: String,
 }
 
 impl Journal {
     fn new() -> Self {
+        Self::on(REPO)
+    }
+
+    fn on(repo: &str) -> Self {
         let root = tempfile::tempdir().unwrap();
         fs::create_dir(root.path().join("session")).unwrap();
         fs::create_dir(root.path().join("checkout")).unwrap();
-        Self { root }
+        Self {
+            root,
+            repo: repo.to_owned(),
+        }
     }
 
     fn folder(&self) -> String {
@@ -111,7 +176,7 @@ impl Journal {
     }
 
     fn append_bytes(&self, stdin: &[u8]) -> Output {
-        let out = self.run(&command(&self.folder(), REPO), stdin);
+        let out = self.run(&command(&self.folder(), &self.repo), stdin);
         assert!(out.status.success(), "{}", text(&out));
         assert!(out.stdout.is_empty(), "{}", text(&out));
         out
@@ -447,6 +512,8 @@ mod append {
             json!("Run the tests, please."),
             json!(other),
             json!("[foundry message 0] [foundry message 99999999999] [foundry message x]"),
+            json!("[foundry message 4294967296] [foundry message 05]"),
+            json!(format!("{}/body-4294967296", journal.folder())),
             json!(7),
         ] {
             let line = journal.append(&with("user_prompt_submit", "prompt", prompt));
@@ -454,6 +521,68 @@ mod append {
         }
         let line = journal.append(&fixture("user_prompt_submit"));
         assert_eq!(read(&line).marker, None);
+    }
+
+    #[test]
+    fn the_largest_marker_a_journal_line_holds_reads_back() {
+        let journal = Journal::new();
+        for prompt in [
+            "[foundry message 4294967295]".to_owned(),
+            format!("Read {}/body-4294967295", journal.folder()),
+        ] {
+            let line = journal.append(&with("user_prompt_submit", "prompt", json!(prompt)));
+            assert_eq!(read(&line).marker, Some(u32::MAX), "{prompt}");
+        }
+    }
+
+    #[test]
+    fn the_last_marker_a_prompt_names_is_its_marker() {
+        let journal = Journal::new();
+        let prompt = format!("[foundry message 2] then Read {}/body-3", journal.folder());
+        let line = journal.append(&with("user_prompt_submit", "prompt", json!(prompt)));
+        assert_eq!(read(&line).marker, Some(3));
+    }
+
+    #[test]
+    fn a_result_line_on_a_token_shaped_project_repo_comes_through_the_hook_whole() {
+        let repo = format!("acme/{LONG_REPO}");
+        let journal = Journal::on(&repo);
+        let url = format!("https://github.com/{repo}/pull/12");
+        let message = format!("Opened {url} with {KEY}\nFACTORY-DONE: {url}");
+        let line = read(&journal.append(&with("stop", "last_assistant_message", json!(message))));
+        assert_eq!(
+            line.last_assistant_message,
+            Some(format!(
+                "Opened https://github.com/acme/•••/pull/12 with •••\nFACTORY-DONE: {url}"
+            ))
+        );
+        let other = Journal::new();
+        let line = read(&other.append(&with("stop", "last_assistant_message", json!(message))));
+        assert!(
+            !line.last_assistant_message.unwrap().contains(LONG_REPO),
+            "{}",
+            other.raw()
+        );
+    }
+
+    #[test]
+    fn a_permission_request_s_nested_input_and_its_keys_are_hidden() {
+        let journal = Journal::new();
+        let input = json!({
+            "edits": [{"old_string": "x", "new_string": KEY}],
+            "args": {"deep": [KEY, 7, true, null]},
+            KEY: 1,
+        });
+        let line = read(&journal.append(&with("permission_request_bash", "tool_input", input)));
+        assert_eq!(
+            line.tool_input,
+            Some(json!({
+                "edits": [{"old_string": "x", "new_string": "•••"}],
+                "args": {"deep": ["•••", 7, true, null]},
+                "•••": 1,
+            }))
+        );
+        assert!(!journal.raw().contains(KEY), "{}", journal.raw());
     }
 
     #[test]
@@ -497,6 +626,7 @@ mod append {
     #[test]
     fn appends_from_many_hooks_at_once_each_land_whole() {
         let journal = Journal::new();
+        fs::write(journal.path(), "{\"hook_event_name\":\"Sto").unwrap();
         let message = format!("{}\n", "a line of the message ".repeat(4000));
         let event = with("stop", "last_assistant_message", json!(message));
         let hook = command(&journal.folder(), REPO);
@@ -517,7 +647,14 @@ mod append {
         for mut child in children {
             assert!(child.wait().unwrap().success());
         }
-        let lines = journal.lines();
+        let raw = journal.raw();
+        let (half, rest) = raw.split_once('\n').unwrap();
+        assert_eq!(half, "{\"hook_event_name\":\"Sto");
+        assert!(rest.ends_with('\n'));
+        let lines: Vec<Value> = rest
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
         assert_eq!(lines.len(), 16);
         for line in lines {
             assert_eq!(
@@ -591,38 +728,62 @@ mod hider {
 
     #[test]
     fn it_hides_what_p2c_s_rule_hides() {
-        let sha256 = "0123456789abcdef".repeat(4);
-        let samples = [
-            format!("the key is {KEY}, from .env"),
-            format!("Opened https://github.com/o/r/pull/123 for {KEY}."),
-            format!("https://github.com/o/r/pull/1/commits/{SHA} and {SHA}"),
-            format!("https://github.com/o/r/pull/12/files/{SHA}..{SHA}"),
-            format!("https://github.com/o/r/pull/12/files#diff-{sha256}L3-R20."),
-            "https://github.com/o/r/pull/123#pullrequestreview-12345678901234".into(),
-            "https://github.com/o/r/pull/123#discussion_r1234567890123!".into(),
-            format!("https://github.com/o/r/pull/123#{KEY}"),
-            format!("https://github.com/o/r/pull/123?token={KEY}"),
-            format!("https://github.com/acme/{LONG_REPO}/pull/7"),
-            format!("https://github.com/o/r/compare/{SHA}...main"),
-            format!("HTTPS://GitHub.com/o/r/commit/{SHA}.patch"),
-            format!("https://github.com/o/r/blob/{SHA}/a.rs#L12"),
-            format!("https://github.com/o/r/tree/{KEY}/docs"),
-            format!("https://user:{KEY}@github.com/o/r/pull/1"),
-            "https://user:short-pass@example.com/x".into(),
-            "git clone https://x-access-token:abc@github.com/o/r.git".into(),
-            format!("https://hooks.example.com/services/{KEY}"),
-            format!("see {KEY}https://github.com/o/r/pull/1"),
-            format!("https://github.com/o/r/pull/1{KEY}"),
-            format!("(https://github.com/o/r/commit/{SHA}), \"{KEY}\""),
-            format!("naïve {KEY}é https://github.com/o/r/pull/1\u{2028}{SHA}"),
-            "a_b-c_d-e_f-g_h-i_j-k_l-m_n-1".into(),
-            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 1111111111111111111111111111".into(),
-            "FACTORY-DONE: https://github.com/acme/widgets/pull/12 trailing".into(),
-            "https://".into(),
-            String::new(),
-        ];
-        for sample in samples {
+        for sample in samples() {
             assert_eq!(hide(&sample, REPO), for_comment(&sample), "{sample:?}");
+        }
+    }
+
+    #[test]
+    fn it_keeps_a_last_line_whole_exactly_when_the_owner_reads_it_as_a_result() {
+        let url = format!("https://github.com/acme/{LONG_REPO}/pull/12");
+        let repo = format!("acme/{LONG_REPO}");
+        let mut lines = vec![
+            format!("FACTORY-DONE: {url}"),
+            format!("FACTORY-DONE: {url}\r\n"),
+            format!("FACTORY-DONE: {url}  \n\n"),
+            format!("FACTORY-DONE: {url}\u{85}"),
+            format!("FACTORY-DONE: {url}\u{3000}"),
+            format!("FACTORY-DONE: {url}\u{1f}"),
+            format!("FACTORY-DONE: {url}\u{1c}\n"),
+            format!("FACTORY-DONE: {url}/files"),
+            format!(
+                "FACTORY-DONE: {}",
+                url.to_uppercase()
+                    .replace("HTTPS://GITHUB.COM", "https://github.com")
+            ),
+            format!("FACTORY-DONE: https://github.com/acme/{LONG_REPO}/pull/012"),
+            format!("FACTORY-DONE: https://github.com/acme/{LONG_REPO}/pull/9007199254740991"),
+            format!("FACTORY-DONE: https://github.com/acme/{LONG_REPO}/pull/9007199254740992"),
+            format!(
+                "FACTORY-DONE: https://github.com/acme/{LONG_REPO}/pull/{}",
+                "7".repeat(5000)
+            ),
+            format!("FACTORY-DONE: https://github.com/other/{LONG_REPO}/pull/12"),
+            "FACTORY-STOP: needs-info".into(),
+            "FACTORY-STOP: stuck   ".into(),
+            "FACTORY-STOP: stuck\u{1f}".into(),
+            "FACTORY-STOP: stuck now".into(),
+        ];
+        lines.extend(["", " \n "].map(str::to_owned));
+        for last in lines {
+            for message in [last.clone(), format!("{KEY} in {url}\n{last}")] {
+                let kept = split_last_line(&message).is_some_and(|(_, line)| {
+                    line == NEEDS_INFO_LINE
+                        || line == STUCK_LINE
+                        || matches!(
+                            result_line::read(Some(&message), &repo),
+                            SessionResult::Done { .. }
+                        )
+                });
+                let expected = if kept {
+                    let trimmed = message.trim_end();
+                    let cut = trimmed.rfind('\n').map_or(0, |at| at + 1);
+                    format!("{}{}", for_comment(&message[..cut]), &message[cut..])
+                } else {
+                    for_comment(&message)
+                };
+                assert_eq!(hide(&message, &repo), expected, "{message:?}");
+            }
         }
     }
 
@@ -677,6 +838,88 @@ mod hider {
         let out = piped(command, b"\xff\xfe \x1b[1mclaude\x1b[0m> \n");
         assert!(out.status.success(), "{}", text(&out));
         assert_eq!(out.stdout, b"\xff\xfe \x1b[1mclaude\x1b[0m> \n");
+    }
+}
+
+mod pane {
+    use super::*;
+
+    #[test]
+    fn a_row_hides_what_p2c_s_rule_hides() {
+        for sample in samples() {
+            assert_eq!(pane(&sample), for_comment(&sample), "{sample:?}");
+        }
+    }
+
+    #[test]
+    fn a_token_wrapped_across_rows_is_hidden_in_both() {
+        for (screen, shown) in [
+            (
+                "  \u{23bf}  export GH_TOKEN=ghp_Ab1Cd2Ef3Gh4Ij\n     5Kl6Mn7Op8Qr9St0Uv1Wx2Y done\n",
+                "  \u{23bf}  export GH_TOKEN=•••\n     ••• done\n",
+            ),
+            (
+                "key sk9aB3dE5fG7hJ9kL1mN\n3pQ5rS7xY2zW4 end",
+                "key •••\n••• end",
+            ),
+            (
+                "\u{2502} ghp_Ab1Cd2Ef3Gh4Ij \u{2502}\r\n\u{2502} 5Kl6Mn7Op8Qr9St0Uv1Wx2Y \u{2502}",
+                "\u{2502} ••• \u{2502}\r\n\u{2502} ••• \u{2502}",
+            ),
+            (
+                "ghp_Ab1Cd2Ef3Gh4Ij\u{1b}[0m\n\u{1b}[2m  5Kl6Mn7Op8Qr9St0Uv1Wx2Y",
+                "•••\u{1b}[0m\n\u{1b}[2m  •••",
+            ),
+        ] {
+            assert_eq!(pane(screen), shown, "{screen:?}");
+        }
+    }
+
+    #[test]
+    fn a_token_an_escape_splits_is_hidden_and_every_escape_kept_whole() {
+        for (screen, shown) in [
+            (
+                "ghp_aB3dE5fG7hJ9kL1mN3p\u{1b}[0mQ5rS7tU9vW1xY3zA5bC7d",
+                "•••\u{1b}[0m•••",
+            ),
+            (
+                "\u{1b}[1mghp_aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3zA5bC7d\u{1b}[0m",
+                "\u{1b}[1m•••\u{1b}[0m",
+            ),
+            (
+                "\u{1b}[38;2;255;0;0mred\u{1b}[0m \u{1b}]8;;https://x.y/\u{7}link\u{1b}]8;;\u{7}",
+                "\u{1b}[38;2;255;0;0mred\u{1b}[0m \u{1b}]8;;https://x.y/\u{7}link\u{1b}]8;;\u{7}",
+            ),
+        ] {
+            assert_eq!(pane(screen), shown, "{screen:?}");
+        }
+    }
+
+    #[test]
+    fn a_password_wrapped_across_rows_is_hidden_in_both() {
+        let shown = pane("git clone https://bob:hunter\n2pass@github.com/o/r\n");
+        assert!(!shown.contains("hunter"), "{shown}");
+        assert!(!shown.contains("2pass"), "{shown}");
+        assert!(shown.ends_with("@github.com/o/r\n"), "{shown}");
+    }
+
+    #[test]
+    fn rows_that_hold_no_secret_come_through_as_they_were() {
+        let screen = format!(
+            "\u{1b}[1m\u{23fa}\u{1b}[0m Opened https://github.com/acme/widgets/pull/12/commits/{SHA}\n  \u{23bf}  cargo test -p foundryd\n\nFACTORY-STOP: stuck\n"
+        );
+        assert_eq!(pane(&screen), screen);
+    }
+
+    #[test]
+    fn a_full_pane_is_hidden_in_one_pass() {
+        let row = format!("{} {KEY}\u{1b}[0m\n", "word ".repeat(34));
+        let screen = row.repeat(10_000);
+        let started = std::time::Instant::now();
+        let shown = pane(&screen);
+        assert!(started.elapsed() < std::time::Duration::from_secs(30));
+        assert_eq!(shown.matches("•••").count(), 10_000);
+        assert!(!shown.contains(KEY));
     }
 }
 
@@ -759,7 +1002,7 @@ esac
     fn the_pane_capture_hides_a_secret_and_keeps_a_pull_request_link_and_result_line_whole() {
         let pane = Pane::new();
         let screen = format!(
-            "\u{1b}[1m> export TOKEN={KEY}\u{1b}[0m\nOpened https://github.com/acme/widgets/pull/12/commits/{SHA}\nFACTORY-STOP: stuck\n"
+            "\u{1b}[1m> export TOKEN={KEY}\u{1b}[0m\nOpened https://github.com/acme/widgets/pull/12/commits/{SHA}\n  key ghp_Ab1Cd2Ef3Gh4Ij\n  5Kl6Mn7Op8Qr9St0Uv1Wx2Y\nFACTORY-STOP: stuck\n"
         );
         pane.screen(&screen);
         let out = pane.run(&scripts::capture_exec(&pane.caller));
@@ -768,10 +1011,11 @@ esac
         assert_eq!(
             shown,
             format!(
-                "\u{1b}[1m> export TOKEN=•••\u{1b}[0m\nOpened https://github.com/acme/widgets/pull/12/commits/{SHA}\nFACTORY-STOP: stuck\n"
+                "\u{1b}[1m> export TOKEN=•••\u{1b}[0m\nOpened https://github.com/acme/widgets/pull/12/commits/{SHA}\n  key •••\n  •••\nFACTORY-STOP: stuck\n"
             )
         );
         assert!(!shown.contains(KEY));
+        assert!(!shown.contains("5Kl6Mn7Op8Qr9St0Uv1Wx2Y"));
     }
 
     #[test]
