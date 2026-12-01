@@ -1,11 +1,43 @@
 //! Which process sent the SIGTERM or SIGINT that stops the daemon. `tokio::signal` gives no
 //! sender, so the handler here reads it from the signal's `siginfo` and passes it on a pipe.
+//! The handler does only what is async-signal-safe; reading the sender's command line and
+//! logging happen after, on the normal stop path.
+
+use std::ffi::c_void;
+use std::io;
+use std::os::fd::{AsFd as _, IntoRawFd as _};
+use std::sync::atomic::{AtomicI32, Ordering};
+
+use nix::errno::Errno;
+use nix::fcntl::{FcntlArg, FdFlag, OFlag, fcntl};
+use nix::libc;
+use nix::sys::signal::{SaFlags, SigAction, SigHandler, SigSet, sigaction};
+use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+use tokio::net::unix::pipe::Receiver;
+
+/// The longest command line the stop line gives, in characters.
+const CMD_LIMIT: usize = 200;
+
+/// What the handler writes: the signal number, the sender's pid and its uid.
+const RECORD: usize = 12;
+
+/// The write end of the pipe the handler writes to, or -1 before [`watch`].
+static WRITE_END: AtomicI32 = AtomicI32::new(-1);
 
 /// The signals that stop the daemon.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Signal {
     Term,
     Int,
+}
+
+impl Signal {
+    fn name(self) -> &'static str {
+        match self {
+            Signal::Term => "SIGTERM",
+            Signal::Int => "SIGINT",
+        }
+    }
 }
 
 /// A stop signal and the process the OS says sent it. A pid of 0 is the kernel.
@@ -24,14 +56,155 @@ pub(super) struct Process {
     pub parent: Option<i32>,
 }
 
+/// The signals the handler caught, as they arrive.
+pub(super) struct Stops {
+    pipe: Receiver,
+}
+
+/// Handles SIGTERM and SIGINT from now on, and gives the signals with their senders. A signal
+/// before this call keeps its default action.
+pub(super) fn watch() -> io::Result<Stops> {
+    let (read, write) = nix::unistd::pipe()?;
+    for end in [&read, &write] {
+        fcntl(end.as_fd(), FcntlArg::F_SETFD(FdFlag::FD_CLOEXEC))?;
+        fcntl(end.as_fd(), FcntlArg::F_SETFL(OFlag::O_NONBLOCK))?;
+    }
+    // The write end lives as long as the process, for the handler to write to.
+    WRITE_END.store(write.into_raw_fd(), Ordering::SeqCst);
+    let action = SigAction::new(
+        SigHandler::SigAction(handle),
+        SaFlags::SA_RESTART,
+        SigSet::empty(),
+    );
+    for signal in [
+        nix::sys::signal::Signal::SIGTERM,
+        nix::sys::signal::Signal::SIGINT,
+    ] {
+        // SAFETY: `handle` does only async-signal-safe work: it reads its arguments, makes one
+        // `write` and restores `errno`.
+        unsafe { sigaction(signal, &action) }?;
+    }
+    Ok(Stops {
+        pipe: Receiver::from_owned_fd(read)?,
+    })
+}
+
+/// The signal handler. It allocates nothing, takes no lock and logs nothing.
+extern "C" fn handle(signo: libc::c_int, info: *mut libc::siginfo_t, _context: *mut c_void) {
+    let errno = Errno::last_raw();
+    let (pid, uid) = if info.is_null() {
+        (0, 0)
+    } else {
+        // SAFETY: with SA_SIGINFO the kernel passes a valid `siginfo_t` to the handler.
+        unsafe { sender(&*info) }
+    };
+    let mut record = [0u8; RECORD];
+    record[..4].copy_from_slice(&signo.to_ne_bytes());
+    record[4..8].copy_from_slice(&pid.to_ne_bytes());
+    record[8..].copy_from_slice(&uid.to_ne_bytes());
+    let fd = WRITE_END.load(Ordering::SeqCst);
+    if fd >= 0 {
+        // SAFETY: `fd` is the pipe's write end, open for the process's life, and `record` is
+        // 12 valid bytes. A write this short is atomic; a full pipe drops it.
+        unsafe { libc::write(fd, record.as_ptr().cast(), RECORD) };
+    }
+    Errno::set_raw(errno);
+}
+
+/// The pid and uid `info` names as the sender.
+///
+/// # Safety
+/// `info` must be the `siginfo_t` of a signal with a sender, as a handler is given.
+#[cfg(target_os = "linux")]
+unsafe fn sender(info: &libc::siginfo_t) -> (i32, u32) {
+    // SAFETY: the caller holds the contract above.
+    unsafe { (info.si_pid(), info.si_uid()) }
+}
+
+/// The pid and uid `info` names as the sender.
+///
+/// # Safety
+/// `info` must be the `siginfo_t` of a signal with a sender, as a handler is given.
+#[cfg(not(target_os = "linux"))]
+unsafe fn sender(info: &libc::siginfo_t) -> (i32, u32) {
+    (info.si_pid, info.si_uid)
+}
+
+impl Stops {
+    /// Waits for the next stop signal.
+    pub(super) async fn recv(&mut self) -> io::Result<Sent> {
+        let mut record = [0u8; RECORD];
+        let mut have = 0;
+        while have < RECORD {
+            self.pipe.readable().await?;
+            match self.pipe.try_read(&mut record[have..]) {
+                Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+                Ok(n) => have += n,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+                Err(error) => return Err(error),
+            }
+        }
+        let int = |at: usize| <[u8; 4]>::try_from(&record[at..at + 4]).expect("four bytes");
+        let signal = if i32::from_ne_bytes(int(0)) == libc::SIGINT {
+            Signal::Int
+        } else {
+            Signal::Term
+        };
+        Ok(Sent {
+            signal,
+            pid: i32::from_ne_bytes(int(4)),
+            uid: u32::from_ne_bytes(int(8)),
+        })
+    }
+}
+
 /// Reads the process `pid` from the OS, or `None` when it is gone.
-pub(super) fn read_process(_pid: i32) -> Option<Process> {
-    todo!()
+pub(super) fn read_process(pid: i32) -> Option<Process> {
+    let pid = Pid::from_u32(u32::try_from(pid).ok()?);
+    let mut system = System::new().ok()?;
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&[pid]),
+        true,
+        ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always),
+    );
+    let process = system.process(pid)?;
+    let cmd: Vec<_> = process.cmd().iter().map(|a| a.to_string_lossy()).collect();
+    Some(Process {
+        cmd: cmd.join(" "),
+        parent: process
+            .parent()
+            .and_then(|parent| i32::try_from(parent.as_u32()).ok())
+            .filter(|parent| *parent > 0),
+    })
 }
 
 /// The log line for `sent`, with processes read by `read`.
-pub(super) fn line(_sent: Sent, _read: impl Fn(i32) -> Option<Process>) -> String {
-    todo!()
+pub(super) fn line(sent: Sent, read: impl Fn(i32) -> Option<Process>) -> String {
+    let name = sent.signal.name();
+    if sent.pid == 0 {
+        return format!("{name} from the kernel; stopping, terminals keep running");
+    }
+    let (pid, uid) = (sent.pid, sent.uid);
+    let process = read(pid);
+    let cmd = shown(process.as_ref());
+    let parent = match process.as_ref().and_then(|process| process.parent) {
+        Some(parent) => format!("its parent {parent}: {}", shown(read(parent).as_ref())),
+        None => "its parent gone".to_owned(),
+    };
+    format!("{name} from pid {pid} (uid {uid}): {cmd}; {parent}; stopping, terminals keep running")
+}
+
+/// A command line as the log gives it: redacted, then cut, or `gone`. The redaction comes
+/// first: a cut before the `@` of `https://user:token@host` would leave `redact` nothing to
+/// hide, and the start of the token would be logged.
+fn shown(process: Option<&Process>) -> String {
+    match process {
+        Some(process) if !process.cmd.is_empty() => crate::secrets::redact(&process.cmd)
+            .chars()
+            .take(CMD_LIMIT)
+            .collect(),
+        _ => "gone".to_owned(),
+    }
 }
 
 #[cfg(test)]

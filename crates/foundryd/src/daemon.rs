@@ -19,7 +19,6 @@ use axum::Router;
 use axum::middleware;
 use nix::errno::Errno;
 use nix::fcntl::{Flock, FlockArg};
-use tokio::signal::unix::{SignalKind, signal};
 use tokio::task::{AbortHandle, JoinSet};
 use tracing_subscriber::filter::{LevelFilter, Targets};
 use tracing_subscriber::layer::SubscriberExt as _;
@@ -387,9 +386,7 @@ async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
         .merge(factory_routes)
         .merge(ws::keyed_router(peers.clone(), keys.clone()));
 
-    let mut terminate =
-        signal(SignalKind::terminate()).map_err(io_error("cannot watch SIGTERM"))?;
-    let mut interrupt = signal(SignalKind::interrupt()).map_err(io_error("cannot watch SIGINT"))?;
+    let mut stops = stop_signal::watch().map_err(io_error("cannot watch SIGTERM and SIGINT"))?;
     let local = loopback(port);
     let listener = api::bind(local).await?;
     tracing::info!("listening on {local}");
@@ -453,12 +450,14 @@ async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
     ));
 
     let stopped = tokio::select! {
-        _ = terminate.recv() => {
-            tracing::info!("SIGTERM: stopping; terminals keep running");
-            Ok(())
-        }
-        _ = interrupt.recv() => {
-            tracing::info!("SIGINT: stopping; terminals keep running");
+        sent = stops.recv() => {
+            let sent = sent.map_err(io_error("cannot read the stop signal"))?;
+            // Reading the sender is blocking work, so it runs apart from the runtime's threads.
+            let line = tokio::task::spawn_blocking(move || {
+                stop_signal::line(sent, stop_signal::read_process)
+            })
+            .await?;
+            tracing::info!("{line}");
             Ok(())
         }
         ended = services.join_next() => match ended {
