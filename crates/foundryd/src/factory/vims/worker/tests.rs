@@ -1056,6 +1056,42 @@ fn a_failed_step_whose_logs_never_answer_settles_after_three_passes_with_the_fal
 }
 
 #[test]
+fn reads_of_a_failed_step_s_logs_in_one_pass_count_as_one_pass() {
+    let rig = Rig::new();
+    build_ending(&rig, r#"{"id":"op_3","status":"succeeded","exitCode":2}"#).unwrap();
+    // One pass that advances the workspace twice reads twice and counts once.
+    let pass = rig.worker();
+    pass.advance(build_id()).unwrap();
+    pass.advance(build_id()).unwrap();
+    assert_eq!(rig.calls_of("operation logs").len(), 3);
+    assert_eq!(rig.state.setup(build_id()), SetupState::Running);
+    rig.worker().advance(build_id()).unwrap();
+    assert!(
+        matches!(
+            rig.state.setup(build_id()),
+            SetupState::Failed { code: Some(2), .. }
+        ),
+        "{:?}",
+        rig.state.setup(build_id())
+    );
+}
+
+#[test]
+fn a_failure_waiting_for_its_logs_is_known_only_by_its_operation_and_until_it_settles() {
+    let state = VimsState::default();
+    let workspace = build_id();
+    assert_eq!(state.logs_unread(workspace, "op_a", 2, 1), 1);
+    assert_eq!(state.unread_code(workspace, "op_a"), Some(2));
+    // Another operation of the workspace is no failure waiting for its logs.
+    assert_eq!(state.unread_code(workspace, "op_b"), None);
+    assert_eq!(state.logs_unread(workspace, "op_a", 2, 2), 2);
+    state.logs_settled(workspace);
+    assert_eq!(state.unread_code(workspace, "op_a"), None);
+    // A settled failure counts afresh.
+    assert_eq!(state.logs_unread(workspace, "op_a", 2, 3), 1);
+}
+
+#[test]
 fn a_failed_step_whose_logs_answer_empty_at_once_settles_with_the_fallback_alone() {
     let rig = Rig::new();
     rig.on("operation logs", "");
