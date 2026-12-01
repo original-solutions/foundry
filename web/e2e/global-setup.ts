@@ -3,8 +3,6 @@ import { chmodSync, closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, r
 import net from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
-import { randomUUID } from "node:crypto";
 
 const root = path.resolve(import.meta.dirname, "../..");
 const web = path.join(root, "web");
@@ -49,9 +47,11 @@ function git(cwd: string, ...args: string[]) {
   );
 }
 
+const hasExited = (child: ChildProcess) => child.exitCode !== null || child.signalCode !== null;
+
 function exited(child: ChildProcess): Promise<void> {
   return new Promise((resolve) => {
-    if (child.exitCode !== null || child.signalCode !== null) return resolve();
+    if (hasExited(child)) return resolve();
     child.once("exit", () => resolve());
   });
 }
@@ -62,7 +62,10 @@ async function stop(child: ChildProcess | undefined) {
   await Promise.race([exited(child), sleep(10_000)]);
 }
 
-/** Builds the daemon, starts it with the fake agent as `claude`, seeds a project, and starts the UI. */
+/**
+ * Builds the daemon, starts it with the fake agent as `claude` and a fake Tailscale that names this
+ * machine, waits for the machine to list itself, adds a project through the API, and starts the UI.
+ */
 export default async function globalSetup() {
   execFileSync("cargo", ["build", "--locked", "-p", "foundryd", "-p", "foundry-holder", "-p", "foundry-fake-agent"], { cwd: root, stdio: "inherit" });
   execFileSync(path.join(web, "node_modules/.bin/vite"), ["build"], { cwd: web, stdio: "inherit" });
@@ -104,12 +107,21 @@ export default async function globalSetup() {
     );
     writeFileSync(path.join(binDir, "claude"), `#!/bin/sh\nexec ${bin("foundry-fake-agent")} --script ${script} "$@"\n`);
     chmodSync(path.join(binDir, "claude"), 0o755);
+    // The daemon lists this machine under the name and address Tailscale gives it. It always
+    // serves loopback, so a loopback address adds no server.
+    const tailscale = path.join(home, "tailscale");
+    writeFileSync(
+      tailscale,
+      `#!/bin/sh\ncase "$*" in\nip) echo 127.0.0.1 ;;\n"status --self --json") echo '{"Self": {"DNSName": "e2e-machine.e2e.invalid.", "TailscaleIPs": ["127.0.0.1"]}}' ;;\n*) exit 1 ;;\nesac\n`,
+    );
+    chmodSync(tailscale, 0o755);
 
     const env: NodeJS.ProcessEnv = {
       ...process.env,
       FOUNDRY_HOME: data,
       FOUNDRY_PORT: String(apiPort),
       FOUNDRY_SECRETS: "file",
+      FOUNDRY_TAILSCALE: tailscale,
       HOME: home,
       SHELL: "/bin/sh",
       FOUNDRY_GATEWAY_URL: "http://gateway.invalid:8317",
@@ -129,41 +141,30 @@ export default async function globalSetup() {
     git(path.join(remote, "src"), "commit", "-q", "-m", "first");
     git(path.join(remote, "src"), "push", "-q", "origin", "main");
 
-    const startDaemon = async () => {
-      const fd = openSync(log, "a");
-      const child = spawn(bin("foundryd"), ["run"], { env, stdio: ["ignore", "ignore", fd] });
-      closeSync(fd);
-      children.push(child);
-      await until("the daemon to answer", async () => {
-        if (child.exitCode !== null) throw new Fatal(`the daemon exited: ${child.exitCode}`);
-        return (await fetch(`http://127.0.0.1:${apiPort}/api/state`)).status === 200;
-      });
-      return child;
+    const fd = openSync(log, "a");
+    const daemon = spawn(bin("foundryd"), ["run"], { env, stdio: ["ignore", "ignore", fd] });
+    closeSync(fd);
+    children.push(daemon);
+    const assertRunning = () => {
+      if (hasExited(daemon)) throw new Fatal(`the daemon exited: ${daemon.exitCode ?? daemon.signalCode}`);
     };
-
-    // The first run makes the store and this machine's id; settings are seeded while it is down.
-    const first = await startDaemon();
-    const me = await until("this machine's sample", async () => {
-      const response = await fetch(`http://127.0.0.1:${apiPort}/api/state`);
-      const state = (await response.json()) as { records: { kind: string; owner: string }[] };
-      return state.records.find((r) => r.kind === "machine_sample")?.owner;
+    await until("the daemon to answer", async () => {
+      assertRunning();
+      return (await fetch(`http://127.0.0.1:${apiPort}/api/state`)).status === 200;
     });
-    await stop(first);
+    // A machine waits for peers' copies of the settings before it lists itself.
+    await until("this machine in the machine list", async () => {
+      assertRunning();
+      const { me, machines } = (await (await fetch(`http://127.0.0.1:${apiPort}/api/machines`)).json()) as { me: string; machines: { id: string }[] };
+      return machines.some((m) => m.id === me);
+    });
 
-    const settings = {
-      seq: 1,
-      machines: [{ id: me, name: "e2e-machine", address: "127.0.0.1" }],
-      priority: [me],
-      projects: [{ id: randomUUID(), name: "demo", repo: path.join(remote, "remote.git") }],
-      limits: {},
-    };
-    // No API sets projects yet (the coordinator owns shared settings), so the row is written
-    // straight into the store while the daemon is down. The schema belongs to
-    // crates/foundryd/src/store/mod.rs; change this with it, or use the settings API once one exists.
-    const db = new DatabaseSync(path.join(data, "store.sqlite"));
-    db.prepare("INSERT INTO settings (only, seq, settings) VALUES (1, 1, ?) ON CONFLICT (only) DO UPDATE SET seq = excluded.seq, settings = excluded.settings").run(JSON.stringify(settings));
-    db.close();
-    await startDaemon();
+    const added = await fetch(`http://127.0.0.1:${apiPort}/api/projects`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name: "demo", repo: path.join(remote, "remote.git") }),
+    });
+    if (added.status !== 201) throw new Error(`adding the project answered ${added.status}: ${await added.text()}`);
 
     const uiPort = await freePort();
     const preview = spawn(path.join(web, "node_modules/.bin/vite"), ["preview", "--port", String(uiPort), "--strictPort"], {

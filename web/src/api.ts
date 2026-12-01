@@ -649,12 +649,23 @@ export async function renameSession(id: string, name: string): Promise<void> {
   if (status !== 204) throw refused(status, json);
 }
 
-/** The largest file a terminal is sent; the daemon refuses a larger one. */
+/** The largest file sent to a terminal or a workspace; the daemon refuses a larger one. */
 export const MAX_FILE = 25 * 1024 * 1024;
+
+/** The largest file sent to a workspace on another machine: what the link between machines carries. */
+export const MAX_CARRIED_FILE = 4 * 1024 * 1024;
 
 /** Sends `file` to terminal `id` of this machine, which keeps it beside the terminal until it is closed, and gives back the path it was kept at. */
 export async function sendFile(id: string, file: File): Promise<string> {
   const response = await fetch(`/api/terminals/${id}/files?name=${encodeURIComponent(file.name)}`, { method: "POST", body: file });
+  const { status, json } = await answered(response);
+  if (status !== 201) throw refused(status, json);
+  return String(json.path);
+}
+
+/** Sends `file` to workspace `id`, whose owner keeps it outside the worktree, and gives back the path it was kept at. */
+export async function sendWorkspaceFile(id: string, file: File): Promise<string> {
+  const response = await fetch(`/api/workspaces/${id}/files?name=${encodeURIComponent(file.name)}`, { method: "POST", body: file });
   const { status, json } = await answered(response);
   if (status !== 201) throw refused(status, json);
   return String(json.path);
