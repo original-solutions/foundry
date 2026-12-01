@@ -1358,7 +1358,7 @@ mod tests {
         .on(
             "templates show",
             template_with(|data| {
-                data["packages"] = serde_json::json!({"retiredBuilds": [{"key": "golden:deep"}]});
+                data["build"]["detail"] = serde_json::json!({"key": "golden:deep"});
             }),
         );
         assert_eq!(
@@ -1694,72 +1694,98 @@ mod tests {
         assert!(!fake.profile_has_skill("factory-build").unwrap());
     }
 
-    #[test]
-    fn a_template_answer_with_only_guessed_paths_reads_with_no_sources_no_vcpu_and_not_retired() {
+    fn template_of(answer: &str) -> Result<Template, VimsError> {
         let fake = FakeVims::new();
-        fake.on(
-            "templates show",
-            Reply::ok(
-                r#"{"name":"t","source_key":"golden:one","sources":[{"repo":"a/b","sourcePath":"/w/b"}],"repos":[{"fullName":"a/b","mountPath":"/w/b"}],"vcpu":4,"vcpus":4,"resources":{"vcpu":4},"retired":true,"status":"retired"}"#,
-            ),
-        )
-        .on(
-            "templates show",
-            Reply::ok(
-                r#"{"template":{"name":"t","sourceKey":"golden:one","build":{"sources":[{"repository":"a/b","path":"/w/b"}]},"machine":{"cpuMillis":4000}}}"#,
-            ),
-        )
-        .on(
-            "templates show",
-            Reply::ok(r#"{"name":"t","machine":{"vcpu":4},"build":{"sources":[{"url":"a/b","path":"/w/b"}]}}"#),
-        )
-        .on(
-            "templates show",
-            Reply::ok(
-                r#"{"name":"t","source_key":"abc","build":{"sources":[{"repo":"a/b","path":"/w/b"},{"fullName":"c/d","path":"/w/d"},{"repository":"e/f","sourcePath":"/w/f"},{"repository":"g/h","mountPath":"/w/h"}]}}"#,
-            ),
-        )
-        .on(
-            "templates show",
-            Reply::ok(r#"{"name":"t","source":{"key":"abc"}}"#),
-        );
-        let guessed = fake.template("t").unwrap();
-        assert!(guessed.sources.is_empty());
-        assert_eq!(guessed.vcpu, None);
-        assert!(!guessed.retired);
-        assert_eq!(guessed.source_key.as_deref(), Some("golden:one"));
-        assert!(matches!(fake.template("t"), Err(VimsError::Unknown { .. })));
-        let other = fake.template("t").unwrap();
-        assert_eq!(other.vcpu, None);
-        assert_eq!(other.sources[0].repo, None);
-        let renamed = fake.template("t").unwrap();
-        assert_eq!(renamed.source_key, None);
-        assert_eq!(renamed.sources.len(), 2);
-        assert!(renamed.sources.iter().all(|source| source.repo.is_none()));
-        assert_eq!(fake.template("t").unwrap().source_key, None);
+        fake.on("templates show", Reply::ok(answer));
+        fake.template("t")
     }
 
     #[test]
-    fn a_github_answer_in_a_guessed_shape_is_unreadable() {
-        let renamed_list = format!(
-            r#"{{"{}":[{{"account":"Trilogy-Care","as":"bot"}}]}}"#,
-            ["install", "ations"].concat()
-        );
+    fn a_template_source_key_in_any_removed_place_is_not_read() {
         for answer in [
-            renamed_list.as_str(),
+            r#"{"name":"t","source_key":"abc"}"#,
+            r#"{"name":"t","source":{"key":"abc"}}"#,
+        ] {
+            assert_eq!(template_of(answer).unwrap().source_key, None, "{answer}");
+        }
+    }
+
+    #[test]
+    fn template_sources_under_a_removed_list_key_are_not_read() {
+        for answer in [
+            r#"{"name":"t","sources":[{"repository":"a/b","path":"/w/b"}]}"#,
+            r#"{"name":"t","repos":[{"repository":"a/b","path":"/w/b"}]}"#,
+            r#"{"name":"t","repositories":[{"repository":"a/b","path":"/w/b"}]}"#,
+            r#"{"name":"t","build":{"sources":[{"repository":"a/b","sourcePath":"/w/b"}]}}"#,
+            r#"{"name":"t","build":{"sources":[{"repository":"a/b","mountPath":"/w/b"}]}}"#,
+        ] {
+            assert!(template_of(answer).unwrap().sources.is_empty(), "{answer}");
+        }
+    }
+
+    #[test]
+    fn a_template_source_names_its_repo_only_by_repository() {
+        for answer in [
+            r#"{"name":"t","build":{"sources":[{"repo":"a/b","path":"/w/b"}]}}"#,
+            r#"{"name":"t","build":{"sources":[{"fullName":"a/b","path":"/w/b"}]}}"#,
+            r#"{"name":"t","build":{"sources":[{"url":"a/b","path":"/w/b"}]}}"#,
+        ] {
+            let template = template_of(answer).unwrap();
+            assert_eq!(template.sources.len(), 1, "{answer}");
+            assert_eq!(template.sources[0].repo, None, "{answer}");
+        }
+    }
+
+    #[test]
+    fn a_template_size_or_retirement_in_a_removed_place_is_not_read() {
+        for answer in [
+            r#"{"name":"t","vcpu":4}"#,
+            r#"{"name":"t","vcpus":4}"#,
+            r#"{"name":"t","machine":{"vcpu":4}}"#,
+            r#"{"name":"t","resources":{"vcpu":4}}"#,
+        ] {
+            assert_eq!(template_of(answer).unwrap().vcpu, None, "{answer}");
+        }
+        for answer in [
+            r#"{"name":"t","retired":true}"#,
+            r#"{"name":"t","status":"retired"}"#,
+        ] {
+            assert!(!template_of(answer).unwrap().retired, "{answer}");
+        }
+    }
+
+    #[test]
+    fn a_template_wrapped_under_its_own_name_cannot_be_read() {
+        let answer = r#"{"template":{"name":"t"}}"#;
+        assert!(
+            matches!(template_of(answer), Err(VimsError::Unknown { .. })),
+            "{answer}"
+        );
+    }
+
+    #[test]
+    fn a_github_answer_in_any_removed_shape_is_unreadable() {
+        for answer in [
+            r#"{"links":[{"account":"Trilogy-Care","as":"bot"}]}"#,
+            r#"{"accounts":[{"account":"Trilogy-Care","as":"bot"}]}"#,
+            r#"{"organizations":[{"account":"Trilogy-Care","as":"bot"}]}"#,
+            r#"[{"account":"Trilogy-Care","as":"bot"}]"#,
+            r#"{"connections":[{"account":"Trilogy-Care","login":"bot"}]}"#,
             r#"{"connections":[{"account":"Trilogy-Care","user":{"login":"bot"}}]}"#,
             r#"{"connections":[{"account":"Trilogy-Care","githubLogin":"bot"}]}"#,
-            r#"{"links":[{"account":"Trilogy-Care","as":"bot"}]}"#,
-            r#"{"organizations":[{"account":"Trilogy-Care","as":"bot"}]}"#,
-            r#"{"accounts":[{"account":"Trilogy-Care","as":"bot"}]}"#,
-            r#"{"login":"tomkaczocha"}"#,
-            r#"{"user":{"login":"tomkaczocha"}}"#,
-            r#"[{"account":"Trilogy-Care","as":"bot"}]"#,
-            r#"{}"#,
+            r#"{"connections":[{"account":{"login":"Trilogy-Care"},"as":"bot"}]}"#,
             r#"{"connections":[{"owner":"Trilogy-Care","as":"bot"}]}"#,
             r#"{"connections":[{"org":"Trilogy-Care","as":"bot"}]}"#,
-            r#"{"connections":[{"account":{"login":"Trilogy-Care"},"as":"bot"}]}"#,
-            r#"{"connections":[{"account":"Trilogy-Care","login":"bot"}]}"#,
+            r#"{"connections":[{"organization":"Trilogy-Care","as":"bot"}]}"#,
+            r#"{"account":"Trilogy-Care","login":"bot"}"#,
+            r#"{"owner":"Trilogy-Care","login":"bot"}"#,
+            r#"{"org":"Trilogy-Care","login":"bot"}"#,
+            r#"{"organization":"Trilogy-Care","user":{"login":"bot"}}"#,
+            r#"{"account":{"login":"Trilogy-Care"},"login":"bot"}"#,
+            r#"{"login":"tomkaczocha"}"#,
+            r#"{"user":{"login":"tomkaczocha"}}"#,
+            r#"{"user":{"login":"tomkaczocha","id":7},"scope":"repo"}"#,
+            r#"{}"#,
         ] {
             let fake = FakeVims::new();
             fake.on("github", Reply::ok(answer));
@@ -1806,6 +1832,26 @@ mod tests {
             fake.on("profile show", Reply::ok(answer.clone()));
             let error = fake.profile_has_skill("factory-build").unwrap_err();
             assert!(matches!(error, VimsError::Unknown { .. }), "{answer}");
+        }
+    }
+
+    #[test]
+    fn a_skill_named_outside_the_manifest_is_not_held() {
+        for skills in [
+            serde_json::json!([{"name": "factory-build"}]),
+            serde_json::json!([{"id": "factory-build"}]),
+            serde_json::json!(["factory-build"]),
+        ] {
+            let answer = fake::real::edited(fake::real::PROFILE, |data| {
+                data["manifest"] = serde_json::json!({});
+                data["skills"] = skills.clone();
+            });
+            let fake = FakeVims::new();
+            fake.on("profile show", Reply::ok(answer.clone()));
+            assert!(
+                !fake.profile_has_skill("factory-build").unwrap(),
+                "{answer}"
+            );
         }
     }
 
