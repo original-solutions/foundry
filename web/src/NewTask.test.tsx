@@ -59,16 +59,16 @@ describe("NewTask", () => {
     /** The dialog opened from two places: with a machine given, and with nothing. */
     function TwoWays() {
       const [shown, setShown] = useState(false);
-      const [machine, setMachine] = useState("");
+      const [machine, setMachine] = useState<string | undefined>(undefined);
       return (
         <>
           <button type="button" onClick={() => (setMachine("m2"), setShown(true))}>
             Open on m2
           </button>
-          <button type="button" onClick={() => (setMachine(""), setShown(true))}>
+          <button type="button" onClick={() => (setMachine(undefined), setShown(true))}>
             Open plain
           </button>
-          <output aria-label="Machine">{useComposerDraft("new-task")[0].machine}</output>
+          <output aria-label="Machine">{String(useComposerDraft("new-task")[0].machine)}</output>
           <NewTask projects={projects} workspaces={open} open={shown} onOpenChange={setShown} machine={machine} onCreated={() => {}} />
         </>
       );
@@ -86,7 +86,7 @@ describe("NewTask", () => {
       const plain = await screen.findByRole("dialog", { name: "New task" });
       // A change tells the probe what the box holds.
       fireEvent.change(taskBox(plain), { target: { value: "x" } });
-      expect(screen.getByRole("status", { name: "Machine", hidden: true }).textContent).toBe("");
+      expect(screen.getByRole("status", { name: "Machine", hidden: true }).textContent).toBe("undefined");
     });
 
     it("opens empty after a task was typed and the dialog closed with Escape", async () => {
@@ -210,6 +210,31 @@ describe("NewTask", () => {
     expect(calls[1]).toEqual({ url: "/api/workspaces/w9/sessions", method: "POST", body: { model: "opus", prompt: "Far work" } });
   });
 
+  it("sends no machine after the machine picked is put back to this machine", async () => {
+    const machines = { me: ME, machines: [{ id: ME, name: "studio", online: true }, { id: "m2", name: "laptop", online: true }] };
+    const calls: Call[] = [];
+    const answers = [json(201, { id: "w9" }), json(201, { id: "s9" })];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init: RequestInit = {}) => {
+        if (url === "/api/machines") return json(200, machines);
+        calls.push({ url, method: init.method ?? "GET", body: init.body ? JSON.parse(String(init.body)) : undefined });
+        return answers.shift() ?? json(500, { error: "unexpected request" });
+      }),
+    );
+    await renderApp(<Harness />);
+    const dialog = await show();
+    const machine = (await within(dialog).findByLabelText("Machine")) as HTMLSelectElement;
+    fireEvent.change(taskBox(dialog), { target: { value: "Near work" } });
+    fireEvent.change(machine, { target: { value: "m2" } });
+    fireEvent.change(machine, { target: { value: "" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Start" }));
+
+    await waitFor(() => expect(calls).toHaveLength(2));
+    expect(calls[0].body).toEqual({ project: "p1", base: "", name: "near work" });
+    expect(Object.keys(calls[0].body as object)).not.toContain("machine");
+  });
+
   /** The fleet's machines, and `answers` to the requests the dialog sends, which it records. */
   function fleetOf(...answers: Response[]): Call[] {
     const machines = {
@@ -247,6 +272,26 @@ describe("NewTask", () => {
     expect(calls[1]).toEqual({ url: "/api/workspaces/w9/sessions", method: "POST", body: { model: "opus", prompt: "Fix the footer." } });
     await waitFor(() => expect(created).toHaveBeenCalledWith("s9"));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it.each([
+    ["the machine picked", "m2"],
+    ["Foundry choosing, with each item's own prompt", "choose"],
+  ])("starts each item of a split list on %s", async (_, picked) => {
+    const placement = (prompt: string) => (picked === "choose" ? { machine: "choose", model: "opus", prompt } : { machine: picked });
+    const calls = fleetOf(json(201, { id: "w7", machine: "m2" }), json(201, { id: "s7" }), json(201, { id: "w8", machine: "m2" }), json(201, { id: "s8" }));
+    await renderApp(<Harness />);
+
+    const dialog = await show();
+    const machine = (await within(dialog).findByLabelText("Machine")) as HTMLSelectElement;
+    fireEvent.change(taskBox(dialog), { target: { value: "- Fix the footer\n- Tidy the README" } });
+    fireEvent.change(machine, { target: { value: picked } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Split into 2 tasks" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Start 2" }));
+
+    await waitFor(() => expect(calls).toHaveLength(4));
+    expect(calls[0]).toEqual({ url: "/api/workspaces", method: "POST", body: { project: "p1", base: "", name: "fix the footer", ...placement("Fix the footer") } });
+    expect(calls[2]).toEqual({ url: "/api/workspaces", method: "POST", body: { project: "p1", base: "", name: "tidy the readme", ...placement("Tidy the README") } });
   });
 
   it("opens set to the machine it was given, as the machines view asks for one", async () => {

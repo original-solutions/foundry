@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { fireEvent, screen, within } from "@testing-library/react";
+import { act, fireEvent, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { pulse } from "./alerts";
 import { fleet, withFactory, type MachineView } from "./fleet";
@@ -251,6 +251,26 @@ describe("SessionList", () => {
     expect(list()).toBeNull();
     fireEvent.click(button());
     expect(document.activeElement).toBe(within(list()!).getByRole("link", { name: "fix login / shell: Open" }));
+  });
+
+  it("leaves the focus where the person put it when the fleet updates after the list opened", async () => {
+    function Updating() {
+      const [selected, setSelected] = useState("t2");
+      return (
+        <>
+          <button type="button" onClick={() => setSelected("t1")}>
+            Update
+          </button>
+          <SessionList machines={machines()} selected={selected} docked={false} focus onDock={vi.fn()} onPick={vi.fn()} />
+        </>
+      );
+    }
+    await renderApp(<Updating />);
+    expect(document.activeElement).toBe(screen.getByRole("link", { name: "fix login / shell: Open" }));
+    const update = screen.getByRole("button", { name: "Update" });
+    act(() => update.focus());
+    fireEvent.click(update);
+    expect(document.activeElement).toBe(update);
   });
 
   it("is one Tab stop, on the open terminal's row or else the first, which moves with the focus", async () => {

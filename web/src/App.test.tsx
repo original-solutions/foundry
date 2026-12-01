@@ -1177,6 +1177,19 @@ describe("App", () => {
     expect(calls[0].body).toMatchObject({ name: "add search", machine: OTHER });
   });
 
+  it("starts a task from this machine's card in the New task dialog with no machine named, on the first project", async () => {
+    const calls = mockActions(json(201, { id: "w1" }), json(201, { id: "s1" }));
+    const fleet = settings({ machines: [{ id: ME, name: "studio", address: "127.0.0.1" }, { id: OTHER, name: "laptop", address: "100.64.0.2" }] });
+    await open("/machines", { type: "state", protocol: 1, records: [sample(ME, 1), sample(OTHER, 1, { load: 0.1 })], settings: fleet, online: [ME, OTHER] });
+
+    fireEvent.click(await screen.findByRole("button", { name: "New task here on studio" }));
+    const dialog = await screen.findByRole("dialog", { name: "New task" });
+    fireEvent.change(within(dialog).getByLabelText("What should Claude work on?"), { target: { value: "Add search." } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Start" }));
+    await waitFor(() => expect(calls.length).toBeGreaterThan(0));
+    expect(calls[0].body).toEqual({ project: fleet.projects[0].id, base: "", name: "add search" });
+  });
+
   const factoryOverview = (status: unknown = null) =>
     json(200, {
       settings: { paused: false, poll_seconds: 30, feedback_seconds: 300, max_runs: 2, max_gates: 3, model: "opus", effort: "high" },
@@ -3005,8 +3018,6 @@ describe("App", () => {
       fireEvent.doubleClick(await within(tabs).findByRole("tab", { name: /^sonnet/ }));
       const field = within(tabs).getByRole<HTMLInputElement>("textbox", { name: "Session name" });
       await waitFor(() => expect(document.activeElement).toBe(field));
-      // The field counts a leave only once it has settled, a tick after it shows.
-      await act(() => new Promise((resolve) => setTimeout(resolve, 10)));
       focus.mockClear();
       act(() => elsewhere.focus());
       await waitFor(() => expect(within(tabs).queryByRole("textbox")).toBeNull());
@@ -3055,6 +3066,51 @@ describe("App", () => {
     // The floating list closed as the terminal opened, so it does not cover the tab being renamed.
     expect(screen.queryByRole("region", { name: "Sessions" })).toBeNull();
     expect(calls).toEqual([]);
+  });
+
+  it("keeps the keyboard in the field when Rename opens a terminal that was not open, so typing reaches it", async () => {
+    const calls = mockActions(new Response(null, { status: 204 }));
+    await open("/", live);
+    const focus = vi.spyOn(Terminal.prototype, "focus");
+    try {
+      fireEvent.contextMenu(sessions().getByRole("link", { name: /^fix login \/ sonnet/ }));
+      fireEvent.click(within(await screen.findByRole("menu")).getByRole("menuitem", { name: "Rename" }));
+      const tabs = await screen.findByRole("tablist", { name: "Terminals in fix login" });
+      const field = await within(tabs).findByRole<HTMLInputElement>("textbox", { name: "Session name" });
+      await waitFor(() => expect(document.activeElement).toBe(field));
+      await act(() => new Promise((resolve) => setTimeout(resolve, 10)));
+      expect(document.activeElement).toBe(field);
+      expect(focus).not.toHaveBeenCalled();
+      fireEvent.change(field, { target: { value: "login redirect" } });
+      fireEvent.keyDown(field, { key: "Enter" });
+      await waitFor(() => expect(calls).toEqual([{ url: "/api/sessions/s1/rename", method: "POST", body: { name: "login redirect" } }]));
+      await waitFor(() => expect(focus).toHaveBeenCalled());
+    } finally {
+      focus.mockRestore();
+    }
+  });
+
+  it("saves a rename that opened a terminal that was not open when a click takes the keyboard elsewhere, and leaves it there", async () => {
+    const calls = mockActions(new Response(null, { status: 204 }));
+    await open("/", live);
+    const focus = vi.spyOn(Terminal.prototype, "focus");
+    const elsewhere = document.body.appendChild(document.createElement("input"));
+    try {
+      fireEvent.contextMenu(sessions().getByRole("link", { name: /^fix login \/ sonnet/ }));
+      fireEvent.click(within(await screen.findByRole("menu")).getByRole("menuitem", { name: "Rename" }));
+      const tabs = await screen.findByRole("tablist", { name: "Terminals in fix login" });
+      const field = await within(tabs).findByRole<HTMLInputElement>("textbox", { name: "Session name" });
+      await waitFor(() => expect(document.activeElement).toBe(field));
+      fireEvent.change(field, { target: { value: "login redirect" } });
+      act(() => elsewhere.focus());
+      await waitFor(() => expect(calls).toEqual([{ url: "/api/sessions/s1/rename", method: "POST", body: { name: "login redirect" } }]));
+      await act(() => new Promise((resolve) => setTimeout(resolve, 10)));
+      expect(focus).not.toHaveBeenCalled();
+      expect(document.activeElement).toBe(elsewhere);
+    } finally {
+      focus.mockRestore();
+      elsewhere.remove();
+    }
   });
 
   it("closes the floating sessions list for good when another terminal opens from a row's menu, so coming back does not bring it up", async () => {

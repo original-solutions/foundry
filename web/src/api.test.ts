@@ -165,7 +165,7 @@ describe("the machines", () => {
 });
 
 describe("createWorkspace", () => {
-  it("names the machine only when one is picked", async () => {
+  it("sends the machine's key only for a machine, and the model and prompt only for a choice", async () => {
     const sent: unknown[] = [];
     vi.stubGlobal(
       "fetch",
@@ -174,12 +174,18 @@ describe("createWorkspace", () => {
         return json(201, { id: "w1" });
       }),
     );
-    await createWorkspace({ project: "p1", base: "main", name: "here" });
-    await createWorkspace({ project: "p1", base: "main", name: "there", machine: "m2" });
+    await createWorkspace({ project: "p1", base: "main", name: "here", where: { on: "here" } });
+    await createWorkspace({ project: "p1", base: "main", name: "there", where: { on: "machine", machine: "m2" } });
+    await createWorkspace({ project: "p1", base: "main", name: "any", where: { on: "choose", model: "opus", prompt: "do it" } });
+    await createWorkspace({ project: "p1", base: "main", name: "any2", where: { on: "choose", model: "opus" } });
     expect(sent).toEqual([
       { project: "p1", base: "main", name: "here" },
       { project: "p1", base: "main", name: "there", machine: "m2" },
+      { project: "p1", base: "main", name: "any", machine: "choose", model: "opus", prompt: "do it" },
+      { project: "p1", base: "main", name: "any2", machine: "choose", model: "opus" },
     ]);
+    expect(Object.keys(sent[0] as object)).toEqual(["project", "base", "name"]);
+    expect(Object.keys(sent[3] as object)).not.toContain("prompt");
   });
 });
 
@@ -207,6 +213,14 @@ describe("post", () => {
     await new Promise((settle) => setTimeout(settle, 0));
     stop.abort();
     await expect(sent).rejects.toMatchObject({ name: "AbortError" });
+  });
+
+  it("reads a body that breaks off as {}, with its status, when nothing aborted it", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(new ReadableStream({ start: (body) => body.error(new TypeError("network error")) }), { status: 201 })),
+    );
+    expect(await post("/api/x")).toEqual({ status: 201, json: {} });
   });
 
   it("sends no signal when the caller gives none", async () => {
@@ -245,8 +259,36 @@ describe("installUpdate", () => {
     }
   });
 
+  it.each([200, 202])("fails the call when a %i answer's body never ends before the wait is up", async (status) => {
+    vi.useFakeTimers();
+    try {
+      const fetch = vi.fn(async (_path: string, init: RequestInit) => {
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            init.signal?.addEventListener("abort", () => controller.error(new DOMException("timed out", "AbortError")));
+          },
+        });
+        return new Response(body, { status, headers: { "content-type": "application/json" } });
+      });
+      vi.stubGlobal("fetch", fetch);
+      let failed: unknown;
+      void installUpdate("machine-2", "v0.9.1").catch((error: unknown) => (failed = error));
+      await vi.advanceTimersByTimeAsync(59_999);
+      expect(failed).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(failed).toBeDefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("gives back a 202's empty body as {}", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: 202 })));
+    expect(await installUpdate("machine-2", "v0.9.1")).toEqual({ status: 202, json: {} });
+  });
+
+  it("gives back a 202 whose body breaks off, as a restart that follows it does, with {}", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(new ReadableStream({ start: (body) => body.error(new TypeError("network error")) }), { status: 202 })));
     expect(await installUpdate("machine-2", "v0.9.1")).toEqual({ status: 202, json: {} });
   });
 });
