@@ -767,6 +767,16 @@ pub fn dropped_comment(
 
 pub const GATE_FAILED_AFTER_END: &str = "The factory gate failed on that pull request after the earlier session ended, so the failure below was never sent to it.";
 
+pub fn with_gate_failure(launch: Message, failure: Message) -> Message {
+    let head = format!(
+        "{}\n\n{GATE_FAILED_AFTER_END}\n\n",
+        launch.body.unwrap_or_default()
+    );
+    let failure = failure.body.unwrap_or_default();
+    let kept = tail_bytes(&failure, BODY_LIMIT.saturating_sub(head.len()));
+    Message::new(launch.line, format!("{head}{kept}"))
+}
+
 /// The words in front of everything the gate sends back into the session, so the session's next
 /// turn ends the way the factory reads.
 pub const END_WITH_DONE: &str =

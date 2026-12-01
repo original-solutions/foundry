@@ -420,7 +420,9 @@ pub const TURN_SHOWN: &str = "resume-turn-shown ";
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ResumeStep {
     /// Not this step's run, or no interruption: nothing was written.
-    Skipped { reason: String },
+    Skipped {
+        reason: String,
+    },
     /// The interruption is recorded and the earlier workspace's archive was asked for. The
     /// new workspace is asked for in a later pass.
     Archiving {
@@ -432,17 +434,27 @@ pub enum ResumeStep {
     /// The pass must place the run and call [`placed`].
     NeedsMachine(Placing),
     /// The session runs in the resume workspace.
-    Started { resumes: u32, session: SessionId },
+    Started {
+        resumes: u32,
+        session: SessionId,
+    },
     /// The first message was asked for again by count.
-    Resent { session: SessionId },
+    Resent {
+        session: SessionId,
+    },
     /// A claim was launched on another machine: its workspace was asked for, and `start`
     /// carries on from it.
     Moved {
         machine: MachineId,
         workspace: WorkspaceId,
     },
+    SentBack {
+        attempt: u32,
+    },
     /// The run went stuck; `reason` is the public one.
-    Stuck { reason: String },
+    Stuck {
+        reason: String,
+    },
     /// A person closed the issue: the run is ended.
     Abandoned,
     /// The run's own merged pull request closed the issue: the run is ended.
@@ -693,6 +705,10 @@ enum Ended {
         what: &'static str,
         text: Option<String>,
     },
+    GateFailureOwed {
+        attempt: u32,
+        what: &'static str,
+    },
 }
 
 impl Ended {
@@ -744,6 +760,10 @@ impl Ended {
                     session_text: text.clone(),
                     ..Stop::default()
                 },
+            ),
+            Ended::GateFailureOwed { attempt, what } => (
+                STUCK_GATE_OWED,
+                Stop::new(gate_failure_unsent(what, *attempt)),
             ),
         }
     }
@@ -925,6 +945,59 @@ fn not_this_steps(ctx: &RunContext<'_>, run: &RunId, seen: &Seen) -> Option<Stri
     Some(format!("run {run} {reason}"))
 }
 
+pub(super) fn gate_failure_owed(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    attempt: u32,
+    what: &'static str,
+) -> Result<ResumeStep, RunError> {
+    let events = ctx.ledger.read(run)?;
+    let seen = read_progress(&events);
+    let mut at = progress_from(run, CauseStep::Advance, &seen, State::Building);
+    decide(
+        ctx,
+        run,
+        &events,
+        &seen,
+        &mut at,
+        &Ended::GateFailureOwed { attempt, what },
+    )
+}
+
+fn sent_back_owed(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    events: &[RunEvent],
+) -> Result<Option<ResumeStep>, RunError> {
+    if !read_round(events).is_some_and(|round| round.launched) {
+        return Ok(None);
+    }
+    let Some((at, attempt)) = gating::owed_attempt(events) else {
+        return Ok(None);
+    };
+    let sent = events[at..].iter().any(|event| {
+        event.event == names::GATE_SENT_BACK
+            && event.data.get("attempt").and_then(Value::as_u64) == Some(u64::from(attempt))
+    });
+    if sent {
+        return Ok(None);
+    }
+    record_sent_back(ctx, run, attempt)?;
+    Ok(Some(ResumeStep::SentBack { attempt }))
+}
+
+fn record_sent_back(ctx: &RunContext<'_>, run: &RunId, attempt: u32) -> Result<(), RunError> {
+    ctx.held()?;
+    ctx.record(
+        run,
+        Event::GateSentBack {
+            attempt,
+            run_ordinal: 0,
+        },
+        &Cause::new(CauseStep::Advance, "gate-failed").attempt(attempt),
+    )
+}
+
 /// One pass over `run`, with the machine placement picked when it was asked for one.
 fn pass(ctx: &RunContext<'_>, run: &RunId, placed: Option<Target>) -> Result<ResumeStep, RunError> {
     let events = ctx.ledger.read(run)?;
@@ -952,6 +1025,9 @@ fn pass(ctx: &RunContext<'_>, run: &RunId, placed: Option<Target>) -> Result<Res
     // A run in state stuck is never carried on with a workspace or a session.
     if seen.state == Some(State::Stuck) {
         return skipped(run, "is stuck, which the step that made it so finishes");
+    }
+    if let Some(step) = sent_back_owed(ctx, run, &events)? {
+        return Ok(step);
     }
     // A resume owed: the interruption is recorded and its launch is not.
     if let Some(owed) = seen
@@ -1103,6 +1179,7 @@ const STUCK_LAUNCH: &str = "resume-launch-failed";
 const STUCK_SETUP: &str = "resume-setup-failed";
 const STUCK_TURN: &str = "turn-unreadable";
 const STUCK_AT_LAUNCH: &str = "session-failed-at-launch";
+const STUCK_GATE_OWED: &str = "gate-failure-unsent";
 /// The codes of a run that is a person's at once, with no resume spent and nothing more asked
 /// of the session's machine: its owner refused the probe, or the session has ended before it got
 /// going. `decide` and `finish_own_stuck` both read this list, and end no sessions for it. The
@@ -1110,8 +1187,9 @@ const STUCK_AT_LAUNCH: &str = "session-failed-at-launch";
 /// machine answered and whose record did not show ([`first_turn_unshown`]), as the first try
 /// read it.
 const ASK_NOTHING_MORE: [&str; 2] = [STUCK_TURN, STUCK_AT_LAUNCH];
-const OWN_STUCK_CODES: [&str; 10] = [
+const OWN_STUCK_CODES: [&str; 11] = [
     STUCK_GONE,
+    STUCK_GATE_OWED,
     STUCK_ENDED,
     STUCK_MACHINE,
     STUCK_TURN,
@@ -1576,10 +1654,16 @@ fn run_base(ctx: &RunContext<'_>, seen: &Seen) -> String {
 }
 
 /// The first message of a resume: on `branch` the resumed launch, else the plain launch.
-fn launch_message(ctx: &RunContext<'_>, run: &RunId, seen: &Seen, branch: Option<&str>) -> Message {
+fn launch_message(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    events: &[RunEvent],
+    seen: &Seen,
+    branch: Option<&str>,
+) -> Result<(Message, Option<u32>), RunError> {
     let base = run_base(ctx, seen);
     let named = (base != ctx.config.base).then_some(base.as_str());
-    match branch {
+    let launch = match branch {
         Some(branch) => messages::resumed(
             ctx.repo(),
             run.issue(),
@@ -1598,7 +1682,11 @@ fn launch_message(ctx: &RunContext<'_>, run: &RunId, seen: &Seen, branch: Option
             named,
             BODY_PATH,
         ),
-    }
+    };
+    Ok(match gating::owed_failure(ctx, run, events)? {
+        Some((attempt, failure)) => (messages::with_gate_failure(launch, failure), Some(attempt)),
+        None => (launch, None),
+    })
 }
 
 /// The step an issue that was closed ends the run with, when it was. The sessions ended are
@@ -2033,6 +2121,7 @@ fn carry_on(
         }
     }
     let title = detail.map(|detail| detail.into_read().title);
+    let (first, owed) = launch_message(ctx, run, events, seen, branch)?;
     let launched = Launched {
         run,
         seen,
@@ -2041,6 +2130,7 @@ fn carry_on(
         branch,
         title,
         k,
+        owed,
     };
     // A factory session the fleet already shows in the workspace (one with a turn record) for a
     // start that may have gone out: adopted, never started twice.
@@ -2072,7 +2162,6 @@ fn carry_on(
             return stuck(ctx, run, at, UNVERIFIED_CODE, stop);
         }
     }
-    let first = launch_message(ctx, run, seen, branch);
     let start = FactoryStart {
         project: ctx.project.id,
         login: ctx.project.login.clone(),
@@ -2131,6 +2220,7 @@ struct Launched<'a> {
     branch: Option<&'a str>,
     title: Option<String>,
     k: u32,
+    owed: Option<u32>,
 }
 
 impl Launched<'_> {
@@ -2175,6 +2265,9 @@ impl Launched<'_> {
                 },
             ),
         )?;
+        if let Some(attempt) = self.owed {
+            record_sent_back(ctx, self.run, attempt)?;
+        }
         at.thread_id = Some(session.to_string());
         ctx.upsert_status(
             self.run.issue(),
@@ -2220,7 +2313,7 @@ fn resend(
     if !(idle && untouched) {
         return skipped(run, "has a session that took its first message");
     }
-    let message = launch_message(ctx, run, seen, interruption.branch.as_deref());
+    let (message, _) = launch_message(ctx, run, events, seen, interruption.branch.as_deref())?;
     note(
         ctx,
         run,

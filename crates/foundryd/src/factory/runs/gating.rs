@@ -16,7 +16,7 @@
 //!    the pass writes nothing, except that it finishes the end of a pass an earlier call left
 //!    owing (the build session ended, the build workspace archived: see 7).
 //! 2. A send owed from an earlier pass (`gate-sending` with no `gate_sent_back`) is finished
-//!    first, under the turn it was begun for, whatever the session or the head is doing now.
+//!    first, under the turn it was begun for, whatever the head is doing now (6, to an ended one).
 //!    Then a session still at work (starting, working, or waiting for a person), one with no
 //!    turn record, one that has run no turn since a failure was sent under the newest, and a run
 //!    with no pull request reported are [`GateStep::NotReady`]. A session that cannot be reached
@@ -112,16 +112,17 @@
 //!    counter per round: the round's n-th attempt has spent `n - 1`, and an attempt past
 //!    `gate_retries + 1` is not placed, whether the gate before it failed or the head moved.
 //!    - **Fail.** A pull request someone took out of draft goes back to draft first
-//!      (`pr_set_draft`). With a retry left the failure is sent to the session once, as the
-//!      runner sends it (`gate-failing <attempt> <kind>` so a send owed is rebuilt, then
-//!      `gate-sending <attempt> <turn>`, `send_once` under the key
-//!      `gate-failure <attempt> <turn>`, `gate_sent_back`), and the pass is
-//!      [`GateStep::SentBack`]; the session works, `building` reads its next turn and the gate
-//!      comes back with the next attempt. With none left the run is stuck
-//!      (`gate-retries-used-up`) with the factory's fixed line in the comment and the output
-//!      in the ledger only. Putting the pull request back to draft follows `building`'s rule
-//!      (a failure that got no answer from GitHub is an error asked again, a refusal with the
-//!      pull request still not a draft is stuck, one merged meanwhile ends the run).
+//!      (`pr_set_draft`). With a retry left the failure goes to the session once, as the runner
+//!      sends it (`gate-failing <attempt> <kind>` so a send owed is rebuilt, `gate-sending
+//!      <attempt> <turn>`, `send_once` under `gate-failure <attempt> <turn>`, `gate_sent_back`):
+//!      [`GateStep::SentBack`], and the gate comes back with the session's next report. A session
+//!      whose process ended (failed or finished) is resumed with it in the same pass, by the
+//!      resume step's interruption rule (`resume::gate_failure_owed`, [`GateStep::Resuming`]):
+//!      its first message is its launch and the failure, then `gate_sent_back`, and with no
+//!      `interruption_resumes` left the run is stuck naming the attempt. With no retry left the
+//!      run is stuck (`gate-retries-used-up`) whatever the session, with the factory's fixed line
+//!      in the comment and the output in the ledger only. Back to draft follows `building`'s rule
+//!      (no answer from GitHub is asked again, a refusal is stuck, a merge meanwhile ends the run).
 //!    - **Pass.** `gate_command` lines then `gate-passed <head> <count>` (cause `attempt`),
 //!      recorded before anything is marked ready. With `required_checks`, the checks on that
 //!      commit are read (`checks_read`): all passed finishes; one failed is sent back at once
@@ -335,11 +336,13 @@ use foundry_proto::factory::{RunEvent, RunId, SessionTurn};
 use foundry_proto::ids::{MachineId, SessionId, WorkspaceId};
 use foundry_proto::settings::SharedSettings;
 use foundry_proto::state::{SessionState, TerminalState};
+use serde_json::Value;
 
 use super::progress::{
     CHECKS_TIMED_OUT, CI_WAITING, CiWaiting, GATE_PASSED, GATE_REQUESTED, GATE_SENDING, PassRecord,
     Seen, UNREACHABLE_FOR, parse_ci_waiting, read_progress, step_text,
 };
+use super::resume::{self, ResumeStep};
 use super::{
     ActionPayload, Closing, Ending, Progress, RunContext, RunError, SendPayload, Stop, StuckEnd,
     StuckStop, abandon, apply_actions, closed_issue, end_own_merge, end_run, go_stuck_after,
@@ -445,11 +448,20 @@ pub const CONFIG_DIFFERS: &str = "This pull request changes .dw/config.yml, but 
 pub enum GateStep {
     /// Every command passed, the pull request is ready, the label is `pr-open`, the build
     /// session is ended and its workspace archived. The run stays open for feedback.
-    Passed { pr: u64 },
+    Passed {
+        pr: u64,
+    },
     /// A failed attempt was sent into the session; the gate waits for it to report again.
-    SentBack { attempt: u32 },
+    SentBack {
+        attempt: u32,
+    },
+    Resuming {
+        attempt: u32,
+    },
     /// The run went stuck; `reason` is what the ledger records.
-    Stuck { reason: String },
+    Stuck {
+        reason: String,
+    },
     /// Nothing to gate yet: no pull request reported, the run not building, or its session at
     /// work. Also the answer of a pass that found the head moved (the next pass gates the new
     /// head) and of a failed check read while the session works.
@@ -466,11 +478,15 @@ pub enum GateStep {
     /// No gate slot is free: nothing was written or asked.
     Queued,
     /// A gate could not run; `passes_left` more passes pass before it is tried again.
-    BackingOff { passes_left: u32 },
+    BackingOff {
+        passes_left: u32,
+    },
     /// The gate's workspace waits on its host: the build workspace's pause is not done, or the
     /// host has no room for the gate's machine. Nothing was asked of the host's workspaces,
     /// nothing was written, and no retry was spent.
-    Waiting { reason: String },
+    Waiting {
+        reason: String,
+    },
 }
 
 /// The `merge` command line a conflict is recorded under.
@@ -591,6 +607,7 @@ fn stuck_path_end(step: GateStep) -> Result<Interrupted, RunError> {
         GateStep::Ended => Ok(Interrupted::Ended),
         GateStep::Passed { .. }
         | GateStep::SentBack { .. }
+        | GateStep::Resuming { .. }
         | GateStep::NotReady
         | GateStep::Running
         | GateStep::ChecksPending
@@ -1300,9 +1317,86 @@ fn could_not_run_stop(reason: &str) -> Stop {
 }
 
 /// Whether the session can take a message now: only an idle one. One that works cannot, and
-/// neither can one whose process ended (the interruption rule is `resume`'s).
+/// one whose process ended is resumed with what it was owed (`resume::gate_failure_owed`).
 fn can_take_a_message(state: SessionState) -> bool {
     state == SessionState::Idle
+}
+
+fn process_ended(state: SessionState) -> bool {
+    matches!(state, SessionState::Finished | SessionState::Failed)
+}
+
+fn interrupted_since_failing(events: &[RunEvent], attempt: u32) -> bool {
+    let failing = events.iter().rposition(|event| {
+        step_text(event).is_some_and(|step| {
+            step.strip_prefix(GATE_FAILING)
+                .and_then(|rest| rest.split(' ').next())
+                .is_some_and(|n| n == attempt.to_string())
+        })
+    });
+    let interrupted = events.iter().rposition(|event| {
+        event.event == names::SESSION_INTERRUPTED
+            && event.data.get("relaunch") != Some(&Value::Bool(true))
+    });
+    matches!((failing, interrupted), (Some(failing), Some(interrupted)) if interrupted > failing)
+}
+
+pub(super) fn owed_attempt(events: &[RunEvent]) -> Option<(usize, u32)> {
+    owed(events).map(|(at, attempt, _)| (at, attempt))
+}
+
+fn owed(events: &[RunEvent]) -> Option<(usize, u32, Kind)> {
+    let interrupted = events.iter().rposition(|event| {
+        event.event == names::SESSION_INTERRUPTED
+            && event.data.get("relaunch") != Some(&Value::Bool(true))
+    })?;
+    let from = events[..interrupted]
+        .iter()
+        .rposition(|event| event.event == names::SESSION_LAUNCHED)
+        .map_or(0, |at| at + 1);
+    let window = &events[from..interrupted];
+    let sent: BTreeSet<u64> = window
+        .iter()
+        .filter(|event| event.event == names::GATE_SENT_BACK)
+        .filter_map(|event| event.data.get("attempt").and_then(Value::as_u64))
+        .collect();
+    window.iter().rev().filter_map(step_text).find_map(|step| {
+        let mut words = step.strip_prefix(GATE_FAILING)?.split(' ');
+        let attempt: u32 = words.next()?.parse().ok()?;
+        let kind = Kind::of(words.next()?)?;
+        (!sent.contains(&u64::from(attempt))).then_some((interrupted, attempt, kind))
+    })
+}
+
+pub(super) fn owed_failure(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    events: &[RunEvent],
+) -> Result<Option<(u32, Message)>, RunError> {
+    let Some((_, attempt, kind)) = owed(events) else {
+        return Ok(None);
+    };
+    let seen = read_progress(events);
+    let (Some(thread), Some(last)) = (seen.thread_id, seen.last_pr) else {
+        return Ok(None);
+    };
+    let shared = SharedSettings::default();
+    let gate = Gate {
+        ctx,
+        run,
+        shared: &shared,
+        issue: run.issue(),
+        pr: last.pr,
+        url: last.url,
+        session: session_id(&thread)?,
+    };
+    let (seen, log) = gate.fresh()?;
+    let pull = ctx
+        .tracker
+        .pull_request(ctx.repo(), gate.pr)?
+        .ok_or_else(gone)?;
+    let message = gate.failure_message(&seen, &log, attempt, kind, &pull)?;
+    Ok(Some((attempt, message)))
 }
 
 /// Whether the session is at work, so that nothing is gated or read of it yet. A session that
@@ -1814,6 +1908,9 @@ impl Gate<'_, '_> {
             let Some(state) = state else {
                 return self.stuck("session-gone", Stop::new(SESSION_GONE));
             };
+            if process_ended(state) {
+                return self.owed_to_ended(owed.attempt, state);
+            }
             if !can_take_a_message(state) || turn.is_none() {
                 return Ok(GateStep::NotReady);
             }
@@ -3137,6 +3234,64 @@ impl Gate<'_, '_> {
         Ok(gate::config_differs(&default_text, at_head.as_deref()))
     }
 
+    fn failure_message(
+        &self,
+        seen: &Seen,
+        log: &Log,
+        attempt: u32,
+        kind: Kind,
+        pull: &PullRequest,
+    ) -> Result<Message, RunError> {
+        let message = match kind {
+            Kind::Command => {
+                let (failure, _) = self.command_failure(log, attempt)?;
+                messages::gate_failed(&GateFailure::Command(failure), BODY_PATH)
+            }
+            Kind::Conflict => messages::gate_failed(
+                &GateFailure::Conflict {
+                    base: self.base(seen).to_owned(),
+                    paths: vec![],
+                },
+                BODY_PATH,
+            ),
+            Kind::Checks => {
+                let failed = seen.checks_failed.clone().ok_or_else(|| {
+                    RunError::Invalid("the failed checks are not on record".into())
+                })?;
+                let list = self.failed_checks(log.is_ci(attempt), &failed.sha, &failed.failed);
+                messages::check_failed(&failed.sha, &list, BODY_PATH)
+            }
+        };
+        if self.config_note(seen, log, attempt, kind, pull)? {
+            return Ok(Message::new(
+                message.line,
+                format!("{}\n\n{CONFIG_DIFFERS}", message.body.unwrap_or_default()),
+            ));
+        }
+        Ok(message)
+    }
+
+    fn owed_to_ended(&self, attempt: u32, state: SessionState) -> Result<GateStep, RunError> {
+        let events = self.ctx.ledger.read(self.run)?;
+        if interrupted_since_failing(&events, attempt) {
+            return Ok(GateStep::NotReady);
+        }
+        let what = if state == SessionState::Finished {
+            "finished"
+        } else {
+            "failed"
+        };
+        match resume::gate_failure_owed(self.ctx, self.run, attempt, what)? {
+            ResumeStep::Archiving { .. } => Ok(GateStep::Resuming { attempt }),
+            ResumeStep::Stuck { reason } => Ok(GateStep::Stuck { reason }),
+            ResumeStep::Abandoned => Ok(GateStep::Abandoned),
+            ResumeStep::Ended => Ok(GateStep::Ended),
+            other => Err(RunError::Invalid(format!(
+                "the resume of a gate failure owed answered {other:?}"
+            ))),
+        }
+    }
+
     /// The failure sent into the session once, under the turn it was decided on.
     fn send_back(&self, attempt: u32, kind: Kind, turn: Option<u64>) -> Result<GateStep, RunError> {
         let (seen, log) = self.fresh()?;
@@ -3144,13 +3299,18 @@ impl Gate<'_, '_> {
         if log.session_done() {
             return self.stuck("session-ended", Stop::new(SESSION_ENDED));
         }
-        // One whose process ended cannot take it either: the interruption rule is `resume`'s.
-        if !self
-            .ctx
-            .view
-            .session_state(self.session)
-            .is_some_and(can_take_a_message)
-        {
+        let state = self.ctx.view.session_state(self.session);
+        if let Some(state) = state.filter(|state| process_ended(*state)) {
+            if !log.failing.contains_key(&attempt) {
+                self.step(
+                    &format!("{GATE_FAILING}{attempt} {}", kind.name()),
+                    "gate-failing",
+                    Some(attempt),
+                )?;
+            }
+            return self.owed_to_ended(attempt, state);
+        }
+        if !state.is_some_and(can_take_a_message) {
             return Ok(GateStep::NotReady);
         }
         let ordinal = match seen.sending {
@@ -3167,32 +3327,7 @@ impl Gate<'_, '_> {
             .tracker
             .pull_request(self.ctx.repo(), self.pr)?
             .ok_or_else(gone)?;
-        let mut message = match kind {
-            Kind::Command => {
-                let (failure, _) = self.command_failure(&log, attempt)?;
-                messages::gate_failed(&GateFailure::Command(failure), BODY_PATH)
-            }
-            Kind::Conflict => messages::gate_failed(
-                &GateFailure::Conflict {
-                    base: self.base(&seen).to_owned(),
-                    paths: vec![],
-                },
-                BODY_PATH,
-            ),
-            Kind::Checks => {
-                let failed = seen.checks_failed.clone().ok_or_else(|| {
-                    RunError::Invalid("the failed checks are not on record".into())
-                })?;
-                let list = self.failed_checks(log.is_ci(attempt), &failed.sha, &failed.failed);
-                messages::check_failed(&failed.sha, &list, BODY_PATH)
-            }
-        };
-        if self.config_note(&seen, &log, attempt, kind, &pull)? {
-            message = Message::new(
-                message.line,
-                format!("{}\n\n{CONFIG_DIFFERS}", message.body.unwrap_or_default()),
-            );
-        }
+        let message = self.failure_message(&seen, &log, attempt, kind, &pull)?;
         let sending = seen
             .sending
             .is_some_and(|sending| sending.attempt == attempt && sending.run_ordinal == ordinal);
@@ -3331,7 +3466,7 @@ impl Gate<'_, '_> {
         let Some(state) = state else {
             return self.stuck("session-gone", Stop::new(SESSION_GONE));
         };
-        if !can_take_a_message(state) || turn.is_none() {
+        if !process_ended(state) && (!can_take_a_message(state) || turn.is_none()) {
             return Ok(GateStep::NotReady);
         }
         if let Some(read) = read {
