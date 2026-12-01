@@ -841,7 +841,7 @@ mod tests {
     #[tokio::test]
     async fn a_share_past_its_day_is_swept_and_makes_room_for_the_next() {
         let served = Served::new().await;
-        let old = id_of(&served.share(&[Part::Text("text", "old")], None).await);
+        let old = uuid::Uuid::new_v4().hyphenated().to_string();
         fill(&served.shares().join(&old), files::BUDGET);
         assert_eq!(
             served.share(&[Part::Text("text", "x")], None).await.status,

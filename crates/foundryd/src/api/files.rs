@@ -397,7 +397,7 @@ mod tests {
         put(&data.path().join("files/w1/filler"), BUDGET - 4096);
 
         let mut ran = false;
-        let refused = uploads.keep(4097, || {
+        let refused = uploads.keep(false, 4097, || {
             ran = true;
             Ok(())
         });
@@ -405,7 +405,7 @@ mod tests {
         let refused = refused.unwrap_err();
         assert!(over_budget(&refused), "{refused}");
 
-        assert_eq!(uploads.keep(4096, || Ok(7)).unwrap(), 7);
+        assert_eq!(uploads.keep(false, 4096, || Ok(7)).unwrap(), 7);
 
         let full = io::Error::from(io::ErrorKind::StorageFull);
         assert!(!over_budget(&full), "a full disk is not the budget");
@@ -419,36 +419,63 @@ mod tests {
         put(&folder.join("filler"), BUDGET - 2 * 4096);
         for _ in 0..2 {
             uploads
-                .keep(0, || write_new(&folder, "empty", b""))
+                .keep(false, 0, || write_new(&folder, "empty", b""))
                 .unwrap();
         }
         let refused = uploads
-            .keep(0, || write_new(&folder, "empty", b""))
+            .keep(false, 0, || write_new(&folder, "empty", b""))
             .unwrap_err();
         assert!(over_budget(&refused), "{refused}");
     }
 
+    fn hide(folder: &Path, mode: u32) -> bool {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(folder, std::fs::Permissions::from_mode(mode)).unwrap();
+        mode != 0 || std::fs::read_dir(folder).is_err()
+    }
+
     #[test]
     fn a_folder_that_cannot_be_measured_refuses_the_write_rather_than_count_nothing() {
-        use std::os::unix::fs::PermissionsExt as _;
+        let share = uuid::Uuid::new_v4().hyphenated().to_string();
+        for counted in ["files/w1", "terminals/t1.files", &format!("shares/{share}")] {
+            let data = tempfile::tempdir().unwrap();
+            let uploads = Uploads::new(data.path(), wall());
+            let hidden = data.path().join(counted);
+            put(&hidden.join("filler"), BUDGET);
+            if !hide(&hidden, 0o000) {
+                hide(&hidden, 0o700);
+                return;
+            }
+
+            let mut ran = false;
+            let refused = uploads.keep(false, 1, || {
+                ran = true;
+                Ok(())
+            });
+            hide(&hidden, 0o700);
+            assert!(!ran, "{counted}");
+            let refused = refused.unwrap_err();
+            assert!(!over_budget(&refused), "{counted}: {refused}");
+        }
+    }
+
+    #[test]
+    fn a_total_already_taken_is_not_walked_again_while_each_upload_fits() {
         let data = tempfile::tempdir().unwrap();
         let uploads = Uploads::new(data.path(), wall());
-        let hidden = data.path().join("files/w1");
-        put(&hidden.join("filler"), BUDGET);
-        std::fs::set_permissions(&hidden, std::fs::Permissions::from_mode(0o000)).unwrap();
-        if std::fs::read_dir(&hidden).is_ok() {
-            std::fs::set_permissions(&hidden, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let folder = data.path().join("files/w1");
+        put(&folder.join("filler"), BUDGET - 3 * 4096);
+        uploads.keep(false, 4096, || Ok(())).unwrap();
+        if !hide(&folder, 0o000) {
+            hide(&folder, 0o700);
             return;
         }
 
-        let mut ran = false;
-        let refused = uploads.keep(1, || {
-            ran = true;
-            Ok(())
-        });
-        std::fs::set_permissions(&hidden, std::fs::Permissions::from_mode(0o700)).unwrap();
-        assert!(!ran);
-        let refused = refused.unwrap_err();
+        let fits = uploads.keep(false, 4096, || Ok(()));
+        let walked = uploads.keep(false, 8192, || Ok(()));
+        hide(&folder, 0o700);
+        fits.unwrap();
+        let refused = walked.unwrap_err();
         assert!(!over_budget(&refused), "{refused}");
     }
 
@@ -462,13 +489,11 @@ mod tests {
             .join("shares")
             .join(uuid::Uuid::new_v4().hyphenated().to_string());
         put(&old.join("filler"), BUDGET);
-        assert!(over_budget(
-            &uploads.swept_then_kept(1, || Ok(())).unwrap_err()
-        ));
+        assert!(over_budget(&uploads.keep(true, 1, || Ok(())).unwrap_err()));
 
         wall.0
             .fetch_add(super::super::shares::KEPT_FOR + 1, Ordering::SeqCst);
-        uploads.swept_then_kept(1, || Ok(())).unwrap();
+        uploads.keep(true, 1, || Ok(())).unwrap();
         assert!(
             !old.exists(),
             "a share past its day is not left on the disk"
@@ -486,7 +511,7 @@ mod tests {
             let uploads = uploads.clone();
             let folder = folder.clone();
             std::thread::spawn(move || {
-                uploads.keep(4096, || {
+                uploads.keep(false, 4096, || {
                     entered.send(()).unwrap();
                     std::thread::sleep(std::time::Duration::from_millis(200));
                     write_new(&folder, "first", &[0; 4096])
@@ -494,7 +519,7 @@ mod tests {
             })
         };
         has_entered.recv().unwrap();
-        let second = uploads.keep(8192, || write_new(&folder, "second", &[0; 8192]));
+        let second = uploads.keep(false, 8192, || write_new(&folder, "second", &[0; 8192]));
         assert!(first.join().unwrap().is_ok());
         let refused = second.unwrap_err();
         assert!(over_budget(&refused), "{refused}");
