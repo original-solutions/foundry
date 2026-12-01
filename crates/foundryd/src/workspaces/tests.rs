@@ -6111,3 +6111,49 @@ async fn an_archive_with_no_files_folder_still_succeeds() {
     setup.workspaces.archive(id, false).await.unwrap();
     assert!(setup.record(id).unwrap().deleted);
 }
+
+#[tokio::test]
+async fn sweep_removes_the_files_folder_an_archive_left_and_keeps_a_live_workspaces() {
+    let setup = Setup::new();
+    let remote = setup.project(&[("README.md", "hello\n")]);
+    let live = setup.create(&remote, "main", "live").await;
+    let archived = setup.create(&remote, "main", "archived").await;
+    let folders: Vec<PathBuf> = [live, archived]
+        .into_iter()
+        .map(|id| {
+            let folder = setup.data.path().join("files").join(id.to_string());
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join("shot.png"), b"png").unwrap();
+            folder
+        })
+        .collect();
+    // An archive that was interrupted: the record says archived, the files folder is still there.
+    let body = setup.body(archived);
+    setup.workspaces.inner.write(body, true).await.unwrap();
+    // A folder whose workspace has no record, and one that names no workspace.
+    let gone = setup
+        .data
+        .path()
+        .join("files")
+        .join(WorkspaceId::random().to_string());
+    std::fs::create_dir_all(&gone).unwrap();
+    let stray = setup.data.path().join("files").join("notes");
+    std::fs::create_dir_all(&stray).unwrap();
+    let logs = Logged::default();
+    let _guard = logs.capture();
+
+    setup.workspaces.sweep().await.unwrap();
+
+    assert!(folders[0].join("shot.png").exists(), "a live workspace's");
+    assert!(!folders[1].exists(), "an archived workspace's");
+    assert!(!gone.exists(), "a workspace with no record");
+    assert!(stray.exists(), "a folder that is no workspace's is left");
+    assert!(logs.text().contains("notes"), "{}", logs.text());
+}
+
+#[tokio::test]
+async fn sweep_with_no_files_folder_is_fine() {
+    let setup = Setup::new();
+    assert!(!setup.data.path().join("files").exists());
+    setup.workspaces.sweep().await.unwrap();
+}
