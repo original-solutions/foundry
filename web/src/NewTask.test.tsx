@@ -1010,6 +1010,14 @@ describe("NewTask attachments", () => {
     });
     expect(kept).toBe(true);
     expect(chips(dialog)).toEqual([]);
+    const drop = new Event("drop", { bubbles: true, cancelable: true });
+    Object.defineProperty(drop, "dataTransfer", { value: { types: ["Files"], files: [shot()] } });
+    let dropKept = true;
+    act(() => {
+      dropKept = dialog.dispatchEvent(drop);
+    });
+    expect(dropKept).toBe(false);
+    expect(chips(dialog)).toEqual([]);
   });
 
   it("sends the files before the session, and starts it on the task then a blank line then the paths", async () => {
