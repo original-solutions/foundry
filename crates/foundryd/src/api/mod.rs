@@ -183,6 +183,7 @@ mod machine_usage;
 mod pr;
 pub mod projects;
 pub mod schedules;
+pub mod shares;
 pub mod terminals;
 #[cfg(test)]
 mod tests;
