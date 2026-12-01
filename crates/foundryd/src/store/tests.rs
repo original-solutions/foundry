@@ -62,6 +62,7 @@ fn session(owner: MachineId, version: u64) -> AnyRecord {
             model: "claude-opus-5-5".into(),
             state: SessionState::Working,
             name: None,
+            since: None,
         },
     })
 }
@@ -1081,6 +1082,7 @@ fn live_session_count_counts_only_live_sessions_of_that_owner() {
                     model: "opus".into(),
                     state,
                     name: None,
+                    since: None,
                 },
             })
         };

@@ -604,6 +604,7 @@ pub fn session(
                 model: "claude-opus-5-5".into(),
                 state,
                 name: None,
+                since: None,
             },
         })
     }

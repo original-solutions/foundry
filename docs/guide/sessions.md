@@ -18,7 +18,7 @@ On a phone the bar also has a **Sessions** button that shows the Sessions list, 
 
 When the bar is short of room, for example with the Sessions list docked and Steps open, what you need least gives way first, so nothing spills out of the bar. First the next steps and the machine name go, and **Changes** and **Steps** shrink to their icons. At its narrowest, as on a phone, **Changes** and **Steps** move into **More**, and two or more tabs get a row of their own. The workspace name and the tab you are on always stay.
 
-**+** only shows for workspaces on this machine. For a workspace on another machine, the menu also leaves out the entries that start a session or a shell.
+**+** only shows for workspaces on this machine. For a workspace on another machine, the menu offers the entries that start a session or a shell while that machine is online, and Foundry starts them there.
 
 ## Sessions and shells
 
@@ -182,7 +182,7 @@ Press **More** in the header, right-click a terminal anywhere it is listed, long
 - **End** the terminal, or **Clear** it once it has ended, and **Clear N ended in** the workspace.
 - **Archive** the workspace.
 
-Only a workspace on this machine gets the new entries. End, clear and archive show for any machine Foundry can reach.
+A workspace on this machine or on any online machine gets the new entries, and Foundry starts them on the machine that owns it; one on an offline or unknown machine does not. End, clear and archive show for any machine Foundry can reach.
 
 ## End, clear and archive
 
