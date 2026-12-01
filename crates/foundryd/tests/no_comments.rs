@@ -58,6 +58,9 @@ fn a_safety_comment_with_no_unsafe_code_after_it_counts() {
     assert_eq!(comment_lines("// SAFETY: a\nfn unsafe_free() {}\n"), 1);
     assert_eq!(comment_lines("// SAFETY: a\n\nunsafe {}\n"), 1);
     assert_eq!(comment_lines("fn a() {}\n// SAFETY: a\n"), 1);
+    assert_eq!(comment_lines("// SAFETY: a\nlet s = \"unsafe\";\n"), 1);
+    assert_eq!(comment_lines("// SAFETY: a\nlet s = r#\"unsafe\"#;\n"), 1);
+    assert_eq!(comment_lines("// SAFETY: a\nf(); /* unsafe */\n"), 2);
 }
 
 #[test]
@@ -197,16 +200,14 @@ fn comment_lines(source: &str) -> usize {
     let line_of = |offset: usize| starts.partition_point(|&s| s <= offset) - 1;
     let own_line = |offset: usize| source[starts[line_of(offset)]..offset].trim().is_empty();
 
-    let next_line_is_unsafe = |end: usize| {
-        let next = source
-            .get(end + 1..)
-            .and_then(|rest| rest.split('\n').next());
-        let next = next.unwrap_or("");
-        next.split(|c: char| c != '_' && !c.is_ascii_alphanumeric())
-            .any(|word| word == "unsafe")
-    };
+    let tokens = lex(source);
+    let unsafe_lines: BTreeSet<usize> = tokens
+        .unsafe_keywords
+        .iter()
+        .map(|&at| line_of(at))
+        .collect();
     let unguarded = |run: Option<SafetyRun>| {
-        run.filter(|run| !next_line_is_unsafe(run.end))
+        run.filter(|run| !unsafe_lines.contains(&(run.last + 1)))
             .map(|run| run.first..=run.last)
             .into_iter()
             .flatten()
@@ -214,7 +215,7 @@ fn comment_lines(source: &str) -> usize {
 
     let mut lines = BTreeSet::new();
     let mut safety: Option<SafetyRun> = None;
-    for comment in comments(source) {
+    for comment in tokens.comments {
         let first = line_of(comment.start);
         let last = line_of(comment.end.saturating_sub(1).max(comment.start));
         let text = &source[comment.start..comment.end];
@@ -223,20 +224,12 @@ fn comment_lines(source: &str) -> usize {
             let continues =
                 safety.is_some_and(|run| run.last + 1 == first) && own_line(comment.start);
             if plain && continues {
-                safety = safety.map(|run| SafetyRun {
-                    last: first,
-                    end: comment.end,
-                    ..run
-                });
+                safety = safety.map(|run| SafetyRun { last: first, ..run });
                 continue;
             }
             if plain && body.trim_start().starts_with("SAFETY:") {
                 lines.extend(unguarded(safety.take()));
-                safety = Some(SafetyRun {
-                    first,
-                    last: first,
-                    end: comment.end,
-                });
+                safety = Some(SafetyRun { first, last: first });
                 continue;
             }
         }
@@ -251,7 +244,6 @@ fn comment_lines(source: &str) -> usize {
 struct SafetyRun {
     first: usize,
     last: usize,
-    end: usize,
 }
 
 struct Span {
@@ -259,10 +251,16 @@ struct Span {
     end: usize,
 }
 
-fn comments(source: &str) -> Vec<Span> {
+struct Tokens {
+    comments: Vec<Span>,
+    unsafe_keywords: Vec<usize>,
+}
+
+fn lex(source: &str) -> Tokens {
     let bytes = source.as_bytes();
     let at = |i: usize| bytes.get(i).copied().unwrap_or(0);
     let mut found = Vec::new();
+    let mut unsafe_keywords = Vec::new();
     let mut i = 0;
     while i < bytes.len() {
         match (at(i), at(i + 1)) {
@@ -299,14 +297,19 @@ fn comments(source: &str) -> Vec<Span> {
                 while at(i) == b'_' || at(i).is_ascii_alphanumeric() {
                     i += 1;
                 }
-                if matches!(&source[start..i], "r" | "br" | "cr") {
-                    i = skip_raw_string(bytes, i);
+                match &source[start..i] {
+                    "r" | "br" | "cr" => i = skip_raw_string(bytes, i),
+                    "unsafe" => unsafe_keywords.push(start),
+                    _ => {}
                 }
             }
             _ => i += 1,
         }
     }
-    found
+    Tokens {
+        comments: found,
+        unsafe_keywords,
+    }
 }
 
 fn skip_string(bytes: &[u8], mut i: usize) -> usize {
