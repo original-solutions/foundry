@@ -155,6 +155,7 @@ mod tests {
     use foundry_proto::factory::VimsOptions;
 
     use super::*;
+    use crate::factory::vims::fake::real;
     use crate::factory::vims::{FakeVims, GithubLink, GithubLinks, Reply, VimsError};
 
     fn options(template: &str, gate: &str) -> VimsOptions {
@@ -165,17 +166,22 @@ mod tests {
     }
 
     fn template(name: &str, vcpu: u32, repo: &str) -> String {
-        format!(
-            r#"{{"name":"{name}","sourceKey":"golden:abc","vcpu":{vcpu},"sources":[{{"repo":"{repo}","path":"/workspace/w"}}]}}"#
+        real::template(
+            name,
+            Some("golden:abc"),
+            &[(repo, "/workspace/w")],
+            Some(vcpu),
         )
     }
 
-    const PROFILE: &str = r#"{"skills":["factory-build"]}"#;
+    fn profile() -> String {
+        real::profile(&["factory-build"])
+    }
 
     fn links(login: &str) -> Result<GithubLinks, VimsError> {
         Ok(GithubLinks {
             links: vec![GithubLink {
-                owner: Some("Acme".into()),
+                owner: "Acme".into(),
                 login: login.into(),
                 repos: None,
             }],
@@ -195,7 +201,7 @@ mod tests {
             "templates show",
             Reply::ok(template("w", 4, "acme/widgets")),
         );
-        fake.on("profile show", Reply::ok(PROFILE));
+        fake.on("profile show", Reply::ok(profile()));
     }
 
     fn calls(fake: &FakeVims) -> Vec<String> {
@@ -220,7 +226,7 @@ mod tests {
             "templates show",
             Reply::ok(template("g", 2, "acme/widgets")),
         );
-        fake.on("profile show", Reply::ok(PROFILE));
+        fake.on("profile show", Reply::ok(profile()));
         let options = options("w", "g");
         let sizes = ready(&fake, &ask(&options), &links("TomKaczocha")).unwrap();
         assert_eq!(sizes, Sizes { build: 4, gate: 2 });
@@ -283,7 +289,7 @@ mod tests {
         let options = options("w", "");
         let listed = Ok(GithubLinks {
             links: vec![GithubLink {
-                owner: Some("Acme".into()),
+                owner: "Acme".into(),
                 login: "tomkaczocha".into(),
                 repos: Some(vec!["gadgets".into()]),
             }],
@@ -313,7 +319,12 @@ mod tests {
         let retired = FakeVims::new();
         retired.on(
             "templates show",
-            Reply::ok(r#"{"name":"w","sourceKey":"golden:a","vcpu":4,"retired":true,"sources":[{"repo":"acme/widgets","path":"/w"}]}"#),
+            Reply::ok(real::retired(&real::template(
+                "w",
+                Some("golden:a"),
+                &[("acme/widgets", "/w")],
+                Some(4),
+            ))),
         );
         let why = not_ready(ready(&retired, &ask(&options), &links("tomkaczocha")));
         assert!(
@@ -342,7 +353,12 @@ mod tests {
         let fake = FakeVims::new();
         fake.on(
             "templates show",
-            Reply::ok(r#"{"name":"w","sourceKey":"golden:a","sources":[{"repo":"acme/widgets","path":"/w"}]}"#),
+            Reply::ok(real::template(
+                "w",
+                Some("golden:a"),
+                &[("acme/widgets", "/w")],
+                None,
+            )),
         );
         let options = options("w", "");
         let why = not_ready(ready(&fake, &ask(&options), &links("tomkaczocha")));
@@ -371,7 +387,12 @@ mod tests {
         );
         retired.on(
             "templates show",
-            Reply::ok(r#"{"name":"g","sourceKey":"golden:a","vcpu":2,"retired":true,"sources":[{"repo":"acme/widgets","path":"/w"}]}"#),
+            Reply::ok(real::retired(&real::template(
+                "g",
+                Some("golden:a"),
+                &[("acme/widgets", "/w")],
+                Some(2),
+            ))),
         );
         let why = not_ready(ready(&retired, &ask(&options), &links("tomkaczocha")));
         assert!(
@@ -398,7 +419,7 @@ mod tests {
             "templates show",
             Reply::ok(template("w", 4, "acme/widgets")),
         );
-        fake.on("profile show", Reply::ok(r#"{"skills":["other"]}"#));
+        fake.on("profile show", Reply::ok(real::profile(&["other"])));
         let options = options("w", "");
         let why = not_ready(ready(&fake, &ask(&options), &links("tomkaczocha")));
         assert_eq!(
