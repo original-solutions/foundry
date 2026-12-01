@@ -426,6 +426,7 @@ mod tests {
     use crate::skills::bundle;
     use crate::store::Store;
     use crate::sync::lock;
+    use crate::test_log::Logged;
 
     const WAIT: Duration = Duration::from_secs(30);
 
@@ -900,6 +901,53 @@ mod tests {
         sleep(Duration::from_secs(2)).await;
         rig.until("the next tick removes it", |_| !unnamed.exists())
             .await;
+    }
+
+    fn warned_of(logged: &Logged, skill: &Skill) -> Vec<String> {
+        logged
+            .warnings()
+            .into_iter()
+            .filter(|line| line.contains(&skill.name))
+            .collect()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_bundle_folder_this_machine_cannot_write_asks_no_peer_and_warns_once() {
+        let logged = Logged::default();
+        let _capture = logged.capture();
+        let tar = bytes(13, 1000);
+        let weekly = skill("weekly-deps", &tar);
+        let rig = Rig::new(std::slice::from_ref(&weekly));
+        std::fs::write(bundle::dir(rig.data.path()), b"not a folder").unwrap();
+        rig.fake.set(rig.near, &weekly.digest, Act::Serve(tar));
+        let rig = rig.run();
+
+        rig.wait(&[&weekly]).await;
+
+        assert_eq!(rig.held(&weekly), None);
+        assert_eq!(rig.fake.calls_of(&weekly.digest), 0);
+        let warned = warned_of(&logged, &weekly);
+        assert_eq!(warned.len(), 1, "{}", logged.text());
+        assert!(warned[0].contains("cannot"), "{warned:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_bundle_no_peer_gives_is_warned_of_once_with_each_peers_reason() {
+        let logged = Logged::default();
+        let _capture = logged.capture();
+        let weekly = skill("weekly-deps", &bytes(14, 1000));
+        let rig = Rig::new(std::slice::from_ref(&weekly)).run();
+        rig.fake.set(rig.far, &weekly.digest, Act::Fail);
+
+        rig.wait(&[&weekly]).await;
+
+        assert!(rig.fake.calls_of(&weekly.digest) >= 4);
+        let warned = warned_of(&logged, &weekly);
+        assert_eq!(warned.len(), 1, "{}", logged.text());
+        assert!(warned[0].contains(&rig.near.to_string()), "{warned:?}");
+        assert!(warned[0].contains("does not hold"), "{warned:?}");
+        assert!(warned[0].contains(&rig.far.to_string()), "{warned:?}");
+        assert!(warned[0].contains("the link went down"), "{warned:?}");
     }
 
     fn missing(rig: &Rig, skill: &Skill) -> Item {
