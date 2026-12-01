@@ -96,18 +96,6 @@ fn io_error(what: impl Into<String>) -> impl FnOnce(io::Error) -> DaemonError {
     move |source| DaemonError::Io { what, source }
 }
 
-/// The data directory: `FOUNDRY_HOME`, else `~/.local/share/foundry`.
-pub fn home() -> Option<PathBuf> {
-    home_from(std::env::var_os("FOUNDRY_HOME"), std::env::var_os("HOME"))
-}
-
-fn home_from(foundry_home: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
-    match foundry_home {
-        Some(home) => Some(home.into()),
-        None => home.map(|h| PathBuf::from(h).join(".local/share/foundry")),
-    }
-}
-
 /// The port the daemon listens on: `FOUNDRY_PORT`, else [`join::DEFAULT_PORT`]. The error
 /// says what is wrong with the variable.
 pub fn port() -> Result<u16, String> {
@@ -142,7 +130,7 @@ pub fn run() -> ExitCode {
 
 /// Runs until a signal stops the daemon (`Ok`) or startup, or a service, fails.
 fn start() -> Result<(), DaemonError> {
-    let home = home().ok_or(DaemonError::NoHome)?;
+    let home = crate::home::home().ok_or(DaemonError::NoHome)?;
     let port = port().map_err(DaemonError::Port)?;
     make_home(&home)?;
     // Held until this function returns.
@@ -285,9 +273,8 @@ async fn serve(home: PathBuf, port: u16) -> Result<(), DaemonError> {
     sessions.adopt().await;
 
     let dialer = KeyedDialer::new(Arc::new(WsDialer { port }), keys.clone());
-    let peers = Peers::new(me, store.clone(), Arc::new(dialer));
+    let peers = peers(me, store.clone(), Arc::new(dialer), port);
     peers.serve_terminals(terminals.clone());
-    peers.serve_calls(loopback(port));
     // One wall clock for the coordinator's schedule edits and the loop that fires them.
     let wall: Arc<dyn crate::coordinator::WallClock> = Arc::new(crate::coordinator::SystemWall);
     // Peers hold the coordinator weakly; this binding keeps it for the daemon's life.
@@ -607,6 +594,17 @@ impl Clock for AheadClock {
 async fn named(name: &'static str, service: impl Future<Output = ()>) -> &'static str {
     service.await;
     name
+}
+
+fn peers(
+    me: foundry_proto::ids::MachineId,
+    store: Arc<Mutex<Store>>,
+    dialer: Arc<dyn crate::sync::Dialer>,
+    port: u16,
+) -> Peers {
+    let peers = Peers::new(me, store, dialer);
+    peers.serve_calls(loopback(port), api::carries);
+    peers
 }
 
 /// The loopback address the daemon always listens on.
@@ -1028,27 +1026,6 @@ mod tests {
     }
 
     #[test]
-    fn foundry_home_wins_over_home() {
-        assert_eq!(
-            home_from(os("/data/foundry"), os("/home/tom")),
-            Some(PathBuf::from("/data/foundry"))
-        );
-    }
-
-    #[test]
-    fn without_foundry_home_the_data_directory_is_under_home() {
-        assert_eq!(
-            home_from(None, os("/home/tom")),
-            Some(PathBuf::from("/home/tom/.local/share/foundry"))
-        );
-    }
-
-    #[test]
-    fn with_neither_set_there_is_no_data_directory() {
-        assert_eq!(home_from(None, None), None);
-    }
-
-    #[test]
     fn the_port_defaults_to_7433() {
         assert_eq!(port_from(None), Ok(7433));
     }
@@ -1149,6 +1126,80 @@ mod tests {
     #[test]
     fn loopback_is_127_0_0_1_on_the_port() {
         assert_eq!(loopback(9000), addr("127.0.0.1:9000"));
+    }
+
+    async fn carry(peers: &Peers, machine: MachineId, path: &str) -> serde_json::Value {
+        let (mut near, far) = crate::sync::Conn::pair();
+        let accepting = peers.clone();
+        tokio::spawn(async move { accepting.accept(far).await });
+        let open = foundry_proto::messages::PeerMessage::Call {
+            protocol: foundry_proto::messages::PROTOCOL,
+            machine,
+            call: foundry_proto::messages::Call {
+                path: path.to_owned(),
+                content_type: None,
+                body: Hex::default(),
+            },
+        };
+        near.send
+            .send(serde_json::to_string(&open).unwrap())
+            .await
+            .unwrap();
+        loop {
+            let text = near.recv.recv().await.expect("an answer");
+            let frame: serde_json::Value = serde_json::from_str(&text).unwrap();
+            if frame["type"] == "answer" {
+                return frame;
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn the_daemons_peers_carry_to_its_api_only_the_routes_the_api_carries() {
+        let data = tempfile::tempdir().unwrap();
+        let (me, caller) = (MachineId::random(), MachineId::random());
+        let mut store = Store::open(data.path().join("foundry.db")).unwrap();
+        let settings = SharedSettings {
+            seq: 1,
+            machines: [me, caller]
+                .into_iter()
+                .map(|id| foundry_proto::settings::Machine {
+                    id,
+                    name: id.to_string(),
+                    address: "100.64.0.9".into(),
+                    key: Hex::default(),
+                })
+                .collect(),
+            ..SharedSettings::default()
+        };
+        assert!(store.apply_settings(settings).unwrap());
+        let reached = Arc::new(Mutex::new(Vec::new()));
+        let seen = reached.clone();
+        let api = Router::new().fallback(move |uri: axum::http::Uri| {
+            seen.lock().unwrap().push(uri.path().to_owned());
+            async { "{}" }
+        });
+        let listener = tokio::net::TcpListener::bind(addr("127.0.0.1:0"))
+            .await
+            .unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move { axum::serve(listener, api).await });
+        let peers = peers(
+            me,
+            Arc::new(Mutex::new(store)),
+            Arc::new(WsDialer { port: 9 }),
+            port,
+        );
+
+        let refused = carry(&peers, caller, "/api/state").await;
+        assert_eq!(refused["status"], 400, "{refused}");
+        let body: Hex = serde_json::from_value(refused["body"].clone()).unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&body.bytes()).unwrap();
+        assert_eq!(body["reason"], "not_carried", "{body}");
+
+        let carried = carry(&peers, caller, "/api/workspaces").await;
+        assert_eq!(carried["status"], 200, "{carried}");
+        assert_eq!(*reached.lock().unwrap(), ["/api/workspaces"]);
     }
 
     #[test]

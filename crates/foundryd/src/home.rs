@@ -1,0 +1,43 @@
+use std::ffi::OsString;
+use std::path::PathBuf;
+
+pub fn home() -> Option<PathBuf> {
+    home_from(std::env::var_os("FOUNDRY_HOME"), std::env::var_os("HOME"))
+}
+
+fn home_from(foundry_home: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
+    match foundry_home {
+        Some(home) => Some(home.into()),
+        None => home.map(|h| PathBuf::from(h).join(".local/share/foundry")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn os(text: &str) -> Option<OsString> {
+        Some(OsString::from(text))
+    }
+
+    #[test]
+    fn foundry_home_wins_over_home() {
+        assert_eq!(
+            home_from(os("/data/foundry"), os("/home/tom")),
+            Some(PathBuf::from("/data/foundry"))
+        );
+    }
+
+    #[test]
+    fn without_foundry_home_the_data_directory_is_under_home() {
+        assert_eq!(
+            home_from(None, os("/home/tom")),
+            Some(PathBuf::from("/home/tom/.local/share/foundry"))
+        );
+    }
+
+    #[test]
+    fn with_neither_set_there_is_no_data_directory() {
+        assert_eq!(home_from(None, None), None);
+    }
+}

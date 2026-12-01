@@ -170,7 +170,7 @@ pub(super) const WORKER_ROUTES: [&str; 6] = [
 
 /// Whether a `POST` to `path` is a route a carried call may name: one this layer carries, a
 /// worker route a run carries, or a Factory view route its own handler carries.
-pub(crate) fn carries(path: &str) -> bool {
+pub fn carries(path: &str) -> bool {
     target(path).is_some()
 }
 
