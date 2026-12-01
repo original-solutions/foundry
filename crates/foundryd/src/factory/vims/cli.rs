@@ -149,7 +149,10 @@ fn unwrapped(stdout: String) -> String {
         .keys()
         .all(|name| ["version", "ok", "command", "error"].contains(&name.as_str()));
     match (enveloped, fields.get("ok").and_then(Value::as_bool)) {
-        (true, Some(true)) => field("data").to_string(),
+        (true, Some(true)) => match fields.get("data") {
+            None | Some(Value::Null) => String::new(),
+            Some(data) => data.to_string(),
+        },
         (true, Some(false)) if only_error => {
             serde_json::json!({ "error": field("error") }).to_string()
         }

@@ -101,16 +101,14 @@ pub fn changed_while_asked(ask: &VimsAsk) -> Refusal {
 }
 
 /// What the coordinator asks of Vims before it numbers an edit that turns Vims on, or that
-/// changes the templates of a project Vims stays on for: the repo's owner and repo, the login
-/// when a turn-on asks for it, and the templates named.
+/// changes the templates of a project Vims stays on for: the repo, the login when a turn-on asks
+/// for it, and the templates named.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VimsAsk {
-    /// The owner of the repo, as its URL spells it.
-    pub owner: String,
     /// The repo as `owner/name`.
     pub repo: String,
     /// `host:vims.login`, the login the project would act as, which Vims must name for the
-    /// owner. `Some` only at turn-on, which also asks whether the profile holds the factory-build
+    /// repo. `Some` only at turn-on, which also asks whether the profile holds the factory-build
     /// skill: a change of templates asks nothing of the login or the profile.
     pub login: Option<String>,
     /// The build template.
@@ -520,7 +518,6 @@ mod tests {
 
     fn ask() -> VimsAsk {
         VimsAsk {
-            owner: "Trilogy-Care".into(),
             repo: "Trilogy-Care/portal".into(),
             login: Some("tomkaczocha".into()),
             template: "portal".into(),
@@ -612,6 +609,29 @@ mod tests {
         let (why, field) = refusal(fake, &ask()).await;
         assert_eq!(field, Some("login"));
         assert!(why.contains("host:vims.login"), "{why}");
+    }
+
+    #[tokio::test]
+    async fn turn_on_passes_on_the_real_github_template_and_profile_answers() {
+        let fake = FakeVims::new();
+        fake.on(
+            "github",
+            Reply::ok(include_str!("../../fixtures/vims/github.json")),
+        );
+        fake.on(
+            "templates show",
+            Reply::ok(include_str!("../../fixtures/vims/template.json")),
+        );
+        fake.on(
+            "profile show",
+            Reply::ok(include_str!("../../fixtures/vims/profile.json")),
+        );
+        let ask = VimsAsk {
+            repo: "Trilogy-Care/tc-supplier-portal-v2".into(),
+            template: "tc-supplier-portal-v2".into(),
+            ..ask()
+        };
+        assert_eq!(check(fake, &ask).await, Ok(()));
     }
 
     #[tokio::test]

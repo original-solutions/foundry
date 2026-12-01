@@ -1440,6 +1440,84 @@ mod tests {
         assert_eq!(error.refusal().map(|r| r.code.as_str()), Some("NOT_FOUND"));
     }
 
+    fn enveloped(data: &str) -> String {
+        format!(r#"{{"version":"cv.cli/v0.1","ok":true,"command":"workspace","data":{data}}}"#)
+    }
+
+    #[test]
+    fn an_enveloped_answer_reads_as_the_answer_it_wraps() {
+        let fake = FakeVims::new();
+        let stop = r#"{"id":"op_1","status":"running"}"#;
+        let grant = r#"{"id":"grant_1","status":"active"}"#;
+        let shown = r#"{"id":"op_3","status":"succeeded","result":{"exitCode":2}}"#;
+        let listed = r#"{"operations":[{"id":"op_2"}]}"#;
+        for answer in [stop.to_owned(), enveloped(stop)] {
+            fake.on("stop", Reply::ok(answer));
+        }
+        for answer in [grant.to_owned(), enveloped(grant)] {
+            fake.on("workspace turn-grant put", Reply::ok(answer));
+        }
+        for answer in [shown.to_owned(), enveloped(shown)] {
+            fake.on("operation show", Reply::ok(answer));
+        }
+        for answer in [listed.to_owned(), enveloped(listed)] {
+            fake.on("operation list", Reply::ok(answer));
+        }
+        assert_eq!(
+            fake.stop("wsp_1", "k1").unwrap(),
+            fake.stop("wsp_1", "k2").unwrap()
+        );
+        assert_eq!(
+            fake.grant("wsp_1", "fetch", "conn_gh", "30m", "k3")
+                .unwrap(),
+            fake.grant("wsp_1", "fetch", "conn_gh", "30m", "k4")
+                .unwrap()
+        );
+        assert_eq!(
+            fake.operation("op_3").unwrap(),
+            fake.operation("op_3").unwrap()
+        );
+        assert_eq!(
+            fake.operations_by_key("k").unwrap(),
+            fake.operations_by_key("k").unwrap()
+        );
+    }
+
+    #[test]
+    fn a_success_envelope_with_no_data_is_an_empty_answer() {
+        for answer in [
+            r#"{"version":"cv.cli/v0.1","ok":true,"command":"workspace"}"#.to_owned(),
+            enveloped("null"),
+        ] {
+            let fake = FakeVims::new();
+            for command in [
+                "stop",
+                "remove",
+                "workspace turn-grant put",
+                "workspace turn-grant rm",
+            ] {
+                fake.on(command, Reply::ok(answer.clone()));
+            }
+            assert_eq!(fake.stop("wsp_1", "k1").unwrap(), Change::Done, "{answer}");
+            assert_eq!(
+                fake.remove("wsp_1", "k2").unwrap(),
+                Change::Done,
+                "{answer}"
+            );
+            assert_eq!(
+                fake.grant("wsp_1", "fetch", "conn_gh", "30m", "k3")
+                    .unwrap(),
+                Change::Done,
+                "{answer}"
+            );
+            assert_eq!(
+                fake.ungrant("wsp_1", "fetch", "conn_gh", "k4").unwrap(),
+                Change::Done,
+                "{answer}"
+            );
+        }
+    }
+
     #[test]
     fn a_real_failure_envelope_that_also_carries_data_is_not_a_refusal() {
         let fake = FakeVims::new();

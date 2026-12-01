@@ -673,7 +673,6 @@ fn the_source_at_each_check(sources: &str) -> (Option<String>, Option<String>, b
     vims.on("profile show", Reply::ok(r#"{"skills":["factory-build"]}"#));
     vims.on("templates show", Reply::ok(template.clone()));
     let ask = crate::factory::vims::rules::VimsAsk {
-        owner: "acme".into(),
         repo: "acme/widgets".into(),
         login: Some("tomkaczocha".into()),
         template: "widgets".into(),
