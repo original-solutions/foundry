@@ -3,9 +3,12 @@
 //! For a factory session, a `Stop` writes `turns/<n>.txt` in the session's folder and only then
 //! the session's `session_turn` record with turn `n`, so a reader who sees the number finds the
 //! file. A `UserPromptSubmit` adds one to the prompt count and takes the question away; a
-//! `Notification` that makes the session wait writes `question.txt`. A session keeps the counts
-//! it `want`s in memory, and the counts its record holds as `stored`; both are read from the
-//! store when the daemon has not seen the session since it started.
+//! `Notification` that makes the session wait writes `question.txt`. A `PermissionRequest`
+//! writes what it asks about to `asked.txt`, which the question names when the dialog shows
+//! after all; the `PreToolUse` of another call, a prompt, a `Stop` and that question take
+//! it away. A session keeps the counts it `want`s in memory, and the counts its record holds as
+//! `stored`; both are read from the store when the daemon has not seen the session since it
+//! started.
 //!
 //! A hook is applied in steps. [`Inner::prepare`] does what must happen once: it writes the
 //! file, then a small `counts` file holding the counts the session wants, then changes `want`
@@ -34,6 +37,10 @@ const TURNS: &str = "turns";
 
 /// The file in a session's folder that holds the newest question.
 const QUESTION: &str = "question.txt";
+
+/// The file in a session's folder that holds what the newest permission request asked about,
+/// until the dialog shows, another call starts, a prompt comes or the turn ends.
+const ASKED: &str = "asked.txt";
 
 /// The file in a session's folder that holds the counts it wants.
 const COUNTS: &str = "counts";
@@ -134,6 +141,41 @@ pub(super) fn turn_file(folder: &Path, turn: u64) -> PathBuf {
 /// The file that holds the counts the session wants, in the session's `folder`.
 pub(super) fn counts_file(folder: &Path) -> PathBuf {
     folder.join(COUNTS)
+}
+
+/// Removes the file at `path`, `what` naming it in an error. A file that is not there is no
+/// error.
+async fn remove(path: PathBuf, what: &str) -> Result<(), SessionError> {
+    blocking(move || match std::fs::remove_file(&path) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    })
+    .await?
+    .map_err(|source| SessionError::Io {
+        what: format!("{what}: remove it"),
+        source,
+    })
+}
+
+/// The file that holds what the newest permission request asked about, in the session's
+/// `folder`.
+fn asked_file(folder: &Path) -> PathBuf {
+    folder.join(ASKED)
+}
+
+/// What the asked file at `path` holds, `None` when it is not there or empty. Any other failure
+/// to read it is logged for session `id` and also gives `None`: the question still goes out,
+/// only without the call it names.
+async fn read_asked(id: SessionId, path: PathBuf) -> Result<Option<String>, SessionError> {
+    let kept = match blocking(move || std::fs::read_to_string(path)).await? {
+        Ok(kept) => Some(kept),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => {
+            tracing::warn!(session = %id, %error, "the asked file: read it");
+            None
+        }
+    };
+    Ok(kept.filter(|kept| !kept.is_empty()))
 }
 
 /// The file that holds the newest question, in the session's `folder`.
@@ -277,10 +319,10 @@ impl Inner {
     }
 
     /// Applies `hook` to a factory session, with `text`, which is `last_assistant_message` of
-    /// a `Stop` and `message` of a `Notification`, and empty for any other hook. `prepared`
-    /// says whether [`Inner::prepare`] already succeeded for this hook, and is set when it
-    /// does, so a caller that tries again does not count the hook twice. A session that is not
-    /// a live factory session just takes the event.
+    /// a `Stop`, `message` of a `Notification` and the call a `PermissionRequest` asks about or
+    /// a `PreToolUse` makes, and empty for any other hook. `prepared` says whether [`Inner::prepare`] already succeeded
+    /// for this hook, and is set when it does, so a caller that tries again does not count the
+    /// hook twice. A session that is not a live factory session just takes the event.
     pub(super) async fn hook_step(
         &self,
         live: &Arc<Live>,
@@ -314,22 +356,35 @@ impl Inner {
                 let next = self.tally(id).await?.want.after_stop();
                 self.write_file(turn_file(&folder, next.turn), text).await?;
                 self.save_counts(&folder, next).await?;
+                remove(asked_file(&folder), "the asked file").await?;
                 self.change(id, |want| *want = next);
             }
             Hook::UserPromptSubmit => {
                 let next = self.tally(id).await?.want.after_prompt();
-                let question = question_file(&folder);
-                blocking(move || match std::fs::remove_file(&question) {
-                    Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
-                    _ => Ok(()),
-                })
-                .await?
-                .map_err(|source| SessionError::Io {
-                    what: "the question file: remove it".into(),
-                    source,
-                })?;
+                remove(question_file(&folder), "the question file").await?;
+                remove(asked_file(&folder), "the asked file").await?;
                 self.save_counts(&folder, next).await?;
                 self.change(id, |want| *want = next);
+            }
+            // What a dialog would ask about. The factory's hook refuses the request, so no
+            // dialog shows and nothing waits; a `Notification` after it means one showed.
+            Hook::PermissionRequest => {
+                self.write_file(asked_file(&folder), text).await?;
+            }
+            // Another call: the request before it is over, so a dialog from here on is not
+            // about it. The `PreToolUse` of the very call the request asks about keeps it, as
+            // `text` names that call in the same words: Claude Code's hooks reference runs
+            // `PreToolUse` first, which no run here has shown yet, and either order keeps it.
+            // One request is kept per session, whichever agent made it, and any agent's other
+            // call drops it: keeping one per agent was left out of #624.
+            Hook::PreToolUse => {
+                let asked = asked_file(&folder);
+                if let Some(kept) = read_asked(id, asked.clone()).await? {
+                    let (hider, call) = (self.hider(), text.to_owned());
+                    if kept != blocking(move || hider.hide(&call)).await? {
+                        remove(asked, "the asked file").await?;
+                    }
+                }
             }
             // Claude Code's notice after a minute idle is `Hook::IdleNotice`, which asks
             // nothing and writes no question.
@@ -339,8 +394,14 @@ impl Inner {
                     && next_state(body.state, Event::Hook(hook)) == SessionState::WaitingForYou;
                 if asks {
                     let next = self.tally(id).await?.want.after_question();
-                    self.write_file(question_file(&folder), text).await?;
+                    let asked = asked_file(&folder);
+                    let question = match read_asked(id, asked.clone()).await? {
+                        Some(asked) => format!("{text}\n\n{asked}"),
+                        None => text.to_owned(),
+                    };
+                    self.write_file(question_file(&folder), &question).await?;
                     self.save_counts(&folder, next).await?;
+                    remove(asked, "the asked file").await?;
                     self.change(id, |want| *want = next);
                 }
             }

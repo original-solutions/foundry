@@ -1,10 +1,11 @@
 //! What only Vims decides when a project is turned onto it: whose repos may be built there, the
-//! login its runs act as, and whether the templates exist and check out the project's repo.
+//! login its runs act as, whether the templates exist, check out the project's repo and give a
+//! vCPU, and whether the profile holds the factory-build skill.
 //!
 //! The acting coordinator checks the cheap rules from the settings it holds, then asks Vims once
 //! ([`ask_vims`]) when all of them pass, for a turn-on and for a change of the templates of a
-//! project Vims stays on for. A turn-on asks about the login too; a change asks about the
-//! templates only. Every reason here is a fixed phrase that reads
+//! project Vims stays on for. A turn-on asks about the login and the profile too; a change asks
+//! about the templates only. Every reason here is a fixed phrase that reads
 //! after a machine's id and names the rule and the edit that was made; none carries a setting value, and none carries what
 //! Vims said, which can quote output.
 
@@ -106,7 +107,8 @@ pub struct VimsAsk {
     /// The repo as `owner/name`.
     pub repo: String,
     /// `host:vims.login`, the login the project would act as, which Vims must name for the
-    /// owner. `Some` only at turn-on: a change of templates asks nothing of the login.
+    /// owner. `Some` only at turn-on, which also asks whether the profile holds the factory-build
+    /// skill: a change of templates asks nothing of the login or the profile.
     pub login: Option<String>,
     /// The build template.
     pub template: String,
@@ -221,8 +223,9 @@ pub fn dashed_field(gate_template: Option<&str>) -> &'static str {
 }
 
 /// Asks Vims whether `ask` may go ahead: when it has a login, `vims github` must name it for the
-/// owner; and each template named must exist, not be retired and have the project's repo as a
-/// source. Its calls (the logins, the template and the gate template) run together, each on a
+/// owner and the profile must hold the factory-build skill; and each template named must exist,
+/// not be retired, have the project's repo as a source and give a vCPU, as a claim needs. Its
+/// calls (the logins, the template, the gate template and the profile) run together, each on a
 /// blocking thread, and all ended by `until`: past it the ask is refused as not answered in
 /// time. A call still running then is left to end on its own, within the 30 seconds one call
 /// has. Each reason begins with [`VimsAsk::lead`].
@@ -254,6 +257,10 @@ pub async fn ask_vims(
                 )
             })
         });
+        let skill = ask.login.as_ref().map(|_| {
+            let (vims, ask) = (vims.clone(), ask.clone());
+            tokio::task::spawn_blocking(move || check_skill(&*vims, &ask))
+        });
         let mut answers = Vec::new();
         if let Some(login) = login {
             answers.push(login.await);
@@ -261,6 +268,9 @@ pub async fn ask_vims(
         answers.push(template.await);
         if let Some(gate) = gate {
             answers.push(gate.await);
+        }
+        if let Some(skill) = skill {
+            answers.push(skill.await);
         }
         for answer in answers {
             answer.unwrap_or_else(|_| Err(could_not_ask(&ask)))?;
@@ -291,9 +301,21 @@ fn check_login(vims: &dyn Vims, ask: &VimsAsk, login: &str) -> Result<(), Refusa
     }
 }
 
-/// Checks that Vims has the template `name`, that it is not retired and that the repo of `ask`
-/// is one of its sources; `which` says in a reason whether it is the build or the gate template,
-/// and `named` is the field it is.
+/// Checks that the profile holds the factory-build skill.
+fn check_skill(vims: &dyn Vims, ask: &VimsAsk) -> Result<(), Refusal> {
+    match profile_skill(vims) {
+        Ok(()) => Ok(()),
+        Err(SkillProblem::Unread(_)) => Err(could_not_ask(ask)),
+        Err(problem) => Err(Refusal::of(
+            format!("{}: {}", ask.lead(), problem.says()),
+            Some(field::ON),
+        )),
+    }
+}
+
+/// Checks that Vims has the template `name`, that it is not retired, that the repo of `ask`
+/// is one of its sources and that it gives a vCPU; `which` says in a reason whether it is the
+/// build or the gate template, and `named` is the field it is.
 fn check_template(
     vims: &dyn Vims,
     ask: &VimsAsk,
@@ -321,6 +343,8 @@ pub(super) enum TemplateProblem {
     Retired,
     /// None of the template's sources is the repo.
     NotSourced,
+    /// The template gives no vCPU, so the room it takes cannot be counted.
+    NoVcpu,
     /// Vims refused to show it, or did not answer.
     Unread(VimsError),
 }
@@ -332,17 +356,19 @@ impl TemplateProblem {
             Self::Missing => "does not exist on Vims",
             Self::Retired => "is retired",
             Self::NotSourced => "does not have the project's repo as its source",
+            Self::NoVcpu => "gives no vCPU, so its room cannot be counted",
             Self::Unread(_) => "could not be read from Vims",
         }
     }
 }
 
-/// The template `name`, when Vims has it, it is not retired and `repo` is one of its sources.
+/// The vCPU of the template `name`, when Vims has it, it is not retired, `repo` is one of its
+/// sources and it gives a vCPU.
 pub(super) fn usable_template(
     vims: &dyn Vims,
     name: &str,
     repo: &str,
-) -> Result<Template, TemplateProblem> {
+) -> Result<u32, TemplateProblem> {
     let template = match vims.template(name) {
         Ok(template) => template,
         Err(error)
@@ -360,7 +386,38 @@ pub(super) fn usable_template(
     if !sources_repo(&template, repo) {
         return Err(TemplateProblem::NotSourced);
     }
-    Ok(template)
+    template.vcpu.ok_or(TemplateProblem::NoVcpu)
+}
+
+/// The skill the Vims profile must hold.
+pub const SKILL: &str = "factory-build";
+
+/// Why the profile does not serve a build: what a turn-on and every claim check alike.
+#[derive(Debug)]
+pub(super) enum SkillProblem {
+    /// The profile does not hold the skill.
+    Missing,
+    /// Vims refused to show the profile, or did not answer.
+    Unread(VimsError),
+}
+
+impl SkillProblem {
+    /// What is wrong with the profile, as a sentence of its own.
+    pub(super) fn says(&self) -> String {
+        match self {
+            Self::Missing => format!("the Vims profile does not hold the {SKILL} skill"),
+            Self::Unread(_) => "the Vims profile could not be read from Vims".to_owned(),
+        }
+    }
+}
+
+/// Whether the profile holds [`SKILL`].
+pub(super) fn profile_skill(vims: &dyn Vims) -> Result<(), SkillProblem> {
+    match vims.profile_has_skill(SKILL) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(SkillProblem::Missing),
+        Err(error) => Err(SkillProblem::Unread(error)),
+    }
 }
 
 /// Whether one of the template's sources is `repo`, without case.
@@ -396,8 +453,8 @@ pub(crate) mod testing {
 
     use super::super::{Call, FakeVims, Vims, VimsError};
 
-    /// Vims whose `github` answers from one fake and whose `templates show` of each name from
-    /// the fake for that name, so the answers do not depend on the order calls arrive in.
+    /// Vims whose `github` and `profile show` answer from one fake and whose `templates show` of
+    /// each name from the fake for that name, so the answers do not depend on the order calls arrive in.
     pub struct ByTemplate {
         pub github: FakeVims,
         pub templates: BTreeMap<String, FakeVims>,
@@ -407,7 +464,7 @@ pub(crate) mod testing {
         fn call(&self, call: &Call) -> Result<String, VimsError> {
             let argv = call.argv();
             let fake = match call.command() {
-                "github" => Some(&self.github),
+                "github" | "profile show" => Some(&self.github),
                 "templates show" => self.templates.get(&argv[2]),
                 _ => None,
             };
@@ -469,15 +526,24 @@ mod tests {
     const LINKED: &str =
         r#"{"installations":[{"account":{"login":"Trilogy-Care"},"login":"tomkaczocha"}]}"#;
 
+    const PROFILE: &str = r#"{"skills":["factory-build"]}"#;
+
     fn template(repo: &str, extra: &str) -> Reply {
         Reply::ok(format!(
-            r#"{{"template":{{"name":"t","sources":[{{"repo":"{repo}","path":"/w/portal"}}]{extra}}}}}"#
+            r#"{{"template":{{"name":"t","vcpu":4,"sources":[{{"repo":"{repo}","path":"/w/portal"}}]{extra}}}}}"#
+        ))
+    }
+
+    fn no_vcpu(repo: &str) -> Reply {
+        Reply::ok(format!(
+            r#"{{"template":{{"name":"t","sources":[{{"repo":"{repo}","path":"/w/portal"}}]}}}}"#
         ))
     }
 
     fn fake(templates: &[Reply]) -> FakeVims {
         let fake = FakeVims::new();
         fake.on("github", Reply::ok(LINKED));
+        fake.on("profile show", Reply::ok(PROFILE));
         for reply in templates {
             fake.on("templates show", reply.clone());
         }
@@ -572,9 +638,70 @@ mod tests {
         assert!(!why.contains("other"), "{why}");
     }
 
+    /// Vims whose logins and template are good and whose profile answers `profile`.
+    fn with_profile(profile: Reply) -> FakeVims {
+        let fake = FakeVims::new();
+        fake.on("github", Reply::ok(LINKED));
+        fake.on("templates show", template("Trilogy-Care/portal", ""));
+        fake.on("profile show", profile);
+        fake
+    }
+
+    #[tokio::test]
+    async fn a_template_that_gives_no_vcpu_is_refused_as_a_pass_would() {
+        let (why, field) = refusal(fake(&[no_vcpu("Trilogy-Care/portal")]), &ask()).await;
+        assert_eq!(
+            why,
+            "cannot turn vims on: the template gives no vCPU, so its room cannot be counted"
+        );
+        assert_eq!(field, Some("template"));
+        let mut gated = ask();
+        gated.gate_template = Some("gate".into());
+        let (why, field) = refusal(by_template(no_vcpu("Trilogy-Care/portal")), &gated).await;
+        assert_eq!(
+            why,
+            "cannot turn vims on: the gate template gives no vCPU, so its room cannot be counted"
+        );
+        assert_eq!(field, Some("gate_template"));
+        assert_eq!(
+            TemplateProblem::NoVcpu.says(),
+            "gives no vCPU, so its room cannot be counted"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_profile_without_the_factory_build_skill_is_refused_as_a_pass_would() {
+        let fake = with_profile(Reply::ok(r#"{"skills":["other"]}"#));
+        let (why, field) = refusal(fake, &ask()).await;
+        assert_eq!(
+            why,
+            "cannot turn vims on: the Vims profile does not hold the factory-build skill"
+        );
+        assert_eq!(field, Some("on"));
+        assert_eq!(
+            SkillProblem::Missing.says(),
+            "the Vims profile does not hold the factory-build skill"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_profile_that_cannot_be_asked_is_refused_as_vims_not_asked() {
+        let silent = with_profile(Reply::timeout());
+        let (why, field) = refusal(silent, &ask()).await;
+        assert!(why.contains("Vims could not be asked"), "{why}");
+        assert_eq!(field, Some("on"));
+        let none = FakeVims::new();
+        none.on("github", Reply::ok(LINKED));
+        none.on("templates show", template("Trilogy-Care/portal", ""));
+        let (why, field) = refusal(none, &ask()).await;
+        assert!(why.contains("Vims could not be asked"), "{why}");
+        assert_eq!(field, Some("on"));
+    }
+
     fn by_template(gate: Reply) -> testing::ByTemplate {
         let github = FakeVims::new();
         github.on("github", Reply::ok(LINKED));
+        github.on("profile show", Reply::ok(PROFILE));
         let build = FakeVims::new();
         build.on("templates show", template("Trilogy-Care/portal", ""));
         let gated = FakeVims::new();
@@ -654,23 +781,40 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_asks_for_three_calls_run_together_inside_one_limit() {
+    async fn the_asks_for_four_calls_run_together_inside_one_limit() {
         let mut gated = ask();
         gated.gate_template = Some("gate".into());
         let slow = testing::Slow {
             inner: Arc::new(by_template(template("Trilogy-Care/portal", ""))),
             delay: std::time::Duration::from_millis(200),
         };
-        // Three calls of 200 ms one after the other would take 600 ms.
-        let until = tokio::time::Instant::now() + std::time::Duration::from_millis(450);
+        // Four calls (login, template, gate, profile) of 200 ms one after the other would take
+        // 800 ms, and any one run after another takes 400 ms, so 350 ms holds only if all run
+        // together.
+        let until = tokio::time::Instant::now() + std::time::Duration::from_millis(350);
         assert_eq!(ask_vims(Arc::new(slow), gated, until).await, Ok(()));
+    }
+
+    #[tokio::test]
+    async fn a_change_of_templates_is_refused_for_a_template_with_no_vcpu() {
+        let mut change = ask();
+        change.login = None;
+        assert_eq!(
+            refusal(fake(&[no_vcpu("Trilogy-Care/portal")]), &change).await,
+            (
+                "cannot change the vims templates: the template gives no vCPU, so its room cannot be counted"
+                    .to_owned(),
+                Some("template")
+            )
+        );
     }
 
     #[tokio::test]
     async fn a_change_of_templates_asks_nothing_of_the_login_and_leads_with_the_change() {
         let mut change = ask();
         change.login = None;
-        // Vims has no logins scripted: a `github` call would fail the ask.
+        // Vims has no logins or profile scripted: a `github` or `profile show` call would fail
+        // the ask, and the calls are checked below.
         let fake = FakeVims::new();
         fake.on("templates show", template("Trilogy-Care/portal", ""));
         let vims = Arc::new(fake);
@@ -680,7 +824,7 @@ mod tests {
             vims.calls()
                 .iter()
                 .all(|call| call.command() == "templates show"),
-            "{:?}",
+            "a change asks of neither the login nor the profile: {:?}",
             vims.calls()
         );
         let retired = FakeVims::new();

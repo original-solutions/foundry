@@ -11,12 +11,9 @@
 
 use foundry_proto::factory::VimsOptions;
 
-use super::rules::TemplateProblem;
+use super::rules::{SkillProblem, TemplateProblem};
 use super::{GithubLinks, Vims, VimsError};
 use crate::factory::text;
-
-/// The skill the Vims profile must hold.
-pub const SKILL: &str = "factory-build";
 
 /// The vCPU of the machine each template gives: the one a build, resume or feedback workspace
 /// is made from, and the one a gate's is. A project that names no gate template gates on the
@@ -104,38 +101,28 @@ pub fn ready(
         Some(gate) if gate != name => vcpu_of(vims, gate, ask.repo, "the gate template")?,
         _ => build,
     };
-    match vims.profile_has_skill(SKILL) {
-        Ok(true) => {}
-        Ok(false) => {
-            return Err(NotReady::Refused(format!(
-                "the Vims profile does not hold the {SKILL} skill"
-            )));
-        }
-        Err(VimsError::Refused { refusal, .. }) => {
+    match super::rules::profile_skill(vims) {
+        Ok(()) => {}
+        Err(SkillProblem::Unread(VimsError::Refused { refusal, .. })) => {
             return Err(NotReady::Refused(text::for_comment(&format!(
                 "Vims refused to show its profile: {refusal}"
             ))));
         }
-        Err(error) => return Err(unasked(&error)),
+        Err(SkillProblem::Unread(error)) => return Err(unasked(&error)),
+        Err(missing) => return Err(NotReady::Refused(missing.says())),
     }
     Ok(Sizes { build, gate })
 }
 
-/// The vCPU of the machine of template `name`, which must exist, not be retired and have `repo`
-/// as a source. `which` names it in a reason.
+/// The vCPU of the machine of template `name`, which must exist, not be retired, have `repo`
+/// as a source and give a vCPU. `which` names it in a reason.
 fn vcpu_of(vims: &dyn Vims, name: &str, repo: &str, which: &str) -> Result<u32, NotReady> {
-    let template =
-        super::rules::usable_template(vims, name, repo).map_err(|problem| match problem {
-            TemplateProblem::Unread(VimsError::Refused { refusal, .. }) => NotReady::Refused(
-                text::for_comment(&format!("Vims refused to show {which}: {refusal}")),
-            ),
-            TemplateProblem::Unread(error) => unasked(&error),
-            problem => NotReady::Refused(format!("{which} {}", problem.says())),
-        })?;
-    template.vcpu.ok_or_else(|| {
-        NotReady::Refused(format!(
-            "{which} gives no vCPU, so its room cannot be counted"
-        ))
+    super::rules::usable_template(vims, name, repo).map_err(|problem| match problem {
+        TemplateProblem::Unread(VimsError::Refused { refusal, .. }) => NotReady::Refused(
+            text::for_comment(&format!("Vims refused to show {which}: {refusal}")),
+        ),
+        TemplateProblem::Unread(error) => unasked(&error),
+        problem => NotReady::Refused(format!("{which} {}", problem.says())),
     })
 }
 
@@ -407,6 +394,35 @@ mod tests {
         silent.on("profile show", Reply::timeout());
         let why = not_ready(ready(&silent, &ask(&options), &links("tomkaczocha")));
         assert!(matches!(why, NotReady::Unasked(_)), "{why:?}");
+    }
+
+    #[test]
+    fn a_refused_read_of_the_template_or_the_profile_is_refused_not_unasked() {
+        let options = options("w", "");
+        let profile = FakeVims::new();
+        profile.on(
+            "templates show",
+            Reply::ok(template("w", 4, "acme/widgets")),
+        );
+        profile.on(
+            "profile show",
+            Reply::refused("UNAUTHORIZED", "not signed in"),
+        );
+        let why = not_ready(ready(&profile, &ask(&options), &links("tomkaczocha")));
+        assert!(
+            matches!(&why, NotReady::Refused(t) if t.starts_with("Vims refused to show its profile")),
+            "{why:?}"
+        );
+        let build = FakeVims::new();
+        build.on(
+            "templates show",
+            Reply::refused("UNAUTHORIZED", "not signed in"),
+        );
+        let why = not_ready(ready(&build, &ask(&options), &links("tomkaczocha")));
+        assert!(
+            matches!(&why, NotReady::Refused(t) if t.starts_with("Vims refused to show the build template")),
+            "{why:?}"
+        );
     }
 
     #[test]
