@@ -588,7 +588,7 @@ describe("SettingsProjects", () => {
     it("posts the name and repo under a new id at once, with no bar, then clears the form and picks the new project in the task box", async () => {
       const calls = mockFetch(json(201, { id: "p9" }));
       function Draft() {
-        return <output aria-label="Picked">{useComposerDraft("task")[0].projectId}</output>;
+        return <output aria-label="Picked">{useComposerDraft("task", { task: "half typed" })[0].projectId}</output>;
       }
       await renderApp(
         <>

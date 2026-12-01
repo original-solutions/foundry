@@ -10,6 +10,7 @@ import { ChangesPanel } from "./ChangesPanel";
 import { LinkBanner, Unreachable } from "./Connection";
 import { useCreateWorkspace } from "./Composer";
 import { JumpPalette } from "./JumpPalette";
+import { ComposerDraftsProvider } from "./composerDraft";
 import { useCommands } from "./commands";
 import { Launchpad } from "./Launchpad";
 import { NewSession } from "./NewSession";
@@ -573,7 +574,13 @@ function useNarrow(): boolean {
   return !useMediaQuery(MD, true);
 }
 
-const rootRoute = createRootRoute({ component: Layout });
+const rootRoute = createRootRoute({
+  component: () => (
+    <ComposerDraftsProvider>
+      <Layout />
+    </ComposerDraftsProvider>
+  ),
+});
 const indexRoute = createRoute({ getParentRoute: () => rootRoute, path: "/" });
 const terminalRoute = createRoute({ getParentRoute: () => rootRoute, path: "/terminals/$terminalId" });
 const shippingRoute = createRoute({ getParentRoute: () => rootRoute, path: "/shipping" });

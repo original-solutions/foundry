@@ -10,8 +10,8 @@ function boxes(strict = false) {
     const provided = createElement(ComposerDraftsContext.Provider, { value: store }, children);
     return strict ? createElement(StrictMode, null, provided) : provided;
   };
-  const useComposerDraft_ = (id: string, initial?: Partial<Draft>, keep?: boolean) => renderHook(() => useComposerDraft(id, initial, keep), { wrapper });
-  return { store, box: useComposerDraft_, wrapper };
+  const openBox = (id: string, initial?: Partial<Draft>, keep?: boolean) => renderHook(() => useComposerDraft(id, initial, keep), { wrapper });
+  return { store, box: openBox, wrapper };
 }
 
 describe("composerDraft", () => {
@@ -119,6 +119,8 @@ describe("composerDraft", () => {
     const { store, box } = boxes();
     const a = box("a");
     const b = box("b");
+    act(() => a.result.current[1]({ task: "one" }));
+    act(() => b.result.current[1]({ task: "two" }));
     act(() => store.pickProject("p9"));
     expect(a.result.current[0].projectId).toBe("p9");
     expect(b.result.current[0].projectId).toBe("p9");

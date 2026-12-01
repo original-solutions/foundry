@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { cannotFetch, listMachines, type Project, type When } from "./api";
 import { safeBranch, sameBranch } from "./branch";
-import { clearComposerDraft, forgetSentDraft, useComposerDraft, type Draft } from "./composerDraft";
+import { useComposerDraft, useComposerDrafts, type Draft } from "./composerDraft";
 import { promptOf, sendKey, SparkIcon } from "./FirstPrompt";
 import type { WorkspaceView } from "./fleet";
 import { jumpKey, SearchIcon } from "./JumpPalette";
@@ -208,6 +208,7 @@ export function Composer({
   /** Whether the task can repeat on a schedule instead of starting now. */
   schedulable?: boolean;
 }) {
+  const drafts = useComposerDrafts();
   const [draft, change] = useComposerDraft(id, { task: initialTask, machine: initialMachine }, keep);
   const { task, name, base, model, projectId, machine } = draft;
   const setTask = (value: string) => change({ task: value });
@@ -305,9 +306,9 @@ export function Composer({
   }, [busy, made]);
   useEffect(
     () => () => {
-      if (spent.current && sentDraft.current) forgetSentDraft(id, sentDraft.current);
+      if (spent.current && sentDraft.current) drafts.forgetSent(id, sentDraft.current);
     },
-    [id],
+    [drafts, id],
   );
   // While the bar is in use, a press inside the box marks the blur it brings as its own, and a press
   // outside closes it once focus is already gone from the box (a tapped chip took it to nothing).
@@ -345,7 +346,7 @@ export function Composer({
     sentDraft.current = draft;
     each.run.reset();
     if (plan) {
-      const inputs = plan.map((p) => ({ project: project.id, base: base.trim(), name: p.name, then: p.then, where: whereOf(machine), model: model.trim(), prompt: p.prompt }));
+      const inputs = plan.map((p) => ({ project: project.id, base: base.trim(), name: p.name, then: p.then, where: whereOf(machine || undefined), model: model.trim(), prompt: p.prompt }));
       each.run.mutate(inputs, {
         // Each one shows up on the board as it starts, so nothing is landed in; what did not start stays in the box.
         onSuccess: ({ missed, warned }) => (missed.length > 0 || warned.length > 0 ? change({ task: leftOver(missed) }) : done()),
@@ -357,7 +358,7 @@ export function Composer({
         project: project.id,
         base: base.trim(),
         name: chosen,
-        where: whereOf(machine),
+        where: whereOf(machine || undefined),
         model: model.trim(),
         prompt,
         then: name.trim() ? undefined : suggestions.slice(1),
@@ -366,7 +367,7 @@ export function Composer({
         // A request that waits is shown in the waiting list; the box is done with it.
         onSuccess: ({ session, warning }) => {
           if (session) {
-            clearComposerDraft(id);
+            drafts.clear(id);
             onCreated(session, warning);
           } else done();
         },
@@ -380,7 +381,7 @@ export function Composer({
    */
   const done = () => {
     if (onDone) {
-      clearComposerDraft(id);
+      drafts.clear(id);
       onDone();
     } else {
       change({ task: "", name: "" });

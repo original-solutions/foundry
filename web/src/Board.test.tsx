@@ -8,6 +8,7 @@ import { archiveOf } from "./Archive";
 import { useCardPr } from "./cardChanges";
 import { buttonShape, pressed } from "./Modal";
 import { Board, BOARD_BUSY_EVERY } from "./Board";
+import { ComposerDraftsProvider } from "./composerDraft";
 import { fleet, withFactory, type MachineView } from "./fleet";
 import { cards, type Card } from "./lanes";
 import { factoryStatus, factoryStatuses, ME, onCommit, OTHER, sample, session, settings, terminal, workspace } from "./test-fixtures";
@@ -157,7 +158,9 @@ async function show(machines: MachineView[], onChanges = vi.fn(), props: Partial
   const tree = (list: MachineView[]) => (
     <Machines.Provider value={list}>
       <QueryClientProvider client={client}>
-        <RouterProvider router={router} />
+        <ComposerDraftsProvider>
+          <RouterProvider router={router} />
+        </ComposerDraftsProvider>
       </QueryClientProvider>
     </Machines.Provider>
   );
