@@ -371,23 +371,31 @@ impl Template {
             }
         });
         // Guessed: `sources` (or `repos`, `repositories`), each with `repo` and `path`.
-        let sources = first(value, &[&["sources"], &["repos"], &["repositories"]])
-            .and_then(Value::as_array)
-            .map(|sources| {
-                sources
-                    .iter()
-                    .filter_map(|source| {
-                        Some(TemplateSource {
-                            repo: text(
-                                source,
-                                &[&["repo"], &["repository"], &["fullName"], &["url"]],
-                            ),
-                            path: text(source, &[&["path"], &["sourcePath"], &["mountPath"]])?,
-                        })
+        let sources = first(
+            value,
+            &[
+                &["sources"],
+                &["repos"],
+                &["repositories"],
+                &["build", "sources"],
+            ],
+        )
+        .and_then(Value::as_array)
+        .map(|sources| {
+            sources
+                .iter()
+                .filter_map(|source| {
+                    Some(TemplateSource {
+                        repo: text(
+                            source,
+                            &[&["repo"], &["repository"], &["fullName"], &["url"]],
+                        ),
+                        path: text(source, &[&["path"], &["sourcePath"], &["mountPath"]])?,
                     })
-                    .collect()
-            })
-            .unwrap_or_default();
+                })
+                .collect()
+        })
+        .unwrap_or_default();
         let vcpu = first(
             value,
             &[
@@ -398,8 +406,14 @@ impl Template {
             ],
         )
         .and_then(Value::as_u64)
+        .or_else(|| {
+            first(value, &[&["machine", "cpuMillis"]])
+                .and_then(Value::as_u64)
+                .map(|millis| millis / 1000)
+        })
         .and_then(|vcpu| u32::try_from(vcpu).ok());
         let retired = value.get("retired").and_then(Value::as_bool) == Some(true)
+            || text(value, &[&["retiredAt"]]).is_some()
             || text(value, &[&["status"]])
                 .is_some_and(|status| status.eq_ignore_ascii_case("retired"));
         Some(Template {
@@ -497,6 +511,7 @@ impl GithubLinks {
             _ => first(
                 &value,
                 &[
+                    &["connections"],
                     &["installations"],
                     &["accounts"],
                     &["links"],
@@ -508,7 +523,10 @@ impl GithubLinks {
         // An entry whose login or owner cannot be read makes the answer unreadable: dropped, or
         // kept as no owner, it would let a login answer for owners it was never named for.
         for item in list.into_iter().flatten() {
-            let login = text(item, &[&["login"], &["user", "login"], &["githubLogin"]])?;
+            let login = text(
+                item,
+                &[&["login"], &["user", "login"], &["githubLogin"], &["as"]],
+            )?;
             let owner = text(item, OWNER)?;
             links.push(GithubLink {
                 owner: Some(owner),
@@ -573,13 +591,17 @@ pub(super) fn profile_has_skill(stdout: &str, skill: &str) -> Option<bool> {
     fn found(value: &Value, skill: &str) -> bool {
         match value {
             Value::Object(fields) => fields.iter().any(|(name, item)| {
-                (name == "skills"
-                    && item.as_array().is_some_and(|skills| {
-                        skills.iter().any(|entry| {
-                            entry.as_str() == Some(skill)
-                                || text(entry, &[&["name"], &["id"]]).as_deref() == Some(skill)
-                        })
+                (name == "manifest"
+                    && item.as_object().is_some_and(|files| {
+                        files.contains_key(&format!("claude/skills/{skill}/SKILL.md"))
                     }))
+                    || (name == "skills"
+                        && item.as_array().is_some_and(|skills| {
+                            skills.iter().any(|entry| {
+                                entry.as_str() == Some(skill)
+                                    || text(entry, &[&["name"], &["id"]]).as_deref() == Some(skill)
+                            })
+                        }))
                     || found(item, skill)
             }),
             Value::Array(items) => items.iter().any(|item| found(item, skill)),

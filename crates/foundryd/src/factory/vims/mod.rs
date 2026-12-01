@@ -1365,6 +1365,78 @@ mod tests {
         );
     }
 
+    const REAL_GITHUB: &str = include_str!("../../fixtures/vims/github.json");
+    const REAL_TEMPLATE: &str = include_str!("../../fixtures/vims/template.json");
+    const REAL_PROFILE: &str = include_str!("../../fixtures/vims/profile.json");
+
+    #[test]
+    fn the_real_github_answer_gives_the_login_for_each_connected_owner() {
+        let fake = FakeVims::new();
+        fake.on("github", Reply::ok(REAL_GITHUB));
+        let links = fake.github().unwrap();
+        assert_eq!(links.login_for("trilogy-care"), Some("tomkaczocha"));
+        assert_eq!(links.login_for("Care-Vicinity"), Some("tomkaczocha"));
+        assert_eq!(links.login_for("rawphp"), None);
+    }
+
+    #[test]
+    fn the_real_template_answer_gives_its_key_sources_and_vcpu() {
+        let fake = FakeVims::new();
+        fake.on("templates show", Reply::ok(REAL_TEMPLATE));
+        let template = fake.template("tc-supplier-portal-v2").unwrap();
+        assert_eq!(template.name, "tc-supplier-portal-v2");
+        assert_eq!(
+            template.source_key.as_deref(),
+            Some("golden:da6eec3b28bab42566f19b5dc8a38c0f6cb0c1719f54f721bdee5dd5b1e1cf0e")
+        );
+        assert_eq!(
+            template.sources,
+            [TemplateSource {
+                repo: Some("Trilogy-Care/tc-supplier-portal-v2".into()),
+                path: "/workspace/tc-supplier-portal-v2".into(),
+            }]
+        );
+        assert_eq!(template.vcpu, Some(4));
+        assert!(!template.retired);
+    }
+
+    #[test]
+    fn a_real_template_answer_with_a_retired_at_is_retired() {
+        let retired = REAL_TEMPLATE.replace(
+            r#""retiredAt":null"#,
+            r#""retiredAt":"2026-11-30T00:00:00.000Z""#,
+        );
+        let fake = FakeVims::new();
+        fake.on("templates show", Reply::ok(retired));
+        assert!(fake.template("tc-supplier-portal-v2").unwrap().retired);
+    }
+
+    #[test]
+    fn the_real_profile_answer_says_whether_it_holds_a_skill() {
+        let fake = FakeVims::new();
+        fake.on("profile show", Reply::ok(REAL_PROFILE)).on(
+            "profile show",
+            Reply::ok(REAL_PROFILE.replace("skills/factory-build/", "skills/other/")),
+        );
+        assert!(fake.profile_has_skill("factory-build").unwrap());
+        assert!(!fake.profile_has_skill("factory-build").unwrap());
+    }
+
+    #[test]
+    fn a_real_failure_envelope_is_read_as_the_refusal_it_carries() {
+        let fake = FakeVims::new();
+        fake.on(
+            "templates show",
+            Reply::exit(
+                5,
+                r#"{"version":"cv.cli/v0.1","ok":false,"command":"templates","error":{"code":"NOT_FOUND","message":"no such template"}}"#,
+                "",
+            ),
+        );
+        let error = fake.template("gone").unwrap_err();
+        assert_eq!(error.refusal().map(|r| r.code.as_str()), Some("NOT_FOUND"));
+    }
+
     #[test]
     fn github_gives_the_login_for_an_owner() {
         let fake = FakeVims::new();
