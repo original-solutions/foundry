@@ -84,13 +84,13 @@ crates/foundryd/src/factory/vims/ids.rs 18
 crates/foundryd/src/factory/vims/keys.rs 32
 crates/foundryd/src/factory/vims/mod.rs 119
 crates/foundryd/src/factory/vims/room.rs 32
-crates/foundryd/src/factory/vims/rules.rs 108
+crates/foundryd/src/factory/vims/rules.rs 110
 crates/foundryd/src/factory/vims/turns.rs 82
 crates/foundryd/src/factory/vims/turns/tests.rs 36
-crates/foundryd/src/factory/vims/worker.rs 474
+crates/foundryd/src/factory/vims/worker.rs 473
 crates/foundryd/src/factory/vims/worker/ends.rs 174
 crates/foundryd/src/factory/vims/worker/pacing.rs 52
-crates/foundryd/src/factory/vims/worker/tests.rs 200
+crates/foundryd/src/factory/vims/worker/tests.rs 203
 crates/foundryd/src/factory/vims/worker/tests/gate.rs 101
 crates/foundryd/src/factory/vims/worker/tests/turns.rs 164
 crates/foundryd/src/factory/vims/worker/turns.rs 164
@@ -120,7 +120,7 @@ crates/foundryd/src/store/mod.rs 117
 crates/foundryd/src/store/tests.rs 170
 crates/foundryd/src/sync/call.rs 139
 crates/foundryd/src/sync/factory.rs 185
-crates/foundryd/src/sync/link.rs 189
+crates/foundryd/src/sync/link.rs 193
 crates/foundryd/src/sync/mod.rs 156
 crates/foundryd/src/sync/relay.rs 77
 crates/foundryd/src/sync/ws.rs 23
