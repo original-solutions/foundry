@@ -240,6 +240,80 @@ impl Vims for FakeVims {
     }
 }
 
+pub mod real {
+    use serde_json::{Value, json};
+
+    pub const GITHUB: &str = include_str!("../../fixtures/vims/github.json");
+    pub const TEMPLATE: &str = include_str!("../../fixtures/vims/template.json");
+    pub const PROFILE: &str = include_str!("../../fixtures/vims/profile.json");
+
+    const RETIRED_AT: &str = "2026-11-30T00:00:00.000Z";
+
+    fn edited(fixture: &str, edit: impl FnOnce(&mut Value)) -> String {
+        let mut answer: Value = serde_json::from_str(fixture).expect("fixture is JSON");
+        edit(&mut answer["data"]);
+        answer.to_string()
+    }
+
+    pub fn github(connections: &[(&str, &str)]) -> String {
+        edited(GITHUB, |data| {
+            data["connections"] = connections
+                .iter()
+                .map(|(account, login)| {
+                    json!({"account": account, "as": login, "repositories": "all"})
+                })
+                .collect();
+        })
+    }
+
+    pub fn template(
+        name: &str,
+        source_key: Option<&str>,
+        sources: &[(&str, &str)],
+        vcpu: Option<u32>,
+    ) -> String {
+        edited(TEMPLATE, |data| {
+            data["name"] = json!(name);
+            match source_key {
+                Some(key) => data["sourceKey"] = json!(key),
+                None => {
+                    data.as_object_mut()
+                        .expect("data is an object")
+                        .remove("sourceKey");
+                }
+            }
+            data["build"]["sources"] = sources
+                .iter()
+                .map(|(repository, path)| json!({"repository": repository, "path": path}))
+                .collect();
+            let machine = data["machine"]
+                .as_object_mut()
+                .expect("machine is an object");
+            match vcpu {
+                Some(vcpu) => machine.insert("cpuMillis".into(), json!(vcpu * 1000)),
+                None => machine.remove("cpuMillis"),
+            };
+        })
+    }
+
+    pub fn retired(template: &str) -> String {
+        let mut answer: Value = serde_json::from_str(template).expect("template is JSON");
+        answer["data"]["retiredAt"] = json!(RETIRED_AT);
+        answer.to_string()
+    }
+
+    pub fn profile(skills: &[&str]) -> String {
+        edited(PROFILE, |data| {
+            let entry = data["manifest"]["claude/skills/factory-build/SKILL.md"].clone();
+            data["manifest"] = skills
+                .iter()
+                .map(|skill| (format!("claude/skills/{skill}/SKILL.md"), entry.clone()))
+                .collect::<serde_json::Map<_, _>>()
+                .into();
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

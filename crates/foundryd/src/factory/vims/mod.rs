@@ -1727,6 +1727,125 @@ mod tests {
     }
 
     #[test]
+    fn a_template_answer_with_only_guessed_paths_reads_with_no_sources_no_vcpu_and_not_retired() {
+        let fake = FakeVims::new();
+        fake.on(
+            "templates show",
+            Reply::ok(
+                r#"{"name":"t","source_key":"golden:one","sources":[{"repo":"a/b","sourcePath":"/w/b"}],"repos":[{"fullName":"a/b","mountPath":"/w/b"}],"vcpu":4,"vcpus":4,"resources":{"vcpu":4},"retired":true,"status":"retired"}"#,
+            ),
+        )
+        .on(
+            "templates show",
+            Reply::ok(
+                r#"{"template":{"name":"t","sourceKey":"golden:one","build":{"sources":[{"repository":"a/b","path":"/w/b"}]},"machine":{"cpuMillis":4000}}}"#,
+            ),
+        )
+        .on(
+            "templates show",
+            Reply::ok(r#"{"name":"t","machine":{"vcpu":4},"build":{"sources":[{"url":"a/b","path":"/w/b"}]}}"#),
+        );
+        let guessed = fake.template("t").unwrap();
+        assert!(guessed.sources.is_empty());
+        assert_eq!(guessed.vcpu, None);
+        assert!(!guessed.retired);
+        assert_eq!(guessed.source_key.as_deref(), Some("golden:one"));
+        assert!(matches!(fake.template("t"), Err(VimsError::Unknown { .. })));
+        let other = fake.template("t").unwrap();
+        assert_eq!(other.vcpu, None);
+        assert_eq!(other.sources[0].repo, None);
+    }
+
+    #[test]
+    fn a_github_answer_in_a_guessed_shape_is_unreadable() {
+        for answer in [
+            r#"{"installations":[{"account":"Trilogy-Care","as":"bot"}]}"#,
+            r#"{"accounts":[{"account":"Trilogy-Care","as":"bot"}]}"#,
+            r#"{"login":"tomkaczocha"}"#,
+            r#"{"user":{"login":"tomkaczocha"}}"#,
+            r#"[{"account":"Trilogy-Care","as":"bot"}]"#,
+            r#"{}"#,
+            r#"{"connections":[{"owner":"Trilogy-Care","as":"bot"}]}"#,
+            r#"{"connections":[{"org":"Trilogy-Care","as":"bot"}]}"#,
+            r#"{"connections":[{"account":{"login":"Trilogy-Care"},"as":"bot"}]}"#,
+            r#"{"connections":[{"account":"Trilogy-Care","login":"bot"}]}"#,
+        ] {
+            let fake = FakeVims::new();
+            fake.on("github", Reply::ok(answer));
+            let error = fake.github().unwrap_err();
+            assert!(matches!(error, VimsError::Unknown { .. }), "{answer}");
+        }
+    }
+
+    #[test]
+    fn the_builder_github_answer_names_each_connection() {
+        let fake = FakeVims::new();
+        fake.on(
+            "github",
+            Reply::ok(fake::real::github(&[
+                ("Trilogy-Care", "bot"),
+                ("rawphp", "me"),
+            ])),
+        );
+        let links = fake.github().unwrap();
+        assert!(links.names("trilogy-care/app", "bot"));
+        assert!(links.names("rawphp/app", "me"));
+        assert!(!links.names("rawphp/app", "bot"));
+    }
+
+    #[test]
+    fn a_profile_answer_without_a_top_level_manifest_is_unreadable() {
+        for answer in [
+            r#"{"skills":["factory-build"]}"#,
+            r#"{"profile":{"skills":[{"name":"factory-build"}]}}"#,
+            r#"{"profile":{"manifest":{"claude/skills/factory-build/SKILL.md":{}}}}"#,
+            r#"{"claude":{"skills":["factory-build"]}}"#,
+            r#"{}"#,
+            r#"{"manifest":["claude/skills/factory-build/SKILL.md"]}"#,
+        ] {
+            let fake = FakeVims::new();
+            fake.on("profile show", Reply::ok(answer));
+            let error = fake.profile_has_skill("factory-build").unwrap_err();
+            assert!(matches!(error, VimsError::Unknown { .. }), "{answer}");
+        }
+    }
+
+    #[test]
+    fn the_builder_profile_holds_exactly_its_skills() {
+        let fake = FakeVims::new();
+        fake.on(
+            "profile show",
+            Reply::ok(fake::real::profile(&["factory-build", "dw"])),
+        )
+        .on("profile show", Reply::ok(fake::real::profile(&["dw"])));
+        assert!(fake.profile_has_skill("factory-build").unwrap());
+        assert!(!fake.profile_has_skill("factory-build").unwrap());
+    }
+
+    #[test]
+    fn the_builder_template_gives_what_it_was_built_with() {
+        let fake = FakeVims::new();
+        let built = fake::real::template("t", Some("golden:k"), &[("a/b", "/w/b")], Some(2));
+        fake.on("templates show", Reply::ok(built.clone()))
+            .on("templates show", Reply::ok(fake::real::retired(&built)))
+            .on(
+                "templates show",
+                Reply::ok(fake::real::template("t", None, &[], None)),
+            );
+        let template = fake.template("t").unwrap();
+        assert_eq!(template.source_key.as_deref(), Some("golden:k"));
+        assert_eq!(template.vcpu, Some(2));
+        assert_eq!(template.sources[0].repo.as_deref(), Some("a/b"));
+        assert!(!template.retired);
+        assert!(fake.template("t").unwrap().retired);
+        let bare = fake.template("t").unwrap();
+        assert_eq!(
+            (bare.source_key, bare.vcpu, bare.sources),
+            (None, None, vec![])
+        );
+    }
+
+    #[test]
     fn an_answer_that_cannot_be_read_is_unknown_and_names_the_command() {
         let fake = FakeVims::new();
         fake.on("operation show", Reply::ok("not json"))
