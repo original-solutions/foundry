@@ -501,6 +501,67 @@ fn after_sigint_the_daemon_exits_0() {
         "{}",
         fixture.log()
     );
+    let log = fixture.log();
+    assert!(
+        log.contains(&format!("SIGINT from pid {} (", std::process::id())),
+        "{log}"
+    );
+}
+
+#[test]
+fn a_sigterm_from_the_test_names_the_tests_pid() {
+    let mut fixture = Fixture::new();
+    fixture.start();
+
+    assert_eq!(fixture.stop(), Some(0), "{}", fixture.log());
+
+    let log = fixture.log();
+    let line = format!(
+        "SIGTERM from pid {} (uid {}): ",
+        std::process::id(),
+        nix::unistd::getuid()
+    );
+    assert!(log.contains(&line), "{log}");
+    assert!(log.contains("; stopping, terminals keep running"), "{log}");
+}
+
+#[test]
+fn a_sigterm_from_a_shell_is_logged_with_that_shells_pid_and_its_kill() {
+    let mut fixture = Fixture::new();
+    fixture.start();
+    let mut daemon = fixture.daemon.take().unwrap();
+    let target = daemon.id();
+    // The shell stays until the daemon is gone: a zombie answers `kill -0` until the test
+    // reaps it, so the shell's command line is still readable when the daemon reads it.
+    let mut shell = Command::new("sh")
+        .arg("-c")
+        .arg(format!(
+            "kill -TERM {target}; while kill -0 {target} 2>/dev/null; do sleep 0.1; done"
+        ))
+        .spawn()
+        .unwrap();
+
+    let exit = wait_for("the daemon to exit", || daemon.try_wait().unwrap());
+    shell.wait().unwrap();
+
+    let log = fixture.log();
+    assert_eq!(exit.code(), Some(0), "{log}");
+    let head = format!(
+        "SIGTERM from pid {} (uid {}): ",
+        shell.id(),
+        nix::unistd::getuid()
+    );
+    let from = log.find(&head).unwrap_or_else(|| panic!("{log}"));
+    let line = log[from..].lines().next().unwrap();
+    assert!(line[head.len()..].contains("kill"), "{line}");
+    assert!(
+        line.contains(&format!("; its parent {}: ", std::process::id())),
+        "{line}"
+    );
+    assert!(
+        line.ends_with("; stopping, terminals keep running"),
+        "{line}"
+    );
 }
 
 #[test]

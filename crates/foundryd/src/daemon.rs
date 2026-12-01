@@ -47,6 +47,8 @@ use crate::usage;
 use crate::workspaces::{WorkspaceError, Workspaces};
 use foundry_proto::ids::{ProjectId, SessionId, WorkspaceId};
 
+mod stop_signal;
+
 /// How long the runtime waits for tasks that will not stop once the daemon has decided to
 /// exit, so one stuck task cannot hang the exit.
 const EXIT_WITHIN: Duration = Duration::from_secs(5);
