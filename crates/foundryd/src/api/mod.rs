@@ -105,6 +105,10 @@
 //! - `GET /api/sessions/{id}/trail`: every step a session of this machine took, see [`trail`].
 //!   A `POST` of it is answered the same, and carried for another machine's session.
 //!
+//! - `POST /share`, a phone's share sheet's form: keeps it for a day on this machine and sends
+//!   the browser to `/?share=<id>`, where New task opens with it; `GET /api/shares/{id}` and
+//!   `GET /api/shares/{id}/files/{n}` read it back. See [`shares`]. The daemon serves them
+//!   beside this router, and none is carried to another machine.
 //! - Any other path outside `/api`: the web UI, see [`assets::serve`].
 //!
 //! An error is `{"error": "..."}` with a status that says what kind it was, a request axum

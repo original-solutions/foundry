@@ -1,5 +1,432 @@
-//! `POST /share`: what a phone's share sheet hands Foundry, kept for a day, so New task opens
-//! with it. See `docs/guide/getting-started.md` § Start a task from a phone's share sheet.
+//! `POST /share`: what a phone's share sheet hands Foundry, kept for a day on the machine the
+//! phone reached, so New task opens with it. Android's share target, the web app manifest's
+//! `share_target`, posts it as a form; an iPhone's Shortcut posts the same form. See
+//! `docs/guide/getting-started.md` § Start a task from a phone's share sheet.
+//!
+//! - `POST /share`, `multipart/form-data` with optional text fields `title`, `text` and `url`,
+//!   and up to [`MOST_FILES`] file fields `files`, each at most [`files::MAX_FILE`]: keeps the
+//!   share in `<data_dir>/shares/<id>/`, its files named as [`files::plain_name`] cuts them
+//!   beside a `share.json` of `{title, text, url, files: [{name, type, size}]}`, and answers
+//!   `303` to `/?share=<id>`, where the UI opens New task with it. Asked with `Accept:
+//!   application/json`, as the Shortcut asks, it answers `201 {id, url}`, `url` the address that
+//!   opens it on the machine the request named. A file over the limit, or one file too many, is
+//!   `413`; a share with no text and no file is `422`; neither keeps anything.
+//! - `GET /api/shares/{id}`: the share's `share.json`, or `404`.
+//! - `GET /api/shares/{id}/files/{n}`: file `n`'s bytes with its type, or `404`. A shared page
+//!   is served in a sandbox, so it never runs as this machine's UI.
+//!
+//! A share is kept for [`KEPT_FOR`]: an older one is gone to both reads, and is removed when
+//! the daemon starts and whenever a share is kept ([`sweep`]). Its age is that of its folder,
+//! by the wall clock, the one clock that runs across a restart. Shares are this machine's own:
+//! no route here is carried to another machine, and the daemon serves them beside
+//! [`super::router`], outside its carry layer.
+
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::UNIX_EPOCH;
+
+use axum::Json;
+use axum::Router;
+use axum::extract::multipart::{Field, MultipartError, MultipartRejection};
+use axum::extract::{DefaultBodyLimit, Multipart, Path as UrlPath, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Redirect, Response};
+use axum::routing::{get, post};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use super::{error, files};
+use crate::coordinator::WallClock;
+
+/// How long a share is kept, in milliseconds: a day.
+pub const KEPT_FOR: u64 = 24 * 60 * 60 * 1000;
+
+/// The most files one share holds, as New task takes.
+pub const MOST_FILES: usize = 10;
+
+/// The most bytes of a shared title, text or link: far over any a share sheet hands over.
+const MAX_TEXT: usize = 1024 * 1024;
+
+/// The most bytes of a share's body: its files and texts at their limits, and the form around
+/// them. Each part is held to its own limit as it is read.
+const BODY_LIMIT: usize = MOST_FILES * files::MAX_FILE + 4 * MAX_TEXT;
+
+/// The name of a share's own record in its folder.
+const RECORD: &str = "share.json";
+
+/// Where this machine keeps its shares, and the wall clock that ages them.
+#[derive(Clone)]
+pub struct Shares {
+    dir: PathBuf,
+    wall: Arc<dyn WallClock>,
+}
+
+impl Shares {
+    /// The shares kept under `<data_dir>/shares/`, aged by `wall`.
+    pub fn new(data_dir: &Path, wall: Arc<dyn WallClock>) -> Self {
+        Self {
+            dir: data_dir.join("shares"),
+            wall,
+        }
+    }
+
+    /// Removes every share older than [`KEPT_FOR`]. Blocks on the file system.
+    pub fn sweep(&self) {
+        sweep(&self.dir, self.wall.now());
+    }
+
+    /// The folder of share `id`, when it is kept and not older than [`KEPT_FOR`].
+    fn kept(&self, id: &str) -> Option<PathBuf> {
+        let id = Uuid::parse_str(id).ok()?;
+        let folder = self.dir.join(id.hyphenated().to_string());
+        let age = self.wall.now().checked_sub(made(&folder)?);
+        (age.unwrap_or(0) <= KEPT_FOR).then_some(folder)
+    }
+}
+
+/// A share as `share.json` holds it and `GET /api/shares/{id}` answers it. A text not shared is
+/// empty.
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct Share {
+    title: String,
+    text: String,
+    url: String,
+    files: Vec<SharedFile>,
+}
+
+/// One file of a share: its name in the share's folder, its type and its size in bytes.
+#[derive(Debug, Serialize, Deserialize)]
+struct SharedFile {
+    name: String,
+    #[serde(rename = "type")]
+    kind: String,
+    size: u64,
+}
+
+/// The share routes. The daemon serves them beside [`super::router`], behind
+/// [`super::same_site`], and outside the carry layer.
+pub fn router(shares: Shares) -> Router {
+    Router::new()
+        .route(
+            "/share",
+            post(keep).layer(DefaultBodyLimit::max(BODY_LIMIT)),
+        )
+        .route("/api/shares/{id}", get(read))
+        .route("/api/shares/{id}/files/{n}", get(file))
+        .with_state(shares)
+}
+
+/// Removes each entry of `dir` whose last change is more than [`KEPT_FOR`] before `now`,
+/// milliseconds since the Unix epoch. A share's folder is changed only while it is kept, so its
+/// age is the share's. A `dir` that does not exist holds nothing to remove.
+pub fn sweep(dir: &Path, now: u64) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(made) = made(&path) else { continue };
+        if now.saturating_sub(made) <= KEPT_FOR {
+            continue;
+        }
+        let removed = if path.is_dir() {
+            std::fs::remove_dir_all(&path)
+        } else {
+            std::fs::remove_file(&path)
+        };
+        if let Err(e) = removed {
+            tracing::warn!("shares: {} could not be removed: {e}", path.display());
+        }
+    }
+}
+
+/// When `path` last changed, in milliseconds since the Unix epoch, or `None` when it is not
+/// there.
+fn made(path: &Path) -> Option<u64> {
+    let modified = std::fs::symlink_metadata(path).ok()?.modified().ok()?;
+    let since = modified.duration_since(UNIX_EPOCH).ok()?;
+    u64::try_from(since.as_millis()).ok()
+}
+
+/// Why a share is not kept: the status and the one sentence it is answered with.
+struct Refusal(StatusCode, String);
+
+impl IntoResponse for Refusal {
+    fn into_response(self) -> Response {
+        error(self.0, self.1)
+    }
+}
+
+fn too_big() -> Refusal {
+    Refusal(
+        StatusCode::PAYLOAD_TOO_LARGE,
+        format!("a shared file is at most {} MB", files::MAX_FILE >> 20),
+    )
+}
+
+fn too_many() -> Refusal {
+    Refusal(
+        StatusCode::PAYLOAD_TOO_LARGE,
+        format!("a share holds at most {MOST_FILES} files"),
+    )
+}
+
+fn not_found() -> Response {
+    error(
+        StatusCode::NOT_FOUND,
+        format!(
+            "that share is gone: shares are kept for {} hours",
+            KEPT_FOR / (60 * 60 * 1000)
+        ),
+    )
+}
+
+/// The answer to a form that could not be read: over [`BODY_LIMIT`] is a file too big.
+fn unread(e: &MultipartError) -> Refusal {
+    if e.status() == StatusCode::PAYLOAD_TOO_LARGE {
+        too_big()
+    } else {
+        Refusal(e.status(), e.body_text())
+    }
+}
+
+/// `field`'s bytes, or `None` once they pass `limit`.
+async fn limited(field: &mut Field<'_>, limit: usize) -> Result<Option<Vec<u8>>, Refusal> {
+    let mut bytes = Vec::new();
+    while let Some(chunk) = field.chunk().await.map_err(|e| unread(&e))? {
+        if bytes.len() + chunk.len() > limit {
+            return Ok(None);
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(Some(bytes))
+}
+
+/// Runs `work` off the async threads; a task that panicked is an error.
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> io::Result<T> + Send + 'static,
+) -> io::Result<T> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .unwrap_or_else(|e| Err(io::Error::other(e)))
+}
+
+fn not_kept(e: &io::Error) -> Refusal {
+    tracing::warn!("shares: a share could not be kept: {e}");
+    Refusal(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        format!("the share could not be kept: {e}"),
+    )
+}
+
+/// Reads the form into `stage`, its files written there as they come, and gives back the share.
+async fn take(multipart: &mut Multipart, stage: &Path) -> Result<Share, Refusal> {
+    let mut share = Share::default();
+    while let Some(mut field) = multipart.next_field().await.map_err(|e| unread(&e))? {
+        let name = field.name().unwrap_or_default().to_owned();
+        match name.as_str() {
+            "files" => {
+                let given = field.file_name().unwrap_or_default().to_owned();
+                let kind = field
+                    .content_type()
+                    .unwrap_or("application/octet-stream")
+                    .to_owned();
+                let bytes = limited(&mut field, files::MAX_FILE)
+                    .await?
+                    .ok_or_else(too_big)?;
+                // A form whose file input was left empty sends an empty part with no name.
+                if given.is_empty() && bytes.is_empty() {
+                    continue;
+                }
+                if share.files.len() == MOST_FILES {
+                    return Err(too_many());
+                }
+                let folder = stage.to_path_buf();
+                let size = bytes.len() as u64;
+                let path =
+                    blocking(move || files::write_new(&folder, &files::plain_name(&given), &bytes))
+                        .await
+                        .map_err(|e| not_kept(&e))?;
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                share.files.push(SharedFile { name, kind, size });
+            }
+            "title" | "text" | "url" => {
+                let bytes = limited(&mut field, MAX_TEXT).await?.ok_or_else(|| {
+                    Refusal(
+                        StatusCode::PAYLOAD_TOO_LARGE,
+                        format!("a shared {name} is at most {} MB", MAX_TEXT >> 20),
+                    )
+                })?;
+                let value = String::from_utf8_lossy(&bytes).trim().to_owned();
+                match name.as_str() {
+                    "title" => share.title = value,
+                    "text" => share.text = value,
+                    _ => share.url = value,
+                }
+            }
+            // Any other field is not a share's, and is passed over.
+            _ => {}
+        }
+    }
+    if share.title.is_empty()
+        && share.text.is_empty()
+        && share.url.is_empty()
+        && share.files.is_empty()
+    {
+        return Err(Refusal(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "a share needs some text, a link or a file".to_owned(),
+        ));
+    }
+    Ok(share)
+}
+
+/// `POST /share`. The share is put together in a hidden folder beside the others and renamed
+/// into place once whole, so a read never sees part of one and a refusal leaves nothing.
+async fn keep(
+    State(shares): State<Shares>,
+    headers: HeaderMap,
+    multipart: Result<Multipart, MultipartRejection>,
+) -> Response {
+    let mut multipart = match multipart {
+        Ok(multipart) => multipart,
+        Err(e) => return error(e.status(), e.body_text()),
+    };
+    {
+        let shares = shares.clone();
+        // Old shares go first, so the one being kept is never judged by a clock it was not
+        // written by.
+        let _ = blocking(move || {
+            shares.sweep();
+            Ok(())
+        })
+        .await;
+    }
+    let id = Uuid::new_v4().hyphenated().to_string();
+    let stage = shares.dir.join(format!(".{id}"));
+    let made = {
+        let stage = stage.clone();
+        blocking(move || {
+            files::write_new(&stage, RECORD, b"")?;
+            Ok(())
+        })
+        .await
+    };
+    if let Err(e) = made {
+        return not_kept(&e).into_response();
+    }
+    let kept = match take(&mut multipart, &stage).await {
+        Ok(share) => {
+            let (stage, folder) = (stage.clone(), shares.dir.join(&id));
+            blocking(move || {
+                let record = serde_json::to_vec(&share).map_err(io::Error::other)?;
+                std::fs::write(stage.join(RECORD), record)?;
+                std::fs::rename(&stage, &folder)
+            })
+            .await
+            .map_err(|e| not_kept(&e))
+        }
+        Err(refused) => Err(refused),
+    };
+    if let Err(refused) = kept {
+        let _ = blocking(move || std::fs::remove_dir_all(&stage)).await;
+        return refused.into_response();
+    }
+    let to = format!("/?share={id}");
+    if !wants_json(&headers) {
+        return Redirect::to(&to).into_response();
+    }
+    let header = |name| {
+        headers
+            .get(name)
+            .and_then(|v: &HeaderValue| v.to_str().ok())
+    };
+    let scheme = if header("x-forwarded-proto").is_some_and(|p| p.eq_ignore_ascii_case("https")) {
+        "https"
+    } else {
+        "http"
+    };
+    let host = header(header::HOST.as_str()).unwrap_or_default();
+    (
+        StatusCode::CREATED,
+        Json(serde_json::json!({ "id": id, "url": format!("{scheme}://{host}{to}") })),
+    )
+        .into_response()
+}
+
+/// Whether the caller asked for JSON in place of the redirect.
+fn wants_json(headers: &HeaderMap) -> bool {
+    headers
+        .get_all(header::ACCEPT)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .any(|t| {
+            t.split(';')
+                .next()
+                .is_some_and(|t| t.trim().eq_ignore_ascii_case("application/json"))
+        })
+}
+
+/// Share `id`'s record, when it is kept.
+async fn record(shares: &Shares, id: &str) -> Option<(PathBuf, Share)> {
+    let folder = shares.kept(id)?;
+    blocking(move || {
+        let bytes = std::fs::read(folder.join(RECORD))?;
+        let share = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
+        Ok((folder, share))
+    })
+    .await
+    .ok()
+}
+
+/// `GET /api/shares/{id}`.
+async fn read(State(shares): State<Shares>, UrlPath(id): UrlPath<String>) -> Response {
+    match record(&shares, &id).await {
+        Some((_, share)) => Json(share).into_response(),
+        None => not_found(),
+    }
+}
+
+/// `GET /api/shares/{id}/files/{n}`. The bytes go with `nosniff` and a sandbox, so a shared page
+/// opened at this address runs as no site, and never as this machine's UI.
+async fn file(
+    State(shares): State<Shares>,
+    UrlPath((id, n)): UrlPath<(String, String)>,
+) -> Response {
+    let Some((folder, share)) = record(&shares, &id).await else {
+        return not_found();
+    };
+    let Some(file) = n.parse::<usize>().ok().and_then(|n| share.files.get(n)) else {
+        return not_found();
+    };
+    // The name was written by this daemon, but is read as one name in the folder and no more.
+    if Path::new(&file.name).file_name() != Some(file.name.as_ref()) || file.name == RECORD {
+        return not_found();
+    }
+    let path = folder.join(&file.name);
+    let Ok(bytes) = blocking(move || std::fs::read(path)).await else {
+        return not_found();
+    };
+    let kind = HeaderValue::from_str(&file.kind)
+        .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream"));
+    let mut response = bytes.into_response();
+    let headers = response.headers_mut();
+    headers.insert(header::CONTENT_TYPE, kind);
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static("sandbox"),
+    );
+    response
+}
 
 #[cfg(test)]
 mod tests {
