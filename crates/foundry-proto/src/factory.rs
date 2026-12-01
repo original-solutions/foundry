@@ -953,6 +953,20 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn every_kind_in_all_round_trips_by_name_and_is_listed_once() {
+        assert!(!HostKind::ALL.is_empty());
+        for (at, kind) in HostKind::ALL.iter().enumerate() {
+            assert_eq!(kind.as_str().parse::<HostKind>(), Ok(*kind));
+            assert_eq!(kind.to_string(), kind.as_str());
+            let json = serde_json::to_string(kind).unwrap();
+            assert_eq!(json, format!("\"{}\"", kind.as_str()));
+            assert_eq!(serde_json::from_str::<HostKind>(&json).unwrap(), *kind);
+            assert!(!kind.display_name().is_empty());
+            assert!(!HostKind::ALL[..at].contains(kind), "{kind:?} twice");
+        }
+    }
+
+    #[test]
     fn a_host_kind_is_written_in_lower_case_and_read_back() {
         assert_eq!(serde_json::to_string(&HostKind::Vims).unwrap(), "\"vims\"");
         let back: HostKind = serde_json::from_str("\"vims\"").unwrap();
