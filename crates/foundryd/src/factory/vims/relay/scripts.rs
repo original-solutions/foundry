@@ -11,6 +11,9 @@ pub const EXIT_NOT_OWNER: i32 = 3;
 pub const EXIT_SESSION_EXISTS: i32 = 4;
 pub const EXIT_NOT_READY: i32 = 5;
 pub const EXIT_WORK_FOUND: i32 = 6;
+pub const EXIT_SENT_ALREADY: i32 = 7;
+
+pub const READ_LIMIT: u64 = 65536;
 
 pub fn session_dir(session: SessionId) -> String {
     format!("{ROOT}/{session}")
@@ -80,19 +83,18 @@ pub enum Access {
 macro_rules! prelude {
     () => {
         r#"umask 077
-export LC_ALL=C
 dir=$1
 name=$2
 gen=$3
 machine=$4
 shift 4
-case "$gen" in '' | *[!0-9]*) echo "the generation is not a number"; exit 2 ;; esac
-case "$machine" in '' | *[!0-9A-Za-z-]*) echo "the machine id is not an id"; exit 2 ;; esac
+case "$gen" in '' | *[!0123456789]*) echo "the generation is not a number"; exit 2 ;; esac
+case "$machine" in '' | *[!0123456789abcdef-]*) echo "the machine id is not an id"; exit 2 ;; esac
 t() {
   tmux "$@" 8>&- 9>&-
 }
 digits() {
-  case "$1" in '' | *[!0-9]*) echo "$2 is not a number"; exit 2 ;; esac
+  case "$1" in '' | *[!0123456789]*) echo "$2 is not a number"; exit 2 ;; esac
 }
 lock() {
   exec 9>> "$dir/lock" || { echo "the session's lock could not be opened"; exit 1; }
@@ -125,14 +127,17 @@ pub const FENCE_SCRIPT: &str = concat!(
     "# foundry-fence\n",
     prelude!(),
     r#"higher() {
-  [ "${#1}" -gt "${#2}" ] || { [ "${#1}" -eq "${#2}" ] && [[ "$1" > "$2" ]]; }
+  [ "${#1}" -gt "${#2}" ] || { [ "${#1}" -eq "${#2}" ] && (export LC_ALL=C; [[ "$1" > "$2" ]]); }
 }
 may() {
   og=
   om=
   [ -s "$dir/owner" ] || return 0
   read -r og om < "$dir/owner"
-  case "$og" in '' | *[!0-9]*) return 0 ;; esac
+  case "$og" in '' | *[!0123456789]*) return 0 ;; esac
+  if [ "$og" = "$gen" ] && [ "$om" = "$machine" ]; then
+    return 0
+  fi
   higher "$gen" "$og"
 }
 refuse() {
@@ -193,29 +198,11 @@ echo launched
 "#
 );
 
-pub const PROMPT_SCRIPT: &str = concat!(
-    "# foundry-prompt\n",
-    prelude!(),
-    r#"owned
-running
-t load-buffer -b "$name" - 2>&1 || { echo "the prompt could not be loaded"; exit 1; }
-t paste-buffer -p -d -b "$name" -t "$name" 2>&1 || { echo "the prompt could not be pasted"; exit 1; }
-t send-keys -t "$name" Enter 2>&1 || { echo "the prompt was pasted and Enter could not be typed"; exit 1; }
-echo prompted
-"#
-);
-
-pub const SEND_SCRIPT: &str = concat!(
-    "# foundry-send\n",
-    prelude!(),
-    r#"n=$1
-want=$2
-body=$3
-digits "$n" "the message"
-digits "$want" "the prompt count"
-owned
-running
-guard=$(cat <<'FOUNDRY_GUARD'
+macro_rules! guard {
+    () => {
+        r#"journal_state() {
+  local guard
+  guard=$(cat <<'FOUNDRY_GUARD'
 import json
 import sys
 
@@ -232,6 +219,12 @@ def whole_lines(chunk):
             continue
         if isinstance(line, dict):
             yield line
+
+
+def prompts(chunk):
+    return sum(
+        1 for line in whole_lines(chunk) if line.get("hook_event_name") == "UserPromptSubmit"
+    )
 
 
 def last_word(message):
@@ -260,11 +253,9 @@ try:
         launched = int(mark.read().strip() or "0")
 except (FileNotFoundError, ValueError):
     launched = 0
-prompts = sum(
-    1 for line in whole_lines(data) if line.get("hook_event_name") == "UserPromptSubmit"
-)
+since_launch = data[launched:]
 state = "starting"
-for line in whole_lines(data[launched:]):
+for line in whole_lines(since_launch):
     if state == "finished":
         break
     hook = line.get("hook_event_name")
@@ -290,14 +281,53 @@ for line in whole_lines(data[launched:]):
             state = "working"
         else:
             state = "idle"
-print(state, prompts)
+print(state, prompts(data), prompts(since_launch))
 FOUNDRY_GUARD
 )
-read -r state count <<< "$(python3 -c "$guard" "$dir/events.ndjson" "$dir/launch-offset" < /dev/null)"
-if [ -z "$count" ]; then
-  echo "the journal could not be read"
-  exit 1
+  read -r state count since <<< "$(python3 -c "$guard" "$dir/events.ndjson" "$dir/launch-offset" < /dev/null)"
+  if [ -z "$since" ]; then
+    echo "the journal could not be read"
+    exit 1
+  fi
+}
+"#
+    };
+}
+
+pub const PROMPT_SCRIPT: &str = concat!(
+    "# foundry-prompt\n",
+    prelude!(),
+    guard!(),
+    r#"owned
+running
+journal_state
+if [ "$state" != idle ] || [ "$since" != 0 ]; then
+  echo "the session is $state with $since prompts since its launch, so the first prompt was not typed"
+  exit 5
 fi
+t load-buffer -b "$name" - 2>&1 || { echo "the prompt could not be loaded"; exit 1; }
+if ! mkdir "$dir/prompted" 2> /dev/null; then
+  echo "the first prompt was typed already"
+  exit 7
+fi
+t paste-buffer -p -d -b "$name" -t "$name" 2>&1 || { echo "the prompt could not be pasted"; exit 1; }
+t send-keys -t "$name" Enter 2>&1 || { echo "the prompt was pasted and Enter could not be typed"; exit 1; }
+echo prompted
+"#
+);
+
+pub const SEND_SCRIPT: &str = concat!(
+    "# foundry-send\n",
+    prelude!(),
+    guard!(),
+    r#"n=$1
+want=$2
+body=$3
+digits "$n" "the message"
+digits "$want" "the prompt count"
+owned
+running
+journal_state
 if [ "$state" != idle ] || [ "$count" != "$want" ]; then
   echo "the session is $state with $count prompts, not idle with $want, so message $n was not sent"
   exit 5
@@ -313,6 +343,10 @@ if [ "$body" = body ]; then
     echo "the body of message $n could not be written"
     exit 1
   fi
+fi
+if ! mkdir "$dir/sent-$n" 2> /dev/null; then
+  echo "message $n was typed already"
+  exit 7
 fi
 t send-keys -l -t "$name" -- "$line" 2>&1 || { echo "the line of message $n could not be typed"; exit 1; }
 t send-keys -t "$name" Enter 2>&1 || { echo "the line of message $n was typed and Enter could not be"; exit 1; }
@@ -360,7 +394,9 @@ pub const READ_SCRIPT: &str = concat!(
     "# foundry-read\n",
     prelude!(),
     r#"offset=$1
+limit=$2
 digits "$offset" "the offset"
+digits "$limit" "the limit"
 owned
 if activity=$(t display-message -p -t "$name" '#{window_activity}' 2> /dev/null) && [ -n "$activity" ]; then
   echo "pane $activity"
@@ -369,7 +405,8 @@ else
 fi
 journal="$dir/events.ndjson"
 if [ -f "$journal" ]; then
-  tail -c +"$((offset + 1))" "$journal" || exit 1
+  head -c "$((offset + limit))" "$journal" | tail -c +"$((offset + 1))"
+  [ "${PIPESTATUS[0]}${PIPESTATUS[1]}" = 00 ] || exit 1
 fi
 "#
 );
@@ -387,7 +424,7 @@ if [ -n "$branch" ] && git show-ref --verify --quiet "refs/heads/$branch"; then
 fi
 head=$(git rev-parse --verify HEAD 2>&1) || { echo "the checkout has no HEAD: $head"; exit 1; }
 heads+=("$head")
-status="$dir/.check-status"
+status=$(mktemp "$dir/.check-status.XXXXXX") || { echo "the check could not make its file"; exit 1; }
 git status --porcelain=v1 -z --untracked-files=all > "$status" 2>&1 || {
   cat "$status"
   rm -f "$status"
@@ -536,7 +573,7 @@ pub fn read_exec(caller: &Caller, offset: u64) -> Exec {
         READ_SCRIPT,
         "foundry-read",
         caller,
-        vec![offset.to_string()],
+        vec![offset.to_string(), READ_LIMIT.to_string()],
         Vec::new(),
     )
 }
@@ -559,13 +596,22 @@ pub struct Reading<'a> {
 
 impl<'a> Reading<'a> {
     pub fn read(logs: &'a str) -> Option<Self> {
-        let (first, journal) = logs.split_once('\n')?;
-        let pane = match first.split_once(' ') {
-            None if first == "nopane" => None,
-            Some(("pane", activity)) => Some(activity.trim().parse().ok()?),
-            _ => return None,
-        };
-        Some(Self { pane, journal })
+        let mut rest = logs;
+        while let Some((line, after)) = rest.split_once('\n') {
+            let pane = match line.split_once(' ') {
+                None if line == "nopane" => Some(None),
+                Some(("pane", activity)) => activity.trim().parse().ok().map(Some),
+                _ => None,
+            };
+            if let Some(pane) = pane {
+                return Some(Self {
+                    pane,
+                    journal: after,
+                });
+            }
+            rest = after;
+        }
+        None
     }
 }
 

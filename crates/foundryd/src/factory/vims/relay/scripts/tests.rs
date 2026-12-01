@@ -73,7 +73,10 @@ case "$command" in
       for word in "${words[@]}"; do printf '<%s>' "$word" >> "$state/typed"; done
     fi
     ;;
-  capture-pane) running "$target"; cat "$state/screen" 2> /dev/null ;;
+  capture-pane)
+    running "$target"
+    if [ -e "$state/screen" ]; then cat "$state/screen"; fi
+    ;;
   display-message) running "$target"; printf '%s\n' "${FAKE_TMUX_ACTIVITY:-1764590400}" ;;
   attach-session)
     running "$target"
