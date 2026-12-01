@@ -901,6 +901,9 @@ fn a_round_whose_gate_key_or_path_is_not_known_makes_no_gate() {
         .unwrap();
     rig.on("templates show", TEMPLATE);
     rig.on("connection list", CONNECTIONS);
+    let looked = rig.calls_of("operation list").len();
+    assert_eq!(Worker::gate_room(&rig.worker(), &run(), 1), Ok(()));
+    assert_eq!(rig.calls_of("operation list").len(), looked);
     let Err(WorkerError::Failed(said)) =
         rig.worker().create(VIMS, gate_request(1, HEAD, commands()))
     else {
@@ -930,7 +933,7 @@ fn a_round_whose_gate_key_or_path_is_not_known_makes_no_gate() {
         rig.worker().create(VIMS, gate_request(1, HEAD, commands())),
         Err(WorkerError::Failed(_))
     ));
-    assert!(rig.fake.calls().is_empty());
+    assert_eq!(rig.commands(), ["operation list"]);
 }
 
 #[test]
@@ -1633,4 +1636,700 @@ fn a_gate_s_create_refused_for_quota_waits_and_is_sent_again_closed_from_its_rec
     assert_eq!(entry.gate_path.as_deref(), Some("workspace/widgets"));
     assert_eq!(entry.grant_connection.as_deref(), Some("conn_gh"));
     assert_eq!(settle(&rig, 1, 10), SetupState::Done);
+}
+
+const BUILD_KEY: &str = "foundry/acme__widgets__7__1/build/create/1";
+
+fn old_build(rig: &Rig) {
+    rig.fake.on("new", Reply::ok(NEW_OP));
+    let _ = rig
+        .fake
+        .new_workspace("golden:old999", Egress::Open, BUILD_KEY);
+    rig.on(
+        "show",
+        r#"{"workspace":{"id":"wsp_1","status":"running","versions":{"base":{"variantDigest":"sha256:old999"}}}}"#,
+    );
+}
+
+fn paced_with_gate_template(rig: &Rig, state: Arc<VimsState>) -> VimsWorker<'_> {
+    with_gate_template_state(rig, state)
+        .with_wall(rig.wall())
+        .paced(paced_room(100, 100))
+}
+
+#[test]
+fn a_takeover_with_no_record_that_finds_the_build_by_its_key_waits_on_a_gate_key_it_cannot_recover()
+{
+    let rig = Rig::new();
+    old_build(&rig);
+    let state: Arc<VimsState> = Arc::default();
+    let worker = paced_with_gate_template(&rig, state.clone());
+    worker.create(VIMS, new_branch("fac/7-1", "main")).unwrap();
+    let entry = rig.entry();
+    assert_eq!(entry.source, "golden:old999");
+    assert_eq!(entry.vims_id.as_deref(), Some("wsp_1"));
+    assert_eq!(entry.gate_source, None);
+    assert_eq!(entry.gate_path, None);
+    assert!(rig.calls_of("templates show").is_empty());
+    let Err(reason) = Worker::gate_room(&worker, &run(), 1) else {
+        panic!("the gate waits for a key nobody can show");
+    };
+    assert!(reason.contains("gate key"), "{reason}");
+    rig.fake.on("operation list", Reply::timeout());
+    let next_pass = paced_with_gate_template(&rig, state.clone());
+    let Err(reason) = Worker::gate_room(&next_pass, &run(), 1) else {
+        panic!("a gate key Vims cannot be asked for waits");
+    };
+    assert!(reason.contains("gate key"), "{reason}");
+    assert!(reason.contains("could not be asked"), "{reason}");
+    let place = Worker::host_place(&worker, &run()).expect("the run has a place");
+    assert!(place.excused.is_empty(), "{place:?}");
+    assert_eq!(rig.calls_of("new").len(), 1);
+    assert!(rig.calls_of("templates show").is_empty());
+    assert_eq!(rig.record().len(), 1);
+    let _ = worker.keep(build_id());
+    let listed = Worker::to_remove(&worker).unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].run, run());
+}
+
+#[test]
+fn a_takeover_that_finds_a_gate_s_create_refused_for_quota_sends_the_next_attempt_once_closed_from_the_round_s_key()
+ {
+    let rig = Rig::new();
+    round(&rig);
+    rig.fake.when(
+        "new",
+        &key_of(1, "create"),
+        Reply::refused("QUOTA_EXCEEDED", "the quota is spent"),
+    );
+    let _ = rig
+        .fake
+        .new_workspace("golden:abc123", Egress::Closed, &key_of(1, "create"));
+    rig.on("connection list", CONNECTIONS);
+    let gate_news = || {
+        rig.calls_of("new")
+            .into_iter()
+            .filter(|c| c.key().is_some_and(|k| k.contains("/g1/")))
+            .collect::<Vec<_>>()
+    };
+    let state: Arc<VimsState> = Arc::default();
+    rig.worker_with(state.clone())
+        .create(VIMS, gate_request(1, HEAD, commands()))
+        .unwrap();
+    assert_eq!(gate_entry(&rig, 1).attempts["create"], 2);
+    let pass = |now: u64, slot: bool| {
+        let worker = rig.worker_with(state.clone()).paced(paced_room(100, now));
+        if slot {
+            Worker::grant(&worker, &run());
+        }
+        worker.advance(gate_id(1)).unwrap();
+    };
+    pass(100, true);
+    pass(101, true);
+    pass(160, false);
+    assert_eq!(gate_news().len(), 1);
+    rig.fake.when(
+        "new",
+        "foundry/acme__widgets__7__1/g1/create/2",
+        Reply::ok(r#"{"id":"op_g1new","status":"running","workspaceId":"wsp_g1"}"#),
+    );
+    pass(161, true);
+    let news = gate_news();
+    assert_eq!(news.len(), 2, "{news:#?}");
+    assert_eq!(
+        news[1].key(),
+        Some("foundry/acme__widgets__7__1/g1/create/2")
+    );
+    assert_eq!(
+        news[1].argv()[..4],
+        ["new", "golden:abc123", "--egress", "closed"]
+    );
+}
+
+#[test]
+fn a_takeover_that_finds_a_feedback_or_resume_create_adopts_it_from_its_own_shape_and_waits_on_its_gate_key()
+ {
+    for (name, branch) in [
+        (feedback_name(&run(), 1), "feature/x"),
+        (resume_name(&run(), 1), "fac/7-1"),
+    ] {
+        let rig = Rig::new();
+        rig.hub.tip("fac/7-1", BRANCH);
+        rig.script_build(0);
+        rig.fake
+            .when("templates show", "widgets-gate", Reply::ok(GATE_TEMPLATE));
+        with_gate_template(&rig)
+            .create(VIMS, new_branch("fac/7-1", "main"))
+            .unwrap();
+        removed_build(&rig);
+        let request = existing(&name, branch);
+        let role = role_of(&run(), &name).unwrap();
+        let created = key(&run(), role, &Step::Create, 1);
+        rig.fake.on(
+            "new",
+            Reply::ok(r#"{"id":"op_r","status":"running","workspaceId":"wsp_r"}"#),
+        );
+        let _ = rig
+            .fake
+            .new_workspace("golden:old999", Egress::Open, &created);
+        rig.fake.when(
+            "show",
+            "wsp_r",
+            Reply::ok(
+                r#"{"workspace":{"id":"wsp_r","status":"running","versions":{"base":{"variantDigest":"sha256:old999"}}}}"#,
+            ),
+        );
+        let news = rig.calls_of("new").len();
+        let worker = with_gate_template_state(&rig, Arc::default());
+        worker.create(VIMS, request).unwrap();
+        assert_eq!(rig.calls_of("new").len(), news, "{name}");
+        let held = rig.record();
+        assert_eq!(held.len(), 1, "{name}");
+        let entry = &held[0];
+        assert_eq!(entry.role, role, "{name}");
+        assert_eq!(entry.vims_id.as_deref(), Some("wsp_r"), "{name}");
+        assert_eq!(entry.source, "golden:old999", "{name}");
+        assert_eq!(entry.commit, BRANCH, "{name}");
+        assert_eq!(entry.setup.len(), 3, "{name}: {:?}", entry.setup);
+        assert_eq!(entry.setup[2], "npm ci", "{name}");
+        assert_eq!(entry.gate_source, None, "{name}");
+        let Err(reason) = Worker::gate_room(&worker, &run(), 1) else {
+            panic!("{name}: the round's gate waits for its key");
+        };
+        assert!(reason.contains("gate key"), "{name}: {reason}");
+    }
+}
+
+#[test]
+fn a_gate_record_from_before_provision_counts_with_only_its_create_is_no_found_gate_and_runs_nothing_more()
+ {
+    let rig = Rig::new();
+    round(&rig);
+    script_gate(&rig, 1, &[]);
+    rig.worker()
+        .create(VIMS, gate_request(1, HEAD, commands()))
+        .unwrap();
+    rig.worker()
+        .write_entry(&run(), Role::Gate(1), |e| {
+            e.provisions = None;
+            e.grant_connection = None;
+            e.attempts = BTreeMap::from([("create".to_owned(), 1)]);
+        })
+        .unwrap();
+    assert!(!gate_entry(&rig, 1).source.is_empty());
+    let calls = rig.fake.calls().len();
+    rig.worker().advance(gate_id(1)).unwrap();
+    let SetupState::CouldNotRun { reason } = rig.state.setup(gate_id(1)) else {
+        panic!("a gate record with no provision count runs nothing more");
+    };
+    assert!(reason.contains("provision count"), "{reason}");
+    assert_eq!(rig.fake.calls().len(), calls);
+}
+
+#[test]
+fn a_takeover_with_no_gate_template_makes_the_build_s_digest_the_round_s_one_key() {
+    let rig = Rig::new();
+    old_build(&rig);
+    rig.on("templates show", TEMPLATE);
+    let worker = rig.worker_with(Arc::default());
+    worker.create(VIMS, new_branch("fac/7-1", "main")).unwrap();
+    let entry = rig.entry();
+    assert_eq!(entry.source, "golden:old999");
+    assert_eq!(entry.gate_source.as_deref(), Some("golden:old999"));
+    assert_eq!(entry.gate_path.as_deref(), Some("workspace/widgets"));
+    assert_eq!(rig.calls_of("new").len(), 1);
+}
+
+#[test]
+fn a_gate_key_found_by_the_gate_s_own_create_is_taken_and_the_round_s_key_waits_no_longer() {
+    let rig = Rig::new();
+    old_build(&rig);
+    let worker = paced_with_gate_template(&rig, Arc::default());
+    worker.create(VIMS, new_branch("fac/7-1", "main")).unwrap();
+    rig.fake.when(
+        "new",
+        &key_of(1, "create"),
+        Reply::ok(r#"{"id":"op_g1new","status":"running","workspaceId":"wsp_g1"}"#),
+    );
+    let _ = rig
+        .fake
+        .new_workspace("golden:gate9", Egress::Closed, &key_of(1, "create"));
+    assert_eq!(Worker::gate_room(&worker, &run(), 1), Ok(()));
+    rig.fake.when(
+        "show",
+        "wsp_g1",
+        Reply::ok(
+            r#"{"workspace":{"id":"wsp_g1","status":"running","versions":{"base":{"variantDigest":"sha256:gate9"}}}}"#,
+        ),
+    );
+    rig.fake
+        .when("templates show", "widgets-gate", Reply::ok(GATE_TEMPLATE));
+    rig.on("connection list", CONNECTIONS);
+    let news = rig.calls_of("new").len();
+    paced_with_gate_template(&rig, Arc::default())
+        .create(VIMS, gate_request(1, HEAD, commands()))
+        .unwrap();
+    assert_eq!(rig.calls_of("new").len(), news, "no second gate workspace");
+    let gate = gate_entry(&rig, 1);
+    assert_eq!(gate.source, "golden:gate9");
+    assert_eq!(gate.vims_id.as_deref(), Some("wsp_g1"));
+    assert_eq!(gate.gate_path.as_deref(), Some("workspace/gated"));
+    let build = rig.entry();
+    assert_eq!(build.gate_source.as_deref(), Some("golden:gate9"));
+    assert_eq!(build.gate_path.as_deref(), Some("workspace/gated"));
+}
+
+#[test]
+fn a_takeover_after_the_template_moved_makes_the_gate_from_the_key_the_first_holder_wrote() {
+    let rig = Rig::new();
+    rig.script_build(0);
+    rig.fake
+        .when("templates show", "widgets-gate", Reply::ok(GATE_TEMPLATE));
+    with_gate_template(&rig)
+        .create(VIMS, new_branch("fac/7-1", "main"))
+        .unwrap();
+    rig.fake.when(
+        "templates show",
+        "widgets-gate",
+        Reply::ok(GATE_TEMPLATE.replace("golden:gate9", "golden:moved")),
+    );
+    script_gate(&rig, 1, &[]);
+    with_gate_template_state(&rig, Arc::default())
+        .create(VIMS, gate_request(1, HEAD, commands()))
+        .unwrap();
+    let new = call_keyed(&rig, &key_of(1, "create"));
+    assert_eq!(
+        new.argv()[..4],
+        ["new", "golden:gate9", "--egress", "closed"]
+    );
+    assert_eq!(gate_entry(&rig, 1).source, "golden:gate9");
+}
+
+fn old_gate(rig: &Rig, listing: &str) {
+    rig.fake
+        .when("new", &key_of(1, "create"), Reply::ok(listing));
+    let _ = rig
+        .fake
+        .new_workspace("golden:gate9", Egress::Closed, &key_of(1, "create"));
+}
+
+const GATE_SHOWN: &str = r#"{"workspace":{"id":"wsp_g1","status":"running","versions":{"base":{"variantDigest":"sha256:gate9"}}}}"#;
+const GATE_NEW: &str = r#"{"id":"op_g1new","status":"running","workspaceId":"wsp_g1"}"#;
+
+#[test]
+fn a_gate_vims_made_whose_checks_then_refuse_is_recorded_could_not_run_and_removed() {
+    let rig = Rig::new();
+    round(&rig);
+    old_gate(&rig, GATE_NEW);
+    rig.fake.when("show", "wsp_g1", Reply::ok(GATE_SHOWN));
+    rig.on(
+        "connection list",
+        r#"[{"id":"conn_slack","provider":"slack"}]"#,
+    );
+    rig.on("templates show", TEMPLATE);
+    let news = rig.calls_of("new").len();
+    let state: Arc<VimsState> = Arc::default();
+    let id = rig
+        .worker_with(state.clone())
+        .create(VIMS, gate_request(1, HEAD, commands()))
+        .expect("a gate Vims made is never answered as a refusal that made nothing");
+    assert_eq!(id, gate_id(1));
+    assert_eq!(rig.calls_of("new").len(), news);
+    assert_eq!(gate_entry(&rig, 1).vims_id.as_deref(), Some("wsp_g1"));
+    assert!(matches!(
+        state.setup(gate_id(1)),
+        SetupState::CouldNotRun { .. }
+    ));
+    rig.fake.when(
+        "operation show",
+        "op_g1new",
+        Reply::ok(r#"{"id":"op_g1new","status":"succeeded","workspaceId":"wsp_g1"}"#),
+    );
+    rig.fake.when(
+        "remove",
+        &key_of(1, "remove"),
+        Reply::ok(running("op_gone")),
+    );
+    rig.worker_with(state).archive(gate_id(1)).unwrap();
+    assert_eq!(rig.calls_of("remove")[0].argv()[1], "wsp_g1");
+}
+
+#[test]
+fn a_gate_key_found_late_is_the_gate_s_own_and_the_round_s_only_when_it_has_none() {
+    let rig = Rig::new();
+    rig.fake
+        .on("new", Reply::ok(r#"{"id":"op_new","status":"running"}"#));
+    let _ = rig
+        .fake
+        .new_workspace("golden:old999", Egress::Open, BUILD_KEY);
+    rig.on("operation show", r#"{"id":"op_new","status":"running"}"#);
+    let state: Arc<VimsState> = Arc::default();
+    with_gate_template_state(&rig, state.clone())
+        .create(VIMS, new_branch("fac/7-1", "main"))
+        .unwrap();
+    assert_eq!(rig.entry().source, "");
+    rig.on("operation show", NEW_DONE);
+    rig.on("templates show", TEMPLATE);
+    rig.on(
+        "show",
+        r#"{"workspace":{"id":"wsp_1","status":"running","versions":{"base":{"variantDigest":"sha256:old999"}}}}"#,
+    );
+    with_gate_template_state(&rig, state.clone())
+        .advance(build_id())
+        .unwrap();
+    let build = rig.entry();
+    assert_eq!(build.source, "golden:old999");
+    assert_eq!(build.gate_source, None);
+    old_gate(&rig, r#"{"id":"op_g1new","status":"running"}"#);
+    rig.on("operation show", r#"{"id":"op_g1new","status":"running"}"#);
+    rig.fake
+        .when("templates show", "widgets-gate", Reply::ok(GATE_TEMPLATE));
+    rig.on("connection list", CONNECTIONS);
+    with_gate_template_state(&rig, state.clone())
+        .create(VIMS, gate_request(1, HEAD, commands()))
+        .unwrap();
+    assert_eq!(gate_entry(&rig, 1).source, "");
+    assert_eq!(rig.entry().gate_source, None);
+    rig.on(
+        "operation show",
+        r#"{"id":"op_g1new","status":"succeeded","workspaceId":"wsp_g1"}"#,
+    );
+    rig.fake.when("show", "wsp_g1", Reply::ok(GATE_SHOWN));
+    with_gate_template_state(&rig, state)
+        .advance(gate_id(1))
+        .unwrap();
+    assert_eq!(gate_entry(&rig, 1).source, "golden:gate9");
+    let build = rig.entry();
+    assert_eq!(build.gate_source.as_deref(), Some("golden:gate9"));
+    assert_eq!(build.gate_path.as_deref(), Some("workspace/gated"));
+}
+
+#[test]
+fn the_lease_guard_is_checked_right_before_a_gate_s_create_grant_and_its_removal() {
+    use super::turns::{Seen, Tapped, Watching, assert_checked_before_changes};
+    let rig = Rig::new();
+    round(&rig);
+    script_gate(&rig, 1, &[]);
+    let log: Arc<Mutex<Vec<Seen>>> = Arc::default();
+    let guard = Watching {
+        log: log.clone(),
+        store: rig.store.clone(),
+    };
+    let worker = || {
+        VimsWorker::read(
+            Some(Arc::new(Tapped {
+                inner: rig.fake.clone(),
+                log: log.clone(),
+                store: rig.store.clone(),
+            })),
+            rig.state.clone(),
+            &rig.store,
+            &guard,
+            &rig.hub,
+            Rig::scope(),
+        )
+        .unwrap()
+    };
+    worker()
+        .create(VIMS, gate_request(1, HEAD, commands()))
+        .unwrap();
+    for _ in 0..10 {
+        if rig.state.setup(gate_id(1)) != SetupState::Running {
+            break;
+        }
+        worker().advance(gate_id(1)).unwrap();
+    }
+    assert_eq!(rig.state.setup(gate_id(1)), SetupState::Done);
+    assert_checked_before_changes(
+        &log.lock().unwrap(),
+        &[
+            "new",
+            "exec",
+            "workspace turn-grant put",
+            "workspace turn-grant rm",
+        ],
+    );
+}
+
+#[test]
+fn a_found_gate_whose_show_fails_once_is_completed_by_advance_with_no_second_new() {
+    let rig = Rig::new();
+    round(&rig);
+    old_gate(&rig, GATE_NEW);
+    rig.fake.when("show", "wsp_g1", Reply::timeout());
+    rig.on("connection list", CONNECTIONS);
+    rig.on("templates show", TEMPLATE);
+    let news = rig.calls_of("new").len();
+    let state: Arc<VimsState> = Arc::default();
+    let first = rig
+        .worker_with(state.clone())
+        .create(VIMS, gate_request(1, HEAD, commands()));
+    assert!(
+        matches!(first, Err(WorkerError::Unreachable(_))),
+        "{first:?}"
+    );
+    let held = gate_entry(&rig, 1);
+    assert_eq!(held.vims_id.as_deref(), Some("wsp_g1"));
+    assert_eq!(held.commit, HEAD);
+    assert_eq!(held.setup.len(), 4);
+    rig.fake.when("show", "wsp_g1", Reply::ok(GATE_SHOWN));
+    rig.on("connection list", CONNECTIONS);
+    rig.fake.when(
+        "operation show",
+        "op_g1new",
+        Reply::ok(r#"{"id":"op_g1new","status":"succeeded","workspaceId":"wsp_g1"}"#),
+    );
+    rig.worker_with(state).advance(gate_id(1)).unwrap();
+    let done = gate_entry(&rig, 1);
+    assert_eq!(done.source, "golden:gate9");
+    assert_eq!(done.provisions, Some(1));
+    assert_eq!(done.grant_connection.as_deref(), Some("conn_gh"));
+    assert_eq!(rig.calls_of("new").len(), news);
+}
+
+#[test]
+fn a_found_gate_s_provision_and_gate_commands_an_earlier_holder_sent_are_not_adopted() {
+    let rig = Rig::new();
+    round(&rig);
+    old_gate(&rig, GATE_NEW);
+    rig.fake.when("show", "wsp_g1", Reply::ok(GATE_SHOWN));
+    rig.on("connection list", CONNECTIONS);
+    rig.on("templates show", TEMPLATE);
+    rig.fake.when(
+        "operation show",
+        "op_g1new",
+        Reply::ok(r#"{"id":"op_g1new","status":"succeeded","workspaceId":"wsp_g1"}"#),
+    );
+    for (step, op) in [("provision:1", "op_p"), ("gate:1", "op_t")] {
+        rig.fake
+            .when("exec", &key_of(1, step), Reply::ok(running(op)));
+        let old = Exec {
+            cwd: None,
+            timeout_seconds: None,
+            no_wait: true,
+            argv: vec!["bash".into(), "-lc".into(), "an older command".into()],
+            stdin: Vec::new(),
+        };
+        rig.fake.exec("wsp_g1", &old, &key_of(1, step)).unwrap();
+    }
+    let execs = rig.calls_of("exec").len();
+    let state: Arc<VimsState> = Arc::default();
+    rig.worker_with(state.clone())
+        .create(VIMS, gate_request(1, HEAD, commands()))
+        .unwrap();
+    rig.worker()
+        .write_entry(&run(), Role::Gate(1), |e| {
+            for step in ["grant", "fetch", "ungrant", "checkout", "provision:1"] {
+                e.attempts.insert(step.into(), 1);
+            }
+        })
+        .unwrap();
+    rig.worker_with(state.clone()).advance(gate_id(1)).unwrap();
+    let SetupState::Unknown { reason } = state.setup(gate_id(1)) else {
+        panic!("the provision is not adopted");
+    };
+    assert!(reason.contains("earlier holder"), "{reason}");
+    state.set_setup(gate_id(1), SetupState::Running);
+    rig.worker()
+        .write_entry(&run(), Role::Gate(1), |e| {
+            e.attempts.insert("gate:1".into(), 1);
+        })
+        .unwrap();
+    rig.worker_with(state.clone()).advance(gate_id(1)).unwrap();
+    assert!(matches!(
+        state.setup(gate_id(1)),
+        SetupState::Unknown { .. }
+    ));
+    assert_eq!(rig.calls_of("exec").len(), execs);
+}
+
+#[test]
+fn a_gate_found_refused_for_good_could_not_run_and_sends_no_new() {
+    let rig = Rig::new();
+    round(&rig);
+    rig.fake.when(
+        "new",
+        &key_of(1, "create"),
+        Reply::refused("INVALID_ARGUMENT", "no such source"),
+    );
+    let _ = rig
+        .fake
+        .new_workspace("golden:gate9", Egress::Closed, &key_of(1, "create"));
+    rig.on("connection list", CONNECTIONS);
+    let news = rig.calls_of("new").len();
+    let state: Arc<VimsState> = Arc::default();
+    rig.worker_with(state.clone())
+        .create(VIMS, gate_request(1, HEAD, commands()))
+        .unwrap();
+    assert_eq!(rig.calls_of("new").len(), news);
+    assert!(matches!(
+        state.setup(gate_id(1)),
+        SetupState::CouldNotRun { .. }
+    ));
+}
+
+fn found_gate_waiting(rig: &Rig, state: &Arc<VimsState>) {
+    round(rig);
+    old_gate(rig, GATE_NEW);
+    rig.fake.when("show", "wsp_g1", Reply::timeout());
+    rig.on("connection list", CONNECTIONS);
+    rig.on("templates show", TEMPLATE);
+    let first = rig
+        .worker_with(state.clone())
+        .create(VIMS, gate_request(1, HEAD, commands()));
+    assert!(
+        matches!(first, Err(WorkerError::Unreachable(_))),
+        "{first:?}"
+    );
+    assert!(
+        gate_entry(rig, 1).source.is_empty(),
+        "waits to be completed"
+    );
+}
+
+#[test]
+fn a_found_gate_whose_create_vims_no_longer_shows_waits_with_its_workspace_recorded_and_sends_no_new()
+ {
+    let rig = Rig::new();
+    let state: Arc<VimsState> = Arc::default();
+    found_gate_waiting(&rig, &state);
+    let news = rig.calls_of("new").len();
+    for _ in 0..4 {
+        rig.fake
+            .when("operation list", &key_of(1, "create"), Reply::ok("[]"));
+    }
+    let later: Arc<VimsState> = Arc::default();
+    let Err(WorkerError::Unreachable(why)) = rig.worker_with(later.clone()).advance(gate_id(1))
+    else {
+        panic!("a later pass waits");
+    };
+    assert!(why.contains("no longer shows"), "{why}");
+    assert_eq!(
+        rig.worker_with(later.clone())
+            .create(VIMS, gate_request(1, HEAD, commands()))
+            .unwrap(),
+        gate_id(1)
+    );
+    assert_eq!(rig.calls_of("new").len(), news);
+    assert_eq!(gate_entry(&rig, 1).vims_id.as_deref(), Some("wsp_g1"));
+    assert_eq!(later.setup(gate_id(1)), SetupState::Running);
+}
+
+#[test]
+fn a_found_gate_completed_on_a_later_pass_whose_workspace_vims_no_longer_has_is_unknown_and_stays_recorded()
+ {
+    let rig = Rig::new();
+    let state: Arc<VimsState> = Arc::default();
+    found_gate_waiting(&rig, &state);
+    let news = rig.calls_of("new").len();
+    rig.fake.when(
+        "show",
+        "wsp_g1",
+        Reply::refused("NOT_FOUND", "no such workspace"),
+    );
+    rig.fake.when(
+        "operation show",
+        "op_g1new",
+        Reply::ok(r#"{"id":"op_g1new","status":"succeeded","workspaceId":"wsp_g1"}"#),
+    );
+    rig.worker_with(state.clone())
+        .advance(gate_id(1))
+        .expect("a workspace that is gone settles the gate");
+    let SetupState::Unknown { reason } = state.setup(gate_id(1)) else {
+        panic!("a gate whose workspace is gone has no setup to carry on");
+    };
+    assert!(reason.contains("no such workspace"), "{reason}");
+    assert_eq!(rig.calls_of("new").len(), news);
+    assert!(
+        rig.calls_of("exec")
+            .iter()
+            .all(|c| !c.argv().iter().any(|a| a.contains("/g1/")))
+    );
+    assert_eq!(gate_entry(&rig, 1).vims_id.as_deref(), Some("wsp_g1"));
+}
+
+#[test]
+fn a_lease_lost_while_a_found_gate_is_completed_is_no_gate_that_could_not_run() {
+    let rig = Rig::new();
+    let state: Arc<VimsState> = Arc::default();
+    found_gate_waiting(&rig, &state);
+    rig.fake.when(
+        "operation show",
+        "op_g1new",
+        Reply::ok(r#"{"id":"op_g1new","status":"succeeded","workspaceId":"wsp_g1"}"#),
+    );
+    rig.fake.when("show", "wsp_g1", Reply::ok(GATE_SHOWN));
+    let lost = VimsWorker::read(
+        Some(rig.spy.clone()),
+        state.clone(),
+        &rig.store,
+        &Lost,
+        &rig.hub,
+        Rig::scope(),
+    )
+    .unwrap();
+    let Err(WorkerError::Failed(why)) = lost.advance(gate_id(1)) else {
+        panic!("a lost lease is the lease's, not the gate's");
+    };
+    assert!(why.contains("lease"), "{why}");
+    assert_eq!(state.setup(gate_id(1)), SetupState::Running);
+    assert!(gate_entry(&rig, 1).source.is_empty());
+    rig.fake.when(
+        "operation show",
+        "op_g1new",
+        Reply::ok(r#"{"id":"op_g1new","status":"succeeded","workspaceId":"wsp_g1"}"#),
+    );
+    rig.fake.when("show", "wsp_g1", Reply::ok(GATE_SHOWN));
+    rig.on("connection list", CONNECTIONS);
+    rig.worker_with(state.clone()).advance(gate_id(1)).unwrap();
+    let gate = gate_entry(&rig, 1);
+    assert_eq!(gate.source, "golden:gate9");
+    assert!(gate.provisions.is_some());
+    assert_eq!(state.setup(gate_id(1)), SetupState::Running);
+}
+
+#[test]
+fn a_found_gate_s_checkout_an_earlier_holder_sent_is_adopted_since_it_is_of_the_gate_s_own_commit()
+{
+    let rig = Rig::new();
+    round(&rig);
+    old_gate(&rig, GATE_NEW);
+    rig.fake.when("show", "wsp_g1", Reply::ok(GATE_SHOWN));
+    rig.on("connection list", CONNECTIONS);
+    rig.on("templates show", TEMPLATE);
+    rig.fake.when(
+        "operation show",
+        "op_g1new",
+        Reply::ok(r#"{"id":"op_g1new","status":"succeeded","workspaceId":"wsp_g1"}"#),
+    );
+    rig.fake
+        .when("exec", &key_of(1, "checkout"), Reply::ok(running("op_c")));
+    let old = Exec {
+        cwd: None,
+        timeout_seconds: None,
+        no_wait: true,
+        argv: vec!["bash".into(), "-lc".into(), "the checkout".into()],
+        stdin: Vec::new(),
+    };
+    rig.fake
+        .exec("wsp_g1", &old, &key_of(1, "checkout"))
+        .unwrap();
+    let execs = rig.calls_of("exec").len();
+    let state: Arc<VimsState> = Arc::default();
+    rig.worker_with(state.clone())
+        .create(VIMS, gate_request(1, HEAD, commands()))
+        .unwrap();
+    rig.worker()
+        .write_entry(&run(), Role::Gate(1), |e| {
+            for step in ["grant", "fetch", "ungrant", "checkout"] {
+                e.attempts.insert(step.into(), 1);
+            }
+        })
+        .unwrap();
+    rig.fake
+        .when("operation show", "op_c", Reply::ok(running("op_c")));
+    rig.worker_with(state.clone()).advance(gate_id(1)).unwrap();
+    assert_eq!(state.setup(gate_id(1)), SetupState::Running);
+    assert_eq!(rig.calls_of("exec").len(), execs);
 }

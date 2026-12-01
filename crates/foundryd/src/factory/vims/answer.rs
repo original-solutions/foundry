@@ -21,6 +21,7 @@ pub struct Operation {
     /// Vims's error code for an operation that failed, such as `HOST_COMMAND_TIMEOUT` for a
     /// command that ran past its limit.
     pub error: Option<String>,
+    pub error_message: Option<String>,
     /// The workspace the operation made or acts on, as Vims names it (`wsp_…`).
     pub workspace: Option<String>,
 }
@@ -86,6 +87,15 @@ impl Operation {
                 &["error"],
             ],
         );
+        let error_message = text(
+            value,
+            &[
+                &["error", "message"],
+                &["errorMessage"],
+                &["error_message"],
+                &["result", "error", "message"],
+            ],
+        );
         let workspace = text(
             value,
             &[
@@ -103,6 +113,7 @@ impl Operation {
             state,
             exit_code,
             error,
+            error_message,
             workspace,
         })
     }
