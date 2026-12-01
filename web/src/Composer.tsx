@@ -95,7 +95,7 @@ export function taskName(task: string): string {
 /** The workspace of `project` already on the branch `name` makes, if there is one. */
 function holder(name: string, project: Project | undefined, workspaces: WorkspaceView[]) {
   const branch = safeBranch(name);
-  return project ? workspaces.find((w) => w.project === project.name && sameBranch(w.branch, branch)) : undefined;
+  return project ? workspaces.find((w) => w.project === project.name && w.branch !== null && sameBranch(w.branch, branch)) : undefined;
 }
 
 /** How many names a create made from a task tries before it gives up. */

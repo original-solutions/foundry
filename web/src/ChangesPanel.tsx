@@ -40,7 +40,7 @@ export const fileStatus: Record<FileChange["status"], { letter: string; title: s
 interface Target {
   id: string;
   name: string;
-  branch: string;
+  branch: string | null;
   /** The branch or commit it started from, which names it when it has no branch (`branchOf`). */
   base?: string;
   /** Its sessions, which can take the comments written on its diff. */
