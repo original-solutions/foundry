@@ -3286,16 +3286,27 @@ mod tests {
 
         #[test]
         fn a_gate_failure_within_the_whole_body_is_the_live_sessions_failure() {
-            let failure = GateFailure::Command(CommandFailure {
+            let failure = CommandFailure {
                 command: "cargo test".into(),
                 ended: Ended::Exit(101),
                 output: "y\n".repeat(BODY_LIMIT),
                 truncated: false,
-            });
+            };
             assert_eq!(
-                gate_failed_within(&failure, "/body.md", BODY_LIMIT),
-                gate_failed(&failure, "/body.md")
+                gate_failed(&GateFailure::Command(failure.clone()), "/body.md")
+                    .body
+                    .unwrap(),
+                format!("{END_WITH_DONE}\n\n{}", failure_text(&failure))
             );
+        }
+
+        #[test]
+        fn a_failure_longer_than_its_room_is_cut_from_its_start_and_the_launch_is_kept_whole() {
+            let failure = Message::new("x".into(), format!("{}end", "y".repeat(BODY_LIMIT)));
+            let body = with_gate_failure(launched(), failure).body.unwrap();
+            assert_eq!(body.len(), BODY_LIMIT);
+            assert!(body.starts_with(&launched().body.unwrap()));
+            assert!(body.ends_with("yend"));
         }
     }
 }
