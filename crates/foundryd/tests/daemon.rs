@@ -1852,13 +1852,16 @@ fn the_schedule_routes_refuse_a_request_from_another_site() {
     }
 }
 
-fn share(port: u16, host: &str, headers: &str, expect: bool) -> (u16, String) {
+fn share(port: u16, host: &str, headers: &str, expect: bool) -> (u16, bool, String) {
     use std::io::Write as _;
     let boundary = "----foundry-daemon-share";
     let body = format!(
         "--{boundary}\r\nContent-Disposition: form-data; name=\"text\"\r\n\r\nfix it\r\n--{boundary}--\r\n"
     );
     let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(30)))
+        .unwrap();
     let expect_header = if expect {
         "Expect: 100-continue\r\n"
     } else {
@@ -1875,11 +1878,16 @@ fn share(port: u16, host: &str, headers: &str, expect: bool) -> (u16, String) {
     stream.write_all(request.as_bytes()).unwrap();
     let mut answer = std::io::BufReader::new(stream.try_clone().unwrap());
     let mut head = answer_head(&mut answer);
-    if expect && head.starts_with("HTTP/1.1 100 ") {
+    let continued = head.starts_with("HTTP/1.1 100 ");
+    if expect && continued {
         stream.write_all(body.as_bytes()).unwrap();
         head = answer_head(&mut answer);
     }
-    (head.split(' ').nth(1).unwrap().parse().unwrap(), head)
+    (
+        head.split(' ').nth(1).unwrap().parse().unwrap(),
+        continued,
+        head,
+    )
 }
 
 fn answer_head(answer: &mut impl std::io::BufRead) -> String {
@@ -1913,22 +1921,14 @@ fn the_share_routes_take_a_share_sheet_and_refuse_a_request_from_another_site() 
     let here = format!("127.0.0.1:{}", fixture.port);
 
     for expect in [true, false] {
-        let (status, head) = share(fixture.port, &here, "", expect);
-        assert_eq!(status, 303, "{expect} {head}");
-        let (status, head) = share(
-            fixture.port,
-            &here,
-            "Origin: null\r\nSec-Fetch-Site: none\r\n",
-            expect,
-        );
-        assert_eq!(status, 303, "{expect} {head}");
-        let (status, head) = share(
-            fixture.port,
-            &here,
-            &format!("Origin: http://{here}\r\n"),
-            expect,
-        );
-        assert_eq!(status, 303, "{expect} {head}");
+        for headers in [
+            String::new(),
+            "Origin: null\r\nSec-Fetch-Site: none\r\n".to_owned(),
+            format!("Origin: http://{here}\r\n"),
+        ] {
+            let (status, continued, head) = share(fixture.port, &here, &headers, expect);
+            assert_eq!((status, continued), (303, expect), "{headers:?} {head}");
+        }
     }
     let kept = shares_kept(fixture.home.path());
     assert_eq!(kept.len(), 6, "{kept:?}");
@@ -1943,8 +1943,12 @@ fn the_share_routes_take_a_share_sheet_and_refuse_a_request_from_another_site() 
         ("evil.example", ""),
         ("evil.example", "Origin: null\r\nSec-Fetch-Site: none\r\n"),
     ] {
-        let (status, head) = share(fixture.port, host, headers, true);
-        assert_eq!(status, 403, "{host} {headers:?}: {head}");
+        let (status, continued, head) = share(fixture.port, host, headers, true);
+        assert_eq!(
+            (status, continued),
+            (403, false),
+            "{host} {headers:?}: {head}"
+        );
     }
     assert_eq!(shares_kept(fixture.home.path()), kept);
 
