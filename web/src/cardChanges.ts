@@ -47,8 +47,8 @@ export function useCardChanges(card: Card, onScreen: boolean) {
 }
 
 /**
- * Marks `card`'s workspace's read `query` out of date whenever one of its terminals changes state: read
- * now by a reader on screen, otherwise when one comes on screen. Not while the workspace is being
+ * Marks `card`'s workspace's read `query` out of date whenever one of its terminals changes state, once per change and from no
+ * other place: read now by a reader on screen, otherwise when one comes on screen. Not while the workspace is being
  * archived (`leaving`), nor once the read was answered 404 or 400: asking again would not change the
  * answer (`gone`).
  */
@@ -72,8 +72,8 @@ function useStaleOnChange(card: Card, leaving: boolean, query: (workspace: strin
  * (`POST /api/workspaces/{id}/pr`), under the `shippingQuery` entry the Shipping lens and the card's
  * `ShipLine` share, so a workspace on any machine of the fleet has one. Only while the card is on
  * screen: when it comes on screen, and when one of its terminals changes state (a turn that ends may
- * have pushed or opened a pull request; a card of this machine's `ShipLine` reads the same entry
- * again then). No timer, and this hook asks for no read when the window comes back into
+ * have pushed or opened a pull request; this hook is the one owner that marks the entry out of date
+ * then, and a card of this machine's `ShipLine` reads it as it does any entry marked so). No timer, and this hook asks for no read when the window comes back into
  * focus or online, since each read is a GitHub read on the owner (a card of this machine keeps its
  * `ShipLine`'s own reads of the same entry). A workspace whose read was answered 404 or 400 (see `gone`) is
  * not asked again, even by a card mounted after the cache let go of the reads no card showed, since
@@ -101,7 +101,7 @@ export function useCardPr(card: Card, onScreen: boolean): PullRequest | undefine
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
   });
-  // Even where this hook reads nothing (a run that names its pull request), for the card's `ShipLine`.
+  // Even where this hook reads nothing (a run that names its pull request): the card's `ShipLine` reads the entry it marks.
   useStaleOnChange(card, leaving, shippingQuery);
   return !told && data?.pr?.state === "open" ? data.pr : undefined;
 }
