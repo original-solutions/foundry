@@ -482,7 +482,7 @@ mod tests {
     use tokio::task::JoinHandle;
     use tokio::time::{Instant, sleep};
 
-    use super::{CALL_LIMIT, CHUNK, Chunk, Chunks, Fetcher, TICK};
+    use super::{CHUNK, Chunk, Chunks, Fetcher, TICK};
     use crate::attention::{Fleet, Item, Kind, Source as _};
     use crate::skills::bundle;
     use crate::store::Store;
@@ -767,9 +767,13 @@ mod tests {
             assert_eq!(rig.fake.froms(rig.far, &weekly.digest), [0, CHUNK]);
             assert!(rig.parts().is_empty(), "{:?}", rig.parts());
             if stalls {
-                assert_eq!(started.elapsed(), CALL_LIMIT);
+                assert_eq!(started.elapsed(), Duration::from_secs(20));
             } else {
-                assert!(started.elapsed() < CALL_LIMIT, "{:?}", started.elapsed());
+                assert!(
+                    started.elapsed() < Duration::from_secs(20),
+                    "{:?}",
+                    started.elapsed()
+                );
             }
         }
     }
@@ -1091,6 +1095,49 @@ mod tests {
         assert_eq!(rig.fake.asked().len(), 5, "{:?}", rig.fake.asked());
         assert_eq!(rig.fake.calls_of(&weekly.digest), 1);
         assert_eq!(rig.items(), [missing(&rig, &weekly)]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_bundle_this_machine_cannot_store_after_a_full_download_asks_no_other_peer() {
+        let logged = Logged::default();
+        let _capture = logged.capture();
+        let tar = bytes(17, 1000);
+        let weekly = skill("weekly-deps", &tar);
+        let rig = Rig::new(std::slice::from_ref(&weekly));
+        let blocked = bundle::path(rig.data.path(), &weekly.digest);
+        std::fs::create_dir_all(blocked.join("in-the-way")).unwrap();
+        rig.fake
+            .set(rig.near, &weekly.digest, Act::Serve(tar.clone()));
+        rig.fake.set(rig.far, &weekly.digest, Act::Serve(tar));
+        let rig = rig.run();
+
+        rig.wait(&[&weekly]).await;
+
+        assert_eq!(rig.held(&weekly), None);
+        assert!(!rig.fake.froms(rig.near, &weekly.digest).is_empty());
+        assert_eq!(rig.fake.froms(rig.far, &weekly.digest), Vec::<u64>::new());
+        assert!(rig.parts().is_empty(), "{:?}", rig.parts());
+        let warned = warned_of(&logged, &weekly);
+        assert_eq!(warned.len(), 1, "{}", logged.text());
+        let dir = bundle::dir(rig.data.path());
+        assert!(
+            warned[0].contains(&format!("cannot store the bundle in {}", dir.display())),
+            "{warned:?}"
+        );
+        assert!(!warned[0].contains("no peer gave it"), "{warned:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_skill_given_up_on_clears_as_soon_as_its_bundle_is_held() {
+        let tar = bytes(18, 1000);
+        let weekly = skill("weekly-deps", &tar);
+        let rig = Rig::new(std::slice::from_ref(&weekly));
+        rig.fetcher.want(std::slice::from_ref(&weekly.digest));
+        assert_eq!(rig.items(), [missing(&rig, &weekly)]);
+
+        bundle::store(rig.data.path(), &weekly.digest, &tar).unwrap();
+
+        assert_eq!(rig.items(), []);
     }
 
     fn missing(rig: &Rig, skill: &Skill) -> Item {
