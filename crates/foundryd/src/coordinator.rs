@@ -97,8 +97,8 @@ use foundry_proto::ids::{MachineId, ProjectId, ScheduleId};
 use foundry_proto::messages::{ANSWERS_SINCE, FACTORY_SINCE, HOSTS_SINCE, SCHEDULES_SINCE};
 use foundry_proto::record::{Record, Workspace};
 use foundry_proto::settings::{
-    Edit, EditId, Outcome, Overwritten, Schedule, SettingKey, SettingValue, SharedSettings, Stamp,
-    StampKey,
+    Edit, EditId, EditValue, Outcome, Overwritten, Schedule, SettingKey, SettingValue,
+    SharedSettings, Stamp, StampKey,
 };
 use serde::Serialize;
 use tokio::time::Instant;
@@ -1758,16 +1758,13 @@ pub fn numbered(held: &SharedSettings, edit: &Edit, me: MachineId) -> SharedSett
     let seq = held.seq.saturating_add(1);
     let mut next = held.clone();
     let key = edit.key();
-    let value = match edit {
-        // These two carry no value: the coordinator turns an accepted one into a create. Handed
-        // one raw, the schedule held stays as it is, and is never removed; for one not held
-        // there is nothing to stamp (a stamp with no value reads as removed), so the copy comes
-        // back as it was, with no new number.
-        Edit::PauseSchedule { .. } | Edit::ScheduleFired { .. } => match get(held, &key) {
+    let value = match edit.value() {
+        EditValue::AdjustsHeld => match get(held, &key) {
             Some(value) => Some(value),
             None => return held.clone(),
         },
-        _ => edit.value().map(Value::Setting),
+        EditValue::Sets(value) => Some(Value::Setting(value)),
+        EditValue::Removes => None,
     };
     put(&mut next, &key, value, Stamp { seq, by: me });
     next.seen.insert(me, seq);

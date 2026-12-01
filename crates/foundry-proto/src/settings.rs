@@ -426,28 +426,40 @@ impl Edit {
         StampKey::Setting(setting)
     }
 
-    pub fn value(&self) -> Option<SettingValue> {
+    pub fn value(&self) -> EditValue {
         match self {
-            Self::SetMachine { machine } => Some(SettingValue::Machine(machine.clone())),
-            Self::Priority { order } => Some(SettingValue::Priority(order.clone())),
-            Self::SetProject { project } => Some(SettingValue::Project(project.clone())),
-            Self::SetLimits { limits, .. } => Some(SettingValue::Limits(limits.clone())),
-            Self::SetFactory { settings } => Some(SettingValue::Factory(settings.clone())),
-            Self::SetProjectFactory { factory, .. } => {
-                Some(SettingValue::ProjectFactory(factory.clone()))
+            Self::SetMachine { machine } => EditValue::Sets(SettingValue::Machine(machine.clone())),
+            Self::Priority { order } => EditValue::Sets(SettingValue::Priority(order.clone())),
+            Self::SetProject { project } => EditValue::Sets(SettingValue::Project(project.clone())),
+            Self::SetLimits { limits, .. } => EditValue::Sets(SettingValue::Limits(limits.clone())),
+            Self::SetFactory { settings } => {
+                EditValue::Sets(SettingValue::Factory(settings.clone()))
             }
-            Self::SetHost { settings } => Some(SettingValue::Host(settings.clone())),
-            Self::SetProjectHost { host, .. } => Some(SettingValue::ProjectHost(host.clone())),
-            Self::CreateSchedule { schedule } => Some(SettingValue::Schedule(schedule.clone())),
-            Self::PauseSchedule { .. }
-            | Self::ScheduleFired { .. }
-            | Self::RemoveSchedule { .. }
+            Self::SetProjectFactory { factory, .. } => {
+                EditValue::Sets(SettingValue::ProjectFactory(factory.clone()))
+            }
+            Self::SetHost { settings } => EditValue::Sets(SettingValue::Host(settings.clone())),
+            Self::SetProjectHost { host, .. } => {
+                EditValue::Sets(SettingValue::ProjectHost(host.clone()))
+            }
+            Self::CreateSchedule { schedule } => {
+                EditValue::Sets(SettingValue::Schedule(schedule.clone()))
+            }
+            Self::PauseSchedule { .. } | Self::ScheduleFired { .. } => EditValue::AdjustsHeld,
+            Self::RemoveSchedule { .. }
             | Self::RemoveMachine { .. }
             | Self::RemoveProject { .. }
             | Self::RemoveLimits { .. }
-            | Self::Dismiss { .. } => None,
+            | Self::Dismiss { .. } => EditValue::Removes,
         }
     }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum EditValue {
+    Sets(SettingValue),
+    Removes,
+    AdjustsHeld,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
