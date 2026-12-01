@@ -19,6 +19,7 @@ pub const TICK: Duration = Duration::from_secs(15);
 pub const CALL_LIMIT: Duration = Duration::from_secs(20);
 pub const CHUNK: u64 = 2 * 1024 * 1024;
 pub const BACKGROUND: usize = 4;
+pub const LOOK: Duration = Duration::from_secs(1);
 
 const PATH: &str = "/api/skills/bundle";
 
@@ -62,6 +63,7 @@ struct State {
     given_up: BTreeSet<String>,
     running: BTreeMap<String, bool>,
     warned: BTreeMap<String, String>,
+    tried: BTreeMap<String, Instant>,
 }
 
 impl State {
@@ -176,6 +178,7 @@ impl Fetcher {
                         break;
                     }
                 }
+                () = sleep(LOOK) => {}
                 () = sleep_until(deadline) => break,
             }
         }
@@ -230,13 +233,15 @@ impl Fetcher {
         state
             .warned
             .retain(|digest, _| missing.contains_key(digest));
-        let (first, rest): (Vec<&Skill>, Vec<&Skill>) = missing
+        state.tried.retain(|digest, _| missing.contains_key(digest));
+        let (first, mut rest): (Vec<&Skill>, Vec<&Skill>) = missing
             .values()
             .filter(|skill| !state.running.contains_key(&skill.digest))
             .partition(|skill| state.first(&skill.digest));
         for skill in first {
             self.start(&mut state, skill.clone(), peers.clone(), false);
         }
+        rest.sort_by_key(|skill| state.tried.get(&skill.digest).copied());
         for skill in rest {
             if state.background() >= BACKGROUND {
                 break;
@@ -256,6 +261,7 @@ impl Fetcher {
         background: bool,
     ) {
         state.running.insert(skill.digest.clone(), background);
+        state.tried.insert(skill.digest.clone(), Instant::now());
         let running = Running {
             fetcher: Arc::clone(self),
             digest: skill.digest.clone(),
@@ -494,6 +500,7 @@ fn peers(settings: &SharedSettings, me: MachineId) -> Vec<MachineId> {
 #[cfg(test)]
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
+    use std::os::unix::fs::PermissionsExt as _;
     use std::path::PathBuf;
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, SystemTime};
@@ -506,7 +513,7 @@ mod tests {
     use tokio::task::JoinHandle;
     use tokio::time::{Instant, sleep};
 
-    use super::{CHUNK, Chunk, Chunks, Fetcher, TICK};
+    use super::{BACKGROUND, CHUNK, Chunk, Chunks, Fetcher, TICK};
     use crate::attention::{Fleet, Item, Kind, Source as _};
     use crate::skills::bundle;
     use crate::store::Store;
@@ -753,6 +760,11 @@ mod tests {
             [0, CHUNK, 2 * CHUNK]
         );
         assert!(rig.parts().is_empty(), "{:?}", rig.parts());
+        let mode = std::fs::metadata(bundle::path(rig.data.path(), &weekly.digest))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
     }
 
     #[tokio::test(start_paused = true)]
@@ -865,6 +877,86 @@ mod tests {
             [0, CHUNK, 2 * CHUNK]
         );
         assert!(rig.parts().is_empty(), "{:?}", rig.parts());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_machine_listed_but_not_in_the_priority_is_asked_after_those_in_it_and_this_one_never()
+     {
+        let tar = bytes(22, 1000);
+        let weekly = skill("weekly-deps", &tar);
+        let rig = Rig::new(std::slice::from_ref(&weekly));
+        let mut settings = rig.settings();
+        settings.priority = vec![rig.near];
+        settings.seq += 1;
+        assert!(lock(&rig.store).apply_settings(settings).unwrap());
+        rig.fake
+            .set(rig.far, &weekly.digest, Act::Serve(tar.clone()));
+        rig.fake
+            .set(rig.me, &weekly.digest, Act::Serve(tar.clone()));
+        let rig = rig.run();
+
+        rig.wait(&[&weekly]).await;
+
+        assert_eq!(rig.held(&weekly), Some(tar));
+        assert_eq!(rig.fake.froms(rig.near, &weekly.digest), [0]);
+        assert_eq!(rig.fake.froms(rig.far, &weekly.digest), [0]);
+        assert_eq!(rig.fake.froms(rig.me, &weekly.digest), Vec::<u64>::new());
+        let order: Vec<MachineId> = lock(&rig.fake.calls).iter().map(|(p, _, _)| *p).collect();
+        assert_eq!(order, [rig.near, rig.far]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn bundles_no_peer_gives_do_not_keep_the_background_slots_from_the_rest() {
+        let tars: Vec<Vec<u8>> = (0..6).map(|n| bytes(30 + n, 1000)).collect();
+        let mut skills: Vec<(Skill, Vec<u8>)> = tars
+            .into_iter()
+            .enumerate()
+            .map(|(n, tar)| (skill(&format!("skill-{n}"), &tar), tar))
+            .collect();
+        skills.sort_by(|(a, _), (b, _)| a.digest.cmp(&b.digest));
+        let live: Vec<Skill> = skills.iter().map(|(skill, _)| skill.clone()).collect();
+        let rig = Rig::new(&live);
+        for (skill, tar) in &skills[BACKGROUND..] {
+            rig.fake
+                .set(rig.near, &skill.digest, Act::Serve(tar.clone()));
+        }
+        let rig = rig.run();
+
+        rig.until("the bundles a peer gives arrive", |rig| {
+            skills[BACKGROUND..]
+                .iter()
+                .all(|(skill, _)| rig.held(skill).is_some())
+        })
+        .await;
+        for (skill, tar) in &skills[BACKGROUND..] {
+            assert_eq!(rig.held(skill).as_ref(), Some(tar));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_waiter_returns_soon_after_its_bundle_is_stored_by_an_upload() {
+        let tar = bytes(23, 1000);
+        let weekly = skill("weekly-deps", &tar);
+        let rig = Rig::new(std::slice::from_ref(&weekly)).run();
+        let upload = {
+            let (data, digest, tar) = (
+                rig.data.path().to_owned(),
+                weekly.digest.clone(),
+                tar.clone(),
+            );
+            tokio::spawn(async move {
+                sleep(Duration::from_secs(5)).await;
+                bundle::store(&data, &digest, &tar).unwrap();
+            })
+        };
+        let started = Instant::now();
+
+        rig.wait(&[&weekly]).await;
+
+        let took = started.elapsed();
+        assert!(took < Duration::from_secs(7), "{took:?}");
+        assert_eq!(rig.held(&weekly), Some(tar));
+        upload.await.unwrap();
     }
 
     fn five() -> (Vec<Skill>, Vec<Vec<u8>>) {
