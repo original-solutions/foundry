@@ -676,7 +676,7 @@ export async function saveFactorySettings(settings: FactorySettings): Promise<Fa
   return unreadable(json) ? { ...answered, model: settings.model, effort: settings.effort } : answered;
 }
 
-/** What a save of a project's factory setting answered: the setting, whether its strings are given as unreadable, and the default login the coordinator chose for a turn-on that named none (a login is no secret, so it is given in the clear). */
+/** What a save of a project's factory setting answered: the setting, whether its strings are given as unreadable, and the default login the coordinator chose for a turn-on that named none (hidden like any other string while the store reads, and given in the clear only when the answer is `unreadable`). */
 export interface ProjectFactorySaved {
   factory: ProjectFactory;
   unreadable: boolean;

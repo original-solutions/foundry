@@ -85,10 +85,10 @@
 //!   project that is on acts as its login, so an edit that keeps it on and names none is `422`, and
 //!   changes nothing: a turn-on sent again after its answer was lost gets that `422` when the first
 //!   was made, which `GET /api/factory` then shows. A turn-on that took the default login answers
-//!   it as `default_login`, in the clear even when the answer's strings are unreadable (a login is
-//!   no secret); an edit that named logins answers none.
+//!   it as `default_login`, hidden like any other string while the store reads and given in the clear
+//!   only when the answer is `unreadable`; an edit that named logins answers none.
 //!   A refusal's answer is `{error, field}`, `field` the key of the field it names: `logins` for
-//!   `login` and `logins` sent together, a login that is none, a project that is on with none
+//!   `login` and `logins` sent together, a login that is not one (`secrets::LOGIN_RULE`), a project that is on with none
 //!   named, and a turn-on the coordinator has no default login for; `on` for a turn-on of a repo
 //!   that is not on GitHub over HTTPS, and for the coordinator's `409` of a fleet switch turned on
 //!   beside the host switch. A body of another shape, a project not held and a `503` name none. Any other edit goes through
