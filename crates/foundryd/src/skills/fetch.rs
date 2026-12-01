@@ -198,7 +198,7 @@ impl Fetcher {
     }
 
     fn holds(&self, digest: &str) -> bool {
-        bundle::is_digest(digest) && bundle::path(&self.data_dir, digest).is_file()
+        held(&self.data_dir, digest)
     }
 
     async fn tick(self: &Arc<Self>) {
@@ -209,12 +209,16 @@ impl Fetcher {
                 return;
             }
         };
-        let missing = {
-            let (data_dir, settings) = (self.data_dir.clone(), settings.clone());
-            tokio::task::spawn_blocking(move || tidy(&data_dir, &settings)).await
+        let asked: BTreeSet<String> = {
+            let state = lock(&self.state);
+            state.given_up.union(&state.wanted).cloned().collect()
         };
-        let missing = match missing {
-            Ok(missing) => missing,
+        let scan = {
+            let (data_dir, settings) = (self.data_dir.clone(), settings.clone());
+            tokio::task::spawn_blocking(move || tidy(&data_dir, &settings, asked)).await
+        };
+        let (missing, held) = match scan {
+            Ok(scan) => scan,
             Err(e) => {
                 tracing::warn!("skills: the scan for missing bundles failed: {e}");
                 return;
@@ -222,15 +226,13 @@ impl Fetcher {
         };
         let peers = peers(&settings, self.me);
         let mut state = lock(&self.state);
-        state.given_up.retain(|digest| !self.holds(digest));
+        state.given_up.retain(|digest| !held.contains(digest));
         state
             .warned
             .retain(|digest, _| missing.contains_key(digest));
         let (first, rest): (Vec<&Skill>, Vec<&Skill>) = missing
             .values()
-            .filter(|skill| {
-                !state.running.contains_key(&skill.digest) && !self.holds(&skill.digest)
-            })
+            .filter(|skill| !state.running.contains_key(&skill.digest))
             .partition(|skill| state.first(&skill.digest));
         for skill in first {
             self.start(&mut state, skill.clone(), peers.clone(), false);
@@ -243,7 +245,7 @@ impl Fetcher {
         }
         state
             .wanted
-            .retain(|digest| !missing.contains_key(digest) && !self.holds(digest));
+            .retain(|digest| !missing.contains_key(digest) && !held.contains(digest));
     }
 
     fn start(
@@ -270,15 +272,23 @@ impl Fetcher {
     }
 
     async fn fetch(&self, skill: &Skill, peers: &[MachineId]) -> bool {
-        let dir = bundle::dir(&self.data_dir);
-        if let Err(e) = tokio::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&dir)
-            .await
-        {
-            self.warn(skill, format!("cannot make {}: {e}", dir.display()));
-            return false;
+        let (data_dir, digest) = (self.data_dir.clone(), skill.digest.clone());
+        let ready = tokio::task::spawn_blocking(move || {
+            if held(&data_dir, &digest) {
+                return Ok(true);
+            }
+            bundle::make_dir(&data_dir).map(|()| false)
+        })
+        .await
+        .unwrap_or_else(|e| Err(std::io::Error::other(e)));
+        match ready {
+            Ok(true) => return true,
+            Ok(false) => {}
+            Err(e) => {
+                let dir = bundle::dir(&self.data_dir);
+                self.warn(skill, format!("cannot make {}: {e}", dir.display()));
+                return false;
+            }
         }
         let mut reasons = Vec::new();
         for &peer in peers {
@@ -441,19 +451,33 @@ impl Source for Fetcher {
     }
 }
 
-fn tidy(data_dir: &Path, settings: &SharedSettings) -> BTreeMap<String, Skill> {
-    if let Err(e) = bundle::cleanup(data_dir, settings, SystemTime::now()) {
+fn held(data_dir: &Path, digest: &str) -> bool {
+    bundle::is_digest(digest) && bundle::path(data_dir, digest).is_file()
+}
+
+fn tidy(
+    data_dir: &Path,
+    settings: &SharedSettings,
+    asked: BTreeSet<String>,
+) -> (BTreeMap<String, Skill>, BTreeSet<String>) {
+    if settings.seq > 0
+        && let Err(e) = bundle::cleanup(data_dir, settings, SystemTime::now())
+    {
         tracing::warn!("skills: cannot clean up the bundles: {e}");
     }
     let mut missing = BTreeMap::new();
     for skill in settings.skills.values() {
-        if bundle::is_digest(&skill.digest) && !bundle::path(data_dir, &skill.digest).is_file() {
+        if bundle::is_digest(&skill.digest) && !held(data_dir, &skill.digest) {
             missing
                 .entry(skill.digest.clone())
                 .or_insert_with(|| skill.clone());
         }
     }
-    missing
+    let held = asked
+        .into_iter()
+        .filter(|digest| held(data_dir, digest))
+        .collect();
+    (missing, held)
 }
 
 fn peers(settings: &SharedSettings, me: MachineId) -> Vec<MachineId> {
@@ -498,6 +522,7 @@ mod tests {
         Fail,
         Stall,
         Endless,
+        Oversize,
         After(Vec<u8>, Box<Act>),
     }
 
@@ -547,6 +572,7 @@ mod tests {
                 Act::Fail => Chunk::Failed("the link went down".to_owned()),
                 Act::Stall => std::future::pending().await,
                 Act::Endless => Chunk::Bytes(vec![7; usize::try_from(len).unwrap()]),
+                Act::Oversize => Chunk::Bytes(vec![7; usize::try_from(len).unwrap() + 1]),
                 Act::After(bytes, _) if from == 0 => answer(Act::Serve(bytes), from, len).await,
                 Act::After(_, then) => answer(*then, from, len).await,
             }
@@ -821,6 +847,26 @@ mod tests {
         assert_eq!(rig.held(&weekly), Some(tar));
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn a_peer_that_sends_more_than_it_was_asked_for_is_passed_over_for_the_next() {
+        let tar = bytes(19, 5 * 1024 * 1024);
+        let weekly = skill("weekly-deps", &tar);
+        let rig = Rig::new(std::slice::from_ref(&weekly)).run();
+        rig.fake.set(rig.near, &weekly.digest, Act::Oversize);
+        rig.fake
+            .set(rig.far, &weekly.digest, Act::Serve(tar.clone()));
+
+        rig.wait(&[&weekly]).await;
+
+        assert_eq!(rig.held(&weekly), Some(tar));
+        assert_eq!(rig.fake.froms(rig.near, &weekly.digest), [0]);
+        assert_eq!(
+            rig.fake.froms(rig.far, &weekly.digest),
+            [0, CHUNK, 2 * CHUNK]
+        );
+        assert!(rig.parts().is_empty(), "{:?}", rig.parts());
+    }
+
     fn five() -> (Vec<Skill>, Vec<Vec<u8>>) {
         let tars: Vec<Vec<u8>> = (0..5).map(|n| bytes(10 + n, 1000)).collect();
         let skills = tars
@@ -966,6 +1012,52 @@ mod tests {
         sleep(Duration::from_secs(2)).await;
         rig.until("the next tick removes it", |_| !unnamed.exists())
             .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn no_bundle_is_cleaned_up_before_the_first_settings_arrive() {
+        let data = tempfile::tempdir().unwrap();
+        let store = Arc::new(Mutex::new(
+            Store::open(data.path().join("foundry.db")).unwrap(),
+        ));
+        assert_eq!(lock(&store).settings().unwrap().seq, 0);
+        let fetcher = Arc::new(Fetcher::new(
+            MachineId::random(),
+            data.path().to_owned(),
+            store.clone(),
+            Arc::new(Fake::default()),
+        ));
+        bundle::make_dir(data.path()).unwrap();
+        let old = bundle::path(data.path(), &sha256(b"old"));
+        std::fs::write(&old, b"old").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&old)
+            .unwrap()
+            .set_modified(SystemTime::now() - Duration::from_secs(2 * 60 * 60))
+            .unwrap();
+        let running = tokio::spawn(Arc::clone(&fetcher).run());
+
+        sleep(2 * TICK + Duration::from_secs(1)).await;
+        assert!(old.exists());
+
+        assert!(
+            lock(&store)
+                .apply_settings(SharedSettings {
+                    seq: 1,
+                    ..SharedSettings::default()
+                })
+                .unwrap()
+        );
+        let deadline = Instant::now() + WAIT;
+        while old.exists() {
+            assert!(
+                Instant::now() < deadline,
+                "the first tick with settings removes it"
+            );
+            sleep(Duration::from_millis(10)).await;
+        }
+        running.abort();
     }
 
     fn warned_of(logged: &Logged, skill: &Skill) -> Vec<String> {
