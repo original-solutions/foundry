@@ -69,25 +69,37 @@ impl VimsWorker<'_> {
     /// Whether another Vims project's workspace runs, as its record and Vims say (#635). Its
     /// holder is on another machine or pass, so a stop or a pause Vims answered with the
     /// workspace itself left no operation to look up by its key: once one has been asked for,
-    /// what `vims show` gives decides, and a workspace that cannot be shown counts as running.
-    /// Else it runs once its create was taken, as this project's own do.
+    /// what `vims show` gives decides. One Vims no longer has runs no more, as its own holder
+    /// reads a stop or a removal, and one Vims does not answer for counts as running. Else it
+    /// runs once its create was taken, as this project's own do. Asked once a pass, and again
+    /// when its record's entry changes.
     fn runs_elsewhere(&self, vims: &dyn Vims, run: &RunId, entry: &VimsWorkspace) -> bool {
         let workspace = workspace_id(run, entry.role);
-        if let Some(known) = self.memo().running.get(&workspace) {
-            return *known;
+        let known = self
+            .memo()
+            .elsewhere
+            .get(&workspace)
+            .filter(|(seen, _)| seen == entry)
+            .map(|(_, runs)| *runs);
+        if let Some(runs) = known {
+            return runs;
         }
         let asked =
             entry.attempts.contains_key(&Step::Stop.to_string()) || Rounds::of(entry).pauses > 0;
         let runs = match entry.vims_id.as_deref() {
-            Some(id) if asked => vims.show(id).map_or(true, |shown| {
-                !matches!(
+            Some(id) if asked => match vims.show(id) {
+                Ok(shown) => !matches!(
                     shown.state,
                     WorkspaceState::Paused | WorkspaceState::Stopped | WorkspaceState::Asleep
-                )
-            }),
+                ),
+                Err(VimsError::Refused { refusal, .. }) => refusal.code != "NOT_FOUND",
+                Err(_) => true,
+            },
             _ => self.runs_now_asked(vims, run, entry),
         };
-        self.memo().running.insert(workspace, runs);
+        self.memo()
+            .elsewhere
+            .insert(workspace, (entry.clone(), runs));
         runs
     }
 

@@ -1063,6 +1063,10 @@ struct Memo {
     /// pass's one lookup found it: a call sent or a record written does not clear it, since
     /// what this holder sends or sees is in [`VimsState`] and read before it.
     rested: HashMap<WorkspaceId, bool>,
+    /// Whether each other Vims project's workspace runs, with its record's entry as it was when
+    /// asked: nothing this worker writes or sends changes it, so neither clears it, and a newer
+    /// entry for it is asked about afresh.
+    elsewhere: HashMap<WorkspaceId, (VimsWorkspace, bool)>,
 }
 
 impl<'a> VimsWorker<'a> {
