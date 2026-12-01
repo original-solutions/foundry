@@ -717,6 +717,20 @@ mod tests {
     }
 
     #[test]
+    fn only_the_files_route_may_name_a_query_in_a_carried_call() {
+        let id = uuid::Uuid::new_v4();
+        assert!(carries(&format!("/api/workspaces/{id}/files?name=a.png")));
+        assert!(carries(&format!("/api/workspaces/{id}/files")));
+        for path in [
+            format!("/api/workspaces/{id}/sessions?x=1"),
+            format!("/api/machines/{id}/secrets?x=1"),
+            format!("/api/workspaces/{id}/files/x?name=a"),
+        ] {
+            assert!(!carries(&path), "{path}");
+        }
+    }
+
+    #[test]
     fn only_a_files_call_is_carried_with_its_query() {
         let id = uuid::Uuid::new_v4();
         let uri = |path: String| path.parse::<axum::http::Uri>().unwrap();
