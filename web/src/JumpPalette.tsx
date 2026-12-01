@@ -11,48 +11,27 @@ import { Peek, useWide } from "./Peek";
 import { StateGlyph, StateLabel } from "./StateGlyph";
 import { actsFor, Icon, useTerminalActions, type Act } from "./TerminalMenu";
 
-/** The key that opens the palette, as this platform writes it. */
 export const jumpKey = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent) ? "⌘K" : "Ctrl K";
 
 interface Props {
   machines: MachineView[];
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  /** Opens the new-task dialog with `name` as its task. */
   onCreate: (name: string) => void;
-  /** The open terminal, which a pick can be opened beside. */
   current?: { terminal: string; title: string };
-  /** When true, every pick opens beside `current`; otherwise only a Shift pick does. */
   besideOnly?: boolean;
-  /** Shows `terminal` beside `current`. */
   onBeside?: (terminal: string) => void;
-  /** The app's views and actions, offered after the terminals; not when every pick opens beside. */
   commands?: Command[];
 }
 
-/**
- * Jump to any session or shell in the fleet, or start a new shell in any workspace, by typing a
- * few words of its workspace, name, state, project, branch or machine. What was typed can also
- * name a new workspace. The app's views and actions are here too, after the terminals, and first
- * once a word names one. With a terminal open, Shift+Enter (or a Shift click) opens the pick beside
- * it instead; opened as "Open beside", every pick does.
- *
- * Tab on a terminal (or its row's actions button) lists what can be done with it, as its
- * right-click menu does; typing narrows that list and Enter does the one picked. Escape, Shift+Tab
- * or Backspace in an empty box goes back to the list as it was.
- */
 export function JumpPalette({ machines, open, onOpenChange, onCreate, current, besideOnly = false, onBeside, commands = [] }: Props) {
-  // After a pick the opened terminal has the keyboard, so focus does not go back where it was.
   const picked = useRef(false);
-  // A wide screen previews the highlighted row beside the list.
   const wide = useWide();
-  /** Leaves a terminal's actions for the list, answering whether there were any to leave. */
   const back = useRef<() => boolean>(() => false);
   const change = (next: boolean) => {
     if (next) picked.current = false;
     onOpenChange(next);
   };
-  // A pick moves the keyboard to what was picked; Esc gives it back to what had it before.
   const focus = useReturnFocus(() => picked.current);
   return (
     <Dialog.Root open={open} onOpenChange={change}>
@@ -105,16 +84,13 @@ function Panel({
   placeholder: string;
   besideOnly: boolean;
   onBeside?: (terminal: string) => void;
-  /** Set to leave the actions for the list, as Escape does. */
   backRef: MutableRefObject<() => boolean>;
-  /** Shows the highlighted row's preview beside the list. */
   wide: boolean;
   commands: Command[];
 }) {
   const navigate = useNavigate();
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
-  /** The terminal whose actions are listed, and the list as it was before. */
   const [acting, setActing] = useState<{ terminal: string; query: string; active: number }>();
   const terminals = useTerminalActions();
   const actable = !!terminals && !besideOnly;
@@ -124,14 +100,12 @@ function Panel({
     [machines, commands, besideOnly, current],
   );
   const found = useMemo(() => search(all, query), [all, query]);
-  // With nothing typed the views sit in a strip over the list, a tap away; typing finds them as rows.
   const views = commands.filter((c) => c.group === "Go to");
   const strip = views.length > 0 && query.trim() === "" && !acting;
   const shown = useMemo(
     () => (besideOnly ? found : [...(strip ? found.filter((d) => !(d.kind === "command" && d.command.group === "Go to")) : found), ...newWorkspace(query)]),
     [found, query, besideOnly, strip],
   );
-  // Once views or actions are listed, each kind of row is headed, so they read apart from the fleet's terminals.
   const sorted = shown.some((d) => d.kind === "command");
   const acts = target && terminals ? actsMatching(actsFor(acting!.terminal, terminals, target), query) : undefined;
   const count = acts ? acts.length : shown.length;
@@ -390,7 +364,6 @@ function Panel({
   );
 }
 
-/** The heading a row is listed under, when the list holds more than terminals. */
 function section(d: Destination | undefined): string | undefined {
   if (!d) return undefined;
   if (d.kind === "command") return d.command.group;
@@ -399,7 +372,6 @@ function section(d: Destination | undefined): string | undefined {
   return undefined;
 }
 
-/** The acts whose label holds every word of `query`, ignoring case. */
 function actsMatching(acts: Act[], query: string): Act[] {
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
   return acts.filter((a) => words.every((word) => a.label.toLowerCase().includes(word)));

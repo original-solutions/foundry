@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import { diffLines } from "./changes";
 import { changedWords, paint, type Piece } from "./paint";
 
-/** A line's pieces as text, with a changed piece in [brackets] and a coloured one as `tone:text`. */
 function shown(pieces: Piece[]) {
   return pieces.map((p) => `${p.changed ? "[" : ""}${p.tone ? `${p.tone}:` : ""}${p.text}${p.changed ? "]" : ""}`).join("|");
 }

@@ -2,11 +2,6 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CURRENT, FindBar, type Findable } from "./FindBar";
 
-/**
- * A stand-in for xterm: `lines` is its whole buffer (the cursor on the last line, the screen
- * showing the bottom ten). It records what the bar does to it, and `lit` lists the hits painted
- * now, the one you are on first.
- */
 function fakeTerm(lines: string[]) {
   const did: string[] = [];
   const paints = new Set<{ text: string; current: boolean }>();

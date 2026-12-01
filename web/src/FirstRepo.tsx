@@ -3,27 +3,14 @@ import { useRef, useState, type FormEvent } from "react";
 import { inlineField, primaryButton } from "./Modal";
 import { addProject, newId } from "./projectApi";
 
-/**
- * The name a repo's address gives its project: the last part of its path, without `.git`. Works
- * for scp-like (`git@host:org/repo.git`), URL and plain path addresses, and leaves out any login
- * or password the address carries. Empty when the address has no name in it.
- */
 export function repoName(repo: string): string {
   const last = repo.trim().replace(/\/+$/, "").split(/[/:]/).pop() ?? "";
   return last.replace(/\.git$/i, "");
 }
 
-/**
- * The first run's first step when the fleet has no project: the address of the repo Claude will
- * work in, which names the project as it is typed (a typed name wins), and Add. It adds the
- * project as the Projects dialog does, so a retry after an answer that came too late goes under
- * the same id, and a refusal says why and keeps what was typed. `onAdded` gets the project's id
- * once the daemon has taken it; the project shows up in the settings soon after.
- */
 export function FirstRepo({ onAdded }: { onAdded: (id: string) => void }) {
   const [repo, setRepo] = useState("");
   const [name, setName] = useState("");
-  /** The id the typed project is added under, until the typing changes. */
   const pendingId = useRef<string | null>(null);
   const add = useMutation({ mutationFn: addProject, onSuccess: onAdded });
   const chosen = name.trim() || repoName(repo);

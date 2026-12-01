@@ -13,7 +13,6 @@ let clock = 0;
 let trails: Record<string, Mark[]> = {};
 let reads: string[] = [];
 
-/** The fleet as the page holds it: s1 and s2 in `fix login`, s3 in `tidy readme`, and a shell. */
 function fleetAt(states: { s1?: SessionState; s2?: SessionState; s3?: SessionState } = {}, versions: { s1?: number; s2?: number; s3?: number } = {}, extra: AnyRecord[] = []): AnyRecord[] {
   return [
     sample(ME, 1),
@@ -46,7 +45,6 @@ function setVisibility(next: DocumentVisibilityState) {
     document.dispatchEvent(new Event("visibilitychange"));
   });
 }
-/** Hides the page at minute `from` and shows it again at minute `to`. */
 function away(from: number, to: number) {
   vi.spyOn(Date, "now").mockReturnValue(at(from));
   setVisibility("hidden");
@@ -100,21 +98,17 @@ describe("Away", () => {
     const { move } = view(fleetAt());
     vi.spyOn(Date, "now").mockReturnValue(at(0));
     setVisibility("hidden");
-    // While away: s1 took a turn and rests, s2 asked a question; s3 did nothing.
     move(fleetAt({ s1: "idle", s2: "waiting_for_you" }, { s1: 3, s2: 2 }));
     vi.spyOn(Date, "now").mockReturnValue(at(12));
     setVisibility("visible");
 
-    // The reminder Claude Code sends after a turn ends is not a question.
     await waitFor(() => expect(within(panel()).getByText("· 1 turn · 2 commands · 1 edit")).toBeDefined());
     expect(within(panel()).getByText("12m")).toBeDefined();
     const items = within(panel()).getAllByRole("button", { name: /^Open / });
     expect(items.map((b) => b.getAttribute("aria-label"))).toEqual(["Open sonnet in fix login: Needs you", "Open opus in fix login: Ready"]);
-    // The question it waits on, and what Claude said at the end of the turn.
     expect(within(items[0]).getByText("Delete old.md?")).toBeDefined();
     expect(within(items[1]).getByText(/The form is in\./)).toBeDefined();
     expect(within(panel()).getByText("2 sessions · 1 turn · 3 tool calls · 1 needs you")).toBeDefined();
-    // Only the sessions that moved are read; s3 did not.
     expect(reads.some((url) => url.includes("/s3/"))).toBe(false);
   });
 

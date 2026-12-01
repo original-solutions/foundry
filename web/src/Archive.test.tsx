@@ -29,7 +29,6 @@ const changes: Changes = {
   files: [file("src/login.ts", 30, 4), file("README.md", 2, 0, true)],
 };
 
-/** The fleet holding workspace "fix login" with a working session, an idle one and an exited shell. */
 function fixLoginFleet() {
   const records = [
     workspace(ME, "w1", "fix login"),
@@ -42,10 +41,8 @@ function fixLoginFleet() {
   return fleet(records, settings(), { s1: { title: "fix the login bug", now: null } });
 }
 
-/** Workspace "fix login" with a working session, an idle one and an exited shell. */
 const fixLogin = (): WorkspaceView => fixLoginFleet()[0].workspaces[0];
 
-/** Answers the changes read with `read`, and a run's stop with `stop` when given; any other request is unexpected. Gives back every request. */
 function stub(read: () => Response | Promise<Response>, stop?: () => Response | Promise<Response>): Call[] {
   const calls: Call[] = [];
   vi.stubGlobal(
@@ -69,19 +66,16 @@ interface Shown {
   onClose?: () => void;
   onArchive?: (force: boolean) => void;
   machine?: typeof studio;
-  /** The machine serving the UI; not known yet when null. */
   here?: string | null;
   held?: Blockers;
   failed?: unknown;
 }
 
-/** Shows the dialog for "fix login" on `machine` (studio), from the UI `here` (studio) serves. */
 async function show({ onClose = vi.fn(), onArchive = vi.fn(), machine = studio, here = ME, held, failed }: Shown = {}) {
   await renderApp(<ArchiveDialog workspace={fixLogin()} machine={machine} here={here ?? undefined} held={held} failed={failed} onClose={onClose} onArchive={onArchive} />);
   return screen.findByRole("dialog", { name: "Archive fix login?" });
 }
 
-/** The same dialog for "fix login" on another machine, attic. */
 const showElsewhere = (shown: Shown = {}) => show({ ...shown, machine: attic, here: ME });
 
 const unsaved: Blockers = { uncommitted: ["src/a.rs"], unpushed: ["abc123 wip"], submodules: ["vendor/x"], detached: false, factorySessions: [] };
@@ -96,7 +90,6 @@ describe("ArchiveDialog", () => {
     expect(dialog.textContent).toContain("fix-login");
 
     const kept = await within(dialog).findByRole("region", { name: "Kept on fix-login" });
-    // The heading is set in capitals; the branch keeps the case git knows it by.
     expect(within(kept).getByText("fix-login").classList.contains("normal-case")).toBe(true);
     expect(kept.textContent).toContain("abc1234");
     expect(kept.textContent).toContain("Check the session on login");
@@ -295,7 +288,6 @@ describe("ArchiveDialog", () => {
 
   describe("for a workspace a live factory run builds in", () => {
     const RUN = "original-solutions__foundry__524__1";
-    /** "fix login" as the fleet shows it while issue 524's run builds there, at `step`. */
     const built = (step = "building") => {
       const status = factoryStatus("p1", { [RUN]: ["w1"] });
       status.p1.runs[0].step = step;
@@ -385,7 +377,6 @@ describe("ArchiveDialog", () => {
       expect(onArchive).not.toHaveBeenCalled();
     });
 
-    /** Shows the dialog for `first`, and gives back a way to show `next` in its place while it stays open. */
     async function showThen(first: WorkspaceView, onArchive = vi.fn()) {
       let swap: (next: WorkspaceView) => void = () => {};
       function Shown() {
@@ -511,7 +502,6 @@ describe("ArchiveDialog", () => {
     it("gives today's dialog to a held-up run's workspace, a live run's gate workspace, one whose factory status has not arrived, and one with no run", async () => {
       for (const view of [
         withFactory(fixLoginFleet(), factoryStatus("p1", {}, { [RUN]: { kind: "stuck", workspaces: ["w1"] } }))[0].workspaces[0],
-        // A gate workspace carries its run's mark by its name; the factory part speaks of the build's workspace, not of it.
         { ...built(), factory: { ...built().factory!, gate: true as const } },
         withFactory(fixLoginFleet(), factoryStatus("p1", {}, { [RUN]: { kind: "needs_info", workspaces: ["w1"] } }))[0].workspaces[0],
         { ...fixLogin(), statusUnknown: true as const },

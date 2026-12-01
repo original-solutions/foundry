@@ -1,34 +1,19 @@
 import { Dialog } from "radix-ui";
 import { isValidElement, type ReactNode } from "react";
 
-/** The shared button's shape and size, without its colours: a button with a tone of its own adds a border, a hover and a text colour to it. */
 export const buttonShape = "rounded border px-2 py-0.5 text-xs disabled:opacity-50";
 export const button = `${buttonShape} border-neutral-600 hover:bg-neutral-800`;
-/** Beside `button` on a toggle: its look while `aria-pressed` is true. */
 export const pressed = "aria-pressed:border-sky-400/50 aria-pressed:bg-sky-400/10 aria-pressed:text-sky-200";
-/**
- * A view switch's look for the view on screen (`on`) and for the others (`off`): the board's View
- * switch and the jump palette's views.
- */
 export const viewLook = { on: "bg-neutral-700 text-neutral-50", off: "text-neutral-400 hover:text-neutral-200" };
-/** The shared button for the one action a form is for. */
 export const primaryButton =
   "rounded border border-emerald-400 bg-emerald-400 px-2 py-0.5 text-xs font-semibold text-neutral-950 hover:border-emerald-300 hover:bg-emerald-300 disabled:opacity-50";
-/** `primaryButton` for an action that destroys something: ending a terminal, archiving work that would be lost. */
 export const dangerButton =
   "rounded border border-red-400 bg-red-400 px-2 py-0.5 text-xs font-semibold text-neutral-950 hover:border-red-300 hover:bg-red-300 disabled:opacity-50";
-/**
- * The shared field look, without a shape or a size: a dark box whose border lightens on focus,
- * beside the browser's focus ring. A field shaped its own way (a reply beside a send button, a
- * pill) is built from it, so every field keeps one focus treatment.
- */
 export const fieldLook = "border border-neutral-600 bg-neutral-950 text-neutral-100 placeholder:text-neutral-600 focus:border-neutral-400";
 const box = `rounded ${fieldLook}`;
 export const field = `mt-1 w-full ${box} px-2 py-1 text-sm`;
-/** `field` inside a line of small text. */
 export const inlineField = `${box} px-1.5 py-0.5 font-mono`;
 
-/** What had the keyboard lately, newest last: a closing dialog gives it back to the newest still on the page. */
 const focused: Element[] = [];
 let watching = false;
 function watchFocus() {
@@ -41,17 +26,9 @@ function watchFocus() {
   });
 }
 
-/**
- * Gives a dialog with no `Dialog.Trigger` (one opened by a key, a menu or a button elsewhere) what
- * a trigger would give it: as it closes, the keyboard goes back to what had it when it opened,
- * rather than to the page's start. Radix sends it to the missing trigger, which drops it on `body`.
- * `skip` leaves the close alone, for a dialog that moves the keyboard on its own.
- */
 export function useReturnFocus(skip?: () => boolean) {
   watchFocus();
   return {
-    // Radix asks once the dialog has left the page, so what had the keyboard inside it is gone, and
-    // the newest left is what opened it: a button, the terminal, or a field of the dialog beneath.
     onCloseAutoFocus: (event: Event) => {
       if (skip?.()) return;
       const back = [...focused].reverse().find((el) => el.isConnected && el !== document.body);
@@ -63,10 +40,6 @@ export function useReturnFocus(skip?: () => boolean) {
   };
 }
 
-/**
- * A dialog: the overlay, the centred panel, its title and description, then `children`. With a
- * `trigger`, the button that opens it too: text gets the shared button look, an element is used as is. `wide` gives a form with more to show more room.
- */
 export function Modal({
   open,
   onOpenChange,
@@ -83,7 +56,6 @@ export function Modal({
   title: ReactNode;
   description: ReactNode;
   wide?: boolean;
-  /** Where the keyboard goes as it opens, in place of the first thing that takes it (Radix's `onOpenAutoFocus`). */
   onOpenAutoFocus?: (event: Event) => void;
   children: ReactNode;
 }) {

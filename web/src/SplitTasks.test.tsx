@@ -17,7 +17,6 @@ const open = fleet(
   settings({ projects }),
 ).flatMap((m) => m.workspaces);
 
-/** The dialog behind a "New task" button, as the layout holds it. */
 function Harness(props: Partial<ComponentProps<typeof NewTask>>) {
   const [shown, setShown] = useState(false);
   return (
@@ -48,7 +47,6 @@ describe("a task written as a list", () => {
     fireEvent.change(taskBox(dialog), { target: { value: list } });
     const split = within(dialog).getByRole("button", { name: "Split into 3 tasks" });
     expect(split.getAttribute("aria-pressed")).toBe("false");
-    // Drawn as the app's other switches are: the shared button with its pressed look.
     expect(`${buttonShape} ${pressed}`.split(" ").filter((c) => !split.classList.contains(c))).toEqual([]);
     expect(within(dialog).getByRole("button", { name: "Start" })).toBeDefined();
   });
@@ -190,7 +188,6 @@ describe("a task written as a list", () => {
     const answered = fetch;
     let release = () => {};
     const held = new Promise<void>((resolve) => (release = resolve));
-    // Every create waits until the dialog has closed.
     vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => (init?.method === "POST" ? held.then(() => answered(url, init)) : answered(url, init))));
     const report = vi.fn();
     function Closing() {

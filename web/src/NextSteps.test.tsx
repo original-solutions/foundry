@@ -13,7 +13,6 @@ const dirty: Changes = {
 };
 const quiet: Shipping = { branch: "say-hi", pushed: false, unpushed: 0, pr: null, unreachable: false };
 
-/** Answers the workspace's two reads, and gives back the URLs read. */
 function answer(changes: Changes, shipping: Shipping = quiet): string[] {
   const urls: string[] = [];
   vi.stubGlobal(
@@ -41,7 +40,6 @@ describe("NextSteps", () => {
     expect(commit.title).toMatch(/^Ask opus: Commit the uncommitted changes/);
     fireEvent.click(commit);
     await waitFor(() => expect(send).toHaveBeenCalledWith(expect.stringMatching(/^Commit the uncommitted changes/)));
-    // Sent once: it stays down until the session starts working and the steps go away.
     expect((commit as HTMLButtonElement).disabled).toBe(true);
   });
 
@@ -53,7 +51,6 @@ describe("NextSteps", () => {
     try {
       const { rerender } = render(<StepChips steps={[push]} name="opus" send={send} look="header" />);
       fireEvent.click(screen.getByRole("button", { name: "Push and open a PR" }));
-      // A session whose hooks are down still reads as idle: a step that reaches GitHub is not offered again.
       act(() => vi.advanceTimersByTime(10 * 60_000));
       rerender(<StepChips steps={[{ ...push }]} name="opus" send={send} look="header" />);
       expect((screen.getByRole("button", { name: "Push and open a PR" }) as HTMLButtonElement).disabled).toBe(true);
@@ -89,7 +86,6 @@ describe("NextSteps", () => {
         throw new Error(`unexpected request ${url}`);
       }),
     );
-    // A cache that lets go of a read as soon as nothing shows it.
     const client = new QueryClient({ defaultOptions: { queries: { gcTime: 0 } } });
     const tree = (shown: boolean) => (
       <QueryClientProvider client={client}>
