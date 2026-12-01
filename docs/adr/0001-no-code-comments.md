@@ -31,7 +31,7 @@ Exempt, because a tool reads them:
 The existing comments go away over several passes, so the check only tightens:
 
 - Rust: `crates/foundryd/tests/no_comments.rs` counts comment lines in every `.rs` file under `crates/` and compares each file to `crates/foundryd/tests/comment_baseline.txt`. A file over its count fails. A file under its count also fails until the baseline is lowered with `FOUNDRY_COMMENT_BASELINE=write cargo test -p foundryd --test no_comments`, so a deleted comment cannot come back. That command refuses while any file is over its count, so it only lowers the baseline or drops entries.
-- ADRs: the same test fails when an ADR's `## Code` list names a file that is gone, or a symbol its file no longer holds, so a decision is moved with the code it governs.
+- ADRs: the same test fails when an ADR's `## Code` list names a file that is gone, or a symbol whose names are no longer words in that file's code, so a decision is moved with the code it governs. It does not check which type holds a member: `RunId::is_valid` still passes if `is_valid` moves to another type in the same file.
 - Web: `web/` holds no comments, so `npm --prefix web run check` fails on any new one. The `foundry/no-comments` rule in `web/eslint/no-comments.js` covers every `.ts`, `.tsx`, `.js`, `.mjs` and `.cjs` file, and `web/eslint/no-comments.test.ts` covers every `.css` and `.html` file. `no-empty` allows an empty `catch`, which would otherwise need a comment to pass.
 
 Both run inside the gate, so no gate command changed.
