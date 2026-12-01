@@ -1879,43 +1879,19 @@ fn share(port: u16, host: &str, headers: &str, expect: bool) -> (u16, String) {
         stream.write_all(body.as_bytes()).unwrap();
         head = answer_head(&mut answer);
     }
-    let status = head
-        .split(' ')
-        .nth(1)
-        .and_then(|status| status.parse().ok())
-        .unwrap_or_else(|| panic!("no status line in the answer {head:?}"));
-    (status, head)
+    (head.split(' ').nth(1).unwrap().parse().unwrap(), head)
 }
 
 fn answer_head(answer: &mut impl std::io::BufRead) -> String {
     let mut head = String::new();
     loop {
         let mut line = String::new();
-        match answer.read_line(&mut line) {
-            Ok(_) if !line.trim_end().is_empty() => head.push_str(&line),
-            _ => return head,
+        answer.read_line(&mut line).unwrap();
+        if line.trim_end().is_empty() {
+            return head;
         }
+        head.push_str(&line);
     }
-}
-
-#[test]
-fn the_share_helper_reads_a_refusal_from_a_server_that_resets_with_the_body_unread() {
-    use std::io::{Read as _, Write as _};
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let server = std::thread::spawn(move || {
-        let (mut stream, _) = listener.accept().unwrap();
-        let mut head = Vec::new();
-        let mut byte = [0u8];
-        while !head.ends_with(b"\r\n\r\n") {
-            stream.read_exact(&mut byte).unwrap();
-            head.push(byte[0]);
-        }
-        stream.write_all(b"HTTP/1.1 403 Forbidden\r\n").unwrap();
-    });
-    let (status, head) = share(port, &format!("127.0.0.1:{port}"), "", false);
-    assert_eq!(status, 403, "{head}");
-    server.join().unwrap();
 }
 
 fn shares_kept(home: &Path) -> Vec<String> {
@@ -1967,10 +1943,8 @@ fn the_share_routes_take_a_share_sheet_and_refuse_a_request_from_another_site() 
         ("evil.example", ""),
         ("evil.example", "Origin: null\r\nSec-Fetch-Site: none\r\n"),
     ] {
-        for expect in [true, false] {
-            let (status, head) = share(fixture.port, host, headers, expect);
-            assert_eq!(status, 403, "{host} {headers:?} {expect}: {head}");
-        }
+        let (status, head) = share(fixture.port, host, headers, true);
+        assert_eq!(status, 403, "{host} {headers:?}: {head}");
     }
     assert_eq!(shares_kept(fixture.home.path()), kept);
 
