@@ -111,7 +111,7 @@ A removed machine has to be given a new identity before it can join again. That 
 
 This section changes the service's own variables. The fleet's settings, such as a machine's name and limits or the factory's model, are changed in the UI: see [Settings](guide/settings.md).
 
-`install` takes `FOUNDRY_GATEWAY_URL`, `PATH`, `FOUNDRY_PORT` and `CLAUDE_CONFIG_DIR` from the current shell when they are set. One the shell does not set, or sets empty, keeps its value from the existing service file, and `install` prints a line naming the variable and the file. On macOS that file is the agent's plist. On Linux it is `/etc/systemd/system/foundryd.service` when it can be read, otherwise `<home>/foundryd.service`. If the existing file cannot be read, is a binary plist, or has no `FOUNDRY_HOME`, `install` changes nothing, exits non-zero and names the file: fix or remove it, or export the variables the service needs, and run it again.
+`install` takes `FOUNDRY_GATEWAY_URL`, `PATH`, `FOUNDRY_PORT` and `CLAUDE_CONFIG_DIR` from the current shell when they are set. One the shell does not set, or sets empty, keeps its value from the existing service file, and `install` prints a line naming the variable and the file. On macOS that file is the agent's plist. On Linux it is `/etc/systemd/system/foundryd.service` when it can be read, otherwise `<home>/foundryd.service`. If the existing file cannot be read, is a binary plist, or has no `FOUNDRY_HOME`, `install` changes nothing, exits non-zero and names the file: fix it, or remove it and export the variables the service needs, then run it again.
 
 To change a variable, export it, and `FOUNDRY_HOME` if you use it. To remove one, delete it from the file `install` names. Then run:
 

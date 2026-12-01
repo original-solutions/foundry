@@ -63,7 +63,7 @@ enum ServiceError {
     #[error("this operating system has no supported service manager; only macOS and Linux do")]
     Unsupported,
     #[error(
-        "cannot read the existing service file {path} ({why}). Fix or remove it, or export the variables the service needs, and run install again"
+        "cannot read the existing service file {path} ({why}). Fix it, or remove it and export the variables the service needs, then run install again"
     )]
     Unreadable { path: String, why: String },
 }
@@ -139,6 +139,14 @@ fn unit_source(home: &Path, installed: &Path) -> PathBuf {
         Ok(_) => installed.to_path_buf(),
         Err(_) => home.join(UNIT_NAME),
     }
+}
+
+fn old_source(macos: bool, home: &Path, unit: &Path) -> Result<(PathBuf, Reader), ServiceError> {
+    Ok(if macos {
+        (plist_path()?, plist_environment)
+    } else {
+        (unit_source(home, unit), unit_environment)
+    })
 }
 
 fn service_file(
@@ -571,12 +579,8 @@ fn do_install() -> Result<String, ServiceError> {
     }
     let exe = std::env::current_exe().map_err(io_error("cannot find this program"))?;
     let version = env!("CARGO_PKG_VERSION");
-    let (old, refused) = if cfg!(target_os = "macos") {
-        prepare(&home, &exe, version, &plist_path()?, plist_environment)?
-    } else {
-        let source = unit_source(&home, Path::new(UNIT_PATH));
-        prepare(&home, &exe, version, &source, unit_environment)?
-    };
+    let (source, read) = old_source(cfg!(target_os = "macos"), &home, Path::new(UNIT_PATH))?;
+    let (old, refused) = prepare(&home, &exe, version, &source, read)?;
     let done = if cfg!(target_os = "macos") {
         install_macos(&home, &old)?
     } else {
@@ -982,7 +986,7 @@ mod tests {
             );
             assert!(
                 message.ends_with(
-                    "Fix or remove it, or export the variables the service needs, and run install again"
+                    "Fix it, or remove it and export the variables the service needs, then run install again"
                 ),
                 "{name}: {message}"
             );
@@ -1046,6 +1050,35 @@ mod tests {
         fs::set_permissions(&installed, fs::Permissions::from_mode(0o000)).unwrap();
 
         assert_eq!(unit_source(&home, &installed), home.join(UNIT_NAME));
+    }
+
+    #[test]
+    fn install_reads_the_plist_on_macos_and_the_installed_unit_on_linux() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("data");
+        let installed = dir.path().join("foundryd.service");
+        let vars = env(&[
+            ("FOUNDRY_HOME", "/data"),
+            ("FOUNDRY_GATEWAY_URL", "https://gw.example"),
+        ]);
+
+        assert_eq!(
+            old_source(false, &home, &installed).unwrap().0,
+            home.join(UNIT_NAME)
+        );
+
+        fs::write(&installed, render_unit(&vars).unwrap()).unwrap();
+
+        let (path, read) = old_source(false, &home, &installed).unwrap();
+
+        assert_eq!(path, installed);
+        assert_eq!(read(&render_unit(&vars).unwrap()), vars);
+
+        let (path, read) = old_source(true, &home, &installed).unwrap();
+
+        assert_eq!(path, plist_path().unwrap());
+        assert!(path.ends_with(format!("Library/LaunchAgents/{LABEL}.plist")));
+        assert_eq!(read(&render_plist(&vars).unwrap()), vars);
     }
 
     #[test]
