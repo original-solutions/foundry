@@ -993,7 +993,13 @@ mod tests {
         assert_eq!(rig.fake.calls_of(&weekly.digest), 0);
         let warned = warned_of(&logged, &weekly);
         assert_eq!(warned.len(), 1, "{}", logged.text());
-        assert!(warned[0].contains("cannot"), "{warned:?}");
+        assert!(
+            warned[0].contains(&format!(
+                "cannot make {}",
+                bundle::dir(rig.data.path()).display()
+            )),
+            "{warned:?}"
+        );
     }
 
     #[tokio::test(start_paused = true)]
@@ -1013,6 +1019,82 @@ mod tests {
         assert!(warned[0].contains("does not hold"), "{warned:?}");
         assert!(warned[0].contains(&rig.far.to_string()), "{warned:?}");
         assert!(warned[0].contains("the link went down"), "{warned:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_peer_that_answers_an_empty_bundle_is_passed_over_for_the_next() {
+        let tar = bytes(15, 1000);
+        let weekly = skill("weekly-deps", &tar);
+        let rig = Rig::new(std::slice::from_ref(&weekly)).run();
+        rig.fake
+            .set(rig.near, &weekly.digest, Act::Serve(Vec::new()));
+        rig.fake
+            .set(rig.far, &weekly.digest, Act::Serve(tar.clone()));
+
+        rig.wait(&[&weekly]).await;
+
+        assert_eq!(rig.held(&weekly), Some(tar));
+        assert_eq!(rig.fake.froms(rig.near, &weekly.digest), [0]);
+        assert_eq!(rig.fake.froms(rig.far, &weekly.digest), [0]);
+        assert!(rig.parts().is_empty(), "{:?}", rig.parts());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_bundle_folder_this_machine_cannot_write_into_asks_no_peer_and_warns_once() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let logged = Logged::default();
+        let _capture = logged.capture();
+        let tar = bytes(16, 1000);
+        let weekly = skill("weekly-deps", &tar);
+        let rig = Rig::new(std::slice::from_ref(&weekly));
+        let dir = bundle::dir(rig.data.path());
+        bundle::make_dir(rig.data.path()).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+        if std::fs::write(dir.join("probe"), b"").is_ok() {
+            return;
+        }
+        rig.fake
+            .set(rig.near, &weekly.digest, Act::Serve(tar.clone()));
+        rig.fake.set(rig.far, &weekly.digest, Act::Serve(tar));
+        let rig = rig.run();
+
+        rig.wait(&[&weekly]).await;
+
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(rig.held(&weekly), None);
+        assert_eq!(rig.fake.calls_of(&weekly.digest), 0);
+        let warned = warned_of(&logged, &weekly);
+        assert_eq!(warned.len(), 1, "{}", logged.text());
+        assert!(
+            warned[0].contains(&format!("cannot write in {}", dir.display())),
+            "{warned:?}"
+        );
+        assert!(!warned[0].contains("no peer gave it"), "{warned:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_want_made_before_the_skill_is_held_in_the_settings_still_goes_first_and_is_raised() {
+        let (mut skills, tars) = five();
+        skills.sort_by(|a, b| a.digest.cmp(&b.digest));
+        let weekly = skills[4].clone();
+        let rig = Rig::new(&[]).run();
+        for skill in &skills {
+            stall(&rig, skill);
+        }
+        drop(tars);
+
+        rig.fetcher.want(std::slice::from_ref(&weekly.digest));
+        sleep(TICK + Duration::from_secs(1)).await;
+        let mut settings = rig.settings();
+        settings.skills = skills.iter().map(|s| (s.id, s.clone())).collect();
+        settings.seq += 1;
+        assert!(lock(&rig.store).apply_settings(settings).unwrap());
+        sleep(TICK).await;
+
+        assert_eq!(rig.fake.asked().len(), 5, "{:?}", rig.fake.asked());
+        assert_eq!(rig.fake.calls_of(&weekly.digest), 1);
+        assert_eq!(rig.items(), [missing(&rig, &weekly)]);
     }
 
     fn missing(rig: &Rig, skill: &Skill) -> Item {
