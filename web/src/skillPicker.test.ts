@@ -3,6 +3,8 @@ import { SKILL_MAX_BYTES, SKILL_MAX_FILES } from "./generated/limits";
 import type { Skill } from "./api";
 import { IGNORED, bundle, frontmatterName, inspect, pathRefusal, pick, review, tar, walk, type Candidate } from "./skillPicker";
 
+const UNREADABLE = "unreadable-file";
+
 type Tree = { [name: string]: string | number | Tree };
 
 function file(name: string, content: string | number) {
@@ -10,7 +12,7 @@ function file(name: string, content: string | number) {
   return {
     kind: "file" as const,
     name,
-    getFile: async () => ({ size: bytes.length, text: async () => new TextDecoder().decode(bytes), arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) }),
+    getFile: async () => ({ size: bytes.length, text: async () => (content === UNREADABLE ? Promise.reject(new Error("unreadable")) : new TextDecoder().decode(bytes)), arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) }),
   };
 }
 
@@ -53,6 +55,11 @@ describe("pick", () => {
 
   it("finds nothing when neither the folder nor a child holds SKILL.md", async () => {
     expect(await pick(dir("empty", { docs: { "a.md": "x" }, "readme.md": "x" }))).toEqual([]);
+  });
+
+  it("skips ignored folders of a library even when they hold SKILL.md", async () => {
+    const root = dir("lib", { alpha: { "SKILL.md": "a" }, node_modules: { "SKILL.md": "x" }, ".git": { "SKILL.md": "x" }, ".venv": { "SKILL.md": "x" }, __pycache__: { "SKILL.md": "x" } });
+    expect((await pick(root)).map((f) => f.folder)).toEqual(["alpha"]);
   });
 
   it("does not take a SKILL.md folder as the skill file", async () => {
@@ -105,6 +112,10 @@ describe("frontmatterName", () => {
 describe("pathRefusal", () => {
   const ok = (path: string, all: string[] = [path]) => pathRefusal(path, all);
 
+  it("refuses a path with a NUL byte, naming it", () => {
+    expect(ok("a\0b")).toContain("NUL");
+  });
+
   it("accepts a plain relative path", () => {
     expect(ok("a/b/c.md")).toBeUndefined();
   });
@@ -154,6 +165,13 @@ describe("inspect", () => {
     expect(made.files.map((f) => f.path).sort()).toEqual(["SKILL.md", "a.md"]);
   });
 
+  it("leaves the name unread when SKILL.md cannot be read", async () => {
+    const [found] = await pick(dir("review", { "SKILL.md": UNREADABLE }));
+    const made = await inspect(found!);
+    expect(made.name).toBeUndefined();
+    expect(made.files).toHaveLength(1);
+  });
+
   it("leaves the name unread when the frontmatter has none", async () => {
     const [found] = await pick(dir("review", { "SKILL.md": "no frontmatter" }));
     expect((await inspect(found!)).name).toBeUndefined();
@@ -172,6 +190,18 @@ describe("review", () => {
   it("keeps a skill with no readable name importable as new", () => {
     const [row] = review([candidate("a", [{ path: "SKILL.md", size: 1 }])], [live("a")]);
     expect(row).toMatchObject({ state: "new", name: undefined });
+  });
+
+  it("refuses a later skill whose previewed name an earlier one in the same pick already has, naming that folder", () => {
+    const rows = review([candidate("first", [{ path: "SKILL.md", size: 1 }], "same"), candidate("second", [{ path: "SKILL.md", size: 1 }], "same"), candidate("third", [{ path: "SKILL.md", size: 1 }])], []);
+    expect(rows.map((r) => r.state)).toEqual(["new", "refused", "new"]);
+    expect(rows[1]!.reason).toContain('has the same name as "first"');
+  });
+
+  it("does not count an earlier refused skill as holding the name", () => {
+    const over = [{ path: "SKILL.md", size: SKILL_MAX_BYTES + 1 }];
+    const rows = review([candidate("first", over, "same"), candidate("second", [{ path: "SKILL.md", size: 1 }], "same")], []);
+    expect(rows.map((r) => r.state)).toEqual(["refused", "new"]);
   });
 
   it("refuses a skill over the byte cap and lists its five largest files, largest first", () => {

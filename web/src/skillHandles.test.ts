@@ -11,6 +11,8 @@ interface Request<T> {
 
 function fakeIndexedDB() {
   const stores = new Map<string, Map<string, unknown>>();
+  const modes: string[] = [];
+  let failure: "error" | "abort" | undefined;
   const opened: { name: string; store: string; key: string }[] = [];
   const created: string[] = [];
   const indexedDB = {
@@ -24,7 +26,8 @@ function fakeIndexedDB() {
             stores.set(store, new Map());
           },
           transaction(store: string, mode: string) {
-            const tx: { oncomplete?: () => void; onerror?: () => void; objectStore: (s: string) => unknown } = {
+            modes.push(mode);
+            const tx: { oncomplete?: () => void; onerror?: () => void; onabort?: () => void; error?: Error; objectStore: (s: string) => unknown } = {
               objectStore: () => ({
                 get(key: string) {
                   opened.push({ name: `${mode}`, store, key });
@@ -36,6 +39,12 @@ function fakeIndexedDB() {
                   return get;
                 },
                 put(value: unknown, key: string) {
+                  if (mode === "readonly") throw new Error("ReadOnlyError");
+                  if (failure) {
+                    tx.error = new Error("quota");
+                    queueMicrotask(() => (failure === "abort" ? tx.onabort?.() : tx.onerror?.()));
+                    return {};
+                  }
                   stores.get(store)!.set(key, value);
                   queueMicrotask(() => tx.oncomplete?.());
                   return {};
@@ -53,7 +62,7 @@ function fakeIndexedDB() {
       return request;
     },
   };
-  return { indexedDB, stores, created, opened };
+  return { indexedDB, stores, created, opened, modes, fail: (kind: "error" | "abort") => (failure = kind) };
 }
 
 let fake: ReturnType<typeof fakeIndexedDB>;
@@ -86,5 +95,25 @@ describe("skillHandles", () => {
     const next = { handle: { name: "other" } as FileSystemDirectoryHandle, path: "" };
     await put("review", next);
     expect(await get("review")).toBe(next);
+  });
+});
+
+describe("skillHandles transactions", () => {
+  const entry = { handle: { name: "lib" } as FileSystemDirectoryHandle, path: "" };
+
+  it("reads in a readonly transaction and writes in a readwrite one", async () => {
+    await put("a", entry);
+    await get("a");
+    expect(fake.modes).toEqual(["readwrite", "readonly"]);
+  });
+
+  it("rejects a put whose transaction errors", async () => {
+    fake.fail("error");
+    await expect(put("a", entry)).rejects.toThrow("quota");
+  });
+
+  it("rejects a put whose transaction aborts", async () => {
+    fake.fail("abort");
+    await expect(put("a", entry)).rejects.toThrow("quota");
   });
 });

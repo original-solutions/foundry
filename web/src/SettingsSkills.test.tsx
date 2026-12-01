@@ -9,6 +9,8 @@ import { json, pageProps, renderApp } from "./test-utils";
 
 vi.mock("./skillHandles", () => ({ get: vi.fn(async () => undefined), put: vi.fn(async () => {}) }));
 
+const UNREADABLE = "unreadable-file";
+
 type Tree = { [name: string]: string | number | Tree };
 
 function file(name: string, content: string | number) {
@@ -16,7 +18,7 @@ function file(name: string, content: string | number) {
   return {
     kind: "file" as const,
     name,
-    getFile: async () => ({ size: bytes.length, text: async () => new TextDecoder().decode(bytes), arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) }),
+    getFile: async () => ({ size: bytes.length, text: async () => (content === UNREADABLE ? Promise.reject(new Error("unreadable")) : new TextDecoder().decode(bytes)), arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) }),
   };
 }
 
@@ -37,7 +39,7 @@ const NOTE = "Adding skills needs Chrome or Edge, with Foundry open at localhost
 
 let shown = vi.fn(async (...args: unknown[]) => args[0]);
 
-function picker(root: FileSystemDirectoryHandle | DOMException) {
+function picker(root: FileSystemDirectoryHandle | DOMException | Promise<FileSystemDirectoryHandle>) {
   const show = vi.fn(async (...args: unknown[]) => {
     void args;
     if (root instanceof DOMException) throw root;
@@ -84,10 +86,10 @@ describe("SettingsSkills add", () => {
     expect(screen.queryByText(NOTE)).toBeNull();
   });
 
-  it("asks the picker for read and write, so a later lessons write needs no new pick", async () => {
+  it("asks the picker for read access only", async () => {
     await open([], {}, dir("review", { "SKILL.md": skillText("review") }));
     const show = await add();
-    expect(show).toHaveBeenCalledWith({ mode: "readwrite" });
+    expect(show).toHaveBeenCalledWith({ mode: "read" });
   });
 
   it("does nothing when the picker is cancelled", async () => {
@@ -95,8 +97,37 @@ describe("SettingsSkills add", () => {
     await open();
     fireEvent.click(addButton());
     await waitFor(() => expect(show).toHaveBeenCalled());
+    await waitFor(() => expect(addButton().disabled).toBe(false));
     expect(screen.queryByRole("list", { name: "Review" })).toBeNull();
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("shows the error of a picker that fails for another reason", async () => {
+    const show = picker(new DOMException("x", "SecurityError"));
+    await open();
+    fireEvent.click(addButton());
+    await waitFor(() => expect(show).toHaveBeenCalled());
+    expect((await screen.findByRole("alert")).textContent).toBe("x");
+  });
+
+  it("disables Add skills while a pick is being read, and takes only the latest pick", async () => {
+    let release!: (root: FileSystemDirectoryHandle) => void;
+    const held = new Promise<FileSystemDirectoryHandle>((resolve) => (release = resolve));
+    picker(held);
+    await open();
+    fireEvent.click(addButton());
+    await waitFor(() => expect(addButton().disabled).toBe(true));
+    release(dir("review", { "SKILL.md": skillText("review") }));
+    await screen.findByRole("list", { name: "Review" });
+  });
+
+  it("refuses the second of two folders of one pick that previews the same name", async () => {
+    await open([], {}, dir("lib", { one: { "SKILL.md": skillText("same") }, two: { "SKILL.md": skillText("same") } }));
+    await add();
+    const second = await screen.findByRole("listitem", { name: "two" });
+    expect(second.textContent).toContain("refused");
+    expect(second.textContent).toContain('has the same name as "one"');
+    expect((await screen.findByRole("listitem", { name: "one" })).textContent).toContain("new");
   });
 
   it("shows a skill folder as one row", async () => {
@@ -152,6 +183,15 @@ describe("SettingsSkills review", () => {
     await add();
     const row = await screen.findByRole("listitem", { name: "folder" });
     expect(row.textContent).toContain("replaces");
+  });
+
+  it("keeps a row importable as new when its SKILL.md cannot be read", async () => {
+    await open([], {}, dir("odd", { "SKILL.md": UNREADABLE }));
+    await add();
+    const row = await screen.findByRole("listitem", { name: "odd" });
+    expect(row.textContent).toContain("Name checked on import");
+    expect(row.textContent).toContain("new");
+    expect((screen.getByRole("button", { name: /^Import/ }) as HTMLButtonElement).disabled).toBe(false);
   });
 
   it("refuses a skill over the size cap with its five largest files and sizes", async () => {
@@ -219,7 +259,7 @@ describe("SettingsSkills import", () => {
     expect(first).toBe("SKILL.md");
   });
 
-  it("shows n of m while it goes, and goes on past a failed row", async () => {
+  it("uploads one at a time, shows n of m, holds its buttons while it goes, and goes on past a failed row", async () => {
     let release!: (response: Response) => void;
     const first = new Promise<Response>((resolve) => (release = resolve));
     const calls = uploads(first, json(201, { id: "k2", name: "beta", replaced: false }));
@@ -227,11 +267,32 @@ describe("SettingsSkills import", () => {
     await add();
     fireEvent.click(await screen.findByRole("button", { name: /^Import/ }));
     expect(await screen.findByText("1 of 2")).toBeDefined();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(calls).toHaveLength(1);
+    expect((screen.getByRole("button", { name: /^Import/ }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "Cancel" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(addButton().disabled).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: /^Import/ }));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(calls).toHaveLength(1);
     release(json(422, { error: "SKILL.md's frontmatter has no description" }));
     await waitFor(() => expect(calls).toHaveLength(2));
+    expect(await screen.findByText("2 of 2")).toBeDefined();
     const failed = await screen.findByRole("listitem", { name: "alpha" });
     await waitFor(() => expect(failed.textContent).toContain("SKILL.md's frontmatter has no description"));
     await waitFor(() => expect(screen.getByRole("listitem", { name: "beta" }).textContent).toContain("imported"));
+  });
+
+  it("counts an upload as imported when the folder handle cannot be kept, says so on the row, and goes on", async () => {
+    vi.mocked(put).mockRejectedValueOnce(new Error("quota"));
+    const calls = uploads(json(201, { id: "k1", name: "alpha", replaced: false }), json(201, { id: "k2", name: "beta", replaced: false }));
+    await open([], {}, library());
+    await add();
+    fireEvent.click(await screen.findByRole("button", { name: /^Import/ }));
+    await waitFor(() => expect(calls).toHaveLength(2));
+    await waitFor(() => expect(screen.getByRole("listitem", { name: "alpha" }).textContent).toContain("imported as alpha; this browser could not keep the folder"));
+    await waitFor(() => expect(screen.getByRole("listitem", { name: "beta" }).textContent).toContain("imported as beta"));
+    expect(screen.getByRole("listitem", { name: "beta" }).textContent).not.toContain("could not keep");
   });
 
   it("stores a handle under the returned name for each success and none for a failure", async () => {
