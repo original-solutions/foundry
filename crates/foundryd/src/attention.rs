@@ -2180,7 +2180,7 @@ mod tests {
         let schedule = |name: &str, when: When, paused: bool| Schedule {
             id: ScheduleId::random(),
             project: ProjectId::random(),
-            base: String::new(),
+            base: None,
             name: name.into(),
             model: "opus".into(),
             prompt: "a prompt that must not be shown".into(),
@@ -2295,7 +2295,7 @@ mod tests {
         let schedule = Schedule {
             id: ScheduleId::random(),
             project: ProjectId::random(),
-            base: String::new(),
+            base: None,
             name: "triage".into(),
             model: "opus".into(),
             prompt: "a prompt".into(),

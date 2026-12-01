@@ -178,7 +178,7 @@ async fn create(
     let asked = Schedule {
         id: ScheduleId::random(),
         project: create.project,
-        base: base.to_owned(),
+        base: (!base.is_empty()).then(|| base.to_owned()),
         name,
         model: create.model,
         prompt: create.prompt,
@@ -454,7 +454,7 @@ mod tests {
         Schedule {
             id: ScheduleId::random(),
             project,
-            base: String::new(),
+            base: None,
             name: name.into(),
             model: "sonnet".into(),
             prompt: "update the dependencies".into(),
@@ -508,7 +508,7 @@ mod tests {
             stored.name,
             format!("{}-{}", "n".repeat(20), "n".repeat(19))
         );
-        assert_eq!(stored.base, "main");
+        assert_eq!(stored.base.as_deref(), Some("main"));
         assert_eq!(stored.project, id);
         assert_eq!(stored.prompt, "update the dependencies");
         assert_eq!(stored.model, "sonnet");

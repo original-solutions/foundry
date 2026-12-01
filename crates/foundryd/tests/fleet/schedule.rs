@@ -164,7 +164,7 @@ async fn a_machine_that_takes_the_role_after_a_gap_fires_nothing_for_a_slot_alre
             schedule: Schedule {
                 id,
                 project: project.id,
-                base: String::new(),
+                base: None,
                 name: "nightly-deps".into(),
                 model: "opus".into(),
                 prompt: "Sweep the dependencies.".into(),

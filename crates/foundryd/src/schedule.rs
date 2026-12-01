@@ -350,7 +350,7 @@ async fn fire_due(
         );
         here.place(Want {
             project: s.project,
-            base: s.base.clone(),
+            base: s.base.clone().unwrap_or_default(),
             name,
             model: s.model.clone(),
             prompt: Some(s.prompt.clone()),
@@ -420,7 +420,7 @@ mod tests {
         Schedule {
             id: ScheduleId::random(),
             project: ProjectId::random(),
-            base: String::new(),
+            base: None,
             name: "nightly-deps".into(),
             model: "sonnet".into(),
             prompt: "update the dependencies".into(),
@@ -747,7 +747,7 @@ mod firing {
         Schedule {
             id: ScheduleId(uuid::Uuid::from_u128(n)),
             project: project(p).id,
-            base: "main".into(),
+            base: Some("main".into()),
             name: name.into(),
             model: "opus".into(),
             prompt: PROMPT.into(),
@@ -1054,7 +1054,7 @@ mod firing {
             }
         }
         let mut s = daily(1, 2, "nightly-deps");
-        s.base = "develop".into();
+        s.base = Some("develop".into());
         s.model = "sonnet".into();
         let rig = Rig::start(&[s], ms(SLOT) + 30_000);
         rig.looping.abort();

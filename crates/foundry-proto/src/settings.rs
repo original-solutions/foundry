@@ -545,12 +545,27 @@ macro_rules! clock_unit {
 clock_unit!(Hour, "an hour", 23);
 clock_unit!(Minute, "a minute", 59);
 
+mod empty_is_none {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(value: &Option<String>, out: S) -> Result<S::Ok, S::Error> {
+        out.serialize_str(value.as_deref().unwrap_or_default())
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(input: D) -> Result<Option<String>, D::Error> {
+        let text = String::deserialize(input)?;
+        Ok((!text.is_empty()).then_some(text))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Schedule {
     pub id: ScheduleId,
     pub project: ProjectId,
-    pub base: String,
+    #[serde(with = "empty_is_none")]
+    #[cfg_attr(test, ts(as = "String"))]
+    pub base: Option<String>,
     pub name: String,
     pub model: String,
     pub prompt: String,
@@ -1977,7 +1992,7 @@ pub(crate) mod tests {
         Schedule {
             id: ScheduleId::random(),
             project,
-            base: "main".into(),
+            base: Some("main".into()),
             name: "morning-triage".into(),
             model: "opus".into(),
             prompt: "Triage the new issues.".into(),

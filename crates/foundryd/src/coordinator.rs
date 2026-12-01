@@ -6118,7 +6118,7 @@ mod tests {
             Schedule {
                 id: sid(n),
                 project: project(p, "").id,
-                base: "main".into(),
+                base: Some("main".into()),
                 name: name.into(),
                 model: "opus".into(),
                 prompt: "Triage the new issues.".into(),

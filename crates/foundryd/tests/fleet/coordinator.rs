@@ -674,7 +674,7 @@ async fn a_schedule_removed_on_one_side_stays_removed_after_a_fired_edit_on_the_
             schedule: Schedule {
                 id,
                 project: project(7, "").id,
-                base: String::new(),
+                base: None,
                 name: "triage".into(),
                 model: "opus".into(),
                 prompt: "Triage the new issues.".into(),
@@ -738,7 +738,7 @@ async fn a_schedule_removed_on_one_side_stays_removed_after_a_fired_edit_on_the_
         schedule: Schedule {
             id,
             project: project(7, "").id,
-            base: String::new(),
+            base: None,
             name: "triage".into(),
             model: "opus".into(),
             prompt: "Triage.".into(),
