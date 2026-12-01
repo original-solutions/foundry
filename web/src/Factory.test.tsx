@@ -146,6 +146,24 @@ describe("Factory", () => {
     expect(done[1].textContent).toContain("needs-info");
   });
 
+  it("links each run's issue by the parts the daemon sent, not by its id", async () => {
+    const parts = (issue: number, attempt = 1) => ({ owner: "acme", repo: "foundry", issue, attempt });
+    const opaque = status({
+      feedback_waiting: [{ issue: 12, title: "Rework the form", reason: "feedback", run: "opaque-12", parts: parts(12) }],
+      runs: [{ run: "opaque-13", parts: parts(13, 3), title: "Live one", step: "building", machine: ME, gate_retries_used: 0, minutes_used: 1, workspaces: [], sessions: [] }],
+      held_up: [{ run: "opaque-9", parts: parts(9), kind: "stuck", reason: "the gate failed" }],
+      finished: [{ run: "opaque-5", parts: parts(5), title: "Shipped one", outcome: "pr-open", pr_end: "merged", pr_url: null }],
+    });
+    const { project } = await show(overview({ status: opaque }), { p1: opaque });
+    const p = within(project);
+    const link = (list: string, n: number) => within(p.getByRole("list", { name: list })).getByRole("link", { name: `#${n}` }).getAttribute("href");
+    expect(link("Feedback waiting", 12)).toBe("https://github.com/acme/foundry/issues/12");
+    expect(link("Live runs", 13)).toBe("https://github.com/acme/foundry/issues/13");
+    expect(within(p.getByRole("list", { name: "Live runs" })).getByRole("listitem").textContent).toContain("attempt 3");
+    expect(link("Held up", 9)).toBe("https://github.com/acme/foundry/issues/9");
+    expect(within(p.getByRole("list", { name: /Finished/ })).getByRole("link", { name: "#5" }).getAttribute("href")).toBe("https://github.com/acme/foundry/issues/5");
+  });
+
   it("names the GitHub credential each project's newest pass used, or none", async () => {
     const cases: [string, Partial<FactoryStatus> | null, string][] = [
       ["app", { credential: { kind: "app", slug: "original-solutions-foundry", text: "app original-solutions-foundry" } }, "GitHub credential: app original-solutions-foundry"],

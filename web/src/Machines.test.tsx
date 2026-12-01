@@ -1,4 +1,5 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { fleet } from "./fleet";
 import { Machines } from "./Machines";
@@ -301,6 +302,39 @@ describe("Machines", () => {
       expect(within(card("laptop")).queryByRole("button", { name: /New task/ })).toBeNull();
       expect(within(card("laptop")).queryByText("Has room")).toBeNull();
       expect(within(card("studio")).getByText("Foundry's pick")).toBeDefined();
+    });
+
+    it("asks again when a machine's numbers change, and keeps the last answer on screen until the next arrives", async () => {
+      let release: (r: Response) => void = () => {};
+      let previews = 0;
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (url: string) => {
+          if (url !== "/api/placements/preview") return json(404, {});
+          previews += 1;
+          return previews === 1 ? json(200, laptopPicked) : new Promise<Response>((resolve) => (release = resolve));
+        }),
+      );
+      const busier = bothOnline.map((r) => (r.kind === "machine_sample" && r.owner === OTHER ? sample(OTHER, 10, { load: 0.9, sessions: 2 }) : r));
+      function Flip() {
+        const [records, setRecords] = useState(bothOnline);
+        return (
+          <>
+            <button type="button" onClick={() => setRecords(busier)}>
+              new numbers
+            </button>
+            <Machines machines={fleet(records, twoMachines, {}, [ME, OTHER])} history={{}} here={ME} connected />
+          </>
+        );
+      }
+      await renderApp(<Flip />);
+      await waitFor(() => expect(head().textContent).toMatch(/laptop takes the next task/));
+      fireEvent.click(screen.getByRole("button", { name: "new numbers" }));
+      await waitFor(() => expect(previews).toBe(2));
+      expect(head().textContent).toMatch(/laptop takes the next task/);
+      expect(within(card("laptop")).getByText("Foundry's pick")).toBeDefined();
+      release(json(200, { pick: ME, room: { [ME]: { kind: "pick" }, [OTHER]: { kind: "room" } }, reasons: [] }));
+      await waitFor(() => expect(head().textContent).toMatch(/studio takes the next task/));
     });
 
     it("has no head while a daemon built before the preview cannot answer, and the cards still start tasks", async () => {
