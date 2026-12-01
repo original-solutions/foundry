@@ -55,7 +55,10 @@ case "$command" in
     ;;
   kill-session) running "$target"; rm "$sessions/$target" ;;
   detach-client) echo "$session" >> "$state/detached"; running "$session" ;;
-  load-buffer) cat > "$state/buffer-$buffer" ;;
+  load-buffer)
+    if [ -e "$state/fail-load" ]; then echo "fake tmux: no server" >&2; exit 1; fi
+    cat > "$state/buffer-$buffer"
+    ;;
   paste-buffer)
     running "$target"
     cat "$state/buffer-$buffer" >> "$state/typed"
@@ -64,6 +67,7 @@ case "$command" in
   send-keys)
     running "$target"
     if [ -n "$literal" ]; then
+      if [ -e "$state/fail-type" ]; then echo "fake tmux: no server" >&2; exit 1; fi
       if [ -e "$state/hold-send" ]; then
         echo held > "$state/send-held"
         while [ ! -e "$state/release-send" ]; do sleep 0.05; done
@@ -77,7 +81,11 @@ case "$command" in
     running "$target"
     if [ -e "$state/screen" ]; then cat "$state/screen"; fi
     ;;
-  display-message) running "$target"; printf '%s\n' "${FAKE_TMUX_ACTIVITY:-1764590400}" ;;
+  display-message)
+    running "$target"
+    if [ -e "$state/fail-display" ]; then echo "fake tmux: server busy" >&2; exit 1; fi
+    printf '%s\n' "${FAKE_TMUX_ACTIVITY:-1764590400}"
+    ;;
   attach-session)
     running "$target"
     if [ -e "$state/hold-attach" ]; then
@@ -969,6 +977,16 @@ fn the_read_says_when_the_pane_is_gone_and_when_there_is_no_journal_yet() {
 }
 
 #[test]
+fn a_read_whose_pane_cannot_be_asked_fails_and_never_says_the_pane_is_gone() {
+    let rig = Rig::new();
+    let me = launched(&rig);
+    fs::write(rig.state("fail-display"), "").unwrap();
+    let out = rig.run(&read_exec(&rig.caller(me), 0));
+    assert_eq!(code(&out), 1, "{}", text(&out));
+    assert!(!text(&out).contains("nopane"), "{}", text(&out));
+}
+
+#[test]
 fn a_reading_is_read_from_its_first_line() {
     assert_eq!(
         Reading::read("pane 17\n{\"a\":1}\n{\"b\""),
@@ -1094,6 +1112,22 @@ fn the_check_finds_the_branch_s_commits_when_another_is_checked_out() {
         "{}",
         text(&out)
     );
+}
+
+#[test]
+fn the_check_finds_a_commit_on_a_detached_head() {
+    let rig = Rig::new();
+    let me = launched(&rig);
+    let work = checkout(&rig);
+    git(&work, &["checkout", "-q", "--detach"]);
+    fs::write(work.join("d.txt"), "d\n").unwrap();
+    git(&work, &["add", "d.txt"]);
+    git(&work, &["commit", "-q", "-m", "off the branch"]);
+    let out = check(&rig, me, &work);
+    refused(&out, EXIT_WORK_FOUND);
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(said.contains("unpushed "), "{said}");
+    assert!(said.contains(" off the branch\n"), "{said}");
 }
 
 #[test]
@@ -1410,6 +1444,39 @@ fn a_reservation_that_cannot_be_made_is_a_failure_and_not_a_message_typed_alread
 }
 
 #[test]
+fn a_first_prompt_that_could_not_be_loaded_is_not_claimed_and_a_retry_types_it() {
+    let rig = Rig::new();
+    let me = launched(&rig);
+    rig.journal(&[hook("SessionStart")]);
+    let prompt = prompt_exec(&rig.caller(me), "build the thing");
+    fs::write(rig.state("fail-load"), "").unwrap();
+    let out = rig.run(&prompt);
+    assert_eq!(code(&out), 1, "{}", text(&out));
+    assert!(!rig.dir().join("prompted").exists());
+    fs::remove_file(rig.state("fail-load")).unwrap();
+    passed(&rig.run(&prompt));
+    assert_eq!(read(&rig.state("typed")), "build the thing<Enter>");
+}
+
+#[test]
+fn a_message_whose_line_could_not_be_typed_is_not_claimed_and_a_retry_types_it() {
+    let rig = Rig::new();
+    let me = launched(&rig);
+    rig.journal(&idle_after(1));
+    fs::write(rig.state("fail-type"), "").unwrap();
+    let out = send(&rig, me, 1);
+    assert_eq!(code(&out), 1, "{}", text(&out));
+    assert!(!rig.dir().join("sent-3").exists());
+    assert_eq!(read(&rig.state("typed")), "");
+    fs::remove_file(rig.state("fail-type")).unwrap();
+    passed(&send(&rig, me, 1));
+    assert_eq!(
+        read(&rig.state("typed")),
+        "/factory-build acme/widgets#7 body-3 [foundry message 3]<Enter>"
+    );
+}
+
+#[test]
 fn a_message_is_typed_at_most_once_even_before_its_prompt_is_in_the_journal() {
     let rig = Rig::new();
     let me = launched(&rig);
@@ -1560,4 +1627,38 @@ fn a_fence_that_waited_for_the_lock_is_refused_when_a_higher_one_won_it_first() 
     passed(&sending.wait_with_output().unwrap());
     refused(&fence.wait_with_output().unwrap(), EXIT_NOT_OWNER);
     assert_eq!(read(&rig.dir().join("owner")), winner);
+}
+
+#[test]
+fn a_fence_gives_up_and_writes_nothing_while_the_session_s_lock_stays_held() {
+    if !real_flock() {
+        return;
+    }
+    let rig = Rig::new();
+    let old = owner(1, 1);
+    passed(&rig.fence(old));
+    passed(&rig.launch(old, Kind::Manual));
+    let held = rig.root.path().join("held");
+    let mut holder = Command::new("bash")
+        .arg("-c")
+        .arg(r#"exec 9>> "$1" && flock -s 9 && : > "$2" && exec sleep 120"#)
+        .arg("holder")
+        .arg(rig.dir().join("lock"))
+        .arg(&held)
+        .spawn()
+        .unwrap();
+    rig.wait("the holder to take the lock", || held.exists());
+    let out = rig.fence(owner(2, 2));
+    holder.kill().unwrap();
+    holder.wait().unwrap();
+    assert_eq!(code(&out), 1, "{}", text(&out));
+    assert!(
+        text(&out).contains("the session's lock stayed held"),
+        "{}",
+        text(&out)
+    );
+    assert_eq!(
+        read(&rig.dir().join("owner")),
+        format!("1 {}\n", machine(1))
+    );
 }

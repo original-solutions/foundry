@@ -323,7 +323,11 @@ if [ "$state" != idle ]; then
   exit 5
 fi
 claim "$dir/prompted" "the first prompt"
-t load-buffer -b "$name" - 2>&1 || { echo "the prompt could not be loaded"; exit 1; }
+t load-buffer -b "$name" - 2>&1 || {
+  rmdir "$dir/prompted"
+  echo "the prompt could not be loaded"
+  exit 1
+}
 t paste-buffer -p -d -b "$name" -t "$name" 2>&1 || { echo "the prompt could not be pasted"; exit 1; }
 t send-keys -t "$name" Enter 2>&1 || { echo "the prompt was pasted and Enter could not be typed"; exit 1; }
 echo prompted
@@ -359,7 +363,11 @@ if [ "$body" = body ]; then
   fi
 fi
 claim "$dir/sent-$n" "message $n"
-t send-keys -l -t "$name" -- "$line" 2>&1 || { echo "the line of message $n could not be typed"; exit 1; }
+t send-keys -l -t "$name" -- "$line" 2>&1 || {
+  rmdir "$dir/sent-$n"
+  echo "the line of message $n could not be typed"
+  exit 1
+}
 t send-keys -t "$name" Enter 2>&1 || { echo "the line of message $n was typed and Enter could not be"; exit 1; }
 echo "sent message $n"
 "#
@@ -411,8 +419,11 @@ digits "$limit" "the limit"
 owned
 if activity=$(t display-message -p -t "$name" '#{window_activity}' 2> /dev/null) && [ -n "$activity" ]; then
   echo "pane $activity"
-else
+elif ! t has-session -t "$name" 2> /dev/null; then
   echo nopane
+else
+  echo "the pane's activity could not be read"
+  exit 1
 fi
 journal="$dir/events.ndjson"
 cut=$(cat <<'FOUNDRY_CUT'
