@@ -1836,24 +1836,35 @@ pub(crate) fn newest_round_machine(seen: &Seen) -> Option<MachineId> {
 /// was placed on, the one whose setup is to look at. Placement reads `pass::live_machine_of`,
 /// which ignores a moved claim.
 pub(crate) fn run_machine(seen: &Seen) -> Option<String> {
+    Some(match ledger_machine(seen)? {
+        LedgerMachine::Round(machine) => machine.to_string(),
+        LedgerMachine::Written(text) => text.to_owned(),
+    })
+}
+
+enum LedgerMachine<'a> {
+    Round(MachineId),
+    Written(&'a str),
+}
+
+fn ledger_machine(seen: &Seen) -> Option<LedgerMachine<'_>> {
     newest_round_machine(seen)
-        .map(|machine| machine.to_string())
-        .or_else(|| seen.claim_moved.clone())
-        .or_else(|| seen.machine.clone())
+        .map(LedgerMachine::Round)
+        .or_else(|| {
+            seen.claim_moved
+                .as_deref()
+                .or(seen.machine.as_deref())
+                .map(LedgerMachine::Written)
+        })
 }
 
 /// The machine a stuck run's comment and attention item name: [`run_machine`], for a run that
 /// placed a session; `None` for one that placed none.
 pub(crate) fn stuck_machine(seen: &Seen) -> Option<Target> {
     session_of(seen)?;
-    match newest_round_machine(seen) {
-        Some(machine) => Some(Target::Machine(machine)),
-        None => seen
-            .claim_moved
-            .as_ref()
-            .or(seen.machine.as_ref())?
-            .parse()
-            .ok(),
+    match ledger_machine(seen)? {
+        LedgerMachine::Round(machine) => Some(Target::Machine(machine)),
+        LedgerMachine::Written(text) => text.parse().ok(),
     }
 }
 

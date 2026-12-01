@@ -1406,7 +1406,7 @@ mod tests {
     fn stuck_machine(rig: &Rig, run: &RunId) -> Option<String> {
         let seen = rig.ctx().seen(run).unwrap();
         crate::factory::runs::progress::stuck_machine(&seen)
-            .map(|machine| rig.ctx().machine_name(machine))
+            .map(|machine| rig.ctx().target_name(machine))
     }
 
     /// The run went stuck under `code`, as the stuck path of every step records it.

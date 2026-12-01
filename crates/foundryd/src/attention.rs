@@ -95,7 +95,7 @@ use crate::api::edit_status;
 use crate::clock::Clock;
 use crate::coordinator::{self, Coordinator};
 use crate::factory::github::{OtherKind, Retried, Tracker, TrackerError};
-use crate::factory::messages::{TIME_LIMIT, machine_name, target_name};
+use crate::factory::messages::{TIME_LIMIT, target_name};
 use crate::factory::runs::building::SESSION_WAITING;
 use crate::factory::status::{Freshness, believed};
 use crate::machine::{Over, over_limits};
@@ -194,7 +194,7 @@ pub struct Fleet {
 impl Fleet {
     /// `machine`'s name in the shared settings, else its id, by [`machine_name`].
     pub fn name(&self, machine: MachineId) -> String {
-        machine_name(machine, &self.settings.machines)
+        target_name(Target::Machine(machine), &self.settings.machines)
     }
 
     pub fn target_name(&self, target: Target) -> String {

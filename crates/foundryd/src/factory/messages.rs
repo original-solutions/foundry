@@ -255,11 +255,10 @@ fn work_left_sentence(work: &WorkLeft) -> String {
 /// by its id, which the comment's hider then hides; a host as its kind displays; text that is
 /// neither as written. The one lookup of a machine's name, for the factory's comments and,
 /// through `Fleet::name`, for the attention list.
-pub fn machine_name(target: impl std::fmt::Display, machines: &[Machine]) -> String {
-    let text = target.to_string();
+pub fn machine_name(text: &str, machines: &[Machine]) -> String {
     match text.parse::<Target>() {
         Ok(target) => target_name(target, machines),
-        Err(_) => text,
+        Err(_) => text.to_owned(),
     }
 }
 
@@ -3058,7 +3057,7 @@ mod tests {
             let target = crate::factory::worker::Target::Machine(machines[0].id);
             let text = status(
                 State::Building,
-                &machine_name(target, &machines),
+                &target_name(target, &machines),
                 Some("s-1"),
                 None,
             );
@@ -3072,7 +3071,7 @@ mod tests {
             let target = crate::factory::worker::Target::Machine(foundry_proto::ids::MachineId(
                 uuid::Uuid::from_u128(0xa1b2_c3d4_e5f6_4718_a93a_4b5c_6d7e_8f90),
             ));
-            let shown = machine_name(target, &[named(0x2, "foundry-w2")]);
+            let shown = target_name(target, &[named(0x2, "foundry-w2")]);
             assert_eq!(shown, target.to_string());
             let text = status(State::Building, &shown, None, None);
             assert!(text.contains(&format!("\n- Machine: {shown}\n")), "{text}");
@@ -3087,10 +3086,10 @@ mod tests {
         fn machine_name_names_a_machine_a_host_and_text_that_is_neither() {
             let machines = [named(0x2, "foundry-w2")];
             let id = foundry_proto::ids::MachineId(uuid::Uuid::from_u128(0x2));
-            assert_eq!(machine_name(id.to_string(), &machines), "foundry-w2");
+            assert_eq!(machine_name(&id.to_string(), &machines), "foundry-w2");
             let unknown = foundry_proto::ids::MachineId(uuid::Uuid::from_u128(0x5));
             assert_eq!(
-                machine_name(unknown.to_string(), &machines),
+                machine_name(&unknown.to_string(), &machines),
                 unknown.to_string()
             );
             assert_eq!(machine_name("vims", &machines), "vims");
@@ -3117,7 +3116,7 @@ mod tests {
             let id = foundry_proto::ids::MachineId(uuid::Uuid::from_u128(
                 0xa1b2_c3d4_e5f6_4718_a93a_4b5c_6d7e_8f90,
             ));
-            let shown = machine_name(id.to_string(), &[]);
+            let shown = machine_name(&id.to_string(), &[]);
             let comment = stuck("r", None, None, Some(&shown));
             assert!(comment.contains(&format!("Machine: {id}\n\n")), "{comment}");
             let hidden = crate::factory::text::for_comment(&comment);

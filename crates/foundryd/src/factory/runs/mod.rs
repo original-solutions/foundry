@@ -56,7 +56,7 @@ use super::ledger::{Ledger, LedgerError};
 use super::lifecycle::{Action, Event as LifecycleEvent, InvalidTransition, State, transition};
 use super::messages::{self, Message, WorkLeft};
 use super::text;
-use super::worker::{FleetView, Guard, LeaseLost, Worker, WorkerError};
+use super::worker::{FleetView, Guard, LeaseLost, Target, Worker, WorkerError};
 use crate::clock::Clock;
 use crate::sessions::factory::SendRefused;
 use crate::store::StoreError;
@@ -295,8 +295,12 @@ impl RunReads {
 impl RunContext<'_> {
     /// How a comment names `target`, a [`Target`] or its text as the ledger writes it: see
     /// [`messages::machine_name`], with the fleet's names from the shared settings.
-    pub fn machine_name(&self, target: impl std::fmt::Display) -> String {
-        messages::machine_name(target, &self.settings.machines)
+    pub fn machine_name(&self, text: &str) -> String {
+        messages::machine_name(text, &self.settings.machines)
+    }
+
+    pub fn target_name(&self, target: Target) -> String {
+        messages::target_name(target, &self.settings.machines)
     }
 
     /// The issue numbered `issue` as the pass's snapshot holds it: `None` with no snapshot, or
@@ -398,7 +402,7 @@ impl RunContext<'_> {
     /// A workspace made at `target`.
     pub fn create(
         &self,
-        target: super::worker::Target,
+        target: Target,
         request: super::worker::CreateWorkspace,
     ) -> Result<WorkspaceId, RunError> {
         self.held()?;
@@ -674,7 +678,7 @@ pub fn apply_actions(
                             base: ctx.config.base.clone(),
                         })
                     });
-                    let machine = progress::stuck_machine(&at.seen).map(|m| ctx.machine_name(m));
+                    let machine = progress::stuck_machine(&at.seen).map(|m| ctx.target_name(m));
                     let body = match &at.stop {
                         None => messages::stuck(
                             "the factory stopped this run",
@@ -690,7 +694,7 @@ pub fn apply_actions(
                         ),
                     };
                     // A run claimed at a host keeps its stopped workspace for a while (P2c, V7).
-                    let host = super::worker::Target::claimed_host(at.machine.as_deref());
+                    let host = Target::claimed_host(at.machine.as_deref());
                     let body = match host {
                         Some(kind) if at.worktree.is_some() => format!(
                             "{body}\n\n{}",
