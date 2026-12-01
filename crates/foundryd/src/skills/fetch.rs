@@ -198,7 +198,7 @@ impl Fetcher {
     }
 
     fn holds(&self, digest: &str) -> bool {
-        bundle::is_digest(digest) && bundle::path(&self.data_dir, digest).exists()
+        bundle::is_digest(digest) && bundle::path(&self.data_dir, digest).is_file()
     }
 
     async fn tick(self: &Arc<Self>) {
@@ -447,7 +447,7 @@ fn tidy(data_dir: &Path, settings: &SharedSettings) -> BTreeMap<String, Skill> {
     }
     let mut missing = BTreeMap::new();
     for skill in settings.skills.values() {
-        if bundle::is_digest(&skill.digest) && !bundle::path(data_dir, &skill.digest).exists() {
+        if bundle::is_digest(&skill.digest) && !bundle::path(data_dir, &skill.digest).is_file() {
             missing
                 .entry(skill.digest.clone())
                 .or_insert_with(|| skill.clone());
