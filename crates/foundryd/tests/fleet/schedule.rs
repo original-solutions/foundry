@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use foundry_proto::ids::{MachineId, ProjectId, ScheduleId};
-use foundry_proto::settings::{Edit, Project, Schedule, When};
+use foundry_proto::settings::{Edit, Hour, Minute, Project, Schedule, When};
 use foundryd::api::Api;
 use foundryd::coordinator::{Coordinator, WallClock};
 use foundryd::sessions::{self, Sessions};
@@ -168,7 +168,10 @@ async fn a_machine_that_takes_the_role_after_a_gap_fires_nothing_for_a_slot_alre
                 name: "nightly-deps".into(),
                 model: "opus".into(),
                 prompt: "Sweep the dependencies.".into(),
-                when: When::Day { hour: 9, minute: 0 },
+                when: When::Day {
+                    hour: Hour::new(9).unwrap(),
+                    minute: Minute::new(0).unwrap(),
+                },
                 zone: "Australia/Brisbane".into(),
                 paused: false,
                 armed: 0,

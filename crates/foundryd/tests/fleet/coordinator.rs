@@ -18,8 +18,8 @@ use foundry_proto::messages::{
 };
 use foundry_proto::record::AnyRecord;
 use foundry_proto::settings::{
-    Edit, EditId, Limits, Outcome, Overwritten, Project, Schedule, SettingKey, SettingValue,
-    SharedSettings, Stamp, StampKey, When,
+    Edit, EditId, Hour, Limits, Minute, Outcome, Overwritten, Project, Schedule, SettingKey,
+    SettingValue, SharedSettings, Stamp, StampKey, When,
 };
 use foundry_proto::state::TerminalState;
 use foundryd::coordinator::{Coordinator, CoordinatorError, merge};
@@ -678,7 +678,10 @@ async fn a_schedule_removed_on_one_side_stays_removed_after_a_fired_edit_on_the_
                 name: "triage".into(),
                 model: "opus".into(),
                 prompt: "Triage the new issues.".into(),
-                when: When::Day { hour: 9, minute: 0 },
+                when: When::Day {
+                    hour: Hour::new(9).unwrap(),
+                    minute: Minute::new(0).unwrap(),
+                },
                 zone: "Australia/Brisbane".into(),
                 paused: true,
                 armed: 0,
@@ -739,7 +742,10 @@ async fn a_schedule_removed_on_one_side_stays_removed_after_a_fired_edit_on_the_
             name: "triage".into(),
             model: "opus".into(),
             prompt: "Triage.".into(),
-            when: When::Day { hour: 9, minute: 0 },
+            when: When::Day {
+                hour: Hour::new(9).unwrap(),
+                minute: Minute::new(0).unwrap(),
+            },
             zone: "Australia/Brisbane".into(),
             paused: false,
             armed: 0,

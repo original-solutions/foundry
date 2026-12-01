@@ -28,6 +28,8 @@ export type HostSettings = { "kind": "vims" } & VimsSettings;
 
 export type HostWorkspace = { kind: HostKind, run: RunId, name: string, waits_on?: string, };
 
+export type Hour = number;
+
 export type Limits = { max_sessions: number, max_load_per_core: number, min_free_disk: number, };
 
 export type LiveRun = { run: RunId, title: string, step: string, machine: MachineId, gate_retries_used: number, minutes_used: number, workspaces: Array<WorkspaceId>, sessions: Array<SessionId>, holds_slot: boolean, holds_gate: boolean, relaunching: boolean, host?: RunOnHost, gating?: boolean, pr_url?: string, };
@@ -41,6 +43,8 @@ export type MachineId = string;
 export type MachineSample = { load_per_core: number, free_memory: number, free_disk: number, sessions: number, update_refused: string | null, version: string | null, update_ready: string | null, };
 
 export type MachineStatus = "online" | "offline" | "unknown";
+
+export type Minute = number;
 
 export type NotHolding = { "kind": "no_token", login: string, } | { "kind": "held_by", machine: MachineId, generation: number, };
 
@@ -102,7 +106,7 @@ export type VimsSettings = { owners: Array<string>, login: string, vcpu_limit: n
 
 export type Waiting = { issue: number, title: string, reason: string, run: RunId | null, };
 
-export type When = { "every": "day", hour: number, minute: number, } | { "every": "weekday", hour: number, minute: number, } | { "every": "week", day: Day, hour: number, minute: number, };
+export type When = { "every": "day", hour: Hour, minute: Minute, } | { "every": "weekday", hour: Hour, minute: Minute, } | { "every": "week", day: Day, hour: Hour, minute: Minute, };
 
 export type WithParts<T> = { parts?: RunParts, } & T;
 

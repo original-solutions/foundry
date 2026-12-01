@@ -2173,7 +2173,7 @@ mod tests {
     #[test]
     fn an_overwritten_schedule_is_labelled_by_its_name_and_shows_when_and_where() {
         use foundry_proto::ids::ScheduleId;
-        use foundry_proto::settings::{Day, Schedule, When};
+        use foundry_proto::settings::{Day, Hour, Minute, Schedule, When};
 
         let mut world = World::new();
         let (me, peer) = (world.me, world.peer);
@@ -2191,7 +2191,14 @@ mod tests {
             fired: None,
         };
         // Held: the label is the name of the schedule the copy holds.
-        let held = schedule("triage", When::Weekday { hour: 9, minute: 0 }, false);
+        let held = schedule(
+            "triage",
+            When::Weekday {
+                hour: Hour::new(9).unwrap(),
+                minute: Minute::new(0).unwrap(),
+            },
+            false,
+        );
         world.settings.schedules.insert(held.id, held.clone());
         world.settings.overwritten.insert(
             SettingKey::Schedule(held.id),
@@ -2205,8 +2212,8 @@ mod tests {
                     name: "lost name".into(),
                     when: When::Week {
                         day: Day::Mon,
-                        hour: 9,
-                        minute: 5,
+                        hour: Hour::new(9).unwrap(),
+                        minute: Minute::new(5).unwrap(),
                     },
                     paused: true,
                     ..held.clone()
@@ -2218,8 +2225,8 @@ mod tests {
         let removed = schedule(
             "nightly",
             When::Day {
-                hour: 23,
-                minute: 30,
+                hour: Hour::new(23).unwrap(),
+                minute: Minute::new(30).unwrap(),
             },
             false,
         );
@@ -2281,7 +2288,7 @@ mod tests {
     #[test]
     fn every_stored_schedule_item_is_shown_even_when_its_two_values_read_the_same() {
         use foundry_proto::ids::ScheduleId;
-        use foundry_proto::settings::{Schedule, When};
+        use foundry_proto::settings::{Hour, Minute, Schedule, When};
 
         let mut world = World::new();
         let me = world.me;
@@ -2292,7 +2299,10 @@ mod tests {
             name: "triage".into(),
             model: "opus".into(),
             prompt: "a prompt".into(),
-            when: When::Weekday { hour: 9, minute: 0 },
+            when: When::Weekday {
+                hour: Hour::new(9).unwrap(),
+                minute: Minute::new(0).unwrap(),
+            },
             zone: "Australia/Brisbane".into(),
             paused: false,
             armed: 0,
@@ -2359,23 +2369,35 @@ mod tests {
 
     #[test]
     fn a_schedule_in_words_reads_each_shape() {
-        use foundry_proto::settings::{Day, When};
+        use foundry_proto::settings::{Day, Hour, Minute, When};
         for (when, words) in [
-            (When::Day { hour: 9, minute: 0 }, "Every day at 09:00"),
-            (When::Weekday { hour: 0, minute: 5 }, "Weekdays at 00:05"),
+            (
+                When::Day {
+                    hour: Hour::new(9).unwrap(),
+                    minute: Minute::new(0).unwrap(),
+                },
+                "Every day at 09:00",
+            ),
+            (
+                When::Weekday {
+                    hour: Hour::new(0).unwrap(),
+                    minute: Minute::new(5).unwrap(),
+                },
+                "Weekdays at 00:05",
+            ),
             (
                 When::Week {
                     day: Day::Mon,
-                    hour: 9,
-                    minute: 0,
+                    hour: Hour::new(9).unwrap(),
+                    minute: Minute::new(0).unwrap(),
                 },
                 "Every Monday at 09:00",
             ),
             (
                 When::Week {
                     day: Day::Sun,
-                    hour: 23,
-                    minute: 59,
+                    hour: Hour::new(23).unwrap(),
+                    minute: Minute::new(59).unwrap(),
                 },
                 "Every Sunday at 23:59",
             ),
@@ -2391,8 +2413,8 @@ mod tests {
         ] {
             let when = When::Week {
                 day,
-                hour: 1,
-                minute: 2,
+                hour: Hour::new(1).unwrap(),
+                minute: Minute::new(2).unwrap(),
             };
             assert_eq!(when_in_words(&when), format!("Every {name} at 01:02"));
         }

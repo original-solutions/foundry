@@ -479,10 +479,71 @@ pub enum Day {
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "every", rename_all = "lowercase")]
 pub enum When {
-    Day { hour: u8, minute: u8 },
-    Weekday { hour: u8, minute: u8 },
-    Week { day: Day, hour: u8, minute: u8 },
+    Day {
+        hour: Hour,
+        minute: Minute,
+    },
+    Weekday {
+        hour: Hour,
+        minute: Minute,
+    },
+    Week {
+        day: Day,
+        hour: Hour,
+        minute: Minute,
+    },
 }
+
+macro_rules! clock_unit {
+    ($name:ident, $noun:literal, $last:literal) => {
+        #[derive(
+            Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+        )]
+        #[cfg_attr(test, derive(ts_rs::TS))]
+        #[serde(try_from = "u8", into = "u8")]
+        pub struct $name(u8);
+
+        impl $name {
+            pub const LAST: u8 = $last;
+
+            pub const fn new(value: u8) -> Option<Self> {
+                if value <= Self::LAST {
+                    Some(Self(value))
+                } else {
+                    None
+                }
+            }
+
+            pub const fn get(self) -> u8 {
+                self.0
+            }
+        }
+
+        impl TryFrom<u8> for $name {
+            type Error = String;
+
+            fn try_from(value: u8) -> Result<Self, Self::Error> {
+                Self::new(value)
+                    .ok_or_else(|| format!("{value} is not {} (0 to {})", $noun, Self::LAST))
+            }
+        }
+
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                fmt::Display::fmt(&self.0, f)
+            }
+        }
+
+        impl From<$name> for u8 {
+            fn from(value: $name) -> u8 {
+                value.0
+            }
+        }
+    };
+}
+
+clock_unit!(Hour, "an hour", 23);
+clock_unit!(Minute, "a minute", 59);
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -1920,7 +1981,10 @@ pub(crate) mod tests {
             name: "morning-triage".into(),
             model: "opus".into(),
             prompt: "Triage the new issues.".into(),
-            when: When::Weekday { hour: 9, minute: 0 },
+            when: When::Weekday {
+                hour: Hour::new(9).unwrap(),
+                minute: Minute::new(0).unwrap(),
+            },
             zone: "Australia/Brisbane".into(),
             paused: false,
             armed: 1_700_000_000_000,
@@ -1962,21 +2026,24 @@ pub(crate) mod tests {
     fn a_when_has_exactly_three_json_shapes() {
         let cases = [
             (
-                When::Day { hour: 9, minute: 0 },
+                When::Day {
+                    hour: Hour::new(9).unwrap(),
+                    minute: Minute::new(0).unwrap(),
+                },
                 r#"{"every":"day","hour":9,"minute":0}"#,
             ),
             (
                 When::Weekday {
-                    hour: 9,
-                    minute: 30,
+                    hour: Hour::new(9).unwrap(),
+                    minute: Minute::new(30).unwrap(),
                 },
                 r#"{"every":"weekday","hour":9,"minute":30}"#,
             ),
             (
                 When::Week {
                     day: Day::Mon,
-                    hour: 23,
-                    minute: 59,
+                    hour: Hour::new(23).unwrap(),
+                    minute: Minute::new(59).unwrap(),
                 },
                 r#"{"every":"week","day":"mon","hour":23,"minute":59}"#,
             ),
@@ -2004,8 +2071,8 @@ pub(crate) mod tests {
                 serde_json::from_str::<When>(&json).unwrap(),
                 When::Week {
                     day,
-                    hour: 1,
-                    minute: 2
+                    hour: Hour::new(1).unwrap(),
+                    minute: Minute::new(2).unwrap()
                 }
             );
         }
@@ -2169,7 +2236,13 @@ pub(crate) mod tests {
             json["overwritten"][format!("schedule:{id}")]["kept"]["setting"],
             "schedule"
         );
-        assert_eq!(held.when, When::Weekday { hour: 9, minute: 0 });
+        assert_eq!(
+            held.when,
+            When::Weekday {
+                hour: Hour::new(9).unwrap(),
+                minute: Minute::new(0).unwrap()
+            }
+        );
         let mac = settings.machines[0].id;
         assert_eq!(json["schedule_seen"][mac.to_string()], 53, "{json}");
         let read: SharedSettings = serde_json::from_value(json).unwrap();

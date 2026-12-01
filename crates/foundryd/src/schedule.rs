@@ -370,11 +370,12 @@ fn millis(ts: Timestamp) -> Option<u64> {
 fn clock(when: When, date: Date) -> Option<(u8, u8)> {
     let weekday = date.weekday();
     match when {
-        When::Day { hour, minute } => Some((hour, minute)),
-        When::Weekday { hour, minute } => {
-            (!matches!(weekday, Weekday::Saturday | Weekday::Sunday)).then_some((hour, minute))
+        When::Day { hour, minute } => Some((hour.get(), minute.get())),
+        When::Weekday { hour, minute } => (!matches!(weekday, Weekday::Saturday | Weekday::Sunday))
+            .then_some((hour.get(), minute.get())),
+        When::Week { day, hour, minute } => {
+            (weekday == weekday_of(day)).then_some((hour.get(), minute.get()))
         }
-        When::Week { day, hour, minute } => (weekday == weekday_of(day)).then_some((hour, minute)),
     }
 }
 
@@ -391,7 +392,7 @@ fn weekday_of(day: Day) -> Weekday {
 }
 
 /// The slot `when` gives on `date` in `tz`: the gap's shifted time, or a repeated time's first
-/// instant. `None` when `when` skips the date or its time is out of range.
+/// instant. `None` when `when` skips the date.
 fn slot_on(tz: &TimeZone, when: When, date: Date) -> Option<Timestamp> {
     let (hour, minute) = clock(when, date)?;
     let time = Time::new(i8::try_from(hour).ok()?, i8::try_from(minute).ok()?, 0, 0).ok()?;
@@ -402,7 +403,7 @@ fn slot_on(tz: &TimeZone, when: When, date: Date) -> Option<Timestamp> {
 #[cfg(test)]
 mod tests {
     use foundry_proto::ids::{ProjectId, ScheduleId};
-    use foundry_proto::settings::{Day, Schedule, When};
+    use foundry_proto::settings::{Day, Hour, Minute, Schedule, When};
 
     use super::*;
 
@@ -431,7 +432,10 @@ mod tests {
         }
     }
 
-    const NINE: When = When::Day { hour: 9, minute: 0 };
+    const NINE: When = When::Day {
+        hour: Hour::new(9).unwrap(),
+        minute: Minute::new(0).unwrap(),
+    };
     const BRISBANE: &str = "Australia/Brisbane";
     const NEW_YORK: &str = "America/New_York";
 
@@ -476,7 +480,10 @@ mod tests {
     fn weekdays_skip_the_weekend_and_next_is_monday() {
         let friday = ms("2026-12-04T09:00:00+10:00");
         let s = schedule(
-            When::Weekday { hour: 9, minute: 0 },
+            When::Weekday {
+                hour: Hour::new(9).unwrap(),
+                minute: Minute::new(0).unwrap(),
+            },
             BRISBANE,
             ms("2026-12-01T08:00:00+10:00"),
             Some(friday),
@@ -491,8 +498,8 @@ mod tests {
         let s = schedule(
             When::Week {
                 day: Day::Wed,
-                hour: 9,
-                minute: 30,
+                hour: Hour::new(9).unwrap(),
+                minute: Minute::new(30).unwrap(),
             },
             BRISBANE,
             ms("2026-12-01T08:00:00+10:00"),
@@ -516,8 +523,8 @@ mod tests {
     fn a_weekly_slot_seven_dates_back_is_still_due() {
         let wednesday = When::Week {
             day: Day::Wed,
-            hour: 9,
-            minute: 30,
+            hour: Hour::new(9).unwrap(),
+            minute: Minute::new(30).unwrap(),
         };
         // Down from before Wednesday's slot until the next Wednesday, before that day's slot.
         let s = schedule(wednesday, BRISBANE, ms("2026-12-01T08:00:00+10:00"), None);
@@ -583,8 +590,8 @@ mod tests {
     fn a_time_in_the_spring_forward_gap_runs_at_the_shifted_time() {
         let s = schedule(
             When::Day {
-                hour: 2,
-                minute: 30,
+                hour: Hour::new(2).unwrap(),
+                minute: Minute::new(30).unwrap(),
             },
             NEW_YORK,
             ms("2027-03-13T00:00:00-05:00"),
@@ -605,8 +612,8 @@ mod tests {
     fn a_time_that_happens_twice_runs_once_at_the_first() {
         let s = schedule(
             When::Day {
-                hour: 1,
-                minute: 30,
+                hour: Hour::new(1).unwrap(),
+                minute: Minute::new(30).unwrap(),
             },
             NEW_YORK,
             ms("2027-11-06T12:00:00-04:00"),
@@ -634,34 +641,6 @@ mod tests {
     }
 
     #[test]
-    fn a_stored_time_out_of_range_is_never_due_and_never_panics() {
-        let now = ms("2026-12-01T12:00:00+10:00");
-        for when in [
-            When::Day {
-                hour: 24,
-                minute: 0,
-            },
-            When::Day {
-                hour: 9,
-                minute: 60,
-            },
-            When::Weekday {
-                hour: 200,
-                minute: 0,
-            },
-            When::Week {
-                day: Day::Mon,
-                hour: 9,
-                minute: 255,
-            },
-        ] {
-            let s = schedule(when, BRISBANE, 0, None);
-            assert_eq!(latest_due(&s, now), None, "{when:?}");
-            assert_eq!(next(&s, now), None, "{when:?}");
-        }
-    }
-
-    #[test]
     fn a_slot_is_due_at_its_instant_unless_armed_at_it() {
         let slot = ms("2026-12-01T09:00:00+10:00");
         let s = schedule(NINE, BRISBANE, slot - 1, None);
@@ -686,8 +665,8 @@ mod tests {
         for (offset, day) in days.into_iter().enumerate() {
             let when = When::Week {
                 day,
-                hour: 9,
-                minute: 0,
+                hour: Hour::new(9).unwrap(),
+                minute: Minute::new(0).unwrap(),
             };
             let s = schedule(when, BRISBANE, 0, None);
             // Monday 09:00 is already past at noon, so Monday's next is a week on.
@@ -707,7 +686,7 @@ mod firing {
     use std::time::Duration;
 
     use foundry_proto::ids::{MachineId, ProjectId, ScheduleId};
-    use foundry_proto::settings::{Project, Schedule, SharedSettings, Stamp, When};
+    use foundry_proto::settings::{Hour, Minute, Project, Schedule, SharedSettings, Stamp, When};
 
     use super::*;
     use crate::api::Api;
@@ -772,7 +751,10 @@ mod firing {
             name: name.into(),
             model: "opus".into(),
             prompt: PROMPT.into(),
-            when: When::Day { hour: 9, minute: 0 },
+            when: When::Day {
+                hour: Hour::new(9).unwrap(),
+                minute: Minute::new(0).unwrap(),
+            },
             zone: "Australia/Brisbane".into(),
             paused: false,
             armed: ms("2026-11-30T20:00:00+10:00"),

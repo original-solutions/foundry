@@ -6083,7 +6083,7 @@ mod tests {
 
         use foundry_proto::ids::ScheduleId;
         use foundry_proto::messages::SCHEDULES_SINCE;
-        use foundry_proto::settings::{Schedule, When};
+        use foundry_proto::settings::{Hour, Minute, Schedule, When};
 
         use super::*;
 
@@ -6122,7 +6122,10 @@ mod tests {
                 name: name.into(),
                 model: "opus".into(),
                 prompt: "Triage the new issues.".into(),
-                when: When::Day { hour: 9, minute: 0 },
+                when: When::Day {
+                    hour: Hour::new(9).unwrap(),
+                    minute: Minute::new(0).unwrap(),
+                },
                 zone: "Australia/Brisbane".into(),
                 paused: false,
                 armed: 100,

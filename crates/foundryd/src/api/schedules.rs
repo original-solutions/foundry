@@ -32,7 +32,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use foundry_proto::ids::{ProjectId, ScheduleId};
-use foundry_proto::settings::{Edit, Schedule, When};
+use foundry_proto::settings::{Day, Edit, Hour, Minute, Schedule, When};
 use serde::{Deserialize, Serialize};
 
 use super::{ApiError, Body, check_prompt, edit_status, on_store, parse_id, unprocessable};
@@ -98,8 +98,16 @@ struct Create {
     name: String,
     model: String,
     prompt: String,
-    when: When,
+    when: AskedWhen,
     zone: String,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "every", rename_all = "lowercase")]
+enum AskedWhen {
+    Day { hour: u8, minute: u8 },
+    Weekday { hour: u8, minute: u8 },
+    Week { day: Day, hour: u8, minute: u8 },
 }
 
 async fn create(
@@ -134,16 +142,21 @@ async fn create(
         )));
     }
     let (hour, minute) = match create.when {
-        When::Day { hour, minute }
-        | When::Weekday { hour, minute }
-        | When::Week { hour, minute, .. } => (hour, minute),
+        AskedWhen::Day { hour, minute }
+        | AskedWhen::Weekday { hour, minute }
+        | AskedWhen::Week { hour, minute, .. } => (hour, minute),
     };
-    if hour > 23 {
+    let Some(hour) = Hour::new(hour) else {
         return Err(unprocessable("hour is 0 to 23".to_owned()));
-    }
-    if minute > 59 {
+    };
+    let Some(minute) = Minute::new(minute) else {
         return Err(unprocessable("minute is 0 to 59".to_owned()));
-    }
+    };
+    let when = match create.when {
+        AskedWhen::Day { .. } => When::Day { hour, minute },
+        AskedWhen::Weekday { .. } => When::Weekday { hour, minute },
+        AskedWhen::Week { day, .. } => When::Week { day, hour, minute },
+    };
     let settings = on_store(&schedules.store, |store| store.settings()).await?;
     if !settings.projects.iter().any(|p| p.id == create.project) {
         return Err(unprocessable(format!(
@@ -169,7 +182,7 @@ async fn create(
         name,
         model: create.model,
         prompt: create.prompt,
-        when: create.when,
+        when,
         zone: create.zone,
         paused: false,
         armed: SystemWall.now(),
@@ -445,7 +458,10 @@ mod tests {
             name: name.into(),
             model: "sonnet".into(),
             prompt: "update the dependencies".into(),
-            when: When::Day { hour: 9, minute: 0 },
+            when: When::Day {
+                hour: Hour::new(9).unwrap(),
+                minute: Minute::new(0).unwrap(),
+            },
             zone: "Australia/Brisbane".into(),
             paused,
             armed: 1,
@@ -499,16 +515,16 @@ mod tests {
         assert_eq!(
             stored.when,
             When::Weekday {
-                hour: 23,
-                minute: 59
+                hour: Hour::new(23).unwrap(),
+                minute: Minute::new(59).unwrap()
             }
         );
         assert_eq!(stored.zone, "Australia/Brisbane");
         assert!(!stored.paused);
         let mut asked = held(id, &format!("{}-{}", "n".repeat(20), "n".repeat(19)), false);
         asked.when = When::Weekday {
-            hour: 23,
-            minute: 59,
+            hour: Hour::new(23).unwrap(),
+            minute: Minute::new(59).unwrap(),
         };
         asked.armed = stored.armed;
         let json: Value = serde_json::from_str(&body).unwrap();
@@ -750,8 +766,8 @@ mod tests {
         );
         let mut asked = held(id, "nightly-deps", false);
         asked.when = When::Weekday {
-            hour: 9,
-            minute: 30,
+            hour: Hour::new(9).unwrap(),
+            minute: Minute::new(30).unwrap(),
         };
         let (low, high) = {
             asked.armed = before;
