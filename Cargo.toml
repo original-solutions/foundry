@@ -17,7 +17,7 @@ publish = false
 foundry-proto = { path = "crates/foundry-proto" }
 foundry-holder = { path = "crates/foundry-holder" }
 
-axum = { version = "0.8.9", features = ["ws"] }
+axum = { version = "0.8.9", features = ["ws", "multipart"] }
 bytes = "1.12.1"
 clap = { version = "4.6.8", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
 futures = "0.3.34"
@@ -33,6 +33,7 @@ serde_yaml_ng = "0.10.0"
 sysinfo = { version = "0.40.4", default-features = false, features = ["system", "network"] }
 tempfile = "3.27.0"
 thiserror = "2.0.21"
+ts-rs = { version = "12.0.1", features = ["no-serde-warnings"] }
 tokio = { version = "1.54.1", default-features = false }
 tokio-tungstenite = "0.29.0"
 tracing = "0.1.44"

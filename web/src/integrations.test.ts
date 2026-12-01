@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { MachineHeld } from "./api";
 import shared from "./github_repo_cases.json?raw";
 import { githubRepo, integrationOf, integrations, repoOwner, vimsSettings } from "./integrations";
 
@@ -36,10 +37,9 @@ describe("integrations", () => {
   it("holds the host-specific parts of Vims: the open command, the held token flag", () => {
     const vims = integrationOf("vims")!;
     expect(vims.open("ws-1")).toBe("vims shell ws-1");
-    const held = { logins: [], skill: false };
+    const held: MachineHeld = { logins: [], skill: false, default: null, gateway: null, vims: null };
     expect(vims.held({ ...held, vims: true })).toBe(true);
     expect(vims.held({ ...held, vims: false })).toBe(false);
     expect(vims.held({ ...held, vims: null })).toBeNull();
-    expect(vims.held(held)).toBeUndefined();
   });
 });

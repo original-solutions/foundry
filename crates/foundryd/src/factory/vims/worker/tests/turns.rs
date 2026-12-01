@@ -2442,6 +2442,33 @@ fn a_sleep_start_leaves_its_own_workspace_out_of_the_room_it_counts() {
     assert_eq!(rig.place(&rig.paced(8, 100)).waits_on, None);
 }
 
+#[test]
+fn a_sleep_start_held_for_room_stops_excusing_on_the_pass_that_finds_room_though_vims_gives_no_answer()
+ {
+    let rig = Rig::new();
+    asleep_with_a_turn(&rig);
+    rig.running(8);
+    rig.running(9);
+    rig.paced(8, 100).tidy();
+    assert!(rig.calls_of("start").is_empty());
+    rig.fake.on(
+        "start",
+        Reply::ok(r#"{"id":"op_s1","status":"running"}"#).dropped(),
+    );
+    read(&rig, &rig.state, TURN1_DONE, ASLEEP, None);
+    rig.paced(100, 200).tidy();
+    assert_eq!(rig.calls_of("start").len(), 1);
+    let ended = rig.place(&rig.paced(100, 200)).excused;
+    assert_eq!(ended, [(100_000, 200_000)]);
+    for k in 1..=6 {
+        let later = rig.paced(100, 200 + k * 600);
+        read(&rig, &rig.state, TURN1_DONE, ASLEEP, None);
+        later.tidy();
+        assert_eq!(rig.place(&later).excused, ended);
+    }
+    assert_eq!(rig.recorded().1, ended);
+}
+
 /// A sleep start's refusal wait ends when its retry settles some other way: refused for no
 /// limit, or failed (#364).
 #[test]
@@ -2465,5 +2492,317 @@ fn a_sleep_start_s_refusal_wait_ends_when_its_retry_settles_another_way() {
         let place = rig.place(&after);
         assert_eq!(place.waits_on, None);
         assert_eq!(place.excused, [(100_000, 200_000)]);
+    }
+}
+
+#[test]
+fn a_turn_refused_for_a_precondition_that_an_earlier_holder_got_taken_under_the_next_attempt_is_not_launched_twice()
+ {
+    let rig = Rig::new();
+    set_up(&rig);
+    rig.on("show", RUNNING).on("show", RUNNING);
+    say(&rig, "exec", "foundry:body", OP_BODY1);
+    say(&rig, "operation show", "op_body1", BODY1_DONE);
+    rig.fake.when(
+        "exec",
+        "foundry:turn",
+        Reply::refused("PRECONDITION_FAILED", "the workspace is not running"),
+    );
+    rig.worker()
+        .start_session(build_id(), start(), first())
+        .unwrap();
+    rig.worker()
+        .write_entry(&run(), Role::Build, |e| {
+            e.attempts.insert("turn:1".into(), 1);
+        })
+        .unwrap();
+    say(&rig, "exec", "foundry:turn", OP_TURN1);
+    let old = Exec {
+        cwd: None,
+        timeout_seconds: None,
+        no_wait: true,
+        argv: vec!["bash".into(), "-lc".into(), "# foundry:turn".into()],
+        stdin: Vec::new(),
+    };
+    rig.fake
+        .exec("wsp_1", &old, &format!("{KEY}/turn:1/2"))
+        .unwrap();
+    let launches = execs(&rig, "foundry:turn").len();
+    rig.on("show", RUNNING).on("show", RUNNING);
+    rig.on("templates show", TEMPLATE);
+    let state: Arc<VimsState> = Arc::default();
+    for _ in 0..3 {
+        rig.worker_with(state.clone()).tidy();
+    }
+    assert_eq!(execs(&rig, "foundry:turn").len(), launches);
+    assert_eq!(rig.entry().attempts["turn:1"], 2);
+}
+
+#[test]
+fn a_turn_an_earlier_holder_launched_at_a_later_attempt_than_the_record_holds_is_ended() {
+    let rig = Rig::new();
+    set_up(&rig);
+    rig.on("show", RUNNING).on("show", RUNNING);
+    say(&rig, "exec", "foundry:body", OP_BODY1);
+    say(&rig, "operation show", "op_body1", BODY1_DONE);
+    rig.fake.when(
+        "exec",
+        "foundry:turn",
+        Reply::refused("PRECONDITION_FAILED", "the workspace is not running"),
+    );
+    rig.worker()
+        .start_session(build_id(), start(), first())
+        .unwrap();
+    rig.worker()
+        .write_entry(&run(), Role::Build, |e| {
+            e.attempts.insert("turn:1".into(), 1);
+        })
+        .unwrap();
+    say(&rig, "exec", "foundry:turn", OP_TURN1);
+    let old = Exec {
+        cwd: None,
+        timeout_seconds: None,
+        no_wait: true,
+        argv: vec!["bash".into(), "-lc".into(), "# foundry:turn".into()],
+        stdin: Vec::new(),
+    };
+    rig.fake
+        .exec("wsp_1", &old, &format!("{KEY}/turn:1/2"))
+        .unwrap();
+    say(&rig, "operation show", "op_turn1", TURN1_DONE);
+    rig.on("show", RUNNING);
+    probe(&rig, "op_probe1", "alive\n");
+    say(
+        &rig,
+        "exec",
+        "foundry:end-turn",
+        r#"{"id":"op_end1","status":"running"}"#,
+    );
+    rig.worker_with(Arc::default())
+        .end_sessions(build_id())
+        .unwrap();
+    let end = execs(&rig, "foundry:end-turn");
+    assert_eq!(end.len(), 1);
+    assert_eq!(script_args(&end[0]), [dir(), "1".to_owned()]);
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Seen {
+    Check(String),
+    Changing(String, String),
+    Read,
+}
+
+pub(super) struct Watching {
+    pub log: Arc<Mutex<Vec<Seen>>>,
+    pub store: Arc<Mutex<Store>>,
+}
+
+pub(super) fn record_of(store: &Mutex<Store>) -> String {
+    let held = store
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .host_runs("acme/widgets")
+        .unwrap();
+    format!("{held:?}")
+}
+
+impl crate::factory::worker::Guard for Watching {
+    fn check(&self) -> Result<u64, crate::factory::worker::LeaseLost> {
+        let record = record_of(&self.store);
+        self.log.lock().unwrap().push(Seen::Check(record));
+        Ok(3)
+    }
+}
+
+pub(super) struct Tapped {
+    pub inner: Arc<FakeVims>,
+    pub log: Arc<Mutex<Vec<Seen>>>,
+    pub store: Arc<Mutex<Store>>,
+}
+
+impl Vims for Tapped {
+    fn call(&self, call: &Call) -> Result<String, VimsError> {
+        let seen = if call.key().is_some() || call.command() == "hold" {
+            Seen::Changing(call.command().to_owned(), record_of(&self.store))
+        } else {
+            Seen::Read
+        };
+        self.log.lock().unwrap().push(seen);
+        self.inner.call(call)
+    }
+}
+
+pub(super) fn assert_checked_before_changes(log: &[Seen], wanted: &[&str]) {
+    for command in wanted {
+        assert!(
+            log.iter()
+                .any(|seen| matches!(seen, Seen::Changing(named, _) if named == command)),
+            "no {command} was sent"
+        );
+    }
+    for (at, seen) in log.iter().enumerate() {
+        let Seen::Changing(command, record) = seen else {
+            continue;
+        };
+        assert!(
+            matches!(at.checked_sub(1).map(|before| &log[before]), Some(Seen::Check(checked)) if checked == record),
+            "{command} was sent with no check after the last record write: {:?}",
+            &log[at.saturating_sub(3)..=at]
+        );
+    }
+}
+
+fn worker_watching<'a>(
+    rig: &'a Rig,
+    guard: &'a Watching,
+    log: &Arc<Mutex<Vec<Seen>>>,
+) -> VimsWorker<'a> {
+    let vims = Arc::new(Tapped {
+        inner: rig.fake.clone(),
+        log: log.clone(),
+        store: rig.store.clone(),
+    });
+    VimsWorker::read(
+        Some(vims),
+        rig.state.clone(),
+        &rig.store,
+        guard,
+        &rig.hub,
+        Rig::scope(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn the_lease_guard_is_checked_after_the_last_record_write_and_right_before_every_vims_call_that_changes_anything()
+ {
+    let log: Arc<Mutex<Vec<Seen>>> = Arc::default();
+    let rig = Rig::new();
+    let guard = Watching {
+        log: log.clone(),
+        store: rig.store.clone(),
+    };
+    let w = || worker_watching(&rig, &guard, &log);
+    rig.fake.on("exec", Reply::not_run("killed"));
+    rig.script_build(3);
+    w().create(VIMS, new_branch("fac/7-1", "main")).unwrap();
+    for _ in 0..5 {
+        w().advance(build_id()).unwrap();
+    }
+    assert_eq!(rig.state.setup(build_id()), SetupState::Done);
+    say(&rig, "exec", "foundry:body", OP_BODY1);
+    say(&rig, "operation show", "op_body1", BODY1_DONE);
+    say(&rig, "exec", "foundry:turn", OP_TURN1);
+    rig.on("show", RUNNING);
+    w().start_session(build_id(), start(), first())
+        .expect("the session starts");
+    let view = read(
+        &rig,
+        &rig.state,
+        TURN1_DONE,
+        RUNNING,
+        Some(("op_probe1", "alive\n")),
+    );
+    assert_eq!(seen(&view).0, Some(SessionState::Working));
+    rig.fake.on("hold", Reply::ok(""));
+    w().tidy();
+    assert_checked_before_changes(&log.lock().unwrap(), &["new", "exec", "hold"]);
+    let log: Arc<Mutex<Vec<Seen>>> = Arc::default();
+    let rig = Rig::new();
+    let guard = Watching {
+        log: log.clone(),
+        store: rig.store.clone(),
+    };
+    let w = || worker_watching(&rig, &guard, &log);
+    set_up(&rig);
+    rig.on("pause", "{}");
+    w().rest(build_id()).unwrap();
+    rig.on("stop", "{}");
+    rig.on("show", STOPPED);
+    w().keep(build_id()).unwrap();
+    assert_checked_before_changes(&log.lock().unwrap(), &["pause", "stop"]);
+}
+
+#[test]
+fn a_holder_that_lost_its_lease_renews_no_hold_on_a_running_turn() {
+    let rig = Rig::new();
+    rig.fake.on("exec", Reply::not_run("killed"));
+    rig.script_build(3);
+    rig.create_build().unwrap();
+    for _ in 0..5 {
+        rig.worker().advance(build_id()).unwrap();
+    }
+    say(&rig, "exec", "foundry:body", OP_BODY1);
+    say(&rig, "operation show", "op_body1", BODY1_DONE);
+    say(&rig, "exec", "foundry:turn", OP_TURN1);
+    rig.on("show", RUNNING);
+    rig.worker()
+        .start_session(build_id(), start(), first())
+        .expect("the session starts");
+    let view = read(
+        &rig,
+        &rig.state,
+        TURN1_DONE,
+        RUNNING,
+        Some(("op_probe1", "alive\n")),
+    );
+    assert_eq!(seen(&view).0, Some(SessionState::Working));
+    rig.fake.on("hold", Reply::ok(""));
+    let guard = HeldFor(AtomicU64::new(1));
+    lapsing(&rig, rig.state.clone(), &guard).tidy();
+    assert!(rig.calls_of("hold").is_empty());
+    read(
+        &rig,
+        &rig.state,
+        TURN1_DONE,
+        RUNNING,
+        Some(("op_probe1", "alive\n")),
+    );
+    rig.worker().tidy();
+    assert_eq!(rig.calls_of("hold").len(), 1);
+}
+
+#[test]
+fn a_found_build_whose_setup_settled_before_a_restart_starts_no_session_in_it() {
+    for (case, show, template) in [
+        (
+            "gone",
+            Reply::refused("NOT_FOUND", "no such workspace"),
+            Reply::ok(TEMPLATE),
+        ),
+        (
+            "failed",
+            Reply::ok(OLD_SHOWN),
+            Reply::refused("NOT_FOUND", "no such template"),
+        ),
+    ] {
+        let rig = Rig::new();
+        old_new(&rig, 1, Reply::ok(NEW_OP));
+        rig.fake.on("show", show);
+        rig.fake.on("templates show", template);
+        let before: Arc<VimsState> = Arc::default();
+        rig.worker_with(before.clone())
+            .create(VIMS, new_branch("fac/7-1", "main"))
+            .expect("the create is answered, so the run records it");
+        assert_ne!(before.setup(build_id()), SetupState::Running, "{case}");
+        assert!(rig.entry().commit.is_empty(), "{case}");
+        let after: Arc<VimsState> = Arc::default();
+        let runs = rig.store.lock().unwrap().host_runs("acme/widgets").unwrap();
+        let view = VimsView::read(None, &after, &runs, project(), me(), Duration::ZERO);
+        let named = workspace_name(&run(), Role::Build);
+        assert_eq!(view.workspaces_named(project(), &named)[0].body.setup, None);
+        let calls = rig.fake.calls().len();
+        let Err(WorkerError::Failed(why)) =
+            rig.worker_with(after)
+                .start_session(build_id(), start(), first())
+        else {
+            panic!("{case}: no session is started in a workspace that was never set up");
+        };
+        assert!(why.contains("never set up"), "{case}: {why}");
+        assert_eq!(rig.fake.calls().len(), calls, "{case}: nothing is sent");
+        let entry = rig.entry();
+        assert!(entry.launch.is_none(), "{case}");
+        assert!(!entry.attempts.contains_key("turn:1"), "{case}");
     }
 }

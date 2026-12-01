@@ -1104,7 +1104,7 @@ describe("App", () => {
 
   it("shows each machine online or offline by the machines the daemon hears, before any terminal", async () => {
     mockActions();
-    const fleet = settings({ machines: [{ id: ME, name: "studio", address: "127.0.0.1" }, { id: OTHER, name: "laptop", address: "100.64.0.2" }] });
+    const fleet = settings({ machines: [{ id: ME, name: "studio", address: "127.0.0.1", key: "" }, { id: OTHER, name: "laptop", address: "100.64.0.2", key: "" }] });
     await open("/machines", { type: "state", protocol: 1, records: [sample(ME, 1), sample(OTHER, 1)], settings: fleet, online: [ME] });
 
     const here = await screen.findByRole("article", { name: "studio" });
@@ -1116,7 +1116,7 @@ describe("App", () => {
 
   it("takes each machine's status and the acting machine from the daemon's frames, over what the online set and priority would give", async () => {
     mockActions();
-    const fleet = settings({ machines: [{ id: ME, name: "studio", address: "127.0.0.1" }, { id: OTHER, name: "laptop", address: "100.64.0.2" }], priority: [ME, OTHER] });
+    const fleet = settings({ machines: [{ id: ME, name: "studio", address: "127.0.0.1", key: "" }, { id: OTHER, name: "laptop", address: "100.64.0.2", key: "" }], priority: [ME, OTHER] });
     await open("/machines", { type: "state", protocol: 1, records: [sample(ME, 1), sample(OTHER, 1)], settings: fleet, online: [ME, OTHER], status: { [ME]: "online", [OTHER]: "unknown" }, acting: OTHER });
 
     const here = await screen.findByRole("article", { name: "studio" });
@@ -1144,7 +1144,7 @@ describe("App", () => {
   it("starts a task from a machine's card in the New task dialog, with no button on the head for it", async () => {
     const calls = mockActions(json(202, { request: "r1", reasons: [] }));
     preview = { pick: OTHER, room: { [OTHER]: { kind: "pick" }, [ME]: { kind: "room" } }, reasons: [] };
-    const fleet = settings({ machines: [{ id: ME, name: "studio", address: "127.0.0.1" }, { id: OTHER, name: "laptop", address: "100.64.0.2" }] });
+    const fleet = settings({ machines: [{ id: ME, name: "studio", address: "127.0.0.1", key: "" }, { id: OTHER, name: "laptop", address: "100.64.0.2", key: "" }] });
     await open("/machines", { type: "state", protocol: 1, records: [sample(ME, 1), sample(OTHER, 1, { load: 0.1 })], settings: fleet, online: [ME, OTHER] });
 
     const head = await screen.findByRole("region", { name: "Next task" });
@@ -1158,9 +1158,101 @@ describe("App", () => {
     expect(calls[0].body).toMatchObject({ name: "add search", machine: OTHER });
   });
 
+  it("opens New task with a phone's share at /?share=<id>: its text as the task and its files attached, then drops it from the address", async () => {
+    const calls = mockActions(
+      json(200, {
+        title: "",
+        text: "The header overlaps the cart",
+        url: "",
+        files: [
+          { name: "one.png", type: "image/png", size: 3 },
+          { name: "two.png", type: "image/png", size: 3 },
+        ],
+      }),
+      new Response("png", { headers: { "content-type": "image/png" } }),
+      new Response("png", { headers: { "content-type": "image/png" } }),
+    );
+    const fresh = await open("/?share=5f0c", live);
+
+    const dialog = await screen.findByRole("dialog", { name: "New task" });
+    expect((within(dialog).getByLabelText("What should Claude work on?") as HTMLTextAreaElement).value).toBe("The header overlaps the cart");
+    const chips = within(dialog).getByRole("list", { name: "Attached files" });
+    expect(chips.textContent).toContain("one.png");
+    expect(chips.textContent).toContain("two.png");
+    expect(within(dialog).queryByText("That share is gone. Shares are kept for a day.")).toBeNull();
+    expect(calls.map((c) => c.url)).toEqual(["/api/shares/5f0c", "/api/shares/5f0c/files/0", "/api/shares/5f0c/files/1"]);
+    await waitFor(() => expect(fresh.state.location.searchStr).toBe(""));
+    expect(fresh.state.location.pathname).toBe("/");
+    expect(fresh.history.length).toBe(1);
+  });
+
+  it("puts a phone's share into New task when it arrives after New task was opened by hand", async () => {
+    let answer: (response: Response) => void = () => {};
+    mockActions(
+      new Promise<Response>((resolve) => (answer = resolve)),
+      new Response("png", { headers: { "content-type": "image/png" } }),
+    );
+    const fresh = await open("/?share=5f0c", live);
+    fireEvent.click(screen.getAllByRole("button", { name: "New task" })[0]);
+    const dialog = await screen.findByRole("dialog", { name: "New task" });
+    expect((within(dialog).getByLabelText("What should Claude work on?") as HTMLTextAreaElement).value).toBe("");
+
+    answer(json(200, { title: "", text: "The header overlaps the cart", url: "", files: [{ name: "one.png", type: "image/png", size: 3 }] }));
+    await waitFor(() => expect((within(screen.getByRole("dialog", { name: "New task" })).getByLabelText("What should Claude work on?") as HTMLTextAreaElement).value).toBe("The header overlaps the cart"));
+    expect(within(screen.getByRole("dialog", { name: "New task" })).getByRole("list", { name: "Attached files" }).textContent).toContain("one.png");
+    await waitFor(() => expect(fresh.state.location.searchStr).toBe(""));
+  });
+
+  it("opens the share the address names when it moves to another share before the first one is read", async () => {
+    let first: (response: Response) => void = () => {};
+    const calls = mockActions(
+      new Promise<Response>((resolve) => (first = resolve)),
+      json(200, { title: "", text: "The second share", url: "", files: [] }),
+    );
+    const fresh = await open("/?share=a", live);
+    await waitFor(() => expect(calls.map((c) => c.url)).toEqual(["/api/shares/a"]));
+    await act(() => fresh.navigate({ to: "/", search: { share: "b" } } as never));
+    const dialog = await screen.findByRole("dialog", { name: "New task" });
+    await waitFor(() => expect((within(dialog).getByLabelText("What should Claude work on?") as HTMLTextAreaElement).value).toBe("The second share"));
+
+    await act(async () => first(json(200, { title: "", text: "The first share", url: "", files: [] })));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+    expect((within(screen.getByRole("dialog", { name: "New task" })).getByLabelText("What should Claude work on?") as HTMLTextAreaElement).value).toBe("The second share");
+    expect(calls.map((c) => c.url)).toEqual(["/api/shares/a", "/api/shares/b"]);
+    expect(fresh.state.location.searchStr).toBe("");
+  });
+
+  it("opens New task saying the share could not be read, and keeps it in the address to try again, when the daemon cannot read it", async () => {
+    mockActions(json(500, { error: "the share could not be read" }));
+    const fresh = await open("/?share=5f0c", live);
+
+    const dialog = await screen.findByRole("dialog", { name: "New task" });
+    expect(within(dialog).getByText("That share could not be read. Reload to try again.")).toBeDefined();
+    expect(within(dialog).queryByText("That share is gone. Shares are kept for a day.")).toBeNull();
+    await act(() => new Promise((resolve) => setTimeout(resolve, 100)));
+    expect(fresh.state.location.searchStr).toBe("?share=5f0c");
+  });
+
+  it("opens New task empty, saying the share is gone, at /?share=<id> of a share that is not kept", async () => {
+    mockActions(json(404, { error: "that share is gone: shares are kept for 24 hours" }));
+    const fresh = await open("/?share=old", live);
+
+    const dialog = await screen.findByRole("dialog", { name: "New task" });
+    expect(within(dialog).getByText("That share is gone. Shares are kept for a day.")).toBeDefined();
+    expect((within(dialog).getByLabelText("What should Claude work on?") as HTMLTextAreaElement).value).toBe("");
+    expect(within(dialog).queryByRole("list", { name: "Attached files" })).toBeNull();
+    await waitFor(() => expect(fresh.state.location.searchStr).toBe(""));
+
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "New task" })).toBeNull());
+    fireEvent.click(screen.getAllByRole("button", { name: "New task" })[0]);
+    const again = await screen.findByRole("dialog", { name: "New task" });
+    expect(within(again).queryByText("That share is gone. Shares are kept for a day.")).toBeNull();
+  });
+
   it("starts a task from this machine's card in the New task dialog with no machine named, on the first project", async () => {
     const calls = mockActions(json(201, { id: "w1" }), json(201, { id: "s1" }));
-    const fleet = settings({ machines: [{ id: ME, name: "studio", address: "127.0.0.1" }, { id: OTHER, name: "laptop", address: "100.64.0.2" }] });
+    const fleet = settings({ machines: [{ id: ME, name: "studio", address: "127.0.0.1", key: "" }, { id: OTHER, name: "laptop", address: "100.64.0.2", key: "" }] });
     await open("/machines", { type: "state", protocol: 1, records: [sample(ME, 1), sample(OTHER, 1, { load: 0.1 })], settings: fleet, online: [ME, OTHER] });
 
     fireEvent.click(await screen.findByRole("button", { name: "New task here on studio" }));
@@ -1706,7 +1798,7 @@ describe("App", () => {
       await open("/settings/machines", {
         ...live,
         records: [sample(ME, 1), sample(OTHER, 1)],
-        settings: settings({ machines: [{ id: ME, name: "studio", address: "127.0.0.1" }, { id: OTHER, name: "laptop", address: "100.64.0.2" }] }),
+        settings: settings({ machines: [{ id: ME, name: "studio", address: "127.0.0.1", key: "" }, { id: OTHER, name: "laptop", address: "100.64.0.2", key: "" }] }),
         online: [ME],
       });
       const nav = await screen.findByRole("navigation", { name: "Settings" });
@@ -1720,7 +1812,7 @@ describe("App", () => {
     it("shows the Projects page, and the Machines page and a machine's page with their controls", async () => {
       factoryNow = fleetFactory;
       mockActions();
-      const r = await open("/settings/projects", { ...live, settings: settings({ machines: [{ id: ME, name: "studio", address: "127.0.0.1" }] }) });
+      const r = await open("/settings/projects", { ...live, settings: settings({ machines: [{ id: ME, name: "studio", address: "127.0.0.1", key: "" }] }) });
       expect(await screen.findByRole("heading", { name: "Projects" })).toBeDefined();
       expect(screen.getByRole("region", { name: "demo" }).id).toBe("project-p1");
       await r.navigate({ to: "/settings/$category", params: { category: "machines" } });
@@ -2014,7 +2106,7 @@ describe("App", () => {
     await open("/terminals/t7", {
       ...live,
       records: [...live.records, sample(OTHER, 1), workspace(OTHER, "w7", "far away"), terminal(OTHER, "t7", "w7", "running"), terminal(OTHER, "t8", "w7", "running")],
-      settings: settings({ machines: [{ id: ME, name: "studio", address: "" }, { id: OTHER, name: "laptop", address: "" }] }),
+      settings: settings({ machines: [{ id: ME, name: "studio", address: "", key: "" }, { id: OTHER, name: "laptop", address: "", key: "" }] }),
     });
     expect(within(screen.getByRole("tablist", { name: "Terminals in far away" })).getAllByRole("tab")).toHaveLength(2);
     expect(screen.queryByRole("button", { name: "New in far away" })).toBeNull();
@@ -2350,7 +2442,7 @@ describe("App", () => {
         terminal(OTHER, "t9", "w5", "exited", { exit_code: 0 }),
         workspace(OTHER, "w6", "far empty"),
       ],
-      settings: settings({ machines: [{ id: ME, name: "studio", address: "127.0.0.1" }, { id: OTHER, name: "laptop", address: "10.0.0.2" }], priority: [ME, OTHER] }),
+      settings: settings({ machines: [{ id: ME, name: "studio", address: "127.0.0.1", key: "" }, { id: OTHER, name: "laptop", address: "10.0.0.2", key: "" }], priority: [ME, OTHER] }),
     });
 
     fireEvent.click(quiet().getByRole("button", { name: "Clear 4 ended" }));
@@ -2425,7 +2517,7 @@ describe("App", () => {
         terminal(OTHER, "t9", "w9", "exited", { exit_code: 101 }),
         terminal(OTHER, "t8", "w9", "running"),
       ],
-      settings: settings({ machines: [{ id: ME, name: "studio", address: "127.0.0.1" }, { id: OTHER, name: "attic", address: "10.0.0.2" }] }),
+      settings: settings({ machines: [{ id: ME, name: "studio", address: "127.0.0.1", key: "" }, { id: OTHER, name: "attic", address: "10.0.0.2", key: "" }] }),
     });
     const remote = sessions();
     const entries = async (row: HTMLElement) => {
@@ -2720,7 +2812,7 @@ describe("App", () => {
     await open("/", {
       ...live,
       records: [...live.records, sample(OTHER, 1), workspace(OTHER, "w9", "remote job"), terminal(OTHER, "t9", "w9", "running")],
-      settings: settings({ machines: [{ id: ME, name: "studio", address: "127.0.0.1" }, { id: OTHER, name: "attic", address: "10.0.0.2" }] }),
+      settings: settings({ machines: [{ id: ME, name: "studio", address: "127.0.0.1", key: "" }, { id: OTHER, name: "attic", address: "10.0.0.2", key: "" }] }),
     });
     expect(within(screen.getByRole("article", { name: "remote job" })).getByRole("button", { name: "Archive remote job" })).toBeDefined();
     expect(within(screen.getByRole("article", { name: "fix login" })).getByRole("button", { name: "Archive fix login" })).toBeDefined();

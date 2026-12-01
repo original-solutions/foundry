@@ -529,6 +529,8 @@ pub fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+pub const STEP_BOUND: Duration = Duration::from_secs(120);
+
 /// Waits until `done` holds, checking every 100 ms, and returns how long that took. Fails if
 /// it takes longer than `limit`.
 pub async fn until(limit: Duration, what: &str, mut done: impl FnMut() -> bool) -> Duration {

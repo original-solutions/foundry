@@ -15,8 +15,8 @@ afterEach(() => {
 
 const laptopFirst = settings({
   machines: [
-    { id: ME, name: "studio", address: "" },
-    { id: OTHER, name: "laptop", address: "" },
+    { id: ME, name: "studio", address: "", key: "" },
+    { id: OTHER, name: "laptop", address: "", key: "" },
   ],
   priority: [OTHER, ME],
 });
@@ -78,7 +78,7 @@ describe("SettingsMachines", () => {
     });
 
     it("leaves a machine the settings do not list out of the order", async () => {
-      const given = settings({ machines: [{ id: ME, name: "studio", address: "" }], priority: [ME] });
+      const given = settings({ machines: [{ id: ME, name: "studio", address: "", key: "" }], priority: [ME] });
       await show(given);
       expect(names()).toEqual(["studio"]);
     });
@@ -108,9 +108,9 @@ describe("SettingsMachines", () => {
       await show(
         settings({
           machines: [
-            { id: ME, name: "studio", address: "" },
-            { id: OTHER, name: "laptop", address: "" },
-            { id: "machine-3", name: "desk", address: "" },
+            { id: ME, name: "studio", address: "", key: "" },
+            { id: OTHER, name: "laptop", address: "", key: "" },
+            { id: "machine-3", name: "desk", address: "", key: "" },
           ],
           priority: [ME, OTHER, "machine-3"],
         }),
@@ -160,7 +160,7 @@ describe("SettingsMachines", () => {
     });
 
     it("offers no move when fewer than two machines are listed", async () => {
-      await show(settings({ machines: [{ id: ME, name: "studio", address: "" }], priority: [ME] }));
+      await show(settings({ machines: [{ id: ME, name: "studio", address: "", key: "" }], priority: [ME] }));
       expect(screen.queryByRole("button", { name: /in the coordinator order/ })).toBeNull();
     });
   });
@@ -222,7 +222,7 @@ describe("SettingsMachines", () => {
       add("Trilogy-Mac");
       await screen.findByText(added.command);
       expect(screen.queryByText(/joined/)).toBeNull();
-      change(settings({ machines: [...laptopFirst.machines, { id: "m-3", name: "trilogy-mac", address: "100.64.0.3" }], priority: laptopFirst.priority }));
+      change(settings({ machines: [...laptopFirst.machines, { id: "m-3", name: "trilogy-mac", address: "100.64.0.3", key: "" }], priority: laptopFirst.priority }));
 
       expect((await screen.findByRole("status")).textContent).toBe("Trilogy-Mac joined");
     });
@@ -233,7 +233,7 @@ describe("SettingsMachines", () => {
 
       add("trilogy-mac.tail459612.ts.net");
       await screen.findByText(added.command);
-      change(settings({ machines: [...laptopFirst.machines, { id: "m-3", name: "trilogy-mac", address: "100.64.0.3" }], priority: laptopFirst.priority }));
+      change(settings({ machines: [...laptopFirst.machines, { id: "m-3", name: "trilogy-mac", address: "100.64.0.3", key: "" }], priority: laptopFirst.priority }));
 
       expect((await screen.findByRole("status")).textContent).toBe("trilogy-mac.tail459612.ts.net joined");
     });

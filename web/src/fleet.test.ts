@@ -23,6 +23,7 @@ const status = (project: string, generation: number): FactoryStatus => ({
   gate_infra: [],
   finished: [],
   foreign: [],
+  credential: null,
 });
 const said = (s: FactoryStatus): UiMessage => ({ type: "factory_status", protocol: 5, status: s });
 
@@ -162,7 +163,7 @@ describe("fleet", () => {
     ];
 
     it("has no workspaces, sessions or shells once the list holds a machine, and keeps its card", () => {
-      const machines = fleet(records, settings({ machines: [{ id: ME, name: "studio", address: "" }] }));
+      const machines = fleet(records, settings({ machines: [{ id: ME, name: "studio", address: "", key: "" }] }));
       expect(machines.map((m) => m.id)).toEqual([ME, OTHER]);
       const [mine, gone] = machines;
       expect(mine.workspaces.map((w) => w.name)).toEqual(["mine"]);
@@ -181,7 +182,7 @@ describe("fleet", () => {
 
   describe("the serving machine, when the machine list does not hold it", () => {
     const X = "machine-x";
-    const listed = settings({ machines: [{ id: OTHER, name: "laptop", address: "" }] });
+    const listed = settings({ machines: [{ id: OTHER, name: "laptop", address: "", key: "" }] });
     const mine = [workspace(ME, "w1", "mine"), terminal(ME, "t1", "w1"), session(ME, "s1", "w1", "t1"), terminal(ME, "sh1", "w1")];
     const records = [
       sample(ME, 1),
@@ -233,8 +234,8 @@ describe("fleet", () => {
   it("lists machines in settings order, then others that have a sample, named by id", () => {
     const s = settings({
       machines: [
-        { id: "b", name: "second", address: "" },
-        { id: "a", name: "first", address: "" },
+        { id: "b", name: "second", address: "", key: "" },
+        { id: "a", name: "first", address: "", key: "" },
       ],
     });
     const machines = fleet([sample("z", 1), sample("a", 1), sample("c", 1)], s);
@@ -249,9 +250,9 @@ describe("fleet", () => {
   it("takes each machine's status from the daemon, and the online set only for a machine it does not name", () => {
     const s = settings({
       machines: [
-        { id: "m1", name: "one", address: "" },
-        { id: "m2", name: "two", address: "" },
-        { id: "m3", name: "three", address: "" },
+        { id: "m1", name: "one", address: "", key: "" },
+        { id: "m2", name: "two", address: "", key: "" },
+        { id: "m3", name: "three", address: "", key: "" },
       ],
     });
     const records = [sample("m1", 1), sample("m2", 1), sample("m3", 1)];
@@ -260,7 +261,7 @@ describe("fleet", () => {
   });
 
   it("from a daemon that sends neither statuses nor the online set, is unknown whatever the records say", () => {
-    const s = settings({ machines: [{ id: "m1", name: "one", address: "" }, { id: "m2", name: "two", address: "" }] });
+    const s = settings({ machines: [{ id: "m1", name: "one", address: "", key: "" }, { id: "m2", name: "two", address: "", key: "" }] });
     const records = [workspace("m1", "w1", "a"), session("m1", "s1", "w1", "t1", "unreachable"), workspace("m2", "w2", "b"), terminal("m2", "t2", "w2", "running")];
     expect(fleet(records, s).map((m) => m.status)).toEqual(["unknown", "unknown"]);
   });
@@ -268,9 +269,9 @@ describe("fleet", () => {
   it("with the online set, is online when the set holds the machine and offline when not, before any terminal", () => {
     const s = settings({
       machines: [
-        { id: "m1", name: "one", address: "" },
-        { id: "m2", name: "two", address: "" },
-        { id: "m3", name: "three", address: "" },
+        { id: "m1", name: "one", address: "", key: "" },
+        { id: "m2", name: "two", address: "", key: "" },
+        { id: "m3", name: "three", address: "", key: "" },
       ],
     });
     const records = [sample("m1", 1), sample("m2", 1), sample("m3", 1)];
@@ -281,8 +282,8 @@ describe("fleet", () => {
   it("with the online set, records do not decide: a running terminal of a machine it lacks is offline", () => {
     const s = settings({
       machines: [
-        { id: "m1", name: "one", address: "" },
-        { id: "m2", name: "two", address: "" },
+        { id: "m1", name: "one", address: "", key: "" },
+        { id: "m2", name: "two", address: "", key: "" },
       ],
     });
     const records = [
@@ -437,7 +438,7 @@ describe("locate", () => {
       workspace(OTHER, "w2", "docs"),
       terminal(OTHER, "sh2", "w2", "unreachable"),
     ],
-    settings({ machines: [{ id: ME, name: "studio", address: "" }, { id: OTHER, name: "laptop", address: "" }] }),
+    settings({ machines: [{ id: ME, name: "studio", address: "", key: "" }, { id: OTHER, name: "laptop", address: "", key: "" }] }),
   );
 
   it("finds a session's terminal with its workspace, machine, name and state", () => {
@@ -527,7 +528,7 @@ describe("briefs", () => {
       workspace(OTHER, "w9", "far"),
       session(OTHER, "s9", "w9", "t9", "idle", { name: "far work" }),
     ];
-    const listed = settings({ machines: [{ id: ME, name: "studio", address: "" }, { id: OTHER, name: "attic", address: "" }] });
+    const listed = settings({ machines: [{ id: ME, name: "studio", address: "", key: "" }, { id: OTHER, name: "attic", address: "", key: "" }] });
     const view = fleet(named, listed, briefs);
     const mine = view.find((m) => m.id === ME)!;
     expect(rows(mine.workspaces[0]).map((r) => r.title)).toEqual(["login redirect", "add a test", undefined]);
@@ -546,7 +547,7 @@ describe("the coordinator order", () => {
   const A = "00000000-0000-4000-8000-00000000000a";
   const B = "00000000-0000-4000-8000-00000000000b";
   const C = "00000000-0000-4000-8000-00000000000c";
-  const named = (...ids: string[]) => ids.map((id) => ({ id, name: `m-${id.slice(-1)}`, address: "" }));
+  const named = (...ids: string[]) => ids.map((id) => ({ id, name: `m-${id.slice(-1)}`, address: "", key: "" }));
   const view = (machines: string[], priority: string[], online?: string[]) =>
     fleet([], settings({ machines: named(...machines), priority }), {}, online);
   const rank = (views: ReturnType<typeof view>) => Object.fromEntries(views.map((m) => [m.id.slice(-1), m.rank]));
@@ -752,7 +753,7 @@ describe("a factory run's stage", () => {
 });
 
 describe("apply and what machines hold", () => {
-  const held = (logins: string[]): MachineHeld => ({ logins, skill: true, default: logins[0], gateway: { key: true, management: false } });
+  const held = (logins: string[]): MachineHeld => ({ logins, skill: true, default: logins[0] ?? null, gateway: { key: true, management: false }, vims: null });
 
   it("keeps held and capabilities from a state message", () => {
     const message: UiMessage = { ...(full([]) as Extract<UiMessage, { type: "state" }>), held: { m1: held(["os-factory"]) }, protocols: { m1: 7 }, capabilities: { m1: { machine_settings: true, hosts: false } } };

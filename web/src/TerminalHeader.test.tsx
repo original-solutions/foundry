@@ -17,7 +17,7 @@ const quiet: Shipping = { branch: "say-hi", pushed: false, unpushed: 0, pr: null
 function located() {
   const machines = fleet(
     [sample(ME, 1), workspace(ME, "w1", "rate limit failed logins"), terminal(ME, "t1", "w1"), session(ME, "s1", "w1", "t1", "idle"), terminal(ME, "t2", "w1")],
-    settings({ machines: [{ id: ME, name: "studio", address: "" }] }),
+    settings({ machines: [{ id: ME, name: "studio", address: "", key: "" }] }),
   );
   return locate(machines, "t1")!;
 }
