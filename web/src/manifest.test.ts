@@ -1,17 +1,19 @@
-// @vitest-environment node
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import index from "../index.html?raw";
+import manifestText from "../public/manifest.webmanifest?raw";
 
-const web = join(import.meta.dirname, "..");
-const manifest = JSON.parse(readFileSync(join(web, "public/manifest.webmanifest"), "utf8")) as Record<string, unknown>;
-const index = readFileSync(join(web, "index.html"), "utf8");
+const manifest = JSON.parse(manifestText) as Record<string, unknown>;
+// Each icon under public/, as the data URL of its bytes.
+const pngs = import.meta.glob("../public/*.png", { query: "?inline", import: "default", eager: true }) as Record<string, string>;
 
-/** The width and height a PNG's header gives. */
+/** The width and height the header of PNG `path`, under public/, gives. */
 function pngSize(path: string): [number, number] {
-  const bytes = readFileSync(join(web, "public", path));
-  expect(bytes.subarray(1, 4).toString("latin1"), path).toBe("PNG");
-  return [bytes.readUInt32BE(16), bytes.readUInt32BE(20)];
+  const url = pngs[`../public/${path}`];
+  expect(url, path).toBeDefined();
+  const bytes = Uint8Array.from(atob(url.slice(url.indexOf(",") + 1)), (c) => c.charCodeAt(0));
+  expect(String.fromCharCode(...bytes.subarray(1, 4)), path).toBe("PNG");
+  const view = new DataView(bytes.buffer);
+  return [view.getUint32(16), view.getUint32(20)];
 }
 
 describe("the web app manifest", () => {

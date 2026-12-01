@@ -13,6 +13,7 @@ import { useCommands } from "./commands";
 import { Launchpad } from "./Launchpad";
 import { NewSession } from "./NewSession";
 import { NewTask } from "./NewTask";
+import { readShare, SHARE_GONE } from "./share";
 import { SessionList, useSessionsList } from "./SessionList";
 import { StepsPanel, type StepsOf } from "./StepsPanel";
 import { beside, follow, type Split } from "./split";
@@ -177,8 +178,8 @@ function Layout() {
   /** The palette, and whether its picks open beside the open terminal. */
   const [jump, setJump] = useState<"jump" | "beside">();
   const [split, setSplit] = useState<Split>();
-  /** The New task dialog: open, and the task and machine it starts with. */
-  const [create, setCreate] = useState({ open: false, task: "", machine: "" });
+  /** The New task dialog: open, the task and machine it starts with, and a phone's shared files or the line that says the share is gone. */
+  const [create, setCreate] = useState<{ open: boolean; task: string; machine: string; files?: File[]; note?: string }>({ open: false, task: "", machine: "" });
   /** Whether the steps column is shown. */
   const [stepsOpen, setStepsOpen] = useState(false);
   /** The find bar over the terminal with the keyboard: 0 closed, and one more each time it is asked for. */
@@ -293,6 +294,20 @@ function Layout() {
   const openJump = () => setJump("jump");
   const openChanges = (workspace: string, file?: string) => setChangesOf({ workspace, file });
   const openCreate = (task = "", machine = "") => setCreate({ open: true, task, machine });
+  // A phone's share lands at `/?share=<id>`: New task opens with it, or empty saying it is gone, and the address drops it.
+  const shared = useRouterState({ select: (s) => (s.location.search as Record<string, unknown>).share });
+  useEffect(() => {
+    if (shared === undefined) return;
+    let live = true;
+    void readShare(String(shared)).then((share) => {
+      if (!live) return;
+      setCreate(share ? { open: true, task: share.task, machine: "", files: share.files } : { open: true, task: "", machine: "", note: SHARE_GONE });
+      void navigate({ to: ".", search: (search: Record<string, unknown>) => ({ ...search, share: undefined }), replace: true });
+    });
+    return () => {
+      live = false;
+    };
+  }, [shared, navigate]);
   /** Shows the Sessions page on a phone: from a terminal, it leaves for the board and shows the page there, so the page is a place with the bottom bar. */
   const openSessionsPage = () => {
     if (terminalId) void navigate({ to: "/" }).then(() => setPageAt("/"));
@@ -517,6 +532,8 @@ function Layout() {
                 onOpenChange={(open) => setCreate((c) => ({ ...c, open }))}
                 task={create.task}
                 machine={create.machine}
+                files={create.files}
+                note={create.note}
                 onCreated={setLanding}
               />
               <KeySheet open={keysOpen} onOpenChange={setKeysOpen} />

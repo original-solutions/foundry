@@ -14,7 +14,8 @@ import type { WorkspaceView } from "./fleet";
  * to say about the workspace's setup. The machines view opens it set to a machine. Its Repeat
  * schedules the task instead of starting it, and the dialog stays to say when it runs next. Images
  * and other files are attached with the paperclip, pasted into the task box or dropped on the
- * dialog, and are sent to the new workspace with the task.
+ * dialog, and are sent to the new workspace with the task. A phone's share opens it with the shared
+ * text as the task and the shared files attached, or with a line saying the share is gone.
  */
 export function NewTask({
   projects,
@@ -23,6 +24,8 @@ export function NewTask({
   onOpenChange,
   task = "",
   machine = "",
+  files,
+  note,
   onCreated,
 }: {
   projects: Project[];
@@ -34,6 +37,10 @@ export function NewTask({
   task?: string;
   /** The machine it opens set to: empty for this machine, `"choose"`, or another machine's id. */
   machine?: string;
+  /** The files it opens with attached, as a phone's share hands them over. */
+  files?: File[];
+  /** A line it opens with above the task box, as when the share it was opened for is gone. */
+  note?: string;
   /** Called with the new session's id once it has started, so the layout can open it. */
   onCreated: (session: string) => void;
 }) {
@@ -58,6 +65,8 @@ export function NewTask({
             workspaces={workspaces}
             task={task}
             machine={machine}
+            files={files}
+            note={note}
             onCreated={(session) => {
               started.current = true;
               onCreated(session);
@@ -75,6 +84,8 @@ function Body({
   workspaces,
   task,
   machine,
+  files,
+  note,
   onCreated,
   close,
 }: {
@@ -82,6 +93,8 @@ function Body({
   workspaces: WorkspaceView[];
   task: string;
   machine: string;
+  files?: File[];
+  note?: string;
   onCreated: (session: string) => void;
   close: () => void;
 }) {
@@ -97,6 +110,11 @@ function Body({
           <label htmlFor="new-task">What should Claude work on?</label>
         </h2>
         <Dialog.Description className="text-neutral-400">A branch and a folder of its own, with Claude Code at work in it.</Dialog.Description>
+        {note && (
+          <p role="status" className="text-amber-200">
+            {note}
+          </p>
+        )}
       </div>
       <Composer
         mode="page"
@@ -106,6 +124,7 @@ function Body({
         launch={launch}
         initialTask={task}
         initialMachine={machine}
+        initialFiles={files}
         onCreated={(session, warning) => {
           onCreated(session);
           if (!warning) close();
