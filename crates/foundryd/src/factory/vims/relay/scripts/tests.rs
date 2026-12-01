@@ -166,14 +166,14 @@ impl Rig {
     }
 
     fn run(&self, exec: &Exec) -> Output {
-        let mut child = self.command(exec).spawn().unwrap();
-        child.stdin.take().unwrap().write_all(&exec.stdin).unwrap();
-        child.wait_with_output().unwrap()
+        self.start(exec).wait_with_output().unwrap()
     }
 
     fn start(&self, exec: &Exec) -> Child {
         let mut child = self.command(exec).spawn().unwrap();
-        child.stdin.take().unwrap().write_all(&exec.stdin).unwrap();
+        if let Err(error) = child.stdin.take().unwrap().write_all(&exec.stdin) {
+            assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe, "{error}");
+        }
         child
     }
 
