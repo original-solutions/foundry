@@ -1286,11 +1286,17 @@ async fn project_factory(
         factory: factory.clone(),
     })
     .await?;
-    let mut answer = view
-        .made(serde_json::json!({ "factory": to_json(&factory)? }))
-        .await;
-    // A login is no secret, and is given in the clear when the rest of the answer is unreadable.
-    if let Some(login) = default_login.filter(|login| secrets::is_login(login)) {
+    // A login is no secret, but it is hidden like any string while the store reads, and is given in
+    // the clear when the rest of the answer is unreadable.
+    let default_login = default_login.filter(|login| secrets::is_login(login));
+    let mut value = serde_json::json!({ "factory": to_json(&factory)? });
+    if let Some(login) = &default_login {
+        value["default_login"] = Value::String(login.clone());
+    }
+    let mut answer = view.made(value).await;
+    if let Some(login) = default_login
+        && answer["unreadable"] == Value::Bool(true)
+    {
         answer["default_login"] = Value::String(login);
     }
     Ok(Json(answer).into_response())
@@ -2567,6 +2573,46 @@ mod view_tests {
             Some("softfac-bot".into())
         );
 
+        alone.secrets.readable_for(1);
+        let (status, said) = alone
+            .send(
+                "POST",
+                "/api/factory/hosts/vims",
+                Some(json!({ "owners": ["rawphp"], "login": "softfac-bot", "vcpu_limit": 2 })),
+                &[],
+            )
+            .await;
+        assert_eq!(status, 200, "{said}");
+        let answer: Value = serde_json::from_str(&said).unwrap();
+        assert_eq!(answer["unreadable"], json!(true), "{answer}");
+        assert_eq!(
+            answer["settings"]["login"],
+            json!(crate::secrets::HIDDEN_UNREADABLE),
+            "{answer}"
+        );
+        alone.secrets.readable_for(1);
+        let (status, said) = alone
+            .send(
+                "POST",
+                &host_path(),
+                Some(host_body(false, true, "portal", "")),
+                &[],
+            )
+            .await;
+        assert_eq!(status, 200, "{said}");
+        let answer: Value = serde_json::from_str(&said).unwrap();
+        assert_eq!(answer["unreadable"], json!(true), "{answer}");
+        assert_eq!(
+            answer["host"]["template"],
+            json!(crate::secrets::HIDDEN_UNREADABLE),
+            "{answer}"
+        );
+        assert_eq!(
+            host_of(alone).map(|host| host.paused),
+            Some(true),
+            "the edit was made"
+        );
+
         // A stop recorded on the holder, the store failing after the check.
         alone.hold(LeaseState::Held { generation: 1 }, Arc::new(AlwaysHeld(1)));
         building_run(alone, 1);
@@ -2608,6 +2654,11 @@ mod view_tests {
                 "/api/factory/hosts/vims",
                 Some(json!({ "owners": ["rawphp"], "login": "softfac-bot", "vcpu_limit": 2 })),
             )
+            .await;
+        assert_eq!(status, 200, "{answer}");
+        assert_eq!(answer["unreadable"], json!(false), "{answer}");
+        let (status, answer) = alone
+            .post(&host_path(), Some(host_body(false, true, "portal", "")))
             .await;
         assert_eq!(status, 200, "{answer}");
         assert_eq!(answer["unreadable"], json!(false), "{answer}");

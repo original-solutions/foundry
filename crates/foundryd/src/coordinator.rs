@@ -1339,7 +1339,7 @@ fn schedule_verdict(held: &SharedSettings, edit: &Edit, facts: &Facts) -> Option
 }
 
 /// The rule `edit` breaks that is not a rule of one project's host setting ([`project_host`]). Of
-/// these only the fleet's owners name a field.
+/// these only the fleet's owners and the fleet switch of a project's factory (`on`) name a field.
 fn host_refusal(
     store: &Store,
     held: &SharedSettings,
