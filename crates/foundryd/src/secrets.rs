@@ -152,6 +152,10 @@ pub const GATEWAY: &str = "gateway";
 /// The secret the gateway's management key is held under.
 pub const GATEWAY_MANAGEMENT: &str = "gateway-management";
 
+pub(crate) const KEYS_SECRET: &str = "machine-keys";
+
+pub(crate) const IDENTITY_SECRET: &str = "machine";
+
 /// The secret the machine's Vims access token is held under. The factory passes it to `vims`
 /// in the child's environment only (`factory::vims`).
 pub const VIMS: &str = "vims";
@@ -991,12 +995,7 @@ fn skips_keychain(choice: Option<&OsStr>, taken: bool) -> bool {
 
 /// The names a keychain-era release stored: the machine's identity, its key table and the two
 /// gateway keys.
-const KEYCHAIN_NAMES: [&str; 4] = [
-    crate::join::IDENTITY_SECRET,
-    crate::join::KEYS_SECRET,
-    GATEWAY,
-    GATEWAY_MANAGEMENT,
-];
+const KEYCHAIN_NAMES: [&str; 4] = [IDENTITY_SECRET, KEYS_SECRET, GATEWAY, GATEWAY_MANAGEMENT];
 
 /// A store secrets are copied out of, as far as the copy needs it: the login keychain, or a
 /// fake in tests. It is only read.
@@ -1108,7 +1107,7 @@ pub fn store_value(secrets: &dyn Secrets, name: &str, value: &str) -> Result<(),
 /// `foundryd secret set <name>`: reads one line from stdin, or all of it for a GitHub App, and
 /// stores it in this machine's secret store. It never prints the value.
 pub fn set_command(name: &str) -> ExitCode {
-    let result = match crate::daemon::home() {
+    let result = match crate::home::home() {
         Some(home) => for_this_machine(&home)
             .map_err(SetError::from)
             .and_then(|secrets| set_from(&*secrets, name, io::BufReader::new(io::stdin()))),
@@ -1155,7 +1154,7 @@ pub fn github_default_command(login: &str) -> ExitCode {
         );
         return ExitCode::FAILURE;
     }
-    let Some(home) = crate::daemon::home() else {
+    let Some(home) = crate::home::home() else {
         eprintln!("foundryd github default: set FOUNDRY_HOME or HOME");
         return ExitCode::FAILURE;
     };

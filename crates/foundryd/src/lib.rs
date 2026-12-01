@@ -12,6 +12,7 @@ pub mod dashboard;
 pub mod factory;
 pub mod gateway;
 pub mod git_auth;
+pub mod home;
 pub mod join;
 pub mod lister;
 pub mod machine;

@@ -96,18 +96,6 @@ fn io_error(what: impl Into<String>) -> impl FnOnce(io::Error) -> DaemonError {
     move |source| DaemonError::Io { what, source }
 }
 
-/// The data directory: `FOUNDRY_HOME`, else `~/.local/share/foundry`.
-pub fn home() -> Option<PathBuf> {
-    home_from(std::env::var_os("FOUNDRY_HOME"), std::env::var_os("HOME"))
-}
-
-fn home_from(foundry_home: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
-    match foundry_home {
-        Some(home) => Some(home.into()),
-        None => home.map(|h| PathBuf::from(h).join(".local/share/foundry")),
-    }
-}
-
 /// The port the daemon listens on: `FOUNDRY_PORT`, else [`join::DEFAULT_PORT`]. The error
 /// says what is wrong with the variable.
 pub fn port() -> Result<u16, String> {
@@ -142,7 +130,7 @@ pub fn run() -> ExitCode {
 
 /// Runs until a signal stops the daemon (`Ok`) or startup, or a service, fails.
 fn start() -> Result<(), DaemonError> {
-    let home = home().ok_or(DaemonError::NoHome)?;
+    let home = crate::home::home().ok_or(DaemonError::NoHome)?;
     let port = port().map_err(DaemonError::Port)?;
     make_home(&home)?;
     // Held until this function returns.
@@ -1025,27 +1013,6 @@ mod tests {
 
     fn ip(text: &str) -> IpAddr {
         text.parse().unwrap()
-    }
-
-    #[test]
-    fn foundry_home_wins_over_home() {
-        assert_eq!(
-            home_from(os("/data/foundry"), os("/home/tom")),
-            Some(PathBuf::from("/data/foundry"))
-        );
-    }
-
-    #[test]
-    fn without_foundry_home_the_data_directory_is_under_home() {
-        assert_eq!(
-            home_from(None, os("/home/tom")),
-            Some(PathBuf::from("/home/tom/.local/share/foundry"))
-        );
-    }
-
-    #[test]
-    fn with_neither_set_there_is_no_data_directory() {
-        assert_eq!(home_from(None, None), None);
     }
 
     #[test]

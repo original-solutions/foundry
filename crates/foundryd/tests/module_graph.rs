@@ -34,16 +34,6 @@ const KNOWN_CYCLES: &[(&str, &str, &str)] = &[
         "the coordinator sends over sync and a link hands settings to the coordinator",
     ),
     (
-        "daemon",
-        "factory",
-        "the daemon starts the factory, and the ledger export reads the daemon's home",
-    ),
-    (
-        "daemon",
-        "secrets",
-        "the daemon opens the secrets, and the secret commands read the daemon's home",
-    ),
-    (
         "factory",
         "sessions",
         "the factory starts sessions, and sessions reads factory messages and result lines, as the P2 plan places sessions/factory.rs",
@@ -57,11 +47,6 @@ const KNOWN_CYCLES: &[(&str, &str, &str)] = &[
         "factory",
         "workspaces",
         "the factory makes checkouts, and a workspace clone asks the factory for the first login with a token",
-    ),
-    (
-        "join",
-        "secrets",
-        "join keeps its keys in secrets, and secrets lists the identity and key secret names join owns",
     ),
     (
         "join",
@@ -98,7 +83,7 @@ const API_IMPORTERS: &[(&str, &str)] = &[
     ),
 ];
 
-const SECRETS_REACHES: &[&str] = &["base64", "daemon", "join", "update"];
+const SECRETS_REACHES: &[&str] = &["base64", "home", "update"];
 
 #[test]
 fn the_known_two_module_cycles_are_the_only_ones() {
