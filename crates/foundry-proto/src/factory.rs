@@ -1025,6 +1025,21 @@ impl<'de> Deserialize<'de> for ProjectFactory {
     }
 }
 
+pub struct WithLegacyLogin<'a>(&'a ProjectFactory);
+
+impl Serialize for WithLegacyLogin<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let _scope = LegacyLoginScope::enter(true);
+        self.0.serialize(serializer)
+    }
+}
+
+impl ProjectFactory {
+    pub fn with_legacy_login(&self) -> WithLegacyLogin<'_> {
+        WithLegacyLogin(self)
+    }
+}
+
 impl Serialize for ProjectFactory {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         ProjectFactoryWrite {

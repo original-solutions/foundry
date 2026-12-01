@@ -957,7 +957,7 @@ async fn overview(State(view): State<Arc<View>>) -> Result<Response, ApiError> {
         projects.push(serde_json::json!({
             "id": project.id,
             "name": project.name,
-            "factory": to_json(&factory)?,
+            "factory": to_json(&factory.with_legacy_login())?,
             "writer": writer,
             "status": to_json(&status)?,
         }));
@@ -1330,7 +1330,7 @@ async fn project_factory(
     // A login is no secret, but it is hidden like any string while the store reads, and is given in
     // the clear when the rest of the answer is unreadable.
     let default_login = default_login.filter(|login| secrets::is_login(login));
-    let mut value = serde_json::json!({ "factory": to_json(&factory)? });
+    let mut value = serde_json::json!({ "factory": to_json(&factory.with_legacy_login())? });
     if let Some(login) = &default_login {
         value["default_login"] = Value::String(login.clone());
     }
