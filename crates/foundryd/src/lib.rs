@@ -32,6 +32,8 @@ mod test_log;
 pub mod update;
 pub mod usage;
 pub mod workspaces;
+#[cfg(test)]
+mod web_limits;
 
 /// Says `command` is not built yet and returns exit code 2. A command's stub returns this until
 /// the plan task that owns it replaces the stub.

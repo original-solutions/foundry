@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ILink, ILinkProvider } from "@xterm/xterm";
 import type { Changes } from "./api";
+import { MAX_FILE_BYTES, SCROLLBACK_LINES } from "./generated/limits";
 import { nextSteps } from "./next";
 import { TerminalPane } from "./TerminalPane";
 import type { Glyph } from "./labels";
@@ -154,9 +155,10 @@ describe("TerminalPane", () => {
     expect(screenOps.ops).toEqual(["reset", "write:kept screen", "write:live"]);
   });
 
-  it("holds the 10,000 lines of scrollback the holder keeps, so find reaches all of them, and turns on the decorations find lights its hits with", () => {
+  it("holds the lines of scrollback the holder keeps, so a reattach replays into the pane whole and find reaches all of them, and turns on the decorations find lights its hits with", () => {
     mount();
-    expect(screenOps.options?.scrollback).toBe(10_000);
+    // The holder replays at most SCROLLBACK_LINES newlines plus the cut line; xterm holds rows + scrollback.
+    expect(screenOps.options?.scrollback).toBeGreaterThanOrEqual(SCROLLBACK_LINES);
     expect(screenOps.options?.allowProposedApi).toBe(true);
   });
 
@@ -583,12 +585,12 @@ describe("TerminalPane", () => {
       expect(fetch).toHaveBeenCalledTimes(1);
     });
 
-    it("does not send a file over 25 MB, and says why", async () => {
+    it("does not send a file over the daemon's limit, and says why, while a file of exactly the limit is sent", async () => {
       const fetch = keeps();
       const { socket } = mount();
       act(() => socket.open());
       const big = new File(["x"], "video.mov");
-      Object.defineProperty(big, "size", { value: 25 * 1024 * 1024 + 1 });
+      Object.defineProperty(big, "size", { value: MAX_FILE_BYTES + 1 });
 
       await act(async () => {
         fireEvent.drop(pane(), { dataTransfer: files(big) });
@@ -596,7 +598,14 @@ describe("TerminalPane", () => {
 
       expect(fetch).not.toHaveBeenCalled();
       expect(sent(socket)).toEqual([]);
-      expect(screen.getByText("video.mov is over 25 MB; nothing was sent")).toBeTruthy();
+      expect(screen.getByText(`video.mov is over ${MAX_FILE_BYTES >> 20} MB; nothing was sent`)).toBeTruthy();
+
+      const exact = new File(["x"], "exact.mov");
+      Object.defineProperty(exact, "size", { value: MAX_FILE_BYTES });
+      await act(async () => {
+        fireEvent.drop(pane(), { dataTransfer: files(exact) });
+      });
+      expect(fetch).toHaveBeenCalledTimes(1);
     });
 
     it("says what the daemon refused, and types nothing", async () => {
